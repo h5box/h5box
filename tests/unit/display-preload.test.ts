@@ -1,0 +1,136 @@
+// What the page asks for ahead of box.display.attach() (src/api/display.ts pageScreens, display-load.ts): BootOptions.preload,
+// and attach() asking for what it needs together. Modules are stand-ins in a directory of files, workers a recording class.
+
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { after, afterEach, before, describe, it } from 'node:test';
+import { pageScreens, type ScreenHost } from '../../src/api/display.ts';
+import { preloadModules, screenModules } from '../../src/api/display-load.ts';
+import type { WorkerLink } from '../../src/api/link.ts';
+
+interface Counts {
+  loaded: Record<string, number>;
+  workers: FakeWorker[];
+  taken: number;
+}
+const counts: Counts = { loaded: {}, workers: [], taken: 0 };
+(globalThis as { __preload?: Counts }).__preload = counts;
+
+class FakeWorker {
+  readonly url: string;
+  terminated = false;
+  listeners: Record<string, ((ev: { message?: string }) => void)[]> = {};
+  constructor(url: URL | string) {
+    this.url = String(url);
+    counts.workers.push(this);
+  }
+  addEventListener(type: string, fn: (ev: { message?: string }) => void): void {
+    (this.listeners[type] ??= []).push(fn);
+  }
+  fail(message: string): void {
+    for (const fn of this.listeners.error ?? []) fn({ message });
+  }
+  terminate(): void {
+    this.terminated = true;
+  }
+}
+
+let dir: string;
+let base: URL;
+const stand = (name: string, body: string): void => writeFileSync(join(dir, name), body);
+const link = (): WorkerLink => ({ call: async () => null, onGpu: null }) as unknown as WorkerLink;
+const created = (suffix: string): FakeWorker[] => counts.workers.filter((w) => w.url.endsWith(suffix));
+const element = {} as Element;
+const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
+
+describe('what the page asks for ahead of attach()', () => {
+  const real = globalThis.Worker;
+  before(() => {
+    dir = mkdtempSync(join(tmpdir(), 'h5box-preload-'));
+    mkdirSync(dir, { recursive: true });
+    base = new URL(`${pathToFileURL(dir).href}/`);
+    // screen.js: attachScreen() takes the painter as the real one does and keeps what it needs to detach.
+    stand(
+      'screen.js',
+      `const c = globalThis.__preload; c.loaded['screen.js'] = (c.loaded['screen.js'] ?? 0) + 1;
+       export async function attachScreen(container, call, painter, options) {
+         if (options.fail) throw new Error('no screen');
+         const worker = painter();
+         c.taken++;
+         return { info: { options }, detach: async () => {}, remove: () => worker.terminate() };
+       }`,
+    );
+    for (const m of ['shell.js', 'desktop.js']) stand(m, `const c = globalThis.__preload; c.loaded['${m}'] = (c.loaded['${m}'] ?? 0) + 1; export default 1;`);
+    (globalThis as { Worker: unknown }).Worker = FakeWorker;
+  });
+  afterEach(() => {
+    counts.workers.length = 0;
+    counts.taken = 0;
+  });
+  after(() => {
+    (globalThis as { Worker: unknown }).Worker = real;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('names the modules: preload \'desktop\' the shell and the desktop; attach() the ones its options load', () => {
+    assert.deepEqual(preloadModules('display'), []);
+    assert.deepEqual(preloadModules(undefined), []);
+    assert.deepEqual(preloadModules('desktop'), ['shell.js', 'desktop.js']);
+    assert.deepEqual(screenModules({}), ['shell.js']);
+    assert.deepEqual(screenModules({ desktop: true }), ['shell.js', 'desktop.js']);
+    assert.deepEqual(screenModules({ shell: false }), []);
+    assert.deepEqual(screenModules({ shell: false, desktop: true }), []);
+  });
+
+  it("with preload the scripts and the painter's worker are asked for at once, before attach(); attach() takes them", async () => {
+    const host: ScreenHost = pageScreens(link(), base, 'desktop');
+    await tick();
+    assert.equal(created('display.worker.js').length, 1, 'the painter, already');
+    assert.deepEqual(Object.keys(counts.loaded).sort(), ['desktop.js', 'screen.js', 'shell.js']);
+    await host.attach(element, { desktop: true });
+    assert.equal(created('display.worker.js').length, 1, 'no worker of its own');
+    assert.equal(counts.taken, 1);
+    assert.equal(created('display.worker.js')[0].terminated, false);
+    // A second attach, after the first is detached, is a plain one: its own worker.
+    await host.detach();
+    await host.attach(element, {});
+    assert.equal(created('display.worker.js').length, 2);
+    host.remove();
+  });
+
+  it('without preload nothing is asked for until attach(), which asks for all it needs together', async () => {
+    const host = pageScreens(link(), base);
+    await tick();
+    assert.equal(counts.workers.length, 0);
+    await host.attach(element, {});
+    assert.equal(created('display.worker.js').length, 1);
+    host.remove();
+  });
+
+  it('a preload that was not used goes with the box; one that attach() did not take is ended when that fails', async () => {
+    const unused = pageScreens(link(), base, 'display');
+    const [worker] = created('display.worker.js');
+    assert.ok(worker && !worker.terminated);
+    unused.remove();
+    assert.equal(worker.terminated, true);
+
+    const failing = pageScreens(link(), base, 'display');
+    const [early] = created('display.worker.js').filter((w) => w !== worker);
+    await assert.rejects(failing.attach(element, { fail: true } as never), /no screen/);
+    // attachScreen() failed before it took the painter: the page ends it.
+    assert.equal(early.terminated, true);
+    failing.remove();
+  });
+
+  it('a painter whose script did not load says so at attach(), even if it failed before anyone listened', async () => {
+    const host = pageScreens(link(), base, 'display');
+    const [early] = created('display.worker.js').filter((w) => !w.terminated);
+    early.fail('could not load');
+    await assert.rejects(host.attach(element, {}), (err: Error & { errno?: number }) => /EIO: the display's worker \(display\.worker\.js\) did not start: could not load/.test(err.message) && err.errno === 5);
+    assert.equal(early.terminated, true);
+    host.remove();
+  });
+});

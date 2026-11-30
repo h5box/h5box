@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { describe, it, type TestContext } from 'node:test';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { before, describe, it, type TestContext } from 'node:test';
 import { deflateRawSync } from 'node:zlib';
 import * as A from '../../src/shared/abi.ts';
 import { E, KError } from '../../src/shared/errno.ts';
+import { pinnedHeadKey, prefetchImageHead } from '../../src/shared/image-head.ts';
 import { MemFile, MemFs } from '../../src/kernel/fs/memfs.ts';
 import {
   BytesSource,
@@ -23,6 +26,8 @@ import { buildImage, type ImageSpecEntry } from '../../tools/mkimage.mjs';
 import { V010_PLAIN, asOldVersion, chunkOf, digestOf, forgeCrc, imageServer, indexOf, sha256 } from './image-forge.ts';
 
 const CHUNK = 4096;
+/** Before any test replaces it (a test that mocks it twice restores the first mock only). */
+const realFetch = globalThis.fetch;
 
 /** Deterministic incompressible bytes. */
 function noise(seed: number, n: number): Uint8Array {
@@ -468,6 +473,8 @@ describe('images pinned by SHA-256', () => {
       const both = (err: unknown) =>
         err instanceof KError && err.errno === E.IO && err.message.includes(`is ${evil.sha256}, not ${real.sha256} as given`);
       await assert.rejects(openImageUrl(server.url, { sha256: real.sha256 }), both);
+      // With the cache as well, which keeps the header and index of a pinned image (below) only after one was read from the server.
+      for (const k of [...cache.entries.keys()]) if (k.includes('/pinned/')) cache.entries.delete(k);
       await assert.rejects(open(real.sha256), both, 'with the cache as well');
 
       // An image of version 1 cannot be pinned, not even by the digest of its own header and index.
@@ -584,5 +591,358 @@ describe('an image on a web server whose requests fail', () => {
     assert.deepEqual(await source.read(1000, 10), file.slice(1000, 1010));
     assert.ok(performance.now() - started < 60 && !slowDone);
     await slow;
+  });
+});
+
+describe('an image whose first request the page made (prefetchImageHead)', () => {
+  before(() => void (globalThis.fetch = realFetch));
+  const read = async (image: OpenedImage, path: string): Promise<Uint8Array> => {
+    const e = flatten(image.root).get(path)!;
+    return image.reader.read(e.o!, e.s!);
+  };
+  const served = async () => {
+    const server = await imageServer();
+    const real = build();
+    server.serve(real.image);
+    return { server, real };
+  };
+
+  it('asks for what the kernel would, and the kernel opens from it without a request of its own', async () => {
+    const { server, real } = await served();
+    try {
+      const first = (await prefetchImageHead(server.url))!;
+      assert.equal(first.bytes.length, Math.min(HEAD_PROBE, real.image.length));
+      assert.equal(server.sent.responses, 1);
+      for (const sha256 of [undefined, real.sha256]) {
+        const image = await openImageUrl(server.url, { first, sha256 });
+        assert.equal(server.sent.responses, 1, 'no request for the header and index');
+        assert.equal(image.sha256, real.sha256);
+        assert.deepEqual(await read(image, '/bin/tool'), noise(3, 900));
+        // What is read next is checked against the page's answer: the same ETag and length.
+        assert.ok(server.sent.responses > 1);
+        server.sent.responses = 1;
+      }
+      // What came with the first request of the data region is used as if the kernel had read it.
+      const image = await openImageUrl(server.url, { first });
+      server.sent.responses = 0;
+      assert.deepEqual(await read(image, '/a/pad.bin'), noise(11, PAD));
+      assert.equal(server.sent.responses, 1, 'the chunks after the first read only');
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('reads the rest of an index longer than the first read, as before', async () => {
+    const server = await imageServer();
+    try {
+      const entries = Array.from({ length: 20_000 }, (_, i): ImageSpecEntry => ({ path: `/files/${sha256(String(i)).slice(0, 32)}`, data: String(i) }));
+      const big = buildImage({ entries, chunkSize: CHUNK, mtime: 1_000_000 });
+      assert.ok(decodeHeader(big.image).dataOffset > HEAD_PROBE);
+      server.serve(big.image);
+      const first = (await prefetchImageHead(server.url))!;
+      const image = await openImageUrl(server.url, { first, sha256: big.sha256 });
+      assert.equal(server.sent.responses, 2, 'the prefetch and the rest of the index');
+      assert.equal(image.sha256, big.sha256);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('judges it as it would its own answer: one that does not pass is dropped and the kernel reads the image itself', async () => {
+    const { server, real } = await served();
+    try {
+      const good = (await prefetchImageHead(server.url))!;
+      const evil = build(sampleEntries().map((e) => (e.path === '/bin/tool' ? { ...e, data: 'echo owned\n' } : e)));
+      const flipped = Uint8Array.from(good.bytes);
+      flipped[HEADER_SIZE + 5] ^= 1;
+      const short = good.bytes.subarray(0, good.bytes.length - 1);
+      const cases: [string, typeof good][] = [
+        ['no Content-Range', { ...good, range: null }],
+        ['another offset', { ...good, range: `bytes 1-${good.bytes.length}/${real.image.length}` }],
+        ['a body shorter than its range', { ...good, bytes: short }],
+        ['a total that is not the file (the header says more)', { ...good, range: `bytes 0-${good.bytes.length - 1}/${real.image.length + 1}` }],
+        ['an index with a byte changed', { ...good, bytes: flipped }],
+        ['not an image', { ...good, bytes: new Uint8Array(good.bytes.length).fill(7) }],
+        ["another image's header and index", { ...good, bytes: evil.image.subarray(0, good.bytes.length) }],
+      ];
+      for (const [what, first] of cases) {
+        for (const sha256 of [undefined, real.sha256]) {
+          const before = server.sent.responses;
+          const image = await openImageUrl(server.url, { first, sha256 });
+          assert.equal(server.sent.responses, before + 1, `${what}: one request of the kernel's own`);
+          assert.equal(image.sha256, real.sha256, what);
+          assert.deepEqual(await read(image, '/bin/tool'), noise(3, 900), what);
+        }
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('checks the digest of the page\'s bytes as of any: another image there fails nothing, the pinned one is what is read', async () => {
+    const { server, real } = await served();
+    try {
+      const evil = build(sampleEntries().map((e) => (e.path === '/bin/tool' ? { ...e, data: 'echo owned\n' } : e)));
+      const first = { bytes: Uint8Array.from(evil.image), etag: null, range: `bytes 0-${evil.image.length - 1}/${evil.image.length}` };
+      const image = await openImageUrl(server.url, { first, sha256: real.sha256 });
+      assert.equal(image.sha256, real.sha256);
+      assert.deepEqual(await read(image, '/bin/tool'), noise(3, 900));
+      // The server's image is not the pinned one: as without the page's bytes, EIO saying both.
+      server.serve(evil.image);
+      await assert.rejects(
+        openImageUrl(server.url, { first: (await prefetchImageHead(server.url))!, sha256: real.sha256 }),
+        (err) => err instanceof KError && err.errno === E.IO && err.message.includes(`is ${evil.sha256}, not ${real.sha256} as given`),
+      );
+      // A malformed digest is EINVAL whatever the page brought.
+      await rejectsWith(openImageUrl(server.url, { first: (await prefetchImageHead(server.url))!, sha256: 'abc' }), E.INVAL);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('keeps the ETag of the page\'s answer: a later read that finds another one fails as for a file that changed', async () => {
+    const { server, real } = await served();
+    try {
+      const first = (await prefetchImageHead(server.url))!;
+      const image = await openImageUrl(server.url, { first: { ...first, etag: '"someone else"' } });
+      await assert.rejects(read(image, '/big/text.txt'), /EIO: .*changed on the server; reload/);
+      // And the file it brought is the file: the same ETag as the server's gives reads that pass.
+      const same = await openImageUrl(server.url, { first });
+      assert.deepEqual(await read(same, '/big/noise.bin'), noise(7, CHUNK * 3 + 7));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('brings nothing from a server that does not answer a range with 206, or does not answer', async () => {
+    const plain = http.createServer((_req, res) => res.end(new Uint8Array(1000)));
+    await new Promise<void>((resolve) => plain.listen(0, '127.0.0.1', resolve));
+    try {
+      assert.equal(await prefetchImageHead(`http://127.0.0.1:${(plain.address() as AddressInfo).port}/x`), null);
+    } finally {
+      await new Promise<void>((resolve) => plain.close(() => resolve()));
+    }
+    assert.equal(await prefetchImageHead('http://127.0.0.1:1/x'), null);
+  });
+
+  it('adopt() takes a first answer only when nothing of it is wrong, and leaves the source as it was otherwise', () => {
+    const source = new HttpSource('http://example.invalid/image.h5img');
+    const body = new Uint8Array(100);
+    assert.throws(() => source.adopt({ bytes: body, etag: '"a"', range: 'bytes 0-98/200' }), /short response/);
+    assert.deepEqual([source.size, source.etag, source.bytes], [null, null, 0]);
+    assert.deepEqual(source.adopt({ bytes: body, etag: '"a"', range: 'bytes 0-99/200' }), body);
+    assert.deepEqual([source.size, source.etag, source.bytes, source.requests], [200, '"a"', 100, 0]);
+  });
+});
+
+describe('an image whose data starts with the files a boot reads (buildImage `first`)', () => {
+  const entries = (): ImageSpecEntry[] => [
+    { path: '/bin/sh', data: noise(1, 3000) },
+    { path: '/bin/ls', data: noise(2, 2000) },
+    { path: '/usr/share/applications/b.desktop', data: 'B\n' },
+    { path: '/usr/share/applications/a.desktop', data: 'A\n' },
+    { path: '/usr/share/icons/a.svg', data: '<svg/>' },
+    { path: '/usr/share/icons/sub/dup.svg', data: 'A\n' },
+    { path: '/zz/last', data: noise(3, 500) },
+  ];
+  const offsets = (image: Uint8Array): Map<string, number> => {
+    const out = new Map<string, number>();
+    for (const [path, e] of flatten(indexOf(image).root)) if (e.o !== undefined) out.set(path, e.o);
+    return out;
+  };
+
+  it('lays the paths out first, in the order given, a directory as the tree would; the rest follows as before', () => {
+    const plain = build(entries());
+    const led = build(entries());
+    assert.deepEqual(plain.image, led.image, 'no `first`: the same image');
+    const first = buildImage({ entries: entries(), chunkSize: CHUNK, mtime: 1_000_000, first: ['/usr/share/icons', '/usr/share/applications', '/zz/last'] });
+    const at = offsets(first.image);
+    // icons: a.svg, then sub/dup.svg ("A\n"); applications: a.desktop (its "A\n" is stored already), b.desktop; then /zz/last.
+    assert.deepEqual(
+      ['/usr/share/icons/a.svg', '/usr/share/icons/sub/dup.svg', '/usr/share/applications/a.desktop', '/usr/share/applications/b.desktop', '/zz/last'].map((p) => at.get(p)),
+      [0, 6, 6, 8, 10],
+    );
+    assert.equal(indexOf(first.image).warm, 510);
+    // The rest in the tree's order, after them.
+    const rest = [...at].filter(([p]) => p.startsWith('/bin/')).map(([, o]) => o);
+    assert.deepEqual(rest.sort((a, b) => a - b), [510, 510 + 2000]);
+    assert.equal(indexOf(plain.image).warm, undefined);
+    assert.equal(first.size, plain.size);
+    assert.equal(first.stored, plain.stored);
+  });
+
+  it('is the same image every time, and every file reads back whole', async () => {
+    const options = { entries: entries(), chunkSize: CHUNK, mtime: 1_000_000, first: ['/zz/last', '/usr/share/applications'] };
+    const a = buildImage(options);
+    const b = buildImage({ ...options, entries: entries() });
+    assert.deepEqual(a.image, b.image);
+    assert.equal(a.sha256, b.sha256);
+    const opened = await openImage(new BytesSource(a.image), { sha256: a.sha256 });
+    assert.equal(opened.warm, 504);
+    for (const [path, e] of flatten(opened.root)) {
+      if (e.s === undefined) continue;
+      const want = entries().find((x) => x.path === path)!;
+      assert.deepEqual(await opened.reader.read(e.o!, e.s), bytesOf(want.data), path);
+    }
+  });
+
+  it('refuses a path the image does not have, and an index whose warm length is not within the content', async () => {
+    assert.throws(() => buildImage({ entries: entries(), first: ['/nope'] }), /first: \/nope is not in the image/);
+    const real = build(entries());
+    const index = indexOf(real.image);
+    const stored = new Uint8Array(index.chunks.reduce((n, c) => n + c[0], 0));
+    assert.equal((await openImage(new BytesSource(await craft({ ...index, warm: index.size }, stored)))).warm, index.size);
+    for (const warm of [-1, 1.5, '7', index.size + 1]) {
+      await rejectsWith(openImage(new BytesSource(await craft({ ...index, warm }, stored))), E.INVAL);
+    }
+  });
+});
+
+describe('the header and index of an image pinned by a digest, kept in the cache', () => {
+  before(() => void (globalThis.fetch = realFetch));
+  const read = async (image: OpenedImage, path: string): Promise<Uint8Array> => {
+    const e = flatten(image.root).get(path)!;
+    return image.reader.read(e.o!, e.s!);
+  };
+  const served = async () => {
+    const server = await imageServer();
+    const real = build();
+    server.serve(real.image);
+    const cache = memoryCache();
+    const head = real.image.subarray(0, decodeHeader(real.image).dataOffset);
+    return { server, real, cache, head, key: pinnedHeadKey(server.url, real.sha256) };
+  };
+  const open = (server: { url: string }, cache: ReturnType<typeof memoryCache>, sha256?: string) => openImageUrl(server.url, { cache, sha256 });
+
+  it('keeps them after one is read from the server, and the next open asks the server for nothing', async () => {
+    const { server, real, cache, head, key } = await served();
+    try {
+      const first = await open(server, cache, real.sha256);
+      await settled();
+      assert.deepEqual(cache.entries.get(key), head, 'the header and index as they were, under the digest and the URL');
+      assert.deepEqual(cache.headers.get(key), {}, 'and nothing with them');
+      const asked = server.sent.responses;
+      const again = await open(server, cache, real.sha256);
+      assert.equal(server.sent.responses, asked, 'no request for the header and index');
+      assert.equal(again.sha256, real.sha256);
+      assert.equal(again.reader.id, first.reader.id);
+      // What it reads next is the server's, checked against the index: one request for the chunk.
+      assert.deepEqual(await read(again, '/bin/tool'), noise(3, 900));
+      assert.ok(server.sent.responses > asked);
+      // Another digest, or another URL, is another key.
+      assert.notEqual(pinnedHeadKey(server.url, 'f'.repeat(64)), key);
+      assert.notEqual(pinnedHeadKey(`${server.url}2`, real.sha256), key);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('without a digest keeps nothing of them, and asks the server every time, as before', async () => {
+    const { server, cache } = await served();
+    try {
+      await open(server, cache);
+      await settled();
+      assert.ok(![...cache.entries.keys()].some((k) => k.includes('/pinned/')));
+      const asked = server.sent.responses;
+      await open(server, cache);
+      assert.ok(server.sent.responses > asked);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('uses what the cache has only once its SHA-256 is the digest: anything else is dropped, and the server is asked', async () => {
+    const { server, real, cache, head, key } = await served();
+    try {
+      await open(server, cache, real.sha256);
+      await settled();
+      const evil = build(sampleEntries().map((e) => (e.path === '/bin/tool' ? { ...e, data: 'echo owned\n' } : e)));
+      const flipped = Uint8Array.from(head);
+      flipped[HEADER_SIZE + 3] ^= 1;
+      const cases: [string, Uint8Array][] = [
+        ["another image's header and index", evil.image.subarray(0, decodeHeader(evil.image).dataOffset)],
+        ['a changed byte in the index', flipped],
+        ['a truncated index', head.subarray(0, head.length - 1)],
+        ['bytes that are no image', new Uint8Array(head.length).fill(7)],
+        ['nothing', new Uint8Array(0)],
+      ];
+      for (const [what, bytes] of cases) {
+        cache.entries.set(key, bytes);
+        const asked = server.sent.responses;
+        const image = await open(server, cache, real.sha256);
+        assert.ok(server.sent.responses > asked, `${what}: asked the server`);
+        assert.equal(image.sha256, real.sha256, what);
+        assert.deepEqual(await read(image, '/bin/tool'), noise(3, 900), what);
+        await settled();
+        assert.deepEqual(cache.entries.get(key), head, `${what}: put right again`);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('a server whose file is another one fails the reads that follow, as for a file that changed on it', async () => {
+    const { server, real, cache, key } = await served();
+    try {
+      await open(server, cache, real.sha256);
+      await settled();
+      // A file of another length: the first chunk asked for says so.
+      const other = build([...sampleEntries(), { path: '/tmp/more', data: noise(5, 777) }]);
+      server.serve(other.image);
+      const image = await open(server, cache, real.sha256);
+      await assert.rejects(read(image, '/bin/tool'), (err) => err instanceof KError && err.errno === E.IO && /changed on the server; reload$/.test(err.message));
+      // The same length, other bytes where the file is: its chunk is not the one the index names.
+      const same = new Uint8Array(real.image);
+      for (let i = decodeHeader(real.image).dataOffset; i < same.length; i++) same[i] ^= 1;
+      server.serve(same);
+      const again = await open(server, cache, real.sha256);
+      await assert.rejects(read(again, '/bin/tool'), (err) => err instanceof KError && err.errno === E.IO && /image chunk \d+ is corrupt/.test(err.message));
+      // What a script of the origin puts beside them counts for nothing: the image opens and reads as before.
+      server.serve(real.image);
+      cache.headers.set(key, { 'x-image-size': '1', 'x-image-etag': '"forged"' });
+      const asked = server.sent.responses;
+      const forged = await open(server, cache, real.sha256);
+      assert.equal(server.sent.responses, asked, 'from the cache');
+      assert.deepEqual(await read(forged, '/bin/tool'), noise(3, 900));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('once the image at the URL is another one, what was kept under the digest of the one before goes', async () => {
+    const { server, real, cache, key } = await served();
+    try {
+      await open(server, cache, real.sha256);
+      await settled();
+      assert.ok(cache.entries.has(key));
+      const next = build([...sampleEntries(), { path: '/tmp/more', data: noise(5, 777) }]);
+      server.serve(next.image);
+      await open(server, cache, next.sha256);
+      await settled();
+      await settled();
+      assert.ok(!cache.entries.has(key), 'the header and index of the image before');
+      assert.ok(cache.entries.has(pinnedHeadKey(server.url, next.sha256)), 'those of the image there now');
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('the page asks for the first request of such an image only when the cache lacks them', async () => {
+    const { server, real, cache, head, key } = await served();
+    const was = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+    Object.defineProperty(globalThis, 'caches', { configurable: true, value: { open: async () => cache } });
+    try {
+      assert.ok(await prefetchImageHead(server.url, real.sha256), 'not in the cache: the request is made');
+      assert.equal(server.sent.responses, 1);
+      cache.entries.set(key, head);
+      assert.equal(await prefetchImageHead(server.url, real.sha256), null, 'in it: none');
+      assert.equal(server.sent.responses, 1);
+      assert.ok(await prefetchImageHead(server.url), 'no digest: as before');
+      assert.equal(server.sent.responses, 2);
+    } finally {
+      if (was) Object.defineProperty(globalThis, 'caches', was);
+      else delete (globalThis as { caches?: unknown }).caches;
+      await server.close();
+    }
   });
 });

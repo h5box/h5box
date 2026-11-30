@@ -24,6 +24,11 @@ export interface RootfsOptions {
   /** What falls short (a file left out for lack of another, a program without a part: HTTPS, its data), and each
    * file of `extra` that replaces one of the system's. */
   onWarning?: (message: string) => void;
+  /**
+   * Paths of the image (a file, or a directory with what it holds) that lead its data, in this order (BuildOptions.first):
+   * what a boot reads, for the first read of the image to bring. A path the image has not is a warning and left out.
+   */
+  first?: string[];
   /** Chunk compression level passed to writeImage (default 9; 0 stores chunks uncompressed, for test images). */
   level?: number;
 }

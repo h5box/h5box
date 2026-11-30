@@ -2,6 +2,7 @@
 // by real programs, changed like any other files.
 
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -170,6 +171,41 @@ describe('root filesystem images', () => {
           box.shutdown();
         }
       }
+    });
+
+    it('asks at once for the files an image leads with, when the first read cut them off; the other files wait to be opened', async () => {
+      // A file of 600 KiB that nobody wrote a reader for, first in the data: the first read holds only the start of it.
+      const lead = new Uint8Array(randomBytes(600 * 1024));
+      const entries = [
+        { path: '/lead/small.txt', data: 'small\n' },
+        { path: '/lead/big.bin', data: lead },
+        { path: '/later/other.txt', data: 'other\n' },
+      ];
+      const requests = async (first: string[] | undefined): Promise<string[]> => {
+        writeFileSync(join(dir, 'led.h5img'), buildImage({ entries, mtime: 1_700_000_000_000, first }).image);
+        log.length = 0;
+        const { box } = bootH5Box();
+        try {
+          await box.mountImage(urlOf(ranged).replace('rootfs.h5img', 'led.h5img'));
+          // Nothing is opened: what is asked for beyond the first read, is asked for by the mount.
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          const asked = log.map((e) => e.range!);
+          assert.equal(Buffer.compare(await box.readFile('/lead/big.bin'), lead), 0);
+          assert.equal(await box.readFile('/lead/small.txt', 'utf-8'), 'small\n');
+          return [...asked, '|', ...log.slice(asked.length).map((e) => e.range!)];
+        } finally {
+          box.shutdown();
+        }
+      };
+      const head = `bytes=0-${HEAD_PROBE - 1}`;
+      const led = await requests(['/lead']);
+      assert.equal(led[0], head);
+      assert.equal(led.indexOf('|'), 2, `the first read, and one request for the rest of what leads: ${JSON.stringify(led)}`);
+      assert.equal(led.length, 3, 'reading the files that lead asks for nothing more');
+      // Without `first` nothing is asked for before a file is opened.
+      const plain = await requests(undefined);
+      assert.deepEqual([plain[0], plain[1]], [head, '|']);
+      assert.ok(plain.length > 2);
     });
 
     it('falls back to one full download when the server ignores Range', async () => {

@@ -69,6 +69,10 @@ await box.run('/bin/sh', [], { terminal: term, cwd: '/root' });
   `dist/` 放在带版本号的路径下、发长缓存（`immutable`），第二次访问就不用逐个重新验证；`portal.sw.js` 与镜像不要这样缓存（镜像同一地址换内容时，启动要向服务器核对头和索引）。
   启动的体积与耗时见 [`docs/status.md`](docs/status.md) 的“嵌入方启动成本”。
 - 站点的 Content-Security-Policy 如果不允许 `blob:` worker，给 `boot()` 传 `cacheWorkerScript: false`。
+- 页面要把 box 的显示接上来（`box.display.attach()`）时，给 `boot()` 传 `preload: 'display'`（桌面用 `'desktop'`）：
+  启动的同时就去要显示的脚本（`display.js`、`screen.js`，桌面再加 `shell.js`、`desktop.js`）和画师的 Worker，`attach()` 时不用再一个等一个。
+  它只是提示，什么都不启用，失败不算错。页面的 `<head>` 里再给 `screen.js`、`shell.js`、`desktop.js` 各加一行
+  `<link rel="modulepreload" href="dist/screen.js">`，这三个就和页面自己的脚本一起请求（[`demo/index.html`](demo/index.html)）。
 - 完整示例见 [`demo/desktop.ts`](demo/desktop.ts)（桌面，只用公开接口）与 [`demo/main.ts`](demo/main.ts)（开发者视图）；Node 里的用法见 [`src/node/index.ts`](src/node/index.ts)。
 
 ## 浏览器与安全

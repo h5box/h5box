@@ -194,7 +194,17 @@ function boot(msg: BootMessage): void {
     // The display's module, next to the process worker's script (scripts/build.mjs: an IIFE that sets h5boxDisplay).
     const displayUrl = new URL('display.js', msg.processWorkerUrl).href;
     platform.loadDisplay = async () => {
-      importScripts(displayUrl);
+      const copy = msg.displaySource === undefined ? displayUrl : workerScriptUrl(displayUrl, msg.displaySource);
+      try {
+        importScripts(copy);
+      } catch (err) {
+        // A Content-Security-Policy that has no blob: in script-src: from where it is.
+        if (copy === displayUrl) throw err;
+        importScripts(displayUrl);
+      } finally {
+        if (copy !== displayUrl) URL.revokeObjectURL(copy);
+        msg.displaySource = undefined;
+      }
       return (self as unknown as { h5boxDisplay: Awaited<ReturnType<NonNullable<Platform['loadDisplay']>>> }).h5boxDisplay;
     };
     // Its session bus, next to it too (an IIFE that sets h5boxBus), when a process first connects to the bus.

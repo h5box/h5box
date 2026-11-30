@@ -24,6 +24,7 @@ import type { HostCommands } from './api/hostcmd.ts';
 import type { LiteBox } from './lite/box.ts';
 import type { LiteBootMessage } from './lite/protocol.ts';
 import type { MountedImage } from './kernel/fs/imagefs.ts';
+import { prefetchImageHead, type ImageFirst } from './shared/image-head.ts';
 import { sha256Option } from './shared/sha256.ts';
 
 export { H5Box, Terminal, Process, BinaryFile, TextFile } from './api/h5box.ts';
@@ -303,6 +304,17 @@ export interface BootOptions {
   maxCommandCalls?: number;
   // --- host commands (end) ---
   /**
+   * A hint that this box's display will be shown on this page (box.display.attach()): the scripts that need and the
+   * painter's worker are requested while the box starts, so that the screen is up a few round trips sooner.
+   * 'display': display.js (the kernel's side, which the first program that draws needs) and screen.js with the painter;
+   * 'desktop': also shell.js and desktop.js, for attach(el, { desktop: true }). It enables and attaches nothing,
+   * and a script that cannot be loaded is no error here (attach() is the one that says so). Ignored by a lite box and under Node.
+   * display.js is handed to the kernel as a blob: URL, as process.worker.js is (`cacheWorkerScript`; a box in a frame
+   * always); a page may also list screen.js, shell.js and desktop.js in <link rel="modulepreload"> in its head, which
+   * is a round trip sooner still (README.md, "在页面里使用").
+   */
+  preload?: 'display' | 'desktop';
+  /**
    * What to do where the box cannot run for want of shared memory (where
    * boot() would reject with EOPNOTSUPP): 'lite' gives a lite box instead
    * (LiteBox, `mode` 'lite'; docs/lite.md): a bash emulated in JavaScript over
@@ -400,19 +412,23 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
   let link: WorkerLink;
   let portals: PortalHost | undefined;
   let screens: ScreenHost;
+  /** Per image: what the page read of it already (a box in a frame reads its images there). */
+  let firsts: (Promise<ImageFirst | null> | null)[] = [];
   if (options.frame) {
     const frame = typeof options.frame === 'object' && 'url' in options.frame ? options.frame : { url: options.frame };
     const connect = (frame.connect ?? []).map((u) => new URL(String(u), location.href).href);
-    const { hostname, trace, jsExecutables, workerReuse, fileLeases, memory, limits, audit, webcodecs, fallback } = options;
-    ({ link, portals, screens } = await openFrame(frame, { hostname, trace, network, jsExecutables, workerReuse, fileLeases, memory, limits, audit, webcodecs, connect, fallback }));
+    const { hostname, trace, jsExecutables, workerReuse, fileLeases, memory, limits, audit, webcodecs, fallback, preload } = options;
+    ({ link, portals, screens } = await openFrame(frame, { hostname, trace, network, jsExecutables, workerReuse, fileLeases, memory, limits, audit, webcodecs, connect, fallback, preload }));
   } else {
+    // The images' first requests go out with the kernel's worker, which would make them once it had started (docs/images.md).
+    firsts = images.map(({ image, sha256 }) => (typeof image === 'string' || image instanceof URL ? prefetchImageHead(new URL(String(image), location.href).href, sha256) : null));
     const script = new URL('kernel.worker.js', base);
     const worker = new Worker(script, { name: 'h5box-kernel' });
     link = new WorkerLink(worker, bootMessage(new URL('process.worker.js', base), network, options), () => worker.terminate());
     // A script that did not load is a plain Event: the boot then says which script it was. One that ran and threw is an ErrorEvent.
     worker.onerror = (ev: Event) =>
       link.fail(ev instanceof ErrorEvent ? ev.message || 'it threw an error with no message' : `could not load ${script.href}`);
-    screens = pageScreens(link, base);
+    screens = pageScreens(link, base, options.preload);
     playAudio(link, base); // sound
   }
   const onRequest = options.network?.onRequest;
@@ -436,7 +452,7 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
   };
   const box = new H5Box(link, portals, cloneOf, !!options.audit, screens);
   try {
-    for (const { image, sha256 } of images) await box.mountImage(image, { sha256: sha256 ?? undefined });
+    for (const [i, { image, sha256 }] of images.entries()) await box.mountImageFirst(image, sha256, await firsts[i]);
     // --- host commands (begin) ---
     if (options.maxCommandCalls !== undefined) await link.call('hostCommandMaxCalls', options.maxCommandCalls);
     // Over the images' files: before anything runs in the box.
@@ -451,10 +467,17 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
 
 /** Built while the kernel worker loads, so that fetching the process script costs no extra round trip. */
 async function bootMessage(processUrl: URL, network: BootMessage['network'], options: BootOptions): Promise<BootMessage> {
+  const copy = options.cacheWorkerScript !== false;
+  const [processWorkerSource, displaySource] = await Promise.all([
+    copy ? fetchScript(processUrl) : undefined,
+    // The kernel loads it with the first program that draws; asked for now, that costs no round trip then.
+    copy && options.preload ? fetchScript(new URL('display.js', processUrl)) : undefined,
+  ]);
   return {
     type: 'boot',
     processWorkerUrl: processUrl.href,
-    processWorkerSource: options.cacheWorkerScript === false ? undefined : await fetchScript(processUrl),
+    processWorkerSource,
+    displaySource,
     hostname: options.hostname,
     trace: options.trace,
     stats: options.stats,

@@ -117,17 +117,25 @@ const b3 = await box.clone({ hostname: 'worker-2' });              // 同样的�
 
 **给了摘要时**（`boot({ rootfs, rootfsSha256, snapshot, snapshotSha256 })`、`box.mountImage(image, { sha256 })`，Node 下 `mountImage(kernel, bytes, { sha256 })`）：
 
-- 头和索引（每次从服务器来，见下面“没给摘要时”）先算摘要再用，对不上 `mountImage()`（因而 `boot()`）以 `EIO` 失败，消息里有实际值和期望值：`EIO: <url>: the SHA-256 of the image's header and index is <实际>, not <期望> as given`。
+- 头和索引先算摘要再用，对不上 `mountImage()`（因而 `boot()`）以 `EIO` 失败，消息里有实际值和期望值：`EIO: <url>: the SHA-256 of the image's header and index is <实际>, not <期望> as given`。
+  它们第一次从服务器来（见下面“没给摘要时”）；读到、核对过之后，按摘要存进 Cache API（键 `/.h5box-image/pinned/<摘要>?<URL>`，正文就是头加索引，别的什么也不带）。
+  下次挂载先取它：正文的 SHA-256 等于摘要才用，这时**不为头发请求**（`boot()` 在页面一侧也先看一眼有没有，有就不预取）；对不上（别的镜像的头、改了一个字节、截短）丢掉、照旧向服务器要、要到的再存回。
+  同源的 JS 写得到这条记录，所以除了由摘要钉住的正文什么都不存、不认：文件的长度取头里记的（摘要管着头），记录上另带的东西不看。
+  这个 URL 上的镜像换了（记“块是哪个镜像的”那一条变了）时，别的摘要名下存的头与旧的块一起删掉。
+  服务器上的镜像换了而摘要没换：从缓存启动时头不再问服务器，第一次读块时才发现——文件长度与头里记的不同是 `EIO: <url> changed on the server; reload`
+  （与运行中文件被换掉同一条检查），长度碰巧相同是那一块 `image chunk N is corrupt`；不是挂载时的两个摘要。
 - 每一块用之前按索引里的 SHA-256 核对：缓存里的对不上就丢掉、从源取（内核日志记第一块）；源来的对不上，那次读 `EIO: image chunk N is corrupt`（同以前 CRC 的做法），box 照常运行。
 - 镜像是版本 1、2（块只有 CRC-32）就拒绝：`EINVAL: … the image is of version 1, whose chunks have no SHA-256: a SHA-256 cannot pin it; write it again …`，哪怕给的正是它的头和索引的摘要。层的下层是版本 1、2 也拒绝（`EINVAL: the snapshot is pinned by its SHA-256, but image <id> below it is of version 1, whose chunks have none`）。
 - 摘要是 64 个十六进制数字，大小写都收；别的（短了、多了空白或换行、`sha256-…` 写法、不是字符串）`EINVAL`，什么也不读。`boot()` 在起 box 之前就查，`rootfsSha256` 没有 `rootfs`（`snapshotSha256` 没有 `snapshot`）也是 `EINVAL`。
 - `box.clone()` 按原来的摘要再挂同样的镜像；`ImageInfo` 带 `version` 和 `sha256`（读到的头和索引的摘要）。
 
-**没给摘要时**：版本 3 照样按 SHA-256 核对每一块，头里的 4 字节核对索引。头和索引不放进 Cache API，每次打开都向服务器要（`HttpSource.revalidate`：`fetch(…, { cache: 'no-cache' })`），服务器说没变（304）时由浏览器的 HTTP 缓存给出上次收到的那份。同源的脚本写得到 Cache API，写不进 HTTP 缓存，所以缓存里怎么改，box 跑的都是服务器上的镜像（单元测试与浏览器步骤 `12-image-integrity` 实测：缓存里放上另一个镜像的头、索引与块，`X-Image-Id` 写成它的，ETag 照旧，读到的仍是原样，Chromium 里服务器只回一个 304）。块仍在 Cache API 里，按这样读到的索引逐块核对；缓存里另记一条“这个 URL 的块是哪个镜像的”（`/.h5box-image/head?<URL>`，空正文，`X-Image-Id`），镜像换了版本时据此删掉旧块，被改了只会多删、多读。这时信的是服务器：服务器上的镜像换了，box 就跑新的。
+**没给摘要时**：版本 3 照样按 SHA-256 核对每一块，头里的 4 字节核对索引。头和索引不放进 Cache API，每次打开都向服务器要（`HttpSource.revalidate`：`fetch(…, { cache: 'no-cache' })`；
+`boot()` 在起内核 Worker 的同时由页面发这个请求，把 206 的字节、`ETag`、`Content-Range` 随挂载交给内核，内核当作自己第一次读的结果、核对一条不少，有任何不对就丢掉自己再读；
+不是 206 或失败时页面不交，内核自己读，请求与以前一样；用 frame 时镜像在 frame 里读，页面不预取），服务器说没变（304）时由浏览器的 HTTP 缓存给出上次收到的那份。同源的脚本写得到 Cache API，写不进 HTTP 缓存，所以缓存里怎么改，box 跑的都是服务器上的镜像（单元测试与浏览器步骤 `12-image-integrity` 实测：缓存里放上另一个镜像的头、索引与块，`X-Image-Id` 写成它的，ETag 照旧，读到的仍是原样，Chromium 里服务器只回一个 304）。块仍在 Cache API 里，按这样读到的索引逐块核对；缓存里另记一条“这个 URL 的块是哪个镜像的”（`/.h5box-image/head?<URL>`，空正文，`X-Image-Id`），镜像换了版本时据此删掉旧块，被改了只会多删、多读。这时信的是服务器：服务器上的镜像换了，box 就跑新的。
 
 剩下的（推出来的标“推断”）：
 
-- **Firefox、WebKit**：Firefox 只有 `bytes=0-` 这样的 Range 走 HTTP 缓存，WebKit 的 NetworkCache 不存 Range 响应（读的源码），所以那里每次启动重新下载第一次读的 256 KiB，代价是下表“每次从服务器读”一栏。Firefox 实测如此：工作站的 Firefox 155 上重载时头和索引重新下载（206，262 144 字节；11-27 门槛 2da3268 的 `run.mjs` 重载一步）；WebKit 没实测。对错不受影响。
+- **Firefox、WebKit**：Firefox 只有 `bytes=0-` 这样的 Range 走 HTTP 缓存，WebKit 的 NetworkCache 不存 Range 响应（读的源码），所以那里每次启动重新下载第一次读的 256 KiB，代价是下表“每次从服务器读”一栏；给了摘要的嵌入方不付这笔（头在 Cache API 里，上面“给了摘要时”）。Firefox 实测如此：工作站的 Firefox 155 上重载时头和索引重新下载（206，262 144 字节；11-27 门槛 2da3268 的 `run.mjs` 重载一步）；WebKit 没实测。对错不受影响。
 - **版本 1、2 的镜像**：块只有 CRC-32，缓存里的块照样换得掉（上表那行），重新写成版本 3 才堵上。
 - **删掉、塞满缓存**：只是多读，是拒绝服务，换不掉镜像。
 - **这个源上的 SW**：脚本只能是服务器上的（推荐的部署里只有 `portal.sw.js`），它只接 Portal 的地址和 Portal 里的文档、Worker 的请求，镜像的请求原样交给网络，同样经 HTTP 缓存。推断还有一条：SW 重启后从 Cache `h5box-portal-clients`（同源写得到）读回客户端表，写进内核 Worker 的客户端 id，镜像的请求就会被转给某个 box 的端口；这个 id 是浏览器随机给的，页面拿不到。给了摘要，这条也以 `EIO` 失败。
@@ -148,6 +156,8 @@ const b3 = await box.clone({ hostname: 'worker-2' });              // 同样的�
 | 某一块的字节变了（服务器上） | 读到那块时：块表里的 SHA-256 | 那次读 `EIO: image chunk N is corrupt`；box 照常启动，别的文件照常读 |
 | 缓存里的一块被改、CRC-32 补齐（补 4 个字节） | 读到那块时 | 版本 3：丢掉、从源重取那一块（一个 256 KiB 的 Range），读到的是原样；版本 1、2：照收，程序读到被改的字节 |
 | 缓存里改成另一个镜像：原来存头和索引的地方放上它的（ETag 照旧）、`X-Image-Id` 写成它的、它的块放进去 | 不用发现：头和索引不从缓存读 | 给没给摘要，读到的都是服务器上的镜像；另一个镜像的块随后删掉，缓存里被换的块按 SHA-256 发现、重取 |
+| 给了摘要：缓存里按摘要存的头被换成别的镜像的、改了一个字节、截短 | 挂载时：算出的 SHA-256 不是摘要 | 丢掉，向服务器要，读到的存回；`boot()` 与挂载照常成功 |
+| 给了摘要：缓存里那条记录另带了别的（响应头里写上长度、ETag 之类） | 不用发现：只认正文 | 照常从缓存打开，读到的是钉住的镜像 |
 | 服务器上的镜像不是钉住的那个 | 给了摘要：打开时 | `EIO: <url>: the SHA-256 of the image's header and index is <实际>, not <期望> as given`，`boot()` 失败 |
 | 给了摘要，镜像（或层的下层）是版本 1、2 | 打开时 | `EINVAL`：摘要钉不住只有 CRC 的块 |
 | box 运行中服务器上的文件被换掉 | 下一次请求：每个响应核对 ETag 与总长 | `EIO: <url> changed on the server; reload` |

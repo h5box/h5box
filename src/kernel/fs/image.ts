@@ -54,7 +54,10 @@
 
 import { S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG } from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
+import { HEAD_PROBE, IMAGE_CACHE_PATH, pinnedHeadKey, type ImageFirst } from '../../shared/image-head.ts';
 import { sha256, sha256Hex, sha256Option } from '../../shared/sha256.ts';
+
+export { HEAD_PROBE };
 
 export const IMAGE_MAGIC = Uint8Array.of(0x89, 0x68, 0x35, 0x69, 0x6d, 0x67, 0x0d, 0x0a);
 /** The version written, plain images and layers alike: chunks pinned by SHA-256. */
@@ -64,16 +67,10 @@ const OLD_IMAGE_VERSION = 1;
 const OLD_LAYER_VERSION = 2;
 export const HEADER_SIZE = 48;
 export const DEFAULT_CHUNK_SIZE = 256 * 1024;
-/**
- * What the first request of an image asks for: the header and the whole index, unless the index is
- * longer (then one more request brings the rest). One chunk: the demo's index is about 90 KiB, and what
- * follows it is the start of the first files (/bin: the shell), which a boot reads next anyway.
- */
-export const HEAD_PROBE = DEFAULT_CHUNK_SIZE;
 /** Decompressed chunks kept in memory, by default. */
 const DEFAULT_MEMORY_BUDGET = 16 * 1024 * 1024;
 /** Where cache keys live, under the image's origin; nothing is ever fetched from there. */
-const CACHE_PATH = '/.h5box-image/';
+const CACHE_PATH = IMAGE_CACHE_PATH;
 
 export interface ImageHeader {
   /** Checks the stored index: the first 4 bytes of its SHA-256 (version 3), its CRC-32 (version 2), 0 (version 1). */
@@ -144,6 +141,11 @@ export interface ImageIndex {
    * plain entries in it (no whiteouts, no contents below).
    */
   local?: Record<string, ImageEntry>;
+  /**
+   * The first `warm` bytes of the content stream are what a boot reads (tools/mkimage.mjs `first`): once the image is
+   * open, the kernel asks for the chunks the first read did not bring, without waiting for a file in them to be opened.
+   */
+  warm?: number;
 }
 
 /** Persistent storage for parts of images: a Cache API cache. */
@@ -268,6 +270,7 @@ function checkIndex(raw: unknown, dataLength: number, version: number): ImageInd
     stored += c[0];
   });
   if (stored !== dataLength) throw corrupt('chunks do not fill the data region');
+  if (index.warm !== undefined && (!isUint(index.warm) || index.warm > size)) throw corrupt('bad warm length');
 
   const links = new Set<number>();
   /** `plain`: the layer-only kinds of entry are not allowed (`local` trees). */
@@ -511,24 +514,37 @@ export class HttpSource implements ImageSource {
   private async fetchRange(offset: number, length: number, cache: RequestCache): Promise<Uint8Array> {
     if (this.whole) return this.whole.subarray(offset, offset + length);
     const { res, body } = await this.request({ Range: `bytes=${offset}-${offset + length - 1}` }, cache);
-    const etag = res.headers.get('ETag');
+    return this.accept(offset, length, res.status, res.headers.get('ETag'), res.headers.get('Content-Range'), body);
+  }
+
+  /**
+   * Takes the page's answer to the first request (prefetchImageHead: a 206 for bytes 0 to HEAD_PROBE - 1) as the
+   * answer to revalidate(0, HEAD_PROBE), judged by the same checks; throws, with nothing taken, where those would.
+   */
+  adopt(first: ImageFirst): Uint8Array {
+    return this.accept(0, HEAD_PROBE, 206, first.etag, first.range, first.bytes);
+  }
+
+  /** A response to a request for [offset, offset + length), judged: its bytes for the request, or what is wrong with it (then nothing of it is kept). */
+  private accept(offset: number, length: number, status: number, etag: string | null, contentRange: string | null, body: Uint8Array): Uint8Array {
     if (this.etag && etag && etag !== this.etag) throw new KError(E.IO, `${this.url} changed on the server; reload`);
-    this.etag ??= etag;
-    if (res.status === 200) {
-      this.bytes += body.length;
+    if (status === 200) {
       if (this.size !== null && body.length !== this.size) throw new KError(E.IO, `${this.url} changed on the server; reload`);
+      this.etag ??= etag;
+      this.bytes += body.length;
       this.size = body.length;
       this.whole = body;
       return body.subarray(offset, offset + length);
     }
-    if (res.status !== 206) throw new KError(E.IO, `cannot fetch ${this.url}: HTTP ${res.status}`);
-    const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(res.headers.get('Content-Range') ?? '');
+    if (status !== 206) throw new KError(E.IO, `cannot fetch ${this.url}: HTTP ${status}`);
+    const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(contentRange ?? '');
     if (!range || Number(range[1]) !== offset) throw new KError(E.IO, `${this.url}: unexpected Content-Range`);
     const total = Number(range[3]);
     if (this.size !== null && total !== this.size) throw new KError(E.IO, `${this.url} changed on the server; reload`);
+    if (body.length !== Number(range[2]) - offset + 1) throw new KError(E.IO, `${this.url}: short response`);
+    this.etag ??= etag;
     this.size = total;
     this.bytes += body.length;
-    if (body.length !== Number(range[2]) - offset + 1) throw new KError(E.IO, `${this.url}: short response`);
     return body;
   }
 }
@@ -785,6 +801,8 @@ export interface OpenedImage {
   /** A layer: the directories kept in memory under storages it saved (ImageIndex.local). */
   local: Record<string, ImageEntry> | null;
   reader: ImageReader;
+  /** Bytes at the start of the content stream that a boot reads (ImageIndex.warm); 0: none. */
+  warm: number;
   version: number;
   /** The image's digest: the SHA-256 of its header and stored index, as read (hex). */
   sha256: string;
@@ -799,6 +817,8 @@ export interface OpenOptions extends ReaderOptions {
   sha256?: string | null;
   /** Aborts once the box stops: a request of an image on a web server is not tried again then (HttpSource). */
   signal?: AbortSignal;
+  /** An image on a web server: the page's answer to the first request, which stands for it when it passes the checks of one (openImageUrl). */
+  first?: ImageFirst;
 }
 
 /** The digest an image must have, if one is given (lowercase); EINVAL if what is given is not a SHA-256. */
@@ -813,8 +833,8 @@ function expectedDigest(options: OpenOptions): string | null {
  * Header and index of an image (one read, two when the index is large), and
  * whatever the first read brought of the data region.
  */
-async function readHead(read: ImageSource['read']): Promise<{ head: Uint8Array; prefix: Uint8Array }> {
-  const first = await read(0, HEAD_PROBE);
+async function readHead(read: ImageSource['read'], given?: Uint8Array): Promise<{ head: Uint8Array; prefix: Uint8Array }> {
+  const first = given ?? (await read(0, HEAD_PROBE));
   const header = decodeHeader(first);
   const end = header.indexOffset + header.indexLength;
   if (first.length >= end) return { head: first.subarray(0, end), prefix: first.subarray(header.dataOffset) };
@@ -869,6 +889,7 @@ async function decodeHead(
     lowerSha256: index.lowerSha256 ?? null,
     local: index.local ?? null,
     reader,
+    warm: index.warm ?? 0,
     version: header.version,
     sha256: digest,
   };
@@ -887,32 +908,89 @@ export async function openImage(source: ImageSource, options: OpenOptions = {}):
  * and no script of the origin can write it. With a cache (the Cache API, which every script of the origin
  * can write), the chunks read are kept there under the image's id, each checked against the index as it is
  * read; when the image at `url` changes, those of the version before go.
+ *
+ * With a digest (`sha256`) and a cache, the header and index are kept there too, under the digest: the next open
+ * takes them from the cache and asks the server for nothing, once their SHA-256 is the digest (what the cache holds
+ * is the embedder's to trust no more than any script of the origin: it is not used before that, and nothing is
+ * kept with it that is not under the digest). The file's length is its header's, so that a chunk read from a server
+ * whose file is another one fails as a file that changed (HttpSource), or, of the same length, by its own SHA-256.
  */
 export async function openImageUrl(url: string, options: OpenOptions = {}): Promise<OpenedImage> {
+  const { first, ...own } = options;
+  const sha = expectedDigest(own);
+  if (sha !== null && own.cache) {
+    const kept = await openKept(url, sha, own);
+    if (kept) return kept;
+  }
+  // The page's answer to the first request (prefetchImageHead), if it made it: judged as the kernel's own would be.
+  // One that does not pass, or whose image then does not open, is as good as none: the kernel reads the image itself.
+  if (first) {
+    try {
+      const source = new HttpSource(url, own.signal);
+      return await openImageAt(url, source, own, source.adopt(first));
+    } catch {
+      // Below.
+    }
+  }
+  return openImageAt(url, new HttpSource(url, own.signal), own);
+}
+
+/** The image from the header and index the cache keeps under its digest, or null (and they go) when they are not what the digest says. */
+async function openKept(url: string, sha: string, options: OpenOptions): Promise<OpenedImage | null> {
+  const cache = options.cache!;
+  const key = pinnedHeadKey(url, sha);
+  const res = await cache.match(key).catch(() => undefined);
+  if (!res) return null;
+  try {
+    const head = new Uint8Array(await res.arrayBuffer());
+    const header = decodeHeader(head);
+    const source = new HttpSource(url, options.signal);
+    source.size = header.dataOffset + header.dataLength;
+    const image = await decodeHead(source, head, { ...options, cacheBase: url }, sha, url);
+    await noteImage(cache, url, image, sha);
+    return image;
+  } catch {
+    cache.delete(key).catch(() => {});
+    return null;
+  }
+}
+
+async function openImageAt(url: string, source: HttpSource, options: OpenOptions, first?: Uint8Array): Promise<OpenedImage> {
   const sha = expectedDigest(options);
   const cache = options.cache ?? null;
-  const source = new HttpSource(url, options.signal);
-  const { head, prefix } = await readHead((offset, length) => source.revalidate(offset, length));
+  const { head, prefix } = await readHead((offset, length) => source.revalidate(offset, length), first);
   const image = await decodeHead(source, head, { ...options, cache, cacheBase: url }, sha, url, prefix);
   if (cache) {
-    // Which image the chunks under `url` are of: what to drop when it changes (anyone on the origin can change the note: then chunks go that are read again).
-    const key = new URL(`${CACHE_PATH}head?${encodeURIComponent(url)}`, url).href;
-    const id = image.reader.id;
-    const old = (await cache.match(key).catch(() => undefined))?.headers.get('X-Image-Id');
-    if (old !== id) {
-      cache.put(key, new Response(null, { headers: { 'X-Image-Id': id } })).catch(() => {});
-      if (old) void dropChunks(cache, url, old);
-    }
+    await noteImage(cache, url, image, sha);
+    if (sha !== null) cache.put(pinnedHeadKey(url, sha), new Response(head.slice())).catch(() => {});
   }
   return image;
 }
 
-async function dropChunks(cache: ImageCache, base: string, id: string): Promise<void> {
+/**
+ * Which image the chunks under `url` are of: what to drop when it changes (anyone on the origin can change the note:
+ * then chunks go that are read again), and with them the headers and indexes kept for `url` under other digests than `sha`.
+ */
+async function noteImage(cache: ImageCache, url: string, image: OpenedImage, sha: string | null): Promise<void> {
+  const key = new URL(`${CACHE_PATH}head?${encodeURIComponent(url)}`, url).href;
+  const id = image.reader.id;
+  const old = (await cache.match(key).catch(() => undefined))?.headers.get('X-Image-Id');
+  if (old !== id) {
+    cache.put(key, new Response(null, { headers: { 'X-Image-Id': id } })).catch(() => {});
+    if (old) void dropOld(cache, url, old, sha);
+  }
+}
+
+/** Drops what the cache keeps of the image that was at `base` before: the chunks under `id`, and what pinnedHeadKey() names for other digests than `sha`. */
+async function dropOld(cache: ImageCache, base: string, id: string, sha: string | null): Promise<void> {
   // The id comes from the cache: a key of anything else would make a prefix of other keys.
-  if (!/^[0-9a-f]{16,64}$/.test(id)) return;
-  const prefix = new URL(`${CACHE_PATH}${id}/`, base).href;
+  const chunks = /^[0-9a-f]{16,64}$/.test(id) ? new URL(`${CACHE_PATH}${id}/`, base).href : null;
+  const heads = new URL(`${CACHE_PATH}pinned/`, base).href;
+  const of = `?${encodeURIComponent(base)}`;
+  const kept = sha === null ? null : pinnedHeadKey(base, sha);
+  const old = (key: string): boolean => (chunks !== null && key.startsWith(chunks)) || (key.startsWith(heads) && key.endsWith(of) && key !== kept);
   try {
-    for (const req of await cache.keys()) if (req.url.startsWith(prefix)) await cache.delete(req);
+    for (const req of await cache.keys()) if (old(req.url)) await cache.delete(req);
   } catch {
     // Best effort.
   }

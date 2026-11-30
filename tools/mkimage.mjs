@@ -100,7 +100,7 @@ const sha256 = (bytes) => crypto.createHash('sha256').update(bytes);
  * { image, id, sha256 (its digest), entries, files, size (file contents), stored (contents after dedup), chunks }.
  * Its chunks are deflated at zlib's `level` (9; 0 stores them as they are: quick, for an image looked into once).
  */
-export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime = 0, level = 9 } = {}) {
+export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime = 0, level = 9, first = [] } = {}) {
   if (!Number.isSafeInteger(chunkSize) || chunkSize < 4096) throw new Error(`bad chunk size ${chunkSize}`);
 
   // 1. The tree. A directory maps names to directories or inodes; hard links share an inode.
@@ -168,29 +168,37 @@ export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime
   const offsets = new Map(); // content hash -> offset: identical files are stored once
   let size = 0;
   let total = 0;
+  const place = (node) => {
+    if (node.type !== 'file' || node.offset !== undefined) return;
+    const data =
+      node.source !== undefined
+        ? fs.readFileSync(node.source)
+        : typeof node.data === 'string'
+          ? Buffer.from(node.data)
+          : Buffer.from(node.data.buffer, node.data.byteOffset, node.data.byteLength);
+    node.size = data.length;
+    total += data.length;
+    const hash = crypto.createHash('sha256').update(data).digest('hex');
+    if (!offsets.has(hash)) {
+      offsets.set(hash, size);
+      parts.push(data);
+      size += data.length;
+    }
+    node.offset = offsets.get(hash);
+  };
   const layOut = (dir) => {
     const names = sorted(dir);
-    for (const name of names) {
-      const node = dir.children.get(name);
-      if (node.type !== 'file' || node.offset !== undefined) continue;
-      const data =
-        node.source !== undefined
-          ? fs.readFileSync(node.source)
-          : typeof node.data === 'string'
-            ? Buffer.from(node.data)
-            : Buffer.from(node.data.buffer, node.data.byteOffset, node.data.byteLength);
-      node.size = data.length;
-      total += data.length;
-      const hash = crypto.createHash('sha256').update(data).digest('hex');
-      if (!offsets.has(hash)) {
-        offsets.set(hash, size);
-        parts.push(data);
-        size += data.length;
-      }
-      node.offset = offsets.get(hash);
-    }
+    for (const name of names) place(dir.children.get(name));
     for (const name of names) if (dir.children.get(name).type === 'dir') layOut(dir.children.get(name));
   };
+  // `first`: these paths lead the stream, in this order (a directory: laid out as below); what they take is `warm`.
+  for (const f of first) {
+    const node = lookup(normalize(f));
+    if (!node) throw new Error(`first: ${f} is not in the image`);
+    if (node.type === 'dir') layOut(node);
+    else place(node);
+  }
+  const warm = size;
   layOut(root);
 
   // 3. Chunks: each deflated on its own, or stored as is when that is not smaller.
@@ -248,7 +256,7 @@ export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime
     .update(data)
     .digest('hex')
     .slice(0, 32);
-  const index = zlib.deflateRawSync(Buffer.from(JSON.stringify({ id, chunkSize, size, chunks, root: tree })), { level: 9 });
+  const index = zlib.deflateRawSync(Buffer.from(JSON.stringify({ id, chunkSize, size, chunks, root: tree, ...(warm > 0 && { warm }) })), { level: 9 });
 
   const header = encodeHeader({
     indexCheck: sha256(index).digest().readUInt32LE(0),

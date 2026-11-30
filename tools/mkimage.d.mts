@@ -24,6 +24,12 @@ export interface BuildOptions {
   mtime?: number;
   /** zlib's deflate level for the chunks, 0–9 (default 9); 0 stores them as they are, quick for an image looked into once. */
   level?: number;
+  /**
+   * Absolute paths (a file, or a directory with what it holds, laid out as the tree would) that lead the data, in this
+   * order, the rest following in the tree's order: what a boot reads, which the first read of the image then brings
+   * with its index (the index's `warm` says how much; the kernel asks for what that read cut off at once). Throws on a path the image does not have.
+   */
+  first?: string[];
 }
 
 export interface ImageFigures {

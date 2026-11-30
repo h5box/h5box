@@ -7,6 +7,7 @@ import type { Screen, ScreenOptions } from '../display/page.ts';
 import type { GpuStart } from '../gpu/protocol.ts';
 import { E } from '../shared/errno.ts';
 import { handedIfBlob } from '../shared/handoff.ts';
+import { loadScreen, preloadModules, ScreenLoad, screenModules } from './display-load.ts';
 import { H5BoxError, type KernelLink, type WorkerLink } from './link.ts';
 
 export type { Capture as DisplayCapture, DisplayInfo, DisplayOptions, InputEvent as DisplayInput, InputOptions as DisplayInputOptions, Operator as DisplayOperator, WindowChange, WindowInfo, WindowState };
@@ -56,9 +57,18 @@ function apiError(err: unknown): unknown {
  * scripts are, when first attached, and starts its painter from display.worker.js there. The kernel's processes
  * that draw with OpenGL ES get their GPU workers (gpu.worker.js there, src/gpu) from this page too, attached or not.
  */
-export function pageScreens(link: WorkerLink, base: URL): ScreenHost {
+export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | 'desktop'): ScreenHost {
   let screen: Screen | null = null;
   let busy = false;
+  // BootOptions.preload: the first attach() finds its scripts and painter asked for already.
+  let ahead: ScreenLoad | null = null;
+  if (preload) {
+    try {
+      ahead = new ScreenLoad(base, preloadModules(preload));
+    } catch {
+      // Only a hint.
+    }
+  }
   const gpus = new Set<Worker>();
   link.onGpu = (port) => {
     const worker = new Worker(new URL('gpu.worker.js', base), { name: 'h5box-gpu' });
@@ -72,13 +82,19 @@ export function pageScreens(link: WorkerLink, base: URL): ScreenHost {
     async attach(container, options) {
       if (screen || busy) throw new H5BoxError('EBUSY: box.display is attached to a page already: detach() first', E.BUSY);
       busy = true;
+      let load: ScreenLoad | undefined;
       try {
-        const url = new URL('screen.js', base).href;
-        const { attachScreen } = (await import(/* @vite-ignore */ url)) as typeof import('../display/page.ts');
-        const worker = (): Worker => new Worker(new URL('display.worker.js', base), { name: 'h5box-display' });
-        screen = await attachScreen(container, (op, ...args) => link.call('display', op, ...args), worker, options);
+        // The scripts and the painter's worker are asked for together (at boot() with `preload`); attachScreen() then finds them there.
+        load = ahead ?? new ScreenLoad(base, screenModules(options));
+        // What `preload` did not name but these options want.
+        if (ahead) loadScreen(base, screenModules(options)).catch(() => {});
+        ahead = null;
+        const { attachScreen } = await load.module;
+        const own = load;
+        screen = await attachScreen(container, (op, ...args) => link.call('display', op, ...args), () => own.takeWorker(), options);
         return screen.info;
       } catch (err) {
+        load?.discard();
         throw apiError(err);
       } finally {
         busy = false;
@@ -92,6 +108,8 @@ export function pageScreens(link: WorkerLink, base: URL): ScreenHost {
     remove() {
       screen?.remove();
       screen = null;
+      ahead?.discard();
+      ahead = null;
       for (const w of gpus) w.terminate();
       gpus.clear();
     },

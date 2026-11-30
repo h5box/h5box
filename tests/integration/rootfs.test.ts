@@ -9,6 +9,7 @@ import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { BytesSource, openImage, type ImageEntry } from '../../src/kernel/fs/image.ts';
 import { MemDir, MemSymlink } from '../../src/kernel/fs/memfs.ts';
 import { bootH5Box, run, type Kernel } from '../../src/node/index.ts';
 import { AMARO_FILE } from '../../src/nodejs/lib.ts';
@@ -432,6 +433,32 @@ describe('an image of some programs (docs/images.md)', () => {
     assert.equal(ok.stderr, `mkrootfs: warning: curl.wasm ${NO_CA}\nmkrootfs: warning: ${NO_SHELL}\n`);
     assert.match(ok.stdout, /^rootfs: \d+ entries, \d+ KiB -> \d+ KiB .*\nsha256 [0-9a-f]{64}\n$/);
     assert.ok(statSync(out).size > 0);
+  });
+
+  it('first: those paths lead the image\'s data (buildRootfs and --first), in the order given; a path the image has not is a warning; the same input gives the same image', async () => {
+    const d = dir({ 'curl.wasm': 'c', 'ca-certificates.crt': 'ca' });
+    const out = (name: string) => join(tmp, name);
+    const info = async (file: string) => {
+      const opened = await openImage(new BytesSource(new Uint8Array(readFileSync(file))));
+      const at = (path: string) => path.split('/').filter(Boolean).reduce((e: ImageEntry, n) => e.c!.find((c) => c.n === n)!, opened.root);
+      return { warm: opened.warm, curl: at('/usr/bin/curl').o, ca: at('/etc/ssl/certs/ca-certificates.crt').o };
+    };
+    const plain = await buildRootfs(out('plain.h5img'), { appsDir: d, programs: ['curl'] });
+    const a = await buildRootfs(out('a.h5img'), { appsDir: d, programs: ['curl'], first: ['/etc/ssl/certs', '/usr/bin/curl/', '/no/such'] });
+    assert.deepEqual(a.warnings.filter((w) => w.startsWith('first')), ['first: /no/such is not in the image']);
+    const led = await info(out('a.h5img'));
+    assert.equal(led.ca, 0);
+    assert.ok(led.curl! > 0 && led.warm === led.curl! + 1, JSON.stringify(led));
+    assert.equal((await info(out('plain.h5img'))).warm, 0);
+    assert.notEqual(a.sha256, plain.sha256);
+    const again = await buildRootfs(out('b.h5img'), { appsDir: d, programs: ['curl'], first: ['/etc/ssl/certs', '/usr/bin/curl/', '/no/such'] });
+    assert.equal(again.sha256, a.sha256);
+    assert.deepEqual(readFileSync(out('b.h5img')), readFileSync(out('a.h5img')));
+    // The command line.
+    const cli = join(import.meta.dirname, '../../tools/mkrootfs.mjs');
+    const r = spawnSync(process.execPath, [cli, out('c.h5img'), '--apps', d, '--programs', 'curl', '--first', '/etc/ssl/certs', '--first', '/usr/bin/curl'], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(await info(out('c.h5img')), led);
   });
 
   it("the image's digest: printed, in the result, found the same by sha256sum; mkimage --check reads the three versions and checks it", async () => {

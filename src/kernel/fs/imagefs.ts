@@ -18,6 +18,7 @@
 
 import { S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK } from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
+import type { ImageFirst } from '../../shared/image-head.ts';
 import type { Kernel } from '../kernel.ts';
 import {
   BlobSource,
@@ -56,6 +57,9 @@ export interface ImageInfo {
   lower?: string[];
 }
 
+/** The most of an image's start that mounting asks for ahead (ImageIndex.warm). */
+const MAX_WARM = 4 << 20;
+
 export interface MountImageOptions {
   /** Keeps the chunks of an image read from a URL across page loads (its header and index are read from the server each time). */
   cache?: ImageCache | null;
@@ -68,6 +72,8 @@ export interface MountImageOptions {
    * version 1 or 2, or a value that is not a SHA-256.
    */
   sha256?: string | null;
+  /** An image from a URL: the page's answer to its first request (prefetchImageHead), which openImageUrl judges. */
+  first?: ImageFirst;
 }
 
 /** An image mounted, as a clone mounts it again: from where, pinned by what digest if any. */
@@ -198,10 +204,10 @@ export async function mountImage(kernel: Kernel, image: ImageSource, options: Mo
   const started = performance.now();
   const open: OpenOptions = { sha256: options.sha256, warn: (message) => kernel.platform.log('warn', message) };
   let opened: OpenedImage;
-  if (typeof image === 'string') opened = await openImageUrl(image, { ...open, cache: options.cache, signal: kernel.stopped });
+  if (typeof image === 'string') opened = await openImageUrl(image, { ...open, cache: options.cache, signal: kernel.stopped, first: options.first });
   else if (image instanceof Uint8Array) opened = await openImage(new BytesSource(image), open);
   else opened = await openImage(new BlobSource(image), open);
-  const { root, reader, lower, lowerSha256, local, version, sha256 } = opened;
+  const { root, reader, lower, lowerSha256, local, version, sha256, warm } = opened;
   // Checked against it: the image is the one given.
   const pinned = options.sha256 ? sha256 : null;
   let images = mounted.get(kernel);
@@ -226,6 +232,8 @@ export async function mountImage(kernel: Kernel, image: ImageSource, options: Mo
     if (!saved) savedLocal.set(kernel, (saved = new Map()));
     for (const [path, entry] of Object.entries(local)) saved.set(path, { entry, reader });
   }
+  // What a boot reads of it lies at its start (mkimage `first`): asked for now, not when a file in it is opened. Nothing waits for it.
+  if (warm > 0) reader.read(0, Math.min(warm, MAX_WARM)).catch(() => {});
   const info: ImageInfo = { id: reader.id, version, sha256, entries, size: reader.size, mountMs: performance.now() - started };
   if (lower) info.lower = lower;
   return info;

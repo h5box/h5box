@@ -8,7 +8,8 @@ import type { ImageInfo, MountedImage } from '../kernel/fs/imagefs.ts';
 import type { ExportInfo, ExportOptions, RestoreInfo, RestoreOptions, SnapshotInfo } from '../kernel/snapshot.ts';
 import type { LazyFileSpec, MountInfo, MountSource, PortService, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
 import type { BoxUsage, GroupLimits, LimitEvent, LimitHit } from '../kernel/limits.ts';
-import { H5BoxError, isH5BoxError, persistHere, type KernelLink } from './link.ts';
+import { H5BoxError, handing, isH5BoxError, persistHere, type KernelLink } from './link.ts';
+import type { ImageFirst } from '../shared/image-head.ts';
 import { BoxAudit } from './audit.ts';
 import { BoxDisplay, type ScreenHost } from './display.ts';
 // --- sound (begin) ---
@@ -940,10 +941,16 @@ export class H5Box {
    * checked too, against damage only (docs/snapshots.md, 格式与完整性).
    */
   mountImage(image: string | URL | Uint8Array | Blob, options: { sha256?: string } = {}): Promise<ImageInfo> {
+    return this.mountImageFirst(image, options.sha256 ?? null);
+  }
+
+  /** @internal mountImage() for boot(): `first` is what the page read of an image from a URL while the kernel started (src/shared/image-head.ts). */
+  mountImageFirst(image: string | URL | Uint8Array | Blob, sha256: string | null, first?: ImageFirst | null): Promise<ImageInfo> {
     const location = (globalThis as { location?: { href: string } }).location;
     const source =
       image instanceof Uint8Array ? image : image instanceof Blob ? handedOver(image) : location ? new URL(String(image), location.href).href : String(image);
-    return this.link.call<ImageInfo>('mountImage', source, options.sha256 ?? null);
+    const given = first && typeof source === 'string' ? handing({ ...first }, [first.bytes.buffer as ArrayBuffer]) : undefined;
+    return this.link.call<ImageInfo>('mountImage', source, sha256, given);
   }
 
   // --- snapshots (docs/snapshots.md) -------------------------------------------------------

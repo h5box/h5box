@@ -8,6 +8,7 @@ import * as A from '../shared/abi.ts';
 import { handleAccess, portAccess, type DirHandleLike } from '../shared/dir-access.ts';
 import { keyedOverlap, type DirOverlap, type KeyedOverlap } from '../shared/dir-overlap.ts';
 import { E, KError } from '../shared/errno.ts';
+import { IMAGE_CACHE, type ImageFirst } from '../shared/image-head.ts';
 import { kcallName, type KStat } from '../shared/kcalls.ts';
 import { blobDriver, type BlobFile } from './fs/blobs.ts';
 import { ExtFile, ExtFs, placeOverlap, storageWorkOf, type ExtDriver, type LocalDirs, type OverlayEntry } from './fs/extfs.ts';
@@ -95,7 +96,6 @@ export interface PortService {
 }
 
 /** Cache API cache holding the header, index and chunks read from filesystem images. */
-const IMAGE_CACHE = 'h5box-images';
 
 // --- external storage (begin) ---
 /**
@@ -1026,13 +1026,14 @@ export class KernelService {
 
   /**
    * Mounts a root filesystem image (or a snapshot over it) from a URL (read in ranges as files are used), a Blob or its bytes;
-   * `sha256`: its digest, which every byte read must trace back to (imagefs.ts, MountImageOptions).
+   * `sha256`: its digest, which every byte read must trace back to (imagefs.ts, MountImageOptions); `first`: for a URL,
+   * what the page has read of it already (boot()).
    */
-  async mountImage(image: ImageSource, sha256: string | null = null): Promise<ImageInfo> {
+  async mountImage(image: ImageSource, sha256: string | null = null, first?: ImageFirst): Promise<ImageInfo> {
     const platform = this.kernel.platform;
     const cache =
       typeof image === 'string' && platform.openCache ? await platform.openCache(IMAGE_CACHE).catch(() => null) : null;
-    return mountImage(this.kernel, image, { cache, sha256 });
+    return mountImage(this.kernel, image, { cache, sha256, first });
   }
 
   // --- external storage (begin) ---

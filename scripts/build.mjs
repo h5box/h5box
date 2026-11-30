@@ -142,6 +142,12 @@ function demoWheels(appsDir) {
 const DESKTOP_APPS = ['foot', 'wordcraft', 'gridcraft', 'fonts-noto-sans-sc'];
 
 /**
+ * What the desktop reads while it comes up: the programs' desktop entries (box.display.apps()) and their icons (attach()). They lead the
+ * image's data (mkrootfs --first), where its first read brings them with the index, instead of two reads of their own after boot().
+ */
+const DESKTOP_FIRST = ['/usr/share/applications', '/usr/share/icons/hicolor'];
+
+/**
  * The programs of the desktop page's image (mkrootfs --programs): what the demo's image has but the graphical examples
  * (a program with a desktop entry), and DESKTOP_APPS that demo/apps has. Null without demo/apps: the toolbox only.
  */
@@ -175,6 +181,7 @@ async function copyAssets() {
   const d = await buildRootfs(path.join(root, 'demo/desktop.h5img'), {
     appsDir: programs ? appsDir : undefined,
     programs: programs ?? undefined,
+    first: programs ? DESKTOP_FIRST : undefined,
     onWarning: (w) => console.warn(`desktop rootfs: warning: ${w}`),
   });
   console.log(`desktop rootfs: ${d.entries} entries, ${(d.size / 1024).toFixed(0)} KiB in a ${(d.bytes / 1024).toFixed(0)} KiB image, sha256 ${d.sha256}`);

@@ -33,7 +33,7 @@
 // and what they need.
 //
 // Usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>] [--extra <dir>:<path>]...
-//                                [--wheels <name,...>]
+//                                [--wheels <name,...>] [--first <path>]...
 //        (--help says more)
 
 import fs from 'node:fs';
@@ -623,12 +623,15 @@ export async function buildRootfs(outFile, options = {}) {
   const onWarning = (w) => (warnings.push(w), options.onWarning?.(w));
   const entries = await rootfsEntries({ ...options, onWarning });
   entries.push(...(await fontCacheEntries(entries, { onWarning })));
-  const imageOpts = options.level === undefined ? { entries, mtime } : { entries, mtime, level: options.level };
+  // Paths that lead the image's data (buildImage's `first`): those it has; a program left out leaves its entry out.
+  const present = (p) => entries.some((e) => e.path === p || e.path.startsWith(`${p}/`));
+  const first = (options.first ?? []).map((p) => p.replace(/\/+$/, '')).filter((p) => present(p) || (onWarning(`first: ${p} is not in the image`), false));
+  const imageOpts = { entries, mtime, ...(options.level !== undefined && { level: options.level }), ...(first.length && { first }) };
   return { ...writeImage(outFile, imageOpts), warnings };
 }
 
 const USAGE = `usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>] [--extra <dir>:<path>]...
-                               [--wheels <name,...>]
+                               [--wheels <name,...>] [--first <path>]...
 
 Writes a root filesystem image for boot({ rootfs }) and h5box --rootfs (docs/images.md), and prints
 its SHA-256, which boot({ rootfsSha256 }) pins it by.
@@ -649,6 +652,11 @@ its SHA-256, which boot({ rootfsSha256 }) pins it by.
                         the root), after the system. Repeatable; a later file replaces what is at its
                         path (a warning where that is the system's), directories merge, those of the
                         system keeping their mode
+  --first <path>        a file of the image, or a directory with what is in it (an absolute path in the
+                        image), which the image keeps at the start of its data, in the order given: what the
+                        first read of the image brings with its header and index, and what the kernel asks for
+                        at once when the first read cut it off (docs/images.md). Repeatable; without it, the
+                        order is the tree's. A path the image does not have is a warning
   -h, --help            this text
 
 Exit status: 0 written (warnings, if any, on stderr), 1 the image cannot be made, 2 wrong usage
@@ -668,6 +676,7 @@ if (import.meta.main) {
         programs: { type: 'string' },
         wheels: { type: 'string' },
         extra: { type: 'string', multiple: true },
+        first: { type: 'string', multiple: true },
         help: { type: 'boolean', short: 'h' },
       },
     });
@@ -700,6 +709,7 @@ if (import.meta.main) {
       programs,
       wheels,
       extra,
+      first: values.first,
       onWarning: (w) => console.error(`mkrootfs: warning: ${w}`),
     });
     console.log(`rootfs: ${info.entries} entries, ${(info.size / 1024).toFixed(0)} KiB -> ${(info.bytes / 1024).toFixed(0)} KiB ${out}\nsha256 ${info.sha256}`);

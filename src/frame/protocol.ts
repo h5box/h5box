@@ -32,6 +32,8 @@ export interface FrameBoot {
   webcodecs?: boolean;
   /** More URLs that programs in the box may connect to (FrameOptions.connect). */
   connect: string[];
+  /** BootOptions.preload: the frame asks for the display's scripts ahead of the embedder's attach(). */
+  preload?: 'display' | 'desktop';
   /** 'lite': without shared memory, the frame starts a lite box's worker instead of refusing (BootOptions.fallback). */
   fallback?: 'lite';
 }

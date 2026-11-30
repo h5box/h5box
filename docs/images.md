@@ -11,7 +11,7 @@
 
 ```sh
 node tools/mkrootfs.mjs <out.h5img> [--apps <目录>] [--programs <名字,…>] [--extra <目录>:<镜像里的路径>]…
-                       [--wheels <名字,…>]
+                       [--wheels <名字,…>] [--first <镜像里的路径>]…
 node tools/mkrootfs.mjs --help
 ```
 
@@ -20,6 +20,7 @@ node tools/mkrootfs.mjs --help
 - `--programs a,b,c`：只挑这几个（连同它们要的文件，见下），不必先拷一个只放了部分程序的目录。要和 `--apps` 一起给。
 - `--wheels numpy,pyyaml`：把这几个 Python 包装进镜像（程序目录的 `wheels/` 里的 wheel），见“Python 包”。要和 `--apps` 一起给。
 - `--extra <目录>:<镜像里的路径>`：自己的文件，可重复，见“放自己的文件”。
+- `--first <镜像里的路径>`：这个文件（或目录连同里面的文件）排在数据区最前，可重复、按给的次序，见“启动要读的排最前”。
 - 退出码：0 写好了（有警告时打在 stderr，`mkrootfs: warning: …`）；1 打不出来（名字不认识、点名的程序缺它离不开的文件，
   stderr 一行说明；Python 包的错误见“Python 包”）；2 用法不对（没有或多于一个输出文件、未知选项、`--programs` 或 `--wheels`
   没有 `--apps`、`--extra` 的目录或路径不对）。
@@ -141,6 +142,22 @@ Portal 预览页）写得到，改了它们，以后起的 box 就会跑被改�
 - 条目的 ID 不叫 `<名>.desktop` 的（反向域名）、要几种尺寸的图标：放进程序的数据包（解在 `/` 的 `.tar.gz`，同 `foot-data.tar.gz`），路径照它们自己的安装。
 - 嵌入方的程序：`--extra` 放到 `/usr/share/applications`、`/usr/share/icons/hicolor/…`；默认的桌面图标放 `/etc/skel/Desktop`（合并进 mkrootfs 放的）。
   不带这几个文件的程序目录打出的镜像与以前逐字节相同。
+
+## 启动要读的排最前
+
+镜像的数据区默认按树的次序排：每个目录先排自己的文件、再排子目录（`/bin` 在最前，所以 `boot()` 的第一次读带回 shell 的开头）。
+第一次读是 256 KiB（`HEAD_PROBE`），头与索引之后剩下的几十到一百多 KiB 随它回来，不再单独请求；启动时要读的文件若排在这一段里，就不为它们
+多一个往返。`--first <路径>`（`buildImage` 与 `buildRootfs` 的 `first: [路径, …]`）把这些路径排到数据区最前，按给的次序，目录按树的次序展开；
+其余仍照树的次序跟在后面，不给时与以前逐字节相同，给了同样的输入也逐字节相同。镜像里没有的路径：`buildImage` 抛错，`mkrootfs`（`buildRootfs`）当警告、略过
+（程序包里没有那个程序时它的条目就不在）。
+
+- 索引里多一个 `warm`：数据区开头这么多字节（`first` 排下的那些）是启动要读的。挂载（`mountImage`）之后，内核对第一次读没带回来的那部分
+  **立即**去要，不等哪个文件被打开，也不拖住 `boot()`；全在第一次读里时没有一个请求。老内核读新镜像照常（不认的键丢掉），只是不提前要。
+- 演示站的桌面镜像（`scripts/build.mjs` 的 `DESKTOP_FIRST`）用 `/usr/share/applications` 与 `/usr/share/icons/hicolor`：桌面启动时 `box.display.apps()`
+  读的桌面条目、`attach()` 时读的图标，共约 4.5 KB（以前是镜像里相隔很远的两块，132,631 B 与 45,343 B，各一个往返，在 `boot()` 完成之后；
+  排最前以后在第一次读里，两个请求没有了）。别的页面照样做：先跑一遍看启动时读了哪些文件（`box.display.apps()` 之后看 `readDirectory`、
+  服务器日志里的 Range），再把它们的路径给 `first`。
+- 快照导出（`exportSnapshot()`）的次序由快照自己定，不受这个影响。
 
 ## 可复现
 

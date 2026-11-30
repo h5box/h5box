@@ -127,6 +127,11 @@ export interface BootMessage {
    * URL again for each one.
    */
   processWorkerSource?: string;
+  /**
+   * The text of display.js (next to the process worker's script), if the page has downloaded it ahead of the
+   * display's first use (BootOptions.preload): the kernel then loads it from a blob: URL, without a request.
+   */
+  displaySource?: string;
   hostname?: string;
   trace?: boolean;
   /** Kernel-call statistics (BootOptions.stats). */
@@ -250,12 +255,23 @@ const SHUTDOWN_GRACE_MS = 300;
 /** How long close(true) waits for the kernel to answer its shutdown (the volumes' last commits) before ending it anyway. */
 const SHUTDOWN_ANSWER_MS = 10_000;
 
+/** What arguments hand over by transfer, besides MessagePorts: the sender's side is detached (handing()). */
+const handed = new WeakMap<object, ArrayBuffer[]>();
+
+/** `arg` (an object passed to call()) with `buffers` that go to the kernel by transfer rather than being copied. */
+export function handing<T extends object>(arg: T, buffers: ArrayBuffer[]): T {
+  handed.set(arg, buffers);
+  return arg;
+}
+
 /** MessagePorts among `args`, their properties and those of plain objects among these, which go to the kernel rather than being copied. */
-function ports(args: unknown[], deeper = true): MessagePort[] {
-  const out: MessagePort[] = [];
+function ports(args: unknown[], deeper = true): Transferable[] {
+  const out: Transferable[] = [];
   for (const a of args) {
     // Not the bytes of a file (a large one has more elements than an array can).
     if (!a || typeof a !== 'object' || ArrayBuffer.isView(a) || a instanceof ArrayBuffer) continue;
+    const buffers = handed.get(a);
+    if (buffers) out.push(...buffers);
     if (a instanceof MessagePort) out.push(a);
     else {
       for (const v of Object.values(a)) {

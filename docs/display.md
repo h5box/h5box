@@ -319,7 +319,9 @@ foot 要的（第 2 步之余；原是第 4 步的一部分）。都在合成器
 - 合成器（协议、窗口、焦点、帧回调、输入、截图）不动，仍在内核的线程，与无头同一份代码、同一处。
 - 页面（frame 模式下是 frame 的文档）在第一次 `attach` 时载入 `screen.js`（`src/display/page.ts`），建一个显示 Worker
   （`display.worker.js`，`src/display/painter.ts`，下称画师），两条 MessagePort 连到合成器（`src/display/screen.ts`）：页面一侧收窗口的
-  位置，发输入、输出的大小与缩放、页面是否可见；画师收要画的缓冲，发“画完了”与页面的帧。
+  位置，发输入、输出的大小与缩放、页面是否可见；画师收要画的缓冲，发“画完了”与页面的帧。`attach()` 把要的脚本（`screen.js`，按选项再加
+  `shell.js`、`desktop.js`）与画师的 Worker 一起要，不是一个等一个；`boot({ preload: 'display' | 'desktop' })` 把这些在启动时就要上（纯提示，`display.js`
+  的正文也随启动消息交给内核），见 [desktop.md](desktop.md)“演示站的桌面页”的“启动时的请求”。
 - 容器里放一个元素，里面是它自己的 shadow root（open）：屏幕、窗口的 canvas 与外壳都在里面，样式用 `adoptedStyleSheets`（构造的
   样式表，CSP 不管它；`<style>` 元素在 frame 的 `default-src 'self'` 下会被拦，三种浏览器实测），`:host { all: initial }` 挡住嵌入页继承
   下来的字体等，嵌入页的选择器进不来，里面的样式也出不去。

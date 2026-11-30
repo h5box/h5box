@@ -58,7 +58,7 @@
   请求在网络层失败（含正文中途断开）或得 5xx、429、408 时隔约 100 ms、300 ms、1 s 再试（共 3 次，box 停了即止），仍不成才 `EIO`；
   ETag 变了、404、416、长度或 `Content-Range` 不对立刻 `EIO`。各次读互不等待：退避只让等同几块的读等着。
 - 解压后的块放在按字节计的 LRU 里（默认 16 MiB）。
-- 持久缓存是 Cache API（缓存名 `h5box-images`，经 `Platform.openCache` 注入，Node 下没有）：压缩块存在 `<镜像源>/.h5box-image/<id>/<块号>`；头和索引不放这里：每次向服务器要（`cache: 'no-cache'`），304 时由浏览器的 HTTP 缓存给（Chromium；Firefox、WebKit 推断不缓存 Range 响应，每次重新下载）。`…/head?<镜像 URL>` 只记这个 URL 的块是哪个镜像的（`X-Image-Id`，空正文），镜像换了版本时据此在后台删掉旧 id 的块。这个缓存在 box 所在的源上，那里的 JS 都写得到：块与索引里的 SHA-256 对不上就丢掉、从源重取；HTTP 缓存它们写不进，所以换不掉镜像，见 [snapshots.md](snapshots.md)“格式与完整性”。
+- 持久缓存是 Cache API（缓存名 `h5box-images`，经 `Platform.openCache` 注入，Node 下没有）：压缩块存在 `<镜像源>/.h5box-image/<id>/<块号>`；头和索引不放这里（嵌入方给了摘要时例外：按摘要存一份、核对过才用，[snapshots.md](snapshots.md)“格式与完整性”）：每次向服务器要（`cache: 'no-cache'`），304 时由浏览器的 HTTP 缓存给（Chromium；Firefox、WebKit 推断不缓存 Range 响应，每次重新下载）。`…/head?<镜像 URL>` 只记这个 URL 的块是哪个镜像的（`X-Image-Id`，空正文），镜像换了版本时据此在后台删掉旧 id 的块。这个缓存在 box 所在的源上，那里的 JS 都写得到：块与索引里的 SHA-256 对不上就丢掉、从源重取；HTTP 缓存它们写不进，所以换不掉镜像，见 [snapshots.md](snapshots.md)“格式与完整性”。
 
 **挂载**（`src/kernel/fs/imagefs.ts`）：按索引直接构造 memfs 的目录、符号链接、设备节点，普通文件成为懒加载文件，加载器从镜像读出整个文件。镜像项替换同路径的已有项，目录合并，`/dev`、`/proc` 挂载点不动。memfs 仍是可写层：镜像里的文件可以照常改写、删除、改名、新建。每个镜像 inode 记下它在镜像里的位置（目录 + 名字）和 mode、mtime、size（快照的导出据此认出还是基础系统原样的项）。
 
@@ -659,7 +659,7 @@ try {
 
 | 东西 | 启动时怎么读 | 被改之后 | 现在 |
 | --- | --- | --- | --- |
-| 镜像的头和索引 | 每次向服务器要，304 时由 HTTP 缓存给；Cache API `h5box-images` 的 `/.h5box-image/head?<URL>` 只记块是哪个镜像的 | 改那条记录：多删、多读块 | **堵上**（11-27 起；以前头和索引存在 Cache API，换得掉）：JS 写不进 HTTP 缓存。给了摘要（`rootfsSha256`、`snapshotSha256`、`mountImage(…, { sha256 })`）还钉住服务器，对不上 `EIO` |
+| 镜像的头和索引 | **没给摘要**：每次向服务器要（`boot()` 起内核 Worker 的同时由页面先要，一个 206 随挂载交给内核，内核照常核对），304 时由 HTTP 缓存给；Cache API `h5box-images` 的 `/.h5box-image/head?<URL>` 只记块是哪个镜像的。**给了摘要**（`rootfsSha256`、`snapshotSha256`、`mountImage(…, { sha256 })`）：第一次从服务器来，之后按摘要存进 Cache API（`/.h5box-image/pinned/<摘要>?<URL>`），下次先取缓存、算出的 SHA-256 对上摘要才用，这时不发请求；对不上丢掉、照旧向服务器要 | 没给摘要：改那条记录：多删、多读块。给了摘要：把缓存里的头换成别的镜像的、改一个字节、截短 | **堵上**（11-27 起；以前头和索引存在 Cache API，换得掉）：没给摘要时 JS 写不进 HTTP 缓存。给了摘要：缓存里的头先核对摘要，换成别的、改一个字节的都丢掉重取（浏览器步骤 `12-image-integrity`、单元测试 `image.test.ts` 逐项）；这条记录只存头与索引本身，文件长度取头里记的，没有别的可改；服务器上的镜像不是钉住的那个：从缓存启动时头不再问服务器，读第一块时报 `EIO: … changed on the server; reload`（长度碰巧相同是那一块 `corrupt`），不从缓存启动时对不上摘要 `EIO` |
 | 镜像缓存里的块（`/.h5box-image/<id>/<块号>`） | 读到哪块取哪块 | 程序的字节被改 | 版本 3：按索引里的 SHA-256 核对，对不上丢掉重取（给没给摘要都这样）。版本 1、2 只有 CRC-32，补 4 个字节就对上 |
 | 嵌入方存在这个源上的快照（OPFS、IndexedDB 里的导出，`boot({ snapshot })`） | 按 slice 读 | 同上 | 给了 `snapshotSha256`：**堵上**（层的索引还钉住下层的摘要）。条件见下面“摘要放在哪里” |
 | Portal 的 Service Worker 的注册 | 浏览器按注册把 Portal 的请求交给它；注册地址里带嵌入方的 CSP（`?csp=`），SW 按它给 box 的每个响应加上 | 注销：Portal 停摆（拒绝服务）。重新注册只能用这个源的服务器上已有的脚本（SW 脚本的请求不经 SW，也不能是 `blob:`），推荐的部署里那只有 h5box 的文件，但能换掉或去掉 `?csp=`（盒里的页面实测做得到，三家各一轮） | 靠别的手段：`enablePortals({ csp })` 带 `worker-src 'none'`（或只放 `blob:`），Portal 页面就注册不了（三家实测），放行时 `enablePortals()` 记 `warn`；专用 Worker 里没有 `navigator.serviceWorker`（Chromium 153 实测），frame 里 CSP 的 `worker-src` 也只放行 `portal.sw.js`。注销堵不上 |

@@ -7,7 +7,9 @@
 // and index are asked of the server at every mount (Chromium's HTTP cache answers when the server says 304;
 // in Firefox and WebKit they are expected to come again, 256 KiB: the step logs which), the other image's
 // chunks go, a changed chunk is read again. A server whose image is not the one pinned fails the mount with
-// both digests; a snapshot changed in OPFS fails the boot. The step's images are written next to the demo's
+// both digests; a snapshot changed in OPFS fails the boot. With the digest the cache keeps the header and index (under
+// the digest, for the next mount to take without a request): an entry that is another image's is not used, the server is
+// asked, and the entry put right. The step's images are written next to the demo's
 // under names of this run (another browser's run may share the tree) and removed after. Every wait in the
 // page has a named time limit.
 import { createHash, randomBytes } from 'node:crypto';
@@ -89,6 +91,8 @@ export default async function ({ page, step, assert, root, server, requested, br
       const ms = [];
       for (const pinned of [false, true]) {
         await part('change the header and index');
+        // The header and index the cache keeps for the pinned image: another image's, which is not used.
+        if (pinned) await part('change the kept header');
         const r = await part(pinned ? 'mount pinned' : 'mount');
         assert.deepEqual([r.run, r.data], ['the image as built\n', plan.real.data]);
         assert.ok(!r.warnings.some((w) => w.includes('cache')), r.warnings.join('\n'));
@@ -96,13 +100,15 @@ export default async function ({ page, step, assert, root, server, requested, br
         assert.deepEqual(afterHead(r.served), [], 'nothing but the header and index');
         ms.push(r.ms);
       }
-      // A chunk changed with its CRC-32 kept: found and read again, that chunk alone.
+      // A chunk changed with its CRC-32 kept: found and read again, that chunk alone. With the digest the header and
+      // index are the cache's own now (put right by the mount before): the server is asked for no more than the chunk.
       for (const pinned of [false, true]) {
         await part('change a chunk');
         const r = await part(pinned ? 'mount pinned' : 'mount');
         assert.deepEqual([r.run, r.data], ['the image as built\n', plan.real.data]);
         assert.match(r.warnings.join('\n'), new RegExp(`image ${plan.real.id}: chunk ${at} in the cache does not match the image; read again`));
-        assert.deepEqual(afterHead(r.served), [[206, CHUNK]]);
+        if (pinned) assert.deepEqual(r.served, [[206, CHUNK]], 'the chunk alone: no request for the header and index');
+        else assert.deepEqual(afterHead(r.served), [[206, CHUNK]]);
         ms.push(r.ms);
       }
       console.log(
@@ -143,6 +149,8 @@ async function inPage({ plan, part }) {
   /** What the cache says the chunks it has of `url` are of (X-Image-Id), where it once kept the header and index. */
   const noteKey = new URL(`/.h5box-image/head?${encodeURIComponent(url)}`, location.href).href;
   const pinnedDemo = { rootfs: 'rootfs.h5img', rootfsSha256: plan.demoSha };
+  /** Where the cache keeps the header and index of the image pinned by its digest (src/shared/image-head.ts pinnedHeadKey). */
+  const keptKey = new URL(`/.h5box-image/pinned/${plan.real.sha256}?${encodeURIComponent(url)}`, location.href).href;
   /** A box of the demo's image with the step's image mounted (pinned by `sha256`, if given): what it runs and reads; `then` runs before it shuts down. */
   const mount = async (sha256, then) => {
     const box = await limit('boot() of the demo image, pinned', window.boot(pinnedDemo));
@@ -175,8 +183,13 @@ async function inPage({ plan, part }) {
       const res = await cache.match(key(plan.real.id, plan.forged));
       return res !== undefined && (await hex(await res.arrayBuffer())) === plan.stored;
     };
+    // With the digest: the header and index kept for the next mount are the image's (their SHA-256 is its digest).
+    const kept = async () => {
+      const res = await cache.match(keptKey);
+      return res !== undefined && (await hex(await res.arrayBuffer())) === plan.real.sha256;
+    };
     const settled = async () =>
-      (await cache.match(noteKey))?.headers.get('X-Image-Id') === plan.real.id && (await otherChunks()) === 0 && (await intact());
+      (await cache.match(noteKey))?.headers.get('X-Image-Id') === plan.real.id && (await otherChunks()) === 0 && (await intact()) && (!sha256 || (await kept()));
     const r = await mount(sha256, () => limit('the cache put right', until('the note of the image, the other chunks gone, the chunk as built', settled), 15_000));
     return { ...r, otherChunks: await otherChunks() };
   };
@@ -198,6 +211,12 @@ async function inPage({ plan, part }) {
       const headers = { ETag: etag, 'X-Image-Id': plan.evil.id };
       await limit('cache.put(head)', cache.put(noteKey, new Response(other.slice(0, plan.evil.head), { headers })));
       for (const [i, [from, to]] of plan.evil.chunks.entries()) await limit('cache.put(chunk)', cache.put(key(plan.evil.id, i), new Response(other.slice(from, to))));
+      return {};
+    }
+    case 'change the kept header': {
+      // As a script of the origin can: the other image's header and index under the digest of this one.
+      const other = new Uint8Array(await limit('fetch() of the other image', fetch(plan.names.evil).then((r) => r.arrayBuffer())));
+      await limit('cache.put(kept)', cache.put(keptKey, new Response(other.slice(0, plan.evil.head))));
       return {};
     }
     case 'change a chunk': {
