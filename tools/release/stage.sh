@@ -44,9 +44,10 @@ H=$IN/h5box-src
 # The tree node.jsexe was built from (the whole repository, h5box-src/h5box-<commit>.tar.gz), and its sha256: those of
 # the release regression's of this tree, whose package is RELEASE_APPS. Set again when a later commit changes what
 # tools/nodejs/build.mjs reads (src/nodejs, the lock file, the build script) and the regression is run on that one.
-# 034b91a's regression took node.jsexe from the cache under the key 5f9bdc8's had (no commit between them touches
-# what the build reads), so this is the same file that one built.
-NODE_COMMIT=034b91a
+# 366d3dc is the release's tree (the version's commit): its lock file carries the version, so node.jsexe was built
+# anew for its regression, and came out the same file as 5f9bdc8's (034b91a's regression had taken that one from
+# the cache: no commit between them touches what the build reads).
+NODE_COMMIT=366d3dc
 NODE_SHA256=21d276cde89de3ff188e79d913d8202c75f191a6321c1107f1e21dab70dd9edd
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
 PATCHES_COMMIT=5f9bdc8
