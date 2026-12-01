@@ -737,7 +737,10 @@ WordCraft 另多打一条翻译补丁 `wordcraft-i18n-start-screen.patch`（首�
 
 源码附件 `h5box-apps-0.7.0-source.tar`（1,205,053,440 字节，sha256 `f96f598a70fb267c3ad3e88a87b6ccbabc4b63edf98b25415daeb9dd8b4f7b6f`）照常出、核对（核对脚本 106 项全过，出两遍逐字节相同），没有随 release 上传，与 `archive/` 一起留在工作站 `w50-rel070/out-1`。
 
-## v0.7.0 之后的候选包（随下一个版本，未发布）
+## v0.8.0 相对 v0.7.0 的改动
+
+v0.8.0 的程序包是工作站的 `w10/apps-sc2b.tgz` 加发版回归编出的 `node.jsexe`、`node-amaro.js`：相对 v0.7.0 的 `apps-sc1j.tgz` 换了 12 个文件，分四批做的，
+下面四个小节各记一批（做的时候各出一个“候选包”，名字照当时的留着）；先并成 `apps-sc2a.tgz`，再并成 `apps-sc2b.tgz`。
 
 两批各换了几个文件，12-01 并成工作站的 `w10/apps-sc2a.tgz`（176,301,627 字节，sha256 `c2e739f0eed53d71fb68bf3fcfc3457b3564fe9863724095c962eb5d208a8b5a`，
 144 个文件，旁边有 `.files.txt` 与 `.sha256`）：`apps-sc1j-tc.tgz` 的全部文件，再换上 `apps-sc1j-chooser.tgz` 的四个。与 `apps-sc1j.tgz` 相比正好差下面两节列的
@@ -914,7 +917,7 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   （名字、提交、`Cargo.lock` 的路径；`wheels/<名字>.crates.txt` 是构建输出的链接清单），包里没有许可文件的 crate 要有 `crate-licence` 行（从它仓库里
   `.cargo_vcs_info.json` 所记的那个提交取的许可文件与 sha256，放在 `dl/<crate>-<版本>/`；没点名的照旧让 `stage.sh` 失败）；`THIRD-PARTY.md.in` 加“文件”“组件”“构建记录”的行
   （`check.sh` 也核对“组件”里写的每个 `upstream/` 路径与 sha256 在源码附件里）。
-- 现在的内容是下一个版本（v0.7.0 之后，版本号还没定，脚本与模板里不写）的：在 v0.7.0 的 `stage/` 与它旁边的 `archive/` 上（`RELEASE_PREV_VERSION` 默认 0.7.0；上一版
+- 现在的内容是 v0.8.0 的（版本号是 `release.sh` 的参数，脚本与模板里不写）：在 v0.7.0 的 `stage/` 与它旁边的 `archive/` 上（`RELEASE_PREV_VERSION` 默认 0.7.0；上一版
   omit 行略去的源码在它的 `archive/`，`stage.sh` 同样硬链接进来再按 omit 行移进这一版的 `archive/`），程序包 `w10/apps-sc2b.tgz`（相对 `apps-sc1j.tgz` 换了 12 个文件，见“候选包”各节）；
   `components.tsv` 与三个模板已改到 fb83b04（重编的 Python、`gles2-demo`、三个数据包：`pin`、`THIRD-PARTY.md.in` 的构建记录与 `README-src.md.in` 的对应表）、d005a88
   （“文档”“表格”与 libdbus：`cargo` 行、`pin` 行加 `build-dbus.sh`；两个命令行版与 egui 当时仍是 c65221e、cfe29cd 的）、85545e2（“文档”导出 LaTeX 的头一行：`cargo wordcraft`、
@@ -930,10 +933,19 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   （`w11-regress/cache/programs/9477702dbc17fb68-086bc4c08eb75c34/`），同一个文件。`NODE_COMMIT` 是发版回归的树 034b91a，`NODE_SHA256` 是它的 sha256（`21d276cd…`，8,278,504 字节），
   `node-amaro.js`、`npm.tar.gz` 与 0.7.0 的逐字节相同（`npm.tar.gz` 也与 `apps-sc2b.tgz` 里的相同）。**其后若主干上又有改到 Node 的提交**（`src/nodejs/`、`package-lock.json`、`tools/nodejs/`），
   才要在那棵树上重跑回归，把这两个值与 `h5box-src/` 里的 `h5box-<提交>.tar.gz`、`node/` 三件重钉；程序包若还要再换文件，照上一条“每次发版手改的”再加那几个文件对应的行。 `tools/toolchain` 在 `PATCHES_COMMIT` 之后又改过补丁的话，`PATCHES_COMMIT` 也要改成最后编进程序包的那个提交。
+  12-01 定了版本号之后就走了这一步：版本号的提交 366d3dc 改了 `package-lock.json`，在它上面跑的整套就是 v0.8.0 的发版回归（`results/rel080-366d3dcc-1201-164600`），`node.jsexe` 的缓存键随之变了、重编了一份
+  （`cache/programs/9477702dbc17fb68-7467f51e8ed09021/`），与上面那一份逐字节相同；`NODE_COMMIT` 重钉到 366d3dc，`NODE_SHA256` 不变，输入里换成 `h5box-366d3dc.tar.gz`。
   v0.7.0 的两个附件由定版的树（标签在 c59c531）的这几个脚本出，在工作站 `w50-rel070/out-1`（日期 2026-11-29，出两遍逐字节相同）。
   v0.6.0 的两个附件由 099a60e 的这几个脚本出（在 v0.5.0 的 `stage/` 上，程序包 `w10/apps-sc1g.tgz`，`node.jsexe` 取 b349dd4 的发版回归生成的那份），
   在工作站 `w48-rel060/out-1`（日期 2026-11-27，出两遍逐字节相同）。v0.5.0 的两个附件由 ab224a2 的这几个脚本出（在 v0.4.0 的 `stage/` 上，
   程序包 `apps-dk1b.tgz`），v0.4.0 的由 0b24a77 的，v0.3.0 的由 ebf2525 的（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
+- **v0.8.0 的两个附件**由 918ea52 的这几个脚本出（标签打在它之后只动文档的提交上），在工作站 `w55-rel080/out-1`（日期 2026-12-01，UTC；`run.sh` 照 0.7.0 的：`RELEASE_PREV` 是 `w50-rel070/out-1/stage`，
+  程序包 `w10/apps-sc2b.tgz`，输入 `w55-rel080/inputs`——从预演的那一份来，`h5box-034b91a` 换成 `h5box-366d3dc`，`node/` 三件与发版回归缓存里的逐字节相同）：出两遍，189 与 182 秒，`check.sh` 没有 `FAIL`
+  （126 行 `ok`），两个附件、`SHA256SUMS` 与 `archive/SHA256SUMS` 逐字节相同，第二遍的输出删了。程序包附件 180,800,744 字节（sha256 `8d04219e62e1fed549b75504b7acde1c59b86b8122fd74c8c2cbb34b54b35979`，
+  1,678 个文件成员），源码附件 1,219,348,480 字节（sha256 `00fb0552db3f38d18ff3e29254251535f88ddd704f5ae99ce77eedcf7503fbda`，778 个文件成员），`archive/` 175 个文件加 `SHA256SUMS`。
+  `apps/` 146 个文件：`apps-sc2b.tgz` 的 144 个逐字节相同，加发版回归的 `node.jsexe`、`node-amaro.js`（`npm.tar.gz` 三处相同）。出附件前后 `w50-rel070/` 的文件名与大小的摘要、两个附件的 sha256 都没有变。
+  照 README 的装法核过：918ea52 的 `git archive` 上用 README 里那条 `tar` 命令解正式的程序包，`demo/apps` 146 个文件；`npm ci`（85 个包，4 秒）与 `npm run build`（合计 27 秒）成功，
+  演示镜像 9520 项（带 numpy、pandas）、桌面镜像 6217 项。记录在 `w55-rel080/record/`。
 - 预演下一个版本，程序包换成 `apps-sc2b.tgz` 之后（工作站 `w53-r-release/` 接着上一条做，12-01 东八上午，日期参数仍取 UTC 日期 2026-11-30，版本号 0.8.0 只作标记；`RELEASE_PREV` 是 `w50-rel070/out-1/stage`，
   程序包 `w10/apps-sc2b.tgz`，sha256 `020d34b0…`）：输入在上一轮的 `inputs/` 上补：`h5box-src/` 加 `toolchain-85545e2`、`toolchain-5f9bdc8`、`h5box-85545e2`、`h5box-034b91a`（都是 `git archive`；
   `h5box-5f9bdc8` 不再有人读），`node/` 三件换成 034b91a 那一轮回归用的缓存里的（`node.jsexe` 的 sha256 对 `21d276cd…`，`npm.tar.gz` 与 0.7.0 的及 `apps-sc2b.tgz` 里的逐字节相同，`node-amaro.js` 与 0.7.0 的相同），
