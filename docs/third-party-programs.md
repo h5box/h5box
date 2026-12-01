@@ -1,8 +1,8 @@
 # release 附带的程序包：组件清单
 
-程序包随 v0.7.0 的 release 附带（2026-11-30 04:36 发布，东八）：相对 v0.6.0 换了 `wordcraft.wasm`、`wordcraft-cli.wasm`、`gridcraft.wasm`、`gridcraft-cli.wasm` 与 `wordcraft.desktop`、`wordcraft.svg`、`gridcraft.desktop`、`gridcraft.svg`（界面名“文档”“表格”、h5box 的图标；两个桌面版另带 EGL 改大小的修复）、`egui-glow-demo.wasm`（同一修复）、`foot.desktop`（换成 h5box 自己的条目）与 `node.jsexe`（发版回归在 d40ff8a 的树上生成的那份），`LICENSES/wordcraft/` 补上内嵌字体的 OFL 文本，仍是 146 个文件（见“v0.7.0 相对 v0.6.0 的改动”），别的逐字节相同。v0.6.0 的相对 v0.5.0 换了 `busybox.wasm`（显示中文）、`bash.wasm`（多打 `bash-wait-for-sigint.patch`）、`wgpu-rs-triangle.wasm`（sc1 上重编）与 `node.jsexe`（发版回归在 b349dd4 的树上生成的那份），加了 31 个文件：WordCraft、GridCraft（各两个程序、桌面条目与图标）、办公字体层 `fonts-office.tar.gz`、eframe 的四个示例（带桌面条目与图标）、wgpu 的三个新示例（其中两个带桌面条目与图标）、`wl-copy`、`wl-paste` 与 `node-amaro.js`，共 146 个文件（见“v0.6.0 相对 v0.5.0 的改动”），别的逐字节相同。v0.5.0 的相对 v0.4.0 换了 `ffmpeg.wasm`（加 OSS 输出）与 `node.jsexe`（发版回归在 070b214 的树上生成的那份），加了图形界面的 17 个程序与数据包、21 个桌面文件（见“v0.5.0 相对 v0.4.0 的改动”）。v0.4.0 的相对 v0.3.0 换了 `python3.wasm`、`python3-lib.tar.gz`、`tzdata.tar.gz`、`zip.wasm`、`unzip.wasm`（重编）与 `node.jsexe`（发版回归在 6aa95a0 的树上生成的那份），加了 `wheels/` 的 23 个 wheel，别的文件逐字节相同（v0.3.0 的相对 v0.1.0 换了 `unzip.wasm`、`ffmpeg.wasm` 与 `node.jsexe`；0.2.0 沿用 0.1.0 的，没有重编）。
+程序包随 v0.8.0 的 release 附带（2026-12-01 18:05 发布，东八）：相对 v0.7.0 换了 12 个文件——`python3.wasm`、`python3-lib.tar.gz`（工具链 sc2 上重编，补了 `platform.libc_ver()`）、`gles2-demo.wasm`（带 `--resize`）、`foot-data.tar.gz`（终端留边）、`fonts-noto-sans-sc.tar.gz`、`fonts-office.tar.gz`（这三个数据包的字体缓存按新的默认镜像时间重做）、`wordcraft.wasm`、`gridcraft.wasm`、`wordcraft.desktop`、`gridcraft.desktop`（打开／保存框经 portal 走桌面的选择框，两个程序多链 libdbus）、`wordcraft-cli.wasm`（与桌面版同一次构建；两个 WordCraft 程序导出 LaTeX 的头一行换了）、`node-native.wasmlib`（Mbed TLS 找素数的筛与窗口）——与 `node.jsexe`（发版回归在 366d3dc 的树上生成的那份），仍是 146 个文件（见“v0.8.0 相对 v0.7.0 的改动”），别的逐字节相同。v0.7.0 的（2026-11-30 04:36 发布，东八）相对 v0.6.0 换了 `wordcraft.wasm`、`wordcraft-cli.wasm`、`gridcraft.wasm`、`gridcraft-cli.wasm` 与 `wordcraft.desktop`、`wordcraft.svg`、`gridcraft.desktop`、`gridcraft.svg`（界面名“文档”“表格”、h5box 的图标；两个桌面版另带 EGL 改大小的修复）、`egui-glow-demo.wasm`（同一修复）、`foot.desktop`（换成 h5box 自己的条目）与 `node.jsexe`（发版回归在 d40ff8a 的树上生成的那份），`LICENSES/wordcraft/` 补上内嵌字体的 OFL 文本，仍是 146 个文件（见“v0.7.0 相对 v0.6.0 的改动”），别的逐字节相同。v0.6.0 的相对 v0.5.0 换了 `busybox.wasm`（显示中文）、`bash.wasm`（多打 `bash-wait-for-sigint.patch`）、`wgpu-rs-triangle.wasm`（sc1 上重编）与 `node.jsexe`（发版回归在 b349dd4 的树上生成的那份），加了 31 个文件：WordCraft、GridCraft（各两个程序、桌面条目与图标）、办公字体层 `fonts-office.tar.gz`、eframe 的四个示例（带桌面条目与图标）、wgpu 的三个新示例（其中两个带桌面条目与图标）、`wl-copy`、`wl-paste` 与 `node-amaro.js`，共 146 个文件（见“v0.6.0 相对 v0.5.0 的改动”），别的逐字节相同。v0.5.0 的相对 v0.4.0 换了 `ffmpeg.wasm`（加 OSS 输出）与 `node.jsexe`（发版回归在 070b214 的树上生成的那份），加了图形界面的 17 个程序与数据包、21 个桌面文件（见“v0.5.0 相对 v0.4.0 的改动”）。v0.4.0 的相对 v0.3.0 换了 `python3.wasm`、`python3-lib.tar.gz`、`tzdata.tar.gz`、`zip.wasm`、`unzip.wasm`（重编）与 `node.jsexe`（发版回归在 6aa95a0 的树上生成的那份），加了 `wheels/` 的 23 个 wheel，别的文件逐字节相同（v0.3.0 的相对 v0.1.0 换了 `unzip.wasm`、`ffmpeg.wasm` 与 `node.jsexe`；0.2.0 沿用 0.1.0 的，没有重编）。
 
-v0.5.0 的 GitHub release 只带程序包；它的对应源码附件 `h5box-apps-0.5.0-source.tar` 目前不随 release 发布，留在出附件的机器上（所有者 2026-11-25 定，仍是内部版本）。v0.6.0 照此：GitHub release 带 dist 发布件与程序包，对应源码附件 `h5box-apps-0.6.0-source.tar` 没有上传，留在工作站 `w48-rel060/out-1`。v0.7.0 同样：release 带 dist 发布件、程序包与 `SHA256SUMS`，对应源码附件 `h5box-apps-0.7.0-source.tar`（1,205,053,440 字节，sha256 `f96f598a70fb267c3ad3e88a87b6ccbabc4b63edf98b25415daeb9dd8b4f7b6f`）没有上传（所有者 2026-11-30 定暂不上传），留在工作站 `w50-rel070/out-1`。v0.4.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo/apps/` 的预编译程序，装法见 [README](../README.md)）与 `h5box-apps-<版本>-source.tar`（对应源码；v0.1.0、v0.3.0 的附件仍在各自的 release 里）。下表由 0.7.0 附件里的 `THIRD-PARTY.md` 生成（图形界面的程序见后面各节）；完整的组件表（上游地址、源码包与 sha256、补丁、许可文件）和构建记录以附件为准。这些程序不入库，也不在浏览器 bundle 里（见 [NOTICE](../NOTICE)）。
+v0.5.0 的 GitHub release 只带程序包；它的对应源码附件 `h5box-apps-0.5.0-source.tar` 目前不随 release 发布，留在出附件的机器上（所有者 2026-11-25 定，仍是内部版本）。v0.6.0 照此：GitHub release 带 dist 发布件与程序包，对应源码附件 `h5box-apps-0.6.0-source.tar` 没有上传，留在工作站 `w48-rel060/out-1`。v0.7.0 同样：release 带 dist 发布件、程序包与 `SHA256SUMS`，对应源码附件 `h5box-apps-0.7.0-source.tar`（1,205,053,440 字节，sha256 `f96f598a70fb267c3ad3e88a87b6ccbabc4b63edf98b25415daeb9dd8b4f7b6f`）没有上传（所有者 2026-11-30 定暂不上传），留在工作站 `w50-rel070/out-1`。v0.8.0 也一样：release 带 dist 发布件、程序包与 `SHA256SUMS`，对应源码附件 `h5box-apps-0.8.0-source.tar`（1,219,348,480 字节，sha256 `00fb0552db3f38d18ff3e29254251535f88ddd704f5ae99ce77eedcf7503fbda`）没有上传，留在工作站 `w55-rel080/out-1`。v0.4.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo/apps/` 的预编译程序，装法见 [README](../README.md)）与 `h5box-apps-<版本>-source.tar`（对应源码；v0.1.0、v0.3.0 的附件仍在各自的 release 里）。下表由 0.8.0 附件里的 `THIRD-PARTY.md` 生成（图形界面的程序见后面各节）；完整的组件表（上游地址、源码包与 sha256、补丁、许可文件）和构建记录以附件为准。这些程序不入库，也不在浏览器 bundle 里（见 [NOTICE](../NOTICE)）。
 
 | 文件 | 组件与版本 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
@@ -13,12 +13,12 @@ v0.5.0 的 GitHub release 只带程序包；它的对应源码附件 `h5box-apps
 | `curl.wasm` | curl / libcurl 8.23.0；链 Mbed TLS、nghttp2、zlib | curl | b5159b4 |
 | `tlsproxy.wasm` | h5box 的 tlsproxy；链 Mbed TLS | Apache-2.0 | b5159b4 |
 | `ca-certificates.crt` | Mozilla 的 CA 证书包 2026-11-05 | MPL-2.0 | b5159b4 |
-| `python3.wasm`、`python3-lib.tar.gz` | CPython 3.14.10；链 OpenSSL、SQLite、zlib、bzip2 的 libbz2、XZ Utils 的 liblzma、Zstandard 的 libzstd | PSF-2.0 | 25fccdd |
+| `python3.wasm`、`python3-lib.tar.gz` | CPython 3.14.10；链 OpenSSL、SQLite、zlib、bzip2 的 libbz2、XZ Utils 的 liblzma、Zstandard 的 libzstd | PSF-2.0 | fb83b04 |
 | `sqlite3.wasm` | SQLite 3.54.1；链 linenoise | blessing | 1578a8d |
-| `node-native.wasmlib` | h5box 的原生库；链 Mbed TLS、Brotli、Zstandard、nghttp2、SQLite | Apache-2.0 | 1578a8d |
-| `node.jsexe` | h5box 的 Node.js 运行时；含 Node.js 26.13.1 的 lib/ 与 acorn、minimatch、undici，emnapi、@noble、pako | Apache-2.0（所含部分 MIT 等） | d40ff8a |
-| `node-amaro.js` | Node.js 运行时擦 TypeScript 类型的内置模块（0.6.0 起，可选，只有直接跑 `.ts` 才要）：Node.js 26.13.1 的 amaro 1.1.11（MIT），内含 swc 的 `@swc/wasm-typescript` 1.15.43（Apache-2.0）；两者的许可原文在文件头 | MIT、Apache-2.0 | d40ff8a |
-| `npm.tar.gz` | npm 11.20.0 | Artistic-2.0 | d40ff8a |
+| `node-native.wasmlib` | h5box 的原生库；链 Mbed TLS（带 h5box 的 `mbedtls-small-factors-trial-division.patch`）、Brotli、Zstandard、nghttp2、SQLite | Apache-2.0 | 5f9bdc8 |
+| `node.jsexe` | h5box 的 Node.js 运行时；含 Node.js 26.13.1 的 lib/ 与 acorn、minimatch、undici，emnapi、@noble、pako | Apache-2.0（所含部分 MIT 等） | 366d3dc |
+| `node-amaro.js` | Node.js 运行时擦 TypeScript 类型的内置模块（0.6.0 起，可选，只有直接跑 `.ts` 才要）：Node.js 26.13.1 的 amaro 1.1.11（MIT），内含 swc 的 `@swc/wasm-typescript` 1.15.43（Apache-2.0）；两者的许可原文在文件头 | MIT、Apache-2.0 | 366d3dc |
+| `npm.tar.gz` | npm 11.20.0 | Artistic-2.0 | 366d3dc |
 | `ffmpeg.wasm` | FFmpeg 9.0.2；链 OpenH264、libvpx、Opus、libogg、libvorbis、LAME、libwebp、dav1d、zlib、LLVM 的 libc++、libc++abi | LGPL-2.1-or-later | 3582087（见下） |
 | `coreutils.wasm` | GNU coreutils 9.12 | GPL-3.0-or-later | ff4f2ae |
 | `grep.wasm` | GNU grep 3.12；链 PCRE2 | GPL-3.0-or-later | ff4f2ae |
@@ -739,8 +739,12 @@ WordCraft 另多打一条翻译补丁 `wordcraft-i18n-start-screen.patch`（首�
 
 ## v0.8.0 相对 v0.7.0 的改动
 
-v0.8.0 的程序包是工作站的 `w10/apps-sc2b.tgz` 加发版回归编出的 `node.jsexe`、`node-amaro.js`：相对 v0.7.0 的 `apps-sc1j.tgz` 换了 12 个文件，分四批做的，
-下面四个小节各记一批（做的时候各出一个“候选包”，名字照当时的留着）；先并成 `apps-sc2a.tgz`，再并成 `apps-sc2b.tgz`。
+v0.8.0（2026-12-01 18:05 发布，东八）的程序包是它的发版回归所用的那份（工作站的 `w10/apps-sc2b.tgz`，144 个文件）加那一轮回归（366d3dc 的树）编出的 `node.jsexe`、`node-amaro.js`，共 146 个文件；
+`node-amaro.js` 与 v0.7.0 的逐字节相同，`npm.tar.gz` 与程序包里的相同。相对 v0.7.0 的 `apps-sc1j.tgz` 换了 12 个文件，分四批做的，下面四个小节按做的先后各记一批：做的时候各出一个“候选包”，名字照当时的留着；
+文中说的“候选包”“随下一个版本”“发版时要……”都已随 v0.8.0 发出、照做了（`components.tsv`、`stage.sh` 与三个模板的对应改动见“出附件”）。先并成 `apps-sc2a.tgz`，再并成 `apps-sc2b.tgz`。
+
+源码附件 `h5box-apps-0.8.0-source.tar`（1,219,348,480 字节，sha256 `00fb0552db3f38d18ff3e29254251535f88ddd704f5ae99ce77eedcf7503fbda`）照常出、核对（核对脚本 126 行 `ok`、没有 `FAIL`，出两遍逐字节相同），没有随 release 上传，
+与 `archive/` 一起留在工作站 `w55-rel080/out-1`（“出附件”里“v0.8.0 的两个附件”一条）。
 
 两批各换了几个文件，12-01 并成工作站的 `w10/apps-sc2a.tgz`（176,301,627 字节，sha256 `c2e739f0eed53d71fb68bf3fcfc3457b3564fe9863724095c962eb5d208a8b5a`，
 144 个文件，旁边有 `.files.txt` 与 `.sha256`）：`apps-sc1j-tc.tgz` 的全部文件，再换上 `apps-sc1j-chooser.tgz` 的四个。与 `apps-sc1j.tgz` 相比正好差下面两节列的
@@ -751,7 +755,7 @@ v0.8.0 的程序包是工作站的 `w10/apps-sc2b.tgz` 加发版回归编出的 
 （并包的脚本先核对两个候选包各自只在这几个文件上与 `apps-sc2a.tgz` 不同，同法重打 `apps-sc2a.tgz` 逐字节复现，出的包打两遍相同）。与 `apps-sc1j.tgz` 相比差 12 个文件
 （`wordcraft.wasm` 两批都换过）。整套回归用它过了（`testing.md` 门槛表 5f9bdc83 一行），回归与预览站默认的包随之换成它。
 
-### 候选包 `apps-sc1j-tc`（11-30，随下一个版本；终端留边、默认镜像时间、pidfd/preadv2 与 `gles2-demo --resize`）
+### 候选包 `apps-sc1j-tc`（11-30，已随 v0.8.0 发出；终端留边、默认镜像时间、pidfd/preadv2 与 `gles2-demo --resize`）
 
 工作站的 `w10/apps-sc1j-tc.tgz`（175,547,755 字节，sha256 `ed11dd9c96eb2adad525b691c4a24c852ba5a299801eec163a8352cf004ec93d`，`.files.txt` 同目录）= `apps-sc1j.tgz` 只换下表 6 个文件，
 144 个文件里别的 138 个逐字节相同。打法同 sc1j：`tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n`，同法重打 `apps-sc1j.tgz` 逐字节复现
@@ -781,7 +785,7 @@ v0.8.0 的程序包是工作站的 `w10/apps-sc2b.tgz` 加发版回归编出的 
   Firefox 68 过 1 败，败的都是 `46-wheels` 的字体缓存文件日期还写着 0（改成取默认镜像时间），改正后两种浏览器单跑 6/0；不带程序包的一道 3/0。两种浏览器的“GL resized with no eglMakeCurrent after it”都跑到并通过。
 - 整个构建在工作站 `w52-c-toolchain/`（`build-python.sh`、`build-ws.sh`、`out/` 里是各产物）；该目录的 `repo/tools/toolchain/` 现在的内容与 fb83b04 的逐文件比过，只差 `foot.ini`（检出里还是没有 `pad` 两行的；包里 `foot-data.tar.gz` 带的 `foot.ini` 与 fb83b04 的逐字节相同）；Python 编时 `PYTHON_SRC=/work/pysrc-work`（`python3-lib.tar.gz` 里写进了这个路径，不是 0.7.0 的 `/work/src-py`）；源码包是别的批里已有的（Python、OpenSSL、SQLite…的 tarball，gitlab 上 wayland 的下载慢到不能用，复制了 `w48-brand/ws` 与 `w48-rel060` 里同一份，脚本照样按 sha256 核对）。
 
-### 候选包 `apps-sc1j-chooser.tgz`：“文档”“表格”的打开／保存框走桌面（候选包，随下一个版本）
+### 候选包 `apps-sc1j-chooser.tgz`：“文档”“表格”的打开／保存框走桌面（已随 v0.8.0 发出）
 
 工作站的 `w10/apps-sc1j-chooser.tgz` = `apps-sc1j.tgz` 只换下表 4 个文件，144 个文件里别的 140 个逐字节相同（176,302,777 字节，sha256
 `0c12a3abdcb0472db286a58aa410318851fd4d65fd0fbf726172f7facc8b2ae1`；`.files.txt` 与 `.sha256` 在旁边）。打法同 sc1i、sc1j：先在 `w52-b-chooser/pkg/` 用同一条
@@ -827,10 +831,11 @@ v0.8.0 的程序包是工作站的 `w10/apps-sc2b.tgz` 加发版回归编出的 
   源码与语言包的 `storytold/…` 网址（“关于”的源码链接、语言包下载地址、字体归属说明）。
   **品牌许可文件**：`docs/brand/LICENSE-brand.txt`（WordCraft 与 GridCraft 各一份，内容不同；sha256 `ed4475ea…`、`d60f1608…`）是 ArtCraft 名称、字标与图形（“ArtCraft Marks”，在 `docs/brand/` 里）的商标条款，
   不是软件许可：只许在 WordCraft 官方构建里表明出自 ArtCraft 团队，改版必须去掉这些标记、不得叫 ArtCraft，可以用纯文字说明“基于 WordCraft”。核对结果：标记文件不参与编译（源码里只有 `xtask` 引用 `docs/brand/`），
-  产物里没有它们（`check-upstream-icons.py` 核图标，“关于”首屏用纯文字说明基于的开源项目）；所以**程序包不带它**；它在上游源码归档里（发版附的 `upstream/wordcraft`、`upstream/gridcraft` 的归档本来就含整棵树）。仍然要项目所有者看的一点：
-  “许可”页逐字带着 NOTICE 里那句指向 `docs/brand/LICENSE-brand.txt` 的话，而盒里看不到那个路径（要不要把它也放进 `LICENSES/wordcraft/` 随附件发，由所有者定；做法是 `components.tsv` 里两个 `git-src` 行的许可文件列加 `docs/brand/LICENSE-brand.txt`，没改）。
+  产物里没有它们（`check-upstream-icons.py` 核图标，“关于”首屏用纯文字说明基于的开源项目）；所以**程序包不带它**；它在上游源码归档里（发版附的 `upstream/wordcraft`、`upstream/gridcraft` 的归档本来就含整棵树）。当时留给项目所有者看的一点：
+  “许可”页逐字带着 NOTICE 里那句指向 `docs/brand/LICENSE-brand.txt` 的话，而盒里看不到那个路径——所有者 12-01 定：不放进程序包（体积优先），随包的 `THIRD-PARTY.md` 用一句话说明
+  （“说明”里“上游的名称与标识”一条：它是商标条款、不是软件许可，全文在上游源码归档的 `docs/brand/` 里）。要放时的做法是 `components.tsv` 里两个 `git-src` 行的许可文件列加 `docs/brand/LICENSE-brand.txt`。
 
-### 候选包 `apps-sc2a-latex.tgz`：“文档”导出 LaTeX 的头一行换成本构建的名字（候选包，随下一个版本）
+### 候选包 `apps-sc2a-latex.tgz`：“文档”导出 LaTeX 的头一行换成本构建的名字（已随 v0.8.0 发出）
 
 工作站的 `w10/apps-sc2a-latex.tgz` = `apps-sc2a.tgz` 只换下表 2 个文件，144 个文件里别的 142 个逐字节相同（176,409,907 字节，比 `apps-sc2a.tgz` 的 176,301,627 多 108,280；
 sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.files.txt` 与 `.sha256` 在旁边）。打法同前：先在 `w54-f-latex/pkg/` 用
@@ -860,7 +865,7 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
   对着旧程序在本机败、对着新的命令行版本机与工作站都过）；`99-display-wordcraft.mjs`、`99-display-window-fit.mjs`、`99-display-shell-portal.mjs`、`99-display-shell-picker.mjs`、`89-display-portal.mjs`：
   Chromium 22 过 0 败（34 跳过：未给 `H5BOX_PORTAL_DEMO`）、Firefox 21 过 0 败（39 跳过：同上，加 Playwright 的 Firefox 够不到跨源 iframe）。（这一轮没有 GridCraft 的步骤，所以比 sc1j-chooser 那轮的 25／24 少。）
 
-### 候选包 `apps-sc2a-crypto.tgz`：盒里 Node 的 WebCrypto 做“甲”（原生库的找素数、候选包，随下一个版本）
+### 候选包 `apps-sc2a-crypto.tgz`：盒里 Node 的 WebCrypto 做“甲”（原生库的找素数；已随 v0.8.0 发出）
 
 工作站的 `w10/apps-sc2a-crypto.tgz`（176,301,842 字节，sha256 `014142913c703baf5c05999d74069238fa5039d765a38048088ad29e2b58538a`，`.files.txt` 与 `.sha256` 在旁边）= `apps-sc2a.tgz` 只换下面这 1 个文件，
 144 个文件里别的 143 个逐字节相同。打法同前：先在 `w54-e-webcrypto/pkg/` 用 `tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n` 重打 `apps-sc2a.tgz`，
@@ -946,7 +951,14 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   `apps/` 146 个文件：`apps-sc2b.tgz` 的 144 个逐字节相同，加发版回归的 `node.jsexe`、`node-amaro.js`（`npm.tar.gz` 三处相同）。出附件前后 `w50-rel070/` 的文件名与大小的摘要、两个附件的 sha256 都没有变。
   照 README 的装法核过：918ea52 的 `git archive` 上用 README 里那条 `tar` 命令解正式的程序包，`demo/apps` 146 个文件；`npm ci`（85 个包，4 秒）与 `npm run build`（合计 27 秒）成功，
   演示镜像 9520 项（带 numpy、pandas）、桌面镜像 6217 项。记录在 `w55-rel080/record/`。
-- 预演下一个版本，程序包换成 `apps-sc2b.tgz` 之后（工作站 `w53-r-release/` 接着上一条做，12-01 东八上午，日期参数仍取 UTC 日期 2026-11-30，版本号 0.8.0 只作标记；`RELEASE_PREV` 是 `w50-rel070/out-1/stage`，
+  发布：12-01 18:05（东八），标签 v0.8.0 在 10ce817（918ea52 之后只多一个文档提交，程序包没有再出）；GitHub 上三个附件（dist 发布件 3,993,187 字节、程序包、`SHA256SUMS` 5,836 字节）的字节数与摘要同本机的一致，
+  正文与 `record/release-notes-0.8.0.md` 逐字节相同（经过写在 `record/release.txt` 末尾）。发布后 `w55-rel080/` 只留 `dist/`、`inputs/`、`out-1/`、`record/`（`run.sh` 与 release 的 `SHA256SUMS` 收进了 `record/`；
+  照 README 核对用的树、脚本那棵树的归档与上传用的副本删了）。
+- **下一个版本开始准备时先改**（脚本现在停在出 v0.8.0 的状态）：`stage.sh`、`check.sh` 里 `RELEASE_PREV_VERSION` 的默认值与 `release.sh` 头上的说明改成 0.8.0，`RELEASE_PREV` 给 `w55-rel080/out-1/stage`
+  （它旁边的 `archive/` 一起用，都只读，同一个文件系统）；`stage.sh` 的 `DROPPED` 重列：现在列的四个是 v0.7.0 附件里的，下一版要去掉的至少是 v0.8.0 的 node 那棵树 `./h5box/h5box-366d3dc.tar.gz`
+  （发版回归重编 `node.jsexe` 后由 `NODE_COMMIT` 加新的），再重编办公程序时加它们旧的那棵树与换了的 crate 清单；输入从 `w55-rel080/inputs` 起，照上面 `RELEASE_INPUTS` 一条增减。
+  这一条是照 `stage.sh` 里各变量上面的说明与这一版的做法写的，叠在 0.8.0 上还没有预演过：改完先照下面几条预演一遍。
+- 预演 0.8.0（定版之前；输出 `w53-r-release/out-3` 发版后删了，脚本、日志与统计还在那个目录），程序包换成 `apps-sc2b.tgz` 之后（工作站 `w53-r-release/` 接着上一条做，12-01 东八上午，日期参数仍取 UTC 日期 2026-11-30，版本号 0.8.0 只作标记；`RELEASE_PREV` 是 `w50-rel070/out-1/stage`，
   程序包 `w10/apps-sc2b.tgz`，sha256 `020d34b0…`）：输入在上一轮的 `inputs/` 上补：`h5box-src/` 加 `toolchain-85545e2`、`toolchain-5f9bdc8`、`h5box-85545e2`、`h5box-034b91a`（都是 `git archive`；
   `h5box-5f9bdc8` 不再有人读），`node/` 三件换成 034b91a 那一轮回归用的缓存里的（`node.jsexe` 的 sha256 对 `21d276cd…`，`npm.tar.gz` 与 0.7.0 的及 `apps-sc2b.tgz` 里的逐字节相同，`node-amaro.js` 与 0.7.0 的相同），
   `wheels/wordcraft.crates.txt` 就是 `w54-f-latex/out/wordcraft/crates.txt`（与上一轮用的逐字节相同），`wheels/wordcraft-cli.crates.txt` 不换（见上）。先按 `NODE_COMMIT=5f9bdc8` 出过两遍，三步过、
@@ -958,13 +970,13 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   相对 0.7.0 的附件：程序包新增 2 个（`LICENSES/`），变了 17 个（`apps/` 13、`LICENSES/` 2、`README.md`、`THIRD-PARTY.md`）；源码附件新增 15 个（`h5box/` 7、`patches/` 6、`rust/` 1、`upstream/` 1），去掉 2 个（`h5box/` 两棵树），变了 8 个
   （`README.md`、`patches/` 3、`rust/` 4）。预演前后 `w50-rel070/` 的文件名与大小（2,746 个）的摘要与 `out-1` 两个附件的 sha256 都没有变。`check.sh` 没有新加检查：这一版的新情形（原生库钉的五个源码包、
   WordCraft 命令行版与桌面版同一个提交）已被现有的 `pin`、`cargo` 检查覆盖；预演中没有要改检查才能过的 `FAIL`。
-- 预演下一个版本（工作站 `w53-r-release/`，12-01 02:06–02:25 东八（日期参数取当时的 UTC 日期 2026-11-30），版本号 0.8.0 只作标记；
+- 预演 0.8.0（定版之前，头一轮；工作站 `w53-r-release/`，12-01 02:06–02:25 东八（日期参数取当时的 UTC 日期 2026-11-30），版本号 0.8.0 只作标记；
   `RELEASE_PREV` 是 `w50-rel070/out-1/stage`，程序包 `w10/apps-sc2a.tgz`）：输入新备的只有 `toolchain-fb83b04`、`toolchain-d005a88`、`h5box-d005a88`（`git archive` 的 d005a88d 整棵树）、
   `dl/dbus-1.14.10.tar.xz`、`dl/rfd-0.17.2.crate`（sha256 对 `Cargo.lock`）、办公程序构建里写的两份 `wordcraft.crates.txt`、`gridcraft.crates.txt` 与回归缓存里的 `node/` 三件，其余从 `w50-rel070/inputs` 复制
   （`pollster-0.4.0.crate` 上一版已有，用不着）。第一遍 `check.sh` 报 3 条 `FAIL`：fb83b04 的 `build-foot.sh` 不再自己钉 freetype、expat、fontconfig 的 sha256（挪进了 `font-libs.sh`），
   `components.tsv` 里那一行拆成 `build-foot.sh` 与 `font-libs.sh` 两行，之后一次过：stage 35、finalize 24、check 116 s，`release.sh` 整个跑 176 s；同样的输入与日期出两遍，两个附件逐字节相同。
   审查时改了两个模板里几处说法（预处理工具那一条、构建记录里的几行），02:32–02:38 用定稿的脚本又出两遍：都过（各 178 s，没有 `FAIL`）、两个附件与 `SHA256SUMS` 逐字节相同；
-  下面的字节数与摘要是定稿这两遍的，输出留在 `w53-r-release/out-2`（改稿前的与第二遍的已删）。
+  下面的字节数与摘要是定稿这两遍的（输出当时留在 `w53-r-release/out-2`，下一轮预演之后删了）。
   `apps/` 146 个文件（`apps-sc2a.tgz` 的 144 个逐字节相同，加回归构建的 `node.jsexe` 与 `node-amaro.js`；后者与 0.7.0 的是同一份），程序包附件 180,701,539 字节（sha256 `65169e02…`，1,678 个文件成员），
   源码附件 1,199,534,080 字节（sha256 `d3021830…`，772 个文件成员），`archive/` 175 个文件加 `SHA256SUMS`，与 0.7.0 的 `archive/SHA256SUMS` 逐字节相同。
   相对 0.7.0 的附件：程序包新增 2 个文件（`LICENSES/dbus/COPYING`、`LICENSES/rust-crates/rfd-0.17.2/LICENSE`），没有去掉的，变了 15 个（`apps/` 11 个：`node.jsexe` 与换了的 10 个；`LICENSES/` 2 个清单；

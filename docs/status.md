@@ -340,7 +340,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   - 测试里跨源 frame 的像素比一直是 1：Playwright 的 `deviceScaleFactor` 只改顶层页面，只有 `99-display-window-scale` 用带 `--force-device-scale-factor` 的浏览器在真的分数倍下核对页面与 frame。1.25 倍下 `update()` 的宽度“少了 1.25 倍”是测试量错（`update()`、`windows()` 用输出像素，页面上量的是 CSS 像素），产品没改。
 - **frame 模式下盒里的页面能直接触发下载**：frame 默认放行下载之后，盒里的任何页面不经用户手势就能让浏览器下载文件（Chromium 153 里实测；Firefox、WebKit 没验）。
 - **盒里的页面能以页面的身份读写盒里的文件**：frame 模式下，Firefox、WebKit 里盒里的页面（端口预览、`Link` 的页面）碰得到 frame 的文档，能调 frame 自己用的那些显示操作（含任务管理器的 `tasks`、`kill`：读进程列表、给任何进程发 SIGTERM/SIGKILL，盒里的程序本来就能；记事本的 `openNotepad`，`files` 的 `load` 与 `save`（整份替换文件内容、按给定的权限位与属主新建，本来就能经 `write` 做到），替用户答记事本关窗口的提问；`places` 还给各位置的存储种类、已用与容量，含 frame 那个源的 OPFS 配额估计，盒里的程序经 `statfs` 本来就拿得到）；接了桌面时其中的 `files`（外壳的文件窗口与桌面用的）以页面的身份（root、审计 pid 0，要授予的挂载只读）读写盒里的文件，不看起这个页面的程序是哪个 uid。Chromium 里 frame 的文档带 DIP 时碰不到（本仓库的静态服务器会发，嵌入方自己托管 frame 页面要照发）。页面模式下盒里的页面与嵌入页同源，够得着嵌入页本身（[desktop.md](desktop.md)“网页窗口/安全”），所以 `web.links` 默认不开、端口预览放不放由嵌入方决定；应用包删掉后只是少了“经包窗口”那一条。默认配置下盒里的程序本来就是 root，不多给权限；依赖盒内 uid 隔离的嵌入方要注意。根治要把盒里的页面与控制面分到不同的源，这件事已定往后放。
-- **依赖审计**：`npm audit` 对开发依赖 `just-bash` 间接带进来的 `undici` 报 3 条公告（1 高、2 中）；发布件里不含 `undici`，这几个依赖的版本与 v0.6.0 相同，升级留到下一版（v0.7.0 发布说明的“已知问题”）。
+- **依赖审计**：`npm audit` 对开发依赖 `just-bash` 间接带进来的 `undici` 报 3 条公告（1 高、2 中）；发布件里不含 `undici`，这几个依赖的版本自 v0.6.0 起没有变，升级留到下一版（v0.7.0、v0.8.0 发布说明的“已知问题”）。
 - **网关与中继**（源码在仓库里，不在 release 的附件里）：v0.5.0 起就有、随 v0.7.0 修掉的：一帧非法报文让网关进程崩溃、不限单条消息的大小（现在超过 64 KiB + 5 字节以 1009 关）、中继照页面给的任意额度缓冲上传（现在额度超出或没用完又给即断开，积压过 512 KiB 停读访客）、未认证的半开连接没有上限（现在有总数、每地址与时限，IPv6 按 /64 计）、解析之后才查流数、下行每条 WebSocket 能攒 32 MiB（现在 2 MiB）、目的地策略漏了 IPv4 转换地址等几段、撤回的分享旧连接留着、带子协议就走 Wisp v2、网关默认的日志记下每条流的目的主机与端口（现在默认不记，`--verbose` 才记；`startGateway` 的 `wispLogLevel` 换成 `verbose`）（安全审查 `docs/security/`）。还在的：放进前端的令牌等于公开，持令牌的人都能把网关当代理、在中继的域名下发布内容（公开部署给 `--allow-host`、`--ports`）；反向代理后面要把每客户端的上限调到总数（architecture.md）。
 
 ### 嵌入方启动成本
@@ -393,6 +393,11 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   窗口载入完才显示；点网页窗口的第一下只激活；还键盘时嵌入方的输入框收到一对 blur/focus）与应用包的现状（开不开的门仍叫 `web.links`、没有目录
   索引页与单页回退、包的 WebSocket 不连盒里的服务；应用包这一层之后删了）都接受；再做一轮就先发 v0.5.0。
   源码附件照常生成、核对，但先不传 release，留在所有者的电脑上（目前仍是内部版本）。
+- **v0.8.0 已发布**（12-01 18:05，东八；标签 v0.8.0 在 10ce817，[release](https://github.com/h5box/h5box/releases/tag/v0.8.0)）：带 dist 发布件、程序包
+  与 `SHA256SUMS`；过整套回归的是版本号的提交 366d3dc（上文“回归与各浏览器”），其后两个提交只动发版脚本里钉 `node.jsexe` 的几行与文档。
+  程序包 `apps/` 的 146 个文件：发版回归所用的 `apps-sc2b.tgz` 的 144 个逐个相同，加那一轮编出的 `node.jsexe`、`node-amaro.js`；相对 v0.7.0 换了 12 个文件
+  （[third-party-programs.md](third-party-programs.md#v080-相对-v070-的改动)）。对应源码附件 `h5box-apps-0.8.0-source.tar`（1,219,348,480 字节，sha256 `00fb0552db3f38d18ff3e29254251535f88ddd704f5ae99ce77eedcf7503fbda`）
+  没有上传，留在出附件的机器上（工作站 `w55-rel080/out-1`）。演示站 12-01 17:05 换成了这一版的树的构建。发版说明的“已知问题”四条记在上面的已知限制里。
 - **v0.7.0 已发布**（11-30 04:36，东八；标签 v0.7.0 在 c59c531，[release](https://github.com/h5box/h5box/releases/tag/v0.7.0)）：带 dist 发布件、程序包
   与 `SHA256SUMS`；过整套回归的是它之前的 d40ff8a（上文“回归与各浏览器”），其后三个提交只动文档、钉 `node.jsexe` 的两行与 README。
   发版时没有重编程序：程序包 `apps/` 的 146 个文件与发版回归所用的逐个相同，`node.jsexe` 取那一轮编出的。
@@ -427,6 +432,12 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   `build-craft.sh` 三处泛化（WordCraft 不变），6 条补丁，内置选择框用 craft-libs 的 `craft-dialogs`。sc1 上预处理后桌面版 25.1 MB（gzip 9.4 MB）、
   CLI 10.1 MB，都不导入 fork、不过 Asyncify；首帧 Chromium 0.77–0.97 s、Firefox 0.76–0.96 s，空闲 0 CPU，线性内存 27–29 MiB。
   进程序包 `w10/apps-sc1g.tgz`，回归默认改用它（门槛 1bf7458 全过之后），已随 v0.6.0 的程序包发出。
+- **随 v0.8.0 发出的**（11-30 至 12-01 合入；做了什么、行为变化、已知限制见 [release 说明](https://github.com/h5box/h5box/releases/tag/v0.8.0)）：
+  启动更快（上文“嵌入方启动成本”，`boot({ preload })`）；“文档”“表格”的打开／保存框经 portal 走桌面的选择框（[portal-chooser.md](portal-chooser.md)）；
+  重编程序包的一批与盒里 Node 的 WebCrypto“甲”一档（下文“要在工作站重编才能修的问题”）；“文档”导出 LaTeX 的头一行；Node 兼容道
+  （[compat/node-net.md](compat/node-net.md)、[compat/node-proc.md](compat/node-proc.md)）；去掉键盘切换窗口（`Alt` 一律给程序）、外壳调用与键盘词的次序、
+  frame 模式键盘交接的两处修复、位置图标去重与 `desktop.places`、手机软键盘的回车／方向键／退格（[desktop.md](desktop.md)、[display.md](display.md)）；
+  盒里读一个别处正整体替换的文件（[local-dir.md](local-dir.md)）、页面不在安全上下文里时的报错。程序包 `apps-sc2b`（[third-party-programs.md](third-party-programs.md#v080-相对-v070-的改动)）。
 - **随 v0.7.0 发出的**（11-29 至 11-30 合入；做了什么、行为变化见 [release 说明](https://github.com/h5box/h5box/releases/tag/v0.7.0) 与文首的表）：
   “文档”“表格”改名与改大小那一帧的修复（程序包 `apps-sc1j`，[third-party-programs.md](third-party-programs.md#v070-相对-v060-的改动)）；
   新窗口的摆放与拖影；只读文件的租约（[compat.md](compat.md)）；内核安全审查的两批修复（[security/kernel-review.md](security/kernel-review.md)）；
@@ -461,7 +472,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   （fs 道两条回退）、全局 Promise 被换成 Proxy（同一性、Yarn 4、promise 反应慢 7–10 倍；改为只追踪 lib/ 的）、`vm.Script` 编译时执行代码、
   amaro 随每个进程复制（每个进程、线程的堆 +3.7 MiB → +0.15 MiB），明细 [compat/node-misc.md](compat/node-misc.md)。
 - 要在工作站重编才能修的问题（汇总，11-27 起；各条的最小复现在 [compat/python-fs.md](compat/python-fs.md) 第六节）：
-  ①②③ 11-30 做完，候选包 `w10/apps-sc1j-tc.tgz` 里有（随下一个版本，[third-party-programs.md](third-party-programs.md)“候选包 apps-sc1j-tc”）：
+  ①②③ 11-30 做完，候选包 `w10/apps-sc1j-tc.tgz` 里有（已随 v0.8.0 发出，[third-party-programs.md](third-party-programs.md)“候选包 apps-sc1j-tc”）：
   ① `platform.libc_ver()` 在盒里是 `('musl', '1.2.3')`（`python-wali-platform.patch` 补了一条），`test_os` 那两条（`test_fpathconf_bad_fd`、
   `test_pathconf_negative_fd_uses_fd_semantics`）由失败变成按 musl 的守卫跳过，`test_posix.test_makedev` 由错误变成通过。
   ② `pidfd_open`、`pidfd_send_signal`、`waitid(P_PIDFD)`、`preadv2`/`pwritev2` 做完整了（`wali-musl-pidfd-preadv2.patch`，镜像 `h5box-toolchain:sc2`，内核 `kernel/pidfd.ts`、
@@ -471,14 +482,14 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   ③ 镜像默认时间（`SOURCE_DATE_EPOCH` 默认）由 0 换成 2000-01-01 00:00:00 UTC（`tools/image-epoch.mjs`），三个数据包的 fontconfig 缓存按它重做；
   Python 的 `zipfile` 打包盒里的标准库不再报 1980 年前（`test_zipfile` 388 条 3 跳过、0 败），foot 起动仍不读字体目录、不写缓存（`display.test.ts` 核对）。
   已有的镜像、程序包不变：旧的缓存（日期 0）在新默认时间的镜像里对不上，fontconfig 会重读目录，要换同一批的三个数据包（[images.md](images.md)“可复现”）。
-  ④⑤ 12-01 做了“甲”一档（项目所有者定，候选包 `w10/apps-sc2a-crypto.tgz`，随下一个版本，[third-party-programs.md](third-party-programs.md)“候选包 apps-sc2a-crypto”；
+  ④⑤ 12-01 做了“甲”一档（项目所有者定，候选包 `w10/apps-sc2a-crypto.tgz`，已随 v0.8.0 发出，[third-party-programs.md](third-party-programs.md)“候选包 apps-sc2a-crypto”；
   做法、数字与取舍在 [compat/node-misc.md](compat/node-misc.md)“C 侧问题清单”第 2、3 条）：
   ④ TurboSHAKE128/256、KT128/256、AES-KW 在绑定层补上（Node 测试集 `aes-kw-short-input`、`digest-turboshake`、`digest-turboshake-rfc` 由败转过，没有由过转败）；
   Ed448、X448、KMAC、Argon2、ML-DSA、ML-KEM、AES-OCB 不做（原计划的乙、丙），`process.versions.openssl` 仍报 `0.0.0-h5box`，这一类的 Node 测试仍败。
   ⑤ Mbed TLS 找素数的筛换成试除（`patches/mbedtls-small-factors-trial-division.patch`）并把大数窗口调到 6，需要重编原生库；异步的 RSA 生成交给宿主的 WebCrypto：
   `test-webcrypto-sign-verify-ecdsa.js` 26.8 → 1.1 秒、`rsa-exponent-length` 15.6 → 0.46 秒，Node 测试集里不再有超过 8 秒的 webcrypto 测试（除了 24 MB 的 KT 向量一条 12.7 秒）；
   剩下败的 `wrap-unwrap`、`keygen`、`export-import-cfrg` 败在缺算法，不是慢。
-  ⑥ 带 `--resize` 的 `gles2-demo` 已重编进候选包（`95-display-gl` 里核对 EGL 改大小三种情形的那一步在 Chromium 里跑到并通过）。
+  ⑥ 带 `--resize` 的 `gles2-demo` 已重编进候选包、随 v0.8.0 发出（`95-display-gl` 里核对 EGL 改大小三种情形的那一步在 Chromium 里跑到并通过）。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
   同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，
   frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。
@@ -504,7 +515,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   预处理后小 27–38%（WordCraft 94.9 → 58.7 MB，gzip 32.3 → 23.3 MB；预处理 12 分钟 → 19 秒；Chromium 里打开 20 页文档的第一帧 2.9 → 1.8–1.9 s）；WordCraft 桌面版起子进程的四处
   在配方里关掉。新程序包 `w10/apps-sc1.tgz` 以 `apps-wcb.tgz` 为底只换这 10 个（[third-party-programs.md](third-party-programs.md)）。
   rg、fd、wl-copy、wl-paste 直接 fork，照旧；C 的 `pgrep`、`xz` 按 11-17 定的不为此重编。合入后的门槛 5a75851 全过，回归默认用 `apps-sc1.tgz`。
-- 启动成本（11-28、11-30 实测，上面“嵌入方启动成本”）里产品侧能省的，都是把一个等一个的请求提前、并行（项目所有者 11-30 定：下一个版本带上；12-01 合入主干，a422727c）。做完了五项（桌面页冷 9.7 → 2.8、热 8.8 → 2.9 个串行往返，数见上）：
+- 启动成本（11-28、11-30 实测，上面“嵌入方启动成本”）里产品侧能省的，都是把一个等一个的请求提前、并行（项目所有者 11-30 定：下一个版本带上；12-01 合入主干，a422727c，已随 v0.8.0 发出）。做完了五项（桌面页冷 9.7 → 2.8、热 8.8 → 2.9 个串行往返，数见上）：
   ① `attach()` 自己把 `screen.js`、`shell.js`、`desktop.js` 与画师的 Worker 一起要（`src/api/display-load.ts`；frame 里同样），页面再在 `<head>` 里把三个脚本写成 `<script type="module" async src>`（演示页做了，README“在页面里使用”；不用 `modulepreload`，见“嵌入方启动成本”）；
   ② `boot()` 起内核 Worker 的同时由页面要镜像头，一个 206 随挂载交给内核，内核当作自己第一次读的结果、检查一条不少，不对就丢掉自己读（`src/shared/image-head.ts`、`HttpSource.adopt`）；
   ③ `boot({ preload: 'display' | 'desktop' })`：纯提示，`display.js` 的正文随启动消息交给内核（从 `blob:` 载入，不行退回地址），页面一侧同时要上 `screen.js`、画师的 Worker，`'desktop'` 再加 `shell.js`、`desktop.js`；
