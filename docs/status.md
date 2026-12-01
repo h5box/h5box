@@ -344,7 +344,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   12-01 18:18（发 v0.8.0 之后）再跑是 4 个包，多出一个“严重”：只有测试用的 `@modelcontextprotocol/client` 带进来的 `cross-spawn` 7.0.6（Windows 上起批处理文件时的命令注入，GHSA-ghv9-86vm-4v8m）；它 11-30 11:58 那次还没有，发版前没有重跑，所以 v0.8.0 的说明里写的仍是“3 条”。
   发出去的东西里没有这两个包：v0.8.0 的 dist 发布件 57 个文件里没有 `cross-spawn`，`undici` 只在 `NOTICE` 的文字里出现；盒里的 Node 运行时带的是 Node 26.13.1 源码自己的 undici 8.12.4（`npm audit` 对它 0 条）。
   改法：`package.json` 的 `overrides` 把 `undici` 钉到 7.30.2（`just-bash` 最新的 3.6.1 仍写死 `guarded-fetch` 0.1.3，`guarded-fetch` 0.1.6 写死的 7.30.0 也还在公告的范围里），锁文件里 `cross-spawn` 升到 7.1.2；`npm audit` 0 条。
-  构建产物 52 个文件与 `node.jsexe`、`node-amaro.js`、`npm.tar.gz` 都与改前逐字节相同（`cross-spawn`、`undici` 都不进产物）。`just-bash` 自己换上修过的 `undici` 之后去掉这条覆盖。
+  构建产物 52 个文件与 `node.jsexe`、`node-amaro.js`、`npm.tar.gz` 都与改前逐字节相同（`cross-spawn`、`undici` 都不进产物）。`just-bash` 自己换上修过的 `undici` 之后去掉这条覆盖。门槛：875d9e33 五道第一遍全过（[testing.md](testing.md) 门槛表）。
 - **网关与中继**（源码在仓库里，不在 release 的附件里）：v0.5.0 起就有、随 v0.7.0 修掉的：一帧非法报文让网关进程崩溃、不限单条消息的大小（现在超过 64 KiB + 5 字节以 1009 关）、中继照页面给的任意额度缓冲上传（现在额度超出或没用完又给即断开，积压过 512 KiB 停读访客）、未认证的半开连接没有上限（现在有总数、每地址与时限，IPv6 按 /64 计）、解析之后才查流数、下行每条 WebSocket 能攒 32 MiB（现在 2 MiB）、目的地策略漏了 IPv4 转换地址等几段、撤回的分享旧连接留着、带子协议就走 Wisp v2、网关默认的日志记下每条流的目的主机与端口（现在默认不记，`--verbose` 才记；`startGateway` 的 `wispLogLevel` 换成 `verbose`）（安全审查 `docs/security/`）。还在的：放进前端的令牌等于公开，持令牌的人都能把网关当代理、在中继的域名下发布内容（公开部署给 `--allow-host`、`--ports`）；反向代理后面要把每客户端的上限调到总数（architecture.md）。
 
 ### 嵌入方启动成本
