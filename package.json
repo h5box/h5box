@@ -74,6 +74,7 @@
   },
   "overrides": {
     "node-liblzma": "$node-liblzma",
-    "@mongodb-js/zstd": "$@mongodb-js/zstd"
+    "@mongodb-js/zstd": "$@mongodb-js/zstd",
+    "undici": "7.30.2"
   }
 }
