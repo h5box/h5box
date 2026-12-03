@@ -66,8 +66,12 @@
 //         @playwright/cli 0.1.25 and @playwright/test 1.66.0-alpha-2026-11-18
 //         (with playwright and playwright-core): run unmodified in a box by
 //         tests/e2e/steps/99-display-browser.mjs.
+//   pywebview
+//         Unmodified pywebview 6.2.1 (with bottle, typing_extensions, proxy_tools)
+//         fetched by manifest.json SHA-256 into site-packages/ for
+//         tests/integration/pywebview.test.ts and tests/e2e/steps/99-display-pywebview.mjs.
 //
-// Usage: node tools/nodejs/fetch-fixtures.mjs [name...]   (needs the npm registry)
+// Usage: node tools/nodejs/fetch-fixtures.mjs [name...]   (needs the npm/PyPI registry)
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -75,6 +79,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { entryData, readZip } from '../wheels.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const sources = path.join(root, 'tests/fixtures');
@@ -104,9 +109,15 @@ const UPSTREAM = {
   sqlite: [['https://github.com/WiseLibs/better-sqlite3', 'v13.2.0', 'e6f92bfec30f843d9b48f6e68dba9ab170361e7f', '.upstream/better-sqlite3']],
 };
 
+const isPythonFixture = (name) => fs.existsSync(path.join(sources, name, 'manifest.json'));
+
 /** What a fixture is installed from: its stamp changes when any of it does. */
 function digest(name) {
   const h = createHash('sha256');
+  if (isPythonFixture(name)) {
+    h.update(fs.readFileSync(path.join(sources, name, 'manifest.json')));
+    return h.digest('hex').slice(0, 16);
+  }
   for (const file of ['package.json', 'package-lock.json']) h.update(fs.readFileSync(path.join(sources, name, file)));
   h.update(JSON.stringify(TEMPLATES[name] ?? null));
   if (UPSTREAM[name]) h.update(JSON.stringify(UPSTREAM[name]));
@@ -119,6 +130,40 @@ export function fixtureDir(name) {
   return fs.existsSync(path.join(dir, `.complete-${digest(name)}`)) ? dir : null;
 }
 
+function fetchPythonFixture(name, dir) {
+  const manifest = JSON.parse(fs.readFileSync(path.join(sources, name, 'manifest.json'), 'utf8'));
+  const distDir = path.join(dir, 'dist');
+  const siteDir = path.join(dir, 'site-packages');
+  fs.mkdirSync(distDir, { recursive: true });
+  fs.mkdirSync(siteDir, { recursive: true });
+  for (const pkg of manifest.packages) {
+    const dest = path.join(distDir, pkg.filename);
+    execFileSync('curl', ['-fsSL', '-o', dest, pkg.url], { stdio: ['ignore', 'ignore', 'inherit'] });
+    const bytes = new Uint8Array(fs.readFileSync(dest));
+    const got = createHash('sha256').update(bytes).digest('hex');
+    if (got !== pkg.sha256) throw new Error(`${pkg.filename}: sha256 ${got}, expected ${pkg.sha256}`);
+    if (pkg.filename.endsWith('.whl')) {
+      for (const e of readZip(bytes)) {
+        if (e.name.endsWith('/')) continue;
+        const out = path.join(siteDir, e.name);
+        fs.mkdirSync(path.dirname(out), { recursive: true });
+        fs.writeFileSync(out, entryData(e));
+      }
+    } else if (pkg.filename.endsWith('.tar.gz')) {
+      const tmp = path.join(dir, '.sdist');
+      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.mkdirSync(tmp, { recursive: true });
+      execFileSync('tar', ['-xzf', dest, '-C', tmp]);
+      for (const [from, to] of pkg.copy ?? []) {
+        fs.cpSync(path.join(tmp, from), path.join(siteDir, to), { recursive: true });
+      }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+  fs.writeFileSync(path.join(dir, `.complete-${digest(name)}`), '');
+  return dir;
+}
+
 /** Installs fixture `name` unless it is there already; returns its directory. */
 export function fetchFixture(name) {
   const done = fixtureDir(name);
@@ -126,6 +171,7 @@ export function fetchFixture(name) {
   const dir = path.join(FIXTURES_DIR, name);
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
+  if (isPythonFixture(name)) return fetchPythonFixture(name, dir);
   const npm = (...args) => execFileSync('npm', args, { cwd: dir, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8' });
   const template = TEMPLATES[name];
   if (template) {
