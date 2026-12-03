@@ -25,6 +25,8 @@
 - **授权**：工作站的 ssh 授权是按会话给的，接手的会话要请用户重新授权（经用户配的 SSH 连接器申请：给用户授权页的链接，
   批了才能用，一次一天；到期时间记在 `AGENTS.md`“项目记忆”的环境一条）；用户的 Windows 主机（发版用）每次单独授权。
   发 v0.8.0 用的那次主机授权 12-01 18:58 到期，主机上的临时文件发完就删了。
+- 12-04 合入盒里浏览器第 1、2 段（[browser.md](browser.md)）；命令提速与第 3 段（应用窗口的底层能力）交给接手的人在做（任务书 [tasks/browser.md](tasks/browser.md)），交来照第 5 节审、过门槛、合入。
+- **下次发版说明要写的不兼容改动**（盒里浏览器第 1 段）：页面模式与同站 frame 下 Portal 的文档带 `Document-Isolation-Policy: isolate-and-credentialless`（跨站 frame 不加）；Chromium 里嵌入方脚本读 Portal `<iframe>` 的 `contentDocument` 会抛 `SecurityError`，盒里的页面也碰不到嵌入页的 DOM；`postMessage`、`box.fetch()`、`box.capturePortal()` 不受影响。直接操作 Portal iframe DOM 的集成改用 `postMessage`，或把 frame 部署到独立的跨站源。
 
 ## 2. 接下来
 
@@ -188,6 +190,7 @@ v0.8.0 这一轮的备查：
   README 的 `boot({ frame })` 一句只写了核实过的做法；
   `docs/compat/node-proc.md` 把 4 个 JSStream 测试列为不支持而 `js_stream.ts` 已有；`docs/architecture.md` 的 Node 表里几行过时；
   兼容道遗留的已知差异在各自的 `docs/compat/` 手册里。
+- 12-04 门槛里露出的两处测试工具的毛病（与产品无关）：`pack-dist` 把 `dist/` 里以前构建留下的文件一起打包（只该打这次构建的产物），它出错后 `serve.mjs` 以 `rootDir` 为空抛未捕获异常、整片退出；`99-display-gridcraft` 每次按键之间写死 150 ms，软件渲染的 WebGL 一帧更慢时（云端容器）就丢键，`99-display-shell-files` 的 frame 模式两步在那里也败。
 
 ## 10. 只在原来那个容器里、没推上来的
 

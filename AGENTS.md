@@ -177,6 +177,7 @@ flowchart TB
 - `docs/display.md`：显示：`box.display` 的用法、窗口与屏幕（含贴边）、外壳、剪贴板、键盘、输入法、指针锁与全屏、拖入、常亮、agent 与用户的仲裁、协议。
 - `docs/desktop.md`：桌面：程序的登记、图标与启动，桌面模式，网页窗口及安全，文件窗口，回收站与撤销，任务管理器，记事本，
   此电脑与属性，选择框，图标的位置，贴边与显示桌面，键盘归谁，分步与待定项。
+- `docs/browser.md`：盒里的浏览器：页面宿主、冒充 Chromium（CDP 子集）、浏览器应用、pywebview 后端、DIP 隔离。
 - `docs/browser-capabilities.md`：浏览器轻量能力的核实、实测与取舍；已做：指针锁全屏、frame 的 `allow`、存储、声音、输入法、拖入、常亮
 - `docs/audio.md`：声音（只播放）：`box.audio` 的用法、`/dev/dsp` 与 ioctl 表、采样率与缓冲、手势、frame、数字、要人测、以后。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。

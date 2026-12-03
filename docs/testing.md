@@ -70,6 +70,8 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
   被换过）就照同一条命令重编进 `demo/apps`。程序包自带的 `node.jsexe` 不用：它不是这棵树的。
 - **取夹具**：跑测试的道之前照工作站的准备阶段跑 `node tools/nodejs/fetch-fixtures.mjs`（已有的跳过，取不到就停）：
   不取的话，没取过夹具的机器上 Tailwind、Next.js 等几例与 `66-tailwind` 会跳过，与工作站不一样。
+  `playwright`（`playwright-cli` 与 `@playwright/test`，按 lockfile）、`pywebview`（PyPI 上的纯 Python 包，按 SHA-256 核对）也在这里取，
+  缺了时用到它们的测试与步骤登记跳过。
 - **去掉宿主的堆参数**：`NODE_OPTIONS` 里的 `--max-old-space-size`、`--max-semi-space-size`、`--max-heap-size` 不传给
   各道（容器里没有它们，V8 按自己的上限），开头打一行 `note:` 说去掉了哪些；`--use-openssl-ca` 之类照留。
 - 计划用同一份：本地 `npm run --silent regress -- --plan --json > plan.json`，工作站 `--plan-file plan.json`。工作站只给
@@ -118,7 +120,8 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
   不含别的步骤与测试文件）看（`scripts/regress-plan.ts` 的 `USES`）：
   - `lite.js`、`lite.worker.js` 看 `fallback: 'lite'` 或包名；`frame.js`（及 `frame.html`）看 `frame:`、`frame.html`、`?frame=`；
     `portal.sw.js`、`portal.capture.js` 看 `portal`；`agent.js` 看包名；`audio.js` 看 `.audio.`、`/dev/dsp`。
-  - 显示拆成五样，各看触发它加载的写法：`display.js`、`screen.js`、`display.worker.js`、`shell.js` 看 `.display.`；
+    浏览器的 `browser.host.js`、`desktop.browser.js`、`portal.agent.js` 看包名、`openBrowser`、`playwright`、`display-browser`。
+  - 显示拆成五样，各看触发它加载的写法：`display.js`、`display.png.js`（第一次截图时载入）、`screen.js`、`display.worker.js`、`shell.js` 看 `.display.`；
     `desktop.js`、`desktop.files.js`（第一个文件窗口时载入）看 `desktop:`（不是 `false`）；`webwin.js` 看 web window；`gpu.worker.js` 看 GPU、GL ES、WebGL 与
     画 GL 的程序名（`es2gears`、`raylib`、`imgui`、`egui`、`sdl3-gl`、`wordcraft`）；`gpu.webgpu.js` 看 `webgpu`、`wgpu`。
     在 Chromium 里逐个步骤文件记下页面与 worker 实际请求的包（11-27，本机程序包缺 foot、Python、GL 示例，那些步骤
@@ -527,6 +530,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 034b91a1（frame 模式键盘交接按用户操作的时刻判定：嵌入页的 `keyboard` 消息带自己的时钟读数与手势的时刻，屏幕与自己最近一次按下的时间戳比，手势在后就不再拿键盘；网页窗口的检查在屏幕的文档已没有焦点时不算被抢；基于 5f9bdc83（其间只有文档）；**整套**（`full`）；程序包 `apps-sc2b.tgz`（回归默认的）；结果 `w54-034b91a1-1201-061340`，合入的头比跑的树只多文档。六道拦截道都是第一遍全过。**下一个版本要带的东西到这里齐了，这一轮是定版候选的整套**：它用的 `node.jsexe` 是缓存里与 5f9bdc83 那一轮同一个键的那一份（8,278,504 字节，sha256 `21d276cde89de3ff188e79d913d8202c75f191a6321c1107f1e21dab70dd9edd`；这一批不碰 `src/nodejs/`）。WebKit 记录道少了一条：`99-display-webwin` frame“屏幕的文档晚到”一步第一次通过，新加的两步也过） | 工作站：过 | 47：1352/0（跳过 1） | 654：1483/0（跳过 3） | 497：503/0（跳过 2，Chromium 153.0.8010.12） | 516：453/0（跳过 54，Firefox 155.0） | 只作记录：635：429/3（跳过 23，WebKit 26.6）：任务管理器页面一步、记事本 frame 的 CSP、会话总线 frame 一步 | 276：241/0（跳过 25） | 工作站 800 | 无 |
 | 366d3dcc（**v0.8.0 的发版回归**：版本号改为 0.8.0 的提交，`package.json`、`package-lock.json` 与 README 三处；基于 034b91a1（其间只有文档与 `tools/release/`）；**整套**（`full`）；程序包 `apps-sc2b.tgz`；结果 `rel080-366d3dcc-1201-164600`。六道拦截道都是第一遍全过。锁文件带版本号，`node.jsexe` 的缓存键变了、重编了一份（预览站的构建先编出、回归从缓存取用），与 5f9bdc83 那一轮的逐字节相同（8,278,504 字节，sha256 `21d276cde89de3ff188e79d913d8202c75f191a6321c1107f1e21dab70dd9edd`）；`node-amaro.js`、`npm.tar.gz` 与 v0.7.0 的逐字节相同。标签打在它之后只动文档与发版脚本的提交上） | 工作站：过 | 54：1352/0（跳过 1） | 732：1483/0（跳过 3） | 533：502/0（跳过 3，Chromium 153.0.8010.12） | 569：452/0（跳过 55，Firefox 155.0） | 只作记录：693：429/3（跳过 23，WebKit 26.6）：任务管理器页面一步、记事本 frame 的 CSP、会话总线 frame 一步 | 285：242/0（跳过 24） | 工作站 843 | 无 |
 | 875d9e33（v0.8.0 之后：开发依赖的两处审计公告——`overrides` 把 `undici` 钉到 7.30.2、锁文件里 `cross-spawn` 升到 7.1.2，`npm audit` 由 4 个包到 0（[status.md](status.md)“依赖审计”）；基于主干头 a04ef030（v0.8.0 的标签之后只有文档）；按 `affected` 的计划：`package.json`、`package-lock.json` 归“依赖”一条规则，五道都跑全部文件；程序包 `apps-sc2b.tgz`；结果 `w56-875d9e33-1201-182816`。五道都是第一遍全过。锁文件变了，`node.jsexe` 的缓存键随之变了、重编了一份（`cache/programs/9477702dbc17fb68-eac1bc3d7533efda/`），与发版的那一份逐字节相同（sha256 `21d276cde89de3ff188e79d913d8202c75f191a6321c1107f1e21dab70dd9edd`），`node-amaro.js`、`npm.tar.gz` 也相同；本机改前改后各构建一遍，`demo/dist` 的 52 个文件逐字节相同） | 工作站：过 | 30：1352/0（跳过 1） | 503：1483/0（跳过 3） | 499：502/0（跳过 3，Chromium 153.0.8010.12） | 358：452/0（跳过 55，Firefox 155.0） | 没跑 | 不在计划里 | 工作站 624 | 无 |
+| 28c81f4（合入盒里浏览器第 1、2 段：功能分支的 25 个提交统一身份后重放到 main 的 b9e5587 上；按 `affected` 的计划，实为整套计划；**本机云端容器**，4 核，Chromium 153、Firefox 155，程序包与 `node_modules` 比工作站旧） | 1 | 45：889/0 | 1357：1478/8 | 886：275/9 | 939：257/7 | — | 103：105/0 | — | 都是本机环境的：foot 与 WordCraft 相关的 25 处（集成 `desktop`、`display`、`wordcraft` 三个文件，步骤 `92-display-foot`、`99-display-ime`、`99-display-window-fit`、`99-display-wordcraft`）拿 main 的 b9e5587 在同一环境照同一份计划再跑，失败逐条相同；另 `88-dist-package` 把 `dist/` 里 11-28 留下的旧 `portal.app.js` 一起打包、找不到已删依赖的许可而败，随后 `serve.mjs` 的未捕获异常让那一片退出（`run 2: exited with 1 and no failed step`）。接手的人在新容器、Chromium 与 Firefox 159 上对同一棵树跑过整套：集成 101 个文件全过，Chromium 514/3、Firefox 462/1，败的都是 main 在那里也败的 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，

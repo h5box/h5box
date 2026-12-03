@@ -1,6 +1,6 @@
 # 盒里的浏览器：页面宿主、桌面浏览器应用、Playwright 与 pywebview
 
-> 任务书：[tasks/browser.md](tasks/browser.md)。现状：**第 0 段（测量）、第 1 段（页面宿主、桌面浏览器应用与原版 `playwright-cli` / `@playwright/test`）与第 2 段（`pywebview` 后端与“装成桌面应用”）已完成**（2026-12-03，东八）；第 3 段之前（`playwright-cli` 命令提速）与第 3 段（网页应用装成桌面应用）未开始。
+> 任务书：[tasks/browser.md](tasks/browser.md)。现状：**第 0 段（测量）、第 1 段（页面宿主、桌面浏览器应用与原版 `playwright-cli` / `@playwright/test`）与第 2 段（`pywebview` 后端与“装成桌面应用”）已完成**（2026-12-03，东八）；第 3 段之前（`playwright-cli` 命令提速）与第 3 段（应用窗口的底层能力）未开始。
 
 ## 这是什么
 
@@ -156,7 +156,7 @@ if __name__ == '__main__':
     webview.start()
 ```
 
-- **在盒内装成桌面应用**（与第 3 段网页应用共用这套 `.desktop` 机制）：
+- **在盒内装成桌面应用**：
   1. 写 `/usr/share/applications/counter.desktop` 与图标 `/usr/share/icons/hicolor/scalable/apps/counter.svg`，并在 `~/Desktop/counter.desktop` 建软链：
      ```ini
      [Desktop Entry]
@@ -200,7 +200,7 @@ if __name__ == '__main__':
    - **`mode: 'cdp'`**：维护 CDP 会话、上下文（`Target.createBrowserContext` / `disposeBrowserContext`）、标签页、历史记录、URL 门禁、子 iframe 帧树、以及 Service Worker 上报的 `Network.*` 事件翻译。
      - **无头标签页**：挂在 `position: fixed; inset: 0; overflow: hidden; opacity: 0; pointer-events: none; z-index: -1` 的隐藏容器内（`aria-hidden="true"`、`tabIndex = -1`），按视口尺寸摆放，不改用 `visibility: hidden`（实测 Chromium 在 `visibility: hidden` 容器里会抑制 `requestAnimationFrame`，导致 Playwright 点击前的 `_checkElementIsStable` 永远卡住；改用 `opacity: 0` 后完整 Chromium 与 headless shell 下 3 帧 rAF 均在 28–30 ms 内完成）。
      - **有头标签页**：直接挂进桌面浏览器窗口的 `.br-stage` 容器，切换标签只改 `opacity`/`zIndex`/`pointerEvents`，绝不重新挂载 iframe（保留页面状态与计时器）。
-   - **`mode: 'app'`（pywebview / `h5box-webapp` / 第 3 段网页应用共用）**：
+   - **`mode: 'app'`（pywebview 与 `h5box-webapp` 共用）**：
      - 处理 `app.getScreens`、`app.createWindow`、`app.loadUrl`、`app.evaluateJs`、`app.addInitScript`、`app.addBinding`、`app.setTitle`、`app.resize`、`app.move`、`app.setState`、`app.show`、`app.hide`、`app.focus`、`app.closeWindow`、`app.allowClose`、`app.getBounds`、`app.getActiveWindow`、`app.pickFile`、`app.confirmDialog`、`app.capturePage`，回推 `app.shown`/`loaded`/`bindingCalled`/`resized`/`moved`/`stateChanged`/`focused`/`blurred`/`closing`/`closed`/`crashed` 事件。
      - **零重载挂载**：创建应用窗时 iframe 先处于未导航状态（`deferStart: true`），待 `webwin.js` 把 iframe 一次性挂进窗口永久 `.web` 容器（`attachAppWindow`）后再发起首次导航，避免把已加载的 iframe 搬移进 DOM 导致重刷。
    - **卡死察觉与恢复**：对活跃标签页每 1.5 s 发 `ping`、4.5 s 无 `pong` 判定渲染进程卡死；向所有受影响的同源标签页发 `Inspector.targetCrashed`、拒绝在途 CDP 调用，并把**该源全部浏览器 iframe 从 DOM 移除**并关闭同源网页窗口以立刻终止卡死的 DIP 渲染进程（详见下方 `probe-tabs.mjs` 实测）。
@@ -228,7 +228,7 @@ if __name__ == '__main__':
 - **嵌入方门禁**：
   - 未调用 `box.enablePortals()` 时拒绝启动浏览器或应用窗口（`EOPNOTSUPP`）。
   - 页面模式（不用 frame）未配置 `display.attach(..., { web: { links } })` 或 `links` 拒绝时，拒绝打开页面、自动化浏览器、pywebview 与 `h5box-webapp` 应用窗口（`EACCES`）；跨站 frame 模式按既有桌面规则默认放行盒内环回地址。
-- **进程隔离（Document-Isolation-Policy，独立提交 `e56389d`）**：
+- **进程隔离（Document-Isolation-Policy，独立提交 `3c8fe10`）**：
   - Portal SW 支持 `?isolate=1` 参数（`PORTAL_ISOLATION = 'isolate-and-credentialless'`），打开时由 `boxResponse()` 给所有盒内响应加 `Document-Isolation-Policy: isolate-and-credentialless` 并屏蔽盒内服务器自己发的同名头。
   - **页面模式**：加 DIP；网页窗口、应用窗口与浏览器标签页进入独立渲染进程，页面死循环不拖垮嵌入页与桌面。实测（Chromium 159）：盒内页面读 `parent.document` / `top.document` / `parent.location.href` 均抛 `SecurityError`，嵌入页也无法直读 Portal iframe 的 `contentDocument`（`postMessage` 与 `box.capturePortal()` 照常）。
   - **跨站 frame 模式（推荐）**：不加 DIP（维持站点隔离，页面在 frame 源站点进程内，嵌入页不受死循环影响）。
@@ -286,7 +286,7 @@ if __name__ == '__main__':
 
 - **多线程可行性实测**（先于实现前，盒内 `python3.wasm` / CPython 3.14.10 + 未改源码 `pywebview 6.2.1`）：主线程套接字循环 + `BottleServer` 守护线程（`http_server=True`）+ 用户 `func` 线程（连续 10 次 `evaluate_js` 往返）+ 10 路并发 `js_bridge_call` 工作线程累加调用 `js_api.inc(1..10)`（和 55）+ 窗口关闭清理，全程 **2 243 ms**、`exit 0`，无死锁无丢事件。
 - **`_h5box_pywebview.pth` 启动开销实测（10 次取中位数，盒内 `demo/rootfs.h5img` / CPython 3.14.10）**：
-  - 测试方法：分别启动独立预热的 box（各先跑 12 轮完成 V8 Wasm TurboFan 编译，测量循环内不改写文件系统以免破坏只读镜像租约），轮转顺序各跑 10 次取中位数；旧版（`e02438b`，1 506 B `exec()` 编译类定义并插在 `sys.meta_path[0]`）慢 **+11.51% / +14.18%**（明显超过 3%），精简为单行自引用函数查找器（476 B，有效代码 192 B，插在 `sys.meta_path[-1]`）后降回测量噪声内（**< 3%**）：
+  - 测试方法：分别启动独立预热的 box（各先跑 12 轮完成 V8 Wasm TurboFan 编译，测量循环内不改写文件系统以免破坏只读镜像租约），轮转顺序各跑 10 次取中位数；旧版（`22efeba`，1 506 B `exec()` 编译类定义并插在 `sys.meta_path[0]`）慢 **+11.51% / +14.18%**（明显超过 3%），精简为单行自引用函数查找器（476 B，有效代码 192 B，插在 `sys.meta_path[-1]`）后降回测量噪声内（**< 3%**）：
 
 | 命令（盒内 `python3`，10 次中位数） | 无 `.pth`（基准） | 旧 `exec()` `.pth`（1 506 B） | 精简后 `.pth`（476 B，现行） |
 | --- | --: | --: | --: |
@@ -348,7 +348,7 @@ if __name__ == '__main__':
 | **6. IPC 回包＋输出 stdout＋客户端退出** | **7–12 ms** | **7–16 ms** | < 10 ms | — |
 | **单条命令全程（未改路径 3 次实测）** | **2.18–2.34 s**（`2183 / 2252 / 2282 / 2299 / 2307 / 2344 ms`） | **常规 2.69–2.83 s**（`2686 / 2814 / 2828 ms`）；含偶发 1 s 停顿时 **3.70–4.11 s**（`3748 / 3806 / 3703 / 4046 / 4105 ms`） | `snapshot` **602–628 ms**；`click` **1 121–1 203 ms** | 当前只记录基线，暂不优化 |
 
-### `box.capturePortal()` 上边距修正（独立提交 `6ab6cd5`）
+### `box.capturePortal()` 上边距修正（独立提交 `cecc821`）
 
 复测确认 `src/portal/capture-draw.ts`（SnapDOM）画带 `body { margin-top }` 的页面时整页上移了 `margin-top` 的距离；画前给根元素临时加 `display: flow-root`（原样式随后恢复）即消除位移，单测（`tests/unit/capture.test.ts`）与浏览器测试（`tests/e2e/steps/42-portal-capture.mjs`）均已验证。
 
@@ -524,13 +524,13 @@ Playwright 收的事件：
 ### 4. 第 0 段审后决定（12-03）
 
 1. **frame 与嵌入页同站**：加 DIP 守住嵌入页，桌面卡到重载写进已知限制，建议 frame 跨站部署；frame 发现同站时在控制台警告一次，不另开源。
-2. **既有网页窗口**：在“不用 frame”“frame 同站”两种部署下也加 DIP（`isolate-and-credentialless`），作为第 1 段第一个单独提交（`e56389d`）；frame 跨站维持不加。
+2. **既有网页窗口**：在“不用 frame”“frame 同站”两种部署下也加 DIP（`isolate-and-credentialless`），作为第 1 段第一个单独提交（`3c8fe10`）；frame 跨站维持不加。
 3. **CSP**：Portal 只对自动化会话打开的标签页放宽（`script-src` 或回落 `default-src` 加 `'unsafe-eval'` 与页内代理脚本哈希，其余指令不动）；用户标签页与网页窗口不改。
-4. **`box.capturePortal()` 上移问题**：实测确认后单独提交修复（`6ab6cd5`）。
+4. **`box.capturePortal()` 上移问题**：实测确认后单独提交修复（`cecc821`）。
 5. **同源标签页死循环**：`probe-tabs.mjs` 实测单关死循环标签页停不住进程，改为心跳超时后关停该源全部标签页并发 `Inspector.targetCrashed`。
 6. **盒里 `open` 耗时分解**：见上方“测试与数字”，暂不定优化目标。
 
 ### 5. 第 0 段交付记录（12-03 09:20，东八）
 
-- 分支 `feat/browser-0`，提交 `36037a9` `docs:盒里浏览器第 0 段的测量与探针`（随后合并为 `3618dce`）。
-- 网页窗口焦点修复记录（Commit 1 `e56389d`，`src/display/webwin.ts`）：加 DIP 后页面模式下网页窗口也在独立进程，`inert` 设不进去；在 `window.blur` 的微任务里调用 `focus()` 拿回焦点时跨进程焦点切换尚未落定，改为对 `contentDocument` 不可达的隔离 iframe 跳过微任务、交由 `setTimeout(0)` 拿回（与 frame 模式一致，至多漏 1 键，随后按键全部留在嵌入页输入框）。
+- 分支 `feat/browser-0`，提交 `afc48a7` `docs:盒里浏览器第 0 段的测量与探针`（随后合并为 `d973ece`）。
+- 网页窗口焦点修复记录（Commit 1 `3c8fe10`，`src/display/webwin.ts`）：加 DIP 后页面模式下网页窗口也在独立进程，`inert` 设不进去；在 `window.blur` 的微任务里调用 `focus()` 拿回焦点时跨进程焦点切换尚未落定，改为对 `contentDocument` 不可达的隔离 iframe 跳过微任务、交由 `setTimeout(0)` 拿回（与 frame 模式一致，至多漏 1 键，随后按键全部留在嵌入页输入框）。
