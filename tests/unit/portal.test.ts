@@ -7,6 +7,7 @@ import { servePortals } from '../../src/portal/client.ts';
 import {
   OWNER_QUERY,
   PORTAL_CSP_MAX,
+  PORTAL_ISOLATION,
   portalPolicyError,
   portalPolicyLeak,
   portalWorkerPolicy,
@@ -564,6 +565,35 @@ describe("portals: the embedder's Content-Security-Policy (PortalOptions.csp)", 
     for (let i = 0; i < 10; i++) await o.tick();
     assert.equal(await o.request('/a.js', { clientId: 'pkg' }), 'not handled');
     handled(await o.request('/a.js', { clientId: 'doc' }));
+  });
+
+  it('isolates the documents where the caller says (Document-Isolation-Policy, the worker\'s alone), in its URL with the policy; one per origin too', async () => {
+    const script = new URL('https://box.test/dist/portal.sw.js?v=2');
+    const both = portalWorkerPolicy(portalWorkerUrl(script, POLICY, true));
+    assert.deepEqual([both.csp, both.isolate, both.script.href], [POLICY, true, script.href]);
+    assert.deepEqual([portalWorkerPolicy(portalWorkerUrl(script, undefined, true)).csp, portalWorkerPolicy(portalWorkerUrl(script, undefined)).isolate], [null, false]);
+    assert.equal(portalWorkerUrl(new URL(portalWorkerUrl(script, POLICY, true)), undefined), script.href);
+    const o = world();
+    // The server says it wants none, or another: the worker's own goes out, the server's not at all.
+    const box = server([...own, ['Document-Isolation-Policy', 'none']]);
+    assert.equal(await servePortals(box, 'i', SW, POLICY, undefined, true), POLICY);
+    assert.equal(o.registration.active?.scriptURL, portalWorkerUrl(new URL(SW), POLICY, true));
+    const isolated = (r: Answer, what: string) => {
+      const { headers } = handled(r);
+      assert.equal(headers.get('document-isolation-policy'), PORTAL_ISOLATION, what);
+      assert.equal(headers.get('content-security-policy'), r !== 'not handled' && r.status === 502 ? POLICY : `${POLICY}, img-src 'self'; report-uri /r`, what);
+    };
+    isolated(await o.request('/__portal__/i/8080/', { mode: 'navigate', resultingClientId: 'idoc' }), 'a document');
+    isolated(await o.request('/__portal__/i/8080/app.js'), 'a subresource');
+    isolated(await o.request('/next', { mode: 'navigate', referrer: '/__portal__/i/8080/', resultingClientId: 'inext' }), 'a navigation without the prefix');
+    isolated(await o.request('/__portal__/i/8080/refused'), "the worker's own error (502)");
+    o.restart();
+    isolated(await o.request('/__portal__/i/8080/', { mode: 'navigate' }), 'once the worker was started again');
+    // The same policy without isolation (a frame of another site): another worker, which adds none.
+    assert.equal(await servePortals(box, 'i', SW, POLICY), POLICY);
+    assert.equal(o.registration.active?.scriptURL, portalWorkerUrl(new URL(SW), POLICY));
+    const plain = handled(await o.request('/__portal__/i/8080/', { mode: 'navigate' }));
+    assert.deepEqual([plain.headers.get('document-isolation-policy'), plain.headers.get('content-security-policy')], [null, `${POLICY}, img-src 'self'; report-uri /r`]);
   });
 
   it('the worker makes every response in one place (boxResponse), where the policy goes in: a new kind of response cannot leave it out', async () => {

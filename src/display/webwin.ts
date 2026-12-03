@@ -204,9 +204,20 @@ export function createWebWindows(h: WebHost): WebWindows {
   // document, a task later in a frame's (Chromium). Taken back in the page's focus event itself, the keys still went to
   // the page (Chromium): later, as here.
   const pending = new Set<Shown>();
-  const back = (page?: Shown): boolean => {
+  const isolated = (f: HTMLIFrameElement): boolean => {
+    try {
+      return !f.contentDocument;
+    } catch {
+      return true;
+    }
+  };
+  const back = (page?: Shown, micro = false): boolean => {
     const s = page ?? [...shown.values()].find((x) => x.frame === h.shadow.activeElement);
     if (!s || (s.focused && !h.away())) return false;
+    // A cross-process iframe (Chromium, DIP): taking the focus back in the microtask of window.blur sets activeElement
+    // locally while the browser's focus handoff is still in flight, so keys keep going to the iframe and the later task
+    // sees activeElement already moved; leave it to the task (setTimeout).
+    if (micro && isolated(s.frame)) return false;
     // The page that said it took it (its window's focus): unless it has let it go again since.
     try {
       if (page && !page.frame.contentDocument?.hasFocus()) return false;
@@ -241,7 +252,7 @@ export function createWebWindows(h: WebHost): WebWindows {
       setTimeout(() => back(page));
       return;
     }
-    queueMicrotask(() => back());
+    queueMicrotask(() => back(undefined, true));
     setTimeout(() => back());
   };
   const onFocusOut = (): void => reclaim();

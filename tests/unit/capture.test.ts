@@ -282,7 +282,7 @@ describe('capturePortal(): through the portal service worker', () => {
 
   it('says it takes capture requests, with the policy it adds', async () => {
     const w = await worker([]);
-    assert.deepEqual(await w.post({ type: POLICY_QUERY }), { type: POLICY, csp: null, capture: true });
+    assert.deepEqual(await w.post({ type: POLICY_QUERY }), { type: POLICY, csp: null, isolate: false, capture: true });
   });
 
   it("asks the documents of the box (of the port) it knew, also before it was stopped; the one holding the mark draws, once; another box's never", async () => {

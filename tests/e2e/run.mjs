@@ -521,10 +521,18 @@ try {
     // preview is same-origin), not through Playwright's frames: under load its
     // Firefox goes on reporting the frame as about:blank after the document has
     // loaded through the service worker (docs/architecture.md, 浏览器差异).
-    const preview = (fn) => page.evaluate(`(${fn})(document.querySelector('#preview').contentDocument, document.querySelector('#preview').contentWindow)`);
-    const shown = await page
-      .waitForFunction(() => document.querySelector('#preview').contentDocument?.querySelector('#clock:not(:empty)') != null, null, { timeout: 10000 })
-      .then(() => true, () => false);
+    // Through them in Chromium, where the preview is isolated from the page
+    // (the Portal's Document-Isolation-Policy) and the page reaches nothing in it.
+    const isolated = browserName === 'chromium';
+    const previewFrame = async () => (await page.$('#preview')).contentFrame();
+    const preview = async (fn) =>
+      isolated
+        ? (await previewFrame()).evaluate(`(${fn})(document, window)`)
+        : page.evaluate(`(${fn})(document.querySelector('#preview').contentDocument, document.querySelector('#preview').contentWindow)`);
+    const shown = await (isolated
+      ? (await previewFrame()).waitForFunction(() => document.querySelector('#clock:not(:empty)') != null, null, { timeout: 10000 })
+      : page.waitForFunction(() => document.querySelector('#preview').contentDocument?.querySelector('#clock:not(:empty)') != null, null, { timeout: 10000 })
+    ).then(() => true, () => false);
     assert.ok(shown, `the preview shows ${await preview((doc, win) => `${win.location.href}: ${doc.documentElement.outerHTML.slice(0, 300)}`)}`);
     assert.equal(await preview((doc) => doc.querySelector('h1').textContent), 'Hello from inside the box');
     const fontSize = await preview((doc, win) => win.getComputedStyle(doc.querySelector('h1')).fontSize);

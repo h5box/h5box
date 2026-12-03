@@ -290,6 +290,11 @@ export function requestCapture(request: CaptureRequest, reply: MessagePort): voi
  * It is one per origin: every box this worker serves gets the latest call's, which registers the worker again
  * (with another policy, or none) unless the URL is the same; boxes that asked for another hear of it (`replaced`).
  * Called again for `box`, it is served with what this call says (docs/architecture.md, Portal: 嵌入方追加的 CSP).
+ *
+ * `isolate`: the worker gives the portals' documents a Document-Isolation-Policy (PORTAL_ISOLATION), which puts them
+ * in a process of their own in Chromium. The caller says, by where it runs: the page that owns the box (no frame), or
+ * a frame that is same-site with the embedder's page; not a frame of another site, whose documents are apart from the
+ * embedder's page already and would share the frame's process with it (docs/browser.md, 第 0 段：页面死循环).
  */
 export async function servePortals(
   link: FrameKernel,
@@ -297,6 +302,7 @@ export async function servePortals(
   serviceWorkerUrl: string | URL,
   csp?: string,
   replaced?: (csp: string | null) => void,
+  isolate = false,
 ): Promise<string | null> {
   const container = (globalThis as { navigator?: Navigator }).navigator?.serviceWorker;
   if (!container) throw new H5BoxError('portals need Service Workers, which this context does not provide');
@@ -304,12 +310,12 @@ export async function servePortals(
     listening.add(container);
     container.addEventListener('message', answerPortalWorker);
   }
-  const url = portalWorkerUrl(new URL(String(serviceWorkerUrl), globalThis.location?.href), csp);
+  const url = portalWorkerUrl(new URL(String(serviceWorkerUrl), globalThis.location?.href), csp, isolate);
   const wanted = csp ?? null;
   // Before the worker starts: its notice is then no news for this box.
   const before = served.get(box);
   served.set(box, { link, csp: wanted, replaced });
-  const serving = registering.then(() => inForce(container, url, wanted));
+  const serving = registering.then(() => inForce(container, url, wanted, isolate));
   registering = serving.catch(() => {});
   try {
     return await serving;
@@ -321,13 +327,13 @@ export async function servePortals(
 }
 
 /**
- * Registers the worker of `url` and waits until the portals get `wanted`: the worker that serves (the registration's
- * active one) must say it adds it. A new worker takes over at once where the one there has no request in flight;
+ * Registers the worker of `url` and waits until the portals get `wanted`, isolated or not as `isolate` says: the worker
+ * that serves (the registration's active one) must say it adds it. A new worker takes over at once where the one there has no request in flight;
  * where it has, browsers let the new one wait, and the one there adds the waiting one's policy meanwhile (sw.ts), so
  * this does not wait for the browser to let it take over. A portal.sw.js older than this script says nothing (and
  * adds nothing: the owner did).
  */
-async function inForce(container: ServiceWorkerContainer, url: string, wanted: string | null): Promise<string | null> {
+async function inForce(container: ServiceWorkerContainer, url: string, wanted: string | null, isolate: boolean): Promise<string | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let over = false;
   const expired = new Promise<'expired'>((resolve) => (timer = setTimeout(() => resolve('expired'), POLICY_TIMEOUT_MS)));
@@ -340,12 +346,17 @@ async function inForce(container: ServiceWorkerContainer, url: string, wanted: s
     await Promise.race([started(registration.installing ?? registration.waiting ?? registration.active), wait(POLICY_TAKEOVER_MS)]);
     /** What the serving worker said last; undefined: nothing yet. */
     let said: string | null | undefined;
+    let isolated: boolean | undefined;
     while (!over) {
       // The registration's active one each time: the one asked may have been replaced meanwhile.
       const active = registration.active;
       const answer = active ? await policyOf(active, wait(POLICY_ASK_MS)) : 'expired';
-      if (answer !== 'expired') said = answer.csp;
-      if (said === wanted) {
+      if (answer !== 'expired') {
+        said = answer.csp;
+        isolated = answer.isolate;
+      }
+      // A portal.sw.js older than this script omits `isolate`; wait for a match only where the worker reports it.
+      if (said === wanted && (isolated === undefined || isolated === isolate)) {
         portalWorker = { registration, capture: answer !== 'expired' && answer.capture === true };
         return wanted;
       }
@@ -359,7 +370,7 @@ async function inForce(container: ServiceWorkerContainer, url: string, wanted: s
       throw new H5BoxError(`EOPNOTSUPP: the portal service worker ${registration.active.scriptURL} does not say which policy it adds: it is older than h5box.js`, E.OPNOTSUPP);
     }
     // Ours not installed in time, or another call on this origin registered its own at the same time.
-    const what = said === null ? 'no policy' : `"${said}"`;
+    const what = `${said === null ? 'no policy' : `"${said}"`}${isolated === undefined || isolated === isolate ? '' : isolated ? ' and isolates' : ' and does not isolate'}`;
     throw new H5BoxError(`ETIMEDOUT: the portal service worker of ${new URL(url).origin} adds ${what} ${POLICY_TIMEOUT_MS / 1000} s after it was registered with this one (one policy per origin)`, E.TIMEDOUT);
   } finally {
     clearTimeout(timer);

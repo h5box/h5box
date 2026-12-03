@@ -520,9 +520,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     console.log(`    ${line}`);
     numbers.push(line);
     assert.equal(active, 'mine', `the focus left in the embedder's input (${line})`);
-    // In a frame (Chromium) a key at the instant a page takes the keyboard reaches it: the embedder gives it back a task later.
-    const leaked = frame && browserName === 'chromium' ? Object.values(pages).reduce((n, k) => n + k.length, 0) : 0;
-    assert.ok(Object.values(pages).every((k) => k.length <= (frame && browserName === 'chromium' ? 1 : 0)), `no key in the pages (${line})`);
+    // In Chromium (frame, or page where DIP isolates the portal's document) a key at the instant a page takes the keyboard
+    // reaches it: the page gives it back a task later.
+    const leaked = browserName === 'chromium' ? Object.values(pages).reduce((n, k) => n + k.length, 0) : 0;
+    assert.ok(Object.values(pages).every((k) => k.length <= (browserName === 'chromium' ? 1 : 0)), `no key in the pages (${line})`);
     assert.equal(value.length + leaked, typed.length, `every other key in the input (${line})`);
     // Idle: a page focuses itself, then the user types.
     await call(p, 'launch', `${ids.idle}.desktop`);
@@ -561,11 +562,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await p.waitForTimeout(300);
     });
     const panel = (await keysOf(ids.panel)).join('');
-    // In a frame (Chromium) the key at the instant of a handoff: into the page as above, or onto the screen where its re-take
-    // after the press ran after the user went back to the input (the frame knows once the embedder's word comes).
+    // In Chromium (frame, or page where DIP isolates the portal's document) the key at the instant of a handoff: into the
+    // page as above, or onto the screen where its re-take after the press ran after the user went back to the input.
     const onScreen = (await screenOf(p, frame).evaluate(() => window.screenKeys)) - screen2;
     const got = `the page got ${JSON.stringify(panel)}, the screen ${onScreen}`;
-    assert.ok(panel.length + onScreen <= (frame && browserName === 'chromium' ? 1 : 0), `after the screen had the keyboard: no key in the page (${got})`);
+    assert.ok(panel.length + onScreen <= (browserName === 'chromium' ? 1 : 0), `after the screen had the keyboard: no key in the page (${got})`);
     assert.equal((await input()).length - start2.length + panel.length + onScreen, typed2.length, `after the screen had the keyboard: every other key in the input (${got})`);
     // The user clicks the topmost web window: its page has the keyboard after one click, and the next key goes there.
     const w = (await windows(p)).at(-1);
@@ -904,8 +905,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         assert.deepEqual([w.kind, w.app, w.url, w.title, w.pid, w.appId], ['web', `${label}-a.desktop`, `http://localhost:${PORT}/index.html?id=${label}-a`, 'A', 0, '']);
         numbers.push(`${label} (${browserName}): launch() to the box's page's first script ${ms} ms`);
         assert.equal(r.origin, screenOrigin, "the Portal's page is on the origin of the screen's document");
-        // What the box's page reaches: the screen's document, but where that document isolates itself (Chromium's frame, DIP).
-        const reaches = frame && browserName === 'chromium' ? 'err:SecurityError' : 'ok:string';
+        // What the box's page reaches: the screen's document, but where one of them isolates itself (Chromium: the frame,
+        // and on the page the Portal's page, both with DIP).
+        const reaches = browserName === 'chromium' ? 'err:SecurityError' : 'ok:string';
         assert.equal(r.parentAccess, reaches, `the box's page and the screen's document (${label}, ${browserName})`);
         numbers.push(`${label} (${browserName}): the box's page reaches the screen's document: ${r.parentAccess}`);
         if (reach) {

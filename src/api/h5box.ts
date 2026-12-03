@@ -462,7 +462,8 @@ export interface PortalHost {
 function pagePortals(link: KernelLink): PortalHost {
   const host: PortalHost = async (box, options, replaced) => {
     if (!options.serviceWorkerUrl) throw new H5BoxError('portals need the URL of portal.sw.js (serviceWorkerUrl)', E.INVAL);
-    await servePortals(link, box, options.serviceWorkerUrl, options.csp, replaced);
+    // Isolated: a box's document would share this page's process (Chromium), and a loop in it would hold up this page.
+    await servePortals(link, box, options.serviceWorkerUrl, options.csp, replaced, true);
     host.capture = workerCaptures() ? requestCapture : null;
     return new URL(`${options.prefix ?? PORTAL_PREFIX}${box}/`, location.href).href;
   };

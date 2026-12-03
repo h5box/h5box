@@ -55,7 +55,7 @@ const ws = new WebSocket('ws://' + location.host + '/_ws');
 ws.onopen = () => (window.opened = true);
 </script>`;
 
-export default async function ({ page, step, assert }) {
+export default async function ({ page, step, assert, browserName }) {
   const log = () => page.evaluate(() => window.portalLog);
   const clearLog = () => page.evaluate(() => (window.portalLog = ''));
   /** The server and the children serving open connections. */
@@ -84,6 +84,14 @@ export default async function ({ page, step, assert }) {
       [id, PORT, path],
     );
   const removeFrame = (id) => page.evaluate((id) => document.getElementById(id).remove(), id);
+  // What `fn` returns in the frame's document: from the page where it reaches the document (Firefox, WebKit), by
+  // Playwright in Chromium, where the Portal's Document-Isolation-Policy keeps the page out of it (undefined while
+  // there is no document to run in).
+  const inFrame = async (id, fn) => {
+    if (browserName !== 'chromium') return page.evaluate(([id, script]) => document.getElementById(id)?.contentWindow?.eval(script), [id, `(${fn})()`]);
+    const f = await (await page.$(`#${id}`))?.contentFrame();
+    return f?.evaluate(fn).catch(() => undefined);
+  };
 
   await step('portal streams: a server with streaming endpoints starts in the box', async () => {
     await page.evaluate(
@@ -177,7 +185,7 @@ export default async function ({ page, step, assert }) {
 
   await step('portal streams: server-sent events reach an EventSource in a portal iframe', async () => {
     await frame('sse-frame', 'sse.html');
-    const events = () => page.evaluate(() => document.getElementById('sse-frame').contentWindow.events ?? []);
+    const events = async () => (await inFrame('sse-frame', () => window.events)) ?? [];
     await until('the events', async () => (await events()).some((e) => e.done));
     const all = await events();
     await removeFrame('sse-frame');
@@ -215,8 +223,8 @@ export default async function ({ page, step, assert }) {
   await step('portal streams: a page in a portal iframe uses WebSocket unchanged (the shim)', async () => {
     const box = await page.evaluate(() => window.h5box.id);
     await frame('ws-frame', 'ws.html');
-    await page.waitForFunction(() => document.getElementById('ws-frame').contentWindow.result, null, { timeout: 10000 });
-    const r = await page.evaluate(() => document.getElementById('ws-frame').contentWindow.result);
+    await until('the frame to be done', async () => !!(await inFrame('ws-frame', () => window.result)));
+    const r = await inFrame('ws-frame', () => window.result);
     await removeFrame('ws-frame');
     assert.deepEqual(r, {
       shim: `${box}/${PORT}`,
@@ -268,7 +276,7 @@ export default async function ({ page, step, assert }) {
     // A frame with an open WebSocket, removed.
     await clearLog();
     await frame('hold-frame', 'hold.html');
-    await page.waitForFunction(() => document.getElementById('hold-frame').contentWindow.opened, null, { timeout: 10000 });
+    await until('the WebSocket to open', async () => !!(await inFrame('hold-frame', () => window.opened)));
     assert.equal(await servers(), 2);
     await removeFrame('hold-frame');
     await gone('the WebSocket of a removed frame', /\/_ws: connection lost/);

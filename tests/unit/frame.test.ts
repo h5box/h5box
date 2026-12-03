@@ -15,6 +15,7 @@ import { NO_SHARED_MEMORY, noSharedMemory, sharedMemoryMissing } from '../../src
 import { FRAME_CALLS, FRAME_DISPLAY_OPS, H5BoxError, LocalLink, WorkerLink, isH5BoxError, serializeError, type CallMessage, type FrameKernel, type FromKernelWorker, type KernelLink, type ToKernelWorker } from '../../src/api/link.ts';
 import { cspSource, framePolicy } from '../../src/frame/protocol.ts';
 import { FrameGate } from '../../src/kernel/frame-gate.ts';
+import { frameSameSite, sameSiteByCookie, sameSiteByName } from '../../src/frame/site.ts';
 import { KernelService, type ServiceEvent } from '../../src/kernel/service.ts';
 import { Socket } from '../../src/kernel/net/socket.ts';
 import { createKernel } from '../../src/node/index.ts';
@@ -1177,5 +1178,73 @@ describe("the frame's page calls what the frame's side calls (FrameGate)", () =>
     }
     const link: FrameKernel = new LocalLink();
     assert.ok(link);
+  });
+});
+
+describe('frame: same-site with the embedder (the portals get DIP, and a warning)', () => {
+  it('tells by the names where they can: scheme, host, an address or a name of one label is a site of its own', () => {
+    const cases: [string, string, boolean | null][] = [
+      // The port does not count; the scheme does.
+      ['http://localhost:8080', 'http://localhost:5173', true],
+      ['https://box.example.com', 'https://box.example.com:8443', true],
+      ['http://box.example.com', 'https://box.example.com', false],
+      ['https://BOX.example.com.', 'https://box.example.com', true],
+      // Addresses and single labels: the host itself.
+      ['http://127.0.0.1:1', 'http://localhost:1', false],
+      ['http://127.0.0.1:1', 'http://127.0.0.2:1', false],
+      ['http://[::1]:1', 'http://localhost:1', false],
+      ['http://a.localhost', 'http://localhost', false],
+      // Differing in the last two labels: two registrable domains.
+      ['https://box.example.net', 'https://app.example.com', false],
+      ['https://h5box-frame.dev', 'https://example.com', false],
+      // Alike at the end: only the Public Suffix List can tell (box.example.com and app.example.com are one site,
+      // alice.github.io and bob.github.io two).
+      ['https://box.example.com', 'https://app.example.com', null],
+      ['https://alice.github.io', 'https://bob.github.io', null],
+      ['https://box.example.com', 'https://example.com', null],
+      ['not a url', 'https://example.com', false],
+    ];
+    for (const [a, b, want] of cases) {
+      assert.equal(sameSiteByName(a, b), want, `${a} ${b}`);
+      assert.equal(sameSiteByName(b, a), want, `${b} ${a}`);
+    }
+  });
+
+  it('asks the browser (a SameSite=Strict cookie) only where the names cannot tell, and leaves no cookie behind', () => {
+    let asked = 0;
+    const cookie = (answer: boolean) => () => (asked++, answer);
+    assert.equal(frameSameSite('http://localhost:1', 'http://localhost:2', cookie(false)), true);
+    assert.equal(frameSameSite('http://localhost:1', 'http://127.0.0.1:2', cookie(true)), false);
+    assert.equal(asked, 0);
+    assert.equal(frameSameSite('https://box.example.com', 'https://app.example.com', cookie(true)), true);
+    assert.equal(frameSameSite('https://alice.github.io', 'https://bob.github.io', cookie(false)), false);
+    assert.equal(asked, 2);
+    // A document whose cookies keep what is set (same-site), drop it (another site), or throw (an opaque origin).
+    const jar = (keeps: boolean | 'throws') => {
+      const set: string[] = [];
+      const kept = new Map<string, string>();
+      const doc = {
+        location: { protocol: 'https:' },
+        get cookie() {
+          if (keeps === 'throws') throw new DOMException('no cookies', 'SecurityError');
+          return [...kept].map(([k, v]) => `${k}=${v}`).join('; ');
+        },
+        set cookie(line: string) {
+          if (keeps === 'throws') throw new DOMException('no cookies', 'SecurityError');
+          set.push(line);
+          const [pair] = line.split(';');
+          const [k, v] = pair.split('=');
+          if (/Max-Age=0/.test(line)) kept.delete(k);
+          else if (keeps) kept.set(k, v);
+        },
+      };
+      return { doc: doc as unknown as Document, set, left: () => kept.size };
+    };
+    const same = jar(true);
+    assert.equal(sameSiteByCookie(same.doc), true);
+    assert.equal(same.left(), 0);
+    assert.ok(same.set.every((line) => /; SameSite=Strict; Secure$/.test(line)), same.set.join('\n'));
+    assert.equal(sameSiteByCookie(jar(false).doc), false);
+    assert.equal(sameSiteByCookie(jar('throws').doc), false);
   });
 });

@@ -28,6 +28,8 @@
 // worker: this one's, or that of the one waiting to take its place (another
 // call registered it with another policy; browsers let it wait while this one
 // has requests in flight, Chromium up to minutes under a steady stream).
+// The same URL says whether the documents get a Document-Isolation-Policy
+// (PORTAL_ISOLATION): the worker's, never the server's.
 
 import {
   CAPTURE_MARK_PATTERN,
@@ -38,6 +40,7 @@ import {
   OWNER_QUERY,
   POLICY,
   POLICY_QUERY,
+  PORTAL_ISOLATION,
   PORTAL_PREFIX,
   SHIM_ATTRIBUTE,
   portalAt,
@@ -179,7 +182,8 @@ function escapeAttribute(value: string): string {
 export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
   // The embedder's policy, and this script, which documents load as the shim (without the policy: theirs decide on
   // it, and the address stays short): never routed to a box.
-  const { csp: own, script } = portalWorkerPolicy(sw.location.href);
+  const mine = portalWorkerPolicy(sw.location.href);
+  const { csp: own, script } = mine;
   const shimSrc = script.pathname + script.search;
   /** The script that documents load to draw themselves (capture.ts): never routed to a box either. */
   const captureScript = new URL(CAPTURE_SCRIPT, script).pathname;
@@ -188,22 +192,25 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
    * registration, one policy per origin), else this one's. Only the registration says either: a page of the box can
    * register a worker only where its own policy lets it (docs/architecture.md, Portal: 信任模型).
    */
-  const policyNow = (): string | null => {
+  const latest = (): ReturnType<typeof portalWorkerPolicy> => {
     const waiting = sw.registration?.waiting;
-    return waiting ? portalWorkerPolicy(waiting.scriptURL).csp : own;
+    return waiting ? portalWorkerPolicy(waiting.scriptURL) : mine;
   };
+  const policyNow = (): string | null => latest().csp;
 
   /**
    * Every response this worker gives for a box, the server's or its own error, is made here: the embedder's policy
    * first, `headers` after it. First, so that a header of the server cannot run into it (a double quote that is not
    * closed takes in what follows it when the list is split at commas); browsers enforce every policy, so the
-   * server's own can only tighten it.
+   * server's own can only tighten it. Whether the document is isolated is the worker's to say, not the server's: a
+   * page of the box that left it out could hold up the embedder's page (or the box's screen in a frame) with a loop.
    */
   function boxResponse(body: BodyInit | null, init: { status: number; statusText?: string; headers: Iterable<[string, string]> }): Response {
     const headers = new Headers();
-    const policy = policyNow();
+    const { csp: policy, isolate } = latest();
     if (policy) headers.append('Content-Security-Policy', policy);
-    for (const [name, value] of init.headers) headers.append(name, value);
+    if (isolate) headers.append('Document-Isolation-Policy', PORTAL_ISOLATION);
+    for (const [name, value] of init.headers) if (!/^document-isolation-policy$/i.test(name)) headers.append(name, value);
     return new Response(body, { status: init.status, statusText: init.statusText, headers });
   }
 
@@ -419,7 +426,7 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     // boxes asked for another hear of it.
     event.waitUntil(
       (async () => {
-        const notice: Policy = { type: POLICY, csp: own };
+        const notice: Policy = { type: POLICY, csp: own, isolate: mine.isolate };
         for (const client of await sw.clients.matchAll({ type: 'window', includeUncontrolled: true })) client.postMessage(notice);
       })(),
     );
@@ -435,7 +442,10 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     if (!port) return;
     if (request?.type === CONNECT_REQUEST) event.waitUntil(connect(request, port));
     else if (request?.type === CAPTURE_REQUEST) event.waitUntil(capture(request, port));
-    else if (request?.type === POLICY_QUERY) port.postMessage({ type: POLICY, csp: policyNow(), capture: true } satisfies Policy);
+    else if (request?.type === POLICY_QUERY) {
+      const { csp, isolate } = latest();
+      port.postMessage({ type: POLICY, csp, isolate, capture: true } satisfies Policy);
+    }
   });
 
   /** Where a request for `url` without the prefix goes: the portal that its requester is in, if any. */

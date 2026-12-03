@@ -339,3 +339,30 @@ Playwright 默认关掉的三个节流开关（`--disable-background-timer-throt
 - 体积：没改代码；当时 `display.js` gzip -9 是 46 893、`desktop.js` 是 27 211（`npm run build` 的产物）。
 - 拿不准的：盒外 `playwright-cli open` 出错后要等 31 s 才退出（推断是这台主机出网受限，定了不查）；任务书列的
   `Runtime.getProperties`、`addBinding`、`Page.reload`、`DOM.setFileInputFiles` 在验收序列里没出现，第 1 段照样做。
+
+## 第 1 段：Portal 隔离（DIP，先行的单独提交）
+
+- **做法**：Portal 的 Service Worker URL 多一个 `?isolate=1`（`src/portal/protocol.ts` 的 `portalWorkerUrl` / `portalWorkerPolicy`，
+  值为 `PORTAL_ISOLATION = 'isolate-and-credentialless'`）。打开时 `sw.ts` 的 `boxResponse()` 对每个盒内响应加
+  `Document-Isolation-Policy: isolate-and-credentialless` 并去掉盒里服务器自己送的同名头；`Policy` 应答带 `isolate: boolean`
+  （旧版 `portal.sw.js` 缺省该字段，`client.ts` 的 `inForce` 对旧 worker 仍只比对 `csp`，不超时）。
+- **哪些部署加**：
+  - 不用 frame（页面模式，`src/api/h5box.ts`）：加。
+  - frame 跨站（`src/frame/frame.ts` + `src/frame/site.ts`）：不加（维持原样，避免网页被放进 frame 自己的进程）。
+  - frame 同站：加，并在控制台警告一次（建议把 frame 部署在独立站点上）。同站判断先看协议与主机名（端口不算，IP 与单标签名如
+    `localhost` 自成一站，末尾两段不同则跨站），仅在末尾两段相同的域名间用一次即设即删的 `SameSite=Strict` cookie 问浏览器。
+- **不用 frame 时的 DOM 边界实测（Chromium 159，完整 Chromium 与 Playwright headless shell 一致）**：
+  - 盒里页面读 `parent.document`、`top.document`、`parent.location.href` 全抛 `SecurityError`，不再碰得到嵌入页的 DOM（此前可直读）。
+  - 嵌入页读 Portal iframe 的 `contentDocument` 为 `null`、读 `contentWindow.document` 抛 `SecurityError`（`postMessage` 与
+    `box.capturePortal()` 照常）。这是对嵌入方的公开行为变化：在 Chromium 页面模式下，嵌入方不再能用脚本直接碰自己放的 Portal 预览
+    iframe 的 DOM；`tests/e2e` 里 4 处直接读预览 DOM 的步骤（`run.mjs`、`40-portal-streams`、`42-portal-routing`、`45-python`）
+    在 Chromium 上改为经 Playwright 的 frame 读，Firefox／WebKit 保持原样。
+- **网页窗口焦点（`src/display/webwin.ts`）**：加了 DIP 后，Chromium 页面模式下网页窗口的页面也在独立进程，`inert` 设不进去；而且在
+  `window.blur` 的微任务里调用 `focus()` 拿回焦点时，Chromium 的跨进程焦点切换尚未落定，本地 `activeElement` 虽已改回嵌入页输入
+  框，后续按键仍进 iframe，且 `setTimeout(0)` 那次检查因 `shadow.activeElement` 已空而跳过（此前 42 键被抢 27 键）。改为对
+  `contentDocument` 不可达的隔离 iframe 跳过微任务、交由 `setTimeout(0)` 拿回，与 frame 模式一致：在抢焦点的那一瞬至多漏 1 键，
+  之后按键全部留在嵌入页输入框。
+- **测试**：单元 `tests/unit/frame.test.ts`（同站判断与 cookie 探测）、`tests/unit/portal.test.ts`（`?isolate=1` 与 DIP 头，屏蔽服务
+  器同名头）；浏览器 `tests/e2e/steps/56-portal-isolation.mjs`（页面模式 DOM 隔离＋死循环不拖垮嵌入页＋关窗后恢复；跨站 frame 无
+  DIP 无警告；同站 frame 警告一次＋带 DIP＋死循环不拖垮嵌入页）与 `99-display-webwin.mjs`。
+

@@ -33,6 +33,7 @@ import type { Screen, WordClock } from '../display/page.ts';
 import type { GpuStart } from '../gpu/protocol.ts';
 import { playAudio } from '../api/audio.ts'; // sound
 import { PageModules, preloadModules, screenModules } from '../api/display-load.ts';
+import { frameSameSite } from './site.ts';
 import { FRAME_HELLO, fetchSources, framePolicy, type FrameBoot, type FrameReply, type FrameRequest, type FrameStart } from './protocol.ts';
 
 const kernelUrl = new URL('kernel.worker.js', location.href).href;
@@ -93,6 +94,11 @@ async function startLite(boot: FrameBoot, reason: string, port: MessagePort, con
 }
 
 /** Serves the embedder's requests for portals once the kernel has been started (start()). */
+/**
+ * Whether the portals' documents get a Document-Isolation-Policy: where this frame is same-site with the embedder's
+ * page, which they would otherwise share a process with (Chromium). Known once the embedder said hello.
+ */
+let isolatePortals = false;
 let servePortalRequest: ((req: Extract<FrameRequest, { type: 'portals' }>) => void) | null = null;
 /** The embedder says where the keyboard went, for the display shown here. */
 let keyboardTo: (to: 'page' | 'frame', seq?: number, clock?: WordClock) => void = () => {};
@@ -177,7 +183,7 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
     const bad = req.csp === undefined ? null : portalPolicyError(req.csp);
     const serving = bad
       ? Promise.reject(new Error(`EINVAL: csp ${bad}`))
-      : servePortals(link, box, serviceWorkerUrl, req.csp, (csp) => tell({ type: 'replaced', box, csp }));
+      : servePortals(link, box, serviceWorkerUrl, req.csp, (csp) => tell({ type: 'replaced', box, csp }), isolatePortals);
     serving.then(
       (csp) => tell({ type: 'done', id: req.id, ...(csp === null ? {} : { csp }), worker: true, ...(workerCaptures() ? { capture: true as const } : {}) }),
       (err) => {
@@ -211,6 +217,14 @@ addEventListener('message', function onStart(ev: MessageEvent) {
   const msg = ev.data as FrameStart | null;
   if (ev.source !== parent || parent === window || msg?.type !== FRAME_HELLO || ev.ports.length !== 2) return;
   removeEventListener('message', onStart);
+  isolatePortals = frameSameSite(location.origin, ev.origin);
+  if (isolatePortals) {
+    console.warn(
+      `h5box: this frame (${location.origin}) is same-site with the page that embeds it (${ev.origin}): the box's web ` +
+        'windows are isolated from that page, and a page in one that loops holds up the box\'s screen until it is ' +
+        'reloaded. Serve the frame from a site of its own (docs/architecture.md, 隔离的源).',
+    );
+  }
   const [port, control] = ev.ports;
   // From the start, booting included: the embedder takes a frame that stops answering its pings for gone.
   control.onmessage = (ev: MessageEvent) => {

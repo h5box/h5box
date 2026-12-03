@@ -15,7 +15,7 @@ import { PY_CASES, PY_REPL_BUSY_LOOP, PY_REPL_STEPS, PY_VARS } from '../../integ
 import { PY_EXT_DIR, pyExtCases } from '../../integration/python-ext-cases.ts';
 import { fillBox, serveHostFiles, urlPath } from '../host-files.mjs';
 
-export default async function ({ page, step, assert, has, capture, type, expectOutput, screen, root, server }) {
+export default async function ({ page, step, assert, has, capture, type, expectOutput, screen, root, server, browserName }) {
   for (const p of ['/usr/bin/python3', '/usr/bin/pip3', '/bin/busybox']) if (!(await has(p))) return;
   const sh = (script) => capture('/bin/busybox', ['sh', '-c', script]);
 
@@ -116,11 +116,16 @@ export default async function ({ page, step, assert, has, capture, type, expectO
       await page.waitForSelector(`#portals a[data-port="${PORT}"]`, { timeout: 10000 });
       // The demo's preview asks the new server for its listing as well: that request is over before the server is
       // killed, or it ends as a 502 in the console (the server starts a thread for each request, and its first ones
-      // are slow to start).
-      await page.waitForFunction(() => {
-        const doc = document.getElementById('preview').contentDocument;
-        return doc?.readyState === 'complete' && /^Directory listing/.test(doc.title);
-      });
+      // are slow to start). Read from the page, but by Playwright in Chromium: the Portal's Document-Isolation-Policy
+      // keeps the page out of the preview's document there.
+      const listed = () => document.readyState === 'complete' && /^Directory listing/.test(document.title);
+      if (browserName === 'chromium') await (await (await page.$('#preview')).contentFrame()).waitForFunction(listed);
+      else {
+        await page.waitForFunction(() => {
+          const doc = document.getElementById('preview').contentDocument;
+          return doc?.readyState === 'complete' && /^Directory listing/.test(doc.title);
+        });
+      }
       const r = await page.evaluate(async (port) => {
         const get = async (p) => {
           const res = await fetch(window.h5box.portalUrl(port) + p);

@@ -106,11 +106,10 @@ export default async function ({ page, step, assert, has, capture, url, requeste
    * that is being left gets its prefix back first.
    */
   const shows = (id, fresh = false) =>
-    page.evaluate(([id, fresh]) => {
-      const f = document.getElementById(id);
-      const d = f?.contentDocument;
-      const w = f?.contentWindow;
-      if (!d || d.readyState !== 'complete' || !(d.body?.dataset.server || d.body?.dataset.page) || (fresh && w.seenByTest)) return null;
+    inFrame(id, (fresh) => {
+      const d = document;
+      const w = window;
+      if (d.readyState !== 'complete' || !(d.body?.dataset.server || d.body?.dataset.page) || (fresh && w.seenByTest)) return null;
       w.seenByTest = true;
       return {
         path: w.location.pathname + w.location.search,
@@ -120,7 +119,7 @@ export default async function ({ page, step, assert, has, capture, url, requeste
         posted: d.body.dataset.posted ?? null,
         id: w.spa?.id ?? null,
       };
-    }, [id, fresh]);
+    }, fresh).then((r) => r ?? null);
   /**
    * Waits for the next document in the iframe; for the application, also for
    * its requests (so that none is cut short by the next navigation), which
@@ -131,7 +130,7 @@ export default async function ({ page, step, assert, has, capture, url, requeste
     for (;;) {
       const now = await shows(id, true);
       if (now?.id) {
-        const reached = await page.evaluate((id) => document.getElementById(id).contentWindow.spa.reached, id);
+        const reached = await inFrame(id, () => window.spa.reached);
         assert.deepEqual(reached, { api: now.server, worker: now.server, lazy: 'lazy' }, `${what}: the requests of the document`);
       }
       if (now) return now;
@@ -139,7 +138,18 @@ export default async function ({ page, step, assert, has, capture, url, requeste
       await page.waitForTimeout(50);
     }
   }
-  const inFrame = (id, script) => page.evaluate(([id, script]) => document.getElementById(id).contentWindow.eval(script), [id, script]);
+  /**
+   * `fn` (a function, given `arg`, or a script) run in the document of the iframe `id`. From the page where it reaches
+   * the document (Firefox and WebKit: Playwright's Firefox can go on reporting a frame as about:blank, see run.mjs), by
+   * Playwright in Chromium, where the Portal's Document-Isolation-Policy keeps the page out of it (undefined while there
+   * is no document to run in: loading, navigating).
+   */
+  async function inFrame(id, fn, arg) {
+    const script = typeof fn === 'string' ? fn : `(${fn})(${JSON.stringify(arg ?? null)})`;
+    if (browserName !== 'chromium') return page.evaluate(([id, script]) => document.getElementById(id)?.contentWindow?.eval(script), [id, script]);
+    const f = await (await page.$(`#${id}`))?.contentFrame();
+    return f ? f.evaluate(script).catch(() => undefined) : undefined;
+  }
   const open = (id, port, path) =>
     page.evaluate(
       ([id, port, path]) => {
@@ -169,10 +179,7 @@ export default async function ({ page, step, assert, has, capture, url, requeste
       await open('route-a', PORTS.A, '');
       const first = await next('route-a', 'the first screen');
       assert.deepEqual([first.path, first.view, first.server], ['/', 'home', 'A']);
-      const fontSize = await page.evaluate(() => {
-        const d = document.getElementById('route-a').contentDocument;
-        return d.defaultView.getComputedStyle(d.getElementById('view')).fontSize;
-      });
+      const fontSize = await inFrame('route-a', () => getComputedStyle(document.getElementById('view')).fontSize);
       assert.equal(fontSize, '23px', 'the stylesheet at /app.css comes from the box');
 
       // The application's own navigation: the same document.
@@ -243,7 +250,7 @@ export default async function ({ page, step, assert, has, capture, url, requeste
       await open('route-a', PORTS.A, 'static/');
       const plain = await next('route-a', 'the plain page');
       assert.deepEqual([plain.path, plain.page], ['/static/', 'plain']);
-      assert.equal(await page.evaluate(() => document.getElementById('route-a').contentDocument.getElementById('pic').naturalWidth), 7);
+      assert.equal(await inFrame('route-a', () => document.getElementById('pic').naturalWidth), 7);
       // <a href="sub">: Python answers with a redirect to /static/sub/.
       await inFrame('route-a', "document.getElementById('sub').click()");
       const sub = await next('route-a', 'after <a href="sub">');

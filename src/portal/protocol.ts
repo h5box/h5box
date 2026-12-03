@@ -54,21 +54,40 @@ export function portalPolicyError(csp: unknown): string | null {
 
 /** The query parameter of the portal service worker's URL that holds the embedder's policy (PortalOptions.csp). */
 const POLICY_PARAM = 'csp';
+/** The query parameter ("1") that has the worker isolate the portals' documents (PORTAL_ISOLATION). */
+const ISOLATE_PARAM = 'isolate';
+/**
+ * The Document-Isolation-Policy of the portals' responses where the worker isolates them: a document of a box then
+ * runs in a process of its own in Chromium (a loop in it leaves the embedder's page alone), where it would share the
+ * embedder's page's (no frame) or a frame's that is same-site with it (docs/browser.md, 第 0 段：页面死循环).
+ * Browsers without DIP ignore it.
+ */
+export const PORTAL_ISOLATION = 'isolate-and-credentialless';
 
-/** `script` (portal.sw.js) as the URL to register the portal service worker with: with `csp` in it, or with none. */
-export function portalWorkerUrl(script: URL, csp: string | undefined): string {
+/**
+ * `script` (portal.sw.js) as the URL to register the portal service worker with: with `csp` in it, or with none; and
+ * whether the worker isolates the portals' documents (PORTAL_ISOLATION).
+ */
+export function portalWorkerUrl(script: URL, csp: string | undefined, isolate = false): string {
   const url = new URL(script);
   url.searchParams.delete(POLICY_PARAM);
+  url.searchParams.delete(ISOLATE_PARAM);
   if (csp !== undefined) url.searchParams.append(POLICY_PARAM, csp);
+  if (isolate) url.searchParams.append(ISOLATE_PARAM, '1');
   return url.href;
 }
 
-/** What the URL of a portal service worker (portalWorkerUrl) says: the policy (null: none), and the script's URL without it. */
-export function portalWorkerPolicy(href: string): { csp: string | null; script: URL } {
+/**
+ * What the URL of a portal service worker (portalWorkerUrl) says: the policy (null: none), whether it isolates the
+ * portals' documents, and the script's URL without either.
+ */
+export function portalWorkerPolicy(href: string): { csp: string | null; isolate: boolean; script: URL } {
   const script = new URL(href);
   const csp = script.searchParams.get(POLICY_PARAM) || null;
+  const isolate = script.searchParams.get(ISOLATE_PARAM) === '1';
   script.searchParams.delete(POLICY_PARAM);
-  return { csp, script };
+  script.searchParams.delete(ISOLATE_PARAM);
+  return { csp, isolate, script };
 }
 
 /** The directives that decide whether a document may start a worker of a URL, a service worker too, in the order they apply. */
@@ -131,6 +150,8 @@ export interface PolicyQuery {
 export interface Policy {
   type: typeof POLICY;
   csp: string | null;
+  /** Whether it isolates the portals' documents (PORTAL_ISOLATION); omitted by a portal.sw.js older than h5box.js. */
+  isolate?: boolean;
   /** It forwards capture requests (CaptureRequest); a portal.sw.js older than h5box.js says nothing of it. */
   capture?: true;
 }
