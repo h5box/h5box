@@ -296,6 +296,19 @@ Playwright 默认关掉的三个节流开关（`--disable-background-timer-throt
 - 无头标签页用视口大小、`visibility: hidden` 的 iframe；截图用 SnapDOM 加根元素 `flow-root`。
 - 盒里 Playwright 的启动成本：`open` 到浏览器被起约 5.7 s（盒外 1.2 s），之后每个 CDP 来回 1–2 ms 级。
 
+### 第 0 段审过后定的（12-03）
+
+1. frame 与嵌入页同站：Portal 的页面也加 DIP，守住嵌入页；盒里的桌面卡到重新载入，写进已知限制，推荐 frame 跨站部署。frame
+   发现自己与嵌入页同站时在控制台警告一次。不另开源。
+2. 现有的网页窗口在“不用 frame”“frame 同站”两种部署下也加 DIP，值用 `isolate-and-credentialless`；frame 跨站维持不加。
+   这是第 1 段第一个单独的提交。不用 frame 时要实测：加了之后盒里的页面还碰不碰得到嵌入页的 DOM。
+3. CSP：Portal 只对自动化会话打开的标签页放宽——在 `script-src`（没有就改 `default-src`）里加 `'unsafe-eval'` 与页内代理脚本的
+   哈希，其余指令不动；用户自己开的标签页与网页窗口不改。差异写进已知限制。
+
+另外要在第 1 段量的：同源两个标签页一个死循环时只关它能不能停住（停不住就定收场办法）；卡死察觉用心跳加
+`Inspector.targetCrashed`；盒里 `open` 的 5.7 s 花在哪（载入 playwright-core、守护进程、起冒充的程序、第一次建上下文）；
+`box.capturePortal()` 是否也有上移（有就单独修）。
+
 ### 已知限制（第 0 段看到的）
 
 - 部署成 frame 与嵌入页同站时，死循环的页面要么拖死嵌入页、要么拖死桌面（见上）；推荐的跨站部署没有这个问题。
@@ -313,3 +326,16 @@ Playwright 默认关掉的三个节流开关（`--disable-background-timer-throt
 | 死循环 | 不用 frame ＋ DIP、frame 跨站：嵌入页与桌面 20 跳/s，`box.exec` 142–163 ms |
 | 不显示的同源 iframe | 不节流（rAF 60/s、计时器照常） |
 | DOM 截图 800×600 | 约 50 ms（第一次 110–240 ms），修正后差异 0.1–1.4 % 的像素 |
+
+### 第 0 段交付（12-03 09:20，东八）
+
+- 分支 `feat/browser-0`，提交 `36037a9` `docs:盒里浏览器第 0 段的测量与探针`；没改代码，`npm run regress` 的计划是“nothing to run”
+  （改动都在 `docs/` 与 `prototypes/`）。探针在 `prototypes/browser/`，手动跑，用法见那里的 README。
+- 给 status.md 的一行（建议）：盒里的浏览器第 0 段：录了 playwright-cli 验收序列与 @playwright/test 的 CDP 必需清单；原版
+  playwright-cli 在盒里走到起浏览器；死循环（不用 frame 时网页窗口会拖死嵌入页，加 DIP 可解；frame 跨站无事）、后台 iframe
+  节流、DOM 截图（约 50 ms，body 上边距的位移可修）有数字；🔬 测量（完整 Chromium 159；Firefox、WebKit 没量）。
+- 给 testing.md 的：第 0 段不加步骤；第 1 段的死循环步骤得用完整 Chromium（`channel: 'chromium'`）——Playwright 的 headless
+  shell 不做站点隔离，跑出来的结果不代表真浏览器。
+- 体积：没改代码；当时 `display.js` gzip -9 是 46 893、`desktop.js` 是 27 211（`npm run build` 的产物）。
+- 拿不准的：盒外 `playwright-cli open` 出错后要等 31 s 才退出（推断是这台主机出网受限，定了不查）；任务书列的
+  `Runtime.getProperties`、`addBinding`、`Page.reload`、`DOM.setFileInputFiles` 在验收序列里没出现，第 1 段照样做。
