@@ -64,7 +64,7 @@ playwright-cli open --headed http://localhost:5173/
 npx playwright test
 ```
 
-- `enablePortals()` 与 `/etc/profile` 会默认补上 `PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64`（若调用方已设则不覆盖），使原版 `@playwright/test` 在 `linux/wasm32` 下正常解析浏览器路径，同时不影响 `npm` 识别 `wasm32`。
+- 盒的默认环境变量（`DEFAULT_ENV`）与 `/etc/profile` 会默认带上 `PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64`（若调用方在 `box.env` / 命令 `env` 中覆盖则以调用方为准），使原版 `@playwright/test` 在 `linux/wasm32` 下正常解析浏览器路径，同时不影响 `npm` 识别 `wasm32`。
 - 冒充的 Chromium 入口默认已在镜像里就位：`/opt/google/chrome/chrome`（供 `playwright-cli` 默认 `channel: 'chrome'`）以及 `~/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome`、`~/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell`（附带 `INSTALLATION_COMPLETE`，供 `@playwright/test`）。若用户安装不同版本的 Playwright，可在对应修订号目录符号链接到 `/bin/toolbox`（或设为 `PLAYWRIGHT_MCP_EXECUTABLE_PATH=/opt/google/chrome/chrome`）。
 
 ## 结构

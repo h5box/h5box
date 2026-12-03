@@ -488,6 +488,8 @@ const DEFAULT_ENV: Record<string, string> = {
   USER: 'root',
   TERM: 'xterm-256color',
   LANG: 'C.UTF-8',
+  // Playwright refuses linux/wasm32 unless overridden; keeping arch override here lets unmodified Playwright work without altering npm's wasm32 detection.
+  PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: 'ubuntu24.04-x64',
 };
 
 /**
@@ -1327,8 +1329,6 @@ export class H5Box {
     });
     this.portals = { base, policy };
     this.portalUrl = (port) => `${base}${port}/`;
-    // Playwright refuses linux/wasm32 unless PLAYWRIGHT_HOST_PLATFORM_OVERRIDE is set; default it so unmodified @playwright/test works.
-    this.env.PLAYWRIGHT_HOST_PLATFORM_OVERRIDE ??= 'ubuntu24.04-x64';
     // Servers that were already listening before portals were enabled.
     for (const port of await this.link.call<number[]>('listeningPorts')) this.announcePortal(port);
   }
