@@ -165,9 +165,11 @@ npx playwright test
 
 结论：`src/browser/host.ts` 的 `crashOrigin()` 在心跳 4.5 s 超时后，除移除该源全部浏览器 iframe 并发 `Inspector.targetCrashed` 外，经 `onOriginCrash` 同步调用 `screen.crashWebWindows()`（`webwin.crashAll()`）卸掉并关闭桌面内同源的网页窗口，确保卡死渲染进程立即退出、后续新会话与重开的网页窗口都在全新渲染进程中秒级恢复。
 
-### 盒内 `playwright-cli open` 时间分解（实测）
+### 盒内 `playwright-cli open` / `snapshot` / `click` 时间分解（实测）
 
 环境：4 核云主机，Chromium 159 内跑完整 h5box 内核（`demo/rootfs.h5img`，`jsExecutables: true`，`@playwright/cli@0.1.25` / `playwright-core@1.66.0-alpha-2026-11-18`）：
+
+1. **冷启动 `playwright-cli open`**：
 
 | 阶段 | 盒内实测 | 盒外宿主机对照 | 占比 / 说明 |
 | --- | --: | --: | --- |
@@ -176,9 +178,20 @@ npx playwright test
 | **2. 启动守护进程 `cliDaemon.js`**（二次载入 `coreBundle.js`＋监听 Unix socket） | **2.3–2.9 s** | ~0.5 s | **~41–46%**；两份 `coreBundle.js` 串行载入合计 5.0–5.6 s，占 `open` 总耗时的 ~90% |
 | **3. 起冒充的 Chromium**（`/opt/google/chrome/chrome` → 桥接 `ready`） | **11–62 ms**（首启 62 ms，热 11 ms） | — | **< 1%**；到收到 `Browser.getVersion` 仅隔 6–10 ms |
 | **4. 首次建上下文＋建标签＋导航加载＋首次 `snapshot`** | **560–616 ms** | — | **~10%**（`createBrowserContext` 43–50 ms、`createTarget` 77–87 ms、导航到 `load` 285–322 ms、首次 `snapshot` 到退出 146–151 ms） |
-| **冷启动 `playwright-cli open` 全程** | **5.56–6.21 s** | 1.16 s（到起浏览器） | 两次完整实测 `5559 ms`、`6208 ms` |
-| 热守护进程后续单条命令（`snapshot` / `eval`） | 2.84–2.87 s / 3.13–3.23 s | — | 其中 ~2.7 s 仍为新客户端重新载入 `coreBundle.js`，实际 CDP 往返 0.1–0.5 s |
+| **冷启动 `playwright-cli open` 全程** | **5.56–6.21 s**（热缓存 4.86–5.02 s） | 1.93 s（全程，真 Chromium） | 两次冷启动实测 `5559 ms`、`6208 ms` |
 | `@playwright/test` 5 用例整套（复用同一 worker） | 15.4 s（单个用例 0.40–0.76 s） | — | 无需每步重载 `coreBundle.js` |
+
+2. **热守护进程下的单条 `playwright-cli snapshot` 与 `playwright-cli click`（对测试首页 `Test Home`）**：
+
+| 阶段 | `snapshot`（盒内） | `click e4`（盒内） | 盒外宿主机对照 | 说明 |
+| --- | --: | --: | --: | --- |
+| **1. `node.jsexe` 启动＋CLI 入口到 `require(coreBundle.js)`** | **234–245 ms** | **233–245 ms** | ~50 ms | 其中裸 `node.jsexe` 启动 ~165 ms，CLI 引导 ~72 ms |
+| **2. 客户端载入 `playwright-core`**（`require(coreBundle.js)`） | **1.83–2.03 s**（~86%） | **1.85–2.09 s**（常规 ~70%） | ~500 ms | 每次子命令新起 Node 进程均重新解析 6.4 MB `coreBundle.js` |
+| **3. 连 `cliDaemon.js` Unix 套接字并发送请求** | **15–17 ms** | **16–18 ms** | < 5 ms | 复用已运行的守护进程，不再起守护进程或浏览器 |
+| **4. CDP 往返＋页内执行** | **12–13 ms**（2 次 CDP 响应，间隔 4–5 ms） | **常规 121 ms**（30 次 CDP 响应）；偶发中段多出 **~1.0–1.1 s** 停顿 | ~50–70 ms | `click` 含定位、稳定检查、滚入视口、`getContentQuads`、`dispatchMouseEvent` |
+| **5. `@playwright/cli` 动作后等待＋自动快照** | — | **~510–530 ms**（含 500 ms 等待＋2 次快照 CDP 3–16 ms） | ~520 ms | `@playwright/cli` 对变更动作内置 500 ms settle 等待再自动拍快照（盒外 `click` 比 `snapshot` 多 ~520 ms 同理） |
+| **6. IPC 回包＋输出 stdout＋客户端退出** | **7–12 ms** | **7–16 ms** | < 10 ms | — |
+| **单条命令全程（未改路径 3 次实测）** | **2.18–2.34 s**（`2183 / 2252 / 2282 / 2299 / 2307 / 2344 ms`） | **常规 2.69–2.83 s**（`2686 / 2814 / 2828 ms`）；含偶发 1 s 停顿时 **3.70–4.11 s**（`3748 / 3806 / 3703 / 4046 / 4105 ms`） | `snapshot` **602–628 ms**；`click` **1 121–1 203 ms** | 当前只记录基线，暂不优化 |
 
 ### `box.capturePortal()` 上边距修正（独立提交 `6ab6cd5`）
 
