@@ -340,7 +340,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   // --- sound (begin) ---
   /** /dev/dsp's streams (dsp.ts). */
   readonly audio: Audio;
-  readonly browser: BrowserBridge;
+  private browser: BrowserBridge | null = null;
   // --- sound (end) ---
   // --- limits (begin) ---
   readonly limits: Limits;
@@ -430,7 +430,6 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // --- sound (begin) ---
     this.audio = installDsp(this);
     // --- sound (end) ---
-    this.browser = installBrowserBridge(this);
     // --- dynamic loading (begin) ---
     this.forkHooks.push((parent, child) => this.libraries.fork(parent.proc, child.proc));
     this.exitHooks.push((proc) => this.libraries.release(proc));
@@ -707,11 +706,19 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // After the processes: their waits to write are interrupted first, none goes on into a new stream.
     this.audio.stop();
     // --- sound (end) ---
-    this.browser.stop();
+    this.browser?.stop();
+    this.browser = null;
     this.memoryPool.clear();
     // --- outbound networking (begin) ---
     this.net.shutdown();
     // --- outbound networking (end) ---
+  }
+
+  /** Lazily installs /run/h5box/browser on first connect so idle kernels hold zero sockets or memfs nodes. */
+  ensureBrowserBridge(): void {
+    if (!this.browser && !this.stopping.signal.aborted) {
+      this.browser = installBrowserBridge(this);
+    }
   }
 
   private async run(): Promise<void> {

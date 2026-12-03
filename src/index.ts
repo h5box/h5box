@@ -6,7 +6,7 @@
 //   await box.run('/bin/sh', [], { terminal: term });
 
 import { openFrame, type FrameOptions } from './api/frame.ts';
-import { H5Box, mountImageOver, type PortalHost } from './api/h5box.ts';
+import { H5Box, isPortalsEnabled, mountImageOver, type PortalHost } from './api/h5box.ts';
 import { browserLinkPolicy, pageScreens, type ScreenHost } from './api/display.ts';
 import { playAudio } from './api/audio.ts'; // sound
 import { serveBrowser } from './api/browser.ts';
@@ -431,7 +431,7 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
     worker.onerror = (ev: Event) =>
       link.fail(ev instanceof ErrorEvent ? ev.message || 'it threw an error with no message' : `could not load ${script.href}`);
     const browser = serveBrowser(link, base, {
-      boxId: () => (boxRef?.portalsEnabled() ? boxRef.id : null),
+      boxId: () => (boxRef && isPortalsEnabled(boxRef) ? boxRef.id : null),
       inFrame: false,
       canOpenLinks: () => (boxRef ? browserLinkPolicy(boxRef.display).canOpenLinks() : { ok: false, reason: 'box is not ready' }),
       allowLink: (url, port) => (boxRef ? browserLinkPolicy(boxRef.display).allowLink(url, port) : Promise.resolve({ allowed: false, reason: 'box is not ready' })),

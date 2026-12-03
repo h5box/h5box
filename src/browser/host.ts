@@ -158,7 +158,9 @@ interface ChildFrameInfo {
 interface PendingNav {
   loaderId: string;
   url: string;
+  portalUrl: string;
   pushHistory: boolean;
+  initialBlank?: boolean;
 }
 
 interface Tab {
@@ -174,6 +176,7 @@ interface Tab {
   waitingForDebugger: boolean;
   initialUrl: string;
   initialStarted: boolean;
+  blankTimer: ReturnType<typeof setTimeout> | null;
   iframe: HTMLIFrameElement;
   reg: BrowserTabRegistration | null;
   port: MessagePort | null;
@@ -181,10 +184,12 @@ interface Tab {
   title: string;
   loaderId: string;
   loading: boolean;
+  unloading: boolean;
   crashed: boolean;
   closed: boolean;
   viewport: { width: number; height: number };
   lastPortalUrl: string;
+  navSeq: number;
   pendingNav: PendingNav | null;
   history: { id: number; url: string; title: string }[];
   historyIndex: number;
@@ -256,20 +261,22 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     });
   }
 
-  // --- hidden container for headless tabs (visibility: hidden, viewport size) --
+  // --- hidden container for headless tabs (opacity: 0, viewport size) --------
+  // Chromium suppresses requestAnimationFrame inside visibility:hidden containers,
+  // which stalls Playwright's element stability check (_checkElementIsStable).
+  // A fixed inset:0 opacity:0 container behind the page keeps rAF ticking without
+  // showing anything, intercepting input, or adding scrollbars.
 
   function ensureHiddenHost(): HTMLDivElement {
     if (hiddenHost && hiddenHost.isConnected) return hiddenHost;
     const div = document.createElement('div');
     div.dataset.h5boxBrowserHeadless = '1';
+    div.setAttribute('aria-hidden', 'true');
     Object.assign(div.style, {
       position: 'fixed',
-      left: '0',
-      top: '0',
-      width: '0',
-      height: '0',
-      overflow: 'visible',
-      visibility: 'hidden',
+      inset: '0',
+      overflow: 'hidden',
+      opacity: '0',
       pointerEvents: 'none',
       zIndex: '-1',
     });
@@ -289,7 +296,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     }
     for (const tab of headedOrder) {
       const isActive = tab.tabId === activeHeadedTabId;
-      tab.iframe.style.visibility = isActive && !tab.crashed ? 'visible' : 'hidden';
+      tab.iframe.style.opacity = isActive && !tab.crashed ? '1' : '0';
       tab.iframe.style.pointerEvents = isActive && !tab.crashed ? '' : 'none';
       tab.iframe.style.zIndex = isActive ? '1' : '0';
     }
@@ -597,7 +604,6 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
         width: `${viewport.width}px`,
         height: `${viewport.height}px`,
         border: '0',
-        visibility: 'hidden',
         pointerEvents: 'none',
       });
       ensureHiddenHost().append(iframe);
@@ -615,7 +621,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
   }): Promise<Tab> {
     const box = env.boxId();
     if (!box) throw new Error('EOPNOTSUPP: box.enablePortals() must be called before opening browser tabs');
-    const tabId = `t${nextTabNum++}`;
+    const tabId = `t${nextTabNum++}-${randomHex().slice(0, 6)}`;
     const targetId = randomHex();
     const windowId = nextWindowId++;
     const viewport = { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
@@ -634,6 +640,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       waitingForDebugger: Boolean(opts.deferStart),
       initialUrl: opts.url || 'about:blank',
       initialStarted: false,
+      blankTimer: null,
       iframe,
       reg: null,
       port: null,
@@ -641,10 +648,12 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       title: '',
       loaderId: randomHex(),
       loading: false,
+      unloading: false,
       crashed: false,
       closed: false,
       viewport,
       lastPortalUrl: '',
+      navSeq: 0,
       pendingNav: null,
       history: [],
       historyIndex: -1,
@@ -680,7 +689,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     if (opts.headed) syncUi();
     if (!opts.deferStart) {
       tab.initialStarted = true;
-      void navigateTabInternal(tab, tab.initialUrl, true);
+      void navigateTabInternal(tab, tab.initialUrl, true, { initialBlank: tab.initialUrl === 'about:blank' });
     }
     return tab;
   }
@@ -700,19 +709,33 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     tab.historyIndex = tab.history.length - 1;
   }
 
-  async function navigateTabInternal(tab: Tab, rawUrl: string, pushHistory: boolean): Promise<{ frameId: string; loaderId: string }> {
+  async function navigateTabInternal(
+    tab: Tab,
+    rawUrl: string,
+    pushHistory: boolean,
+    opts?: { reload?: boolean; initialBlank?: boolean },
+  ): Promise<{ frameId: string; loaderId: string }> {
     if (tab.closed) throw new Error('Target closed');
+    if (tab.blankTimer) {
+      clearTimeout(tab.blankTimer);
+      tab.blankTimer = null;
+    }
+    const seq = ++tab.navSeq;
     // If the tab previously crashed (iframe removed to kill wedged renderer), recreate a fresh iframe.
     if (tab.crashed || !tab.iframe.isConnected) {
       tab.crashed = false;
+      tab.unloading = false;
       tab.iframe = createIframe(tab.headed, tab.viewport);
     }
     const { portalUrl, logicalUrl } = await resolvePortalUrl(tab, rawUrl);
+    if (tab.closed || tab.navSeq !== seq) {
+      return { frameId: tab.frameId, loaderId: tab.loaderId };
+    }
     const loaderId = randomHex();
     tab.loading = true;
-    tab.pendingNav = { loaderId, url: logicalUrl, pushHistory };
+    tab.pendingNav = { loaderId, url: logicalUrl, portalUrl, pushHistory, initialBlank: opts?.initialBlank };
 
-    if (tab.session && tab.cdpSessionId) {
+    if (!opts?.initialBlank && tab.session && tab.cdpSessionId) {
       emitCdpEvent(tab.session, tab.cdpSessionId, 'Page.frameStartedNavigating', {
         frameId: tab.frameId,
         url: logicalUrl,
@@ -724,9 +747,13 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
 
     if (tab.headed) syncUi();
 
-    // Force a fresh load even if navigating to the exact same portal URL.
-    if (tab.lastPortalUrl === portalUrl && tab.port) {
+    if (opts?.reload && tab.port && !tab.unloading) {
       tab.port.postMessage({ type: 'reload' } satisfies HostToAgent);
+    } else if (tab.port && !tab.unloading && tab.iframe.getAttribute('src') === portalUrl) {
+      // Returning to the exact same iframe src attribute (e.g. Back after an in-frame link click):
+      // delegate to location.assign inside the live agent so it always navigates cleanly.
+      tab.lastPortalUrl = portalUrl;
+      tab.port.postMessage({ type: 'navigate', url: portalUrl } satisfies HostToAgent);
     } else {
       tab.lastPortalUrl = portalUrl;
       tab.iframe.src = portalUrl;
@@ -737,6 +764,10 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
   function closeTabInternal(tab: Tab): void {
     if (tab.closed) return;
     tab.closed = true;
+    if (tab.blankTimer) {
+      clearTimeout(tab.blankTimer);
+      tab.blankTimer = null;
+    }
     tab.loading = false;
     tab.pingInFlight = null;
     tab.port?.close();
@@ -860,6 +891,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     if (msg.type === 'unloading') {
       if (msg.frameId === tab.frameId) {
         tab.loading = true;
+        tab.unloading = true;
         emitCdpEvent(tab.session, tab.cdpSessionId, 'Page.frameStartedLoading', { frameId: tab.frameId });
         if (tab.headed) syncUi();
       }
@@ -877,8 +909,13 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     if (!tab || tab.closed || tab.crashed || ev.source !== tab.iframe.contentWindow) return;
 
     const newPort = ev.ports[0];
-    // Ignore stale about:blank hello if a real navigation is already in flight.
-    if (tab.pendingNav && tab.pendingNav.url !== 'about:blank' && data.url === 'about:blank') {
+    // If a stale about:blank commits while a non-blank navigation is pending, Chromium may have dropped
+    // the mid-commit iframe.src assignment under DIP — actively steer the committed blank document to
+    // pendingNav.portalUrl via location.assign so the navigation never stalls.
+    if (data.url === 'about:blank' && (tab.pendingNav ? tab.pendingNav.url !== 'about:blank' : tab.url !== 'about:blank')) {
+      if (tab.pendingNav && tab.pendingNav.url !== 'about:blank') {
+        newPort.postMessage({ type: 'navigate', url: tab.pendingNav.portalUrl } satisfies HostToAgent);
+      }
       newPort.close();
       return;
     }
@@ -893,6 +930,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     }
     tab.childFrames.clear();
     tab.contextToFrame.clear();
+    tab.unloading = false;
     tab.pingInFlight = null;
     tab.lastPongAt = performance.now();
 
@@ -906,8 +944,10 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     tab.port = newPort;
     newPort.onmessage = (me: MessageEvent) => onAgentMessage(tab, newPort, me.data as AgentToHost);
 
-    emitCdpEvent(tab.session, tab.cdpSessionId, 'Runtime.executionContextsCleared', {});
-    emitCdpEvent(tab.session, tab.cdpSessionId, 'Page.frameNavigated', { frame: mainFrameObj(tab), type: 'Navigation' });
+    if (!nav?.initialBlank) {
+      emitCdpEvent(tab.session, tab.cdpSessionId, 'Runtime.executionContextsCleared', {});
+      emitCdpEvent(tab.session, tab.cdpSessionId, 'Page.frameNavigated', { frame: mainFrameObj(tab), type: 'Navigation' });
+    }
     emitCdpEvent(tab.session, tab.cdpSessionId, 'Page.lifecycleEvent', {
       frameId: tab.frameId,
       loaderId: tab.loaderId,
@@ -921,6 +961,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       type: AGENT_ATTACH,
       tabId: tab.tabId,
       frameId: tab.frameId,
+      loaderId: tab.loaderId,
       baseContextId,
       initScripts: tab.initScripts.slice(),
       bindings: tab.bindings.slice(),
@@ -970,7 +1011,13 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
         tab.port.postMessage({ type: 'cdp', id, frameId, method, params } satisfies HostToAgent);
       };
       if (tab.port) sendNow();
-      else tab.readyQueue.push(sendNow);
+      else {
+        tab.readyQueue.push(sendNow);
+        if (!tab.pendingNav && tab.url === 'about:blank') {
+          tab.initialStarted = true;
+          void navigateTabInternal(tab, 'about:blank', true, { initialBlank: true });
+        }
+      }
     });
   }
 
@@ -1160,7 +1207,18 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
         tab.waitingForDebugger = false;
         if (!tab.initialStarted) {
           tab.initialStarted = true;
-          void navigateTabInternal(tab, tab.initialUrl, true);
+          if (tab.initialUrl !== 'about:blank') {
+            void navigateTabInternal(tab, tab.initialUrl, true);
+          } else {
+            // Defer loading /.blank/ briefly: Playwright almost always sends Page.navigate within a few ms,
+            // and letting that be the iframe's first navigation avoids Chromium's DIP mid-commit src drop.
+            tab.blankTimer = setTimeout(() => {
+              tab.blankTimer = null;
+              if (!tab.closed && !tab.pendingNav && !tab.port && tab.url === 'about:blank') {
+                void navigateTabInternal(tab, 'about:blank', true, { initialBlank: true });
+              }
+            }, 150);
+          }
         }
         return {};
       }
@@ -1172,7 +1230,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       }
 
       case 'Page.reload': {
-        await navigateTabInternal(tab, tab.url, false);
+        await navigateTabInternal(tab, tab.url, false, { reload: true });
         return {};
       }
 
@@ -1402,7 +1460,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     reloadTab(tabId: string): void {
       const tab = tabsById.get(tabId);
       if (!tab || tab.closed) return;
-      void navigateTabInternal(tab, tab.url, false);
+      void navigateTabInternal(tab, tab.url, false, { reload: true });
     },
 
     closeTab(tabId: string): void {

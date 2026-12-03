@@ -463,6 +463,7 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
     [
       '# Login shells read this first (the demo\'s terminal runs one).',
       'export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+      'export PLAYWRIGHT_HOST_PLATFORM_OVERRIDE="${PLAYWRIGHT_HOST_PLATFORM_OVERRIDE:-ubuntu24.04-x64}"',
       'export PAGER=less',
       'umask 022',
       `PS1='${PS1}'`,

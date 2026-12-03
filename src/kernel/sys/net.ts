@@ -1,6 +1,7 @@
 // Socket syscalls.
 
 import * as A from '../../shared/abi.ts';
+import { BROWSER_SOCKET } from '../../shared/browser.ts';
 import { MAX_IO_BYTES } from '../../shared/channel.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
@@ -95,6 +96,7 @@ export function installNetSyscalls(k: Kernel): void {
   };
 
   h[K.connect] = async (task, fd: number, addr: SockAddr | null) => {
+    if (addr?.family === A.AF_UNIX && addr.path === BROWSER_SOCKET) k.ensureBrowserBridge();
     await sock(task, fd).connect(task, addr);
     return 0;
   };

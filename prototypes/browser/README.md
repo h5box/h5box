@@ -15,6 +15,8 @@
 - `pw.mjs`：探针取 Playwright 与启动参数的地方。
 - `probe-loop.mjs`：网页窗口里的页面 `while (true) {}`，量嵌入页、盒里的桌面（frame 的文档）、`box.exec`、关窗、再开一页；
   场景见文件头（页面、frame 跨站、frame 同站，各自加不加 DIP、嵌入页隔不隔离）。
+- `probe-tabs.mjs`：同源两个标签页（页面模式＋DIP）其中一个死循环时，另一标签页是否还能动、只关死循环标签页能不能停住、
+  关掉该源全部标签页后的恢复耗时。
 - `probe-hidden.mjs`：不显示的 iframe 的 `requestAnimationFrame`、计时器、`load`；同源同进程、同源加 DIP（另一进程）、跨站三组。
 - `probe-shot.mjs`：SnapDOM（与 `portal.capture.js` 同一版本、同样的选项）画五个典型页面，与 Chromium 自己的截图逐像素比；
   `FIX=0` 照现在的画法，默认画的时候给根元素 `display: flow-root`（不然 body 的上边距丢了）。图放在 `$OUT`（默认 `out-shot/`）。
@@ -31,6 +33,7 @@
 ```sh
 export PLAYWRIGHT=<path>/node_modules/playwright/index.mjs CHANNEL=chromium
 node prototypes/browser/probe-loop.mjs page page-dip cross cross-dip same same-dip
+node prototypes/browser/probe-tabs.mjs
 node prototypes/browser/probe-hidden.mjs
 node prototypes/browser/probe-shot.mjs
 # 盒里的 Node 起子进程

@@ -1,13 +1,189 @@
 # 盒里的浏览器：页面宿主、桌面浏览器应用与原版 playwright-cli
 
-> 任务书：[tasks/browser.md](tasks/browser.md)。现状：**第 0 段（先量清楚）做完**（2026-12-03，东八）；第 1–3 段没开始。
-> 本文先只有第 0 段的结论与数字；第 1 段起照 [desktop.md](desktop.md) 的写法补“是什么、怎样用、结构、安全、测试与数字、已知限制”。
+> 任务书：[tasks/browser.md](tasks/browser.md)。现状：**第 0 段（测量）与第 1 段（页面宿主、桌面浏览器应用与原版 `playwright-cli` / `@playwright/test`）已完成**（2026-12-03，东八）；第 2 段（pywebview）与第 3 段（轻量 Electron）未开始。
 
-## 这是什么（计划）
+## 这是什么
 
-盒里的程序（以及经 `box.run` 调同样命令的盒外 agent）用**原版 `playwright-cli`** 打开、操作、截图盒里自己的网站；桌面上有一个
-浏览器应用。盒里不放浏览器引擎：Playwright 照原样跑在盒里的 Node 上，起的“Chromium”是一个冒充的可执行文件，它把 fd 3/4 上的
-CDP 交给屏幕里的页面宿主，页面由宿主浏览器自己渲染，页内代理（Portal 注入）执行脚本、合成输入、DOM 截图。总图见任务书。
+让盒里的程序（以及经 `box.exec` / `box.run` 调同样命令的盒外 agent）能直接用**原版 `playwright-cli`** 与 **`@playwright/test`** 打开、操作、检查、截图盒里自己起的服务（`http://localhost:<端口>`），同时在桌面上提供一个可交互的**浏览器应用**。
+
+盒里不塞任何浏览器引擎：Playwright 照原样跑在盒里的 Node.js 运行时上，它启动的“Chromium”是一个极小的冒充程序（`toolbox chrome`），把 fd 3/4 上 NUL 分隔的 CDP JSON 转发到内核虚拟 Unix 套接字，交给屏幕里的**页面宿主**；页面由宿主浏览器自己渲染，Portal 仅对浏览器/自动化标签页注入**页内代理**负责脚本执行、合成键鼠与 DOM 截图。**按需载入**：不用浏览器时不加载 `browser.host.js`、`desktop.browser.js`、`portal.agent.js`（0 字节、热路径零开销）。
+
+## 怎样用
+
+### 嵌入方
+
+```ts
+import { boot } from 'h5box';
+
+const box = await boot({
+  rootfs: '/demo/rootfs.h5img',
+  jsExecutables: true, // 跑盒里的 Node / playwright-cli 需要打开
+  // 推荐跨站部署 frame（见下方“安全”）；页面模式需配 web.links
+  // frame: 'https://box.example.net/dist/frame.html',
+});
+await box.display.enable();
+await box.display.attach(el, {
+  desktop: { lang: 'zh-CN' },
+  // 页面模式必须显式放行盒内地址；跨站 frame 模式不需要
+  web: { links: () => true },
+});
+await box.enablePortals({ serviceWorkerUrl: '/dist/portal.sw.js' });
+```
+
+- **桌面浏览器应用**：用户在桌面双击“浏览器”图标、或从启动器打开、或经 `box.display.launch('browser.desktop')` 启动；窗口的 `kind` 为 `'browser'`。地址栏输入逻辑地址 `http://localhost:<端口>/…`，支持多标签页（`+`/`×`）、后退/前进/刷新。
+- **屏幕截图合成**：`box.display.screenshot()` 与 `box.display.capture()`（全屏与单窗口）会把当前可见的浏览器窗口与网页窗口的 DOM 内容按叠放顺序（z-order）合成进 PNG，不再只显示灰色占位块。
+
+### 盒里运行原版 Playwright
+
+```sh
+# 1. 启动盒里的待测服务（例如监听 127.0.0.1:5173）
+node server.js &
+
+# 2. 原版 playwright-cli（默认走 /opt/google/chrome/chrome，无头不弹桌面窗口）
+playwright-cli open http://localhost:5173/
+playwright-cli snapshot
+playwright-cli click e4
+playwright-cli fill e5 "Ada"
+playwright-cli press Enter
+playwright-cli screenshot --filename=/tmp/shot.png
+playwright-cli console
+playwright-cli requests
+playwright-cli request 2
+playwright-cli tab-new http://localhost:5173/page2.html
+playwright-cli tab-list
+playwright-cli tab-close 1
+playwright-cli goto http://localhost:5173/page2.html
+playwright-cli go-back
+playwright-cli eval "document.title"
+playwright-cli close
+
+# 3. 有头模式：自动弹出桌面浏览器窗口，标签页带自动化圆点，用户可直接点击与打字
+playwright-cli open --headed http://localhost:5173/
+
+# 4. 原版 @playwright/test（不改 playwright.config，默认走 ~/.cache/ms-playwright/）
+npx playwright test
+```
+
+- `enablePortals()` 与 `/etc/profile` 会默认补上 `PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64`（若调用方已设则不覆盖），使原版 `@playwright/test` 在 `linux/wasm32` 下正常解析浏览器路径，同时不影响 `npm` 识别 `wasm32`。
+- 冒充的 Chromium 入口默认已在镜像里就位：`/opt/google/chrome/chrome`（供 `playwright-cli` 默认 `channel: 'chrome'`）以及 `~/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome`、`~/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell`（附带 `INSTALLATION_COMPLETE`，供 `@playwright/test`）。若用户安装不同版本的 Playwright，可在对应修订号目录符号链接到 `/bin/toolbox`（或设为 `PLAYWRIGHT_MCP_EXECUTABLE_PATH=/opt/google/chrome/chrome`）。
+
+## 结构
+
+整个链路不新增任何 Linux 系统调用，只复用现有 `AF_UNIX` 套接字、Portal Service Worker 与显示通道：
+
+1. **冒充的 Chromium（`userland/toolbox.c` 的 `chrome` applet，`src/shared/browser.ts`）**：
+   - 支持 `--remote-debugging-pipe`（以及 `--headless` / `--headless=new` / `--user-data-dir` / `--window-size` / 忽略其余未知参数并 `console.debug` 记录）。
+   - 连接内核虚拟 Unix 套接字 `/run/h5box/browser`，发启动参数握手（`open`）并等待宿主页就绪（`ready` 或带错误消息直接退出非零），随后在 fd 3/4 与套接字之间双向转发 NUL（`\0`）分隔的 CDP JSON 帧；`--remote-debugging-port` 报清晰错误退出。
+2. **内核桥接（`src/kernel/browser.ts`，接入 `src/kernel/sys/net.ts`、`src/kernel/kernel.ts`）**：
+   - 仅在盒内首次有进程 `connect('/run/h5box/browser')` 时按需懒安装虚拟 Unix 监听（不用浏览器时内核 0 套接字、0 文件节点、0 监听协程），并经 `MessagePort` 连向页面宿主（或 frame 宿主）。
+   - 同时提供只读的 `readFile` 桥接，供页面宿主处理 `DOM.setFileInputFiles` 时从盒内文件系统读出上传文件字节。
+3. **页面宿主（`src/browser/host.ts` → `dist/browser.host.js`，按需懒加载）**：
+   - 接到第一个浏览器会话或用户打开桌面浏览器窗口时才由 `src/api/browser.ts`（或 `src/frame/frame.ts`）按需 `import()`。
+   - 维护 CDP 会话、上下文（`Target.createBrowserContext` / `disposeBrowserContext`）、标签页、历史记录、URL 门禁、子 iframe 帧树、以及 Service Worker 上报的 `Network.*` 事件翻译。
+   - **无头标签页**：挂在 `position: fixed; inset: 0; overflow: hidden; opacity: 0; pointer-events: none; z-index: -1` 的隐藏容器内（`aria-hidden="true"`、`tabIndex = -1`），按视口尺寸摆放，不改用 `visibility: hidden`（实测 Chromium 在 `visibility: hidden` 容器里会抑制 `requestAnimationFrame`，导致 Playwright 点击前的 `_checkElementIsStable` 永远卡住；改用 `opacity: 0` 后完整 Chromium 与 headless shell 下 3 帧 rAF 均在 28–30 ms 内完成）。
+   - **有头标签页**：直接挂进桌面浏览器窗口的 `.br-stage` 容器，切换标签只改 `opacity`/`zIndex`/`pointerEvents`，绝不重新挂载 iframe（保留页面状态与计时器）。
+   - **卡死察觉与恢复**：对活跃标签页每 1.5 s 发 `ping`、4.5 s 无 `pong` 判定渲染进程卡死；向所有受影响的同源标签页发 `Inspector.targetCrashed`、拒绝在途 CDP 调用，并把**该源全部浏览器 iframe 从 DOM 移除**以立刻终止卡死的 DIP 渲染进程（详见下方 `probe-tabs.mjs` 实测）。
+4. **Portal 路由与页内代理（`src/portal/sw.ts`、`src/portal/client.ts`、`src/browser/agent.ts` → `dist/portal.agent.js`）**：
+   - 新增两类路由前缀：`/__portal__/.tab/<tabId>/<box>/<port>/…`（用户标签页）与 `/__portal__/.auto/<tabId>/<box>/<port>/…`（自动化标签页），以及不走网络、由 SW 本地生成的 `.blank`（`about:blank`）和 `.blocked`（拦截说明页）。
+   - 页内代理 `portal.agent.js` 仅注入已登记的浏览器/自动化标签页（及同源子 iframe），在文档最早时机通过 `window.parent.postMessage` 传递 `MessageChannel` 与宿主建立双向通道（兼容 DIP / 跨站隔离，无需宿主直接碰 DOM）。
+   - 实现必需 CDP 子集：`Runtime.{evaluate,callFunctionOn,getProperties,releaseObject,releaseObjectGroup,addBinding}`（含 `console.*` 与未捕获异常捕获、闭包近似的隔离世界）、`Page.{createIsolatedWorld,getLayoutMetrics,captureScreenshot,reload,setInterceptFileChooserDialog}`、`DOM.{describeNode,resolveNode,getContentQuads,getBoxModel,scrollIntoViewIfNeeded,setFileInputFiles,focus}`、`Input.{dispatchMouseEvent,dispatchKeyEvent,insertText}`。
+   - 截图复用 `portal.capture.js`（SnapDOM 3.7.1，按需载入），并已合入 `capture-draw.ts` 的根元素 `display: flow-root` 修正（解决 `body` 上边距丢失导致的整页上移）。
+   - **两个关键兼容细节**：
+     - 盒内 `node.jsexe` 会把 `async/await` 与 `eval` 重写为 `__h5box_ac`、`__h5box_eval`、`__h5box_ie`；Playwright 用 `Function.prototype.toString()` 把回调函数发到页面执行时会带上这些调用。`portal.agent.js` 在自动化标签页的 `globalThis` 上挂不可枚举的透传桩，使原版 Playwright 无需任何修改即可运行。
+     - 跨站 frame 模式下，宿主页面的键盘守卫（`watchKeyboard`）会在无头标签页调用 `element.focus()` 抢走焦点时立刻 `iframe.blur()` 把焦点还给宿主，导致 iframe 内 `document.activeElement` 退回 `<body>`。页内代理通过监听 `focusin` 与包装 `HTMLElement.prototype.focus/blur` 跟踪 `lastFocused`，使 `Input.insertText` 与 `Input.dispatchKeyEvent` 仍准确落到目标控件上。
+5. **桌面浏览器应用与屏幕截图合成（`src/display/browser.ts` → `dist/desktop.browser.js`，`src/display/page.ts`）**：
+   - `desktop.browser.js` 只在打开浏览器窗口时按需加载，不增加常驻 `display.js`/`desktop.js` 负担。
+   - 屏幕截图合成逻辑放在 `src/display/page.ts`（`screen.js`，frame 模式经 `FrameRequest` 的 `composite`/`captureWindow` 转发，且 `src/api/frame.ts` 按不可信 frame 原则仅接受 PNG 字节并重新校验），只在有可见的 `browser`/`web` 窗口时触发，按 z-order 仅替换其占位色块（`#3c4452`），保证被更高层窗口遮挡的区域不被覆盖。
+
+## 安全
+
+- **零出网 URL 门禁（`classifyBrowserUrl`，`src/shared/browser.ts`）**：
+  - 只允许 `http://localhost:<port>/…`、`http://127.0.0.1:<port>/…` 与 `about:blank`；其余所有地址（`https://…`、非环回主机、`file://`、`javascript:`、`data:`、`chrome://` 等）均在发起任何网络请求之前被拦截，导航到本地生成的 `.blocked` 说明页，浏览器外发请求数为 0。
+  - 页面内通过 Navigation API 拦截外链跳转并交回宿主门禁处理。
+- **嵌入方门禁**：
+  - 未调用 `box.enablePortals()` 时拒绝启动浏览器（`EOPNOTSUPP`）。
+  - 页面模式（不用 frame）未配置 `display.attach(..., { web: { links } })` 或 `links` 拒绝时，拒绝打开页面/启动自动化浏览器（`EACCES`）；跨站 frame 模式按既有桌面规则默认放行盒内环回地址。
+- **进程隔离（Document-Isolation-Policy，独立提交 `e56389d`）**：
+  - Portal SW 支持 `?isolate=1` 参数（`PORTAL_ISOLATION = 'isolate-and-credentialless'`），打开时由 `boxResponse()` 给所有盒内响应加 `Document-Isolation-Policy: isolate-and-credentialless` 并屏蔽盒内服务器自己发的同名头。
+  - **页面模式**：加 DIP；网页窗口与浏览器标签页进入独立渲染进程，页面死循环不拖垮嵌入页与桌面。实测（Chromium 159）：盒内页面读 `parent.document` / `top.document` / `parent.location.href` 均抛 `SecurityError`，嵌入页也无法直读 Portal iframe 的 `contentDocument`（`postMessage` 与 `box.capturePortal()` 照常）。
+  - **跨站 frame 模式（推荐）**：不加 DIP（维持站点隔离，页面在 frame 源站点进程内，嵌入页不受死循环影响）。
+  - **同站 frame 模式**：加 DIP 守住嵌入页，并在控制台警告一次建议改为跨站部署（见下方已知限制）。
+- **最小范围 CSP 放宽（`relaxAutomationCsp`，`src/shared/browser.ts`）**：
+  - Portal **仅对已向 SW 登记的自动化标签页（`.auto`）**放宽响应头的 `Content-Security-Policy`：只在 `script-src`（没有 `script-src` 时改 `default-src`）追加 `'unsafe-eval'` 与当前 `portal.agent.js` 字节的 SHA-256 哈希（若存在 `script-src-elem` 则只在其中追加代理脚本哈希，不加 `'unsafe-eval'`），其余所有指令（如 `worker-src 'none'`、`connect-src`、`img-src`、`frame-src` 等）原封不动。
+  - **用户自己开的浏览器标签页（`.tab`）与普通网页窗口完全不改 CSP**。
+- **frame 沙箱保持原样**：`src/api/frame.ts` 的 `sandbox="allow-scripts allow-same-origin allow-downloads"` 未放宽（仍不加 `allow-forms` 等权限）。
+
+## 测试与数字
+
+### 测试清单
+
+- **单元测试**：
+  - `tests/unit/browser.test.ts`：URL 分类与拦截、`parseChromeArgs`、CSP 放宽规则（`script-src` / 回落 `default-src` / `script-src-elem` / 不动其余指令 / 幂等）等。
+  - `tests/unit/portal.test.ts`：`?isolate=1` 与 DIP 头、屏蔽盒内服务器同名头、自动化/用户标签页路由、仅对已登记 `.auto` 标签页放宽 CSP、`.blank`/`.blocked` 本地页。
+  - `tests/unit/frame.test.ts`：同站/跨站判断与 cookie 探测。
+  - `tests/unit/session-bus.test.ts` 与 `tests/unit/shell-files.test.ts`：打包体积上限守卫（`display.js <= 47 300 B`、`desktop.js <= 28 000 B`）。
+- **集成测试**：
+  - `tests/integration/browser.test.ts`：内核 `/run/h5box/browser` 按需懒安装桥接、冒充 `toolbox chrome` 经 fd 3/4 双向透传 NUL 帧（含 400 KB 大帧）、`readFile` 桥接、并发会话与关闭清理。
+- **浏览器 e2e 测试**：
+  - `tests/e2e/steps/56-portal-isolation.mjs`：完整 Chromium 159 下页面模式 DIP 隔离与 DOM 不可达、死循环不拖垮嵌入页并关窗恢复、跨站 frame 无 DIP 无警告、同站 frame 警告一次＋带 DIP＋死循环不拖垮嵌入页。
+  - `tests/e2e/steps/99-display-browser.mjs`：零字节懒加载、桌面浏览器应用全功能（页面与跨站 frame 两种模式）、URL 门禁零出网、全屏与单窗口 DOM 截图合成（浏览器＋网页窗口）、安全门禁（`EACCES` / `EOPNOTSUPP`）、原版 `playwright-cli` 完整 18 条无头验收序列＋有头点击联动、原版 `@playwright/test` 5 用例全过、跨站 frame 下严格 CSP 仅放宽自动化标签页（`worker-src 'none'` 仍生效，用户标签页与网页窗口 CSP 原封不动）、死循环下嵌入页响应＋心跳触发崩溃＋新会话恢复。
+- **夹具**：`tests/fixtures/playwright/package.json` 与 `package-lock.json`（只入库 lockfile，按 `tools/nodejs/fetch-fixtures.mjs playwright` 获取，缺省时相关步骤跳过）。
+
+### 产物体积（`gzip -9`，实测）
+
+| 产物 | 第 0 段前（11-30 `main`） | 第 1 段后（`npm run build`） | 上限 / 说明 |
+| --- | --: | --: | --- |
+| `dist/display.js` | 46 893 B（测构建 47 135 B） | 47 295 B（测构建 47 265 B） | ≤ 47 300 B（通过） |
+| `dist/desktop.js` | 27 211 B（测构建 27 436 B） | 27 761 B（测构建 27 736 B） | ≤ 28 000 B（通过） |
+| `dist/screen.js` | — | 12 496 B（raw 34 737 B） | 含 `web`/`browser` 截图合成 |
+| `dist/browser.host.js` | 新增（按需） | 10 285 B（raw 28 550 B） | 不用浏览器时 0 B 载入 |
+| `dist/desktop.browser.js` | 新增（按需） | 3 662 B（raw 9 448 B） | 不用浏览器时 0 B 载入 |
+| `dist/portal.agent.js` | 新增（按需） | 10 023 B（raw 28 384 B） | 仅注入浏览器/自动化标签页 |
+
+### 同源双标签死循环（`prototypes/browser/probe-tabs.mjs`，实测）
+
+完整 Chromium 159、页面模式＋DIP 下同时开同源标签页 A（`while (true) {}`）与 B：
+
+| 阶段 | 嵌入页 | 标签页 B / 新标签页 | 卡死渲染进程（`ps`） |
+| --- | --- | --- | --- |
+| 死循环中 | 20 ticks/s | Tab B `TIMEOUT` | 单一 DIP 进程吃满一核（77.8% CPU） |
+| **只关 Tab A** | 21 ticks/s | Tab B 与新开同源 Tab C 仍 `TIMEOUT` | **进程不退出**（87.6% CPU） |
+| **关掉该源全部标签页** | 20 ticks/s | 随后新开 Tab D **144–171 ms** 即响应（20 ticks/s） | 卡死进程立即消失，起全新进程 |
+
+结论：只关死循环那一个标签页停不住同源共用的渲染进程。因此 `src/browser/host.ts` 的 `crashOrigin()` 在心跳 4.5 s 超时后，将同源所有活跃浏览器 iframe 一并移除并向受影响的 CDP 会话发 `Inspector.targetCrashed`，确保立刻杀掉卡死进程、后续新会话或点击“刷新”在 ~150 ms 内干净恢复。
+
+### 盒内 `playwright-cli open` 时间分解（实测）
+
+环境：4 核云主机，Chromium 159 内跑完整 h5box 内核（`demo/rootfs.h5img`，`jsExecutables: true`，`@playwright/cli@0.1.25` / `playwright-core@1.66.0-alpha-2026-11-18`）：
+
+| 阶段 | 盒内实测 | 盒外宿主机对照 | 占比 / 说明 |
+| --- | --: | --: | --- |
+| 裸 `node -e "1"` | 212–318 ms | — | 进程启动基准 |
+| **1. 客户端载入 `playwright-core`**（`require(coreBundle.js)`） | **2.15–2.35 s**（`--version` 2.68–2.73 s） | 509–541 ms（`--version` 619–653 ms） | **~44–49%**；6.4 MB 打包体在 `node.jsexe` 下解析与 AST `await`/CJS 重写约 4.4× 慢于宿主 |
+| **2. 启动守护进程 `cliDaemon.js`**（二次载入 `coreBundle.js`＋监听 Unix socket） | **2.3–2.9 s** | ~0.5 s | **~41–46%**；两份 `coreBundle.js` 串行载入合计 5.0–5.6 s，占 `open` 总耗时的 ~90% |
+| **3. 起冒充的 Chromium**（`/opt/google/chrome/chrome` → 桥接 `ready`） | **11–62 ms**（首启 62 ms，热 11 ms） | — | **< 1%**；到收到 `Browser.getVersion` 仅隔 6–10 ms |
+| **4. 首次建上下文＋建标签＋导航加载＋首次 `snapshot`** | **560–616 ms** | — | **~10%**（`createBrowserContext` 43–50 ms、`createTarget` 77–87 ms、导航到 `load` 285–322 ms、首次 `snapshot` 到退出 146–151 ms） |
+| **冷启动 `playwright-cli open` 全程** | **5.56–6.21 s** | 1.16 s（到起浏览器） | 两次完整实测 `5559 ms`、`6208 ms` |
+| 热守护进程后续单条命令（`snapshot` / `eval`） | 2.84–2.87 s / 3.13–3.23 s | — | 其中 ~2.7 s 仍为新客户端重新载入 `coreBundle.js`，实际 CDP 往返 0.1–0.5 s |
+| `@playwright/test` 5 用例整套（复用同一 worker） | 15.4 s（单个用例 0.40–0.76 s） | — | 无需每步重载 `coreBundle.js` |
+
+### `box.capturePortal()` 上边距修正（独立提交 `6ab6cd5`）
+
+复测确认 `src/portal/capture-draw.ts`（SnapDOM）画带 `body { margin-top }` 的页面时整页上移了 `margin-top` 的距离；画前给根元素临时加 `display: flow-root`（原样式随后恢复）即消除位移，单测（`tests/unit/capture.test.ts`）与浏览器测试（`tests/e2e/steps/42-portal-capture.mjs`）均已验证。
+
+## 已知限制
+
+1. **同站 frame 部署的死循环**：`boot({ frame })` 若与嵌入页同站，Portal 会加 DIP 守住嵌入页，但死循环页面与 `frame.html` 落进同一进程，会导致**盒内桌面卡死直到重载**（`box.exec` 与内核照常）；frame 启动发现同站会在控制台警告一次，**建议把 frame 部署在独立站点上**。
+2. **同源标签页共享渲染进程**：同一个源下打开的多个浏览器标签页（及同源网页窗口）在 Chromium 中共用同一个 DIP 渲染进程；其中一个死循环时，心跳超时会一并停止该源全部浏览器标签页以杀掉进程，用户需点击“刷新”或重新打开。
+3. **自动化标签页的 CSP 差异**：真实 Chromium 的 CDP 执行不受页面 CSP 限制；本实现依赖页内代理脚本执行 Playwright 注入脚本，因此仅对自动化标签页在 `script-src`（无则 `default-src`）追加 `'unsafe-eval'` 与页内代理 SRI 哈希（其余指令不动，用户标签页与网页窗口不改）。若目标站点在测试中专门断言“`eval` 必须被 CSP 拦截”，在自动化标签页里会看到 `eval` 未被拦截。
+4. **frame 模式下的原生 HTML `<form>` 提交**：`frame.html` 的 `sandbox` 刻意不带 `allow-forms`（见 [architecture.md](architecture.md)），浏览器会把它继承给 frame 里的所有子 iframe（网页窗口与浏览器标签页），导致原生 `<form>` 提交（`form.requestSubmit()`、`form.submit()`、点击 `<button type="submit">`）在触发 `submit` 事件前就被浏览器拦截；页面模式无此限制，前端用 JS 按钮点击处理器（`onclick`）而非原生表单提交的应用不受影响。
+5. **DOM 截图近似**：`Page.captureScreenshot` 与屏幕浏览器/网页窗口截图合成均基于 SnapDOM，文字抗锯齿、原生表单控件外观、以及未设 `preserveDrawingBuffer: true` 的 WebGL 画布与真浏览器截屏存在细微差异。
+6. **隔离世界近似**：`Page.createIsolatedWorld` 通过闭包绑定近似，不隔离对 `window` / DOM 原型的修改。
+7. **非 Chromium 浏览器**：Firefox 与 WebKit 不支持 DIP（WebKit 亦无站点隔离），页面模式下页面死循环仍会拖死嵌入页；第 1 段验收以 Chromium 为准。
+8. **页面模式 DIP 对既有 Portal iframe 的影响**：Chromium 页面模式下加 DIP 后，嵌入页脚本不再能直接读取同源 Portal 预览 iframe 的 `contentDocument`（抛 `SecurityError`），盒内页面也再无法触碰嵌入页 DOM；`postMessage` 与 `box.capturePortal()` 不受影响。
+9. **Playwright 启动成本与镜像体积**：`@playwright/cli` 与 `@playwright/test` 不内置进默认 rootfs，需用户按需安装并开启 `jsExecutables: true`；因 `coreBundle.js`（6.4 MB）在盒内 Node 每次冷加载约 2.2–2.3 s，`playwright-cli` 每次子命令约 2.8–3.2 s、冷 `open` 约 5.6–6.2 s，适合脚本化测试（`@playwright/test` 单用例 < 1 s）或交互排障。
+
+---
 
 ## 第 0 段：测量（12-03）
 
@@ -114,44 +290,9 @@ Playwright 收的事件：
 | `Target.attachedToTarget` | 3 | 10 | sessionId, targetInfo, waitingForDebugger |
 | `Target.detachedFromTarget` | 3 | 10 | sessionId, targetId |
 
-看录音得出的（实测）：
+### 2. 盒里的 Node 起子进程与 fd 3/4 实测
 
-- 页面上的活几乎全是 `Runtime.callFunctionOn`（对 Playwright 注入脚本的对象调函数）。注入脚本经 `Runtime.evaluate` 送进**每个新的
-  执行上下文**（主世界与 `Page.createIsolatedWorld` 建的隔离世界各一份，约 346 KB 与 13.6 KB）；`snapshot` 的 YAML 由它在页里算出，
-  所以只要页面的 DOM 一样，快照的文字就一样。
-- 任务书列的 `Runtime.getProperties`、`addBinding`、`exceptionThrown`、`Page.reload`、`DOM.setFileInputFiles` 这两份录音里**没有**
-  （`reload`、上传文件、`page.exposeBinding` 不在验收序列里）；第 1 段仍照任务书做，按这张表定先后。
-- `console` 那条 404 的 favicon 错误来自 `Log.entryAdded`，不是 `consoleAPICalled`；`requests`／`request <n>` 显示的头来自两个
-  `ExtraInfo` 事件。playwright-cli 没有 `network` 命令，是 `requests` 与 `request <n>`（任务书写的 network 即此）。
-- `Target.setAutoAttach` 带 `waitForDebuggerOnStart: true`：新页面停着，等 Playwright 发完初始化（`Page.enable`、
-  `Runtime.enable`、`addScriptToEvaluateOnNewDocument` 等）再 `Runtime.runIfWaitingForDebugger`。
-- 有头无头都发 `Browser.getWindowForTarget`、`Browser.setWindowBounds`（视口大小）与 `Emulation.setDeviceMetricsOverride`。
-
-### 2. Playwright 在 Linux 上怎样找浏览器，冒充的放哪
-
-实测（读 `playwright-core` 的代码并在盒里验证）：
-
-- **playwright-cli**：浏览器默认 `chromium`、channel 默认 `chrome`，Linux 上即 **`/opt/google/chrome/chrome`**；channel 是 chrome
-  时开 Chromium 沙箱（不加 `--no-sandbox`）。改用别的：环境变量 `PLAYWRIGHT_MCP_EXECUTABLE_PATH`（另有 `PLAYWRIGHT_MCP_BROWSER`、
-  `_HEADLESS`、`_USER_DATA_DIR`、`_CONFIG` 等）或配置文件。
-- 结构：命令（客户端）起一个脱离的守护进程 `node playwright-core/lib/entry/cliDaemon.js <会话>`，等它的标准输出里出现
-  “Daemon listening on”，之后经 Unix socket 说话；登记在 `~/.cache/ms-playwright/daemon/<哈希>/`；守护进程起浏览器。
-  命令每次还会用 shell 起 `npm view` 查新版本，`NO_UPDATE_NOTIFIER=1` 或 `CI=1` 关掉。
-- 起浏览器的参数（录下的）：`--remote-debugging-pipe --no-startup-window --headless --user-data-dir=<临时目录> --hide-scrollbars
-  --mute-audio --blink-settings=… --disable-blink-features=AutomationControlled`，外加三十来个 `--disable-*`、
-  `--enable-features=…`；`Target.createBrowserContext` 建上下文。
-- **`@playwright/test`**：默认用 Playwright 自己下载的浏览器：`$PLAYWRIGHT_BROWSERS_PATH`（没有时 `~/.cache/ms-playwright`）下的
-  `chromium_headless_shell-<修订号>/chrome-headless-shell-linux64/chrome-headless-shell`（无头）与
-  `chromium-<修订号>/chrome-linux64/chrome`（有头），修订号写在 `playwright-core/browsers.json`（这一版 1255），带 `--no-sandbox`。
-- **定下（第 1 段照做）**：盒里放 `/opt/google/chrome/chrome`（`playwright-cli open http://localhost:5173` 不带参数就用它）；
-  另在 `~/.cache/ms-playwright/` 下按所装版本的修订号放两个同样的入口并写 `INSTALLATION_COMPLETE`，`@playwright/test` 不改配置也能用
-  （修订号随 Playwright 版本变：入口按 `browsers.json` 现找，或由冒充的程序在第一次运行时补齐）。实测：放在
-  `/opt/google/chrome/chrome` 的桩被盒里原版 playwright-cli 的守护进程照默认路径起来了（下一节）。
-
-### 3. 盒里的 Node 能不能照 Playwright 的方式起子进程
-
-实测（`boxpipe/`，`node bin/h5box.mjs --js-executables`，Node 宿主）：`spawn(node, [child], { stdio: ['ignore', 'inherit',
-'inherit', 'pipe', 'pipe'] })` 给出 fd 3、4（盒里是一对 socketpair，`src/nodejs/bindings/process.ts`），NUL 分隔的消息照常。
+实测（`boxpipe/`，`node bin/h5box.mjs --js-executables`，Node 宿主）：`spawn(node, [child], { stdio: ['ignore', 'inherit', 'inherit', 'pipe', 'pipe'] })` 给出 fd 3、4（socketpair），NUL 分隔消息照常。
 
 | 往返 | 盒里 | 盒外（同一脚本） |
 | --- | --: | --: |
@@ -162,103 +303,36 @@ Playwright 收的事件：
 | 200 条小消息挨个等 | 每条 1.3–1.8 ms | 0.27 ms |
 | 200 条一起发 | 11–27 ms | 3 ms |
 
-（大消息的数字被脚本里 O(n²) 的 `Buffer.concat` 放大了，盒里盒外同一写法，只看比例。Playwright 最大的一条是 346 KB。）
+### 3. 原型测量（死循环、后台 iframe、DOM 截图）
 
-- 先后：盒里子进程正常退出时父进程看到 fd 4 的 `end` → `exit` → `close` → fd 4 的 `close`；盒外是 fd 4 的 `close` 在 `exit` 之前。
-  父进程 `end()` fd 3 时子进程收到 `end`；`SIGKILL` 报成 `signal: 'SIGKILL'`。Playwright 两种先后都认（下一条里它正常收尾）。
-- **原版 playwright-cli 在盒里**：把 `@playwright/cli` 的安装复制进盒（`--copy`），`/opt/google/chrome/chrome` 放桩
-  （`fake-chrome-stub.js`：只答 `Browser.getVersion`、`Target.createBrowserContext`、`Browser.close`，别的回错误）。
-  `playwright-cli open http://localhost:5173`：客户端起守护进程、Unix socket 接上、守护进程按默认路径起桩、fd 3/4 上
-  `Browser.getVersion` → `Target.setAutoAttach`（桩回错）→ `Browser.close`，命令以 Playwright 的协议错误退出（码 1），`list`
-  随后说没有浏览器；整条链在盒里走通。耗时：盒里 `node -e` 191 ms，`playwright-cli --version` 2.8 s（盒外 0.56 s），`open`
-  到桩被起来 5.7 s（盒外 1.16 s），桩里的 CDP 来回 45 ms，出错到命令退出 0.27 s。
-- 拿不准：盒外同一条 `open` 出错后要 31 s 才退出，盒里不用（推断是这台主机出网受限，守护进程退出前有一个连不上的请求等到超时；没查）。
-
-### 4. 原型
-
-#### 页面死循环
-
-做法（`probe-loop.mjs`）：嵌入页上 `boot()`、`display.attach(容器, { desktop: true, web: { links: () => true } })`、
-`enablePortals()`，盒里 `httpd` 给一页 `loop.html`（载入 1.5 s 后 `while (true) {}`），经 `.desktop` 的 `Type=Link` 条目开成网页窗口；
-循环开始后量：嵌入页的计时器（每 50 ms 一跳）、frame 文档（即盒里的桌面：frame 模式下屏幕与网页窗口的 iframe 都在 frame 的文档里）
-的计时器与 `requestAnimationFrame`、嵌入页调 `box.exec('echo hi')`、从嵌入页关掉这个窗口、再开同一服务的另一页。变体 “dip”：
-探针改写 `portal.sw.js`，导航的响应多一个 `Document-Isolation-Policy: isolate-and-require-corp`。frame 跨站＝嵌入页
-`127.0.0.1`、frame `localhost`；同站＝`localhost` 的两个端口。“noiso”＝嵌入页自己不带 COOP/COEP。
-
-完整 Chromium 159 的结果（实测，12-03 08:56–09:06）：
+#### 页面死循环（`probe-loop.mjs`，完整 Chromium 159）
 
 | 场景 | 网页窗口的页面在哪个进程 | 嵌入页 | 盒里的桌面 | `box.exec` | 关窗、再开一页 |
 | --- | --- | --- | --- | --- | --- |
-| 不用 frame（现状） | 与嵌入页同一个 | **卡死** | 卡死（同一文档） | 超时 | 做不了，整页一直卡着 |
-| 不用 frame ＋ DIP | 自己的 | 20 跳/s | rAF 照常 | 163 ms | 关得掉，新页照常 |
-| frame 跨站（现状） | 自己的（frame 源的站点） | 20 跳/s | 20 跳/s，rAF 照常 | 142 ms | 关得掉，新页照常 |
+| 不用 frame（旧现状） | 与嵌入页同一个 | **卡死** | 卡死（同一文档） | 超时 | 做不了，整页一直卡着 |
+| 不用 frame ＋ DIP（第 1 段现行） | 自己的 | 20 跳/s | rAF 照常 | 163 ms | 关得掉，新页照常 |
+| frame 跨站（推荐，不加 DIP） | 自己的（frame 源站点） | 20 跳/s | 20 跳/s，rAF 照常 | 142 ms | 关得掉，新页照常 |
 | frame 跨站、嵌入页不隔离 | 同上 | 20 跳/s | 20 跳/s | 143 ms | 同上 |
-| frame 跨站 ＋ DIP | 与 frame 的文档同一个 | 20 跳/s | **卡死** | 180 ms | 关了窗仍卡（同一进程），新页不显示 |
-| frame 同站（现状） | 与嵌入页同一个 | **卡死** | 20 跳/s | 超时（经嵌入页） | 做不了 |
-| frame 同站、嵌入页不隔离 | 与嵌入页同一个 | **卡死** | 20 跳/s | 超时 | 做不了 |
-| frame 同站 ＋ DIP | 与 frame 的文档同一个 | 20 跳/s | **卡死** | 157 ms | 关了窗仍卡，新页不显示 |
+| frame 跨站 ＋ DIP | 与 frame 的文档同一个 | 20 跳/s | **卡死** | 180 ms | 关了窗仍卡，新页不显示 |
+| frame 同站（旧现状） | 与嵌入页同一个 | **卡死** | 20 跳/s | 超时 | 做不了 |
+| frame 同站 ＋ DIP（第 1 段现行） | 与 frame 的文档同一个 | 20 跳/s | **卡死** | 157 ms | 嵌入页不受影响；桌面卡到重载 |
 
-- “哪个进程”由 `Target.getTargets` 里网页窗口是不是单独的 iframe 目标、以及 `ps` 里吃满一个核的渲染进程判断；关窗后那个进程从
-  `ps` 里消失（不用 frame ＋ DIP、frame 跨站两种），即关掉 iframe 就结束了死循环。
-- 内核在 Worker 里，从没被拖住：`box.exec` 超时的几种都是因为它经嵌入页的主线程发出。
-- DIP 的值换成 `isolate-and-credentialless` 结果相同（frame 同站、不用 frame 两种复测）。
-- 页面在死循环前一刻 `postMessage` 的消息在所有场景里都没送到（推断：跨进程的消息也要等发它的任务结束才发出）；载入时发的都到了。
-- **Playwright 的 headless shell 不做站点隔离**：同一组探针在它上面“frame 跨站”也卡死嵌入页（[architecture.md](architecture.md)
-  “浏览器差异”早有记录）。第 1 段的死循环测试必须用完整的 Chromium（`channel: 'chromium'`）。
+- **Playwright 的 headless shell 不做站点隔离**：跨站死循环验证（`56-portal-isolation.mjs`）使用完整 Chromium（`channel: 'chromium'`）。
 
-结论与办法：
-
-1. **不用 frame**：浏览器应用打开的页面（只这些，或者顺带所有网页窗口，见下）由 Portal 加 DIP 就进了自己的进程；同源，不要新的源，
-   嵌入页与桌面都不受影响。代价：页面成了跨源隔离的文档（`crossOriginIsolated` 为真），子资源要 CORP——Portal 给的响应本来都带
-   `Cross-Origin-Resource-Policy: cross-origin`，盒外的子资源若没有 CORP 会被拦（用 `isolate-and-credentialless` 则只是不带凭据）；
-   屏幕够不着页面的 DOM（`webwin.ts` 本就容忍），页面宿主与页内代理只经 `postMessage`／`MessageChannel` 说话（本来的计划）。
-2. **frame 跨站**（architecture.md 推荐的部署）：现状就行，**不能**加 DIP（加了页面反而进 frame 的进程，拖死桌面）。
-3. **frame 同站**（architecture.md 不推荐的部署）：两种都不完美。不加 DIP 拖死嵌入页（越红线）；加 DIP 嵌入页无事，但桌面一直卡到
-   重新载入（内核与 `box.exec` 照常）。要两头都保住，页面得放到第三个源上——这就是任务书说的“换到别的站点”。**提议**：这种部署下
-   也加 DIP（守住红线，桌面卡死写进已知限制并给出“frame 放到别的站点”的建议），不另开源；frame 由 `location.ancestorOrigins`
-   判断嵌入页与自己是否同站。这一条要主会话定。
-4. **现有的网页窗口**在“不用 frame”与“frame 同站”时已经会被一个死循环的页面拖死嵌入页（上表第一、六行，与浏览器应用无关）。
-   同样加 DIP 就能修；改不改、何时改由主会话定（会改变网页窗口页面的隔离状态）。
-5. 卡死的察觉：页面宿主与页面不在一个进程，宿主自己发心跳给页内代理，几秒不回就当它卡死，给 Playwright `Inspector.targetCrashed`
-   与对未完成调用的错误，并能关掉标签页结束那个进程。同一个源的盒里页面（标签页、网页窗口）在同一个进程里，一个卡死其余一起卡
-   （推断，按进程模型；没单独量）。
-6. Firefox、WebKit 没有 DIP（WebKit 也不做站点隔离），不用 frame 时页面死循环必然拖死嵌入页（推断，没量；任务书只保 Chromium）。
-
-#### 后台标签（不显示的 iframe）
-
-做法（`probe-hidden.mjs`）：一页里九种摆法的 iframe，各自数 `requestAnimationFrame`、`setInterval(16)`、`setTimeout(0)` 与 `load`；
-Playwright 默认关掉的三个节流开关（`--disable-background-timer-throttling`、`--disable-backgrounding-occluded-windows`、
-`--disable-renderer-backgrounding`）打开。完整 Chromium 159，每秒次数（实测）：
+#### 后台标签（`probe-hidden.mjs`，完整 Chromium 159，每秒 rAF / `setInterval(16)` / `setTimeout(0)`）
 
 | iframe 的摆法 | 同源（同进程） | 同源 ＋ DIP（另一进程） | 跨站（对照） |
 | --- | --- | --- | --- |
 | 正常显示 200×150 | 60 / 62 / 236 | 415 / 62 / 236 | 295 / 62 / 238 |
 | `display: none` | 60 / 62 / 237 | 417 / 62 / 237 | **1 / 2 / 5** |
-| `visibility: hidden` | 60 / 62 / 238 | 418 / 62 / 238 | 297 / 63 / 239 |
-| 移出视口（left: -10000px） | 60 / 63 / 240 | 419 / 62 / 239 | **1 / 3 / 5** |
+| `visibility: hidden`（单独 iframe） | 60 / 62 / 238 | 418 / 62 / 238 | 297 / 63 / 239 |
 | `opacity: 0` | 60 / 63 / 240 | 419 / 63 / 239 | 298 / 63 / 239 |
-| 1×1 | 60 / 63 / 240 | 420 / 62 / 239 | 298 / 63 / 239 |
-| 0×0 | 60 / 63 / 241 | 421 / 63 / 239 | 298 / 63 / 239 |
-| `clip-path: inset(50%)` | 60 / 63 / 240 | 420 / 62 / 240 | **3 / 2 / 5** |
-| 压在别的元素下面 | 60 / 63 / 241 | 421 / 63 / 240 | 298 / 63 / 240 |
 
-（三个数依次是 rAF、`setInterval(16)`、`setTimeout(0)`；`load` 都在 100–370 ms 内到；`visibilityState` 都是 `visible`。）
+注：第 1 段集成时实测发现，把无头 iframe 放进 `0×0` 且带 `visibility: hidden` 的隐藏容器时，Chromium 会把 iframe 的 rAF 压到 0（卡死 Playwright `_checkElementIsStable`）；最终改为 `position: fixed; inset: 0; opacity: 0; pointer-events: none; z-index: -1`，完整 Chromium 与 headless shell 下 rAF 均稳定保持 3 帧 / 28–30 ms。
 
-- 同源的 iframe（加不加 DIP）无论怎样藏都不被节流；跨站的 iframe 在 `display: none`、移出视口、被裁掉时降到每秒一两次——又一条
-  不把页面放到别的站点上的理由。
-- 另一进程里的 rAF 每秒四百上下是 headless 没有垂直同步的结果（推断）；有头时随屏幕刷新。
-- **选定**：无头的标签页＝屏幕里一个**照视口大小**、`visibility: hidden` 的 iframe（不接指针、不进 Tab 顺序，页面的视口与布局与
-  可见时一样，截图尺寸对得上）。不用 `display: none`、1×1、0×0：页面的视口跟着变成 0 或 1，布局与快照都不对。
-- 没量：嵌入页整个标签在浏览器后台时，浏览器对整页（含 Worker 外的一切）节流，这对所有盒里页面一样，不是本功能特有的。
+#### DOM 截图（`probe-shot.mjs`，SnapDOM 3.7.1，800×600）
 
-#### DOM 截图
-
-做法（`probe-shot.mjs`）：SnapDOM 3.7.1（`portal.capture.js` 已打包的那一份，MIT，不新增第三方代码），与 `capture-draw.ts`
-同样的选项（`clip` 为视口、`scale: 1`、`dpr: 1`、不缓存），画成 canvas，与 `page.screenshot()` 逐像素比。视口 800×600，
-五个页面：Vite 模板（深色、SVG 与 PNG 图标）、网络字体（`@font-face` 加系统无衬线与中文）、canvas（2D 渐变与圆、WebGL 清屏）、
-图片（重复背景、圆角加阴影、滤镜、旋转、内联 SVG）、表单与表格。
-
-| 页面 | SnapDOM 第一次 | 之后五次中位数 | 真截图 | 差得多的像素（照现在的画法） | 差得多的像素（根元素 `flow-root`） | 平均差（后者） |
+| 页面 | SnapDOM 第一次 | 之后五次中位数 | 真截图 | 差得多的像素（旧画法） | 差得多的像素（根元素 `flow-root`） | 平均差（后者） |
 | --- | --: | --: | --: | --: | --: | --: |
 | vite | 109–138 ms | 45–50 ms | 42–56 ms | 0.10 % | 0.10 % | 0.05 |
 | font | 208–244 ms | 63–69 ms | 37–50 ms | 6.00 % | 0.77 % | 0.27 |
@@ -266,103 +340,16 @@ Playwright 默认关掉的三个节流开关（`--disable-background-timer-throt
 | images | 107–123 ms | 46–50 ms | 37–45 ms | 11.89 % | 0.12 % | 0.05 |
 | form | 112–117 ms | 48–50 ms | 43–55 ms | 3.56 % | 1.18 % | 0.80 |
 
-（“差得多”＝某个通道差超过 32；平均差是 0–255 上三通道的平均。三次运行的范围。）
+### 4. 第 0 段审后决定（12-03）
 
-走样的类别（实测，对着差异图看）：
+1. **frame 与嵌入页同站**：加 DIP 守住嵌入页，桌面卡到重载写进已知限制，建议 frame 跨站部署；frame 发现同站时在控制台警告一次，不另开源。
+2. **既有网页窗口**：在“不用 frame”“frame 同站”两种部署下也加 DIP（`isolate-and-credentialless`），作为第 1 段第一个单独提交（`e56389d`）；frame 跨站维持不加。
+3. **CSP**：Portal 只对自动化会话打开的标签页放宽（`script-src` 或回落 `default-src` 加 `'unsafe-eval'` 与页内代理脚本哈希，其余指令不动）；用户标签页与网页窗口不改。
+4. **`box.capturePortal()` 上移问题**：实测确认后单独提交修复（`6ab6cd5`）。
+5. **同源标签页死循环**：`probe-tabs.mjs` 实测单关死循环标签页停不住进程，改为心跳超时后关停该源全部标签页并发 `Inspector.targetCrashed`。
+6. **盒里 `open` 耗时分解**：见上方“测试与数字”，暂不定优化目标。
 
-1. **body 的上边距丢了**：照现在的画法，整页内容往上移了 body 的 `margin-top`（20、24 px 的页面就移 20、24 px，按位移对齐后差异
-   降到 0.04–0.98）。画的时候给根元素 `display: flow-root`（根元素本来就是块格式化上下文，页面自己的布局不变）就对了，见上表。
-   推断 `box.capturePortal()` 现在的图有同样的位移（同一个库、同样的选项）；第 1 段修 `capture-draw.ts` 时一起修。
-2. 文字的抗锯齿略有不同：每个字的边缘一圈浅差，不影响读。
-3. 原生控件的外观：文本框边框画成内凹的样子，`textarea` 右下角的拖拽柄没了，表格行高差一两个像素。
-4. canvas：内容照抄（2D 与 `preserveDrawingBuffer: true` 的 WebGL），整体偏 1–2 px。不带 `preserveDrawingBuffer` 的 WebGL
-   画布会是空的（推断，SnapDOM 读不到已交换的缓冲）。
-5. 没出现的：阴影、滤镜、旋转、重复背景、内联 SVG、网络字体（字体文件同源可取）都对。滚动条 Playwright 本来就隐藏
-   （`--hide-scrollbars`）。跨源且不带 CORS 的图片会缺（SnapDOM 的已知行为，盒里的页面经 Portal 同源，一般碰不到）。
+### 5. 第 0 段交付记录（12-03 09:20，东八）
 
-- 耗时：800×600 一张约 50 ms（第一次 110–240 ms，字体要内联），与真截图同一量级；整页截图按面积增长，没量。
-- 选定：`Page.captureScreenshot` 用 SnapDOM（复用 `portal.capture.js` 的画法与按需载入），加上第 1 类的修正；视口与整页两种。
-
-### 第 0 段之后：第 1 段的范围与做法
-
-总体做法不变（原版 Playwright ＋ 冒充的 Chromium ＋ 页面宿主 ＋ Portal 注入的页内代理）。按上面的结果调整的：
-
-- 进程隔离按部署分（死循环一节的 1–3 条）；第 3 条要主会话先定。
-- 必需清单以第 1 节两张表为准；注入脚本每个上下文 346 KB，页内代理用 `eval`／`new Function` 执行它——页面自己的 CSP 不许
-  `unsafe-eval` 时执行不了（真 CDP 不受页面 CSP 管）。办法待定：浏览器应用打开的页面由 Portal 去掉或放宽它的 CSP（只影响盒里页面
-  自己，不碰盒的边界），或写进已知限制。
-- 隔离世界照任务书用闭包近似；`executionContextCreated` 给出 `auxData: { frameId, isDefault, type: 'isolated' }` 的假上下文。
-- 冒充的可执行文件放 `/opt/google/chrome/chrome` 与 Playwright 下载目录里的两个入口（第 2 节）。
-- 无头标签页用视口大小、`visibility: hidden` 的 iframe；截图用 SnapDOM 加根元素 `flow-root`。
-- 盒里 Playwright 的启动成本：`open` 到浏览器被起约 5.7 s（盒外 1.2 s），之后每个 CDP 来回 1–2 ms 级。
-
-### 第 0 段审过后定的（12-03）
-
-1. frame 与嵌入页同站：Portal 的页面也加 DIP，守住嵌入页；盒里的桌面卡到重新载入，写进已知限制，推荐 frame 跨站部署。frame
-   发现自己与嵌入页同站时在控制台警告一次。不另开源。
-2. 现有的网页窗口在“不用 frame”“frame 同站”两种部署下也加 DIP，值用 `isolate-and-credentialless`；frame 跨站维持不加。
-   这是第 1 段第一个单独的提交。不用 frame 时要实测：加了之后盒里的页面还碰不碰得到嵌入页的 DOM。
-3. CSP：Portal 只对自动化会话打开的标签页放宽——在 `script-src`（没有就改 `default-src`）里加 `'unsafe-eval'` 与页内代理脚本的
-   哈希，其余指令不动；用户自己开的标签页与网页窗口不改。差异写进已知限制。
-
-另外要在第 1 段量的：同源两个标签页一个死循环时只关它能不能停住（停不住就定收场办法）；卡死察觉用心跳加
-`Inspector.targetCrashed`；盒里 `open` 的 5.7 s 花在哪（载入 playwright-core、守护进程、起冒充的程序、第一次建上下文）；
-`box.capturePortal()` 是否也有上移（有就单独修）。
-
-### 已知限制（第 0 段看到的）
-
-- 部署成 frame 与嵌入页同站时，死循环的页面要么拖死嵌入页、要么拖死桌面（见上）；推荐的跨站部署没有这个问题。
-- 同一个源的盒里页面共用一个进程，一个死循环其余一起卡（推断）。
-- Firefox、WebKit：不用 frame 时死循环拖死嵌入页（推断）。
-- DOM 截图近似：文字抗锯齿、原生控件外观、WebGL 画布有差别。
-
-### 数字一览（第 0 段）
-
-| 项 | 值 |
-| --- | --- |
-| 验收序列的 CDP | 453 条、2.0 MB、最大 346 KB；方法 39 种、事件 23 种（`@playwright/test` 另加 3 种方法、3 种事件） |
-| 盒里 fd 3/4 往返 | 小消息 1.3–1.8 ms，100 KB 17 ms |
-| 盒里 `playwright-cli open` 到起浏览器 | 5.7 s（盒外 1.16 s） |
-| 死循环 | 不用 frame ＋ DIP、frame 跨站：嵌入页与桌面 20 跳/s，`box.exec` 142–163 ms |
-| 不显示的同源 iframe | 不节流（rAF 60/s、计时器照常） |
-| DOM 截图 800×600 | 约 50 ms（第一次 110–240 ms），修正后差异 0.1–1.4 % 的像素 |
-
-### 第 0 段交付（12-03 09:20，东八）
-
-- 分支 `feat/browser-0`，提交 `36037a9` `docs:盒里浏览器第 0 段的测量与探针`；没改代码，`npm run regress` 的计划是“nothing to run”
-  （改动都在 `docs/` 与 `prototypes/`）。探针在 `prototypes/browser/`，手动跑，用法见那里的 README。
-- 给 status.md 的一行（建议）：盒里的浏览器第 0 段：录了 playwright-cli 验收序列与 @playwright/test 的 CDP 必需清单；原版
-  playwright-cli 在盒里走到起浏览器；死循环（不用 frame 时网页窗口会拖死嵌入页，加 DIP 可解；frame 跨站无事）、后台 iframe
-  节流、DOM 截图（约 50 ms，body 上边距的位移可修）有数字；🔬 测量（完整 Chromium 159；Firefox、WebKit 没量）。
-- 给 testing.md 的：第 0 段不加步骤；第 1 段的死循环步骤得用完整 Chromium（`channel: 'chromium'`）——Playwright 的 headless
-  shell 不做站点隔离，跑出来的结果不代表真浏览器。
-- 体积：没改代码；当时 `display.js` gzip -9 是 46 893、`desktop.js` 是 27 211（`npm run build` 的产物）。
-- 拿不准的：盒外 `playwright-cli open` 出错后要等 31 s 才退出（推断是这台主机出网受限，定了不查）；任务书列的
-  `Runtime.getProperties`、`addBinding`、`Page.reload`、`DOM.setFileInputFiles` 在验收序列里没出现，第 1 段照样做。
-
-## 第 1 段：Portal 隔离（DIP，先行的单独提交）
-
-- **做法**：Portal 的 Service Worker URL 多一个 `?isolate=1`（`src/portal/protocol.ts` 的 `portalWorkerUrl` / `portalWorkerPolicy`，
-  值为 `PORTAL_ISOLATION = 'isolate-and-credentialless'`）。打开时 `sw.ts` 的 `boxResponse()` 对每个盒内响应加
-  `Document-Isolation-Policy: isolate-and-credentialless` 并去掉盒里服务器自己送的同名头；`Policy` 应答带 `isolate: boolean`
-  （旧版 `portal.sw.js` 缺省该字段，`client.ts` 的 `inForce` 对旧 worker 仍只比对 `csp`，不超时）。
-- **哪些部署加**：
-  - 不用 frame（页面模式，`src/api/h5box.ts`）：加。
-  - frame 跨站（`src/frame/frame.ts` + `src/frame/site.ts`）：不加（维持原样，避免网页被放进 frame 自己的进程）。
-  - frame 同站：加，并在控制台警告一次（建议把 frame 部署在独立站点上）。同站判断先看协议与主机名（端口不算，IP 与单标签名如
-    `localhost` 自成一站，末尾两段不同则跨站），仅在末尾两段相同的域名间用一次即设即删的 `SameSite=Strict` cookie 问浏览器。
-- **不用 frame 时的 DOM 边界实测（Chromium 159，完整 Chromium 与 Playwright headless shell 一致）**：
-  - 盒里页面读 `parent.document`、`top.document`、`parent.location.href` 全抛 `SecurityError`，不再碰得到嵌入页的 DOM（此前可直读）。
-  - 嵌入页读 Portal iframe 的 `contentDocument` 为 `null`、读 `contentWindow.document` 抛 `SecurityError`（`postMessage` 与
-    `box.capturePortal()` 照常）。这是对嵌入方的公开行为变化：在 Chromium 页面模式下，嵌入方不再能用脚本直接碰自己放的 Portal 预览
-    iframe 的 DOM；`tests/e2e` 里 4 处直接读预览 DOM 的步骤（`run.mjs`、`40-portal-streams`、`42-portal-routing`、`45-python`）
-    在 Chromium 上改为经 Playwright 的 frame 读，Firefox／WebKit 保持原样。
-- **网页窗口焦点（`src/display/webwin.ts`）**：加了 DIP 后，Chromium 页面模式下网页窗口的页面也在独立进程，`inert` 设不进去；而且在
-  `window.blur` 的微任务里调用 `focus()` 拿回焦点时，Chromium 的跨进程焦点切换尚未落定，本地 `activeElement` 虽已改回嵌入页输入
-  框，后续按键仍进 iframe，且 `setTimeout(0)` 那次检查因 `shadow.activeElement` 已空而跳过（此前 42 键被抢 27 键）。改为对
-  `contentDocument` 不可达的隔离 iframe 跳过微任务、交由 `setTimeout(0)` 拿回，与 frame 模式一致：在抢焦点的那一瞬至多漏 1 键，
-  之后按键全部留在嵌入页输入框。
-- **测试**：单元 `tests/unit/frame.test.ts`（同站判断与 cookie 探测）、`tests/unit/portal.test.ts`（`?isolate=1` 与 DIP 头，屏蔽服务
-  器同名头）；浏览器 `tests/e2e/steps/56-portal-isolation.mjs`（页面模式 DOM 隔离＋死循环不拖垮嵌入页＋关窗后恢复；跨站 frame 无
-  DIP 无警告；同站 frame 警告一次＋带 DIP＋死循环不拖垮嵌入页）与 `99-display-webwin.mjs`。
-
+- 分支 `feat/browser-0`，提交 `36037a9` `docs:盒里浏览器第 0 段的测量与探针`（随后合并为 `3618dce`）。
+- 网页窗口焦点修复记录（Commit 1 `e56389d`，`src/display/webwin.ts`）：加 DIP 后页面模式下网页窗口也在独立进程，`inert` 设不进去；在 `window.blur` 的微任务里调用 `focus()` 拿回焦点时跨进程焦点切换尚未落定，改为对 `contentDocument` 不可达的隔离 iframe 跳过微任务、交由 `setTimeout(0)` 拿回（与 frame 模式一致，至多漏 1 键，随后按键全部留在嵌入页输入框）。

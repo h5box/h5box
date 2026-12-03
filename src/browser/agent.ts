@@ -87,7 +87,64 @@ function startAgent(): void {
     return;
   }
   const scriptNonce = scriptEl?.nonce || '';
-  const loaderId = randomId();
+  let loaderId = randomId();
+
+  // Programs running on h5box's Node.js runtime (src/nodejs/bindings/awaits.ts, esm.ts) rewrite `await` and
+  // direct/indirect `eval` into calls to `__h5box_ac`, `__h5box_eval`, and `__h5box_ie`. When Playwright serializes
+  // async or eval-calling callbacks via Function.prototype.toString() and runs them in an automation tab, expose
+  // non-enumerable pass-through shims so those serialized functions run transparently in the browser page.
+  if (meta.auto) {
+    const g = globalThis as Record<string, unknown>;
+    if (!('__h5box_ac' in g)) {
+      Object.defineProperty(g, '__h5box_ac', {
+        value: Object.freeze({
+          c: (): unknown => undefined,
+          r: (value: unknown): unknown => value,
+          s: (): void => {},
+        }),
+        configurable: true,
+      });
+    }
+    if (!('__h5box_eval' in g)) {
+      Object.defineProperty(g, '__h5box_eval', { value: (code: unknown): unknown => code, configurable: true });
+    }
+    if (!('__h5box_ie' in g)) {
+      Object.defineProperty(g, '__h5box_ie', { value: (fn: unknown): unknown => fn, configurable: true });
+    }
+  }
+
+  // Track the last element focused inside this tab: in cross-site frame mode, the embedder's
+  // keyboard guard (watchKeyboard) blurs the frame iframe whenever a headless page calls
+  // element.focus() while the keyboard belongs to the embedder, which resets document.activeElement
+  // to <body>. Keeping lastFocused ensures Input.insertText and Input.dispatchKeyEvent still
+  // reach the element Playwright just focused via injected.fill() / injected.focusNode().
+  let lastFocused: Element | null = null;
+  document.addEventListener(
+    'focusin',
+    (ev) => {
+      if (ev.target instanceof Element) lastFocused = ev.target;
+    },
+    true,
+  );
+  if (meta.auto) {
+    const origFocus = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions): void {
+      lastFocused = this;
+      origFocus.call(this, options);
+    };
+    const origBlur = HTMLElement.prototype.blur;
+    HTMLElement.prototype.blur = function (this: HTMLElement): void {
+      if (lastFocused === this) lastFocused = null;
+      origBlur.call(this);
+    };
+  }
+
+  function activeTarget(): Element | null {
+    const a = document.activeElement;
+    if (a && a !== document.body && a !== document.documentElement) return a;
+    if (lastFocused?.isConnected) return lastFocused;
+    return a ?? document.body ?? document.documentElement;
+  }
 
   function logicalUrl(): string {
     if (meta.local === 'blank') return 'about:blank';
@@ -749,7 +806,10 @@ function startAgent(): void {
       if (notPrevented) {
         const focusable = closestFocusable(target);
         if (focusable) focusable.focus({ preventScroll: true });
-        else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        else {
+          lastFocused = null;
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        }
       }
       return;
     }
@@ -814,14 +874,16 @@ function startAgent(): void {
   }
 
   function insertTextAtFocus(text: string): void {
-    const active = document.activeElement;
+    const active = activeTarget();
     if (isTextControl(active)) {
       const prev = active.value;
       const start = active.selectionStart;
       const end = active.selectionEnd;
       let usedExec = false;
       try {
-        if (document.hasFocus()) usedExec = document.execCommand('insertText', false, text) && (text === '' || active.value !== prev);
+        if (document.activeElement === active && document.hasFocus()) {
+          usedExec = document.execCommand('insertText', false, text) && (text === '' || active.value !== prev);
+        }
       } catch {
         // Fallback below.
       }
@@ -846,7 +908,7 @@ function startAgent(): void {
     if (active instanceof HTMLElement && active.isContentEditable) {
       let ok = false;
       try {
-        ok = document.execCommand('insertText', false, text);
+        if (document.activeElement === active && document.hasFocus()) ok = document.execCommand('insertText', false, text);
       } catch {
         // Fallback below.
       }
@@ -868,7 +930,7 @@ function startAgent(): void {
   }
 
   function deleteTextAtFocus(backward: boolean): void {
-    const active = document.activeElement;
+    const active = activeTarget();
     if (!isTextControl(active)) return;
     const prev = active.value;
     const s = active.selectionStart ?? prev.length;
@@ -899,7 +961,8 @@ function startAgent(): void {
       return st.display !== 'none' && st.visibility !== 'hidden' && (el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0);
     });
     if (list.length === 0) return;
-    const cur = document.activeElement instanceof HTMLElement ? list.indexOf(document.activeElement) : -1;
+    const active = activeTarget();
+    const cur = active instanceof HTMLElement ? list.indexOf(active) : -1;
     const next = cur < 0 ? (reverse ? list.length - 1 : 0) : (cur + (reverse ? -1 : 1) + list.length) % list.length;
     list[next].focus();
   }
@@ -914,7 +977,7 @@ function startAgent(): void {
     const repeat = Boolean(params.autoRepeat);
     const mods = cdpModifiers(Number(params.modifiers ?? 0));
     const commands = Array.isArray(params.commands) ? (params.commands as string[]) : [];
-    const target = (document.activeElement as Element | null) ?? document.body ?? document.documentElement;
+    const target = activeTarget();
     if (!target) return;
 
     const evInit: KeyboardEventInit = {
@@ -1423,6 +1486,7 @@ function startAgent(): void {
 
   function completeAttach(msg: AgentAttachMessage): void {
     frameId = msg.frameId;
+    if (msg.loaderId) loaderId = msg.loaderId;
     baseContextId = msg.baseContextId;
     nextContextOffset = 1;
     initScripts = msg.initScripts;
@@ -1442,6 +1506,7 @@ function startAgent(): void {
         }
       }
       if ('frameId' in p && !p.frameId) p.frameId = frameId;
+      if ('loaderId' in p) p.loaderId = loaderId;
       sendToHost({ type: 'cdp-evt', method: ev.method, params: p });
     }
     // Always tell host our current title/URL on attach.
@@ -1462,6 +1527,10 @@ function startAgent(): void {
     }
     if (msg.type === 'history') {
       history.go(msg.delta);
+      return;
+    }
+    if (msg.type === 'navigate') {
+      location.assign(msg.url);
       return;
     }
     if (msg.type === 'reload') {

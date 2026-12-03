@@ -31,6 +31,7 @@ export interface AgentAttachMessage {
   type: typeof AGENT_ATTACH;
   tabId: string;
   frameId: string;
+  loaderId?: string;
   baseContextId: number;
   initScripts: InitScriptSpec[];
   bindings: { name: string; executionContextName?: string }[];
@@ -41,6 +42,7 @@ export type HostToAgent =
   | { type: 'cdp'; id: number; frameId: string; method: string; params: Record<string, unknown> }
   | { type: 'ping'; seq: number }
   | { type: 'history'; delta: number }
+  | { type: 'navigate'; url: string }
   | { type: 'reload' }
   | { type: 'setInitScripts'; initScripts: InitScriptSpec[] }
   | { type: 'captureRgba'; id: number; width: number; height: number };

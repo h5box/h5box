@@ -62,6 +62,10 @@
 //         @types/jest and TypeScript 6 (over 1024 subdirectories, exercising
 //         shared inotify watching); @unrs/resolver-binding-wasm32-wasi served
 //         from the in-box registry alongside addons-standins's @parcel/watcher-wasm.
+//   playwright
+//         @playwright/cli 0.1.25 and @playwright/test 1.66.0-alpha-2026-11-18
+//         (with playwright and playwright-core): run unmodified in a box by
+//         tests/e2e/steps/99-display-browser.mjs.
 //
 // Usage: node tools/nodejs/fetch-fixtures.mjs [name...]   (needs the npm registry)
 

@@ -1,0 +1,9 @@
+{
+  "name": "playwright",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "@playwright/cli": "0.1.25",
+    "@playwright/test": "1.66.0-alpha-2026-11-18"
+  }
+}

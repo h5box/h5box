@@ -502,6 +502,13 @@ export function mountImageOver(link: KernelLink, image: string | URL | Uint8Arra
   return link.call<ImageInfo>('mountImage', source, sha256, given);
 }
 
+const portalsEnabledCheck = new WeakMap<H5Box, () => boolean>();
+
+/** @internal Whether box.enablePortals() has succeeded for `box`. */
+export function isPortalsEnabled(box: H5Box): boolean {
+  return portalsEnabledCheck.get(box)?.() ?? false;
+}
+
 /**
  * A box: one kernel with its filesystem, processes and terminals.
  *
@@ -541,10 +548,6 @@ export class H5Box {
   portalUrl: ((port: number) => string) | null = null;
   /** What capturePortal() goes by: where the portals are (null: not enabled), and their policy in force. */
   private portals: { base: string | null; policy: string | null } = { base: null, policy: null };
-  /** @internal Whether box.enablePortals() has succeeded for this box. */
-  portalsEnabled(): boolean {
-    return this.portals.base !== null;
-  }
   /** Default environment for run(); merged under the caller's variables. */
   env: Record<string, string> = { ...DEFAULT_ENV };
 
@@ -591,6 +594,7 @@ export class H5Box {
     // --- host commands (begin) ---
     this.hostCommands = new HostCommandHost(link, this);
     // --- host commands (end) ---
+    portalsEnabledCheck.set(this, () => this.portals.base !== null);
     link.onEvent((event) => this.onEvent(event));
     // Stopped on its own (onFailure): the processes it ran end with its error, and what this page serves for it ends too.
     link.onFailure?.((err) => {
@@ -1323,6 +1327,8 @@ export class H5Box {
     });
     this.portals = { base, policy };
     this.portalUrl = (port) => `${base}${port}/`;
+    // Playwright refuses linux/wasm32 unless PLAYWRIGHT_HOST_PLATFORM_OVERRIDE is set; default it so unmodified @playwright/test works.
+    this.env.PLAYWRIGHT_HOST_PLATFORM_OVERRIDE ??= 'ubuntu24.04-x64';
     // Servers that were already listening before portals were enabled.
     for (const port of await this.link.call<number[]>('listeningPorts')) this.announcePortal(port);
   }
