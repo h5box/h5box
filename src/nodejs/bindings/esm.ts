@@ -22,8 +22,8 @@
 
 import { K } from '../../shared/kcalls.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
-import { applyEdits, type Edit } from '../edits.ts';
-import { createAwaitCache } from './awaitcache.ts';
+import { applyEdits, sortEdits, type Edit } from '../edits.ts';
+import { createAwaitCache, DYNAMIC_EVAL_TAIL, DYNAMIC_IMPORT_HEAD, type CachedEdit } from './awaitcache.ts';
 import { awaitEdits, MAY_AWAIT } from './awaits.ts';
 import { utf8Encode } from './buffer.ts';
 import { pausable } from './inspector.ts';
@@ -151,21 +151,21 @@ export function createModuleWrapBinding(
       if (lastMovedFile === file && lastMovedHit === hit) return hit.out;
       lastMovedFile = file;
       lastMovedHit = hit;
-      return applyEdits(src, hit.edits, '', file);
+      return applyEdits(src, hit.edits, '', file, true);
     }
-    const imports =
-      DYNAMIC_IMPORT.test(src) ||
-      (inVm ? HAS_EVAL.test(src) && mayContainCodeEval(src) : DIRECT_EVAL.test(src));
+    const imports = mayImportOrEval && (!inVm || DYNAMIC_IMPORT.test(src) || mayContainCodeEval(src));
     if (!imports && !awaits) {
       rewriteCache.set(src, { inVm, awaits, opt, referrer, edits: [], out: src });
       if (file !== undefined) (lastMovedFile = undefined), (lastMovedHit = null);
       return applyEdits(src, [], '', file);
     }
-    // Only awaits to rewrite: their edits may be in the cache, and acorn need not even load.
-    const cached = imports ? null : awaitCache.get(src);
+    const mode = (awaits ? 1 : 0) | (imports ? 2 : 0) | (inVm ? 4 : 0);
+    // Persistent edit cache (awaits + import()/eval templates): skips loading acorn and parsing multi-MB bundles.
+    const cached = awaitCache.get(src, mode);
     if (cached) {
-      const out = applyEdits(src, cached, '', file);
-      const entry = rewriteCache.set(src, { inVm, awaits, opt, referrer, edits: cached, out });
+      const materialized = materializeEdits(cached, referrer, optSym, inVm);
+      const out = applyEdits(src, materialized, '', file, true);
+      const entry = rewriteCache.set(src, { inVm, awaits, opt, referrer, edits: materialized, out });
       if (file !== undefined) (lastMovedFile = entry ? file : undefined), (lastMovedHit = entry);
       return out;
     }
@@ -176,11 +176,13 @@ export function createModuleWrapBinding(
       if (file !== undefined) (lastMovedFile = undefined), (lastMovedHit = null);
       return applyEdits(src, [], '', file); // The engine reports the syntax error.
     }
-    const edits = imports ? importEdits(ast, referrer, optSym, inVm).filter((e) => e.text !== '__h5box_meta()') : [];
-    const allEdits = awaits ? [...edits, ...awaitEdits(src, ast, walk())] : edits;
-    if (awaits && !imports) awaitCache.set(src, allEdits);
-    const out = applyEdits(src, allEdits, '', file);
-    const entry = rewriteCache.set(src, { inVm, awaits, opt, referrer, edits: allEdits, out });
+    const edits: CachedEdit[] = imports ? scriptImportEdits(ast, inVm) : [];
+    const templates: CachedEdit[] = awaits ? [...edits, ...awaitEdits(src, ast, walk())] : edits;
+    if (templates.length > 1) sortEdits(templates);
+    awaitCache.set(src, templates, mode);
+    const materialized = materializeEdits(templates, referrer, optSym, inVm);
+    const out = applyEdits(src, materialized, '', file, true);
+    const entry = rewriteCache.set(src, { inVm, awaits, opt, referrer, edits: materialized, out });
     if (file !== undefined) (lastMovedFile = entry ? file : undefined), (lastMovedHit = entry);
     return out;
   }
@@ -247,6 +249,43 @@ export function createModuleWrapBinding(
     });
     if (inVm) indirectEvalEdits(ast, edits);
     return edits;
+  };
+
+  /** Like importEdits for scripts/CommonJS, emitting referrer/option-independent placeholders suitable for persistent caching. */
+  const scriptImportEdits = (ast: AnyObject, inVm: boolean): CachedEdit[] => {
+    const edits: CachedEdit[] = [];
+    walk().full(ast, (n: AnyObject) => {
+      if (n.type === 'ImportExpression') edits.push({ start: n.start, end: n.source.start, text: '', dynamic: DYNAMIC_IMPORT_HEAD });
+      const code =
+        n.type === 'CallExpression' && !n.optional && n.callee.type === 'Identifier' && n.callee.name === 'eval' ? n.arguments[0] : null;
+      if (code && code.type !== 'SpreadElement') {
+        edits.push(
+          { start: code.start, end: code.start, text: `${EVAL_HOOK}(`, order: 1 },
+          { start: code.end, end: code.end, text: '', dynamic: DYNAMIC_EVAL_TAIL, order: -(n.start + 1) },
+        );
+      }
+    });
+    if (inVm) indirectEvalEdits(ast, edits);
+    return edits;
+  };
+
+  /** Materializes cached placeholder edits with the caller's `(referrer, optionIndex)` in the current process. */
+  const materializeEdits = (templates: CachedEdit[], referrer: string | undefined, symbol: unknown, inVm: boolean): Edit[] => {
+    let importHead: string | undefined;
+    let evalTail: string | undefined;
+    let out: Edit[] | null = null;
+    for (let i = 0; i < templates.length; i++) {
+      const e = templates[i];
+      if (!e.dynamic) continue;
+      if (!out) {
+        const where = `${JSON.stringify(referrer)}, ${optionIndex(symbol)}`;
+        importHead = `${IMPORT_HOOK}(${where}, `;
+        evalTail = inVm ? `, ${where}, 1)` : `, ${where})`;
+        out = templates.slice();
+      }
+      out[i] = { start: e.start, end: e.end, text: e.dynamic === DYNAMIC_IMPORT_HEAD ? importHead! : evalTail!, order: e.order };
+    }
+    return out ?? templates;
   };
 
   function transform(src: string, url: string, symbol: unknown, inVm = false): ModuleShape {

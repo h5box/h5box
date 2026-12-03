@@ -72,7 +72,31 @@ function installFunctionToStringUnwrap(): void {
   });
 }
 
+function isWs(c: number): boolean {
+  return (
+    c === 32 ||
+    (c >= 9 && c <= 13) ||
+    (c >= 0xa0 &&
+      (c === 0xa0 ||
+        c === 0x1680 ||
+        (c >= 0x2000 && c <= 0x200a) ||
+        c === 0x2028 ||
+        c === 0x2029 ||
+        c === 0x202f ||
+        c === 0x205f ||
+        c === 0x3000 ||
+        c === 0xfeff))
+  );
+}
+
 function sourceMapURL(code: string): string | undefined {
+  let end = code.length;
+  while (end > 0 && isWs(code.charCodeAt(end - 1))) end--;
+  const nl = code.lastIndexOf('\n', end - 1);
+  if (end - nl <= 512) {
+    const tail = code.slice(nl + 1, end);
+    return tail.includes('sourceMappingURL=') ? /\/\/[#@] sourceMappingURL=(\S+)$/.exec(tail)?.[1] : undefined;
+  }
   return /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(code)?.[1];
 }
 

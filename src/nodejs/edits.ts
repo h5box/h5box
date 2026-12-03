@@ -31,17 +31,38 @@ const mapSize = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(Map
  */
 const moved = new Map<string, Map<number, number[]>>();
 
+/** Sorts non-overlapping edits into application order (insertions before replacements at the same offset, then by order). */
+export function sortEdits(edits: Edit[]): void {
+  edits.sort((a, b) => a.start - b.start || Number(a.end > a.start) - Number(b.end > b.start) || (a.order ?? 0) - (b.order ?? 0));
+}
+
 /**
  * `src` with non-overlapping `edits` applied (an insertion before a replacement at the same place; insertions
  * at one place in their order), after `prefix` (no line breaks); notes for `file` where columns moved.
  */
-export function applyEdits(src: string, edits: Edit[], prefix = '', file?: string): string {
+export function applyEdits(src: string, edits: Edit[], prefix = '', file?: string, preSorted = false): string {
   if (edits.length === 0 && !prefix) {
     if (file !== undefined) mapDelete(moved, file);
     return src;
   }
   // Stable: at one place, insertions keep their order, before a replacement there.
-  edits.sort((a, b) => a.start - b.start || Number(a.end > a.start) - Number(b.end > a.start) || (a.order ?? 0) - (b.order ?? 0));
+  if (!preSorted && edits.length > 1) sortEdits(edits);
+  if (file === undefined) {
+    let out = prefix;
+    let at = 0;
+    for (let i = 0; i < edits.length; i++) {
+      const e = edits[i];
+      if (e.start > at) out += src.slice(at, e.start);
+      if (e.text) out += e.text;
+      if (e.end > e.start) {
+        const nl = src.indexOf('\n', e.start);
+        if (nl >= 0 && nl < e.end) out += src.slice(e.start, e.end).replace(/[^\n]+/g, '');
+      }
+      if (e.end > at) at = e.end;
+    }
+    if (at < src.length) out += src.slice(at);
+    return out;
+  }
   const lines = new Map<number, number[]>();
   let out = prefix;
   let col = prefix.length;
@@ -50,11 +71,13 @@ export function applyEdits(src: string, edits: Edit[], prefix = '', file?: strin
   let at = 0;
   /** Advances the source position to `to`, counting lines; returns the source column there. */
   const seek = (to: number): number => {
-    for (let i = src.indexOf('\n', at); i >= 0 && i < to; i = src.indexOf('\n', i + 1)) {
-      line++;
-      lineStart = i + 1;
+    if (to > at) {
+      for (let i = src.indexOf('\n', at); i >= 0 && i < to; i = src.indexOf('\n', i + 1)) {
+        line++;
+        lineStart = i + 1;
+      }
+      at = to;
     }
-    at = to;
     return to - lineStart;
   };
   const note = (origCol: number, copied: number): void => {
@@ -70,22 +93,31 @@ export function applyEdits(src: string, edits: Edit[], prefix = '', file?: strin
   const copy = (to: number): void => {
     if (to <= at) return;
     const from = at;
-    note(seek(from), 1);
-    append(src.slice(from, to));
+    note(from - lineStart, 1);
+    out += src.slice(from, to);
+    const prevLine = line;
     seek(to);
+    col = line === prevLine ? col + (to - from) : to - lineStart;
   };
-  for (const e of edits) {
+  for (let i = 0; i < edits.length; i++) {
+    const e = edits[i];
     copy(e.start);
-    if (e.text) note(seek(e.start), 0);
-    const removed = src.slice(e.start, e.end);
-    seek(e.end);
-    append(e.text + removed.replace(/[^\n]+/g, ''));
+    if (e.text) {
+      note(seek(e.start), 0);
+      append(e.text);
+    }
+    if (e.end > e.start) {
+      const nl = src.indexOf('\n', e.start);
+      seek(e.end);
+      if (nl >= 0 && nl < e.end) append(src.slice(e.start, e.end).replace(/[^\n]+/g, ''));
+    }
   }
-  copy(src.length);
-  if (file !== undefined) {
-    if (mapSize(lines)) mapSet(moved, file, lines);
-    else mapDelete(moved, file);
+  if (at < src.length) {
+    note(at - lineStart, 1);
+    out += src.slice(at);
   }
+  if (mapSize(lines)) mapSet(moved, file, lines);
+  else mapDelete(moved, file);
   return out;
 }
 
