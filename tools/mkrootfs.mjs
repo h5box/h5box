@@ -454,14 +454,12 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
     addFile('/etc/pip.conf', '[global]\nroot-user-action = ignore\ndisable-pip-version-check = true\n');
     // OpenSSL's default CA file, as on Alpine (Python's ssl uses OpenSSL's defaults).
     if (caBundle) addLink('/etc/ssl/cert.pem', 'certs/ca-certificates.crt');
-    // pywebview h5box backend and startup hook (docs/browser.md): lets unmodified `pip install pywebview`
-    // auto-select the h5box page-host backend with zero cost when webview is not imported.
+    // pywebview h5box backend and .pth startup hook (docs/browser.md): lets unmodified `pip install pywebview`
+    // auto-select the h5box page-host backend with zero .pyc writes on startup when webview is not imported.
     const pyDir = entries.map((e) => /^\/usr\/lib\/(python3\.\d+)(?:\/|$)/.exec(e.path)?.[1]).find(Boolean);
     if (pyDir) {
       addHostFile(`/usr/lib/${pyDir}/h5box_pywebview.py`, path.join(root, 'userland/pywebview/h5box_pywebview.py'), 0o644);
-      if (!has(`/usr/lib/${pyDir}/sitecustomize.py`)) {
-        addHostFile(`/usr/lib/${pyDir}/sitecustomize.py`, path.join(root, 'userland/pywebview/sitecustomize.py'), 0o644);
-      }
+      addHostFile(`/usr/lib/${pyDir}/site-packages/_h5box_pywebview.pth`, path.join(root, 'userland/pywebview/_h5box_pywebview.pth'), 0o644);
     }
   }
   if (wheels.length) entries.push(...wheelEntries(appsDir, wheels, entries, onWarning));
