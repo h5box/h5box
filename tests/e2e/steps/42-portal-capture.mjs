@@ -90,6 +90,11 @@ const QUIRKS =
   '<html><head><meta charset="utf-8"><title>quirks</title><style>html, body { margin: 0; background: #fff; }</style></head>' +
   '<body><div id="bar" style="width:40px;height:3000px;background:#f00"></div>' +
   "<script>if (document.compatMode === 'BackCompat') document.getElementById('bar').style.background = '#080';</script></body></html>";
+/** A page with a normal body top margin: its first block starts at y=24, not shifted to y=0. */
+const MARGIN =
+  '<!doctype html><html><head><meta charset="utf-8"><title>margin</title>' +
+  '<style>html { background: #fff; } body { margin: 24px 0 0 0; background: #fff; } #bar { height: 40px; background: #f00; }</style>' +
+  '</head><body><div id="bar"></div></body></html>';
 const PAGE_JS = `const fetch0 = fetch;
 const c = document.getElementById('cv').getContext('2d');
 c.fillStyle = '#ff0';
@@ -220,7 +225,7 @@ export default async function ({ page, step, assert, root, browserName }) {
   // The demo's image (toolbox's httpd), from the page's origin or the frame's.
   const inFrame = (s) => ({ frame: `http://localhost:${s.port}/dist/frame.html`, rootfs: `http://localhost:${s.port}/demo/rootfs.h5img` });
   const onPage = { rootfs: '/demo/rootfs.h5img' };
-  const files = { 'index.html': PAGE(xoriginUrl), 'quirks.html': QUIRKS, 'style.css': '.green { left: 110px; background: #0a0; }', 'page.js': PAGE_JS, 'img.png': [...png(40, 40, [255, 0, 255])] };
+  const files = { 'index.html': PAGE(xoriginUrl), 'quirks.html': QUIRKS, 'margin.html': MARGIN, 'style.css': '.green { left: 110px; background: #0a0; }', 'page.js': PAGE_JS, 'img.png': [...png(40, 40, [255, 0, 255])] };
   const context = await page.context().browser().newContext({ viewport: { width: 1280, height: 800 } });
   const errors = [];
   const watch = (p) => {
@@ -396,6 +401,9 @@ export default async function ({ page, step, assert, root, browserName }) {
         // A page that scrolled itself while loading (to the element its address names): the viewport there.
         const anchored = await shot(name, PORT, { path: '/#far' }, { far: [30, 20], top: [30, 300] }, {});
         assert.deepEqual([anchored.error, anchored.size, anchored.colours], [undefined, [1280, 800], { far: '#880088', top: '#ffffff' }], `${name}: ${JSON.stringify(anchored)}`);
+        // Body top margin: kept inside <html>'s BFC, not shifted up to y=0.
+        const margined = await shot(name, PORT, { path: '/margin.html', width: 200, height: 120 }, { margin: [50, 12], bar: [50, 44], below: [50, 80] }, {});
+        assert.deepEqual([margined.error, margined.size, margined.colours], [undefined, [200, 120], { margin: '#ffffff', bar: '#ff0000', below: '#ffffff' }], `${name}: ${JSON.stringify(margined)}`);
         console.log(`  ${name}: not displayed and without a viewport refused; 1 px wide drawn as ${narrow.size.join(' x ')}, its whole page ${whole.size.join(' x ')}; 1600 x 700 under the page's iframe styles; quirks mode ${quirks.size.join(' x ')}`);
       }
     });

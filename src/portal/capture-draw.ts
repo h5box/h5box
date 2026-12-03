@@ -159,6 +159,48 @@ async function draw(settings: CaptureSettings, signal: AbortSignal): Promise<{ b
       cache: 'disabled',
       invalidate: true,
       fallbackURL: ({ src }) => (src && failed.add(src), ''),
+      // SnapDOM's margin-collapse pass strips top/bottom margins from first/last-in-flow descendants when the captured
+      // element is not a BFC, forgetting that <html> is always a BFC as the document root (CSS 2.2 §9.4.1); and inside
+      // <foreignObject> the cloned <html> is no longer a root. Restore those margins on the detached clone and give it
+      // flow-root — never mutating the live document.
+      plugins: [
+        {
+          name: 'root-bfc',
+          afterClone(ctx) {
+            const root = ctx.clone;
+            if (!(root instanceof HTMLElement) || getComputedStyle(document.documentElement).display !== 'block') return;
+            root.style.display = 'flow-root';
+            const map = ctx.nodeMap as Map<Node, Node> | undefined;
+            const origOf = (el: Element): Element | null => {
+              const o = map?.get(el);
+              return o instanceof Element ? o : null;
+            };
+            for (const side of ['Top', 'Bottom'] as const) {
+              const prop = side === 'Top' ? 'marginTop' : 'marginBottom';
+              const css = side === 'Top' ? 'margin-top' : 'margin-bottom';
+              let cur: HTMLElement | null = root;
+              while (cur) {
+                const kids: Element[] = Array.from(cur.children);
+                if (side === 'Bottom') kids.reverse();
+                let next: HTMLElement | null = null;
+                for (const k of kids) {
+                  if (!(k instanceof HTMLElement)) continue;
+                  const orig = origOf(k);
+                  const st = orig && getComputedStyle(orig);
+                  if (!st || st.display === 'none' || st.position === 'absolute' || st.position === 'fixed') continue;
+                  if (st.float !== 'none' || st.display.startsWith('inline')) break;
+                  next = k;
+                  if (k.style[prop] === '0px' && parseFloat(st[prop]) > 0 && !(side === 'Top' && orig.tagName === 'PRE')) {
+                    k.style.removeProperty(css);
+                  }
+                  break;
+                }
+                cur = next;
+              }
+            }
+          },
+        },
+      ],
     });
     signal.throwIfAborted();
     canvas = await result.toCanvas();
