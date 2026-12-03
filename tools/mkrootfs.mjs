@@ -352,6 +352,7 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
   // (/opt/google/chrome/chrome); @playwright/test uses ~/.cache/ms-playwright/chromium[_headless_shell]-<rev>/...
   addFile('/opt/google/chrome/chrome', '#!/bin/toolbox chrome\n', 0o755);
   addLink('/usr/bin/h5box-chrome', '/opt/google/chrome/chrome');
+  addLink('/usr/bin/h5box-webapp', '/bin/toolbox');
   for (const base of ['/root/.cache/ms-playwright', '/etc/skel/.cache/ms-playwright']) {
     for (const [dir, bin] of [
       ['chromium_headless_shell-1255', 'chrome-headless-shell-linux64/chrome-headless-shell'],

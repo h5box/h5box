@@ -2545,6 +2545,345 @@ static int cmd_chrome(int argc, char **argv) {
   sys_close(sock);
   return 0;
 }
+
+// --- desktop web-app runner (h5box-webapp) ---
+static volatile int webapp_stop = 0;
+static void on_webapp_stop(int sig) { (void)sig; webapp_stop = 1; }
+
+static i64 wa_now_ms(void) {
+  struct ktimespec ts;
+  if (sys_clock_gettime(CLOCK_MONOTONIC, &ts) < 0) return 0;
+  return ts.sec * 1000 + ts.nsec / 1000000;
+}
+
+static void wa_sleep_ms(int ms) {
+  struct ktimespec req = { ms / 1000, (ms % 1000) * 1000000L };
+  sys_nanosleep(&req, NULL);
+}
+
+static void wa_stop_backend(int *child_p) {
+  int child = *child_p;
+  if (child <= 0) return;
+  sys_kill(-child, SIGTERM);
+  sys_kill(child, SIGTERM);
+  int reaped = 0, st = 0;
+  for (int i = 0; i < 50; i++) {
+    if (!reaped) {
+      i64 w = sys_wait4(child, &st, WNOHANG, NULL);
+      if (w > 0 || w == -ECHILD) reaped = 1;
+    }
+    if (reaped && sys_kill(-child, 0) < 0) break;
+    wa_sleep_ms(40);
+  }
+  if (!reaped || sys_kill(-child, 0) == 0) {
+    sys_kill(-child, SIGKILL);
+    sys_kill(child, SIGKILL);
+    for (int i = 0; i < 20 && !reaped; i++) {
+      i64 w = sys_wait4(child, &st, WNOHANG, NULL);
+      if (w > 0 || w == -ECHILD) { reaped = 1; break; }
+      wa_sleep_ms(20);
+    }
+  }
+  *child_p = 0;
+}
+
+static int wa_parse_local_port(const char *url) {
+  if (strncmp(url, "http://", 7) != 0) return 0;
+  const char *p = url + 7;
+  char host[64];
+  usize hl = 0;
+  if (*p == '[') {
+    p++;
+    while (*p && *p != ']' && hl < sizeof(host) - 1) host[hl++] = *p++;
+    host[hl] = 0;
+    if (*p == ']') p++;
+  } else {
+    while (*p && *p != ':' && *p != '/' && *p != '?' && *p != '#' && hl < sizeof(host) - 1) host[hl++] = *p++;
+    host[hl] = 0;
+  }
+  if (strcmp(host, "localhost") && strcmp(host, "127.0.0.1") && strcmp(host, "::1")) return 0;
+  if (*p == ':') {
+    i64 port = parse_int(p + 1);
+    return (port > 0 && port <= 65535) ? (int)port : 0;
+  }
+  return 80;
+}
+
+static int wa_tcp_ready(int port) {
+  int fd = (int)sys_socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return 0;
+  struct ksockaddr_in addr;
+  memset(&addr, 0, sizeof addr);
+  addr.family = AF_INET;
+  addr.port = htons((u16)port);
+  addr.addr[0] = 127;
+  addr.addr[3] = 1;
+  i64 r = sys_connect(fd, &addr, sizeof addr);
+  sys_close(fd);
+  return r == 0;
+}
+
+static void wa_print_json_error(const char *name, const char *reply) {
+  const char *m = ch_find(reply, "\"message\":\"");
+  if (m) {
+    m += 11;
+    eprint("%s: ", name);
+    for (; *m && *m != '"'; m++) {
+      if (*m == '\\' && m[1]) m++;
+      char ch = *m;
+      sys_write(2, &ch, 1);
+    }
+    sys_write(2, "\n", 1);
+  } else {
+    eprint("%s: %s\n", name, reply);
+  }
+}
+
+static int cmd_webapp(int argc, char **argv) {
+  int start = (argc >= 2 && argv[1][0] == '/' && !strcmp(base_name(argv[0]), "webapp")) ? 2 : 1;
+  const char *name = "h5box-webapp";
+  prog = name;
+  sys_prctl(PR_SET_NAME, name, 0, 0, 0);
+  webapp_stop = 0;
+  set_handler(SIGPIPE, (void (*)(int))SIG_IGN, 0);
+  set_handler(SIGTERM, on_webapp_stop, 0);
+  set_handler(SIGINT, on_webapp_stop, 0);
+
+  const char *url = NULL;
+  const char *title = "";
+  const char *app_id = getenv("H5BOX_APP_ID");
+  int width = 960, height = 640, timeout_sec = 30;
+  int resizable = 1, frameless = 0;
+  int cmd_idx = 0;
+
+  for (int i = start; i < argc; i++) {
+    const char *a = argv[i];
+    if (!strcmp(a, "--")) {
+      if (i + 1 < argc) cmd_idx = i + 1;
+      break;
+    }
+    if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
+      print("usage: h5box-webapp --url <http://localhost:PORT/...> [--title <name>] [--width N] [--height N]\n"
+            "                    [--timeout SEC] [--frameless] [--no-resize] [--app-id ID] [-- <backend> [args...]]\n");
+      return 0;
+    }
+    if (!strcmp(a, "--url") && i + 1 < argc) url = argv[++i];
+    else if (!strncmp(a, "--url=", 6)) url = a + 6;
+    else if (!strcmp(a, "--title") && i + 1 < argc) title = argv[++i];
+    else if (!strncmp(a, "--title=", 8)) title = a + 8;
+    else if (!strcmp(a, "--width") && i + 1 < argc) width = (int)parse_int(argv[++i]);
+    else if (!strncmp(a, "--width=", 8)) width = (int)parse_int(a + 8);
+    else if (!strcmp(a, "--height") && i + 1 < argc) height = (int)parse_int(argv[++i]);
+    else if (!strncmp(a, "--height=", 9)) height = (int)parse_int(a + 9);
+    else if (!strcmp(a, "--timeout") && i + 1 < argc) timeout_sec = (int)parse_int(argv[++i]);
+    else if (!strncmp(a, "--timeout=", 10)) timeout_sec = (int)parse_int(a + 10);
+    else if (!strcmp(a, "--app-id") && i + 1 < argc) app_id = argv[++i];
+    else if (!strncmp(a, "--app-id=", 9)) app_id = a + 9;
+    else if (!strcmp(a, "--frameless")) frameless = 1;
+    else if (!strcmp(a, "--no-resize")) resizable = 0;
+    else if (a[0] != '-' && !url) url = a;
+    else {
+      eprint("%s: unknown option '%s'\n", name, a);
+      return 2;
+    }
+  }
+  if (!url || !*url) {
+    eprint("%s: --url is required\n", name);
+    return 2;
+  }
+  if (width <= 0) width = 960;
+  if (height <= 0) height = 640;
+  if (timeout_sec <= 0) timeout_sec = 30;
+
+  int child = 0;
+  if (cmd_idx > 0) {
+    char *full = find_in_path(argv[cmd_idx]);
+    if (!full) {
+      eprint("%s: backend command not found: %s\n", name, argv[cmd_idx]);
+      return 127;
+    }
+    i64 pid = sys_fork();
+    if (pid < 0) {
+      fail("fork", pid);
+      return 1;
+    }
+    if (pid == 0) {
+      sys_setpgid(0, 0);
+      set_handler(SIGTERM, (void (*)(int))SIG_DFL, 0);
+      set_handler(SIGINT, (void (*)(int))SIG_DFL, 0);
+      set_handler(SIGPIPE, (void (*)(int))SIG_DFL, 0);
+      i64 r = sys_execve(full, argv + cmd_idx, environ);
+      eprint("%s: exec %s: %s\n", name, argv[cmd_idx], errstr(r));
+      sys_exit_group(r == -ENOENT ? 127 : 126);
+    }
+    child = (int)pid;
+    sys_setpgid(child, child);
+  }
+
+  // Wait until the local loopback HTTP server is accepting connections before opening the window.
+  int port = wa_parse_local_port(url);
+  if (port > 0) {
+    i64 deadline = wa_now_ms() + (i64)timeout_sec * 1000;
+    int ready = 0;
+    while (!webapp_stop) {
+      if (wa_tcp_ready(port)) { ready = 1; break; }
+      if (child > 0) {
+        int st = 0;
+        i64 w = sys_wait4(child, &st, WNOHANG, NULL);
+        if (w > 0) {
+          child = 0;
+          eprint("%s: backend exited (%d) before %s became ready\n", name, status_code(st), url);
+          return 1;
+        }
+      }
+      if (wa_now_ms() >= deadline) break;
+      wa_sleep_ms(40);
+    }
+    if (!ready) {
+      if (!webapp_stop) eprint("%s: timed out waiting for %s\n", name, url);
+      wa_stop_backend(&child);
+      return 1;
+    }
+  }
+  if (webapp_stop) {
+    wa_stop_backend(&child);
+    return 0;
+  }
+
+  const char *spath = getenv("H5BOX_BROWSER_SOCKET");
+  if (!spath || !*spath) spath = "/run/h5box/browser";
+  int sock = (int)sys_socket(AF_UNIX, SOCK_STREAM, 0);
+  if (sock < 0) {
+    fail("socket", sock);
+    wa_stop_backend(&child);
+    return 1;
+  }
+  struct ksockaddr_un addr;
+  memset(&addr, 0, sizeof addr);
+  addr.family = AF_UNIX;
+  usize sl = strlen(spath);
+  if (sl >= sizeof(addr.path)) sl = sizeof(addr.path) - 1;
+  memcpy(addr.path, spath, sl);
+  i64 cr = sys_connect(sock, &addr, sizeof addr);
+  if (cr < 0) {
+    eprint("%s: cannot connect to %s: %s\n", name, spath, errstr(cr));
+    sys_close(sock);
+    wa_stop_backend(&child);
+    return 1;
+  }
+
+  // Handshake in mode: 'app'.
+  u8 *msg = NULL;
+  usize mlen = 0, mcap = 0;
+  ch_push_str(&msg, &mlen, &mcap, "{\"type\":\"hello\",\"mode\":\"app\",\"pid\":");
+  ch_push_i64(&msg, &mlen, &mcap, sys_getpid());
+  if (app_id && *app_id) {
+    ch_push_str(&msg, &mlen, &mcap, ",\"appId\":");
+    ch_push_json_str(&msg, &mlen, &mcap, app_id);
+  }
+  ch_push_str(&msg, &mlen, &mcap, "}");
+  u8 nul = 0;
+  ch_push(&msg, &mlen, &mcap, &nul, 1);
+  if (hc_write(sock, msg, mlen) < 0) {
+    eprint("%s: failed to send hello\n", name);
+    sys_close(sock);
+    wa_stop_backend(&child);
+    return 1;
+  }
+
+  enum { WA_BUF = 65536 };
+  u8 *buf = alloc(WA_BUF);
+  usize rlen = 0;
+  int phase = 0; // 0: wait ready, 1: wait createWindow reply, 2: wait closed
+  int rc = 0;
+
+  while (!webapp_stop) {
+    // Drain any complete NUL-delimited frames already in buf.
+    int progressed = 0;
+    while (1) {
+      usize nul_at = (usize)-1;
+      for (usize i = 0; i < rlen; i++) {
+        if (buf[i] == 0) { nul_at = i; break; }
+      }
+      if (nul_at == (usize)-1) break;
+      progressed = 1;
+      const char *frame = (const char *)buf;
+      if (phase == 0) {
+        if (!ch_find(frame, "\"ready\"")) {
+          wa_print_json_error(name, frame);
+          rc = 1;
+          goto done;
+        }
+        // Send app.createWindow.
+        mlen = 0;
+        ch_push_str(&msg, &mlen, &mcap, "{\"id\":1,\"method\":\"app.createWindow\",\"params\":{\"uid\":\"main\",\"title\":");
+        ch_push_json_str(&msg, &mlen, &mcap, title);
+        ch_push_str(&msg, &mlen, &mcap, ",\"url\":");
+        ch_push_json_str(&msg, &mlen, &mcap, url);
+        ch_push_str(&msg, &mlen, &mcap, ",\"width\":");
+        ch_push_i64(&msg, &mlen, &mcap, width);
+        ch_push_str(&msg, &mlen, &mcap, ",\"height\":");
+        ch_push_i64(&msg, &mlen, &mcap, height);
+        ch_push_str(&msg, &mlen, &mcap, ",\"resizable\":");
+        ch_push_str(&msg, &mlen, &mcap, resizable ? "true" : "false");
+        ch_push_str(&msg, &mlen, &mcap, ",\"frameless\":");
+        ch_push_str(&msg, &mlen, &mcap, frameless ? "true" : "false");
+        ch_push_str(&msg, &mlen, &mcap, ",\"askClose\":false}}");
+        ch_push(&msg, &mlen, &mcap, &nul, 1);
+        if (hc_write(sock, msg, mlen) < 0) {
+          eprint("%s: failed to send app.createWindow\n", name);
+          rc = 1;
+          goto done;
+        }
+        phase = 1;
+      } else if (phase == 1) {
+        if (ch_find(frame, "\"id\":1")) {
+          if (ch_find(frame, "\"error\"")) {
+            wa_print_json_error(name, frame);
+            rc = 1;
+            goto done;
+          }
+          phase = 2;
+        } else if (ch_find(frame, "\"app.closed\"") || ch_find(frame, "\"app.crashed\"")) {
+          goto done;
+        }
+      } else {
+        if (ch_find(frame, "\"app.closed\"") || ch_find(frame, "\"app.crashed\"")) {
+          goto done;
+        }
+      }
+      usize rem = rlen - (nul_at + 1);
+      if (rem) ch_shift(buf, buf + nul_at + 1, rem);
+      rlen = rem;
+    }
+    if (progressed) continue;
+
+    if (child > 0) {
+      int st = 0;
+      i64 w = sys_wait4(child, &st, WNOHANG, NULL);
+      if (w > 0 || w == -ECHILD) child = 0;
+    }
+
+    struct kpollfd pfd = { sock, POLLIN, 0 };
+    i64 pr = sys_poll(&pfd, 1, 100);
+    if (pr == -EINTR) continue;
+    if (pr < 0) break;
+    if (pr == 0) continue;
+    if (rlen >= WA_BUF) {
+      // Discard oversized single event frame gracefully.
+      rlen = 0;
+    }
+    i64 n = sys_read(sock, buf + rlen, WA_BUF - rlen);
+    if (n == -EINTR) continue;
+    if (n <= 0) break;
+    rlen += (usize)n;
+  }
+
+done:
+  sys_close(sock);
+  wa_stop_backend(&child);
+  return rc;
+}
 // --- browser bridge (end) ---
 
 // --- dispatch ---------------------------------------------------------------------------
@@ -2598,6 +2937,7 @@ static int run_applet(int argc, char **argv) {
   if (!strcmp(name, "hostcmd")) return cmd_hostcmd(argc, argv);
   // --- host commands (end) ---
   if (!strcmp(name, "chrome")) return cmd_chrome(argc, argv);
+  if (!strcmp(name, "h5box-webapp") || !strcmp(name, "webapp")) return cmd_webapp(argc, argv);
   if (!strcmp(name, "toolbox")) {
     if (argc > 1) return run_applet(argc - 1, argv + 1);
     print("toolbox: multi-call binary. Applets:\n  sh echo cat ls mkdir rmdir rm cp mv ln touch chmod pwd head tail wc grep sort\n"
