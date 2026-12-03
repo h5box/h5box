@@ -10,6 +10,7 @@
 // the top page, the page's pixels and box.display's calls stand in, and the rest is skipped with the reason.
 // Clicks before keys: clickIn(). Time limits by performance.now().
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
@@ -926,6 +927,76 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         }, PORT);
         await p.evaluate(() => window.box.shutdown());
       });
+
+      if (frame) {
+        await step('web windows (frame): external form actions in a plain web window send zero requests; in-box forms submit normally', async () => {
+          const extHits = [];
+          const extSrv = http.createServer((req, res) => {
+            extHits.push({ method: req.method, url: req.url });
+            res.writeHead(200, { 'Content-Type': 'text/plain', 'Cross-Origin-Resource-Policy': 'cross-origin' });
+            res.end('leaked');
+          });
+          await new Promise((resolve) => extSrv.listen(0, '127.0.0.1', resolve));
+          const extOrigin = `http://127.0.0.1:${extSrv.address().port}`;
+          try {
+            const p = await open();
+            await start(p, true, {});
+            await serve(p, true);
+            const formHtml = `<!doctype html><html><body>
+              <form id="ext-post" action="${extOrigin}/ext-post" method="POST"><input name="k" value="v"><button id="b-ext-post">go</button></form>
+              <form id="ext-get" action="${extOrigin}/ext-get" method="GET"><input name="k" value="v"><button id="b-ext-get">go</button></form>
+              <form id="ext-blank" action="${extOrigin}/ext-blank" target="_blank" method="POST"><input name="k" value="v"><button id="b-ext-blank">go</button></form>
+              <form id="ext-top" action="${extOrigin}/ext-top" target="_top" method="POST"><input name="k" value="v"><button id="b-ext-top">go</button></form>
+              <form id="ext-parent" action="${extOrigin}/ext-parent" target="_parent" method="POST"><input name="k" value="v"><button id="b-ext-parent">go</button></form>
+              <form id="react-like" action="/never" method="POST"><input name="v" value="ok"><button id="b-react-like">go</button></form>
+              <form id="inbox-get" action="/index.html" method="GET"><input name="id" value="frame-form-inbox-ok"><button id="b-inbox-get">go</button></form>
+              <script>
+                const q = new URLSearchParams(location.search);
+                const which = q.get('which');
+                const hasAgent = !!document.querySelector('script[data-h5box-agent]');
+                const f = document.getElementById(which);
+                f.addEventListener('submit', (ev) => {
+                  if (which === 'react-like') ev.preventDefault();
+                  top.postMessage({ webwin: 'form-' + which, submitted: true, hasAgent }, '*');
+                });
+                top.postMessage({ webwin: 'form-' + which, ran: true, hasAgent }, '*');
+                setTimeout(() => document.getElementById('b-' + which).click(), 50);
+              </script>
+            </body></html>`;
+            await p.evaluate((doc) => window.box.writeFile('/srv/www/extform.html', doc), formHtml);
+
+            for (const which of ['ext-post', 'ext-get', 'ext-blank', 'ext-top', 'ext-parent']) {
+              const id = `wf-${which}`;
+              await link(p, id, { url: `http://localhost:${PORT}/extform.html?which=${which}` });
+              await until(p, `${id} listed`, async () => (await p.evaluate(() => window.box.display.apps())).some((a) => a.id === `${id}.desktop`));
+              const { w } = await launchWeb(p, id, `form-${which}`);
+              const sub = await until(p, `${id} submit fired`, async () => (await said(p)).find((m) => m.webwin === `form-${which}` && m.submitted));
+              assert.equal(sub.hasAgent, false, `${id}: plain web window must not carry portal.agent.js`);
+              await p.waitForTimeout(350);
+              assert.deepEqual(extHits, [], `${id} (${browserName}): external form action must send zero requests`);
+              await call(p, 'close', w.id);
+            }
+
+            for (const which of ['react-like', 'inbox-get']) {
+              const id = `wf-${which}`;
+              await link(p, id, { url: `http://localhost:${PORT}/extform.html?which=${which}` });
+              await until(p, `${id} listed`, async () => (await p.evaluate(() => window.box.display.apps())).some((a) => a.id === `${id}.desktop`));
+              const { w } = await launchWeb(p, id, `form-${which}`);
+              const sub = await until(p, `${id} submit fired`, async () => (await said(p)).find((m) => m.webwin === `form-${which}` && m.submitted));
+              assert.equal(sub.hasAgent, false, `${id}: plain web window must not carry portal.agent.js`);
+              if (which === 'inbox-get') {
+                const landed = await ran(p, 'frame-form-inbox-ok');
+                assert.ok(landed, `in-box form submission landed on /index.html?id=frame-form-inbox-ok (${browserName})`);
+              }
+              await call(p, 'close', w.id);
+            }
+            assert.deepEqual(extHits, [], `${browserName}: external collector received zero requests across all form tests`);
+            await p.evaluate(() => window.box.shutdown());
+          } finally {
+            await new Promise((resolve) => extSrv.close(resolve));
+          }
+        });
+      }
 
       await step(`web windows (${label}): raised in turn with foot by z-index, the page not loaded again; the keyboard handed over both ways; its frame by the mouse`, async () => {
         const p = await open();
