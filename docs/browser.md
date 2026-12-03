@@ -249,8 +249,10 @@ if __name__ == '__main__':
   - `tests/unit/portal.test.ts`：`?isolate=1` 与 DIP 头、屏蔽盒内服务器同名头、自动化/用户标签页路由、仅对已登记 `.auto` 标签页放宽 CSP、`.blank`/`.blocked` 本地页。
   - `tests/unit/frame.test.ts`：同站/跨站判断与 cookie 探测、`allow-forms` 沙箱与 `form-action 'self'` 策略、未放行 `display('info')` 等。
   - `tests/unit/session-bus.test.ts` 与 `tests/unit/shell-files.test.ts`：打包体积上限守卫（`display.js <= 47 300 B`、`desktop.js <= 28 000 B`）。
+  - `tests/unit/nodejs.test.ts`：二进制持久化改写缓存（`encodeCachedEdits`/`decodeCachedEdits` 含动态 `import()` / 直接 `eval()` 占位标记、损坏/超大头字段安全回退、`hashSource` 按模式区分）与 `applyEdits` 预排序/列号映射。
 - **集成测试**：
   - `tests/integration/browser.test.ts`：内核 `/run/h5box/browser` 按需懒安装桥接、冒充 `toolbox chrome` 经 fd 3/4 双向透传 NUL 帧（含 400 KB 大帧）、`readFile` 桥接、并发会话与关闭清理。
+  - `tests/integration/nodejs-codecache.test.ts`：跨进程持久化脚本改写缓存（`await`＋`AsyncLocalStorage`、动态 `import()`、直接 `eval()` 与嵌套 `eval(await ...)`）、相同字节在不同目录复用同一缓存条目的同时按当前路径实体化 `referrer`、`vm.Script` 模式位隔离与损坏缓存文件回退。
   - `tests/integration/pywebview.test.ts`：`h5box-webapp` 完整启停与后端提前退出快败；盒内真实 CPython 3.14.10 运行**未改源码的 `pywebview 6.2.1`**（经 `_h5box_pywebview.pth` 自动选中 `h5box_pywebview`、`html=` 回环服务与 `BottleServer` `http_server=True`、`js_api`＋嵌套对象＋异常、加载前后 `expose()`、`evaluate_js`＋`JavascriptException`＋异步回调、窗口尺寸/位置/状态/隐藏、`before_load`/`loaded`/`resized`/`moved`/`minimized`/`maximized`/`restored`/`closing` 拦截再放行/`closed` 事件、`create_file_dialog` 四种模式与 `create_confirmation_dialog`）。
 - **浏览器 e2e 测试**：
   - `tests/e2e/steps/55-frame.mjs`：验证 `frame.html` 的 `form-action 'self'` 拦截指向外部地址的表单提交（零请求）。
@@ -346,7 +348,35 @@ if __name__ == '__main__':
 | **4. CDP 往返＋页内执行** | **12–13 ms**（2 次 CDP 响应，间隔 4–5 ms） | **常规 121 ms**（30 次 CDP 响应）；偶发中段多出 **~1.0–1.1 s** 停顿 | ~50–70 ms | `click` 含定位、稳定检查、滚入视口、`getContentQuads`、`dispatchMouseEvent` |
 | **5. `@playwright/cli` 动作后等待＋自动快照** | — | **~510–530 ms**（含 500 ms 等待＋2 次快照 CDP 3–16 ms） | ~520 ms | `@playwright/cli` 对变更动作内置 500 ms settle 等待再自动拍快照（盒外 `click` 比 `snapshot` 多 ~520 ms 同理） |
 | **6. IPC 回包＋输出 stdout＋客户端退出** | **7–12 ms** | **7–16 ms** | < 10 ms | — |
-| **单条命令全程（未改路径 3 次实测）** | **2.18–2.34 s**（`2183 / 2252 / 2282 / 2299 / 2307 / 2344 ms`） | **常规 2.69–2.83 s**（`2686 / 2814 / 2828 ms`）；含偶发 1 s 停顿时 **3.70–4.11 s**（`3748 / 3806 / 3703 / 4046 / 4105 ms`） | `snapshot` **602–628 ms**；`click` **1 121–1 203 ms** | 当前只记录基线，暂不优化 |
+| **单条命令全程（未改路径 3 次实测）** | **2.18–2.34 s**（`2183 / 2252 / 2282 / 2299 / 2307 / 2344 ms`） | **常规 2.69–2.83 s**（`2686 / 2814 / 2828 ms`）；含偶发 1 s 停顿时 **3.70–4.11 s**（`3748 / 3806 / 3703 / 4046 / 4105 ms`） | `snapshot` **602–628 ms**；`click` **1 121–1 203 ms** | 第 1 段基线（改前） |
+
+3. **`playwright-cli` 命令提速（`feat/browser-cli`，只动 `src/nodejs/`、不改 Playwright、首屏包 0 B 增长）**：
+   - **根因拆解（Chromium 159 盒内，非重叠 3 次中位数）**：`require(coreBundle.js)`（3.63 MB）内部嵌套 `require('./utilsBundle')`（3.35 MB），合计 6.98 MB。改前耗时约 1.72–2.03 s，其中 **66.5% 花在 `rewriteScript()`** 而非 V8 编译：
+     - `coreBundle.js` 含 2 处直接 `eval()`（与 9 814 处 `await` 改写）、`utilsBundle.js` 含 2 处动态 `import()`（与 1 227 处 `await` 改写）；原 `src/nodejs/bindings/esm.ts` 在 `imports` 为真时一律跳过持久化 `awaitCache`，导致每条子命令都冷载入 `acorn` / `acorn-walk` 并重解析全部 6.98 MB 源码。
+   - **浏览器代码缓存实测（Chromium 159，6 个全新 Dedicated Worker 载入 3.63 MB `coreBundle.js`）**：
+     - `(0, eval)(src)`：**69.0–75.7 ms**；
+     - `importScripts(blobUrl)`：**91.9–102.6 ms**（更慢，无 V8 代码缓存）；
+     - `importScripts(httpSameOriginUrl)`（带 `Cache-Control: public, max-age=3600` ＋ `ETag`）：**90.1–115.1 ms**（仍慢于 `eval`，实测 Chromium 159 不为 Dedicated Worker 的 `importScripts` 持久化 V8 字节码，且 V8 编译本身仅占 8.1%，不是主要瓶颈）。
+   - **实现改动（`src/nodejs/`）**：
+     - 通用化持久化改写缓存（`src/nodejs/bindings/awaitcache.ts`、`src/nodejs/bindings/esm.ts`）：把 `await` 与 `import()`／直接 `eval()`／`vm` 间接 `eval` 的预排序编辑模板统一按 `(hashSource(src, mode), length, mode)` 落盘到 `/tmp/h5box-awaits-*`；改为紧凑二进制格式（`H5E2` 字符串表＋12 B 定长记录，整套 `playwright-cli` 全部缓存仅 **172 KiB**，`coreBundle.js` 116 KiB、`utilsBundle.js` 15 KiB），动态 `import()`／`eval()` 以 `-1`/`-2` 占位并在命中时按当前进程的实际 `referrer` 与 `optionIndex` 实体化，读盘校验头字段与偏移边界，损坏时安全回退 `acorn`。
+     - 改写热路径精简：单遍双字打包 106 位 `hashSource`（7 MB 60 ms → 22 ms）加单槽 miss 复用；`esm.ts` 去掉 `inVm === false` 时的二次 7 MB 正则扫描；`edits.ts` 预排序入缓存、`copy()` 去掉重复 `lastIndexOf('\n')` 与尾段扫描、无 `file` 快速路径；`modules.ts` 的 `sourceMapURL()` 改为仅检查末尾非空行（7 MB 9.2 ms → 0.002 ms）。
+
+| `require(coreBundle.js)`＋`utilsBundle.js`（6.98 MB，盒内独立拆解 3 次中位数） | 改前（冷 `acorn`） | 改后（热二进制改写缓存） | 变化 |
+| --- | --: | --: | --- |
+| 读文件＋UTF-8 解码（`utils` 26.4 ms + `core` 25.3 ms） | ~52 ms（3.0%） | **51.7 ms** | 不变 |
+| `rewriteScript()`（`utils` 629 → 48.3 ms；`core` 518 → 35.1 ms） | **~1 147 ms（66.5%）** | **83.4 ms** | **-1 064 ms（~13.8×）** |
+| V8 编译（`(0, eval)`：`utils` 76.3 ms + `core` 60.0 ms） | ~140 ms（8.1%） | **136.3 ms** | 不变（已在浏览器下限） |
+| JS 执行（含所依赖内置模块初始化；`playwright-cli` 入口已预热常用内置模块） | ~384 ms（22.3%） | **355–426 ms** | 进程内 `coreBundle` 总计 **626–633 ms**（独立裸 `node` 673 ms） |
+| **合计 `require(coreBundle.js)`（含嵌套 `utilsBundle.js`）** | **1 830–2 030 ms** | **626–633 ms** | **-1.2–1.4 s（~3.0×）** |
+
+| 原版 `playwright-cli` 端到端（Chromium 159，未改路径） | 改前（第 1 段） | 改后（`feat/browser-cli`） | 盒外宿主机对照 | 改后分阶段说明 |
+| --- | --: | --: | --: | --- |
+| **冷启 `open #1`**（空缓存目录） | 5.56–6.21 s | **3.47 s**（`3 473.5 ms`） | 1.93 s | CLI 冷解析写入 172 KiB 缓存，紧接着 fork 的 `cliDaemon.js` 直接命中（省去第二遍 7 MB 解析） |
+| **热缓存 `open #2`**（关后重开） | 4.86–5.02 s | **2.20 s**（`2 195.8 ms`） | 1.93 s | CLI 与守护进程双双命中缓存，接近宿主机真 Chromium |
+| **`snapshot`**（5 次未改路径） | 2.18–2.34 s | **0.89–0.91 s**（`907 / 904 / 896 / 891 / 886 ms`，中位 **895.6 ms**） | 0.60–0.63 s | 进程与 `node.jsexe` 启动 ~165 ms＋CLI 引导 72–74 ms＋`require(coreBundle)` **626–633 ms**＋套接字/CDP 往返 25–41 ms＋退出 3–5 ms（**~2.5× 提速，稳在 1 s 内**） |
+| **`click e4`**（常规，5 次中无偶发停顿） | 2.69–2.83 s | **1.48–1.56 s**（未改 `1 533 / 1 531 ms`，加探针 `1 565 / 1 476 ms`） | 1.12–1.20 s | 比 `snapshot` 多 ~600 ms（含 Playwright 固有 500 ms settle 等待＋约 100 ms 30 次 CDP 动作），**降 ~1.2 s** |
+| **`click e4`**（含偶发 CDP 停顿） | 3.70–4.11 s | **3.05–3.07 s**（`3 066 / 3 046 / 3 054 ms`） | — | 客户端 `require(coreBundle)` 仍仅 658 ms；额外 ~1.5 s 在 `sockWait`（2.10 s），属既有的偶发中段停顿 |
+| **`close`** | — | **0.97 s**（`969.8 ms`） | — | 与 `snapshot` 同量级 |
 
 ### `box.capturePortal()` 上边距修正（独立提交 `cecc821`）
 
@@ -361,7 +391,7 @@ if __name__ == '__main__':
 5. **隔离世界近似**：`Page.createIsolatedWorld` 通过闭包绑定近似，不隔离对 `window` / DOM 原型的修改。
 6. **非 Chromium 浏览器**：Firefox 与 WebKit 不支持 DIP（WebKit 亦无站点隔离），页面模式下页面死循环仍会拖死嵌入页；第 1–2 段验收以 Chromium 为准（`pywebview` 页面模式亦在 Firefox 下验证）。
 7. **页面模式 DIP 对既有 Portal iframe 的影响**：Chromium 页面模式下加 DIP 后，嵌入页脚本不再能直接读取同源 Portal 预览 iframe 的 `contentDocument`（抛 `SecurityError`），盒内页面也再无法触碰嵌入页 DOM；`postMessage` 与 `box.capturePortal()` 不受影响。
-8. **Playwright 与 pywebview 不进默认 rootfs**：`@playwright/cli`、`@playwright/test` 与 `pywebview` 均需用户按需安装（不随默认镜像分发）；其中 `playwright-cli` 因 `coreBundle.js`（6.4 MB）在盒内 Node 每次冷加载约 2.2–2.3 s，每次子命令约 2.8–3.2 s、冷 `open` 约 5.6–6.2 s，适合脚本化测试（`@playwright/test` 单用例 < 1 s）或交互排障。
+8. **Playwright 与 pywebview 不进默认 rootfs**：`@playwright/cli`、`@playwright/test` 与 `pywebview` 均需用户按需安装（不随默认镜像分发）；借助盒内 Node 的持久化二进制脚本改写缓存（首次 `open` 在 `/tmp/h5box-awaits-*` 写入 172 KiB 缓存），`playwright-cli` 冷 `open` 约 3.5 s、热 `open` 约 2.2 s、`snapshot` 约 0.9 s、常规 `click` 约 1.5 s（`@playwright/test` 单用例 < 1 s）。
 9. **`pywebview` 桌面特性边界**：暂不支持窗口级原生菜单栏（`webview.start(menu=...)`）、透明窗/无边框自定义拖拽区（`.pywebview-drag-region`）、本地自签 TLS 证书（`ssl=True`）、`window.print()` 与原生文件拖入路径事件（`FilesDropped`）；确认框（`create_confirmation_dialog`）以窗口内非阻塞遮罩实现。
 
 ---
