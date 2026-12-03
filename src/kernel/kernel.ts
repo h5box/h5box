@@ -95,6 +95,7 @@ import { installWebCodecs } from './webcodecs.ts';
 import { installGpu, type Gpu } from './gpu.ts';
 // --- sound (begin) ---
 import { installDsp, type Audio } from './dsp.ts';
+import { installBrowserBridge, type BrowserBridge } from './browser.ts';
 // --- sound (end) ---
 // --- limits (begin) ---
 import { CpuAccounting } from './acct.ts';
@@ -339,6 +340,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   // --- sound (begin) ---
   /** /dev/dsp's streams (dsp.ts). */
   readonly audio: Audio;
+  readonly browser: BrowserBridge;
   // --- sound (end) ---
   // --- limits (begin) ---
   readonly limits: Limits;
@@ -428,6 +430,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // --- sound (begin) ---
     this.audio = installDsp(this);
     // --- sound (end) ---
+    this.browser = installBrowserBridge(this);
     // --- dynamic loading (begin) ---
     this.forkHooks.push((parent, child) => this.libraries.fork(parent.proc, child.proc));
     this.exitHooks.push((proc) => this.libraries.release(proc));
@@ -704,6 +707,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // After the processes: their waits to write are interrupted first, none goes on into a new stream.
     this.audio.stop();
     // --- sound (end) ---
+    this.browser.stop();
     this.memoryPool.clear();
     // --- outbound networking (begin) ---
     this.net.shutdown();

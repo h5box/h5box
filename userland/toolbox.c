@@ -2278,6 +2278,275 @@ static int cmd_hostcmd(int argc, char **argv) {
 }
 // --- host commands (end) ---
 
+// --- browser bridge (begin) ---
+// chrome: fake Chromium executable for Playwright (docs/browser.md). Stubs at
+// /opt/google/chrome/chrome and ~/.cache/ms-playwright/... use "#!/bin/toolbox chrome".
+// Connects to /run/h5box/browser, sends a NUL-delimited hello frame with argv,
+// checks for ready/error, and shuttles NUL-delimited CDP frames between fd 3/4
+// and the Unix socket using non-blocking poll().
+
+static void ch_push(u8 **buf, usize *len, usize *cap, const void *src, usize n) {
+  if (*len + n > *cap) {
+    usize nc = *cap ? *cap * 2 : 1024;
+    while (nc < *len + n) nc *= 2;
+    u8 *nb = alloc(nc);
+    if (*len) memcpy(nb, *buf, *len);
+    *buf = nb;
+    *cap = nc;
+  }
+  memcpy(*buf + *len, src, n);
+  *len += n;
+}
+
+static void ch_push_str(u8 **buf, usize *len, usize *cap, const char *s) {
+  ch_push(buf, len, cap, s, strlen(s));
+}
+
+static void ch_push_json_str(u8 **buf, usize *len, usize *cap, const char *s) {
+  static const char hex[] = "0123456789abcdef";
+  u8 q = '"';
+  ch_push(buf, len, cap, &q, 1);
+  for (; *s; s++) {
+    u8 c = (u8)*s;
+    if (c == '"' || c == '\\') {
+      u8 esc[2] = {'\\', c};
+      ch_push(buf, len, cap, esc, 2);
+    } else if (c < 0x20) {
+      u8 esc[6] = {'\\', 'u', '0', '0', (u8)hex[c >> 4], (u8)hex[c & 15]};
+      ch_push(buf, len, cap, esc, 6);
+    } else {
+      ch_push(buf, len, cap, &c, 1);
+    }
+  }
+  ch_push(buf, len, cap, &q, 1);
+}
+
+static void ch_push_i64(u8 **buf, usize *len, usize *cap, i64 v) {
+  char tmp[32];
+  int i = 0;
+  u64 u = v < 0 ? (u64)(-v) : (u64)v;
+  if (v < 0) tmp[i++] = '-';
+  char rev[32];
+  int r = 0;
+  do {
+    rev[r++] = (char)('0' + (u % 10));
+    u /= 10;
+  } while (u);
+  while (r--) tmp[i++] = rev[r];
+  ch_push(buf, len, cap, tmp, (usize)i);
+}
+
+static void ch_set_nonblock(int fd) {
+  i64 fl = sys_fcntl(fd, F_GETFL, 0);
+  if (fl >= 0) sys_fcntl(fd, F_SETFL, (int)(fl | O_NONBLOCK));
+}
+
+static const char *ch_find(const char *hay, const char *needle) {
+  usize n = strlen(needle);
+  if (!n) return hay;
+  for (; *hay; hay++) if (!strncmp(hay, needle, n)) return hay;
+  return NULL;
+}
+
+static void ch_shift(u8 *dst, const u8 *src, usize n) {
+  for (usize i = 0; i < n; i++) dst[i] = src[i];
+}
+
+static int cmd_chrome(int argc, char **argv) {
+  // Invoked via shebang ("#!/bin/toolbox chrome"): argv[1] is the script path.
+  int start = (argc >= 2 && argv[1][0] == '/') ? 2 : 1;
+  const char *name = (start == 2) ? base_name(argv[1]) : "chrome";
+  prog = name;
+  sys_prctl(PR_SET_NAME, name, 0, 0, 0);
+  set_handler(SIGPIPE, (void (*)(int))SIG_IGN, 0);
+
+  int has_pipe = 0, has_port = 0;
+  for (int i = start; i < argc; i++) {
+    if (!strcmp(argv[i], "--version") || !strcmp(argv[i], "-version")) {
+      print("Chromium 159.0.0.0 h5box\n");
+      return 0;
+    }
+    if (!strcmp(argv[i], "--remote-debugging-pipe")) has_pipe = 1;
+    else if (!strncmp(argv[i], "--remote-debugging-port=", 24) || !strcmp(argv[i], "--remote-debugging-port")) has_port = 1;
+  }
+  if (has_port && !has_pipe) {
+    eprint("%s: --remote-debugging-port is not supported in h5box; use --remote-debugging-pipe\n", name);
+    return 1;
+  }
+
+  int sock = (int)sys_socket(AF_UNIX, SOCK_STREAM, 0);
+  if (sock < 0) return fail("socket", sock), 1;
+  struct ksockaddr_un addr;
+  memset(&addr, 0, sizeof addr);
+  addr.family = AF_UNIX;
+  const char *spath = "/run/h5box/browser";
+  memcpy(addr.path, spath, strlen(spath));
+  i64 r = sys_connect(sock, &addr, sizeof addr);
+  if (r < 0) {
+    eprint("%s: cannot connect to %s: %s\n", name, spath, errstr(r));
+    sys_close(sock);
+    return 1;
+  }
+
+  // Send NUL-delimited hello frame with pid and argv.
+  u8 *hello = NULL;
+  usize hlen = 0, hcap = 0;
+  ch_push_str(&hello, &hlen, &hcap, "{\"type\":\"hello\",\"pid\":");
+  ch_push_i64(&hello, &hlen, &hcap, sys_getpid());
+  ch_push_str(&hello, &hlen, &hcap, ",\"argv\":[");
+  for (int i = start; i < argc; i++) {
+    if (i > start) ch_push_str(&hello, &hlen, &hcap, ",");
+    ch_push_json_str(&hello, &hlen, &hcap, argv[i]);
+  }
+  ch_push_str(&hello, &hlen, &hcap, "]}");
+  u8 nul = 0;
+  ch_push(&hello, &hlen, &hcap, &nul, 1);
+  if (hc_write(sock, hello, hlen) < 0) {
+    eprint("%s: failed to send hello to browser bridge\n", name);
+    sys_close(sock);
+    return 1;
+  }
+
+  // Read initial ready/error reply up to NUL; keep any trailing bytes for fd 4.
+  enum { CH_BUF = 65536 };
+  u8 *s2c = alloc(CH_BUF), *c2s = alloc(CH_BUF);
+  usize rlen = 0, nul_at = 0;
+  int found = 0;
+  while (!found) {
+    if (rlen >= CH_BUF) {
+      eprint("%s: browser bridge handshake frame too large\n", name);
+      sys_close(sock);
+      return 1;
+    }
+    i64 n = sys_read(sock, s2c + rlen, CH_BUF - rlen);
+    if (n == -EINTR) continue;
+    if (n <= 0) {
+      eprint("%s: browser bridge closed before ready\n", name);
+      sys_close(sock);
+      return 1;
+    }
+    for (usize i = rlen; i < rlen + (usize)n; i++) {
+      if (s2c[i] == 0) {
+        nul_at = i;
+        found = 1;
+        break;
+      }
+    }
+    rlen += (usize)n;
+  }
+  const char *reply = (const char *)s2c;
+  if (!ch_find(reply, "\"ready\"")) {
+    // Extract "message":"..." if present, else print raw JSON reply.
+    const char *m = ch_find(reply, "\"message\":\"");
+    if (m) {
+      m += 11;
+      eprint("%s: ", name);
+      for (; *m && *m != '"'; m++) {
+        if (*m == '\\' && m[1]) m++;
+        char ch = *m;
+        sys_write(2, &ch, 1);
+      }
+      sys_write(2, "\n", 1);
+    } else {
+      eprint("%s: %s\n", name, reply);
+    }
+    sys_close(sock);
+    return 1;
+  }
+
+  // Move any bytes received after the handshake NUL to the front of s2c.
+  usize s2c_off = 0, s2c_len = rlen - (nul_at + 1);
+  if (s2c_len) ch_shift(s2c, s2c + nul_at + 1, s2c_len);
+  usize c2s_off = 0, c2s_len = 0;
+
+  // Without fd 3/4 pipe (e.g. launched manually with a URL): wait until host closes.
+  int pipe_ok = has_pipe && sys_fcntl(3, F_GETFL, 0) >= 0 && sys_fcntl(4, F_GETFL, 0) >= 0;
+  if (!pipe_ok) {
+    if (has_pipe) {
+      eprint("%s: --remote-debugging-pipe requires open fd 3 and fd 4\n", name);
+      sys_close(sock);
+      return 1;
+    }
+    for (;;) {
+      i64 n = sys_read(sock, s2c, CH_BUF);
+      if (n == -EINTR) continue;
+      if (n <= 0) break;
+    }
+    sys_close(sock);
+    return 0;
+  }
+
+  ch_set_nonblock(sock);
+  ch_set_nonblock(3);
+  ch_set_nonblock(4);
+  int c_eof = 0, s_eof = 0;
+
+  for (;;) {
+    if (s_eof && s2c_len == 0) break;
+    if (c_eof && c2s_len == 0) break;
+    struct kpollfd fds[3];
+    int nfds = 0, idx_in = -1, idx_out = -1, idx_sock = -1;
+    if (!c_eof && c2s_len < CH_BUF) {
+      idx_in = nfds;
+      fds[nfds++] = (struct kpollfd){3, POLLIN, 0};
+    }
+    if (s2c_len > 0) {
+      idx_out = nfds;
+      fds[nfds++] = (struct kpollfd){4, POLLOUT, 0};
+    }
+    short sev = 0;
+    if (!s_eof && s2c_len < CH_BUF) sev |= POLLIN;
+    if (c2s_len > 0) sev |= POLLOUT;
+    if (sev) {
+      idx_sock = nfds;
+      fds[nfds++] = (struct kpollfd){sock, sev, 0};
+    }
+    if (nfds == 0) break;
+    i64 pr = sys_poll(fds, (u64)nfds, -1);
+    if (pr == -EINTR) continue;
+    if (pr < 0) break;
+
+    if (idx_in >= 0 && (fds[idx_in].revents & (POLLIN | POLLHUP | POLLERR))) {
+      if (c2s_off && c2s_len) ch_shift(c2s, c2s + c2s_off, c2s_len);
+      c2s_off = 0;
+      i64 n = sys_read(3, c2s + c2s_len, CH_BUF - c2s_len);
+      if (n > 0) c2s_len += (usize)n;
+      else if (n == 0 || (n < 0 && n != -EAGAIN && n != -EINTR)) c_eof = 1;
+    }
+    if (idx_sock >= 0 && (fds[idx_sock].revents & (POLLIN | POLLHUP | POLLERR))) {
+      if (s2c_off && s2c_len) ch_shift(s2c, s2c + s2c_off, s2c_len);
+      s2c_off = 0;
+      i64 n = sys_read(sock, s2c + s2c_len, CH_BUF - s2c_len);
+      if (n > 0) s2c_len += (usize)n;
+      else if (n == 0 || (n < 0 && n != -EAGAIN && n != -EINTR)) s_eof = 1;
+    }
+    if (idx_sock >= 0 && c2s_len > 0 && (fds[idx_sock].revents & (POLLOUT | POLLERR | POLLHUP))) {
+      i64 n = sys_write(sock, c2s + c2s_off, c2s_len);
+      if (n > 0) {
+        c2s_off += (usize)n;
+        c2s_len -= (usize)n;
+        if (c2s_len == 0) c2s_off = 0;
+      } else if (n < 0 && n != -EAGAIN && n != -EINTR) {
+        s_eof = 1;
+        c2s_len = 0;
+      }
+    }
+    if (idx_out >= 0 && s2c_len > 0 && (fds[idx_out].revents & (POLLOUT | POLLERR | POLLHUP))) {
+      i64 n = sys_write(4, s2c + s2c_off, s2c_len);
+      if (n > 0) {
+        s2c_off += (usize)n;
+        s2c_len -= (usize)n;
+        if (s2c_len == 0) s2c_off = 0;
+      } else if (n < 0 && n != -EAGAIN && n != -EINTR) {
+        break;
+      }
+    }
+  }
+  sys_close(sock);
+  return 0;
+}
+// --- browser bridge (end) ---
+
 // --- dispatch ---------------------------------------------------------------------------
 
 struct applet {
@@ -2328,6 +2597,7 @@ static int run_applet(int argc, char **argv) {
   // --- host commands (begin) ---
   if (!strcmp(name, "hostcmd")) return cmd_hostcmd(argc, argv);
   // --- host commands (end) ---
+  if (!strcmp(name, "chrome")) return cmd_chrome(argc, argv);
   if (!strcmp(name, "toolbox")) {
     if (argc > 1) return run_applet(argc - 1, argv + 1);
     print("toolbox: multi-call binary. Applets:\n  sh echo cat ls mkdir rmdir rm cp mv ln touch chmod pwd head tail wc grep sort\n"

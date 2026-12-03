@@ -73,6 +73,11 @@ export interface Platform {
    * or the frame document's audio.js; a sink the host was given under Node). Without it, /dev/dsp fails with ENODEV.
    */
   requestAudio?(port: MessagePort): void;
+  /**
+   * Connects the kernel's in-box browser bridge (/run/h5box/browser, kernel/browser.ts) to the page host
+   * (browser.host.js) in the browser page or frame. Without it (headless Node), browser connections fail cleanly.
+   */
+  requestBrowser?(port: MessagePort): void;
 }
 
 /** Atomics.waitAsync(view, index, value) through the platform's, if it has one. */

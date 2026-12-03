@@ -348,6 +348,20 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
     for (const name of applets) addLink(`/bin/${name}`, 'toolbox');
   }
 
+  // Fake Chromium executable for Playwright (docs/browser.md): playwright-cli defaults to channel 'chrome'
+  // (/opt/google/chrome/chrome); @playwright/test uses ~/.cache/ms-playwright/chromium[_headless_shell]-<rev>/...
+  addFile('/opt/google/chrome/chrome', '#!/bin/toolbox chrome\n', 0o755);
+  addLink('/usr/bin/h5box-chrome', '/opt/google/chrome/chrome');
+  for (const base of ['/root/.cache/ms-playwright', '/etc/skel/.cache/ms-playwright']) {
+    for (const [dir, bin] of [
+      ['chromium_headless_shell-1255', 'chrome-headless-shell-linux64/chrome-headless-shell'],
+      ['chromium-1255', 'chrome-linux64/chrome'],
+    ]) {
+      addFile(`${base}/${dir}/INSTALLATION_COMPLETE`, '', 0o644);
+      addLink(`${base}/${dir}/${bin}`, '/opt/google/chrome/chrome');
+    }
+  }
+
   // The kernel test programs double as demos. Only the files of the directory itself: the
   // fixtures in its subdirectories (dl/, py/) go into a box from the tests that use them.
   const testsDir = path.join(root, 'tests/programs/bin');

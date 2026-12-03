@@ -219,6 +219,7 @@ function boot(msg: BootMessage): void {
     // Sound plays in the same document (an AudioContext needs one): audio/page.ts.
     platform.requestAudio = (port) => self.postMessage({ type: 'audio', port } satisfies FromKernelWorker, [port]);
     // --- sound (end) ---
+    platform.requestBrowser = (port) => self.postMessage({ type: 'browser', port } satisfies FromKernelWorker, [port]);
     const pageFetch = new PageFetch((event) => post({ type: 'event', event }));
     const kernel = new Kernel({
       platform,

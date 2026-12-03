@@ -237,8 +237,10 @@ export type FromKernelWorker =
   | { type: 'gpu'; port: MessagePort }
   // --- sound (begin) ---
   /** To the same document: play a stream of /dev/dsp, the kernel's end of which is `port` (kernel/dsp.ts, audio/page.ts). */
-  | { type: 'audio'; port: MessagePort };
-// --- sound (end) ---
+  | { type: 'audio'; port: MessagePort }
+  // --- sound (end) ---
+  /** To the same document: attach the in-box browser Page Host (kernel/browser.ts, browser/host.ts). */
+  | { type: 'browser'; port: MessagePort };
 
 /** What a WorkerLink talks over: the kernel's worker, or a port to it (a box in a frame). */
 export interface KernelPort {
@@ -309,6 +311,8 @@ export class WorkerLink implements KernelLink {
   /** Plays a stream of /dev/dsp (FromKernelWorker 'audio'; api/audio.ts); without one, the kernel takes its samples off unheard. */
   onAudio: ((port: MessagePort) => void) | null = null;
   // --- sound (end) ---
+  /** Attaches the in-box browser Page Host (FromKernelWorker 'browser'; kernel/browser.ts). */
+  onBrowser: ((port: MessagePort) => void) | null = null;
 
   /**
    * `boot` may still be on its way (see boot()); the port's handler is
@@ -352,6 +356,9 @@ export class WorkerLink implements KernelLink {
             this.onAudio?.(msg.port);
             break;
           // --- sound (end) ---
+          case 'browser':
+            this.onBrowser?.(msg.port);
+            break;
         }
       };
     });
