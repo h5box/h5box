@@ -10,6 +10,8 @@ import { createBufferBinding, createStringDecoderBinding, decodeBytes, encodeStr
 import { ipv6Bytes } from '../../src/nodejs/bindings/cares.ts';
 import { parseEnv } from '../../src/nodejs/bindings/core.ts';
 import { createRewriteCache, mayContainCodeEval } from '../../src/nodejs/bindings/esm.ts';
+import { decodeCachedEdits, DYNAMIC_EVAL_TAIL, DYNAMIC_IMPORT_HEAD, encodeCachedEdits, hashSource, type CachedEdit } from '../../src/nodejs/bindings/awaitcache.ts';
+import { applyEdits, originalColumn } from '../../src/nodejs/edits.ts';
 import { cjsExports } from '../../src/nodejs/bindings/modules.ts';
 import { ValueDeserializer, ValueSerializer } from '../../src/nodejs/bindings/serdes.ts';
 import { createUrlBinding } from '../../src/nodejs/bindings/url.ts';
@@ -418,6 +420,69 @@ describe('Node.js runtime: lexical eval pre-filter and bounded rewrite cache', (
     cache2.set(b, { ...k(true), edits: [], out: b });
     assert.equal(cache2.get(a, true, false, 0, 'a.js'), null);
     assert.ok(cache2.get(b, true, false, 0, 'a.js'));
+  });
+
+  it('encodes and decodes binary cached rewrite edits including dynamic import/eval markers and rejects corrupt data', () => {
+    const src = 'async function f(){ eval(await import("./x")); }';
+    const edits: CachedEdit[] = [
+      { start: 19, end: 19, text: 'let __h5box_t, __h5box_a;' },
+      { start: 25, end: 25, text: '__h5box_eval(' },
+      { start: 25, end: 30, text: '__h5box_ac.r(await (__h5box_t =' },
+      { start: 31, end: 38, text: '', dynamic: DYNAMIC_IMPORT_HEAD },
+      { start: 44, end: 44, text: ', __h5box_a = __h5box_ac.c(), __h5box_t), __h5box_a, __h5box_a = __h5box_t = void 0)' },
+      { start: 44, end: 44, text: '', dynamic: DYNAMIC_EVAL_TAIL },
+    ];
+    const encoded = encodeCachedEdits(edits);
+    const decoded = decodeCachedEdits(encoded, src.length);
+    assert.deepEqual(decoded, edits);
+
+    // Empty edit list round-trips in 12 bytes.
+    const empty = encodeCachedEdits([]);
+    assert.equal(empty.byteLength, 12);
+    assert.deepEqual(decodeCachedEdits(empty, 0), []);
+
+    // Bad magic, truncation, out-of-range offsets, and bad string index all safely return null.
+    const badMagic = encoded.slice();
+    badMagic[0] ^= 0xff;
+    assert.equal(decodeCachedEdits(badMagic, src.length), null);
+    assert.equal(decodeCachedEdits(encoded.subarray(0, encoded.length - 4), src.length), null);
+    assert.equal(decodeCachedEdits(encoded, 10), null);
+    const badCode = encoded.slice();
+    new DataView(badCode.buffer).setInt32(badCode.length - 4, 999, true);
+    assert.equal(decodeCachedEdits(badCode, src.length), null);
+    for (const fieldOffset of [4, 8]) {
+      const huge = new Uint8Array(12);
+      const dv = new DataView(huge.buffer);
+      dv.setUint32(0, 0x32453548, true);
+      dv.setUint32(fieldOffset, 0xffffffff, true);
+      assert.equal(decodeCachedEdits(huge, src.length), null);
+    }
+
+    // hashSource distinguishes content, length, and rewrite mode flags.
+    assert.equal(hashSource(src, 3), hashSource(src, 3));
+    assert.notEqual(hashSource(src, 1), hashSource(src, 3));
+    assert.notEqual(hashSource(src, 3), hashSource(src + ' ', 3));
+    assert.notEqual(hashSource('abcde', 1), hashSource('abxde', 1));
+  });
+
+  it('applies pre-sorted edits identically with and without column tracking across multiple lines', () => {
+    const src = 'line1();\nconst x = await foo(\n  bar\n);\nconst y = await baz();\ntail();\n';
+    const edits = [
+      { start: 19, end: 24, text: '__h5box_ac.r(await (__h5box_t =' },
+      { start: 38, end: 38, text: '))' },
+      { start: 50, end: 55, text: '__h5box_ac.r(await (__h5box_t =' },
+      { start: 61, end: 61, text: '))' },
+    ];
+    const tracked = applyEdits(src, edits, '', '/edits-test.js', true);
+    const untracked = applyEdits(src, edits, '', undefined, true);
+    assert.equal(untracked, tracked);
+    // Line 2: "const x = " (col 1..10) unchanged; "foo(" starts at orig col 17, shifted right by 26 chars to col 43.
+    assert.equal(originalColumn('/edits-test.js', 2, 1), 1);
+    assert.equal(originalColumn('/edits-test.js', 2, 43), 17);
+    // Line 5: "baz()" starts at orig col 17, shifted right by 26 chars to col 43.
+    assert.equal(originalColumn('/edits-test.js', 5, 43), 17);
+    // Line 6 (after last edit): unmoved.
+    assert.equal(originalColumn('/edits-test.js', 6, 3), 3);
   });
 });
 

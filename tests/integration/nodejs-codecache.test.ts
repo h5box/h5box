@@ -53,4 +53,104 @@ describe('Node.js runtime: the code the Node host keeps', { skip }, () => {
       t.stop();
     }
   });
+
+  it('reuses persistent script rewrite cache across processes with dynamic import(), direct eval(), vm isolation, and corrupt-file fallback', async () => {
+    const t = boot({ kernel: { jsExecutables: true } });
+    try {
+      t.kernel.mkdirp('/tmp/rw/dir1');
+      t.kernel.mkdirp('/tmp/rw/dir2');
+      t.kernel.writeFile('/tmp/rw/dir1/dep.mjs', "export const tag = 'from-dir1';\n", 0o644);
+      t.kernel.writeFile('/tmp/rw/dir2/dep.mjs', "export const tag = 'from-dir2';\n", 0o644);
+
+      // Identical source bytes in two directories: tests await + AsyncLocalStorage, dynamic import(),
+      // direct eval(), nested eval(await ...), and direct eval() invoking import() against the caller's referrer.
+      const sharedMod = `const { AsyncLocalStorage } = require('node:async_hooks');
+const als = new AsyncLocalStorage();
+async function run() {
+  const localVar = 41;
+  return als.run('ctx-ok', async () => {
+    const dep = await import('./dep.mjs');
+    const direct = eval('localVar + 1');
+    const nested = eval(await Promise.resolve('localVar + 2'));
+    const viaEval = await eval('import("./dep.mjs")');
+    const err = new Error('boom');
+    const line = (err.stack || '').split('\\n').find((l) => l.includes('mod.cjs')) || '';
+    return {
+      als: als.getStore(),
+      tag: dep.tag,
+      direct,
+      nested,
+      viaEval: viaEval.tag,
+      hasLine10: /:10:17\\b/.test(line),
+    };
+  });
+}
+run().then((r) => console.log(JSON.stringify(r)));
+`;
+      t.kernel.writeFile('/tmp/rw/dir1/mod.cjs', sharedMod, 0o644);
+      t.kernel.writeFile('/tmp/rw/dir2/mod.cjs', sharedMod, 0o644);
+
+      const execNode = async (args: string[]) => {
+        const r = await t.exec(['/usr/bin/node', ...args], { cwd: '/tmp/rw' });
+        assert.equal(r.code, 0, r.stderr || r.stdout);
+        return r.stdout.trim();
+      };
+      const listCacheFiles = async (): Promise<{ dir: string; files: string[] }> => {
+        const out = await execNode([
+          '-e',
+          "const fs = require('node:fs'); const ds = fs.readdirSync('/tmp').filter((n) => n.startsWith('h5box-awaits-')); console.log(JSON.stringify(ds.map((d) => ({ dir: '/tmp/' + d, files: fs.readdirSync('/tmp/' + d).sort() }))));",
+        ]);
+        const dirs = JSON.parse(out) as { dir: string; files: string[] }[];
+        assert.equal(dirs.length, 1, `expected 1 cache dir, got ${JSON.stringify(dirs)}`);
+        return dirs[0];
+      };
+
+      // 1. Cold run in dir1 populates persistent mode-3 (awaits + imports) binary cache file.
+      const out1 = JSON.parse(await execNode(['/tmp/rw/dir1/mod.cjs']));
+      assert.deepEqual(out1, { als: 'ctx-ok', tag: 'from-dir1', direct: 42, nested: 43, viaEval: 'from-dir1', hasLine10: true });
+      const after1 = await listCacheFiles();
+      const mode3Files = after1.files.filter((f) => f.endsWith('-3'));
+      assert.equal(mode3Files.length, 1, `expected 1 mode-3 cache entry, got ${after1.files.join(',')}`);
+      const cachePath = `${after1.dir}/${mode3Files[0]}`;
+      const raw = await t.kernel.readFile(cachePath);
+      assert.equal(new TextDecoder().decode(raw.subarray(0, 4)), 'H5E2');
+
+      // 2. Warm run of the same file in a fresh process hits the binary cache cleanly.
+      const out2 = JSON.parse(await execNode(['/tmp/rw/dir1/mod.cjs']));
+      assert.deepEqual(out2, out1);
+
+      // 3. Identical bytes at a different path (dir2) reuse the SAME cache file (no new entry)
+      //    while materializing dir2's referrer for both direct import() and eval('import(...)').
+      const out3 = JSON.parse(await execNode(['/tmp/rw/dir2/mod.cjs']));
+      assert.deepEqual(out3, { als: 'ctx-ok', tag: 'from-dir2', direct: 42, nested: 43, viaEval: 'from-dir2', hasLine10: true });
+      assert.deepEqual((await listCacheFiles()).files, after1.files, 'same source at another path should hit existing cache entry');
+
+      // 4. vm.Script (inVm = true) uses distinct mode bits so indirect eval stays in the vm context.
+      const vmSnippet = `const v = (0, eval)("typeof boxSecret"); v;`;
+      t.kernel.writeFile('/tmp/rw/vm-check.cjs', `const vm = require('node:vm');
+const code = ${JSON.stringify(vmSnippet)};
+const ctx = vm.createContext({ boxSecret: 123 });
+const a = new vm.Script(code, { filename: 'vm-a.js' }).runInContext(ctx);
+const b = new vm.Script(code, { filename: 'vm-b.js' }).runInContext(ctx);
+console.log(JSON.stringify({ a, b, host: (0, eval)("typeof boxSecret") }));
+`, 0o644);
+      const vm1 = JSON.parse(await execNode(['/tmp/rw/vm-check.cjs']));
+      const vm2 = JSON.parse(await execNode(['/tmp/rw/vm-check.cjs']));
+      assert.deepEqual(vm1, { a: 'number', b: 'number', host: 'undefined' });
+      assert.deepEqual(vm2, vm1);
+      assert.ok((await listCacheFiles()).files.some((f) => f.endsWith('-6')), 'expected vm mode-6 cache entry');
+
+      // 5. Corrupt cache files (garbage bytes and oversized header counts) fall back to acorn cleanly.
+      t.kernel.writeFile(cachePath, 'not-a-valid-cache', 0o600);
+      assert.deepEqual(JSON.parse(await execNode(['/tmp/rw/dir1/mod.cjs'])), out1);
+      const hugeHdr = new Uint8Array(12);
+      const dv = new DataView(hugeHdr.buffer);
+      dv.setUint32(0, 0x32453548, true);
+      dv.setUint32(4, 0xffffffff, true);
+      t.kernel.writeFile(cachePath, hugeHdr, 0o600);
+      assert.deepEqual(JSON.parse(await execNode(['/tmp/rw/dir2/mod.cjs'])), out3);
+    } finally {
+      t.stop();
+    }
+  });
 });
