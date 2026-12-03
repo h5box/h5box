@@ -10,7 +10,7 @@
 import type { WorkerReuse } from '../kernel/workerpool.ts';
 import type { NetworkBoot } from '../api/link.ts';
 import type { CaptureRequest } from '../portal/protocol.ts';
-import type { DisplayInfo } from '../display/display.ts';
+import type { Capture, DisplayInfo, WindowInfo } from '../display/display.ts';
 import type { ScreenOptions } from '../display/page.ts';
 
 /** Type of the frame's first message, and of the embedder's answer. */
@@ -62,8 +62,10 @@ export type FrameRequest =
   | { type: 'capture'; request: CaptureRequest }
   /** Are you there? The frame's main thread answers at once, whatever its kernel does (api/frame.ts watchFrame). */
   | { type: 'ping' }
-  /** box.display.attach(), detach(): the frame shows the display in its own document, or stops (docs/display.md). */
+  /** box.display.attach(), detach(), and DOM capture compositing for web/browser windows (docs/display.md). */
   | { type: 'display'; id: number; op: 'attach' | 'detach'; options?: ScreenOptions }
+  | { type: 'display'; id: number; op: 'composite'; capture: Capture }
+  | { type: 'display'; id: number; op: 'captureWindow'; window: WindowInfo; maxSide?: number; maxPixels?: number }
   /** box.persistStorage(): navigator.storage.persist() in the frame's document, whose origin keeps the box's storage. */
   | { type: 'persist'; id: number }
   /**
@@ -91,8 +93,8 @@ export type FrameReply =
   /** The kernel worker reported an error (as a Worker's "error" event does). */
   | { type: 'failed'; message: string }
   | { type: 'pong' }
-  /** How a display request went: the output once attached, or the error. */
-  | { type: 'display'; id: number; info?: DisplayInfo; error?: string; errno?: number }
+  /** How a display request went: the output once attached, DOM capture PNG bytes, or the error. */
+  | { type: 'display'; id: number; info?: DisplayInfo; png?: Uint8Array; width?: number; height?: number; error?: string; errno?: number }
   /** The browser's answer to a persist request, or its error. */
   | { type: 'persisted'; id: number; persisted?: boolean; error?: string; errno?: number }
   /**

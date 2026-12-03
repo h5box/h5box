@@ -111,7 +111,7 @@ export interface WindowInfo {
    * the desktop's notepad (docs/desktop.md 记事本) on one file (`path`), one window a file; 'picker' for the desktop's file
    * chooser (docs/desktop.md 选择框, box.display.pick()), modal over the window it was asked for.
    */
-  kind?: 'web' | 'files' | 'tasks' | 'notepad' | 'picker';
+  kind?: 'web' | 'files' | 'tasks' | 'notepad' | 'picker' | 'browser';
   /** A web window's address in the box (its Link's URL: a page of the box's own server). */
   url?: string;
   /** A file window's directory in the box, as it is now (the user goes from one to another in it), '' while it shows This PC (docs/desktop.md 此电脑), no directory; the notepad's file. */
@@ -627,6 +627,8 @@ interface PageWindow {
   notepad?: { path: string };
   /** The desktop's file chooser (docs/desktop.md 选择框), what it was asked. */
   picker?: PickOptions;
+  /** The desktop's browser application (docs/browser.md). */
+  browser?: true;
   /** The window it is modal over (docs/desktop.md 选择框 模态): kept above it, which takes no input while it is there; `flash`: how many times a press on that one brought it forward. */
   over?: Shown;
   flash?: number;
@@ -650,7 +652,7 @@ const isPage = (w: Shown): w is PageWindow => !('top' in w);
  * task manager), which takes the keyboard from the page as the desktop gives it (FromPage keyboard). Another kind of the
  * desktop's own: a flag here and in ScreenWindow, its open call (openPage), its name in kindOf().
  */
-const kindOf = (w: PageWindow): NonNullable<WindowInfo['kind']> => (w.web ? 'web' : w.files ? 'files' : w.notepad ? 'notepad' : w.picker ? 'picker' : 'tasks');
+const kindOf = (w: PageWindow): NonNullable<WindowInfo['kind']> => (w.web ? 'web' : w.files ? 'files' : w.notepad ? 'notepad' : w.picker ? 'picker' : w.browser ? 'browser' : 'tasks');
 
 /** A surface shown as part of a window, where it starts relative to the window's surface (units). */
 interface Placed {
@@ -2976,11 +2978,11 @@ export class Display implements ClientHost {
           this.refresh();
         }
       } else if (m.type === 'title') {
-        // A notepad's title (with the mark of changes not saved), and its file where it was saved as another.
+        // A notepad's or browser's title (and a notepad's file where it was saved as another).
         const w = this.stack.find((x) => x.id === m.window);
-        if (w && isPage(w) && w.notepad && typeof m.title === 'string') {
+        if (w && isPage(w) && (w.notepad || w.browser) && typeof m.title === 'string') {
           w.title = m.title.slice(0, MAX_TITLE);
-          if (filesPath(m.path)) w.notepad = { path: plainPath(m.path) };
+          if (w.notepad && filesPath(m.path)) w.notepad = { path: plainPath(m.path) };
           this.refresh();
         }
       } else if (m.type === 'picked') {
@@ -3065,7 +3067,7 @@ export class Display implements ClientHost {
         const o = this.origin(w);
         if (isPage(w)) {
           const g = this.geometry(w);
-          const shows = w.web ? { web: w.web } : w.files ? { files: w.files } : w.notepad ? { notepad: { path: w.notepad.path } } : w.picker ? { picker: w.picker, modal: { owner: w.over?.id ?? null, flash: w.flash ?? 0 } } : { tasks: true as const };
+          const shows = w.web ? { web: w.web } : w.files ? { files: w.files } : w.notepad ? { notepad: { path: w.notepad.path } } : w.picker ? { picker: w.picker, modal: { owner: w.over?.id ?? null, flash: w.flash ?? 0 } } : w.browser ? { browser: true as const } : { tasks: true as const };
           return { id: w.id, x: o.x, y: o.y, width: g.width, height: g.height, hidden: w.minimized, frame: this.frameOf(w), surfaces: [], info: list[i], ...shows, ...(this.modalOf(w) && { blocked: true as const }) };
         }
         const s = w.top.xdg.surface;
@@ -3317,7 +3319,7 @@ export class Display implements ClientHost {
    * windows are, on top with the keyboard (an agent's, as add() says); its id. EAGAIN past MAX_PAGE_WINDOWS (`what`: for
    * the error).
    */
-  private openPage(shows: Pick<PageWindow, 'web' | 'files' | 'tasks' | 'notepad' | 'picker' | 'address' | 'title'>, what: string, width: number, height: number, agent: boolean): number {
+  private openPage(shows: Pick<PageWindow, 'web' | 'files' | 'tasks' | 'notepad' | 'picker' | 'browser' | 'address' | 'title'>, what: string, width: number, height: number, agent: boolean): number {
     if (this.stack.filter(isPage).length >= MAX_PAGE_WINDOWS) throw new DisplayError(EAGAIN, `${what}: ${MAX_PAGE_WINDOWS} windows of the page's own (web windows, file windows, the task manager, notepads, file choosers) are open already`);
     const f = this.screen!.shell;
     const area = this.areaFor(!!f);
@@ -3362,6 +3364,14 @@ export class Display implements ClientHost {
     return this.openPage({ files: { path: dir }, address: '', title: dir.slice(dir.lastIndexOf('/') + 1) || '/' }, 'openFiles', FILES_WIDTH, FILES_HEIGHT, false);
   }
 
+  /** Singleton desktop page window (task manager or browser): raised if already open. */
+  private openOnce(kind: 'tasks' | 'browser', title: unknown, fallback: string, width: number, height: number): number {
+    if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, `the ${kind === 'tasks' ? 'task manager' : kind} is the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))`);
+    const there = this.stack.find((w): w is PageWindow => isPage(w) && !!w[kind]);
+    if (there) return (this.activate(there), there.id);
+    return this.openPage({ [kind]: true, address: '', title: typeof title === 'string' && title ? title : fallback } as never, kind === 'tasks' ? 'openTasks' : 'openBrowser', width, height, false);
+  }
+
   /**
    * The desktop's task manager (docs/desktop.md 任务管理器), titled `title` (the desktop's word for it): there is one at
    * most, so the one there is raised with the keyboard (shown if it was minimized) where there is one; its id. The page's
@@ -3369,13 +3379,12 @@ export class Display implements ClientHost {
    * on a page with a desktop; EAGAIN past MAX_PAGE_WINDOWS.
    */
   openTasks(title?: unknown): number {
-    if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "the task manager is the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
-    const there = this.stack.find((w): w is PageWindow => isPage(w) && !!w.tasks);
-    if (there) {
-      this.activate(there);
-      return there.id;
-    }
-    return this.openPage({ tasks: true, address: '', title: typeof title === 'string' && title ? title : 'Task Manager' }, 'openTasks', TASKS_WIDTH, TASKS_HEIGHT, false);
+    return this.openOnce('tasks', title, 'Task Manager', TASKS_WIDTH, TASKS_HEIGHT);
+  }
+
+  /** The desktop's browser application (docs/browser.md): one window at most, raised if open. */
+  openBrowser(title?: unknown): number {
+    return this.openOnce('browser', title, 'Browser', 960, 640);
   }
 
   /** The page's word of where the keyboard is (FromPage keyboard), sent ahead of a call of its desktop (page.ts ordered). */
@@ -4083,7 +4092,7 @@ export class Display implements ClientHost {
     let windows: WindowInfo[];
     if (window !== undefined) {
       const w = this.window(window);
-      if (isPage(w)) throw new DisplayError(EOPNOTSUPP, `window ${w.id} is ${{ web: 'a web window', files: 'a file window', tasks: 'the task manager', notepad: 'a notepad', picker: 'a file chooser' }[kindOf(w)]}: its content is not in pictures`);
+      if (isPage(w)) throw new DisplayError(EOPNOTSUPP, `window ${w.id} is ${{ web: 'a web window', files: 'a file window', tasks: 'the task manager', notepad: 'a notepad', picker: 'a file chooser', browser: 'the browser' }[kindOf(w)]}: its content is not in pictures`);
       const g = this.geometry(w);
       const width = toPixels(g.width, k);
       const height = toPixels(g.height, k);

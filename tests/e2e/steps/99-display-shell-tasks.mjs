@@ -173,7 +173,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // The launcher: the task manager, a line, the applications.
     await click(p, s.launcher);
     s = await shows(p, frame, "the launcher's menu", (x) => x.menu.length === 1);
-    assert.deepEqual([s.menu[0].items.map((i) => i.text), s.menu[0].lines], [['Task Manager', 'Term'], 1]);
+    assert.deepEqual([s.menu[0].items.map((i) => i.text), s.menu[0].lines], [['Task Manager', 'Browser', 'Term'], 1]);
     await click(p, s.menu[0].items[0]);
     const id = (await until(p, 'its window', async () => (await windows(p)).find((w) => w.kind === 'tasks'))).id;
     s = await shows(p, frame, 'its table read', (x) => x.tm && rows(x, 'Apps').length === 1 && rows(x, 'Background').some((r) => r.name === 'sleep'));

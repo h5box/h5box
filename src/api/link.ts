@@ -205,7 +205,7 @@ export type FrameCall = (typeof FRAME_CALLS)[number];
  * for its file chooser (the notepad's open and save as): `pick`; for the session bus's file chooser,
  * the answer to a program's request: `fileAnswer` (display/portal.ts).
  */
-export const FRAME_DISPLAY_OPS = ['attach', 'detach', 'update', 'close', 'apps', 'icon', 'launch', 'files', 'openFiles', 'places', 'watchFiles', 'openTasks', 'tasks', 'kill', 'openNotepad', 'pick', 'fileAnswer', 'keyboard'] as const;
+export const FRAME_DISPLAY_OPS = ['attach', 'detach', 'update', 'close', 'apps', 'icon', 'launch', 'files', 'openFiles', 'places', 'watchFiles', 'openTasks', 'openBrowser', 'tasks', 'kill', 'openNotepad', 'pick', 'fileAnswer', 'keyboard'] as const;
 export type FrameDisplayOp = (typeof FRAME_DISPLAY_OPS)[number];
 type FrameSignature<M extends FrameCall> = M extends 'display' ? (op: FrameDisplayOp, ...args: unknown[]) => Promise<unknown> : KernelService[M];
 /** The kernel as the frame's side calls it: FRAME_CALLS, each with its own arguments and result. */

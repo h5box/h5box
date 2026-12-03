@@ -574,6 +574,21 @@ function startAgent(): void {
   window.addEventListener('pagehide', () => {
     parentLink?.detach();
   });
+  if ('navigation' in window && !parentLink) {
+    (window as unknown as { navigation: EventTarget }).navigation.addEventListener('navigate', (ev: Event) => {
+      const nav = ev as unknown as { destination?: { url?: string; sameDocument?: boolean }; cancelable?: boolean; downloadRequest?: unknown; preventDefault(): void };
+      if (!nav.cancelable || nav.destination?.sameDocument || nav.downloadRequest != null || !nav.destination?.url) return;
+      try {
+        const to = new URL(nav.destination.url);
+        if (to.origin !== location.origin && (to.protocol === 'http:' || to.protocol === 'https:')) {
+          nav.preventDefault();
+          sendToHost({ type: 'open-url', frameId, url: to.href });
+        }
+      } catch {
+        // Ignore unparseable URLs.
+      }
+    });
+  }
 
   if (typeof MutationObserver === 'function') {
     const titleObserver = new MutationObserver(() => checkMeta(false));

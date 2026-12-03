@@ -578,6 +578,8 @@ export async function displayCall(
         return d.places(args[0]);
       case 'openTasks':
         return d.openTasks(args[0]);
+      case 'openBrowser':
+        return d.openBrowser(args[0]);
       case 'openNotepad':
         return await d.openNotepad(args[0], args[1]);
       case 'keyboard':

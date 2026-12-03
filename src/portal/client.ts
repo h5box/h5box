@@ -282,9 +282,14 @@ export function requestCapture(request: CaptureRequest, reply: MessagePort): voi
   else reply.postMessage({ type: 'error', code: 'EIO', message: 'the portal service worker is not running here' } satisfies CaptureReply);
 }
 
+export interface BrowserTabRegistration {
+  readonly ready: Promise<void>;
+  unregister(): void;
+}
+
 /**
  * Registers a browser or automation tab with this origin's portal service worker so its responses inject the page
- * agent (and relax CSP when `auto` is true) and stream Network.* events to `onNet`. Returns an unregister function.
+ * agent (and relax CSP when `auto` is true) and stream Network.* events to `onNet`.
  */
 export function registerBrowserTab(
   tabId: string,
@@ -292,25 +297,45 @@ export function registerBrowserTab(
   auto: boolean,
   onNet?: (ev: PortalNetEvent) => void,
   agentHash?: string,
-): () => void {
-  const active = (): ServiceWorker | null => portalWorker?.registration.active ?? (globalThis as { navigator?: Navigator }).navigator?.serviceWorker?.controller ?? null;
+): BrowserTabRegistration {
+  const swContainer = (globalThis as { navigator?: Navigator }).navigator?.serviceWorker;
+  let resolvedWorker: ServiceWorker | null = portalWorker?.registration.active ?? swContainer?.controller ?? null;
   let port: MessagePort | null = null;
-  const attach = (): void => {
-    const worker = active();
-    if (!worker) return;
-    port?.close();
-    const ch = onNet ? new MessageChannel() : null;
-    port = ch?.port1 ?? null;
-    if (port && onNet) port.onmessage = (ev: MessageEvent) => onNet(ev.data as PortalNetEvent);
-    const msg: BrowserTabRegister = { type: BROWSER_TAB_REGISTER, op: 'add', tabId, box, auto, ...(agentHash ? { agentHash } : {}) };
-    if (ch) worker.postMessage(msg, [ch.port2]);
-    else worker.postMessage(msg);
-  };
-  attach();
-  return () => {
-    port?.close();
-    port = null;
-    active()?.postMessage({ type: BROWSER_TAB_REGISTER, op: 'remove', tabId } satisfies BrowserTabRegister);
+  let unregistered = false;
+  const ready = (async (): Promise<void> => {
+    if (!resolvedWorker && typeof swContainer?.getRegistration === 'function') {
+      resolvedWorker = (await swContainer.getRegistration('/'))?.active ?? null;
+    }
+    if (unregistered || !resolvedWorker) return;
+    await new Promise<void>((resolveReady) => {
+      const ch = new MessageChannel();
+      port = ch.port1;
+      const timer = setTimeout(resolveReady, 500);
+      port.onmessage = (ev: MessageEvent) => {
+        const data = ev.data as PortalNetEvent | { type: 'registered' } | null;
+        if (data?.type === 'registered') {
+          clearTimeout(timer);
+          resolveReady();
+          return;
+        }
+        if (data && onNet) onNet(data);
+      };
+      const msg: BrowserTabRegister = { type: BROWSER_TAB_REGISTER, op: 'add', tabId, box, auto, ...(agentHash ? { agentHash } : {}) };
+      resolvedWorker!.postMessage(msg, [ch.port2]);
+    });
+  })();
+  return {
+    ready,
+    unregister() {
+      unregistered = true;
+      port?.close();
+      port = null;
+      (resolvedWorker ?? portalWorker?.registration.active ?? swContainer?.controller)?.postMessage({
+        type: BROWSER_TAB_REGISTER,
+        op: 'remove',
+        tabId,
+      } satisfies BrowserTabRegister);
+    },
   };
 }
 

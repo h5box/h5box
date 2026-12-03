@@ -91,6 +91,8 @@ export interface ScreenWindow {
   notepad?: { path: string };
   /** The desktop's file chooser (docs/desktop.md 选择框), asked `picker`, which it draws in its element (files/picker.ts): no surfaces. */
   picker?: PickOptions;
+  /** The desktop's browser application (docs/browser.md), which it draws in its element (browser.ts): no surfaces. */
+  browser?: true;
   /**
    * It is modal over window `owner` (null: over none): kept above it, no button of its own in the taskbar, no minimize or
    * maximize. `flash` counts the presses on the owner that brought it forward instead (its title bar flashes at each).

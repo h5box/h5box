@@ -394,7 +394,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await clickIn(p, note.x, note.y);
     await until(p, 'no window has the keyboard', async () => (await focusOf(p)).every(([, f]) => !f));
     s = await shows(p, frame, "the desktop's icon chosen", (x) => x.desk.find((i) => i.name === 'note.txt').selected);
-    assert.deepEqual(s.desk.map((i) => i.name), ['This PC', 'Recycle Bin', 'folder', 'note.txt', 'Term'], 'the system icons, the folder, then the file and the launcher by name');
+    assert.deepEqual(s.desk.map((i) => i.name), ['This PC', 'Recycle Bin', 'Browser', 'folder', 'note.txt', 'Term'], 'the system icons, the folder, then the file and the launcher by name');
     await until(p, 'the program heard the keyboard leave', async () => (await told(p)).slice(marks).includes('leave'));
     await press(p, 'ArrowDown');
     s = await shows(p, frame, "the desktop's next icon by the arrow", (x) => x.desk.find((i) => i.name === 'Term').selected);
@@ -504,7 +504,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     const fid = await call(p, 'openFiles', '/root/docs');
     await call(p, 'update', fid, { x: 420, y: 90, width: 640, height: 480 });
     // (Drawn where it was put: what is pressed and dropped on below goes by where its parts are.)
-    let s = await shows(p, frame, 'the file window drawn', (x) => x.windows[0]?.rows.length === 4 && x.desk.length === 5 && x.windows[0].rect[0] === 420 && x.windows[0].rect[2] === 640);
+    let s = await shows(p, frame, 'the file window drawn', (x) => x.windows[0]?.rows.length === 4 && x.desk.length === 6 && x.windows[0].rect[0] === 420 && x.windows[0].rect[2] === 640);
     const real = browserName === 'chromium';
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-shell-drop-'));
     fs.mkdirSync(path.join(dir, 'album', 'deep', 'empty'), { recursive: true });
@@ -1107,16 +1107,16 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await call(p, 'update', fid, { x: 420, y: 60, width: 660, height: 520 });
     const DESK = { x: 250, y: 540 };
     const icon = (x, name) => x.desk.find((i) => i.name === name);
-    let s = await shows(p, frame, 'the desktop and a window on its directory, where it was put', (x) => x.windows[0]?.rows.length === 3 && x.desk.length === 6 && x.windows[0].side.length === 6 && x.windows[0].rect[0] === 420 && x.windows[0].rect[2] === 660);
+    let s = await shows(p, frame, 'the desktop and a window on its directory, where it was put', (x) => x.windows[0]?.rows.length === 3 && x.desk.length === 7 && x.windows[0].side.length === 6 && x.windows[0].rect[0] === 420 && x.windows[0].rect[2] === 660);
 
     // 1. The same items: what ~/Desktop has, the launcher as its application, each by the same picture; the mount is a place of both.
-    assert.deepEqual(s.desk.map((i) => i.name), ['This PC', 'Recycle Bin', 'usb', 'folder', 'note.txt', 'Term'], 'the system icons, the storage the embedder mounted, then what ~/Desktop has');
+    assert.deepEqual(s.desk.map((i) => i.name), ['This PC', 'Recycle Bin', 'Browser', 'usb', 'folder', 'note.txt', 'Term'], 'the system icons, the storage the embedder mounted, then what ~/Desktop has');
     assert.deepEqual(rowsOf(s), ['folder', 'note.txt', 'Term'], 'the window on ~/Desktop shows the same');
     for (const n of rowsOf(s)) assert.equal(row(s, n).icon, icon(s, n).icon, `${n}: the same picture in both`);
     assert.deepEqual(s.windows[0].side.map((b) => [b.name, b.on]), [['Home', false], ['Desktop', true], ['Recycle Bin', false], ['This PC', false], ['File system', false], ['usb', false]]);
     assert.equal(row(s, 'Term').cells[1], 'Shortcut');
-    // Down the first column from the top left, as a desktop's icons are.
-    assert.ok(s.desk.every((i, k) => i.x === s.desk[0].x && (k === 0 || i.y > s.desk[k - 1].y)), 'one column, from the top');
+    // Down each column from the top left, as a desktop's icons are (7 icons wrap the 7th to column 2 on a 640 px desktop).
+    assert.ok(s.desk.every((i, k) => k === 0 || (i.x === s.desk[k - 1].x && i.y > s.desk[k - 1].y) || (i.x > s.desk[k - 1].x && i.y === s.desk[0].y)), 'column by column, from the top');
 
     // 2. The same presses: a double press on the launcher starts its program, from the window as from the desktop.
     for (const [where, at] of [['the window', row(s, 'Term')], ['the desktop', icon(s, 'Term')]]) {
@@ -1292,7 +1292,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     const kinds = await p.evaluate(() => window.box.readDirectory('/root/Desktop'));
     const folders = new Set(kinds.filter((e) => e.type === 'directory').map((e) => e.name));
     const byName = new Intl.Collator('en-US', { numeric: true, sensitivity: 'base' });
-    assert.deepEqual([...rowsOf(s)].sort(), s.desk.filter((i) => !['usb', 'Recycle Bin', 'This PC'].includes(i.name)).map((i) => i.name).sort(), 'the same items');
+    assert.deepEqual([...rowsOf(s)].sort(), s.desk.filter((i) => !['usb', 'Recycle Bin', 'This PC', 'Browser'].includes(i.name)).map((i) => i.name).sort(), 'the same items');
     assert.deepEqual(rowsOf(s), [...rowsOf(s)].sort((a, b) => folders.has(b) - folders.has(a) || byName.compare(a, b)), 'the window: by name, folders first');
     assert.deepEqual(s.desk.map((i) => i.name), [...s.desk].sort((a, b) => Math.round(a.x) - Math.round(b.x) || a.y - b.y).map((i) => i.name), 'the desktop: by where they are');
     await p.evaluate(() => window.box.exec('mkdir -p /root/Desktop/made /root/Desktop/up/mid/low && touch /root/Desktop/made.log'));
@@ -1325,11 +1325,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, frame, 'the place gone', (x) => !icon(x, 'usb') && !x.windows[0].side.some((b) => b.name === 'usb'), 5000);
 
     // 8. No file explorer of its own on the taskbar or in the launcher (the file windows open from the desktop: This PC,
-    // a folder; and by openFiles()): the launcher's menu is the task manager, then the applications.
+    // a folder; and by openFiles()): the launcher's menu is the task manager, browser, then the applications.
     assert.deepEqual(s.own, ['launcher', 'f-tray', 'show'], 'nothing pinned on the taskbar (show desktop at its end)');
     await click(p, s.launcher);
     s = await shows(p, frame, "the launcher's menu", (x) => x.launcherMenu.length > 0);
-    assert.deepEqual(s.launcherMenu.map((m) => m.text), ['Task Manager', 'Sheets', 'Term'], 'the task manager, then the applications in the menus');
+    assert.deepEqual(s.launcherMenu.map((m) => m.text), ['Task Manager', 'Browser', 'Sheets', 'Term'], 'the task manager, browser, then the applications in the menus');
     await p.keyboard.press('Escape');
     await shows(p, frame, "the launcher's menu closed", (x) => x.launcherMenu.length === 0);
     assert.deepEqual((await state(p, frame)).violations, [], "nothing the document's policy stopped");
@@ -1549,9 +1549,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     let s = await shows(p, frame, 'the desktop full', (x) => / more$/.test(x.desk.at(-1)?.name ?? '') && x.desk.some((i) => i.name === 'n000.txt'), 30000);
     const [, , dw, dh] = s.deskRect;
     const room = Math.floor((dw - 20 + 4) / (90 + 4)) * Math.floor((dh - 20 + 4) / (94 + 4));
-    // In ~/Desktop: those, a folder, a file, a launcher; on the desktop, This PC and the Recycle Bin too.
+    // In ~/Desktop: those, a folder, a file, a launcher; on the desktop, This PC, the Recycle Bin, and the Browser too.
     const all = MANY + 3;
-    assert.deepEqual([s.desk.length, s.desk[0].name, s.desk.at(-1).name], [room, 'This PC', `${all + 2 - (room - 1)} more`]);
+    assert.deepEqual([s.desk.length, s.desk[0].name, s.desk.at(-1).name], [room, 'This PC', `${all + 3 - (room - 1)} more`]);
     assert.ok(s.desk[0].x === s.desk[1].x && s.desk[0].y < s.desk[1].y && s.desk.at(-1).x > s.desk[0].x, 'column by column');
     assert.ok(s.desk.every((i) => i.x > 0 && i.x < dw && i.y > 0 && i.y < dh), 'every icon within the desktop');
     // The most rows the page has at any one time in a file window, from now on.

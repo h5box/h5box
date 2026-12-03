@@ -54,4 +54,5 @@ export type AgentToHost =
   | { type: 'child-attached'; frameId: string; parentFrameId: string; url: string; name: string; loaderId: string }
   | { type: 'child-detached'; frameId: string }
   | { type: 'unloading'; frameId: string }
+  | { type: 'open-url'; frameId: string; url: string }
   | { type: 'captureRgba-res'; id: number; rgba?: Uint8Array; width?: number; height?: number; error?: string };

@@ -73,7 +73,7 @@ function targets(outdir, entry) {
     // audio.js: the document's side of the sound (src/audio/page.ts, docs/audio.md), loaded when a program first plays.
     {
       ...common,
-      entryPoints: { ...entry, lite: 'src/lite/box.ts', screen: 'src/display/page.ts', shell: 'src/display/shell.ts', desktop: 'src/display/desktop.ts', 'desktop.files': 'src/display/files/window.ts', 'desktop.tasks': 'src/display/tasks.ts', 'desktop.notepad': 'src/display/notepad.ts', webwin: 'src/display/webwin.ts', audio: 'src/audio/page.ts' },
+      entryPoints: { ...entry, lite: 'src/lite/box.ts', screen: 'src/display/page.ts', shell: 'src/display/shell.ts', desktop: 'src/display/desktop.ts', 'desktop.files': 'src/display/files/window.ts', 'desktop.tasks': 'src/display/tasks.ts', 'desktop.notepad': 'src/display/notepad.ts', 'desktop.browser': 'src/display/browser.ts', 'browser.host': 'src/browser/host.ts', webwin: 'src/display/webwin.ts', audio: 'src/audio/page.ts' },
       outdir,
       format: 'esm',
       plugins: [agentDesktop],

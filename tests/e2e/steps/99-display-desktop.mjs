@@ -197,11 +197,11 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     const t0 = await start(p, frame, { desktop: { lang: 'zh-CN' } });
     // Playwright's Firefox cannot reach into a cross-origin frame at all: there the page's pixels and box.display say it.
     if (!screenOf(p, frame)) return unreachable(p, label);
-    // Drawn: the system icons (This PC first, then the Recycle Bin), the two launchers of /etc/skel/Desktop, with their pictures, by name; nothing selected yet.
-    let s = await until(p, frame, (x) => x.icons.length === 4 && x.icons.every((i) => i.natural > 0) && x.timings?.drawn, 'the desktop drawn');
-    assert.deepEqual(s.icons.map((i) => i.name), ['此电脑', '回收站', '终端', 'SDL3 演示']);
-    assert.deepEqual(s.icons.map((i) => i.src), ['data:image/svg+xml,%3C', 'data:image/svg+xml,%3C', 'data:image/png;base64,', 'data:image/svg+xml;bas']);
-    assert.deepEqual(s.icons.map((i) => i.tab), [0, -1, -1, -1]);
+    // Drawn: the system icons (This PC, Recycle Bin, Browser), the two launchers of /etc/skel/Desktop, with their pictures, by name; nothing selected yet.
+    let s = await until(p, frame, (x) => x.icons.length === 5 && x.icons.every((i) => i.natural > 0) && x.timings?.drawn, 'the desktop drawn');
+    assert.deepEqual(s.icons.map((i) => i.name), ['此电脑', '回收站', '浏览器', '终端', 'SDL3 演示']);
+    assert.deepEqual(s.icons.map((i) => i.src), ['data:image/svg+xml,%3C', 'data:image/svg+xml,%3C', 'data:image/svg+xml,%3C', 'data:image/png;base64,', 'data:image/svg+xml;bas']);
+    assert.deepEqual(s.icons.map((i) => i.tab), [0, -1, -1, -1, -1]);
     assert.equal(s.desk, '桌面');
     assert.deepEqual(s.panel.label, '任务栏');
     assert.equal(s.panel.height, 40);
@@ -219,7 +219,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     if (frame) await screenOf(p, frame).evaluate(watchLaunching);
     else await p.evaluate(watchLaunching);
     const t1 = performance.now();
-    if (input) await p.mouse.dblclick(s.icons[2].x, s.icons[2].y);
+    if (input) await p.mouse.dblclick(s.icons[3].x, s.icons[3].y);
     else await p.evaluate(() => window.box.display.launch('/root/Desktop/foot.desktop'));
     // A launcher on the desktop that is the application's own entry: its window is the application's, titled in the desktop's language.
     const foot = await windowOf(p, 'foot.desktop', '终端 from the desktop');
@@ -237,8 +237,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     if (input) {
       await clickIn(p, s.launcher.x, s.launcher.y);
       s = await until(p, frame, (x) => x.menu && !x.menu.hidden, 'the launcher open');
-      // The desktop's own task manager first (no file explorer); then the applications by name, as the language sorts them.
-      const order = ['任务管理器', ...(await p.evaluate(() => ['终端', 'SDL3 演示', '马上退出'].sort(new Intl.Collator('zh-CN').compare)))];
+      // The desktop's own task manager and browser first; then the applications by name, as the language sorts them.
+      const order = ['任务管理器', '浏览器', ...(await p.evaluate(() => ['终端', 'SDL3 演示', '马上退出'].sort(new Intl.Collator('zh-CN').compare)))];
       assert.deepEqual([s.menu.role, s.menu.items, s.launcher.expanded], ['menu', order, 'true']);
       assert.equal(s.focus, `button.:menuitem:${order[0]}`);
       await shot(p, `${label}-launcher`);
@@ -265,8 +265,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       s = await state(p, frame);
       assert.match(s.focus, /^button\.icon( selected)?:option:终端$/);
       await p.keyboard.press('ArrowDown');
-      s = await until(p, frame, (x) => x.icons[3].label === 'true' && /SDL3 演示$/.test(x.focus), 'the next icon selected');
-      assert.deepEqual(s.icons.map((i) => i.tab), [-1, -1, -1, 0]);
+      s = await until(p, frame, (x) => x.icons[4].label === 'true' && /SDL3 演示$/.test(x.focus), 'the next icon selected');
+      assert.deepEqual(s.icons.map((i) => i.tab), [-1, -1, -1, -1, 0]);
       await p.keyboard.press('Enter');
       await windowOf(p, 'sdl3-demo.desktop', 'another sdl3-demo, from the keyboard', [sdl.id]);
     } else skip(`desktop (${label}): the launcher and the keys`, "Playwright's Firefox delivers no input into a cross-origin iframe");
@@ -288,8 +288,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     };
     // On a clean English desktop (no extra launcher or toast): double-click Terminal and verify its title & taskbar button.
     if (!frame && input) {
-      const en = await until(p, frame, (x) => x.icons.length === 4 && x.icons.every((i) => i.natural > 0) && x.timings?.drawn, 'English desktop drawn');
-      assert.deepEqual(en.icons.map((i) => i.name), ['This PC', 'Recycle Bin', 'SDL3 Demo', 'Terminal']);
+      const en = await until(p, frame, (x) => x.icons.length === 5 && x.icons.every((i) => i.natural > 0) && x.timings?.drawn, 'English desktop drawn');
+      assert.deepEqual(en.icons.map((i) => i.name), ['This PC', 'Recycle Bin', 'Browser', 'SDL3 Demo', 'Terminal']);
       await dblclickIcon('Terminal');
       const term = await windowOf(p, 'foot.desktop', 'Terminal on English desktop');
       assert.equal(term.title, 'Terminal');
@@ -406,13 +406,13 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       // The embedder's options: the launcher's programs and their order, a word, a taller taskbar (the display leaves it free).
       const options = { desktop: { lang: 'en', apps: ['quits.desktop', 'nothing.desktop', 'markup.desktop', 'foot.desktop'], strings: { launcher: 'Programs' }, style: { '--h5box-taskbar-height': '48px', '--h5box-accent': '#ff8800' } } };
       await p.evaluate((o) => window.box.display.attach(window.g.container(900, 600), o), options);
-      let s = await until(p, false, (x) => x.launcher?.label === 'Programs' && x.icons.length === 4, 'the desktop with options');
-      assert.deepEqual(s.icons.map((i) => i.name), ['This PC', 'Recycle Bin', 'SDL3 Demo', 'Terminal']);
+      let s = await until(p, false, (x) => x.launcher?.label === 'Programs' && x.icons.length === 5, 'the desktop with options');
+      assert.deepEqual(s.icons.map((i) => i.name), ['This PC', 'Recycle Bin', 'Browser', 'SDL3 Demo', 'Terminal']);
       assert.equal(s.panel.height, 48);
       await clickIn(p, s.launcher.x, s.launcher.y);
       s = await until(p, false, (x) => x.menu && !x.menu.hidden, 'the launcher open');
       // Listed though NoDisplay (the embedder named it); its name as text, no element of it.
-      assert.deepEqual([s.menu.items, s.markup], [['Task Manager', 'Quits', MARKUP, 'Terminal'], 0]);
+      assert.deepEqual([s.menu.items, s.markup], [['Task Manager', 'Browser', 'Quits', MARKUP, 'Terminal'], 0]);
       await p.keyboard.press('Escape');
       // And so in the word that it quit, with its stderr.
       await p.evaluate(() => window.box.display.launch('markup.desktop'));
@@ -437,9 +437,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       const p = await open({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 2 });
       if ((await p.evaluate(() => devicePixelRatio)) !== 2) return skip('desktop at DPR 2', `devicePixelRatio is ${await p.evaluate(() => devicePixelRatio)} in this browser's page`);
       await start(p, false, { desktop: { lang: 'en' } });
-      const s = await until(p, false, (x) => x.icons.length === 4 && x.icons.every((i) => i.natural > 0) && x.timings?.drawn, 'the desktop drawn');
+      const s = await until(p, false, (x) => x.icons.length === 5 && x.icons.every((i) => i.natural > 0) && x.timings?.drawn, 'the desktop drawn');
       // foot has a 48x48 PNG and an SVG: 96 pixels asked for, the SVG.
-      assert.deepEqual(s.icons.map((i) => [i.name, i.src]), [['This PC', 'data:image/svg+xml,%3C'], ['Recycle Bin', 'data:image/svg+xml,%3C'], ['SDL3 Demo', 'data:image/svg+xml;bas'], ['Terminal', 'data:image/svg+xml;bas']]);
+      assert.deepEqual(s.icons.map((i) => [i.name, i.src]), [['This PC', 'data:image/svg+xml,%3C'], ['Recycle Bin', 'data:image/svg+xml,%3C'], ['Browser', 'data:image/svg+xml,%3C'], ['SDL3 Demo', 'data:image/svg+xml;bas'], ['Terminal', 'data:image/svg+xml;bas']]);
       assert.deepEqual([s.launcher.label, s.desk], ['Applications', 'Desktop']);
       if (shots && browserName !== 'firefox') {
         await clickIn(p, s.launcher.x, s.launcher.y);

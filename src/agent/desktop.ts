@@ -218,7 +218,7 @@ export class Desktop {
    */
   private describe(w: WindowInfo, v: ScreenView): string {
     const kind = 'kind' in w ? w.kind : undefined;
-    const what = kind === 'web' ? 'web window' : kind === 'files' ? 'File Explorer window' : kind === 'tasks' ? 'Task Manager window' : kind === 'notepad' ? 'Notepad window' : kind === 'picker' ? 'File chooser window' : 'window';
+    const what = kind === 'web' ? 'web window' : kind === 'files' ? 'File Explorer window' : kind === 'tasks' ? 'Task Manager window' : kind === 'notepad' ? 'Notepad window' : kind === 'picker' ? 'File chooser window' : kind === 'browser' ? 'Browser window' : 'window';
     const shows =
       kind === 'files'
         ? ` (the desktop's built-in File Explorer, showing ${w.path ? JSON.stringify(w.path) : "This PC, an overview of the box's storage"}; a blank block in screenshots)`
@@ -228,7 +228,9 @@ export class Desktop {
             ? ` (the desktop's built-in Notepad, for the user, editing ${JSON.stringify(w.path ?? '')}; what it shows may not be saved yet; a blank block in screenshots)`
             : kind === 'picker'
               ? " (the desktop's built-in file chooser, for the user: it asks which files to open or where to save; a blank block in screenshots)"
-              : '';
+              : kind === 'browser'
+                ? " (the desktop's built-in Browser, showing pages of the box's own servers)"
+                : '';
     return `${what} ${w.id} ${JSON.stringify(w.title)}${w.appId ? ` (${PLAIN_ID.test(w.appId) ? w.appId : JSON.stringify(w.appId)})` : ''}${shows}: ${this.place(w, v)}${w.focused ? ', has the keyboard' : ''}`;
   }
 

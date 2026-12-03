@@ -541,6 +541,10 @@ export class H5Box {
   portalUrl: ((port: number) => string) | null = null;
   /** What capturePortal() goes by: where the portals are (null: not enabled), and their policy in force. */
   private portals: { base: string | null; policy: string | null } = { base: null, policy: null };
+  /** @internal Whether box.enablePortals() has succeeded for this box. */
+  portalsEnabled(): boolean {
+    return this.portals.base !== null;
+  }
   /** Default environment for run(); merged under the caller's variables. */
   env: Record<string, string> = { ...DEFAULT_ENV };
 

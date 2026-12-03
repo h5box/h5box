@@ -8,6 +8,7 @@
 // quit before it showed one, that a directory shown changed, that the mounts did. What the box gives it is shown as
 // text (textContent) and as images (data: URLs in <img>), never as markup.
 
+import type { BrowserHostApi } from '../browser/host.ts';
 import type { AppIcon, AppInfo } from './apps.ts';
 import { FOLDER, NO_ICON } from './files/icons.ts';
 import type { Item, Listing } from './files/model.ts';
@@ -113,6 +114,8 @@ export interface DesktopHost {
   pressing(): boolean;
   /** The display's last layout is older than the page's last word of where the keyboard is (FromPage keyboard, its seq). */
   behind(): boolean;
+  /** Lazily loads the Page Host (browser.host.js) when the browser window opens. */
+  browserHost?: () => Promise<BrowserHostApi>;
 }
 
 export interface Desktop {
@@ -135,6 +138,8 @@ export interface Desktop {
   over(ev: Event): boolean;
   /** The keyboard where the display has it, among the desktop's own views and the screen (now that the screen's buttons are up). */
   keyboard(): void;
+  /** Captures a desktop-drawn window's DOM content (browser) as RGBA pixels for display.screenshot()/capture(). */
+  captureWindow(id: number, width: number, height: number): Promise<Uint8Array | null>;
   /**
    * A drag from the system at `ev`: null where it is on nothing of the desktop's own (the screen's: a program's window);
    * else the element of the desktop's that takes files dropped there (null: none does, nothing is dropped).
@@ -163,7 +168,9 @@ const TASKS_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://
 
 const NOTEPAD_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="4" y="2.5" width="16" height="19" rx="2" fill="#f4f6fa"/><rect x="4" y="2.5" width="16" height="4" rx="2" fill="#3b8fe0"/><path d="M7.5 10h9M7.5 13h9M7.5 16h6" stroke="#8a94a6" stroke-width="1.4" stroke-linecap="round"/><path d="M15.5 20.5l5-5 1.6 1.6-5 5h-1.6z" fill="#f2b233"/></svg>')}`;
 
-/** A window the desktop draws itself in the element the screen made for it (a file window, the task manager, a notepad). */
+const BROWSER_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="#2f6fd6"/><path d="M12 2.5a13 13 0 0 1 0 19 13 13 0 0 1 0-19M3 9h18M3 15h18" fill="none" stroke="#eaf2ff" stroke-width="1.5"/></svg>')}`;
+
+/** A window the desktop draws itself in the element the screen made for it (a file window, the task manager, a notepad, the browser). */
 interface OwnWindow {
   readonly el: HTMLElement;
   layout(w: ScreenWindow, whole: boolean): void;
@@ -171,10 +178,11 @@ interface OwnWindow {
   detaching?(): void;
   /** Asked to close (ToPage closing): a notepad's, which asks its user first where it has changes not saved. */
   closing?(): void;
+  capture?(width: number, height: number): Promise<Uint8Array | null>;
   remove(): void;
 }
 /** Whether the desktop draws window `w` itself (ScreenWindow's flag of each such kind). */
-const drawn = (w: ScreenWindow | undefined): boolean => !!(w?.files || w?.tasks || w?.notepad || w?.picker);
+const drawn = (w: ScreenWindow | undefined): boolean => !!(w?.files || w?.tasks || w?.notepad || w?.picker || w?.browser);
 
 const STYLE = `
 .screen { background: var(--h5box-desktop-background, radial-gradient(85% 70% at 16% 10%, #3f7fdc 0%, transparent 62%), radial-gradient(70% 62% at 90% 92%, #5b41c4 0%, transparent 58%),
@@ -398,7 +406,14 @@ export function createDesktop(h: DesktopHost): Desktop {
     // The launchers the registry has read and the listing has not (yet): as themselves.
     const rest = apps.filter((a) => a.desktop && !have.has(a.id)).map((a): Item => ({ path: a.id, name: a.name, dir: false, app: a }));
     const mounts = fs.places().filter((p) => p.kind === 'mount' && p.path !== HOME).map((p): Item => ({ path: p.path, name: p.name, dir: true, place: p }));
-    deskView.show(fs.sort([...fs.system(), ...mounts, ...listed, ...rest]));
+    deskView.show(fs.sort([...fs.system(), browserIcon, ...mounts, ...listed, ...rest]));
+  };
+  const browserName = /^zh\b/i.test(lang) ? '浏览器' : 'Browser';
+  const browserIcon: Item = {
+    path: '\0browser',
+    name: browserName,
+    dir: false,
+    system: { id: 'browser', name: browserName, path: '\0browser', drop: false, icon: BROWSER_ICON, open: () => void openBrowser(), menu: () => [{ label: fs.words.open, strong: true, run: () => void openBrowser() }] },
   };
   /** Ends the watch of ~/Desktop, which starts once the display is attached (attached()): its files are a desktop's to ask for. */
   let offDesk = (): void => {};
@@ -433,8 +448,8 @@ export function createDesktop(h: DesktopHost): Desktop {
     const key = JSON.stringify([app?.id, name, w.info.kind, files]);
     if (b.dataset.key !== key) {
       b.dataset.key = key;
-      // The task manager's own picture; a file window's is above.
-      b.replaceChildren(files ? picture(files, TASK_ICON) : w.tasks || w.notepad ? picture(w.tasks ? TASKS_ICON : NOTEPAD_ICON, TASK_ICON) : img(app?.id, TASK_ICON), span(name));
+      // The task manager's, notepad's or browser's own picture; a file window's is above.
+      b.replaceChildren(files ? picture(files, TASK_ICON) : w.tasks || w.notepad || w.browser ? picture(w.tasks ? TASKS_ICON : w.browser ? BROWSER_ICON : NOTEPAD_ICON, TASK_ICON) : img(app?.id, TASK_ICON), span(name));
     }
     b.title = title === name ? name : `${name} — ${title}`;
     // A web window whose content is loading shows as starting, as a program does until its window comes.
@@ -486,6 +501,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     fs.menu(
       [
         { label: tasks.taskManager, picture: picture(TASKS_ICON, MENU_ICON), run: () => void openTasks() },
+        { label: browserName, picture: picture(BROWSER_ICON, MENU_ICON), run: () => void openBrowser() },
         null,
         ...(list.length ? list.map((a) => ({ label: a.name, title: a.comment ?? a.genericName ?? a.name, picture: img(a.id, MENU_ICON), run: () => launch(a.id) })) : [{ label: words.empty, disabled: true }]),
       ],
@@ -611,6 +627,7 @@ export function createDesktop(h: DesktopHost): Desktop {
   };
   const loadTasks = fs.script<typeof import('./tasks.ts')>('desktop.tasks.js', (m) => m.TASKS_STYLE);
   const loadNotepad = fs.script<typeof import('./notepad.ts')>('desktop.notepad.js', (m) => m.NOTEPAD_STYLE);
+  const loadBrowser = fs.script<typeof import('./browser.ts')>('desktop.browser.js', (m) => m.BROWSER_STYLE);
   // Another kind: its flag in drawn(), a line here, its entry (as openTasks()); the display's side in display.ts (kindOf).
   const kinds = {
     // A file window: a view with what a window has around it (files/window.ts, desktop.files.js).
@@ -626,6 +643,8 @@ export function createDesktop(h: DesktopHost): Desktop {
     notepad: ownKind('the notepad', loadNotepad, (m, w, box, whole) => m.createNotepad({ shell: fs, box, window: w, whole, send: h.send, call: h.call, windows: () => windows, activate: (id = w.id) => claim(id) })),
     // A file chooser (files/picker.ts, desktop.files.js).
     picker: ownKind('the file chooser', load, (m, w, box, whole) => m.createPicker({ shell: fs, box, window: w, whole, send: h.send, activate: () => claim(w.id) })),
+    // The desktop browser (browser.ts, desktop.browser.js).
+    browser: ownKind('the browser', loadBrowser, (m, w, box, whole) => m.createBrowserWindow({ shell: fs, box, window: w, whole, send: h.send, activate: () => claim(w.id), getBrowserHost: h.browserHost })),
   };
   /**
    * Where the keyboard is, as the desktop last told the display (a press on the desktop, in a window of its own, a Tab into
@@ -656,7 +675,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     const whole = Number.isInteger(h.scale());
     const seen = new Set<number>();
     for (const w of windows) {
-      const make = w.files ? kinds.files : w.tasks ? kinds.tasks : w.notepad ? kinds.notepad : w.picker ? kinds.picker : null;
+      const make = w.files ? kinds.files : w.tasks ? kinds.tasks : w.notepad ? kinds.notepad : w.picker ? kinds.picker : w.browser ? kinds.browser : null;
       const box = make && h.box(w.id);
       if (!make || !box) continue;
       seen.add(w.id);
@@ -735,6 +754,14 @@ export function createDesktop(h: DesktopHost): Desktop {
     );
   }
 
+  function openBrowser(): Promise<boolean> {
+    h.focus();
+    return (h.call('openBrowser', browserName) as Promise<number>).then(
+      (id) => (wins.get(id)?.focus(), true),
+      (err: Error) => (fs.openFailed(err), false),
+    );
+  }
+
   // --- the notepad (docs/desktop.md 记事本): a window a file, from a text file's double press, Enter or menu ---
   /** Opens text file `path` in a notepad (raises the one on it): too many windows of the desktop's own said so, as for the others. */
   function openNotepad(path: string): Promise<boolean> {
@@ -808,6 +835,7 @@ export function createDesktop(h: DesktopHost): Desktop {
       for (const w of wins.values()) w.detaching?.();
     },
     keyboard,
+    captureWindow: (id, width, height) => wins.get(id)?.capture?.(width, height) ?? Promise.resolve(null),
     dropAt(ev) {
       const path = ev.composedPath();
       return path.includes(desk) || [...wins.values()].some((w) => path.includes(w.el)) ? { zone: fs.dropZone(ev) } : null;

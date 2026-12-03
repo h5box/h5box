@@ -370,7 +370,9 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
  * Element.moveBefore(): where a browser has none, only an iframe already in the container (FrameOptions.parent)
  * can be shown there.
  */
-function frameScreens(iframe: HTMLIFrameElement, watchKeys: (on: boolean) => void, ask: (request: Omit<Extract<FrameRequest, { type: 'display' }>, 'type' | 'id'>) => Promise<Extract<FrameReply, { type: 'display' }>>): ScreenHost {
+type FrameDisplayAsk = FrameRequest extends infer R ? (R extends { type: 'display' } ? Omit<R, 'type' | 'id'> : never) : never;
+
+function frameScreens(iframe: HTMLIFrameElement, watchKeys: (on: boolean) => void, ask: (request: FrameDisplayAsk) => Promise<Extract<FrameReply, { type: 'display' }>>): ScreenHost {
   let shown = false;
   const answer = async (request: Parameters<typeof ask>[0]): Promise<Extract<FrameReply, { type: 'display' }>> => {
     const reply = await ask(request);
@@ -421,6 +423,27 @@ function frameScreens(iframe: HTMLIFrameElement, watchKeys: (on: boolean) => voi
       } finally {
         hide();
       }
+    },
+    async composite(capture) {
+      if (!shown) return null;
+      try {
+        const r = await answer({ op: 'composite', capture });
+        return r.png instanceof Uint8Array && r.png.byteLength >= 8 ? r.png : null;
+      } catch {
+        return null;
+      }
+    },
+    async captureWindow(window, options) {
+      if (!shown) return null;
+      try {
+        const r = await answer({ op: 'captureWindow', window, maxSide: options?.maxSide, maxPixels: options?.maxPixels });
+        if (r.png instanceof Uint8Array && r.png.byteLength >= 8 && Number.isInteger(r.width) && (r.width as number) > 0 && Number.isInteger(r.height) && (r.height as number) > 0) {
+          return { png: r.png, width: r.width as number, height: r.height as number };
+        }
+      } catch {
+        return null;
+      }
+      return null;
     },
     // The iframe goes with the box.
     remove() {},

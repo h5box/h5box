@@ -32,6 +32,7 @@ import { workerScriptUrl } from '../shared/worker-script.ts';
 import type { Screen, WordClock } from '../display/page.ts';
 import type { GpuStart } from '../gpu/protocol.ts';
 import { playAudio } from '../api/audio.ts'; // sound
+import { serveBrowser } from '../api/browser.ts';
 import { PageModules, preloadModules, screenModules } from '../api/display-load.ts';
 import { frameSameSite } from './site.ts';
 import { FRAME_HELLO, fetchSources, framePolicy, type FrameBoot, type FrameReply, type FrameRequest, type FrameStart } from './protocol.ts';
@@ -120,7 +121,7 @@ function askForDisplay(modules: string[]): { modules: PageModules; painter: Prom
 let ahead: ReturnType<typeof askForDisplay> | null = null;
 
 /** The display shown in this page (box.display.attach()): it fills the page, which fills the iframe. */
-async function showDisplay(kernel: FrameKernel, options: Extract<FrameRequest, { type: 'display' }>['options'], keyboard: (is: 'away' | 'taken', seq?: number) => void): Promise<Screen> {
+async function showDisplay(kernel: FrameKernel, options: Extract<FrameRequest, { type: 'display'; op: 'attach' | 'detach' }>['options'], keyboard: (is: 'away' | 'taken', seq?: number) => void, browserHost?: () => Promise<import('../browser/host.ts').BrowserHostApi>): Promise<Screen> {
   // The scripts and the painter's source are asked for together; attachScreen() then finds them there.
   const asked = ahead ?? askForDisplay(screenModules(options));
   ahead = null;
@@ -128,7 +129,7 @@ async function showDisplay(kernel: FrameKernel, options: Extract<FrameRequest, {
   document.documentElement.style.height = '100%';
   Object.assign(document.body.style, { margin: '0', height: '100%', overflow: 'hidden' });
   const painter = async (): Promise<Worker> => startWorker(painterUrl, await asked.painter, 'h5box-display');
-  return attachScreen(document.body, (op, ...args) => kernel.call('display', op, ...args), painter, options, keyboard);
+  return attachScreen(document.body, (op, ...args) => kernel.call('display', op, ...args), painter, options, keyboard, browserHost);
 }
 
 async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): Promise<void> {
@@ -145,7 +146,7 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
   const [kernelSource, processSource] = await scripts;
   const worker = startWorker(kernelUrl, kernelSource, 'h5box-kernel');
   // It calls the kernel as FrameKernel: the kernel worker serves this page those calls and no other (kernel/frame-gate.ts).
-  const link: FrameKernel & Pick<WorkerLink, 'ready' | 'onGpu' | 'onAudio' | 'fail'> = new WorkerLink(worker, null, () => worker.terminate());
+  const link: FrameKernel & Pick<WorkerLink, 'ready' | 'onGpu' | 'onAudio' | 'onBrowser' | 'fail'> = new WorkerLink(worker, null, () => worker.terminate());
   link.ready.catch(() => {}); // the embedder hears of it
   // GPU workers for the processes that draw with OpenGL ES (src/gpu): from blob: URLs, as the others.
   link.onGpu = (port) =>
@@ -155,8 +156,17 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
     );
   // Sound plays in this document (audio.js, audio.worklet.js next to this page): the embedder's gestures do not reach it.
   playAudio(link, new URL('.', location.href)); // sound
+  let activeBoxId: string | null = null;
+  const browser = serveBrowser(link, new URL('.', location.href), {
+    boxId: () => activeBoxId,
+    inFrame: true,
+    canOpenLinks: () => ({ ok: true }),
+    allowLink: async () => ({ allowed: true }),
+    openBrowserWindow: (title) => link.call('display', 'openBrowser', title) as Promise<number>,
+  });
   const tell = (reply: FrameReply): void => control.postMessage(reply);
   worker.onerror = (ev: ErrorEvent) => {
+    browser.close();
     link.fail(ev.message);
     tell({ type: 'failed', message: ev.message });
   };
@@ -185,7 +195,10 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
       ? Promise.reject(new Error(`EINVAL: csp ${bad}`))
       : servePortals(link, box, serviceWorkerUrl, req.csp, (csp) => tell({ type: 'replaced', box, csp }), isolatePortals);
     serving.then(
-      (csp) => tell({ type: 'done', id: req.id, ...(csp === null ? {} : { csp }), worker: true, ...(workerCaptures() ? { capture: true as const } : {}) }),
+      (csp) => {
+        activeBoxId = box;
+        tell({ type: 'done', id: req.id, ...(csp === null ? {} : { csp }), worker: true, ...(workerCaptures() ? { capture: true as const } : {}) });
+      },
       (err) => {
         const { message, errno } = serializeError(err);
         tell({ type: 'done', id: req.id, error: message, errno });
@@ -202,8 +215,16 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
         await s?.detach();
         return { type: 'display', id: req.id };
       }
+      if (req.op === 'composite') {
+        const png = screen ? await screen.composite(req.capture) : null;
+        return { type: 'display', id: req.id, ...(png ? { png } : {}) };
+      }
+      if (req.op === 'captureWindow') {
+        const got = screen ? await screen.captureWindow(req.window, { maxSide: req.maxSide, maxPixels: req.maxPixels }) : null;
+        return { type: 'display', id: req.id, ...(got ?? {}) };
+      }
       // Attached already: the kernel says EBUSY.
-      screen = await showDisplay(link, req.options, (is, seq) => tell({ type: 'keyboard', is, ...(seq === undefined ? {} : { seq }) }));
+      screen = await showDisplay(link, req.options, (is, seq) => tell({ type: 'keyboard', is, ...(seq === undefined ? {} : { seq }) }), browser.getHost);
       return { type: 'display', id: req.id, info: screen.info };
     } catch (err) {
       const errno = (err as { errno?: unknown })?.errno;

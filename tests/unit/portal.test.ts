@@ -631,8 +631,8 @@ describe("portals: the embedder's Content-Security-Policy (PortalOptions.csp)", 
     assert.equal(webwin.headers.get('content-security-policy'), `${STRICT_EMBEDDER}, default-src 'self'; script-src 'self'; worker-src 'none'`);
 
     // Registered user tab (.tab): gets portal.agent.js, but CSP is NOT relaxed.
-    const unregUser = registerBrowserTab('u1', 'b1', false, undefined, HASH);
-    await o.tick();
+    const userTab = registerBrowserTab('u1', 'b1', false, undefined, HASH);
+    await userTab.ready;
     const userRes = handled(await o.request('/__portal__/.tab/u1/b1/8080/', { mode: 'navigate', resultingClientId: 'udoc' }));
     assert.equal(userRes.status, 200);
     assert.ok(userRes.text.includes(AGENT_SCRIPT));
@@ -641,13 +641,13 @@ describe("portals: the embedder's Content-Security-Policy (PortalOptions.csp)", 
     assert.equal(userRes.headers.get('content-security-policy'), `${STRICT_EMBEDDER}, default-src 'self'; script-src 'self'; worker-src 'none'`);
     // A user tab cannot escalate itself to .auto.
     assert.equal(handled(await o.request('/__portal__/.auto/u1/b1/8080/', { mode: 'navigate' })).status, 404);
-    unregUser();
+    userTab.unregister();
     await o.tick();
 
     // Registered automation tab (.auto): gets portal.agent.js + integrity + relaxed script-src only (other directives intact) + Network events.
     const netEvents: PortalNetEvent[] = [];
-    const unregAuto = registerBrowserTab('a1', 'b1', true, (ev) => netEvents.push(ev), HASH);
-    await o.tick();
+    const autoTab = registerBrowserTab('a1', 'b1', true, (ev) => netEvents.push(ev), HASH);
+    await autoTab.ready;
     const autoRes = handled(await o.request('/__portal__/.auto/a1/b1/8080/', { mode: 'navigate', resultingClientId: 'adoc', destination: 'document' }));
     assert.equal(autoRes.status, 200);
     assert.ok(autoRes.text.includes(AGENT_SCRIPT));
@@ -686,7 +686,7 @@ describe("portals: the embedder's Content-Security-Policy (PortalOptions.csp)", 
     assert.equal(await o.request('/dist/portal.agent.js'), 'not handled');
 
     // After unregistering, the tab path is rejected again.
-    unregAuto();
+    autoTab.unregister();
     await o.tick();
     assert.equal(handled(await o.request('/__portal__/.auto/a1/b1/8080/', { mode: 'navigate' })).status, 404);
   });

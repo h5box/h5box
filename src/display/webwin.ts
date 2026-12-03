@@ -11,6 +11,16 @@
 // while the keyboard is away on the embedder's page (the class away, page.ts): a page that takes it then by itself
 // (focus() in it, autofocus) has it given back there, and the user's own press comes to the screen first.
 
+import {
+  CAPTURE_MARK,
+  CAPTURE_MARKED,
+  CAPTURE_REQUEST,
+  PORTAL_PREFIX,
+  portalAt,
+  type CaptureMark,
+  type CaptureReply,
+  type CaptureRequest,
+} from '../portal/protocol.ts';
 import type { DisplayCall } from './page.ts';
 import { framePart, type FromPage, type ScreenWindow } from './screen.ts';
 
@@ -51,6 +61,8 @@ export interface WebWindows {
   sync(): void;
   /** The keyboard where the last layout has it, now that the screen's buttons are up. */
   keyboard(): void;
+  /** Captures web window `id`'s DOM as straight RGBA (`width` x `height`), or null if unavailable. */
+  capture(id: number, width: number, height: number): Promise<Uint8Array | null>;
   remove(): void;
 }
 
@@ -313,6 +325,77 @@ export function createWebWindows(h: WebHost): WebWindows {
     },
     sync,
     keyboard,
+    async capture(id: number, width: number, height: number): Promise<Uint8Array | null> {
+      const s = shown.get(id);
+      const w = windows.find((x) => x.id === id);
+      const win = s?.frame.contentWindow;
+      const swContainer = view?.navigator?.serviceWorker;
+      if (!s || !w?.web || !win || !swContainer || width < 1 || height < 1) return null;
+      let parsed: ReturnType<typeof portalAt> = null;
+      try {
+        const u = new URL(w.web.url, doc.baseURI);
+        if (u.pathname.startsWith(PORTAL_PREFIX)) parsed = portalAt(u.pathname.slice(PORTAL_PREFIX.length));
+      } catch {
+        return null;
+      }
+      if (!parsed) return null;
+      const worker = swContainer.controller ?? (await swContainer.getRegistration('/'))?.active;
+      if (!worker) return null;
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      let mark = '';
+      for (const b of bytes) mark += b.toString(16).padStart(2, '0');
+      const marked = await new Promise<boolean>((resolve) => {
+        const done = (ok: boolean): void => {
+          clearTimeout(t);
+          view.removeEventListener('message', onMsg);
+          resolve(ok);
+        };
+        const onMsg = (ev: MessageEvent): void => {
+          const m = ev.data as CaptureMark | null;
+          if (ev.source === win && m?.type === CAPTURE_MARKED && m.mark === mark) done(true);
+        };
+        const t = setTimeout(() => done(false), 3000);
+        view.addEventListener('message', onMsg);
+        win.postMessage({ type: CAPTURE_MARK, mark } satisfies CaptureMark, doc.defaultView?.location.origin ?? '*');
+      });
+      if (!marked) return null;
+      const blob = await new Promise<Blob | null>((resolve) => {
+        const ch = new MessageChannel();
+        const done = (b: Blob | null): void => {
+          clearTimeout(t);
+          ch.port1.close();
+          resolve(b);
+        };
+        const t = setTimeout(() => done(null), 4000);
+        ch.port1.onmessage = (ev: MessageEvent) => {
+          const reply = ev.data as CaptureReply | null;
+          done(reply?.type === 'captured' ? reply.blob : null);
+        };
+        const req: CaptureRequest = {
+          type: CAPTURE_REQUEST,
+          box: parsed.portal.box,
+          port: parsed.portal.port,
+          mark,
+          settings: { fullPage: false, scale: 1, type: 'image/png', delayMs: 0 },
+        };
+        worker.postMessage(req, [ch.port2]);
+      });
+      if (!blob) return null;
+      const bmp = await createImageBitmap(blob);
+      try {
+        const canvas = doc.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        ctx.drawImage(bmp, 0, 0, width, height);
+        const data = ctx.getImageData(0, 0, width, height).data;
+        return new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
+      } finally {
+        bmp.close();
+      }
+    },
     remove() {
       h.shadow.removeEventListener('pointerdown', onPress as EventListener, true);
       h.screen.removeEventListener('focusout', onFocusOut);

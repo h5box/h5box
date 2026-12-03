@@ -7,8 +7,9 @@
 
 import { openFrame, type FrameOptions } from './api/frame.ts';
 import { H5Box, mountImageOver, type PortalHost } from './api/h5box.ts';
-import { pageScreens, type ScreenHost } from './api/display.ts';
+import { browserLinkPolicy, pageScreens, type ScreenHost } from './api/display.ts';
 import { playAudio } from './api/audio.ts'; // sound
+import { serveBrowser } from './api/browser.ts';
 import { servePageFetch, type FetchHandlers } from './api/fetchnet.ts';
 import { noSharedMemory, sharedMemoryMissing } from './api/isolation.ts';
 import { liteWorker } from './api/lite-worker.ts';
@@ -414,6 +415,7 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
   let screens: ScreenHost;
   /** Per image: what the page read of it already (a box in a frame reads its images there). */
   let firsts: (Promise<ImageFirst | null> | null)[] = [];
+  let boxRef: H5Box | null = null;
   if (options.frame) {
     const frame = typeof options.frame === 'object' && 'url' in options.frame ? options.frame : { url: options.frame };
     const connect = (frame.connect ?? []).map((u) => new URL(String(u), location.href).href);
@@ -428,7 +430,14 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
     // A script that did not load is a plain Event: the boot then says which script it was. One that ran and threw is an ErrorEvent.
     worker.onerror = (ev: Event) =>
       link.fail(ev instanceof ErrorEvent ? ev.message || 'it threw an error with no message' : `could not load ${script.href}`);
-    screens = pageScreens(link, base, options.preload);
+    const browser = serveBrowser(link, base, {
+      boxId: () => (boxRef?.portalsEnabled() ? boxRef.id : null),
+      inFrame: false,
+      canOpenLinks: () => (boxRef ? browserLinkPolicy(boxRef.display).canOpenLinks() : { ok: false, reason: 'box is not ready' }),
+      allowLink: (url, port) => (boxRef ? browserLinkPolicy(boxRef.display).allowLink(url, port) : Promise.resolve({ allowed: false, reason: 'box is not ready' })),
+      openBrowserWindow: (title) => link.call<number>('display', 'openBrowser', title),
+    });
+    screens = pageScreens(link, base, options.preload, browser.getHost, () => browser.close());
     playAudio(link, base); // sound
   }
   const onRequest = options.network?.onRequest;
@@ -450,7 +459,7 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
     const layer = { image: snapshot, sha256: null };
     return start({ ...own, rootfs: undefined, snapshot: undefined, fallback: undefined }, [...sources, layer]) as Promise<H5Box>;
   };
-  const box = new H5Box(link, portals, cloneOf, !!options.audit, screens);
+  const box = (boxRef = new H5Box(link, portals, cloneOf, !!options.audit, screens));
   try {
     for (const [i, { image, sha256 }] of images.entries()) await mountImageOver(link, image, sha256, await firsts[i]);
     // --- host commands (begin) ---

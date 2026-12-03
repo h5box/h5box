@@ -1,5 +1,6 @@
 // The box's display as the embedder drives it (docs/display.md): box.display.
 
+import type { BrowserHostApi } from '../browser/host.ts';
 import type { AppIcon, AppInfo, AppsOptions, IconOptions, LaunchOptions } from '../display/apps.ts';
 import type { DesktopOptions, DesktopStrings } from '../display/desktop.ts';
 import type { Capture, DisplayInfo, DisplayOptions, FileAnswer, FileAsk, InputEvent, InputOptions, Operator, PickAnswer, PickFilter, PickKind, PickOptions, WebAsk, WindowChange, WindowInfo, WindowState } from '../display/index.ts';
@@ -40,6 +41,10 @@ export type WebLink = { type: 'Link'; url: string; app: string; port: number };
 export interface ScreenHost {
   attach(container: Element, options: ScreenOptions): Promise<DisplayInfo>;
   detach(): Promise<void>;
+  /** Composites visible web and browser windows' DOM screenshots onto a display capture PNG (null if unchanged). */
+  composite?(capture: Capture): Promise<Uint8Array | null>;
+  /** Captures a single web or browser window's DOM as PNG (null if unavailable). */
+  captureWindow?(window: WindowInfo, options?: { maxSide?: number; maxPixels?: number }): Promise<{ png: Uint8Array; width: number; height: number } | null>;
   /** The box is gone: what is on the page goes, without a word to the box. */
   remove(): void;
   /** Whether the screen is in this page's document (not in the box's frame). */
@@ -57,7 +62,7 @@ function apiError(err: unknown): unknown {
  * scripts are, when first attached, and starts its painter from display.worker.js there. The kernel's processes
  * that draw with OpenGL ES get their GPU workers (gpu.worker.js there, src/gpu) from this page too, attached or not.
  */
-export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | 'desktop'): ScreenHost {
+export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | 'desktop', browserHost?: () => Promise<BrowserHostApi>, onRemove?: () => void): ScreenHost {
   let screen: Screen | null = null;
   let busy = false;
   // BootOptions.preload: the first attach() finds its scripts and painter asked for already.
@@ -90,7 +95,7 @@ export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | '
         ahead = null;
         const { attachScreen } = await load.modules.with(screenModules(options));
         const own = load;
-        screen = await attachScreen(container, (op, ...args) => link.call('display', op, ...args), () => own.takeWorker(), options);
+        screen = await attachScreen(container, (op, ...args) => link.call('display', op, ...args), () => own.takeWorker(), options, undefined, browserHost);
         return screen.info;
       } catch (err) {
         load?.discard();
@@ -104,6 +109,12 @@ export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | '
       screen = null;
       await s?.detach();
     },
+    composite(capture) {
+      return screen ? screen.composite(capture).catch(() => null) : Promise.resolve(null);
+    },
+    captureWindow(window, options) {
+      return screen ? screen.captureWindow(window, options).catch(() => null) : Promise.resolve(null);
+    },
     remove() {
       screen?.remove();
       screen = null;
@@ -111,8 +122,26 @@ export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | '
       ahead = null;
       for (const w of gpus) w.terminate();
       gpus.clear();
+      onRemove?.();
     },
   };
+}
+
+interface BrowserLinkPolicy {
+  canOpenLinks(): { ok: boolean; reason?: string };
+  allowLink(url: string, port: number): Promise<{ allowed: boolean; reason?: string }>;
+}
+
+const browserPolicies = new WeakMap<BoxDisplay, BrowserLinkPolicy>();
+
+/** @internal Accesses BoxDisplay's web.links policy for the in-box browser Page Host. */
+export function browserLinkPolicy(display: BoxDisplay): BrowserLinkPolicy {
+  return (
+    browserPolicies.get(display) ?? {
+      canOpenLinks: () => ({ ok: false, reason: 'no page is attached to this box' }),
+      allowLink: async () => ({ allowed: false, reason: 'no page is attached to this box' }),
+    }
+  );
 }
 
 export class BoxDisplay {
@@ -174,7 +203,8 @@ export class BoxDisplay {
   }
 
   /** A PNG of the output, or of one window (`window`: its id). */
-  screenshot(options: { window?: number } = {}): Promise<Uint8Array> {
+  async screenshot(options: { window?: number } = {}): Promise<Uint8Array> {
+    if (this.shown && this.screens?.composite) return (await this.capture(options)).png;
     return this.call('screenshot', options);
   }
 
@@ -183,8 +213,37 @@ export class BoxDisplay {
    * `maxSide` pixels a side and `maxPixels` pixels if larger, with the output and the windows as they were when it
    * was drawn: what its pixels are on the output (`area`). An agent's coordinates on it are worked out from these.
    */
-  capture(options: { window?: number; region?: { x: number; y: number; width: number; height: number }; maxSide?: number; maxPixels?: number } = {}): Promise<Capture> {
-    return this.call('capture', options);
+  async capture(options: { window?: number; region?: { x: number; y: number; width: number; height: number }; maxSide?: number; maxPixels?: number } = {}): Promise<Capture> {
+    if (options.window !== undefined) {
+      try {
+        return await this.call<Capture>('capture', options);
+      } catch (err) {
+        if ((err as { errno?: unknown })?.errno === E.OPNOTSUPP && this.shown && this.screens?.captureWindow) {
+          const [windows, info] = await Promise.all([this.windows(), this.info()]);
+          const w = windows.find((x) => x.id === options.window);
+          if (w && (w.kind === 'web' || w.kind === 'browser') && w.width > 0 && w.height > 0) {
+            const got = await this.screens.captureWindow(w, { maxSide: options.maxSide, maxPixels: options.maxPixels });
+            if (got) {
+              return {
+                png: got.png,
+                width: got.width,
+                height: got.height,
+                area: { x: w.x, y: w.y, width: w.width, height: w.height },
+                output: { width: info.width, height: info.height, scale: info.scale },
+                windows,
+              };
+            }
+          }
+        }
+        throw err;
+      }
+    }
+    const c = await this.call<Capture>('capture', options);
+    if (this.shown && this.screens?.composite && c.windows.some((w) => w.state !== 'minimized' && (w.kind === 'web' || w.kind === 'browser'))) {
+      const png = await this.screens.composite(c);
+      if (png) return { ...c, png };
+    }
+    return c;
   }
 
   /**
@@ -392,6 +451,34 @@ export class BoxDisplay {
       .catch((err: unknown) => ({ error: String((err as Error)?.message ?? err), errno: (err as { errno?: number })?.errno ?? E.ACCES }))
       .then((reply) => this.link?.call('display', 'webAnswer', ask.ask, reply).catch(() => {}));
   }
+
+  /** @internal */
+  private readonly _browserPolicy = browserPolicies.set(this, {
+    canOpenLinks: (): { ok: boolean; reason?: string } => {
+      if (!this.screens) return { ok: false, reason: 'no page is attached to this box' };
+      if (!this.screens.here) return { ok: true };
+      if (this.shown?.links) return { ok: true };
+      return { ok: false, reason: "the screen is in this page, where box pages open only if attach(el, { web: { links } }) lets them" };
+    },
+    allowLink: async (url: string, port: number): Promise<{ allowed: boolean; reason?: string }> => {
+      const screens = this.screens;
+      if (!screens) return { allowed: false, reason: 'no page is attached to this box' };
+      let c: unknown;
+      do await (c = this.changing);
+      while (c !== this.changing);
+      const links = this.shown?.links;
+      if (!links) {
+        if (!screens.here) return { allowed: true };
+        return { allowed: false, reason: "the screen is in this page, where box pages open only if attach(el, { web: { links } }) lets them" };
+      }
+      try {
+        const yes = (await links({ type: 'Link', url, app: 'h5box-browser', port })) === true;
+        return yes ? { allowed: true } : { allowed: false, reason: "attach()'s web.links does not let this address open" };
+      } catch (err) {
+        return { allowed: false, reason: String((err as Error)?.message ?? err) };
+      }
+    },
+  });
 
   /**
    * Answers the file choosers the box's programs ask for through the session bus's portal (docs/display.md 会话总线与

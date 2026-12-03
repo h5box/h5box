@@ -10,12 +10,14 @@
 // user's gesture lasts.
 
 import type { FrameDisplayOp } from '../api/link.ts';
+import type { BrowserHostApi } from '../browser/host.ts';
 import { agentMark, noticeText, type AgentMark } from './agent-mark.ts';
 import type { Operator } from './arbiter.ts';
 import type { Desktop, DesktopOptions } from './desktop.ts';
-import type { DisplayInfo, InputEvent } from './display.ts';
+import type { Capture, DisplayInfo, InputEvent, WindowInfo } from './display.ts';
 import { KEY_CODES } from './keys.ts';
 import { listenDrops, type PageDrops } from './page-drop.ts';
+import { fitWithin } from './pixels.ts';
 import { SCALE_STEPS, scaleOf, span, toPixels, type FromPage, type ScreenCursor, type ScreenField, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPage, type ToPainterFromPage } from './screen.ts';
 import type { Shell, WindowOps } from './shell.ts';
 import { ScreenWake } from './wake.ts';
@@ -64,6 +66,10 @@ export interface Screen {
    * page, or from it into the frame (a page of the box's took it if the screen did not since: `taken`, attachScreen()).
    */
   keyboardTo(to: 'page' | 'frame', seq?: number, clock?: WordClock): void;
+  /** Composites visible web and browser windows' DOM screenshots onto a display capture PNG (null if unchanged). */
+  composite(capture: Capture): Promise<Uint8Array | null>;
+  /** Captures a single web or browser window's DOM as PNG, respecting maxSide/maxPixels (null if unavailable). */
+  captureWindow(window: WindowInfo, options?: { maxSide?: number; maxPixels?: number }): Promise<{ png: Uint8Array; width: number; height: number } | null>;
   /** Takes the screen off the page and the display back to no page. */
   detach(): Promise<void>;
   /** Takes the screen off the page, without telling the display (the box is gone). */
@@ -157,14 +163,14 @@ const pastes = (ev: KeyboardEvent): boolean => ((ev.ctrlKey || ev.metaKey) && ev
  * page of the box's took it by itself (`taken`: back to the embedder's element); without it, the page the screen is in
  * is the embedder's.
  */
-export async function attachScreen(container: Element, call: DisplayCall, painter: () => Worker | Promise<Worker>, options: ScreenOptions = {}, embedder?: (is: 'away' | 'taken', seq?: number) => void): Promise<Screen> {
+export async function attachScreen(container: Element, call: DisplayCall, painter: () => Worker | Promise<Worker>, options: ScreenOptions = {}, embedder?: (is: 'away' | 'taken', seq?: number) => void, browserHost?: () => Promise<BrowserHostApi>): Promise<Screen> {
   const scale = options.scale === undefined ? undefined : scaleOf(options.scale);
   if (scale === null) throw failure(EINVAL, `EINVAL: scale: not a number from 1 to 4 in 120ths: ${String(options.scale)}`);
   const desktop = options.desktop === true ? {} : options.desktop || null;
   if (desktop !== null && (typeof desktop !== 'object' || options.shell === false)) {
     throw failure(EINVAL, `EINVAL: desktop: ${options.shell === false ? "it is the default shell's, which shell: false leaves out" : 'not true, false or an object'}`);
   }
-  const screen = new PageScreen(container, call, scale, options.clipboard !== false, options.drop !== false, options.agent, embedder);
+  const screen = new PageScreen(container, call, scale, options.clipboard !== false, options.drop !== false, options.agent, embedder, browserHost);
   try {
     if (options.shell !== false) await screen.withShell();
     if (desktop) await screen.withDesktop(desktop);
@@ -443,9 +449,11 @@ class PageScreen implements Screen {
    */
   private readonly owned = new WeakSet<EventTarget>();
   private kept: HTMLElement | null = null;
+  private readonly browserHost: (() => Promise<BrowserHostApi>) | undefined;
 
-  constructor(container: Element, call: DisplayCall, scale: number | undefined, clipboard: boolean, drop: boolean, agent: ScreenOptions['agent'], embedder?: (is: 'away' | 'taken', seq?: number) => void) {
+  constructor(container: Element, call: DisplayCall, scale: number | undefined, clipboard: boolean, drop: boolean, agent: ScreenOptions['agent'], embedder?: (is: 'away' | 'taken', seq?: number) => void, browserHost?: () => Promise<BrowserHostApi>) {
     this.inFrame = embedder !== undefined;
+    this.browserHost = browserHost;
     this.call = call;
     this.agent = agent;
     this.fixedScale = scale;
@@ -504,6 +512,7 @@ class PageScreen implements Screen {
       away: () => this.kb.away,
       pressing: () => this.buttons.size > 0,
       behind: () => this.heard < this.said,
+      browserHost: this.browserHost,
     }));
     this.shadow.adoptedStyleSheets = [...this.shadow.adoptedStyleSheets, desktop.sheet];
     this.metrics = { ...this.metrics!, panel: desktop.panel(), left: desktop.left() };
@@ -548,6 +557,129 @@ class PageScreen implements Screen {
     this.info = (await this.call('attach', init)) as DisplayInfo;
     this.desktop?.attached();
     this.listen();
+  }
+
+  /** Captures a web or browser window's DOM as straight RGBA pixels (`width` x `height`), or null if unavailable. */
+  private async snapRgba(window: number, width: number, height: number): Promise<Uint8Array | null> {
+    if (this.gone || width <= 0 || height <= 0) return null;
+    try {
+      const w = this.windows.find((x) => x.id === window);
+      if (w?.browser && this.desktop) return await this.desktop.captureWindow(window, width, height);
+      if (w?.web && this.webwin && !(this.webwin instanceof Promise)) return await this.webwin.capture(window, width, height);
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  /** Encodes an HTMLCanvasElement as PNG bytes. */
+  private canvasPng(canvas: HTMLCanvasElement): Promise<Uint8Array | null> {
+    return new Promise((resolve) => {
+      canvas.toBlob((blob) => {
+        if (!blob) return resolve(null);
+        blob.arrayBuffer().then(
+          (buf) => resolve(new Uint8Array(buf)),
+          () => resolve(null),
+        );
+      }, 'image/png');
+    });
+  }
+
+  /** Composites visible web and browser windows' DOM screenshots onto a display capture PNG (null if unchanged). */
+  async composite(c: Capture): Promise<Uint8Array | null> {
+    if (this.gone || c.width <= 0 || c.height <= 0 || c.area.width <= 0 || c.area.height <= 0) return null;
+    const targets = c.windows
+      .map((w, idx) => ({ w, idx }))
+      .filter(({ w }) =>
+        w.state !== 'minimized' &&
+        (w.kind === 'web' || w.kind === 'browser') &&
+        w.width > 0 && w.height > 0 &&
+        w.x + w.width > c.area.x && w.x < c.area.x + c.area.width &&
+        w.y + w.height > c.area.y && w.y < c.area.y + c.area.height);
+    if (!targets.length) return null;
+    const snaps = await Promise.all(targets.map(async (t) => ({ ...t, rgba: await this.snapRgba(t.w.id, t.w.width, t.w.height) })));
+    const ready = snaps.filter((s): s is typeof s & { rgba: Uint8Array } => s.rgba !== null && s.rgba.byteLength === s.w.width * s.w.height * 4);
+    if (!ready.length || this.gone) return null;
+    const bitmap = await createImageBitmap(new Blob([new Uint8Array(c.png)], { type: 'image/png' }));
+    const canvas = document.createElement('canvas');
+    canvas.width = c.width;
+    canvas.height = c.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      bitmap.close();
+      return null;
+    }
+    ctx.drawImage(bitmap, 0, 0, c.width, c.height);
+    bitmap.close();
+    const img = ctx.getImageData(0, 0, c.width, c.height);
+    const dst = img.data;
+    const sx = c.width / c.area.width;
+    const sy = c.height / c.area.height;
+    for (const { w, idx, rgba } of ready) {
+      const ix0 = Math.max(0, Math.floor((w.x - c.area.x) * sx));
+      const iy0 = Math.max(0, Math.floor((w.y - c.area.y) * sy));
+      const ix1 = Math.min(c.width, Math.ceil((w.x + w.width - c.area.x) * sx));
+      const iy1 = Math.min(c.height, Math.ceil((w.y + w.height - c.area.y) * sy));
+      const above = c.windows
+        .slice(idx + 1)
+        .filter((u) => u.state !== 'minimized' && u.width > 0 && u.height > 0)
+        .map((u) => [
+          Math.floor((u.x - c.area.x) * sx),
+          Math.floor((u.y - c.area.y) * sy),
+          Math.ceil((u.x + u.width - c.area.x) * sx),
+          Math.ceil((u.y + u.height - c.area.y) * sy),
+        ] as const);
+      for (let iy = iy0; iy < iy1; iy++) {
+        const srcY = Math.min(w.height - 1, Math.max(0, Math.floor(iy / sy + c.area.y - w.y)));
+        for (let ix = ix0; ix < ix1; ix++) {
+          const d = (iy * c.width + ix) * 4;
+          let covered = false;
+          for (const [ax0, ay0, ax1, ay1] of above) {
+            if (ix >= ax0 && ix < ax1 && iy >= ay0 && iy < ay1) {
+              if (Math.abs(dst[d] - 0x3c) > 2 || Math.abs(dst[d + 1] - 0x44) > 2 || Math.abs(dst[d + 2] - 0x52) > 2) {
+                covered = true;
+                break;
+              }
+            }
+          }
+          if (covered) continue;
+          const srcX = Math.min(w.width - 1, Math.max(0, Math.floor(ix / sx + c.area.x - w.x)));
+          const s = (srcY * w.width + srcX) * 4;
+          dst[d] = rgba[s];
+          dst[d + 1] = rgba[s + 1];
+          dst[d + 2] = rgba[s + 2];
+          dst[d + 3] = 255;
+        }
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return this.canvasPng(canvas);
+  }
+
+  /** Captures a single web or browser window's DOM as PNG, scaled to maxSide/maxPixels if set. */
+  async captureWindow(w: WindowInfo, options: { maxSide?: number; maxPixels?: number } = {}): Promise<{ png: Uint8Array; width: number; height: number } | null> {
+    const rgba = await this.snapRgba(w.id, w.width, w.height);
+    if (!rgba || rgba.byteLength !== w.width * w.height * 4) return null;
+    const src = document.createElement('canvas');
+    src.width = w.width;
+    src.height = w.height;
+    const sctx = src.getContext('2d');
+    if (!sctx) return null;
+    const img = sctx.createImageData(w.width, w.height);
+    img.data.set(rgba);
+    sctx.putImageData(img, 0, 0);
+    const [width, height] = fitWithin(w.width, w.height, options.maxSide ?? Infinity, options.maxPixels ?? Infinity);
+    let outCanvas = src;
+    if (width !== w.width || height !== w.height) {
+      outCanvas = document.createElement('canvas');
+      outCanvas.width = width;
+      outCanvas.height = height;
+      const octx = outCanvas.getContext('2d');
+      if (!octx) return null;
+      octx.drawImage(src, 0, 0, width, height);
+    }
+    const png = await this.canvasPng(outCanvas);
+    return png ? { png, width, height } : null;
   }
 
   /** Who operates the seat: while an agent does, its mark and notice (unless the embedder turned them off). */

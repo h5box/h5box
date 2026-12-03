@@ -629,7 +629,9 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     const request = event.data as ConnectRequest | PolicyQuery | CaptureRequest | BrowserTabRegister | null;
     if (request?.type === BROWSER_TAB_REGISTER) {
       if (request.op === 'add') {
-        registeredTabs.set(request.tabId, { box: request.box, auto: request.auto === true, port: event.ports[0] ?? null, agentHash: request.agentHash });
+        const tabPort = event.ports[0] ?? null;
+        registeredTabs.set(request.tabId, { box: request.box, auto: request.auto === true, port: tabPort, agentHash: request.agentHash });
+        tabPort?.postMessage({ type: 'registered' });
       } else if (request.op === 'remove') {
         const prev = registeredTabs.get(request.tabId);
         prev?.port?.close();

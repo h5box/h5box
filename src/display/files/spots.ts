@@ -21,7 +21,7 @@ export type Cell = [number, number];
 export type Spots = Map<string, Cell>;
 
 /** The file's groups: what a key starts with in each, what a key of it is (a name of ~/Desktop; a system icon's id; an absolute path), its most bytes. */
-const GROUPS = [['files', '', /^(?!\.\.?$)[^/\0]+$/, 255], ['system', '\0', /^(computer|trash)$/, 255], ['places', '', /^\//, 4096]] as const;
+const GROUPS = [['files', '', /^(?!\.\.?$)[^/\0]+$/, 255], ['system', '\0', /^(computer|trash|browser)$/, 255], ['places', '', /^\//, 4096]] as const;
 
 /** What an item of the desktop is known by in the file: a file of ~/Desktop by its name, a system icon by its id, a place by its path. */
 export const keyOf = (i: Item): string => (i.system ? `\0${i.system.id}` : i.path.startsWith(`${DESKTOP}/`) ? i.path.slice(DESKTOP.length + 1) : i.path);
