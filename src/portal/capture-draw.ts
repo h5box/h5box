@@ -69,6 +69,14 @@ function area(settings: CaptureSettings): { x: number; y: number; width: number;
   if (view.width < 1 || view.height < 1) {
     throw new Error(`EINVAL: the document has no viewport to draw (${view.width} x ${view.height} CSS pixels): the iframe it is in is not displayed, or has no size`);
   }
+  if (settings.clip) {
+    return {
+      x: Math.max(0, settings.clip.x),
+      y: Math.max(0, settings.clip.y),
+      width: Math.max(1, settings.clip.width),
+      height: Math.max(1, settings.clip.height),
+    };
+  }
   if (!settings.fullPage) return { x: scrollX, y: scrollY, ...view };
   const root = document.documentElement;
   const s = settings.scale;

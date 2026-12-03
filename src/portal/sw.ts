@@ -31,7 +31,11 @@
 // The same URL says whether the documents get a Document-Isolation-Policy
 // (PORTAL_ISOLATION): the worker's, never the server's.
 
+import { relaxAutomationCsp } from '../shared/browser.ts';
 import {
+  AGENT_ATTRIBUTE,
+  AGENT_SCRIPT,
+  BROWSER_TAB_REGISTER,
   CAPTURE_MARK_PATTERN,
   CAPTURE_QUERY,
   CAPTURE_REQUEST,
@@ -42,10 +46,12 @@ import {
   POLICY_QUERY,
   PORTAL_ISOLATION,
   PORTAL_PREFIX,
+  ROUTE_ATTRIBUTE,
   SHIM_ATTRIBUTE,
   portalAt,
   portalName,
   portalWorkerPolicy,
+  type BrowserTabRegister,
   type CaptureOp,
   type CaptureQuery,
   type CaptureReply,
@@ -58,6 +64,7 @@ import {
   type Policy,
   type PolicyQuery,
   type Portal,
+  type PortalNetEvent,
 } from './protocol.ts';
 import { installCapture } from './capture.ts';
 import { installRouting } from './routing.ts';
@@ -73,13 +80,59 @@ const CLIENTS_CACHE = 'h5box-portal-clients';
 /** A remembered client that is gone is forgotten after this long (a new one is not there yet). */
 const CLIENT_GRACE_MS = 60000;
 
-type Target = Portal & { path: string };
+interface BrowserTabMeta {
+  tabId: string;
+  auto: boolean;
+  /** Route prefix below PORTAL_PREFIX, e.g. ".auto/<tabId>/<box>/<port>". */
+  route: string;
+  local?: 'blank' | 'blocked';
+}
+
+type Target = Portal & { path: string; browser?: BrowserTabMeta };
 
 const encoder = new TextEncoder();
 
 function parse(pathname: string, search: string): Target | null {
   const at = pathname.startsWith(PORTAL_PREFIX) ? portalAt(pathname.slice(PORTAL_PREFIX.length)) : null;
   return at && { ...at.portal, path: at.path + search };
+}
+
+/** Parses a browser/automation tab path: /__portal__/.(auto|tab)/<tabId>/<box>/<port|.blank|.blocked>/<path>. */
+function parseBrowserPath(pathname: string, search: string): { mode: '.auto' | '.tab'; tabId: string; box: string; port: number; path: string; local?: 'blank' | 'blocked' } | null {
+  if (!pathname.startsWith(PORTAL_PREFIX)) return null;
+  const m = /^(\.auto|\.tab)\/([^/]+)\/([^/]+)\/(\.blank|\.blocked|\d+)(\/.*)?$/.exec(pathname.slice(PORTAL_PREFIX.length));
+  if (!m) return null;
+  const mode = m[1] as '.auto' | '.tab';
+  const local = m[4] === '.blank' ? 'blank' : m[4] === '.blocked' ? 'blocked' : undefined;
+  return { mode, tabId: m[2], box: m[3], port: local ? 0 : Number(m[4]), path: (m[5] ?? '/') + search, local };
+}
+
+function resourceTypeOf(dest: string): string {
+  switch (dest) {
+    case 'document':
+    case 'iframe':
+    case 'frame':
+      return 'Document';
+    case 'script':
+    case 'worker':
+    case 'sharedworker':
+      return 'Script';
+    case 'style':
+      return 'Stylesheet';
+    case 'image':
+      return 'Image';
+    case 'font':
+      return 'Font';
+    case 'audio':
+    case 'video':
+      return 'Media';
+    default:
+      return dest ? 'Other' : 'Fetch';
+  }
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 /** The portal a name (portalName(): the shim's attribute, a remembered client) names. */
@@ -99,7 +152,8 @@ export function portalLocation(value: string, target: Target, origin: string): s
     return value;
   }
   if (url.origin !== server) return value;
-  return `${origin}${PORTAL_PREFIX}${portalName(target)}${url.pathname}${url.search}${url.hash}`;
+  const prefix = target.browser?.route ?? portalName(target);
+  return `${origin}${PORTAL_PREFIX}${prefix}${url.pathname}${url.search}${url.hash}`;
 }
 
 function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
@@ -127,7 +181,7 @@ export function shimPosition(bytes: Uint8Array, final: boolean): number {
  * Passes a response body through, inserting `shim` near the start of it when
  * given. `done` settles when the body has been read or cancelled.
  */
-export function relay(source: ReadableStream<Uint8Array>, shim: Uint8Array | null): { body: ReadableStream<Uint8Array>; done: Promise<void> } {
+export function relay(source: ReadableStream<Uint8Array>, shim: Uint8Array | null, onBytes?: (n: number) => void): { body: ReadableStream<Uint8Array>; done: Promise<void> } {
   const reader = source.getReader();
   let finished!: () => void;
   const done = new Promise<void>((resolve) => (finished = resolve));
@@ -151,6 +205,7 @@ export function relay(source: ReadableStream<Uint8Array>, shim: Uint8Array | nul
             finished();
             return;
           }
+          if (onBytes) onBytes(next.value.byteLength);
           if (!prolog) {
             controller.enqueue(next.value);
             return;
@@ -187,6 +242,36 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
   const shimSrc = script.pathname + script.search;
   /** The script that documents load to draw themselves (capture.ts): never routed to a box either. */
   const captureScript = new URL(CAPTURE_SCRIPT, script).pathname;
+  /** The page agent script loaded only in browser/automation tabs: never routed to a box either. */
+  const agentUrl = new URL(AGENT_SCRIPT + script.search, script);
+  const agentScript = agentUrl.pathname;
+  const agentSrc = agentUrl.pathname + agentUrl.search;
+  const captureSrc = new URL(CAPTURE_SCRIPT, script).pathname + script.search;
+  /** Registered browser/automation tabs (tabId -> registration + optional Network event port). */
+  const registeredTabs = new Map<string, { box: string; auto: boolean; port: MessagePort | null; agentHash?: string }>();
+  /** Browser/automation metadata per SW clientId (inherited by child iframes & subresources). */
+  const browserClients = new Map<string, BrowserTabMeta>();
+  let nextNetReq = 1;
+  let agentHashPromise: Promise<string | null> | null = null;
+  const getAgentHash = (override?: string): Promise<string | null> => {
+    if (override) return Promise.resolve(override);
+    return (agentHashPromise ??= (async () => {
+      try {
+        const res = await fetch(agentUrl.href);
+        if (!res.ok) {
+          agentHashPromise = null;
+          return null;
+        }
+        const digest = await crypto.subtle.digest('SHA-256', await res.arrayBuffer());
+        let bin = '';
+        for (const b of new Uint8Array(digest)) bin += String.fromCharCode(b);
+        return `sha256-${btoa(bin)}`;
+      } catch {
+        agentHashPromise = null;
+        return null;
+      }
+    })());
+  };
   /**
    * The policy of the portals from now on: that of the worker waiting to take this one's place, if one is (the latest
    * registration, one policy per origin), else this one's. Only the registration says either: a page of the box can
@@ -205,12 +290,17 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
    * server's own can only tighten it. Whether the document is isolated is the worker's to say, not the server's: a
    * page of the box that left it out could hold up the embedder's page (or the box's screen in a frame) with a loop.
    */
-  function boxResponse(body: BodyInit | null, init: { status: number; statusText?: string; headers: Iterable<[string, string]> }): Response {
+  function boxResponse(body: BodyInit | null, init: { status: number; statusText?: string; headers: Iterable<[string, string]>; relaxHash?: string | null }): Response {
     const headers = new Headers();
-    const { csp: policy, isolate } = latest();
+    const { csp: rawPolicy, isolate } = latest();
+    const relax = init.relaxHash ?? null;
+    const policy = rawPolicy && relax ? relaxAutomationCsp(rawPolicy, relax) : rawPolicy;
     if (policy) headers.append('Content-Security-Policy', policy);
     if (isolate) headers.append('Document-Isolation-Policy', PORTAL_ISOLATION);
-    for (const [name, value] of init.headers) if (!/^document-isolation-policy$/i.test(name)) headers.append(name, value);
+    for (const [name, value] of init.headers) {
+      if (/^document-isolation-policy$/i.test(name)) continue;
+      headers.append(name, relax && /^content-security-policy$/i.test(name) ? relaxAutomationCsp(value, relax) : value);
+    }
     return new Response(body, { status: init.status, statusText: init.statusText, headers });
   }
 
@@ -248,9 +338,12 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     restored = true;
   })();
 
-  async function remember(id: string, portal: Portal): Promise<void> {
+  async function remember(id: string, portal: Portal, browser?: BrowserTabMeta): Promise<void> {
     const name = portalName(portal);
-    portalClients.set(id, portalOf(name)!);
+    if (portal.port > 0) portalClients.set(id, portalOf(name)!);
+    if (browser) browserClients.set(id, browser);
+    else browserClients.delete(id);
+    if (portal.port <= 0) return;
     try {
       const cache = await sw.caches.open(CLIENTS_CACHE);
       await cache.put(keyOf(id), Response.json({ portal: name, at: Date.now() })); // wall clock: kept in the cache across the worker's restarts
@@ -308,18 +401,88 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
   }
 
   /** `csp`: the server's policies. One with a nonce, the embedder's first, lets the shim run with the same nonce. */
-  function shimTag(target: Target, csp: string | null): Uint8Array {
+  function shimTag(target: Target, csp: string | null, agentHash: string | null = null): Uint8Array {
     const nonce = /'nonce-([^']+)'/.exec(`${policyNow() ?? ''} ${csp ?? ''}`)?.[1];
-    const attrs = `src="${escapeAttribute(shimSrc)}" ${SHIM_ATTRIBUTE}="${escapeAttribute(portalName(target))}"`;
-    return encoder.encode(`<script ${attrs}${nonce ? ` nonce="${escapeAttribute(nonce)}"` : ''}></script>`);
+    const nonceAttr = nonce ? ` nonce="${escapeAttribute(nonce)}"` : '';
+    const routeAttr = target.browser && !target.browser.local ? ` ${ROUTE_ATTRIBUTE}="${escapeAttribute(target.browser.route)}"` : '';
+    let html = target.port > 0
+      ? `<script src="${escapeAttribute(shimSrc)}" ${SHIM_ATTRIBUTE}="${escapeAttribute(portalName(target))}"${routeAttr}${nonceAttr}></script>`
+      : '';
+    if (target.browser) {
+      const meta = JSON.stringify({
+        tabId: target.browser.tabId,
+        auto: target.browser.auto,
+        port: target.port,
+        local: target.browser.local ?? null,
+        captureSrc,
+      });
+      const integrity = agentHash ? ` integrity="${escapeAttribute(agentHash)}"` : '';
+      html += `<script src="${escapeAttribute(agentSrc)}" ${AGENT_ATTRIBUTE}="${escapeAttribute(meta)}"${integrity}${nonceAttr}></script>`;
+    }
+    return encoder.encode(html);
+  }
+
+  /** Serves synthetic local pages (/.blank, /.blocked) for browser/automation tabs without touching the box or network. */
+  async function serveLocal(target: Target): Promise<Response> {
+    const bt = target.browser!;
+    const reg = registeredTabs.get(bt.tabId);
+    const relaxHash = bt.auto ? await getAgentHash(reg?.agentHash) : null;
+    let doc: string;
+    if (bt.local === 'blank') {
+      doc = '<!doctype html><html><head><meta charset="utf-8"></head><body></body></html>';
+    } else {
+      const params = new URLSearchParams(target.path.includes('?') ? target.path.slice(target.path.indexOf('?') + 1) : '');
+      const blockedUrl = params.get('u') ?? '';
+      const reason = params.get('r') ?? 'Only http://localhost:<port> services inside the box can be opened.';
+      doc =
+        '<!doctype html><html><head><meta charset="utf-8"><title>Address blocked</title>' +
+        '<style>body{font:14px/1.6 system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#1f2328;background:#fff}' +
+        'h1{font-size:18px;margin:0 0 8px}code{background:#f3f4f6;padding:2px 6px;border-radius:4px;word-break:break-all}</style></head>' +
+        `<body><h1>Cannot open external address</h1><p><code>${escapeHtml(blockedUrl)}</code></p>` +
+        `<p>${escapeHtml(reason)}</p><p>The in-box browser only opens pages served by programs inside this box (<code>http://localhost:&lt;port&gt;</code>) and makes no outbound network requests.</p></body></html>`;
+    }
+    const tag = new TextDecoder().decode(shimTag(target, null, relaxHash));
+    const html = doc.replace('<!doctype html>', `<!doctype html>${tag}`);
+    return boxResponse(html, {
+      status: 200,
+      headers: [
+        ['Content-Type', 'text/html; charset=utf-8'],
+        ['Cross-Origin-Embedder-Policy', 'require-corp'],
+        ['Cross-Origin-Resource-Policy', 'cross-origin'],
+      ],
+      relaxHash,
+    });
   }
 
   async function forward(event: FetchEvent, target: Target): Promise<Response> {
+    if (target.browser?.local) return serveLocal(target);
     const request = event.request;
+    const bt = target.browser ?? (request.mode !== 'navigate' ? browserClients.get(event.clientId) : undefined);
+    const reg = bt ? registeredTabs.get(bt.tabId) : undefined;
+    const netPort = reg?.port ?? null;
+    const reqId = netPort ? `sw-${nextNetReq++}` : '';
+    const logicalUrl = `http://localhost:${target.port}${target.path}`;
+    if (netPort && bt) {
+      netPort.postMessage({
+        type: 'net-req',
+        tabId: bt.tabId,
+        requestId: reqId,
+        url: logicalUrl,
+        method: request.method,
+        headers: [...request.headers],
+        resourceType: resourceTypeOf(request.destination),
+        isNav: request.mode === 'navigate',
+        timestamp: performance.now() / 1000,
+        wallTime: Date.now() / 1000, // wall clock: CDP Network.requestWillBeSent wallTime
+      } satisfies PortalNetEvent);
+    }
     const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
     const body = hasBody ? new Uint8Array(await request.arrayBuffer()) : null;
     const owner = await findOwner(target.box);
-    if (!owner) return failure(502, NOT_RUNNING);
+    if (!owner) {
+      if (netPort && bt) netPort.postMessage({ type: 'net-fail', tabId: bt.tabId, requestId: reqId, errorText: 'net::ERR_CONNECTION_REFUSED', timestamp: performance.now() / 1000 } satisfies PortalNetEvent);
+      return failure(502, NOT_RUNNING);
+    }
     const replied = new Promise<FetchReply>((resolve) => {
       owner.onmessage = (ev: MessageEvent) => resolve(ev.data as FetchReply);
     });
@@ -334,6 +497,7 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     const reply = await replied;
     if (reply.type === 'error') {
       owner.close();
+      if (netPort && bt) netPort.postMessage({ type: 'net-fail', tabId: bt.tabId, requestId: reqId, errorText: reply.message, timestamp: performance.now() / 1000 } satisfies PortalNetEvent);
       return failure(502, reply.message);
     }
 
@@ -363,15 +527,40 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     const { status, statusText } = reply;
     const nullBody = status === 204 || status === 205 || status === 304 || request.method === 'HEAD';
     const html = !nullBody && request.mode === 'navigate' && /^\s*text\/html\b/i.test(headers.get('content-type') ?? '');
-    const shim = html ? shimTag(target, headers.get('content-security-policy')) : null;
+    const relaxHash = html && target.browser?.auto ? await getAgentHash(reg?.agentHash) : null;
+    const shim = html ? shimTag(target, headers.get('content-security-policy'), relaxHash) : null;
     if (shim) headers.delete('content-length');
-    const relayed = nullBody ? null : relay(source, shim);
+    let bodyBytes = 0;
+    const relayed = nullBody ? null : relay(source, shim, netPort ? (n) => { bodyBytes += n; } : undefined);
     const drop = (body: ReadableStream<Uint8Array>): void => void body.cancel().catch(() => {}).then(() => owner.close());
+    if (netPort && bt) {
+      const mimeType = (headers.get('content-type') ?? 'application/octet-stream').split(';')[0].trim();
+      netPort.postMessage({
+        type: 'net-res',
+        tabId: bt.tabId,
+        requestId: reqId,
+        url: logicalUrl,
+        status,
+        statusText,
+        headers: [...headers],
+        mimeType,
+        timestamp: performance.now() / 1000,
+      } satisfies PortalNetEvent);
+    }
     try {
-      const response = boxResponse(relayed ? relayed.body : null, { status, statusText, headers });
+      const response = boxResponse(relayed ? relayed.body : null, { status, statusText, headers, relaxHash });
       // Keep the worker alive while the body flows.
-      if (relayed) event.waitUntil(relayed.done.then(() => owner.close()));
-      else drop(source);
+      if (relayed) {
+        event.waitUntil(
+          relayed.done.then(() => {
+            owner.close();
+            if (netPort && bt) netPort.postMessage({ type: 'net-done', tabId: bt.tabId, requestId: reqId, encodedDataLength: bodyBytes, timestamp: performance.now() / 1000 } satisfies PortalNetEvent);
+          }),
+        );
+      } else {
+        drop(source);
+        if (netPort && bt) netPort.postMessage({ type: 'net-done', tabId: bt.tabId, requestId: reqId, encodedDataLength: 0, timestamp: performance.now() / 1000 } satisfies PortalNetEvent);
+      }
       return response;
     } catch {
       // A status or status text that fetch does not accept.
@@ -437,7 +626,18 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
   });
 
   sw.addEventListener('message', (event) => {
-    const request = event.data as ConnectRequest | PolicyQuery | CaptureRequest | null;
+    const request = event.data as ConnectRequest | PolicyQuery | CaptureRequest | BrowserTabRegister | null;
+    if (request?.type === BROWSER_TAB_REGISTER) {
+      if (request.op === 'add') {
+        registeredTabs.set(request.tabId, { box: request.box, auto: request.auto === true, port: event.ports[0] ?? null, agentHash: request.agentHash });
+      } else if (request.op === 'remove') {
+        const prev = registeredTabs.get(request.tabId);
+        prev?.port?.close();
+        registeredTabs.delete(request.tabId);
+        for (const [cid, meta] of browserClients) if (meta.tabId === request.tabId) browserClients.delete(cid);
+      }
+      return;
+    }
     const port = event.ports[0];
     if (!port) return;
     if (request?.type === CONNECT_REQUEST) event.waitUntil(connect(request, port));
@@ -449,31 +649,70 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
   });
 
   /** Where a request for `url` without the prefix goes: the portal that its requester is in, if any. */
-  function requester(event: FetchEvent, url: URL): Portal | undefined {
+  function requester(event: FetchEvent, url: URL): Target | undefined {
     const request = event.request;
+    const path = url.pathname + url.search;
     // Not by client for a navigation: Chromium names the document it
     // replaces, also when the address bar or the embedding page started it.
     const byClient = request.mode === 'navigate' ? undefined : portalClients.get(event.clientId);
-    if (byClient) return byClient;
+    if (byClient) {
+      const bt = browserClients.get(event.clientId);
+      const browser = bt && !bt.local ? bt : undefined;
+      return { ...byClient, path, ...(browser ? { browser } : {}) };
+    }
     const ref = request.referrer ? new URL(request.referrer) : null;
-    return (ref?.origin === url.origin && parse(ref.pathname, '')) || undefined;
+    if (ref?.origin !== url.origin) return undefined;
+    const bp = parseBrowserPath(ref.pathname, '');
+    if (bp && bp.port > 0) {
+      const reg = registeredTabs.get(bp.tabId);
+      if (reg && reg.box === bp.box) {
+        const auto = bp.mode === '.auto' && reg.auto;
+        return { box: bp.box, port: bp.port, path, browser: { tabId: bp.tabId, auto, route: `${bp.mode}/${bp.tabId}/${bp.box}/${bp.port}` } };
+      }
+    }
+    const parsed = parse(ref.pathname, '');
+    return parsed ? { ...parsed, path } : undefined;
   }
 
   function route(event: FetchEvent, target: Target): void {
     // Documents loaded through a portal and their workers: their requests follow.
-    if (event.resultingClientId) event.waitUntil(remember(event.resultingClientId, target));
+    if (event.resultingClientId) event.waitUntil(remember(event.resultingClientId, target, target.browser));
     event.respondWith(forward(event, target));
   }
 
   sw.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url);
-    if (url.origin !== sw.location.origin || url.pathname === script.pathname || url.pathname === captureScript) return;
+    if (url.origin !== sw.location.origin || url.pathname === script.pathname || url.pathname === captureScript || url.pathname === agentScript) return;
+
+    const bp = parseBrowserPath(url.pathname, url.search);
+    if (bp) {
+      const reg = registeredTabs.get(bp.tabId);
+      if (!reg || reg.box !== bp.box || (bp.mode === '.auto' && !reg.auto)) {
+        event.respondWith(failure(404, 'No active browser tab for this portal address.'));
+        return;
+      }
+      const routePrefix = bp.local ? `${bp.mode}/${bp.tabId}/${bp.box}/${bp.local === 'blank' ? '.blank' : '.blocked'}` : `${bp.mode}/${bp.tabId}/${bp.box}/${bp.port}`;
+      return route(event, {
+        box: bp.box,
+        port: bp.port,
+        path: bp.path,
+        browser: { tabId: bp.tabId, auto: bp.mode === '.auto' && reg.auto, route: routePrefix, local: bp.local },
+      });
+    }
 
     const target = parse(url.pathname, url.search);
     if (target) return route(event, target);
     const path = url.pathname + url.search;
+    // Same-origin child iframes opened from a registered browser/automation tab inherit its portal & agent.
+    if (event.request.mode === 'navigate' && event.request.destination === 'iframe' && event.clientId) {
+      const parentTab = browserClients.get(event.clientId);
+      const parentPortal = portalClients.get(event.clientId);
+      if (parentTab && !parentTab.local && parentPortal && registeredTabs.has(parentTab.tabId)) {
+        return route(event, { ...parentPortal, path, browser: parentTab });
+      }
+    }
     const owner = requester(event, url);
-    if (owner) return route(event, { ...owner, path });
+    if (owner) return route(event, owner);
     if (restored || !event.clientId || event.request.mode === 'navigate') return; // the site's own
     // A client this worker may have known before it was stopped.
     event.respondWith(
@@ -493,7 +732,7 @@ if (typeof ServiceWorkerGlobalScope === 'function' && globalThis instanceof Serv
   const home = portalOf(shim?.getAttribute(SHIM_ATTRIBUTE));
   if (shim && home) {
     installWebSocketShim(home);
-    installRouting(portalName(home));
+    installRouting(shim.getAttribute(ROUTE_ATTRIBUTE) || portalName(home));
     // Its drawing script, next to this one (with its query, a version say), with this one's nonce (a policy that lets
     // this one in by it).
     installCapture(new URL(CAPTURE_SCRIPT + new URL(shim.src).search, shim.src).href, shim.nonce);

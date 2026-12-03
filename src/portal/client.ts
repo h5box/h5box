@@ -10,10 +10,12 @@ import { E } from '../shared/errno.ts';
 import { H5BoxError, type FrameKernel } from '../api/link.ts';
 import type { HttpHead, HttpRequest } from '../kernel/net/http.ts';
 import {
+  BROWSER_TAB_REGISTER,
   OWNER_QUERY,
   POLICY,
   POLICY_QUERY,
   portalWorkerUrl,
+  type BrowserTabRegister,
   type CaptureReply,
   type CaptureRequest,
   type ConnectOp,
@@ -23,6 +25,7 @@ import {
   type OwnerQuery,
   type Policy,
   type PolicyQuery,
+  type PortalNetEvent,
 } from './protocol.ts';
 
 const READ_SIZE = 64 * 1024;
@@ -277,6 +280,38 @@ export function requestCapture(request: CaptureRequest, reply: MessagePort): voi
   const worker = portalWorker?.registration.active;
   if (worker) worker.postMessage(request, [reply]);
   else reply.postMessage({ type: 'error', code: 'EIO', message: 'the portal service worker is not running here' } satisfies CaptureReply);
+}
+
+/**
+ * Registers a browser or automation tab with this origin's portal service worker so its responses inject the page
+ * agent (and relax CSP when `auto` is true) and stream Network.* events to `onNet`. Returns an unregister function.
+ */
+export function registerBrowserTab(
+  tabId: string,
+  box: string,
+  auto: boolean,
+  onNet?: (ev: PortalNetEvent) => void,
+  agentHash?: string,
+): () => void {
+  const active = (): ServiceWorker | null => portalWorker?.registration.active ?? (globalThis as { navigator?: Navigator }).navigator?.serviceWorker?.controller ?? null;
+  let port: MessagePort | null = null;
+  const attach = (): void => {
+    const worker = active();
+    if (!worker) return;
+    port?.close();
+    const ch = onNet ? new MessageChannel() : null;
+    port = ch?.port1 ?? null;
+    if (port && onNet) port.onmessage = (ev: MessageEvent) => onNet(ev.data as PortalNetEvent);
+    const msg: BrowserTabRegister = { type: BROWSER_TAB_REGISTER, op: 'add', tabId, box, auto, ...(agentHash ? { agentHash } : {}) };
+    if (ch) worker.postMessage(msg, [ch.port2]);
+    else worker.postMessage(msg);
+  };
+  attach();
+  return () => {
+    port?.close();
+    port = null;
+    active()?.postMessage({ type: BROWSER_TAB_REGISTER, op: 'remove', tabId } satisfies BrowserTabRegister);
+  };
 }
 
 /**

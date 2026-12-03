@@ -86,6 +86,8 @@ function targets(outdir, entry) {
         'portal.sw': 'src/portal/sw.ts',
         // Next to portal.sw.js, which portal documents load it from when asked for a picture (not in every document).
         'portal.capture': 'src/portal/capture-draw.ts',
+        // Next to portal.sw.js, loaded only in registered browser/automation tabs (docs/browser.md).
+        'portal.agent': 'src/browser/agent.ts',
         frame: 'src/frame/frame.ts',
         // The display's painter (src/display/painter.ts), which screen.js starts.
         'display.worker': 'src/display/painter.ts',
@@ -124,7 +126,7 @@ export const builds = [
   ...targets('demo/dist', { main: 'demo/main.ts', computer: 'demo/desktop.ts', agent: 'src/agent/index.ts', 'agent.desktop': 'src/agent/desktop.ts' }),
   // The portal service worker of the demo's own page, with the script its documents draw themselves with. Its URL
   // determines its scope, so the demo serves it from the site root.
-  { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts', 'portal.capture': 'src/portal/capture-draw.ts' }, outdir: 'demo', format: 'iife', sourcemap: false },
+  { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts', 'portal.capture': 'src/portal/capture-draw.ts', 'portal.agent': 'src/browser/agent.ts' }, outdir: 'demo', format: 'iife', sourcemap: false },
 ];
 
 /** The Python packages the demo's image has installed, with what they need (mkrootfs --wheels). */

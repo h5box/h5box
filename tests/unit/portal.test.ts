@@ -3,17 +3,21 @@ import { readFile } from 'node:fs/promises';
 import { afterEach, describe, it, mock } from 'node:test';
 import { H5Box } from '../../src/api/h5box.ts';
 import type { KernelLink } from '../../src/api/link.ts';
-import { servePortals } from '../../src/portal/client.ts';
+import { registerBrowserTab, servePortals } from '../../src/portal/client.ts';
 import {
+  AGENT_ATTRIBUTE,
+  AGENT_SCRIPT,
   OWNER_QUERY,
   PORTAL_CSP_MAX,
   PORTAL_ISOLATION,
+  ROUTE_ATTRIBUTE,
   portalPolicyError,
   portalPolicyLeak,
   portalWorkerPolicy,
   portalWorkerUrl,
   type FetchOp,
   type FetchReply,
+  type PortalNetEvent,
 } from '../../src/portal/protocol.ts';
 import { portalLocation, relay, shimPosition, startServiceWorker } from '../../src/portal/sw.ts';
 
@@ -312,13 +316,13 @@ describe("portals: the embedder's Content-Security-Policy (PortalOptions.csp)", 
      */
     async function request(
       path: string,
-      { mode = 'cors', method = 'GET', clientId = '', resultingClientId = '', referrer = '' }: Partial<Record<'mode' | 'method' | 'clientId' | 'resultingClientId' | 'referrer', string>> = {},
+      { mode = 'cors', method = 'GET', clientId = '', resultingClientId = '', referrer = '', destination = '' }: Partial<Record<'mode' | 'method' | 'clientId' | 'resultingClientId' | 'referrer' | 'destination', string>> = {},
     ): Promise<{ status: number; headers: Headers; text: string } | 'not handled'> {
       const worker = registration.active;
       assert.ok(worker, 'no active worker');
       let answer: Promise<Response> | null = null;
       const event = {
-        request: { url: new URL(path, at).href, method, mode, headers: new Headers(), referrer: referrer && new URL(referrer, at).href, signal: new AbortController().signal, arrayBuffer: async () => new ArrayBuffer(0) },
+        request: { url: new URL(path, at).href, method, mode, destination, headers: new Headers(), referrer: referrer && new URL(referrer, at).href, signal: new AbortController().signal, arrayBuffer: async () => new ArrayBuffer(0) },
         clientId,
         resultingClientId,
         respondWith: (p: Promise<Response>) => void (answer = Promise.resolve(p)),
@@ -603,5 +607,87 @@ describe("portals: the embedder's Content-Security-Policy (PortalOptions.csp)", 
     assert.deepEqual(made, ['new Response(', 'Response.json(']);
     assert.match(source, /function boxResponse\([^]*?if \(policy\) headers\.append\('Content-Security-Policy', policy\);[^]*?return new Response\(/);
     assert.match(source, /cache\.put\(keyOf\(id\), Response\.json\(/);
+  });
+
+  it('injects portal.agent.js only for registered browser/automation tabs, relaxes CSP only for automation tabs, inherits child iframes, and streams network events', async () => {
+    const o = world();
+    const HASH = 'sha256-testAgentHashValue1234567890=';
+    const STRICT_SERVER: [string, string][] = [
+      ['Content-Type', 'text/html; charset=utf-8'],
+      ['Content-Security-Policy', "default-src 'self'; script-src 'self'; worker-src 'none'"],
+    ];
+    const STRICT_EMBEDDER = "default-src 'self'; script-src 'self'; img-src 'self' data:; worker-src 'none'";
+    assert.equal(await servePortals(server(STRICT_SERVER), 'b1', SW, STRICT_EMBEDDER, undefined, true), STRICT_EMBEDDER);
+
+    // Unregistered .auto and .tab paths are refused (prevents a page from forging an automation tab).
+    const forged = handled(await o.request('/__portal__/.auto/fake/b1/8080/', { mode: 'navigate' }));
+    assert.equal(forged.status, 404);
+    assert.ok(!forged.text.includes(AGENT_SCRIPT));
+
+    // Normal portal (web window): gets neither portal.agent.js nor relaxed CSP.
+    const webwin = handled(await o.request('/__portal__/b1/8080/', { mode: 'navigate', resultingClientId: 'ww1' }));
+    assert.equal(webwin.status, 200);
+    assert.ok(!webwin.text.includes(AGENT_SCRIPT));
+    assert.equal(webwin.headers.get('content-security-policy'), `${STRICT_EMBEDDER}, default-src 'self'; script-src 'self'; worker-src 'none'`);
+
+    // Registered user tab (.tab): gets portal.agent.js, but CSP is NOT relaxed.
+    const unregUser = registerBrowserTab('u1', 'b1', false, undefined, HASH);
+    await o.tick();
+    const userRes = handled(await o.request('/__portal__/.tab/u1/b1/8080/', { mode: 'navigate', resultingClientId: 'udoc' }));
+    assert.equal(userRes.status, 200);
+    assert.ok(userRes.text.includes(AGENT_SCRIPT));
+    assert.ok(userRes.text.includes(`${ROUTE_ATTRIBUTE}=".tab/u1/b1/8080"`));
+    assert.ok(userRes.text.includes(AGENT_ATTRIBUTE));
+    assert.equal(userRes.headers.get('content-security-policy'), `${STRICT_EMBEDDER}, default-src 'self'; script-src 'self'; worker-src 'none'`);
+    // A user tab cannot escalate itself to .auto.
+    assert.equal(handled(await o.request('/__portal__/.auto/u1/b1/8080/', { mode: 'navigate' })).status, 404);
+    unregUser();
+    await o.tick();
+
+    // Registered automation tab (.auto): gets portal.agent.js + integrity + relaxed script-src only (other directives intact) + Network events.
+    const netEvents: PortalNetEvent[] = [];
+    const unregAuto = registerBrowserTab('a1', 'b1', true, (ev) => netEvents.push(ev), HASH);
+    await o.tick();
+    const autoRes = handled(await o.request('/__portal__/.auto/a1/b1/8080/', { mode: 'navigate', resultingClientId: 'adoc', destination: 'document' }));
+    assert.equal(autoRes.status, 200);
+    assert.ok(autoRes.text.includes(AGENT_SCRIPT));
+    assert.ok(autoRes.text.includes(`integrity="${HASH}"`));
+    const autoCsp = autoRes.headers.get('content-security-policy') ?? '';
+    assert.ok(autoCsp.includes(`script-src 'self' 'unsafe-eval' '${HASH}'`), `got: ${autoCsp}`);
+    assert.ok(autoCsp.includes("worker-src 'none'"), `worker-src must stay intact: ${autoCsp}`);
+    assert.ok(autoCsp.includes("img-src 'self' data:"), `img-src must stay intact: ${autoCsp}`);
+
+    // Same-origin child iframe inherits the automation tab (agent + relaxed CSP).
+    const childRes = handled(await o.request('/child.html', { mode: 'navigate', destination: 'iframe', clientId: 'adoc', resultingClientId: 'achild' }));
+    assert.equal(childRes.status, 200);
+    assert.ok(childRes.text.includes(AGENT_SCRIPT));
+    assert.ok((childRes.headers.get('content-security-policy') ?? '').includes("'unsafe-eval'"));
+
+    // Subresource from automation tab emits net-req / net-res / net-done (and does not relax CSP or inject agent).
+    const subRes = handled(await o.request('/api.json', { mode: 'cors', clientId: 'adoc', destination: '' }));
+    assert.equal(subRes.status, 200);
+    await o.tick();
+    assert.ok(netEvents.some((e) => e.type === 'net-req' && e.url === 'http://localhost:8080/' && e.isNav));
+    assert.ok(netEvents.some((e) => e.type === 'net-req' && e.url === 'http://localhost:8080/api.json' && !e.isNav));
+    assert.ok(netEvents.some((e) => e.type === 'net-res' && e.url === 'http://localhost:8080/api.json' && e.status === 200));
+    assert.ok(netEvents.some((e) => e.type === 'net-done'));
+
+    // Synthetic local pages (/.blank and /.blocked) go through boxResponse with DIP & CSP.
+    const blankRes = handled(await o.request('/__portal__/.auto/a1/b1/.blank/', { mode: 'navigate', resultingClientId: 'ablank' }));
+    assert.equal(blankRes.status, 200);
+    assert.equal(blankRes.headers.get('document-isolation-policy'), PORTAL_ISOLATION);
+    assert.ok(blankRes.text.includes(AGENT_SCRIPT));
+    const blockedRes = handled(await o.request('/__portal__/.auto/a1/b1/.blocked/?u=https%3A%2F%2Fexample.com', { mode: 'navigate', resultingClientId: 'ablocked' }));
+    assert.equal(blockedRes.status, 200);
+    assert.ok(blockedRes.text.includes('https://example.com'));
+    assert.ok(blockedRes.text.includes(AGENT_SCRIPT));
+
+    // portal.agent.js itself is never routed to a box.
+    assert.equal(await o.request('/dist/portal.agent.js'), 'not handled');
+
+    // After unregistering, the tab path is rejected again.
+    unregAuto();
+    await o.tick();
+    assert.equal(handled(await o.request('/__portal__/.auto/a1/b1/8080/', { mode: 'navigate' })).status, 404);
   });
 });

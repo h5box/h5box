@@ -20,6 +20,14 @@ export const OWNER_QUERY = 'h5box-portal';
 export const CONNECT_REQUEST = 'h5box-portal-connect';
 /** Attribute of the script element that installs the WebSocket shim: the portal's name (portalName()). */
 export const SHIM_ATTRIBUTE = 'data-h5box-portal';
+/** Optional routing prefix override on the shim tag for browser/automation tabs (".auto/<tab>/<box>/<port>"). */
+export const ROUTE_ATTRIBUTE = 'data-h5box-route';
+/** Script loaded only in browser/automation tabs (dist/portal.agent.js), next to portal.sw.js. */
+export const AGENT_SCRIPT = 'portal.agent.js';
+/** Attribute on the injected portal.agent.js tag carrying tab metadata JSON. */
+export const AGENT_ATTRIBUTE = 'data-h5box-agent';
+/** Message type to register/unregister a browser or automation tab with the portal service worker. */
+export const BROWSER_TAB_REGISTER = 'h5box-portal-browser-tab';
 
 /**
  * What a portal of a box serves: a server's port. Its name is "<box id>/<port>": its address below PORTAL_PREFIX, the
@@ -203,6 +211,8 @@ export interface CaptureSettings {
   quality?: number;
   /** How long it waits once loaded; null: two frames. */
   delayMs: number | null;
+  /** Optional explicit clip region in CSS pixels (used by CDP Page.captureScreenshot). */
+  clip?: { x: number; y: number; width: number; height: number };
 }
 
 /** Comes with the requester's MessagePort, on which the document holding `mark` answers (CaptureReply). */
@@ -293,3 +303,37 @@ export interface ConnectRequest {
 export type ConnectReply =
   | { type: 'connected'; readable: ReadableStream<Uint8Array>; writable: WritableStream<Uint8Array> }
   | { type: 'error'; message: string };
+
+// --- browser / automation tabs (docs/browser.md) ---
+
+export type BrowserTabRegister =
+  | { type: typeof BROWSER_TAB_REGISTER; op: 'add'; tabId: string; box: string; auto: boolean; agentHash?: string }
+  | { type: typeof BROWSER_TAB_REGISTER; op: 'remove'; tabId: string };
+
+export type PortalNetEvent =
+  | {
+      type: 'net-req';
+      tabId: string;
+      requestId: string;
+      url: string;
+      method: string;
+      headers: [string, string][];
+      resourceType: string;
+      isNav: boolean;
+      timestamp: number;
+      wallTime: number;
+    }
+  | {
+      type: 'net-res';
+      tabId: string;
+      requestId: string;
+      url: string;
+      status: number;
+      statusText: string;
+      headers: [string, string][];
+      mimeType: string;
+      timestamp: number;
+    }
+  | { type: 'net-done'; tabId: string; requestId: string; encodedDataLength: number; timestamp: number }
+  | { type: 'net-fail'; tabId: string; requestId: string; errorText: string; timestamp: number };
+
