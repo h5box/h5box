@@ -97,25 +97,44 @@
   （接桌面的选择框）。窗口用页面宿主，不带地址栏与标签页。
 - 先确认盒里 Python 的线程撑得住 pywebview（界面循环在主线程，用户函数在另一个线程）；撑不住先报主会话。
 - **装成桌面应用**：一个应用＝一个桌面条目加它的后端命令；点图标起后端、等页面能开再开窗口，关掉最后一个窗口停后端，再点切到已有的窗口。
-  第 3 段的 Electron 应用用同一套。
+  第 3 段的网页应用用同一套。
 - 验收：一个 pywebview 示例（计数器、经 `js_api` 读写盒里的文件、文件对话框）在盒里装好、从桌面图标打开、用、关；同一份代码在真电脑上
   能跑（写说明即可，不用测）。
 
-## 第 3 段：轻量 Electron（约 1 周）
+## 第 3 段之前：playwright-cli 命令提速（约 2–3 天）
 
-- 盒里的 Node 上给 `electron` 命令与 `require('electron')`：`app`（`whenReady`、生命周期、`quit`）、`BrowserWindow`（`loadFile`、`loadURL`、
-  `webContents.executeJavaScript`／`send`／`capturePage`、常用的窗口方法与事件）、`ipcMain`／`ipcRenderer`、preload 与 `contextBridge`
-  （只支持 `contextIsolation: true`）、`dialog`、`clipboard`、`shell.openExternal`（交给嵌入方）、`Menu`（简化）；读 `app.asar`。
-- 不做：`nodeIntegration: true`、`<webview>`、`BrowserView`／`WebContentsView`、`session`／`protocol`／`webRequest`、离屏渲染、自动更新；
-  原生模块照 node-addons.md 的兜底，能用的就用。
-- 验收：Electron 官方最小示例与一个带 preload、IPC、文件对话框的示例在盒里跑起来，并装成桌面应用。
+- 第 1 段量出：盒里每条命令 2.2–2.8 s（盒外 0.6–1.2 s），其中 `require(coreBundle.js)` 占 1.8–2.0 s，每条命令都重新载入一遍。
+  AI 测一个网站要发几十条命令，这是场景①里最大的差距。
+- 先量这 1.8–2.0 s 在读文件、编译、执行上各占多少；再试让盒里 Node 载入大模块时用上浏览器的代码缓存（或别的办法让第二次起得快），
+  目标是 `snapshot` 一条接近 1 s。只动盒里 Node 的模块载入，不改 playwright。分支 `feat/browser-cli`（从 `feat/browser-2` 拉）。
+- 验收：`snapshot`、`click` 改前改后的分解写进 `docs/browser.md`；Node 相关的集成测试与步骤全过；首屏的包不变大。
+
+## 第 3 段：网页应用装成桌面应用（约 1 周）
+
+用户定（12-04）：第 3 段为的是**让 AI 写的应用能装给用户用**，不做 Electron 兼容（等有现成的 Electron 程序要跑再说）。AI 写应用的默认做法：
+前端网页加 Web App Manifest；要读写盒里的文件、跑命令，就带一个 Node 或 Python 的后端。同一个应用放到盒外，用浏览器也能开。
+
+- **装与卸**：盒里一条命令（做进 `h5box-webapp`，不加新程序）把一个应用目录装成桌面应用，也能卸掉。清单是 `manifest.json` 或
+  `manifest.webmanifest`（也从 `index.html` 的 `<link rel="manifest">` 找），用其中的 `name`／`short_name`、`icons`、`start_url`、`display`、
+  `scope`；后端写在清单里 h5box 自己的字段（例如 `"h5box": { "exec": "node server.js", "port": 3000 }`，浏览器会忽略不认识的字段）。
+  装好就是第 2 段的桌面条目（`SingleMainWindow=true`）加清单里的图标，起停照第 2 段那一套。
+- **没有后端的应用**：盒里直接把目录当静态网站开，不为它起 Node 或 Python（起它们要几秒）。
+- **数据**：两个应用的 localStorage、IndexedDB 不能互相看见（盒里的网页现在同一个源，见 architecture.md 的“隔离的源”）。先查清再给方案，
+  例如在应用窗口里按应用分开 localStorage 并存进盒里的文件（这样跟着卷与快照走），IndexedDB 按应用改库名；做法与代价写进交付，拿不准先报主会话。
+- **应用自己的 Service Worker**：注册失败时应用照常能用，Portal 的 SW 不受影响；不做离线缓存。
+- **给 AI 的说明**：`docs/browser.md` 写“怎样写一个能装的应用”（目录、清单、后端、数据放哪、先用 playwright-cli 测再装）；agent 的环境说明里
+  提到这条命令。
+- 不做：Electron、Neutralino 一类的兼容层，原生菜单与托盘，推送通知，应用商店与自动更新。
+- 验收：两个示例应用——纯前端的待办（用 localStorage 存数据）、带 Node 后端读写盒里文件的——在盒里装好，从桌面图标打开（没有地址栏，
+  标题与图标取自清单），再点就切到已有的窗口，关掉后后端进程结束，卸掉后图标消失；两个应用的数据互不可见，数据放在哪、刷新后在不在写清楚
+  并测到；Chromium 与 Firefox 都跑；量出从点图标到页面能用的时间。同一个目录在盒外用任意静态服务器加浏览器能开（写说明即可，不用测）。
 
 ## 边界与规矩
 
 - **边界不能松**：页面是盒里的东西（同 desktop.md“网页窗口”的“安全”）；新的通道只转发 CDP 与应用的消息，不给页面或盒里的程序开新的出口；
   嵌入方的开关照旧（不用 frame 时网页窗口要 `web.links` 明说才开，浏览器应用同样）。
 - **取舍**：性能、体积、兼容优先于盒内的加固；盒里的东西不能拖垮外面的页面。
-- **第三方**：playwright-cli、Playwright、pywebview、Electron 的示例都在盒里运行时装，不进仓库；要把第三方代码打进 h5box 自己的产物
+- **第三方**：playwright-cli、Playwright、pywebview 都在盒里运行时装，不进仓库；要把第三方代码打进 h5box 自己的产物
   （例如截图用的库）先停下问主会话（许可、体积、NOTICE）。
 - 不改 `AGENTS.md`、`README.md`、`NOTICE`、`docs/status.md`、`docs/testing.md`（要加的文字放进交付）；设计与手册写进新的 `docs/browser.md`
   （照 desktop.md 的写法：是什么、怎样用、结构、安全、测试与数字、已知限制）。
