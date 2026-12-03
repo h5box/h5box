@@ -17,27 +17,122 @@ import os
 import select
 import socket
 import socketserver
+import sys
 import threading
 import time
 import urllib.parse
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from webview import FileDialog, WebViewException, _state, windows
-from webview.screen import Screen
-from webview.util import (
-    DEFAULT_HTML,
-    base_uri,
-    create_cookie,
-    inject_pywebview,
-    js_bridge_call,
-    parse_file_type,
-)
-from webview.window import FixPoint, Window
+if TYPE_CHECKING:
+    from webview.window import FixPoint, Window
+    from webview.screen import Screen
 
 logger = logging.getLogger('pywebview')
 
 renderer = 'h5box'
 BROWSER_SOCKET = os.environ.get('H5BOX_BROWSER_SOCKET', '/run/h5box/browser')
+
+_webview_bound = False
+FileDialog: Any = None
+WebViewException: Any = RuntimeError
+_state: dict[str, Any] = {}
+windows: list[Any] = []
+Screen: Any = None
+DEFAULT_HTML: str = ''
+base_uri: Any = None
+create_cookie: Any = None
+inject_pywebview: Any = None
+js_bridge_call: Any = None
+parse_file_type: Any = None
+FixPoint: Any = None
+Window: Any = None
+
+
+def _bind_webview() -> None:
+    global _webview_bound, FileDialog, WebViewException, _state, windows, Screen
+    global DEFAULT_HTML, base_uri, create_cookie, inject_pywebview, js_bridge_call, parse_file_type
+    global FixPoint, Window
+    if _webview_bound:
+        return
+    from webview import FileDialog as _FD, WebViewException as _WVE, _state as _st, windows as _ws
+    from webview.screen import Screen as _Scr
+    from webview.util import (
+        DEFAULT_HTML as _DH,
+        base_uri as _bu,
+        create_cookie as _cc,
+        inject_pywebview as _ip,
+        js_bridge_call as _jbc,
+        parse_file_type as _pft,
+    )
+    from webview.window import FixPoint as _FP, Window as _Win
+
+    FileDialog, WebViewException, _state, windows = _FD, _WVE, _st, _ws
+    Screen = _Scr
+    DEFAULT_HTML, base_uri, create_cookie, inject_pywebview, js_bridge_call, parse_file_type = (
+        _DH,
+        _bu,
+        _cc,
+        _ip,
+        _jbc,
+        _pft,
+    )
+    FixPoint, Window = _FP, _Win
+    _webview_bound = True
+
+
+_hook_active = False
+
+
+def _patch_guilib(gl: Any) -> None:
+    if getattr(gl, '_h5box_patched', False):
+        return
+    gl._h5box_patched = True
+    if hasattr(gl, 'GUI_TYPES') and 'h5box' not in gl.GUI_TYPES:
+        gl.GUI_TYPES.append('h5box')
+    orig_initialize = gl.initialize
+
+    def initialize(forced_gui: str | None = None) -> Any:
+        want = (forced_gui or os.environ.get('PYWEBVIEW_GUI', '') or '').strip().lower()
+        if want in ('', 'h5box'):
+            gl.forced_gui_ = 'h5box'
+            gl.guilib = sys.modules[__name__]
+            setup_app()
+            return gl.guilib
+        return orig_initialize(forced_gui)
+
+    gl.initialize = initialize
+
+
+def _find_spec(fullname: str, path: Any, target: Any = None) -> Any:
+    global _hook_active
+    if fullname != 'webview.guilib' or _hook_active:
+        return None
+    _hook_active = True
+    try:
+        for finder in list(sys.meta_path):
+            if getattr(finder, 'find_spec', None) is finder or not hasattr(finder, 'find_spec'):
+                continue
+            spec = finder.find_spec(fullname, path, target)
+            if spec and spec.loader:
+                loader = spec.loader
+
+                class _Loader:
+                    def create_module(self, s: Any) -> Any:
+                        fn = getattr(loader, 'create_module', None)
+                        return fn(s) if fn else None
+
+                    def exec_module(self, mod: Any) -> None:
+                        loader.exec_module(mod)
+                        _patch_guilib(mod)
+
+                    def __getattr__(self, key: str) -> Any:
+                        return getattr(loader, key)
+
+                spec.loader = _Loader()
+                return spec
+    finally:
+        _hook_active = False
+    return None
 
 _BRIDGE_INIT_JS = (
     '(function(){'
@@ -509,10 +604,12 @@ _bridge = _Bridge()
 
 
 def setup_app() -> None:
+    _bind_webview()
     _bridge.connect()
 
 
 def create_window(window: Window) -> None:
+    _bind_webview()
     view = _AppView(_bridge, window)
     view.open()
     if window.uid == 'master':
@@ -568,10 +665,13 @@ def set_on_top(uid: str, top: bool) -> None:
         _bridge.rpc('app.focus', {'uid': uid})
 
 
-def resize(width: int, height: int, uid: str, fix_point: FixPoint = FixPoint.NORTH | FixPoint.WEST) -> None:
+def resize(width: int, height: int, uid: str, fix_point: FixPoint | None = None) -> None:
+    _bind_webview()
     view = _bridge.views.get(uid)
     if not view:
         return
+    if fix_point is None:
+        fix_point = FixPoint.NORTH | FixPoint.WEST
     w, h = int(width), int(height)
     nx, ny = view.x, view.y
     if fix_point & FixPoint.EAST:
@@ -777,6 +877,7 @@ def get_active_window() -> Window | None:
 
 
 def get_screens() -> list[Screen]:
+    _bind_webview()
     try:
         res = _bridge.rpc('app.getScreens', {})
         raw = res.get('screens') or []
