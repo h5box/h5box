@@ -172,19 +172,20 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   };
   const resize = (p, w) => p.evaluate((w) => (document.getElementById('screen').style.width = `${w}px`), w);
   /** The words the steps look for, in each language. */
-  const WORDS = { en: { pc: 'This PC', bin: 'Recycle Bin', sortBy: 'Sort by', refresh: 'Refresh', by: ['Name', 'Date modified', 'Type', 'Size'] }, zh: { pc: '此电脑', bin: '回收站', sortBy: '排序方式', refresh: '刷新', by: ['名称', '修改日期', '类型', '大小'] } };
-  const DEFAULT = ['This PC', 'Recycle Bin', 'folder', 'a.txt', 'b.txt', 'note.txt'];
+  const WORDS = { en: { pc: 'This PC', bin: 'Recycle Bin', br: 'Browser', sortBy: 'Sort by', refresh: 'Refresh', by: ['Name', 'Date modified', 'Type', 'Size'] }, zh: { pc: '此电脑', bin: '回收站', br: '浏览器', sortBy: '排序方式', refresh: '刷新', by: ['名称', '修改日期', '类型', '大小'] } };
+  const DEFAULT = ['This PC', 'Recycle Bin', 'Browser', 'folder', 'a.txt', 'b.txt', 'note.txt'];
+  const defaultCell = (r) => [Math.floor(r / 6), r % 6];
 
   /** Each thing of 桌面图标的位置, one after another, by the mouse and the keys. */
   const placed = async (p, frame, label, lang = 'en') => {
     const t = WORDS[lang];
-    const DEFAULT = [t.pc, t.bin, 'folder', 'a.txt', 'b.txt', 'note.txt'];
+    const DEFAULT = [t.pc, t.bin, t.br, 'folder', 'a.txt', 'b.txt', 'note.txt'];
     await start(p, frame, { lang });
     if (!screenOf(p, frame) || (frame && browserName === 'firefox')) return skip(`desktop icons where put (${label})`, "Playwright's Firefox cannot reach into a cross-origin iframe (no evaluation, no input)");
-    let s = await shows(p, frame, 'the desktop', (x) => x.desk.length === 6);
+    let s = await shows(p, frame, 'the desktop', (x) => x.desk.length === 7);
     // 1. Nothing put: as it always was, down the first column in its order; no file.
     assert.deepEqual(s.desk.map((i) => i.name), DEFAULT);
-    assert.deepEqual(DEFAULT.map((n) => cellAt(s, n)), DEFAULT.map((_, r) => [0, r]));
+    assert.deepEqual(DEFAULT.map((n) => cellAt(s, n)), DEFAULT.map((_, r) => defaultCell(r)));
     assert.equal(await exists(p, SPOTS), false);
 
     // 2. One dragged onto the blank: in the cell under the pointer (held where it was pressed: its middle there), the
@@ -195,13 +196,13 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.mouse.move(icon(s, 'note.txt').x + 10, icon(s, 'note.txt').y + 8, { steps: 2 });
     await p.mouse.move(middleOf(5, 2).x + 20, middleOf(5, 2).y - 20, { steps: 6 });
     let over = await shows(p, frame, 'over the blank', (x) => x.ghost === '' && x.drop);
-    assert.deepEqual(over.desk.map((i) => i.selected), [false, false, false, false, false, true]);
+    assert.deepEqual(over.desk.map((i) => i.selected), [false, false, false, false, false, false, true]);
     await p.mouse.up();
     s = await shows(p, frame, 'note.txt in cell (5, 2)', (x) => x.ghost === null && !x.drop && cellAt(x, 'note.txt')[0] === 5);
     assert.deepEqual(cellAt(s, 'note.txt'), [5, 2]);
     for (const n of DEFAULT.slice(0, -1)) assert.deepEqual(icon(s, n).at, before[n], `${n} not moved`);
     let j = await file(p, 'the file written', (x) => x.files?.['note.txt']);
-    assert.deepEqual(j, { version: 1, files: { folder: [0, 2], 'a.txt': [0, 3], 'b.txt': [0, 4], 'note.txt': [5, 2] }, system: { computer: [0, 0], trash: [0, 1] }, places: {} });
+    assert.deepEqual(j, { version: 1, files: { folder: [0, 3], 'a.txt': [0, 4], 'b.txt': [0, 5], 'note.txt': [5, 2] }, system: { computer: [0, 0], trash: [0, 1], browser: [0, 2] }, places: {} });
 
     // 3. Two together (a.txt held, b.txt below it): as they were to one another, a.txt in the cell under the pointer.
     await click(p, icon(s, 'a.txt'));
@@ -211,7 +212,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     over = await drag(p, frame, icon(s, 'a.txt'), middleOf(8, 1));
     assert.equal(over.ghost, '2', 'their count beside them, nothing else said');
     s = await shows(p, frame, 'both moved', (x) => cellAt(x, 'a.txt')[0] === 8);
-    assert.deepEqual([cellAt(s, 'a.txt'), cellAt(s, 'b.txt'), cellAt(s, 'note.txt'), cellAt(s, 'folder')], [[8, 1], [8, 2], [5, 2], [0, 2]]);
+    assert.deepEqual([cellAt(s, 'a.txt'), cellAt(s, 'b.txt'), cellAt(s, 'note.txt'), cellAt(s, 'folder')], [[8, 1], [8, 2], [5, 2], [0, 3]]);
 
     // 4. Onto a cell another is in (note.txt's): the free cell nearest to it; note.txt where it was.
     await drag(p, frame, icon(s, 'folder'), icon(s, 'note.txt'));
@@ -221,11 +222,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await drag(p, frame, icon(s, t.bin), middleOf(2, 0));
     s = await shows(p, frame, 'the Recycle Bin moved', (x) => cellAt(x, t.bin)[0] === 2);
     j = await file(p, 'the file', (x) => x.system?.trash?.[0] === 2 && x.files?.folder?.[0] === 4);
-    assert.deepEqual(j.system, { computer: [0, 0], trash: [2, 0] });
+    assert.deepEqual(j.system, { computer: [0, 0], trash: [2, 0], browser: [0, 2] });
     if (lang === 'zh') await shot(p, 'zh-placed');
 
-    // 5. What reads the page aloud, and the keys, go down the columns: This PC, the Recycle Bin, folder, note.txt, a.txt, b.txt.
-    assert.deepEqual(s.desk.map((i) => i.name), [t.pc, t.bin, 'folder', 'note.txt', 'a.txt', 'b.txt']);
+    // 5. What reads the page aloud, and the keys, go down the columns: This PC, Browser, the Recycle Bin, folder, note.txt, a.txt, b.txt.
+    assert.deepEqual(s.desk.map((i) => i.name), [t.pc, t.br, t.bin, 'folder', 'note.txt', 'a.txt', 'b.txt']);
     // The arrows by where they are, across empty cells: from b.txt (8, 2) left along its row to note.txt (5, 2), then
     // folder (4, 2); up: nothing above it in its column, the nearest column with one above (the Recycle Bin, column 2);
     // Home, End: the first and the last in that order.
@@ -261,7 +262,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     const all = where(s);
     await resize(p, 600);
     s = await shows(p, frame, 'smaller', (x) => x.desk.every((i) => i.x < 600));
-    assert.deepEqual([cellAt(s, 'a.txt'), cellAt(s, 'b.txt'), cellAt(s, 'folder')], [[0, 2], [0, 3], [4, 2]], 'those out of it in the first free cells, in their order');
+    assert.deepEqual([cellAt(s, 'a.txt'), cellAt(s, 'b.txt'), cellAt(s, 'folder')], [[0, 3], [0, 4], [4, 2]], 'those out of it in the first free cells, in their order');
     await resize(p, W);
     s = await shows(p, frame, 'large again', (x) => cellAt(x, 'a.txt')[0] === 8);
     assert.deepEqual(where(s), all);
@@ -283,7 +284,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual(s.menu[1].map((m) => m.text), t.by);
     await click(p, s.menu[1][0]);
     s = await shows(p, frame, 'by name', (x) => x.menu.length === 0 && cellAt(x, 'a.txt')[0] === 0);
-    assert.deepEqual(s.desk.map((i) => [i.name, ...cellAt(s, i.name)]), [[t.pc, 0, 0], [t.bin, 0, 1], ['folder', 0, 2], ['a.txt', 0, 3], ['b.txt', 0, 4], ['memo.txt', 0, 5], ['new.txt', 1, 0]]);
+    assert.deepEqual(s.desk.map((i) => [i.name, ...cellAt(s, i.name)]), [[t.pc, 0, 0], [t.bin, 0, 1], [t.br, 0, 2], ['folder', 0, 3], ['a.txt', 0, 4], ['b.txt', 0, 5], ['memo.txt', 1, 0], ['new.txt', 1, 1]]);
     await file(p, 'the file in that order', (x) => x.files?.['new.txt']?.[0] === 1 && x.system.trash[1] === 1);
     if (lang === 'zh') await shot(p, 'zh-sorted');
   };
@@ -303,9 +304,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await p.reload();
       await p.evaluate(setup, IMAGE);
       await start(p, false, { before: `mkdir -p /root/.config/h5box && cd /root/.config/h5box && ${sh.replace(/\bF\b/g, 'desktop.json')}` });
-      const s = await shows(p, false, `the desktop (${what})`, (x) => x.desk.length === 6);
+      const s = await shows(p, false, `the desktop (${what})`, (x) => x.desk.length === 7);
       const good = what === 'one good among bad';
-      assert.deepEqual(s.desk.map((i) => [i.name, ...cellAt(s, i.name)]), DEFAULT.map((n, r) => (good && n === 'note.txt' ? [n, 3, 1] : [n, 0, r])), what);
+      assert.deepEqual(s.desk.map((i) => [i.name, ...cellAt(s, i.name)]), DEFAULT.map((n, r) => (good && n === 'note.txt' ? [n, 3, 1] : [n, ...defaultCell(r)])), what);
     }
   };
 
@@ -319,7 +320,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     const gate = new Promise((r) => (come = r));
     await p.context().route(/\/desktop\.files\.js(\?[^/]*)?$/, (route) => gate.then(() => route.continue()).catch(() => {}));
     await start(p, false);
-    let s = await shows(p, false, 'the desktop', (x) => x.desk.length === 6);
+    let s = await shows(p, false, 'the desktop', (x) => x.desk.length === 7);
     await p.evaluate(() => document.querySelector('#screen > div').shadowRoot.addEventListener('gotpointercapture', (e) => (window.captured = { el: e.composedPath()[0], id: e.pointerId }), true));
     const from = icon(s, 'note.txt');
     await p.mouse.move(from.x, from.y);
@@ -342,7 +343,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.mouse.click(middleOf(5, 2).x, middleOf(5, 2).y);
     await settled(p);
     s = await state(p, false);
-    assert.deepEqual([s.ghost, s.drop, cellAt(s, 'note.txt')], [null, false, [0, 5]], `${what}: nothing put`);
+    assert.deepEqual([s.ghost, s.drop, cellAt(s, 'note.txt')], [null, false, [1, 0]], `${what}: nothing put`);
     assert.equal(await exists(p, SPOTS), false, `${what}: nothing written`);
   };
 
@@ -384,10 +385,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         await route.continue().catch(() => {});
       });
       await start(p, false);
-      let s = await shows(p, false, 'the desktop', (x) => x.desk.length === 6);
+      let s = await shows(p, false, 'the desktop', (x) => x.desk.length === 7);
       // Nothing pressed, nothing chosen: asked for all the same, not before the desktop was drawn.
       s = await shows(p, false, 'the script there, unasked', (x) => x.files);
-      assert.equal(drawn, 6, 'asked for once the desktop was drawn');
+      assert.equal(drawn, 7, 'asked for once the desktop was drawn');
       const from = icon(s, 'note.txt');
       await p.mouse.move(from.x, from.y);
       await p.mouse.down();
@@ -417,7 +418,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         };
       });
       await start(p, false);
-      const s = await shows(p, false, 'the desktop', (x) => x.desk.length === 6);
+      const s = await shows(p, false, 'the desktop', (x) => x.desk.length === 7);
       const from = icon(s, 'note.txt');
       await p.mouse.move(from.x, from.y);
       await p.evaluate(() => (window.marked = true));
@@ -433,7 +434,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       // The desktop's own ask for it, ahead, fails; an operation's (Delete: into the trash) then has it.
       await p.context().route(/\/desktop\.files\.js(\?[^/]*)?$/, (route) => (n++ ? route.continue() : route.abort('failed')));
       await start(p, false);
-      const d = await shows(p, false, 'the desktop', (x) => x.desk.length === 6);
+      const d = await shows(p, false, 'the desktop', (x) => x.desk.length === 7);
       await until(p, 'the ask ahead failed', async () => n === 1);
       await click(p, icon(d, 'note.txt'));
       await press(p, 'Delete');
@@ -456,7 +457,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         window.clearTimeout = (id) => (waiting.delete(id), clear(id));
       });
       await start(p, false);
-      await shows(p, false, 'the desktop', (x) => x.desk.length === 6);
+      await shows(p, false, 'the desktop', (x) => x.desk.length === 7);
       assert.deepEqual(await p.evaluate(async () => [window.waiting.size, await window.box.display.detach(), window.waiting.size]), [1, undefined, 0]);
     });
 

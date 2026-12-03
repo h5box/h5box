@@ -82,7 +82,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       const { context, s } = await desktop(frame);
       try {
         const mounts = ['/a/data', '/b/data', '/mnt/media', '/mnt/media/media', 'work'];
-        assert.deepEqual(s.desk, ['This PC', 'Recycle Bin', ...mounts], 'the desktop');
+        assert.deepEqual(s.desk, ['This PC', 'Recycle Bin', 'Browser', ...mounts], 'the desktop');
         assert.deepEqual(s.pc, ['Home', 'Desktop', 'File system', ...mounts], 'This PC');
         assert.deepEqual(s.side, ['File system', ...mounts], "a file window's side");
       } finally {
@@ -96,7 +96,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       try {
         // /b/data is the only "data" left: by its name again; /mnt/media/media by its own name.
         const mounts = ['Data', 'data', 'media', 'Work files'];
-        assert.deepEqual(s.desk, ['This PC', 'Recycle Bin', ...mounts], 'the desktop');
+        assert.deepEqual(s.desk, ['This PC', 'Recycle Bin', 'Browser', ...mounts], 'the desktop');
         assert.deepEqual(s.pc, ['Home', 'Desktop', 'File system', ...mounts], 'This PC');
         assert.deepEqual(s.side, ['File system', ...mounts], "a file window's side");
         const id = await p.evaluate(() => window.box.display.openFiles('/mnt/media'));
