@@ -1,12 +1,12 @@
-# 盒里的浏览器：页面宿主、桌面浏览器应用与原版 playwright-cli
+# 盒里的浏览器：页面宿主、桌面浏览器应用、Playwright 与 pywebview
 
-> 任务书：[tasks/browser.md](tasks/browser.md)。现状：**第 0 段（测量）与第 1 段（页面宿主、桌面浏览器应用与原版 `playwright-cli` / `@playwright/test`）已完成**（2026-12-03，东八）；第 2 段（pywebview）与第 3 段（轻量 Electron）未开始。
+> 任务书：[tasks/browser.md](tasks/browser.md)。现状：**第 0 段（测量）、第 1 段（页面宿主、桌面浏览器应用与原版 `playwright-cli` / `@playwright/test`）与第 2 段（`pywebview` 后端与“装成桌面应用”）已完成**（2026-12-03，东八）；第 3 段（轻量 Electron）未开始。
 
 ## 这是什么
 
-让盒里的程序（以及经 `box.exec` / `box.run` 调同样命令的盒外 agent）能直接用**原版 `playwright-cli`** 与 **`@playwright/test`** 打开、操作、检查、截图盒里自己起的服务（`http://localhost:<端口>`），同时在桌面上提供一个可交互的**浏览器应用**。
+让盒里的程序（以及经 `box.exec` / `box.run` 调同样命令的盒外 agent）能直接用**原版 `playwright-cli`** 与 **`@playwright/test`** 打开、操作、检查、截图盒里自己起的服务（`http://localhost:<端口>`），同时在桌面上提供一个可交互的**浏览器应用**；并让**原版 `pywebview`**（纯 Python `pip install pywebview`，不改源码）与任意本地 Web 后端（经 `h5box-webapp`）通过同一套页面宿主与 `.desktop` 机制以**无地址栏、无标签页的桌面应用窗口**运行。
 
-盒里不塞任何浏览器引擎：Playwright 照原样跑在盒里的 Node.js 运行时上，它启动的“Chromium”是一个极小的冒充程序（`toolbox chrome`），把 fd 3/4 上 NUL 分隔的 CDP JSON 转发到内核虚拟 Unix 套接字，交给屏幕里的**页面宿主**；页面由宿主浏览器自己渲染，Portal 仅对浏览器/自动化标签页注入**页内代理**负责脚本执行、合成键鼠与 DOM 截图。**按需载入**：不用浏览器时不加载 `browser.host.js`、`desktop.browser.js`、`portal.agent.js`（0 字节、热路径零开销）。
+盒里不塞任何浏览器引擎：Playwright 照原样跑在盒里的 Node.js 运行时上，它启动的“Chromium”是一个极小的冒充程序（`toolbox chrome`），把 fd 3/4 上 NUL 分隔的 CDP JSON 转发到内核虚拟 Unix 套接字，交给屏幕里的**页面宿主**；`pywebview` 与 `h5box-webapp` 走同一套接字的 `mode: 'app'` 模式；页面由宿主浏览器自己渲染，Portal 仅对浏览器/自动化/应用标签页注入**页内代理**负责脚本执行、合成键鼠与 DOM 截图。**按需载入**：不用浏览器或应用窗口时不加载 `browser.host.js`、`desktop.browser.js`、`webwin.js`、`portal.agent.js`（0 字节、热路径零开销）。
 
 ## 怎样用
 
@@ -67,33 +67,158 @@ npx playwright test
 - 盒的默认环境变量（`DEFAULT_ENV`）与 `/etc/profile` 会默认带上 `PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64`（若调用方在 `box.env` / 命令 `env` 中覆盖则以调用方为准），使原版 `@playwright/test` 在 `linux/wasm32` 下正常解析浏览器路径，同时不影响 `npm` 识别 `wasm32`。
 - 冒充的 Chromium 入口默认已在镜像里就位：`/opt/google/chrome/chrome`（供 `playwright-cli` 默认 `channel: 'chrome'`）以及 `~/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome`、`~/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell`（附带 `INSTALLATION_COMPLETE`，供 `@playwright/test`）。若用户安装不同版本的 Playwright，可在对应修订号目录符号链接到 `/bin/toolbox`（或设为 `PLAYWRIGHT_MCP_EXECUTABLE_PATH=/opt/google/chrome/chrome`）。
 
+### 盒里运行原版 pywebview 与“装成桌面应用”
+
+镜像包含 Python（`python3.wasm` + `python3-lib.tar.gz`）时，`tools/mkrootfs.mjs` 会自动把 `h5box_pywebview.py` 装进 `/usr/lib/python3.x/`，并把极简启动钩子 `_h5box_pywebview.pth` 装进 `/usr/lib/python3.x/site-packages/`（启动时不写 `.pyc`，不与用户 `sitecustomize.py` 冲突）。在盒内按需装入**未改源码的纯 Python `pywebview`**（如 `pip install pywebview` 或离线 wheel，不进仓库也不打进默认镜像）后即可直接运行：
+
+- 自动选中顺序：未设置 `PYWEBVIEW_GUI` 且未传 `gui=` 时，在盒内默认选中 `h5box` 后端；也可显式指定 `PYWEBVIEW_GUI=h5box` 或 `webview.start(gui='h5box')`；若显式指定其他后端（如 `PYWEBVIEW_GUI=gtk`）则不劫持，交回上游 `webview.guilib.initialize`。
+- 支持接口：`create_window`（`url=` 与 `html=`、`width`/`height`/`x`/`y`/`resizable`/`frameless`/`hidden`/`minimized`/`maximized`/`fullscreen`/`focus`/`confirm_close`/`background_color`）、`start()`（含 `func`、`http_server=True` 内置 `BottleServer`）、`evaluate_js`（含返回值、`JavascriptException`、异步 Promise 回调）、`run_js`、`js_api`（含嵌套对象与异常传递）与 `expose()`（加载前后均可）、`set_title`、`resize`（含 `FixPoint`）、`move`、`minimize`/`maximize`/`restore`/`toggle_fullscreen`/`show`/`hide`/`destroy`、`get_current_url`/`load_url`/`load_html`、`get_cookies`/`clear_cookies`、`screens`/`active_window`、`before_load`/`shown`/`loaded`/`resized`/`moved`/`minimized`/`maximized`/`restored`/`closing`（可返回 `False` 拦截关闭）/`closed` 事件、`create_file_dialog`（`OPEN`/`SAVE`/`FOLDER` 与多选/过滤器 → 桌面模态文件选择框）、`create_confirmation_dialog`。
+
+#### 验收示例（零 h5box 专属代码，盒内与真机通用）
+
+```python
+# /opt/counter-app/app.py
+import os
+import webview
+
+STATE_FILE = os.path.expanduser('~/counter-state.txt')
+HOME_DIR = os.path.expanduser('~')
+
+HTML = """<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Counter App</title></head>
+<body>
+  <h1 id="count">Count: 0</h1>
+  <button id="inc">Increment</button>
+  <button id="save">Save Note</button>
+  <button id="open">Open Note</button>
+  <p id="status">waiting...</p>
+  <script>
+    function ready() {
+      document.getElementById('status').textContent = 'ready';
+      document.getElementById('inc').onclick = async () => {
+        const r = await window.pywebview.api.increment();
+        document.getElementById('count').textContent = 'Count: ' + r.count;
+      };
+      document.getElementById('save').onclick = async () => {
+        const r = await window.pywebview.api.save_note();
+        document.getElementById('status').textContent = r.saved ? 'saved:' + r.saved : 'cancelled';
+      };
+      document.getElementById('open').onclick = async () => {
+        const r = await window.pywebview.api.open_note();
+        document.getElementById('status').textContent = r.content !== null ? 'loaded:' + r.content.trim() : 'cancelled';
+      };
+    }
+    if (window.pywebview && window.pywebview.api) ready();
+    else window.addEventListener('pywebviewready', ready);
+  </script>
+</body>
+</html>"""
+
+class CounterApi:
+    def __init__(self):
+        self.count = 0
+        self._window = None
+
+    def increment(self):
+        self.count += 1
+        with open(STATE_FILE, 'w', encoding='utf-8') as f:
+            f.write(f'{self.count}\n')
+        return {'count': self.count, 'path': STATE_FILE}
+
+    def save_note(self):
+        chosen = self._window.create_file_dialog(
+            webview.FileDialog.SAVE, directory=HOME_DIR,
+            save_filename='counter-note.txt', file_types=('Text files (*.txt)',),
+        )
+        if not chosen:
+            return {'saved': None}
+        target = chosen[0] if isinstance(chosen, (list, tuple)) else chosen
+        with open(target, 'w', encoding='utf-8') as f:
+            f.write(f'count={self.count}\n')
+        return {'saved': target}
+
+    def open_note(self):
+        chosen = self._window.create_file_dialog(
+            webview.FileDialog.OPEN, directory=HOME_DIR,
+            file_types=('Text files (*.txt)',),
+        )
+        if not chosen:
+            return {'path': None, 'content': None}
+        target = chosen[0] if isinstance(chosen, (list, tuple)) else chosen
+        with open(target, 'r', encoding='utf-8') as f:
+            return {'path': target, 'content': f.read()}
+
+if __name__ == '__main__':
+    api = CounterApi()
+    win = webview.create_window('Counter App', html=HTML, js_api=api, width=520, height=380)
+    api._window = win
+    webview.start()
+```
+
+- **在盒内装成桌面应用**（与第 3 段 Electron 共用这套 `.desktop` 机制）：
+  1. 写 `/usr/share/applications/counter.desktop` 与图标 `/usr/share/icons/hicolor/scalable/apps/counter.svg`，并在 `~/Desktop/counter.desktop` 建软链：
+     ```ini
+     [Desktop Entry]
+     Type=Application
+     Name=Counter App
+     Exec=python3 /opt/counter-app/app.py
+     Icon=counter
+     SingleMainWindow=true
+     ```
+  2. 双击桌面图标 → 启动后端、等页面就绪再打开无地址栏窗口；窗口与图标自动归属到 `counter.desktop`（任务栏带应用图标）；再次点击图标因 `SingleMainWindow=true` 直接恢复并前置已有窗口，不重复起后端；关掉最后一个窗口后 `webview.start()` 返回，后端进程干净退出。
+- **任意本地 Web 后端装成桌面应用（`/usr/bin/h5box-webapp`）**：
+  对于不自带窗口 API 的普通 HTTP 服务（`httpd`、Flask、FastAPI、Express、Vite 等），可在 `.desktop` 里用内置无依赖启动器 `h5box-webapp`：
+  ```ini
+  [Desktop Entry]
+  Type=Application
+  Name=Static Note
+  Exec=h5box-webapp --url http://127.0.0.1:18881/ --title "Static Note" --width 520 --height 360 -- /bin/toolbox httpd -p 18881 /srv/note
+  Icon=note
+  SingleMainWindow=true
+  ```
+  `h5box-webapp` 负责在独立进程组拉起后端命令、轮询等待本地 TCP 端口可连后再开无地址栏窗口；关窗或收到 `SIGTERM`/`SIGINT` 时向整个后端进程组发 `SIGTERM`（超时后 `SIGKILL`）并回收；后端在就绪前退出则立刻报非零退出码并弹出桌面启动失败提示。
+- **在真电脑上运行同一份 `app.py`（无需修改任何代码）**：
+  - **macOS**：`python3 -m pip install pywebview && python3 app.py`（使用系统 Cocoa / WKWebView，无额外系统依赖）。
+  - **Windows**：`py -m pip install pywebview && py app.py`（使用系统 Edge WebView2，Windows 10/11 通常已自带 WebView2 Runtime）。
+  - **Linux（Ubuntu / Debian）**：`sudo apt-get install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 && python3 -m pip install pywebview && python3 app.py`（或装 Qt 后端 `pip install "pywebview[qt]"`）。
+  - 运行后弹出原生桌面窗口，点击 Increment 会把计数写入 `~/counter-state.txt`，点击 Save Note / Open Note 弹出系统原生文件选择对话框。
+
 ## 结构
 
 整个链路不新增任何 Linux 系统调用，只复用现有 `AF_UNIX` 套接字、Portal Service Worker 与显示通道：
 
-1. **冒充的 Chromium（`userland/toolbox.c` 的 `chrome` applet，`src/shared/browser.ts`）**：
-   - 支持 `--remote-debugging-pipe`（以及 `--headless` / `--headless=new` / `--user-data-dir` / `--window-size` / 忽略其余未知参数并 `console.debug` 记录）。
-   - 连接内核虚拟 Unix 套接字 `/run/h5box/browser`，发启动参数握手（`open`）并等待宿主页就绪（`ready` 或带错误消息直接退出非零），随后在 fd 3/4 与套接字之间双向转发 NUL（`\0`）分隔的 CDP JSON 帧；`--remote-debugging-port` 报清晰错误退出。
+1. **冒充的 Chromium 与通用应用启动器（`userland/toolbox.c` 的 `chrome` / `webapp` applet，`src/shared/browser.ts`）**：
+   - `chrome`：支持 `--remote-debugging-pipe`（以及 `--headless` / `--headless=new` / `--user-data-dir` / `--window-size` / 忽略其余未知参数并 `console.debug` 记录）；连接 `/run/h5box/browser`，发启动参数握手（`open`）并等待宿主页就绪（`ready` 或带错误消息直接退出非零），随后在 fd 3/4 与套接字之间双向转发 NUL（`\0`）分隔的 CDP JSON 帧；`--remote-debugging-port` 报清晰错误退出。
+   - `h5box-webapp`（`/usr/bin/h5box-webapp -> /bin/toolbox`）：以独立进程组启动后端、轮询本地环回 TCP 端口就绪后通过 `/run/h5box/browser` 的 `mode: 'app'` 打开无地址栏应用窗，窗口关闭时发 `SIGTERM`/`SIGKILL` 清理整个后端进程组。
 2. **内核桥接（`src/kernel/browser.ts`，接入 `src/kernel/sys/net.ts`、`src/kernel/kernel.ts`）**：
-   - 仅在盒内首次有进程 `connect('/run/h5box/browser')` 时按需懒安装虚拟 Unix 监听（不用浏览器时内核 0 套接字、0 文件节点、0 监听协程），并经 `MessagePort` 连向页面宿主（或 frame 宿主）。
+   - 仅在盒内首次有进程 `connect('/run/h5box/browser')` 时按需懒安装虚拟 Unix 监听（不用浏览器或应用窗口时内核 0 套接字、0 文件节点、0 监听协程），并经 `MessagePort` 连向页面宿主（或 frame 宿主）。
+   - `hello` 帧支持 `mode: 'cdp'`（默认）与 `mode: 'app'`；内核沿 `k.procs` 收集发起进程的祖先 PID 链（`pids`，最多 16 跳）一并传给宿主，确保由 wrapper 脚本或子进程打开的应用窗口仍能准确归属到桌面启动的 `.desktop` 条目。
    - 同时提供只读的 `readFile` 桥接，供页面宿主处理 `DOM.setFileInputFiles` 时从盒内文件系统读出上传文件字节。
 3. **页面宿主（`src/browser/host.ts` → `dist/browser.host.js`，按需懒加载）**：
-   - 接到第一个浏览器会话或用户打开桌面浏览器窗口时才由 `src/api/browser.ts`（或 `src/frame/frame.ts`）按需 `import()`。
-   - 维护 CDP 会话、上下文（`Target.createBrowserContext` / `disposeBrowserContext`）、标签页、历史记录、URL 门禁、子 iframe 帧树、以及 Service Worker 上报的 `Network.*` 事件翻译。
-   - **无头标签页**：挂在 `position: fixed; inset: 0; overflow: hidden; opacity: 0; pointer-events: none; z-index: -1` 的隐藏容器内（`aria-hidden="true"`、`tabIndex = -1`），按视口尺寸摆放，不改用 `visibility: hidden`（实测 Chromium 在 `visibility: hidden` 容器里会抑制 `requestAnimationFrame`，导致 Playwright 点击前的 `_checkElementIsStable` 永远卡住；改用 `opacity: 0` 后完整 Chromium 与 headless shell 下 3 帧 rAF 均在 28–30 ms 内完成）。
-   - **有头标签页**：直接挂进桌面浏览器窗口的 `.br-stage` 容器，切换标签只改 `opacity`/`zIndex`/`pointerEvents`，绝不重新挂载 iframe（保留页面状态与计时器）。
-   - **卡死察觉与恢复**：对活跃标签页每 1.5 s 发 `ping`、4.5 s 无 `pong` 判定渲染进程卡死；向所有受影响的同源标签页发 `Inspector.targetCrashed`、拒绝在途 CDP 调用，并把**该源全部浏览器 iframe 从 DOM 移除**以立刻终止卡死的 DIP 渲染进程（详见下方 `probe-tabs.mjs` 实测）。
+   - 接到第一个浏览器/应用会话或用户打开桌面浏览器窗口时才由 `src/api/browser.ts`（或 `src/frame/frame.ts`）按需 `import()`。
+   - **`mode: 'cdp'`**：维护 CDP 会话、上下文（`Target.createBrowserContext` / `disposeBrowserContext`）、标签页、历史记录、URL 门禁、子 iframe 帧树、以及 Service Worker 上报的 `Network.*` 事件翻译。
+     - **无头标签页**：挂在 `position: fixed; inset: 0; overflow: hidden; opacity: 0; pointer-events: none; z-index: -1` 的隐藏容器内（`aria-hidden="true"`、`tabIndex = -1`），按视口尺寸摆放，不改用 `visibility: hidden`（实测 Chromium 在 `visibility: hidden` 容器里会抑制 `requestAnimationFrame`，导致 Playwright 点击前的 `_checkElementIsStable` 永远卡住；改用 `opacity: 0` 后完整 Chromium 与 headless shell 下 3 帧 rAF 均在 28–30 ms 内完成）。
+     - **有头标签页**：直接挂进桌面浏览器窗口的 `.br-stage` 容器，切换标签只改 `opacity`/`zIndex`/`pointerEvents`，绝不重新挂载 iframe（保留页面状态与计时器）。
+   - **`mode: 'app'`（pywebview / `h5box-webapp` / 第 3 段 Electron 共用）**：
+     - 处理 `app.getScreens`、`app.createWindow`、`app.loadUrl`、`app.evaluateJs`、`app.addInitScript`、`app.addBinding`、`app.setTitle`、`app.resize`、`app.move`、`app.setState`、`app.show`、`app.hide`、`app.focus`、`app.closeWindow`、`app.allowClose`、`app.getBounds`、`app.getActiveWindow`、`app.pickFile`、`app.confirmDialog`、`app.capturePage`，回推 `app.shown`/`loaded`/`bindingCalled`/`resized`/`moved`/`stateChanged`/`focused`/`blurred`/`closing`/`closed`/`crashed` 事件。
+     - **零重载挂载**：创建应用窗时 iframe 先处于未导航状态（`deferStart: true`），待 `webwin.js` 把 iframe 一次性挂进窗口永久 `.web` 容器（`attachAppWindow`）后再发起首次导航，避免把已加载的 iframe 搬移进 DOM 导致重刷。
+   - **卡死察觉与恢复**：对活跃标签页每 1.5 s 发 `ping`、4.5 s 无 `pong` 判定渲染进程卡死；向所有受影响的同源标签页发 `Inspector.targetCrashed`、拒绝在途 CDP 调用，并把**该源全部浏览器 iframe 从 DOM 移除**并关闭同源网页窗口以立刻终止卡死的 DIP 渲染进程（详见下方 `probe-tabs.mjs` 实测）。
 4. **Portal 路由与页内代理（`src/portal/sw.ts`、`src/portal/client.ts`、`src/browser/agent.ts` → `dist/portal.agent.js`）**：
-   - 新增两类路由前缀：`/__portal__/.tab/<tabId>/<box>/<port>/…`（用户标签页）与 `/__portal__/.auto/<tabId>/<box>/<port>/…`（自动化标签页），以及不走网络、由 SW 本地生成的 `.blank`（`about:blank`）和 `.blocked`（拦截说明页）。
-   - 页内代理 `portal.agent.js` 仅注入已登记的浏览器/自动化标签页（及同源子 iframe），在文档最早时机通过 `window.parent.postMessage` 传递 `MessageChannel` 与宿主建立双向通道（兼容 DIP / 跨站隔离，无需宿主直接碰 DOM）。
+   - 新增两类路由前缀：`/__portal__/.tab/<tabId>/<box>/<port>/…`（用户标签页）与 `/__portal__/.auto/<tabId>/<box>/<port>/…`（自动化与应用标签页），以及不走网络、由 SW 本地生成的 `.blank`（`about:blank`）和 `.blocked`（拦截说明页）。
+   - 页内代理 `portal.agent.js` 仅注入已登记的浏览器/自动化/应用标签页（及同源子 iframe），在文档最早时机通过 `window.parent.postMessage` 传递 `MessageChannel` 与宿主建立双向通道（兼容 DIP / 跨站隔离，无需宿主直接碰 DOM）。
    - 实现必需 CDP 子集：`Runtime.{evaluate,callFunctionOn,getProperties,releaseObject,releaseObjectGroup,addBinding}`（含 `console.*` 与未捕获异常捕获、闭包近似的隔离世界）、`Page.{createIsolatedWorld,getLayoutMetrics,captureScreenshot,reload,setInterceptFileChooserDialog}`、`DOM.{describeNode,resolveNode,getContentQuads,getBoxModel,scrollIntoViewIfNeeded,setFileInputFiles,focus}`、`Input.{dispatchMouseEvent,dispatchKeyEvent,insertText}`。
    - 截图复用 `portal.capture.js`（SnapDOM 3.7.1，按需载入），并已合入 `capture-draw.ts` 的根元素 `display: flow-root` 修正（解决 `body` 上边距丢失导致的整页上移）。
    - **两个关键兼容细节**：
      - 盒内 `node.jsexe` 会把 `async/await` 与 `eval` 重写为 `__h5box_ac`、`__h5box_eval`、`__h5box_ie`；Playwright 用 `Function.prototype.toString()` 把回调函数发到页面执行时会带上这些调用。`portal.agent.js` 在自动化标签页的 `globalThis` 上挂不可枚举的透传桩，使原版 Playwright 无需任何修改即可运行。
      - 跨站 frame 模式下，宿主页面的键盘守卫（`watchKeyboard`）会在无头标签页调用 `element.focus()` 抢走焦点时立刻 `iframe.blur()` 把焦点还给宿主，导致 iframe 内 `document.activeElement` 退回 `<body>`。页内代理通过监听 `focusin` 与包装 `HTMLElement.prototype.focus/blur` 跟踪 `lastFocused`，使 `Input.insertText` 与 `Input.dispatchKeyEvent` 仍准确落到目标控件上。
-5. **桌面浏览器应用与屏幕截图合成（`src/display/browser.ts` → `dist/desktop.browser.js`，`src/display/page.ts`）**：
-   - `desktop.browser.js` 只在打开浏览器窗口时按需加载，不增加常驻 `display.js`/`desktop.js` 负担。
-   - 屏幕截图合成逻辑放在 `src/display/page.ts`（`screen.js`，frame 模式经 `FrameRequest` 的 `composite`/`captureWindow` 转发，且 `src/api/frame.ts` 按不可信 frame 原则仅接受 PNG 字节并重新校验），只在有可见的 `browser`/`web` 窗口时触发，按 z-order 仅替换其占位色块（`#3c4452`），保证被更高层窗口遮挡的区域不被覆盖。
+5. **pywebview 平台后端与启动钩子（`userland/pywebview/h5box_pywebview.py`、`_h5box_pywebview.pth`）**：
+   - `_h5box_pywebview.pth` 装在 `/usr/lib/python3.x/site-packages/`，仅在 `sys.meta_path` 注册一个轻量查找器，对非 `webview.guilib` 模块首行直接返回 `None`（不 import `webview` 时零 `.pyc` 写入、零额外开销，且不与用户 `sitecustomize.py` 冲突）；加载 `webview.guilib` 时向 `GUI_TYPES` 追加 `'h5box'` 并包装 `initialize()`。
+   - `h5box_pywebview.py` 启动独立后台套接字读线程，所有用户事件回调（`before_load`、`closing` 等）在工作线程派发，确保回调中再调 `evaluate_js` / `set_title` / `create_confirmation_dialog` 绝不死锁。
+   - 内置每进程回环 `_HtmlStoreServer` 托管 `html=` / `load_html()`（含 `base_uri` 静态资源），打开窗口前 `_wait_local_http_ready()` 轮询本地 TCP 端口避免与异步 `BottleServer` 竞态；通过 init script 暴露 `window.webkit.messageHandlers.jsBridge.postMessage` 转到 `Runtime.addBinding('__h5boxPywebviewBridge')`，直接复用上游 `inject_pywebview('gtkwebkit2', window)`、`api.js` 与 `js_bridge_call`。
+6. **桌面浏览器、应用窗口与屏幕截图合成（`src/display/display.ts`、`webwin.ts`、`page.ts`、`png.ts`、`browser.ts`）**：
+   - `desktop.browser.js` 只在打开浏览器窗口时按需加载；应用窗口复用 `kind: 'web'`（`WebContent.hostTab`）与按需的 `webwin.js`，`desktop.js` 体积 0 字节增长，自动继承任务栏图标、`SingleMainWindow=true` 切回、启动占位消除（`Apps.mapped`）、模态 `box.display.pick()` 与焦点交接。
+   - 屏幕截图合成逻辑放在 `src/display/page.ts`（`screen.js`，frame 模式经 `FrameRequest` 的 `composite`/`captureWindow` 转发，且 `src/api/frame.ts` 按不可信 frame 原则仅接受 PNG 字节并重新校验），只在有可见的 `browser`/`web` 窗口时触发，按 z-order 仅替换其占位色块（`#3c4452`），保证被更高层窗口遮挡的区域不被覆盖；应用窗口的截图复用 `host.captureTabRgba()`。
 
 ## 安全
 
@@ -101,17 +226,18 @@ npx playwright test
   - 只允许 `http://localhost:<port>/…`、`http://127.0.0.1:<port>/…` 与 `about:blank`；其余所有地址（`https://…`、非环回主机、`file://`、`javascript:`、`data:`、`chrome://` 等）均在发起任何网络请求之前被拦截，导航到本地生成的 `.blocked` 说明页，浏览器外发请求数为 0。
   - 页面内通过 Navigation API 拦截外链跳转并交回宿主门禁处理。
 - **嵌入方门禁**：
-  - 未调用 `box.enablePortals()` 时拒绝启动浏览器（`EOPNOTSUPP`）。
-  - 页面模式（不用 frame）未配置 `display.attach(..., { web: { links } })` 或 `links` 拒绝时，拒绝打开页面/启动自动化浏览器（`EACCES`）；跨站 frame 模式按既有桌面规则默认放行盒内环回地址。
+  - 未调用 `box.enablePortals()` 时拒绝启动浏览器或应用窗口（`EOPNOTSUPP`）。
+  - 页面模式（不用 frame）未配置 `display.attach(..., { web: { links } })` 或 `links` 拒绝时，拒绝打开页面、自动化浏览器、pywebview 与 `h5box-webapp` 应用窗口（`EACCES`）；跨站 frame 模式按既有桌面规则默认放行盒内环回地址。
 - **进程隔离（Document-Isolation-Policy，独立提交 `e56389d`）**：
   - Portal SW 支持 `?isolate=1` 参数（`PORTAL_ISOLATION = 'isolate-and-credentialless'`），打开时由 `boxResponse()` 给所有盒内响应加 `Document-Isolation-Policy: isolate-and-credentialless` 并屏蔽盒内服务器自己发的同名头。
-  - **页面模式**：加 DIP；网页窗口与浏览器标签页进入独立渲染进程，页面死循环不拖垮嵌入页与桌面。实测（Chromium 159）：盒内页面读 `parent.document` / `top.document` / `parent.location.href` 均抛 `SecurityError`，嵌入页也无法直读 Portal iframe 的 `contentDocument`（`postMessage` 与 `box.capturePortal()` 照常）。
+  - **页面模式**：加 DIP；网页窗口、应用窗口与浏览器标签页进入独立渲染进程，页面死循环不拖垮嵌入页与桌面。实测（Chromium 159）：盒内页面读 `parent.document` / `top.document` / `parent.location.href` 均抛 `SecurityError`，嵌入页也无法直读 Portal iframe 的 `contentDocument`（`postMessage` 与 `box.capturePortal()` 照常）。
   - **跨站 frame 模式（推荐）**：不加 DIP（维持站点隔离，页面在 frame 源站点进程内，嵌入页不受死循环影响）。
   - **同站 frame 模式**：加 DIP 守住嵌入页，并在控制台警告一次建议改为跨站部署（见下方已知限制）。
 - **最小范围 CSP 放宽（`relaxAutomationCsp`，`src/shared/browser.ts`）**：
-  - Portal **仅对已向 SW 登记的自动化标签页（`.auto`）**放宽响应头的 `Content-Security-Policy`：只在 `script-src`（没有 `script-src` 时改 `default-src`）追加 `'unsafe-eval'` 与当前 `portal.agent.js` 字节的 SHA-256 哈希（若存在 `script-src-elem` 则只在其中追加代理脚本哈希，不加 `'unsafe-eval'`），其余所有指令（如 `worker-src 'none'`、`connect-src`、`img-src`、`frame-src` 等）原封不动。
+  - Portal **仅对已向 SW 登记的自动化/应用标签页（`.auto`）**放宽响应头的 `Content-Security-Policy`：只在 `script-src`（没有 `script-src` 时改 `default-src`）追加 `'unsafe-eval'` 与当前 `portal.agent.js` 字节的 SHA-256 哈希（若存在 `script-src-elem` 则只在其中追加代理脚本哈希，不加 `'unsafe-eval'`），其余所有指令（如 `worker-src 'none'`、`connect-src`、`img-src`、`frame-src` 等）原封不动。
   - **用户自己开的浏览器标签页（`.tab`）与普通网页窗口完全不改 CSP**。
-- **frame 沙箱与表单**：`src/api/frame.ts` 的 `sandbox` 含 `allow-forms`（`allow-scripts allow-same-origin allow-downloads allow-forms`），使 frame 模式下的网页窗口与浏览器标签页里 `<form>` 提交给盒内服务和 `onSubmit`（如 React 表单）照常工作；同时 `src/frame/protocol.ts` 将 frame 文档自身的 CSP 由 `form-action 'none'` 改为 `form-action 'self'`，指向盒外地址的表单提交被拦截（零外发请求）。
+- **文件选择框与 frame 门禁**：`app.pickFile` 走既有的内核 `display('pick', …)` 弹出桌面模态选择框，应用只能获得用户在桌面确认的盒内路径；`FRAME_DISPLAY_OPS` 仅放行 `openAppWeb`（维持拒绝 `info` 等宿主页专有调用）。
+- **frame 沙箱与表单**：`src/api/frame.ts` 的 `sandbox` 含 `allow-forms`（`allow-scripts allow-same-origin allow-downloads allow-forms`），使 frame 模式下的网页窗口、应用窗口与浏览器标签页里 `<form>` 提交给盒内服务和 `onSubmit`（如 React 表单）照常工作；同时 `src/frame/protocol.ts` 将 frame 文档自身的 CSP 由 `form-action 'none'` 改为 `form-action 'self'`，指向盒外地址的表单提交被拦截（零外发请求）。
 
 ## 测试与数字
 
@@ -119,30 +245,45 @@ npx playwright test
 
 - **单元测试**：
   - `tests/unit/browser.test.ts`：URL 分类与拦截、`parseChromeArgs`、CSP 放宽规则（`script-src` / 回落 `default-src` / `script-src-elem` / 不动其余指令 / 幂等）等。
+  - `tests/unit/display.test.ts`：新增 `host-managed app windows (openAppWeb)`（无地址栏应用窗、`pid`/`app`、无边框/不可缩放、`FromPage title/close`、`hidden` 切换、`askClose` 拦截与确认）。
   - `tests/unit/portal.test.ts`：`?isolate=1` 与 DIP 头、屏蔽盒内服务器同名头、自动化/用户标签页路由、仅对已登记 `.auto` 标签页放宽 CSP、`.blank`/`.blocked` 本地页。
-  - `tests/unit/frame.test.ts`：同站/跨站判断与 cookie 探测、`allow-forms` 沙箱与 `form-action 'self'` 策略。
+  - `tests/unit/frame.test.ts`：同站/跨站判断与 cookie 探测、`allow-forms` 沙箱与 `form-action 'self'` 策略、未放行 `display('info')` 等。
   - `tests/unit/session-bus.test.ts` 与 `tests/unit/shell-files.test.ts`：打包体积上限守卫（`display.js <= 47 300 B`、`desktop.js <= 28 000 B`）。
 - **集成测试**：
   - `tests/integration/browser.test.ts`：内核 `/run/h5box/browser` 按需懒安装桥接、冒充 `toolbox chrome` 经 fd 3/4 双向透传 NUL 帧（含 400 KB 大帧）、`readFile` 桥接、并发会话与关闭清理。
+  - `tests/integration/pywebview.test.ts`：`h5box-webapp` 完整启停与后端提前退出快败；盒内真实 CPython 3.14.10 运行**未改源码的 `pywebview 6.2.1`**（经 `_h5box_pywebview.pth` 自动选中 `h5box_pywebview`、`html=` 回环服务与 `BottleServer` `http_server=True`、`js_api`＋嵌套对象＋异常、加载前后 `expose()`、`evaluate_js`＋`JavascriptException`＋异步回调、窗口尺寸/位置/状态/隐藏、`before_load`/`loaded`/`resized`/`moved`/`minimized`/`maximized`/`restored`/`closing` 拦截再放行/`closed` 事件、`create_file_dialog` 四种模式与 `create_confirmation_dialog`）。
 - **浏览器 e2e 测试**：
   - `tests/e2e/steps/55-frame.mjs`：验证 `frame.html` 的 `form-action 'self'` 拦截指向外部地址的表单提交（零请求）。
   - `tests/e2e/steps/56-portal-isolation.mjs`：完整 Chromium 159 下页面模式 DIP 隔离与 DOM 不可达、死循环不拖垮嵌入页并关窗恢复、跨站 frame 无 DIP 无警告、同站 frame 警告一次＋带 DIP＋死循环不拖垮嵌入页。
-  - `tests/e2e/steps/99-display-browser.mjs`：零字节懒加载、桌面浏览器应用全功能（页面与跨站 frame 两种模式）、URL 门禁零出网、frame 模式表单（向盒内服务 POST、React 风格 `onSubmit`、外部 `action` 被拦零请求，浏览器标签页与网页窗口均验）、全屏与单窗口 DOM 截图合成（浏览器＋网页窗口）、安全门禁（`EACCES` / `EOPNOTSUPP`）、原版 `playwright-cli` 完整 18 条无头验收序列＋有头点击联动、原版 `@playwright/test` 5 用例（跨站 frame 模式）全过、跨站 frame 下严格 CSP 仅放宽自动化标签页（`worker-src 'none'` 仍生效，用户标签页与网页窗口 CSP 原封不动）、死循环下嵌入页响应＋心跳触发崩溃＋新会话恢复。
-- **夹具**：`tests/fixtures/playwright/package.json` 与 `package-lock.json`（只入库 lockfile，按 `tools/nodejs/fetch-fixtures.mjs playwright` 获取，缺省时相关步骤跳过）。
+  - `tests/e2e/steps/99-display-browser.mjs`：零字节懒加载、桌面浏览器应用全功能（页面与跨站 frame 两种模式）、URL 门禁零出网、frame 模式表单、全屏与单窗口 DOM 截图合成、安全门禁、原版 `playwright-cli` 完整 18 条无头验收序列＋有头点击联动、原版 `@playwright/test` 5 用例、严格 CSP 仅放宽自动化标签页、死循环下嵌入页响应＋心跳触发崩溃＋同源网页窗口清理＋新会话恢复。
+  - `tests/e2e/steps/99-display-pywebview.mjs`：零字节懒加载、未改源码 `pywebview 6.2.1` 计数器应用装成桌面图标（页面模式与跨站 frame 模式）：双击起后端并开无地址栏应用窗 → 页面点击经 `js_api` 写盒内文件 → Save/Open 弹出桌面模态文件选择框读写盒内文件 → 改标题改尺寸＋桌面截图合成验证 → 最小化后重点桌面图标因 `SingleMainWindow=true` 切回已有窗口（不重复起进程）→ 关窗后 Python 后端退出；`h5box-webapp` 包装 `httpd` 装成桌面图标的完整启停与单实例切回；页面模式缺 `web.links` 时 `pywebview` 与 `h5box-webapp` 均被 `EACCES` 拒绝。
+- **夹具**（不入库第三方源码）：
+  - `tests/fixtures/playwright/package.json` 与 `package-lock.json`（`node tools/nodejs/fetch-fixtures.mjs playwright`）。
+  - `tests/fixtures/pywebview/manifest.json`（钉死 `pywebview 6.2.1`、`bottle 0.13.5`、`typing_extensions 4.16.0`、`proxy_tools 0.1.0` 的 PyPI URL 与 SHA-256，`node tools/nodejs/fetch-fixtures.mjs pywebview`，缺省时相关测试自动跳过）。
 
 ### 产物体积（`gzip -9`，实测）
 
-| 产物 | `main`（`dd6c189`） | 第 1 段后（`npm run build`） | 上限 / 说明 |
-| --- | --: | --: | --- |
-| `dist/display.js` | 46 893 B（测构建 47 179 B） | **46 895 B（测构建 46 868 B）** | ≤ 47 300 B（**余量 432 B**；见下方拆解） |
-| `dist/display.png.js` | —（原在 `display.js` 内） | 870 B（raw 1 597 B） | 仅首次 `capture()`/`screenshot()` 按需载入 |
-| `dist/desktop.js` | 27 211 B（测构建 27 436 B） | 27 761 B（测构建 27 736 B） | ≤ 28 000 B（通过） |
-| `dist/screen.js` | — | 12 496 B（raw 34 737 B） | 含 `web`/`browser` 截图合成 |
-| `dist/browser.host.js` | 新增（按需） | 10 285 B（raw 28 550 B） | 不用浏览器时 0 B 载入 |
-| `dist/desktop.browser.js` | 新增（按需） | 3 662 B（raw 9 448 B） | 不用浏览器时 0 B 载入 |
-| `dist/portal.agent.js` | 新增（按需） | 10 023 B（raw 28 384 B） | 仅注入浏览器/自动化标签页 |
+| 产物 | `main`（`dd6c189`） | 第 1 段后 | 第 2 段后（`npm run build`） | 上限 / 说明 |
+| --- | --: | --: | --: | --- |
+| `dist/display.js` | 46 893 B（测构建 47 179 B） | 46 895 B（测构建 46 868 B） | **47 083 B（测构建 47 054 B）** | ≤ 47 300 B（**余量 246 B**；见下方拆解） |
+| `dist/display.png.js` | —（原在 `display.js` 内） | 870 B（raw 1 597 B） | 1 274 B（raw 2 429 B） | 仅首次 `capture()`/`screenshot()` 按需载入 |
+| `dist/desktop.js` | 27 211 B（测构建 27 436 B） | 27 761 B（测构建 27 736 B） | **27 761 B（测构建 27 736 B）** | ≤ 28 000 B（**0 B 增长**，余量 264 B） |
+| `dist/screen.js` | — | 12 496 B（raw 34 737 B） | 12 570 B（raw 35 093 B） | 含 `web`/`browser` 截图合成与 `closing` 转发 |
+| `dist/webwin.js` | — | — | 3 347 B（raw 7 614 B） | 按需载入，支持 `hostTab` 零重载挂载 |
+| `dist/browser.host.js` | 新增（按需） | 10 285 B（raw 28 550 B） | 13 566 B（raw 39 262 B） | 含 CDP 与 `mode: 'app'`；不用时 0 B 载入 |
+| `dist/desktop.browser.js` | 新增（按需） | 3 662 B（raw 9 448 B） | 3 662 B（raw 9 448 B） | 不用浏览器时 0 B 载入 |
+| `dist/portal.agent.js` | 新增（按需） | 10 023 B（raw 28 384 B） | 10 111 B（raw 28 713 B） | 仅注入浏览器/自动化/应用标签页 |
+| `userland/bin/toolbox.wasm` | 85 295 B raw | 91 650 B raw | 104 595 B raw（35 292 B gz-9） | 第 1 段加 `chrome`，第 2 段加 `h5box-webapp` |
 
-- **`display.js` 体积拆解**：相对主干 `dd6c189`（测构建 136 557 B raw / 47 179 B gz-9），第 1 段仅在 `src/display/display.ts` 增加了 `browser` 窗口类型与 `openBrowser`/`openOnce`（+254 B raw / +86 B gz-9，增至 47 265 B）。随后将非首屏必需的 PNG 编码器 `src/display/png.ts`（仅在 `Display.capture()` 时调用）拆入按需加载脚本 `dist/display.png.js`（沿用 `display.bus.js` 相同的 `Platform.loadPng` / `importScripts` 懒加载），使 `display.js` 测构建降至 **46 868 B**（比主干小 311 B，距 47 300 B 上限留出 **432 B** 余量）。
+- **`display.js` 体积拆解**：相对主干 `dd6c189`（测构建 136 557 B raw / 47 179 B gz-9），第 1 段增加 `browser` 窗口并把 PNG 编码器拆进按需脚本 `dist/display.png.js` 后降至 46 868 B；第 2 段新增 `openAppWeb` 与 `FromPage title/close`，同时把仅截图用的 `crop`/`shrink`/`unpremultiply` 一起移进 `dist/display.png.js`，使第 2 段后的 `display.js` 测构建保持在 **47 054 B**（比主干小 125 B，距 47 300 B 上限留出 **246 B** 余量）。
+
+### 盒内 Python 线程撑住 pywebview 与桌面应用实测
+
+- **多线程可行性实测**（先于实现前，盒内 `python3.wasm` / CPython 3.14.10 + 未改源码 `pywebview 6.2.1`）：主线程套接字循环 + `BottleServer` 守护线程（`http_server=True`）+ 用户 `func` 线程（连续 10 次 `evaluate_js` 往返）+ 10 路并发 `js_bridge_call` 工作线程累加调用 `js_api.inc(1..10)`（和 55）+ 窗口关闭清理，全程 **2 243 ms**、`exit 0`，无死锁无丢事件。
+- **Node 集成测试（`tests/integration/pywebview.test.ts`）**：`h5box-webapp` 启停与提前退出快败（918 ms）＋未改源码 `pywebview 6.2.1` 全接口/事件/对话框回路与 `BottleServer`（10.58 s），3/3 通过。
+- **浏览器端到端验收（`tests/e2e/steps/99-display-pywebview.mjs`）**：
+  - Chromium 159.0.8154.6：`pywebview` 计数器桌面应用（页面模式 **11.9 s**、跨站 frame 模式 **10.9 s**）、`h5box-webapp` 通用桌面应用（**1.9 s**）、页面模式缺 `web.links` 拒绝（**6.1 s**），7/7 通过、控制台 0 错。
+  - Firefox 159.0：`pywebview` 计数器桌面应用（页面模式 **18.6 s**）、`h5box-webapp`（**3.5 s**）、缺 `web.links` 拒绝（**14.4 s**），6/6 通过、控制台 0 错。
 
 ### 同源双标签 / 同源网页窗口死循环（`prototypes/browser/probe-tabs.mjs` 与完整 Chromium 159 实测）
 
@@ -200,13 +341,14 @@ npx playwright test
 ## 已知限制
 
 1. **同站 frame 部署的死循环**：`boot({ frame })` 若与嵌入页同站，Portal 会加 DIP 守住嵌入页，但死循环页面与 `frame.html` 落进同一进程，会导致**盒内桌面卡死直到重载**（`box.exec` 与内核照常）；frame 启动发现同站会在控制台警告一次，**建议把 frame 部署在独立站点上**。
-2. **同源标签页与网页窗口共享渲染进程**：同一个源下打开的多个浏览器标签页与桌面网页窗口在 Chromium 中共用同一个 DIP 渲染进程；其中一个浏览器标签页死循环时，心跳超时会一并停止该源全部浏览器标签页并关闭同源桌面网页窗口以立即杀掉卡死进程（用户可点击“刷新”或重新打开）。若嵌入方自己在桌面之外另挂了同源的 Portal 预览 iframe，宿主无法代为卸载，也会拉住该渲染进程直到嵌入方移除该 iframe。
-3. **自动化标签页的 CSP 差异**：真实 Chromium 的 CDP 执行不受页面 CSP 限制；本实现依赖页内代理脚本执行 Playwright 注入脚本，因此仅对自动化标签页在 `script-src`（无则 `default-src`）追加 `'unsafe-eval'` 与页内代理 SRI 哈希（其余指令不动，用户标签页与网页窗口不改）。若目标站点在测试中专门断言“`eval` 必须被 CSP 拦截”，在自动化标签页里会看到 `eval` 未被拦截。
-4. **DOM 截图近似**：`Page.captureScreenshot` 与屏幕浏览器/网页窗口截图合成均基于 SnapDOM，文字抗锯齿、原生表单控件外观、以及未设 `preserveDrawingBuffer: true` 的 WebGL 画布与真浏览器截屏存在细微差异。
+2. **同源标签页与网页窗口共享渲染进程**：同一个源下打开的多个浏览器标签页、应用窗口与桌面网页窗口在 Chromium 中共用同一个 DIP 渲染进程；其中一个浏览器标签页死循环时，心跳超时会一并停止该源全部浏览器标签页并关闭同源桌面网页窗口以立即杀掉卡死进程（用户可点击“刷新”或重新打开）。若嵌入方自己在桌面之外另挂了同源的 Portal 预览 iframe，宿主无法代为卸载，也会拉住该渲染进程直到嵌入方移除该 iframe。
+3. **自动化与应用标签页的 CSP 差异**：真实 Chromium 的 CDP 执行不受页面 CSP 限制；本实现依赖页内代理脚本执行 Playwright 与 pywebview 注入脚本，因此仅对自动化/应用标签页在 `script-src`（无则 `default-src`）追加 `'unsafe-eval'` 与页内代理 SRI 哈希（其余指令不动，用户标签页与普通网页窗口不改）。若目标站点在测试中专门断言“`eval` 必须被 CSP 拦截”，在自动化标签页里会看到 `eval` 未被拦截。
+4. **DOM 截图近似**：`Page.captureScreenshot` 与屏幕浏览器/网页/应用窗口截图合成均基于 SnapDOM，文字抗锯齿、原生表单控件外观、以及未设 `preserveDrawingBuffer: true` 的 WebGL 画布与真浏览器截屏存在细微差异。
 5. **隔离世界近似**：`Page.createIsolatedWorld` 通过闭包绑定近似，不隔离对 `window` / DOM 原型的修改。
-6. **非 Chromium 浏览器**：Firefox 与 WebKit 不支持 DIP（WebKit 亦无站点隔离），页面模式下页面死循环仍会拖死嵌入页；第 1 段验收以 Chromium 为准。
+6. **非 Chromium 浏览器**：Firefox 与 WebKit 不支持 DIP（WebKit 亦无站点隔离），页面模式下页面死循环仍会拖死嵌入页；第 1–2 段验收以 Chromium 为准（`pywebview` 页面模式亦在 Firefox 下验证）。
 7. **页面模式 DIP 对既有 Portal iframe 的影响**：Chromium 页面模式下加 DIP 后，嵌入页脚本不再能直接读取同源 Portal 预览 iframe 的 `contentDocument`（抛 `SecurityError`），盒内页面也再无法触碰嵌入页 DOM；`postMessage` 与 `box.capturePortal()` 不受影响。
-8. **Playwright 启动成本与镜像体积**：`@playwright/cli` 与 `@playwright/test` 不内置进默认 rootfs，需用户按需安装并开启 `jsExecutables: true`；因 `coreBundle.js`（6.4 MB）在盒内 Node 每次冷加载约 2.2–2.3 s，`playwright-cli` 每次子命令约 2.8–3.2 s、冷 `open` 约 5.6–6.2 s，适合脚本化测试（`@playwright/test` 单用例 < 1 s）或交互排障。
+8. **Playwright 与 pywebview 不进默认 rootfs**：`@playwright/cli`、`@playwright/test` 与 `pywebview` 均需用户按需安装（不随默认镜像分发）；其中 `playwright-cli` 因 `coreBundle.js`（6.4 MB）在盒内 Node 每次冷加载约 2.2–2.3 s，每次子命令约 2.8–3.2 s、冷 `open` 约 5.6–6.2 s，适合脚本化测试（`@playwright/test` 单用例 < 1 s）或交互排障。
+9. **`pywebview` 桌面特性边界**：暂不支持窗口级原生菜单栏（`webview.start(menu=...)`）、透明窗/无边框自定义拖拽区（`.pywebview-drag-region`）、本地自签 TLS 证书（`ssl=True`）、`window.print()` 与原生文件拖入路径事件（`FilesDropped`）；确认框（`create_confirmation_dialog`）以窗口内非阻塞遮罩实现。
 
 ---
 
