@@ -157,12 +157,14 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
   // Sound plays in this document (audio.js, audio.worklet.js next to this page): the embedder's gestures do not reach it.
   playAudio(link, new URL('.', location.href)); // sound
   let activeBoxId: string | null = null;
+  let screen: Screen | null = null;
   const browser = serveBrowser(link, new URL('.', location.href), {
     boxId: () => activeBoxId,
     inFrame: true,
     canOpenLinks: () => ({ ok: true }),
     allowLink: async () => ({ allowed: true }),
     openBrowserWindow: (title) => link.call('display', 'openBrowser', title) as Promise<number>,
+    onOriginCrash: () => screen?.crashWebWindows(),
   });
   const tell = (reply: FrameReply): void => control.postMessage(reply);
   worker.onerror = (ev: ErrorEvent) => {
@@ -205,7 +207,6 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
       },
     );
   };
-  let screen: Screen | null = null;
   keyboardTo = (to, seq, clock) => screen?.keyboardTo(to, seq, clock);
   serveDisplay = async (req) => {
     try {

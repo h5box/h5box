@@ -63,6 +63,8 @@ export interface WebWindows {
   keyboard(): void;
   /** Captures web window `id`'s DOM as straight RGBA (`width` x `height`), or null if unavailable. */
   capture(id: number, width: number, height: number): Promise<Uint8Array | null>;
+  /** Detaches all web window iframes synchronously and closes their windows so Chromium terminates a wedged same-origin DIP renderer. */
+  crashAll(): void;
   remove(): void;
 }
 
@@ -292,14 +294,19 @@ export function createWebWindows(h: WebHost): WebWindows {
     else if (!target && inWeb) h.focusScreen();
   };
 
+  const closing = new Set<number>();
+
   return {
     sheet,
     over: (ev) => frameOf(ev) !== undefined,
     layout(list) {
       windows = list;
       const seen = new Set<number>();
+      const present = new Set<number>();
       for (const w of list) {
         if (!w.web) continue;
+        present.add(w.id);
+        if (closing.has(w.id)) continue;
         seen.add(w.id);
         let s = shown.get(w.id);
         const box = h.box(w.id);
@@ -315,6 +322,7 @@ export function createWebWindows(h: WebHost): WebWindows {
         s.el.classList.toggle('off', !s.focused);
         if (s.loading) w.loading = true;
       }
+      for (const id of closing) if (!present.has(id)) closing.delete(id);
       for (const [id, s] of shown) {
         if (seen.has(id)) continue;
         shown.delete(id);
@@ -396,12 +404,23 @@ export function createWebWindows(h: WebHost): WebWindows {
         bmp.close();
       }
     },
+    crashAll() {
+      for (const [id, s] of [...shown]) {
+        closing.add(id);
+        s.frame.remove();
+        s.el.remove();
+        shown.delete(id);
+        delete times[id];
+        void h.call('close', id).catch(() => {});
+      }
+    },
     remove() {
       h.shadow.removeEventListener('pointerdown', onPress as EventListener, true);
       h.screen.removeEventListener('focusout', onFocusOut);
       view?.removeEventListener('blur', onFocusOut);
       for (const s of shown.values()) s.el.remove();
       shown.clear();
+      closing.clear();
     },
   };
 }

@@ -144,9 +144,11 @@ npx playwright test
 
 - **`display.js` 体积拆解**：相对主干 `dd6c189`（测构建 136 557 B raw / 47 179 B gz-9），第 1 段仅在 `src/display/display.ts` 增加了 `browser` 窗口类型与 `openBrowser`/`openOnce`（+254 B raw / +86 B gz-9，增至 47 265 B）。随后将非首屏必需的 PNG 编码器 `src/display/png.ts`（仅在 `Display.capture()` 时调用）拆入按需加载脚本 `dist/display.png.js`（沿用 `display.bus.js` 相同的 `Platform.loadPng` / `importScripts` 懒加载），使 `display.js` 测构建降至 **46 868 B**（比主干小 311 B，距 47 300 B 上限留出 **432 B** 余量）。
 
-### 同源双标签死循环（`prototypes/browser/probe-tabs.mjs`，实测）
+### 同源双标签 / 同源网页窗口死循环（`prototypes/browser/probe-tabs.mjs` 与完整 Chromium 159 实测）
 
-完整 Chromium 159、页面模式＋DIP 下同时开同源标签页 A（`while (true) {}`）与 B：
+完整 Chromium 159、页面模式＋DIP 下：
+
+1. **双标签页（Tab A 死循环 + Tab B）**：
 
 | 阶段 | 嵌入页 | 标签页 B / 新标签页 | 卡死渲染进程（`ps`） |
 | --- | --- | --- | --- |
@@ -154,7 +156,14 @@ npx playwright test
 | **只关 Tab A** | 21 ticks/s | Tab B 与新开同源 Tab C 仍 `TIMEOUT` | **进程不退出**（87.6% CPU） |
 | **关掉该源全部标签页** | 20 ticks/s | 随后新开 Tab D **144–171 ms** 即响应（20 ticks/s） | 卡死进程立即消失，起全新进程 |
 
-结论：只关死循环那一个标签页停不住同源共用的渲染进程。因此 `src/browser/host.ts` 的 `crashOrigin()` 在心跳 4.5 s 超时后，将同源所有活跃浏览器 iframe 一并移除并向受影响的 CDP 会话发 `Inspector.targetCrashed`，确保立刻杀掉卡死进程、后续新会话或点击“刷新”在 ~150 ms 内干净恢复。
+2. **同时开着同源网页窗口（`Type=Link`）＋浏览器标签页死循环**：
+
+| 处理方式 | `crashOrigin()` 后卡死渲染进程 | 网页窗口 | 随后新开浏览器标签页 / 重开网页窗口 |
+| --- | --- | --- | --- |
+| **仅移掉浏览器 iframe（改前）** | **不退出**（CPU 61.1% → 83.6% → 90.3%） | 仍在 DOM 且继续 `timeout` | **加载不了**（被拉进同一卡死进程） |
+| **一并卸掉并关闭同源网页窗口（现行）** | **立即退出**（渲染进程数 4 → 3，卡死 PID 消失） | 同步卸 iframe 并关闭窗口 | 新标签页 **3 ms** 响应，重开网页窗口 **2 ms** 响应（全新 DIP 进程） |
+
+结论：`src/browser/host.ts` 的 `crashOrigin()` 在心跳 4.5 s 超时后，除移除该源全部浏览器 iframe 并发 `Inspector.targetCrashed` 外，经 `onOriginCrash` 同步调用 `screen.crashWebWindows()`（`webwin.crashAll()`）卸掉并关闭桌面内同源的网页窗口，确保卡死渲染进程立即退出、后续新会话与重开的网页窗口都在全新渲染进程中秒级恢复。
 
 ### 盒内 `playwright-cli open` 时间分解（实测）
 
@@ -178,7 +187,7 @@ npx playwright test
 ## 已知限制
 
 1. **同站 frame 部署的死循环**：`boot({ frame })` 若与嵌入页同站，Portal 会加 DIP 守住嵌入页，但死循环页面与 `frame.html` 落进同一进程，会导致**盒内桌面卡死直到重载**（`box.exec` 与内核照常）；frame 启动发现同站会在控制台警告一次，**建议把 frame 部署在独立站点上**。
-2. **同源标签页共享渲染进程**：同一个源下打开的多个浏览器标签页（及同源网页窗口）在 Chromium 中共用同一个 DIP 渲染进程；其中一个死循环时，心跳超时会一并停止该源全部浏览器标签页以杀掉进程，用户需点击“刷新”或重新打开。
+2. **同源标签页与网页窗口共享渲染进程**：同一个源下打开的多个浏览器标签页与桌面网页窗口在 Chromium 中共用同一个 DIP 渲染进程；其中一个浏览器标签页死循环时，心跳超时会一并停止该源全部浏览器标签页并关闭同源桌面网页窗口以立即杀掉卡死进程（用户可点击“刷新”或重新打开）。若嵌入方自己在桌面之外另挂了同源的 Portal 预览 iframe，宿主无法代为卸载，也会拉住该渲染进程直到嵌入方移除该 iframe。
 3. **自动化标签页的 CSP 差异**：真实 Chromium 的 CDP 执行不受页面 CSP 限制；本实现依赖页内代理脚本执行 Playwright 注入脚本，因此仅对自动化标签页在 `script-src`（无则 `default-src`）追加 `'unsafe-eval'` 与页内代理 SRI 哈希（其余指令不动，用户标签页与网页窗口不改）。若目标站点在测试中专门断言“`eval` 必须被 CSP 拦截”，在自动化标签页里会看到 `eval` 未被拦截。
 4. **DOM 截图近似**：`Page.captureScreenshot` 与屏幕浏览器/网页窗口截图合成均基于 SnapDOM，文字抗锯齿、原生表单控件外观、以及未设 `preserveDrawingBuffer: true` 的 WebGL 画布与真浏览器截屏存在细微差异。
 5. **隔离世界近似**：`Page.createIsolatedWorld` 通过闭包绑定近似，不隔离对 `window` / DOM 原型的修改。

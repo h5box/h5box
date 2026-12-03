@@ -94,6 +94,8 @@ export interface BrowserHostEnv {
   allowLink(url: string, port: number): Promise<{ allowed: boolean; reason?: string }>;
   /** Opens or raises the Desktop Browser App window in the display; rejects if desktop is not attached. */
   openBrowserWindow(title?: string): Promise<number>;
+  /** Called when origin-wide crash recovery tears down all browser iframes so same-origin web windows can also be torn down to release the wedged renderer process. */
+  onOriginCrash?(): void;
 }
 
 export interface BrowserUiTab {
@@ -397,6 +399,8 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
         emitCdpEvent(tab.session, tab.cdpSessionId, 'Inspector.targetCrashed', {});
       }
     }
+    // Same-origin Web Windows share the wedged DIP renderer process too; tear them down in the same tick so Chromium exits it.
+    env.onOriginCrash?.();
     ensureHeartbeat();
     syncUi();
   }

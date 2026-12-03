@@ -70,6 +70,8 @@ export interface Screen {
   composite(capture: Capture): Promise<Uint8Array | null>;
   /** Captures a single web or browser window's DOM as PNG, respecting maxSide/maxPixels (null if unavailable). */
   captureWindow(window: WindowInfo, options?: { maxSide?: number; maxPixels?: number }): Promise<{ png: Uint8Array; width: number; height: number } | null>;
+  /** Detaches and closes open web windows sharing the Portal renderer after an origin-wide browser crash. */
+  crashWebWindows(): void;
   /** Takes the screen off the page and the display back to no page. */
   detach(): Promise<void>;
   /** Takes the screen off the page, without telling the display (the box is gone). */
@@ -1494,6 +1496,10 @@ class PageScreen implements Screen {
     canvas.getContext('2d')?.putImageData(new ImageData(new Uint8ClampedArray(c.rgba), c.width, c.height), 0, 0);
     const at = (v: number): number => Math.max(0, Math.round(v));
     this.root.style.cursor = `image-set(url(${canvas.toDataURL()}) ${c.scale}x) ${at(c.x)} ${at(c.y)}, default`;
+  }
+
+  crashWebWindows(): void {
+    if (this.webwin && !(this.webwin instanceof Promise)) this.webwin.crashAll();
   }
 
   async detach(): Promise<void> {

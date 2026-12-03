@@ -814,11 +814,29 @@ export default async function ({ page, step, skip, assert, root, browserName, ha
       }
     });
 
-    await step('dead loop recovery: embedder stays responsive, Playwright gets crash error, fresh session recovers', async () => {
+    await step('dead loop recovery: embedder stays responsive, same-origin web windows close with wedged renderer, fresh session recovers', async () => {
       const env = await bootEnv({ useFrame: false, allowLinks: true, enablePortals: true, attachDesktop: true, jsExecutables: true });
       try {
         await within(120000, 'fill playwright fixture', env.p.evaluate(fillBox, { box: 'box', origin: servedPw.origin, files: pwFiles.files, links: pwFiles.links }));
         await env.p.evaluate(() => window.box.exec('mkdir -p /root/work'));
+
+        // Also open a same-origin Web Window: in Chromium DIP it shares the Portal renderer with browser tabs.
+        await env.p.evaluate(async (port) => {
+          await window.box.writeFile('/usr/share/applications/wwloop.desktop', `[Desktop Entry]\nType=Link\nName=WWLoop\nURL=http://localhost:${port}/red.html\n`);
+          for (let i = 0; ; i++) {
+            try {
+              await window.box.display.launch('wwloop.desktop');
+              break;
+            } catch (e) {
+              if (e?.code !== 'ENOENT' || i > 50) throw e;
+              await new Promise((r) => setTimeout(r, 50));
+            }
+          }
+        }, SITE_PORT);
+        await within(15000, 'web window opened before loop', (async () => {
+          while (!env.p.frames().some((f) => f.url().endsWith('/red.html'))) await env.p.waitForTimeout(50);
+        })());
+        assert.equal((await env.p.evaluate(() => window.box.display.windows())).some((w) => w.kind === 'web'), true, 'web window open before loop');
 
         // Open page cleanly, then run a dead loop inside an in-flight eval so there is zero timing race
         // between CLI cold-start (~2.7 s) and the 4.5 s heartbeat timeout.
@@ -835,7 +853,8 @@ export default async function ({ page, step, skip, assert, root, browserName, ha
         const t2 = await env.p.evaluate(() => window.ticks);
         assert.ok(t2 - t1 >= 4, `embedder stayed responsive during dead loop: ${t2 - t1} ticks / 500 ms`);
 
-        // Heartbeat detects the hang (~4.5-6 s after looping begins), emits Inspector.targetCrashed and kills renderer.
+        // Heartbeat detects the hang (~4.5-6 s after looping begins), emits Inspector.targetCrashed, tears down
+        // browser iframes AND same-origin web windows so Chromium kills the wedged DIP renderer immediately.
         const crashRes = await crashPromise;
         const crashMs = Math.round(performance.now() - tCrashStart);
         assert.ok(crashMs < 20000, `Playwright did not hang (${crashMs} ms)`);
@@ -845,6 +864,11 @@ export default async function ({ page, step, skip, assert, root, browserName, ha
         );
         await boxExec(env.p, 'playwright-cli -s=loop close', { cwd: '/root/work', timeout: 15000 }).catch(() => {});
 
+        // Same-origin Web Window was closed by crashOrigin() so it cannot keep the wedged renderer alive.
+        await within(5000, 'web window closed on origin crash', (async () => {
+          while ((await env.p.evaluate(() => window.box.display.windows())).some((w) => w.kind === 'web')) await env.p.waitForTimeout(50);
+        })());
+
         // Fresh session opens cleanly and evaluates on the recovered origin!
         const rFresh = await boxExec(env.p, `playwright-cli -s=fresh open http://localhost:${SITE_PORT}/`, { cwd: '/root/work', timeout: 60000 });
         assert.equal(rFresh.exitCode, 0, rFresh.stdout + rFresh.stderr);
@@ -852,6 +876,12 @@ export default async function ({ page, step, skip, assert, root, browserName, ha
         assert.equal(rTitle.exitCode, 0, rTitle.stdout + rTitle.stderr);
         assert.match(rTitle.stdout, /Test Home/, rTitle.stdout);
         await boxExec(env.p, 'playwright-cli -s=fresh close', { cwd: '/root/work', timeout: 30000 });
+
+        // Relaunched Web Window loads cleanly in the new renderer process.
+        await env.p.evaluate(() => window.box.display.launch('wwloop.desktop'));
+        await within(10000, 'relaunched web window loaded', (async () => {
+          while (!env.p.frames().some((f) => f.url().endsWith('/red.html'))) await env.p.waitForTimeout(50);
+        })());
       } finally {
         await env.cleanup();
       }

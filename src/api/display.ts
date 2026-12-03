@@ -45,6 +45,8 @@ export interface ScreenHost {
   composite?(capture: Capture): Promise<Uint8Array | null>;
   /** Captures a single web or browser window's DOM as PNG (null if unavailable). */
   captureWindow?(window: WindowInfo, options?: { maxSide?: number; maxPixels?: number }): Promise<{ png: Uint8Array; width: number; height: number } | null>;
+  /** Detaches and closes open web windows sharing the Portal renderer after an origin-wide browser crash. */
+  crashWebWindows?(): void;
   /** The box is gone: what is on the page goes, without a word to the box. */
   remove(): void;
   /** Whether the screen is in this page's document (not in the box's frame). */
@@ -114,6 +116,9 @@ export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | '
     },
     captureWindow(window, options) {
       return screen ? screen.captureWindow(window, options).catch(() => null) : Promise.resolve(null);
+    },
+    crashWebWindows() {
+      screen?.crashWebWindows();
     },
     remove() {
       screen?.remove();

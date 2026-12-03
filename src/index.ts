@@ -436,6 +436,7 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
       canOpenLinks: () => (boxRef ? browserLinkPolicy(boxRef.display).canOpenLinks() : { ok: false, reason: 'box is not ready' }),
       allowLink: (url, port) => (boxRef ? browserLinkPolicy(boxRef.display).allowLink(url, port) : Promise.resolve({ allowed: false, reason: 'box is not ready' })),
       openBrowserWindow: (title) => link.call<number>('display', 'openBrowser', title),
+      onOriginCrash: () => screens?.crashWebWindows?.(),
     });
     screens = pageScreens(link, base, options.preload, browser.getHost, () => browser.close());
     playAudio(link, base); // sound
