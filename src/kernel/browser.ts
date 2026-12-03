@@ -140,17 +140,22 @@ export function installBrowserBridge(k: Kernel): BrowserBridge {
     const handleFrame = (bytes: Uint8Array): boolean => {
       const text = decoder.decode(bytes);
       if (!opened) {
-        let hello: { type?: string; pid?: number; argv?: unknown };
+        let hello: { type?: string; mode?: string; pid?: number; appId?: unknown; argv?: unknown };
         try {
-          hello = JSON.parse(text) as { type?: string; pid?: number; argv?: unknown };
+          hello = JSON.parse(text) as { type?: string; mode?: string; pid?: number; appId?: unknown; argv?: unknown };
         } catch {
           return false;
         }
-        if (hello?.type !== 'hello' || !Array.isArray(hello.argv)) return false;
+        const mode: 'cdp' | 'app' = hello?.mode === 'app' ? 'app' : 'cdp';
+        if (hello?.type !== 'hello' || (mode === 'cdp' && !Array.isArray(hello.argv))) return false;
         opened = true;
         const pid = conn.pid || (typeof hello.pid === 'number' ? hello.pid : 0);
-        const argv = hello.argv.map((a) => String(a));
-        p.postMessage({ type: 'open', session: id, pid, argv } satisfies KernelToBrowser);
+        const pids: number[] = [];
+        for (let proc = k.procs.get(pid); proc && proc !== k.init && pids.length < 16; proc = proc.parent ?? undefined) pids.push(proc.pid);
+        if (pids.length === 0 && pid > 0) pids.push(pid);
+        const argv = Array.isArray(hello.argv) ? hello.argv.map((a) => String(a)) : [];
+        const appId = typeof hello.appId === 'string' && hello.appId ? hello.appId.slice(0, 256) : undefined;
+        p.postMessage({ type: 'open', session: id, pid, pids, mode, ...(appId && { appId }), argv } satisfies KernelToBrowser);
         return true;
       }
       p.postMessage({ type: 'msg', session: id, data: text } satisfies KernelToBrowser);

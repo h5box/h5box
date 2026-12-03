@@ -12,7 +12,7 @@ export const BROWSER_MAX_MSG = 32 << 20;
 
 /** Kernel -> Page Host messages over the browser bridge MessagePort. */
 export type KernelToBrowser =
-  | { type: 'open'; session: number; pid: number; argv: string[] }
+  | { type: 'open'; session: number; pid: number; pids?: number[]; mode?: 'cdp' | 'app'; appId?: string; argv: string[] }
   | { type: 'msg'; session: number; data: string }
   | { type: 'close'; session: number }
   | { type: 'file'; id: number; bytes?: Uint8Array; error?: string };

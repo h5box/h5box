@@ -6088,3 +6088,78 @@ describe('display: tiled to half the work area, maximized by the top, dragged of
     }
   });
 });
+
+describe('host-managed app windows (openAppWeb)', () => {
+  const OUT = { width: 800, height: 600, scale: 1 };
+  const layout = (p: ReturnType<typeof attachPage>) => p.toPage.filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout').at(-1);
+  const synced = (p: ReturnType<typeof attachPage>, display: Display) => until(() => JSON.stringify(layout(p)?.windows.map((w) => w.info)) === JSON.stringify(display.windowList()), 'the layout as it is');
+  const info = (display: Display, id: number) => display.windowList().find((x) => x.id === id)!;
+
+  it('opens chromeless app windows with pid, title/close FromPage messages, hidden/frameless/non-resizable flags, and askClose confirmation', async () => {
+    const host = new AppsHost();
+    const display = new Display(host, { width: 800, height: 600 });
+    display.start();
+    assert.throws(() => display.openAppWeb({ hostTab: 't1' }), { errno: 95 });
+    const p = attachPage(display, OUT, true, SHELL, false, true);
+    try {
+      assert.throws(() => display.openAppWeb({}), { errno: 22 });
+      const id = display.openAppWeb({
+        hostTab: 't-app-1',
+        pid: 42,
+        app: 'demo.desktop',
+        title: 'Demo App',
+        url: 'http://localhost:8080/',
+        portalUrl: '/__portal__/.auto/t-app-1/box/8080/',
+        width: 400,
+        height: 300,
+        x: 50,
+        y: 60,
+        resizable: false,
+        decorated: false,
+        askClose: true,
+        bg: '#112233',
+      });
+      const w = info(display, id);
+      assert.equal(w.kind, 'web');
+      assert.equal(w.pid, 42);
+      assert.equal(w.app, 'demo.desktop');
+      assert.equal(w.title, 'Demo App');
+      assert.equal(w.decorated, false);
+      assert.equal(w.resizable, false);
+      assert.equal(w.x, 50);
+      assert.equal(w.y, 60);
+      assert.equal(w.width, 400);
+      assert.equal(w.height, 300);
+      await synced(p, display);
+      assert.equal(layout(p)!.windows[0].frame, null, 'frameless app window has no shell frame');
+      assert.equal(layout(p)!.windows[0].web?.hostTab, 't-app-1');
+      assert.equal(layout(p)!.windows[0].web?.bg, '#112233');
+
+      // Dynamic title via FromPage title.
+      p.fromPage({ type: 'title', window: id, title: 'Updated Title' });
+      await until(() => info(display, id).title === 'Updated Title', 'title updated');
+
+      // Hidden toggle via update({ hidden: true / false }).
+      display.update(id, { hidden: true } as never);
+      await synced(p, display);
+      assert.equal(layout(p)!.windows[0].hidden, true);
+      display.update(id, { hidden: false, focused: true } as never);
+      await synced(p, display);
+      assert.equal(layout(p)!.windows[0].hidden, false);
+      assert.equal(info(display, id).focused, true);
+
+      // askClose: display.close() sends ToPage closing instead of destroying immediately; FromPage close finishes it.
+      const before = p.toPage.length;
+      display.close(id);
+      await until(() => p.toPage.slice(before).some((m) => m.type === 'closing' && m.window === id), 'ToPage closing sent');
+      assert.equal(display.windowList().some((x) => x.id === id), true, 'window stays open until page confirms');
+      p.fromPage({ type: 'close', window: id });
+      await until(() => !display.windowList().some((x) => x.id === id), 'window closed after FromPage close');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+});
+
+

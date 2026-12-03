@@ -550,7 +550,12 @@ class PageScreen implements Screen {
       else if (ev.data.type === 'fullscreen') this.want('fullscreen', ev.data.on);
       else if (ev.data.type === 'field') this.field(ev.data.field);
       else if (ev.data.type === 'drag' && this.drops) this.drops.effect = ev.data.effect;
-      else if (ev.data.type === 'apps' || ev.data.type === 'launches' || ev.data.type === 'failed' || ev.data.type === 'files' || ev.data.type === 'places' || ev.data.type === 'limit' || ev.data.type === 'closing') this.desktop?.message(ev.data);
+      else if (ev.data.type === 'closing') {
+        const winId = ev.data.window;
+        const w = this.windows.find((x) => x.id === winId);
+        if (w?.web?.hostTab && this.browserHost) void this.browserHost().then((h) => h.requestCloseAppWindow(winId));
+        else this.desktop?.message(ev.data);
+      } else if (ev.data.type === 'apps' || ev.data.type === 'launches' || ev.data.type === 'failed' || ev.data.type === 'files' || ev.data.type === 'places' || ev.data.type === 'limit') this.desktop?.message(ev.data);
       else if (ev.data.type === 'operator') this.operator(ev.data.operator);
     };
     this.output = this.measure();
@@ -1457,6 +1462,7 @@ class PageScreen implements Screen {
           this.shell?.layout(this.windows);
           this.desktop?.layout(this.windows);
         },
+        browserHost: this.browserHost,
       });
       this.webwin = web;
       this.shadow.adoptedStyleSheets = [...this.shadow.adoptedStyleSheets, web.sheet];

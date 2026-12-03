@@ -11,6 +11,7 @@
 // while the keyboard is away on the embedder's page (the class away, page.ts): a page that takes it then by itself
 // (focus() in it, autofocus) has it given back there, and the user's own press comes to the screen first.
 
+import type { BrowserHostApi } from '../browser/host.ts';
 import {
   CAPTURE_MARK,
   CAPTURE_MARKED,
@@ -49,6 +50,8 @@ export interface WebHost {
   pressing(): boolean;
   /** The shell and the desktop again (a window's content finished loading). */
   relayout(): void;
+  /** Lazily loads the Page Host (browser.host.js) for host-managed app windows (pywebview / Electron). */
+  browserHost?: () => Promise<BrowserHostApi>;
 }
 
 export interface WebWindows {
@@ -80,7 +83,10 @@ const STYLE = `
 /** A web window's iframe on the page. */
 interface Shown {
   el: HTMLDivElement;
-  frame: HTMLIFrameElement;
+  frame: HTMLIFrameElement | null;
+  hostTab?: string;
+  host?: BrowserHostApi | null;
+  lastSync?: string;
   loading: boolean;
   focused: boolean;
   /** The document whose documentElement we marked inert while unfocused or away (null: none). */
@@ -105,6 +111,7 @@ export function createWebWindows(h: WebHost): WebWindows {
    * focus/blur reclaim paths still take the keyboard back.
    */
   const syncOne = (s: Shown): void => {
+    if (!s.frame) return;
     const want = !s.focused || h.away();
     try {
       const d = s.frame.contentDocument;
@@ -126,7 +133,7 @@ export function createWebWindows(h: WebHost): WebWindows {
   };
 
   const loaded = (id: number, s: Shown): void => {
-    s.frame.style.display = '';
+    if (s.frame) s.frame.style.display = '';
     if (!s.loading) return;
     s.loading = false;
     if (times[id]) times[id].loaded ??= now();
@@ -135,11 +142,28 @@ export function createWebWindows(h: WebHost): WebWindows {
     h.relayout();
   };
 
+  const wireFrameLoad = (id: number, s: Shown, f: HTMLIFrameElement): void => {
+    f.addEventListener('load', () => {
+      let stole = false;
+      try {
+        stole = f.contentDocument?.hasFocus() === true;
+        f.contentWindow?.addEventListener('focus', () => reclaim(s), true);
+      } catch {
+        // Not reachable.
+      }
+      syncOne(s);
+      if (stole && (!s.focused || h.away())) {
+        if (h.inFrame && h.away()) h.giveBack();
+        else queueMicrotask(() => (h.away() ? h.giveBack() : h.focusScreen()));
+      }
+      loaded(id, s);
+    });
+  };
+
   const create = (w: ScreenWindow): Shown => {
     const el = doc.createElement('div');
     el.className = 'web';
-    const f = doc.createElement('iframe');
-    const s: Shown = { el, frame: f, loading: true, focused: false, inertDoc: null };
+    if (w.web?.bg) el.style.background = w.web.bg;
     times[w.id] = { opened: now() };
     // The pointer over a web window is on none of the clients' windows; a press or a move there is not the screen's input.
     el.addEventListener('pointerenter', (ev) => ev.buttons || h.leave());
@@ -157,31 +181,47 @@ export function createWebWindows(h: WebHost): WebWindows {
       h.focusScreen();
       h.call('update', w.id, { focused: true }).then(() => s.focused && keyboard(), () => {});
     });
+
+    const hostTab = w.web?.hostTab;
+    if (hostTab) {
+      const s: Shown = { el, frame: null, hostTab, host: null, loading: true, focused: false, inertDoc: null };
+      void h.browserHost?.().then((host) => {
+        if (shown.get(w.id) !== s) return;
+        s.host = host;
+        const f = host.attachAppWindow(hostTab, w.id, el, {
+          setTitle: (title) => h.send({ type: 'title', window: w.id, title }),
+          close: () => h.send({ type: 'close', window: w.id }),
+        });
+        if (!f) {
+          loaded(w.id, s);
+          return;
+        }
+        s.frame = f;
+        f.referrerPolicy = 'no-referrer';
+        f.tabIndex = -1;
+        f.title = w.info.title;
+        wireFrameLoad(w.id, s, f);
+        const cur = windows.find((x) => x.id === w.id);
+        if (cur) {
+          s.focused = cur.info.focused;
+          host.syncAppWindow(hostTab, { x: cur.x, y: cur.y, width: cur.width, height: cur.height, state: cur.info.state, hidden: cur.hidden, focused: cur.info.focused });
+        }
+        syncOne(s);
+        if (s.focused && !h.away()) keyboard();
+      });
+      setTimeout(() => loaded(w.id, s), LOAD_MS);
+      return s;
+    }
+
+    const f = doc.createElement('iframe');
+    const s: Shown = { el, frame: f, loading: true, focused: false, inertDoc: null };
     // The Portal's page as it is: its own policy (enablePortals({ csp })), no sandbox (the Portal's service worker serves
     // no opaque origin), no credentialless (another storage partition, without that worker). Nothing of the page's
     // address goes to the box's server; out of the page's Tab order (the window is reached by its taskbar button).
     f.referrerPolicy = 'no-referrer';
     f.tabIndex = -1;
     f.title = w.info.title;
-    f.addEventListener('load', () => {
-      // Firefox tells the screen's document nothing when the page takes the keyboard itself, nor do Firefox and WebKit move
-      // the active element here when it takes it from the embedder's page; the page's own window hears of it, where it is
-      // reachable (this origin's; another's, Chromium's frame with DIP, tells the screen: focusout). And WebKit lets a page
-      // not shown take it as it loads: check before syncOne() makes it inert (which clears hasFocus()).
-      let stole = false;
-      try {
-        stole = f.contentDocument?.hasFocus() === true;
-        f.contentWindow?.addEventListener('focus', () => reclaim(s), true);
-      } catch {
-        // Not reachable.
-      }
-      syncOne(s);
-      if (stole && (!s.focused || h.away())) {
-        if (h.inFrame && h.away()) h.giveBack();
-        else queueMicrotask(() => (h.away() ? h.giveBack() : h.focusScreen()));
-      }
-      loaded(w.id, s);
-    });
+    wireFrameLoad(w.id, s, f);
     // A window that opens without the keyboard, or while the keyboard is away, shows its page once it has loaded (or has
     // the keyboard): a page that focuses itself as it loads (autofocus, a script) cannot while it is not shown (but in
     // WebKit: load() above), and once it is, it is heard of.
@@ -226,15 +266,15 @@ export function createWebWindows(h: WebHost): WebWindows {
     }
   };
   const back = (page?: Shown, micro = false): boolean => {
-    const s = page ?? [...shown.values()].find((x) => x.frame === h.shadow.activeElement);
-    if (!s || (s.focused && !h.away())) return false;
+    const s = page ?? [...shown.values()].find((x) => x.frame && x.frame === h.shadow.activeElement);
+    if (!s || !s.frame || (s.focused && !h.away())) return false;
     // A cross-process iframe (Chromium, DIP): taking the focus back in the microtask of window.blur sets activeElement
     // locally while the browser's focus handoff is still in flight, so keys keep going to the iframe and the later task
     // sees activeElement already moved; leave it to the task (setTimeout).
     if (micro && isolated(s.frame)) return false;
     // The page that said it took it (its window's focus): unless it has let it go again since.
     try {
-      if (page && !page.frame.contentDocument?.hasFocus()) return false;
+      if (page && !page.frame?.contentDocument?.hasFocus()) return false;
     } catch {
       return false;
     }
@@ -286,7 +326,7 @@ export function createWebWindows(h: WebHost): WebWindows {
     const active = h.shadow.activeElement;
     const inWeb = [...shown.values()].some((s) => s.el.contains(active));
     const target = focused?.web && shown.get(focused.id);
-    if (target && (h.focused() || (inWeb && !target.el.contains(active)))) {
+    if (target?.frame && (h.focused() || (inWeb && !target.el.contains(active)))) {
       syncOne(target);
       target.frame.focus({ preventScroll: true });
     }
@@ -318,15 +358,23 @@ export function createWebWindows(h: WebHost): WebWindows {
         Object.assign(s.el.style, { left: `${whole ? 0 : w.x}px`, top: `${whole ? 0 : w.y}px`, width: `${w.width}px`, height: `${w.height}px` });
         s.focused = w.info.focused;
         syncOne(s);
-        if (s.focused && !h.away()) s.frame.style.display = '';
+        if (s.frame && s.focused && !h.away()) s.frame.style.display = '';
         s.el.classList.toggle('off', !s.focused);
         if (s.loading) w.loading = true;
+        if (s.hostTab && s.host) {
+          const syncKey = `${w.x},${w.y},${w.width},${w.height},${w.info.state},${w.hidden ? 1 : 0},${w.info.focused ? 1 : 0}`;
+          if (syncKey !== s.lastSync) {
+            s.lastSync = syncKey;
+            s.host.syncAppWindow(s.hostTab, { x: w.x, y: w.y, width: w.width, height: w.height, state: w.info.state, hidden: w.hidden, focused: w.info.focused });
+          }
+        }
       }
       for (const id of closing) if (!present.has(id)) closing.delete(id);
       for (const [id, s] of shown) {
         if (seen.has(id)) continue;
         shown.delete(id);
         delete times[id];
+        if (s.hostTab && s.host) s.host.detachAppWindow(s.hostTab);
         s.el.remove();
       }
       keyboard();
@@ -336,9 +384,15 @@ export function createWebWindows(h: WebHost): WebWindows {
     async capture(id: number, width: number, height: number): Promise<Uint8Array | null> {
       const s = shown.get(id);
       const w = windows.find((x) => x.id === id);
-      const win = s?.frame.contentWindow;
+      if (!s || !w?.web || width < 1 || height < 1) return null;
+      if (s.hostTab && h.browserHost) {
+        const host = s.host ?? (await h.browserHost());
+        const got = await host.captureTabRgba(s.hostTab, width, height);
+        return got ? got.rgba : null;
+      }
+      const win = s.frame?.contentWindow;
       const swContainer = view?.navigator?.serviceWorker;
-      if (!s || !w?.web || !win || !swContainer || width < 1 || height < 1) return null;
+      if (!win || !swContainer) return null;
       let parsed: ReturnType<typeof portalAt> = null;
       try {
         const u = new URL(w.web.url, doc.baseURI);
@@ -407,7 +461,7 @@ export function createWebWindows(h: WebHost): WebWindows {
     crashAll() {
       for (const [id, s] of [...shown]) {
         closing.add(id);
-        s.frame.remove();
+        s.frame?.remove();
         s.el.remove();
         shown.delete(id);
         delete times[id];
@@ -418,7 +472,10 @@ export function createWebWindows(h: WebHost): WebWindows {
       h.shadow.removeEventListener('pointerdown', onPress as EventListener, true);
       h.screen.removeEventListener('focusout', onFocusOut);
       view?.removeEventListener('blur', onFocusOut);
-      for (const s of shown.values()) s.el.remove();
+      for (const s of shown.values()) {
+        if (s.hostTab && s.host) s.host.detachAppWindow(s.hostTab);
+        s.el.remove();
+      }
       shown.clear();
       closing.clear();
     },

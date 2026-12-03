@@ -2230,7 +2230,7 @@ export class Display implements ClientHost {
 
   /** Minimized: not shown. */
   private hidden(w: Shown): boolean {
-    return isPage(w) ? w.minimized : w.top.minimized;
+    return isPage(w) ? w.minimized || !!w.web?.hidden : w.top.minimized;
   }
 
   /**
@@ -2377,7 +2377,7 @@ export class Display implements ClientHost {
     const shell = this.screen?.shell;
     // Maximized or tiled: no border.
     const [maximized, fullscreen] = isPage(w) ? [w.state !== 'normal', w.state === 'fullscreen'] : [w.top.applied.maximized || !!w.top.applied.tiled, w.top.applied.fullscreen];
-    if (!shell || (!isPage(w) && !this.decorated(w.top)) || fullscreen) return null;
+    if (!shell || (isPage(w) ? w.web?.decorated === false : !this.decorated(w.top)) || fullscreen) return null;
     const p = this.place(w);
     const g = this.geometry(w);
     const border = maximized ? 0 : shell.border;
@@ -2614,7 +2614,7 @@ export class Display implements ClientHost {
       this.refresh();
       return;
     }
-    if (isPage(m.w)) return this.resizePage(m.w, m, dx, dy);
+    if (isPage(m.w)) return m.w.web?.resizable === false ? undefined : this.resizePage(m.w, m, dx, dy);
     const t = m.w.top;
     const [width, height] = this.bounded(t, m.width + (m.edges & RIGHT ? dx : m.edges & LEFT ? -dx : 0), m.height + (m.edges & BOTTOM ? dy : m.edges & TOP ? -dy : 0));
     this.resize(t, width, height, true);
@@ -2645,7 +2645,7 @@ export class Display implements ClientHost {
    * (update() tiles without one: the drag alone needs it).
    */
   private snapsOf(w: Shown, shell: unknown = this.screen?.shell): number {
-    if (!shell || (isPage(w) ? w.picker : !this.resizable(w.top))) return 0;
+    if (!shell || (isPage(w) ? w.picker || w.web?.resizable === false : !this.resizable(w.top))) return 0;
     if (isPage(w)) return 2;
     const t = w.top;
     const u = this.units().width;
@@ -2977,9 +2977,9 @@ export class Display implements ClientHost {
           this.refresh();
         }
       } else if (m.type === 'title') {
-        // A notepad's or browser's title (and a notepad's file where it was saved as another).
+        // A notepad's, browser's, or app window's title (and a notepad's file where it was saved as another).
         const w = this.stack.find((x) => x.id === m.window);
-        if (w && isPage(w) && (w.notepad || w.browser) && typeof m.title === 'string') {
+        if (w && isPage(w) && (w.notepad || w.browser || w.web?.hostTab) && typeof m.title === 'string') {
           w.title = m.title.slice(0, MAX_TITLE);
           if (w.notepad && filesPath(m.path)) w.notepad = { path: plainPath(m.path) };
           this.refresh();
@@ -2994,9 +2994,9 @@ export class Display implements ClientHost {
           this.closePage(w);
         }
       } else if (m.type === 'close') {
-        // The user answered a notepad's question as it closed (saved, or not to): it goes.
+        // The user answered a notepad's or app window's close confirmation: it goes.
         const w = this.stack.find((x) => x.id === m.window);
-        if (w && isPage(w) && w.notepad) this.closePage(w);
+        if (w && isPage(w) && (w.notepad || w.web?.hostTab)) this.closePage(w);
       }
     } catch (err) {
       this.log_(`display: the page sent what the display does not take: ${(err as Error).message}`);
@@ -3067,7 +3067,7 @@ export class Display implements ClientHost {
         if (isPage(w)) {
           const g = this.geometry(w);
           const shows = w.web ? { web: w.web } : w.files ? { files: w.files } : w.notepad ? { notepad: { path: w.notepad.path } } : w.picker ? { picker: w.picker, modal: { owner: w.over?.id ?? null, flash: w.flash ?? 0 } } : w.browser ? { browser: true as const } : { tasks: true as const };
-          return { id: w.id, x: o.x, y: o.y, width: g.width, height: g.height, hidden: w.minimized, frame: this.frameOf(w), surfaces: [], info: list[i], ...shows, ...(this.modalOf(w) && { blocked: true as const }) };
+          return { id: w.id, x: o.x, y: o.y, width: g.width, height: g.height, hidden: this.hidden(w), frame: this.frameOf(w), surfaces: [], info: list[i], ...shows, ...(this.modalOf(w) && { blocked: true as const }) };
         }
         const s = w.top.xdg.surface;
         const surfaces = this.layers(w).map((p) => {
@@ -3184,7 +3184,7 @@ export class Display implements ClientHost {
       const at = { x: toPixels(p.x, k), y: toPixels(p.y, k), width: toPixels(g.width, k), height: toPixels(g.height, k) };
       if (isPage(w)) {
         const state: WindowState = w.minimized ? 'minimized' : w.state;
-        const own = { id: w.id, title: w.title, appId: '', ...at, focused: this.pageFocus === w, pid: 0, state, decorated: true, resizable: true };
+        const own = { id: w.id, title: w.title, appId: '', ...at, focused: this.pageFocus === w, pid: w.web?.pid ?? 0, state, decorated: w.web?.decorated ?? true, resizable: w.web?.resizable ?? true };
         return w.web ? { ...own, app: w.web.app, kind: 'web' as const, url: w.address } : w.files ? { ...own, kind: 'files' as const, path: w.files.path } : w.notepad ? { ...own, kind: 'notepad' as const, path: w.notepad.path } : { ...own, kind: kindOf(w) };
       }
       const t = w.top;
@@ -3384,6 +3384,41 @@ export class Display implements ClientHost {
   /** The desktop's browser application (docs/browser.md): one window at most, raised if open. */
   openBrowser(title?: unknown): number {
     return this.openOnce('browser', title, 'Browser', 960, 640);
+  }
+
+  /** Opens a chromeless host-managed app window (pywebview / Electron, docs/browser.md); its id. */
+  openAppWeb(raw: unknown): number {
+    if (!this.screen) throw new DisplayError(EOPNOTSUPP, 'app windows need the display on a page (box.display.attach())');
+    const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const hostTab = typeof o.hostTab === 'string' && o.hostTab ? o.hostTab : '';
+    if (!hostTab) throw new DisplayError(EINVAL, 'openAppWeb: hostTab');
+    const pid = typeof o.pid === 'number' && Number.isInteger(o.pid) && o.pid > 0 ? o.pid : 0;
+    const pids = Array.isArray(o.pids) ? o.pids.filter((n): n is number => Number.isInteger(n) && n > 0) : pid ? [pid] : [];
+    const appId = typeof o.appId === 'string' ? o.appId : '';
+    const app = (typeof o.app === 'string' && o.app) || pids.map((p) => this.appRegistry?.appOf(p, appId)).find(Boolean) || this.appRegistry?.appOf(pid, appId) || '';
+    const web: WebContent = {
+      app,
+      url: typeof o.portalUrl === 'string' ? o.portalUrl : '',
+      hostTab,
+      ...(pid ? { pid } : {}),
+      ...(o.resizable === false ? { resizable: false } : {}),
+      ...(o.decorated === false ? { decorated: false } : {}),
+      ...(o.askClose ? { askClose: true } : {}),
+      ...(o.hidden ? { hidden: true } : {}),
+      ...(typeof o.bg === 'string' && o.bg ? { bg: o.bg.slice(0, 64) } : {}),
+    };
+    const width = typeof o.width === 'number' && o.width > 0 ? Math.round(o.width) : WEB_WIDTH;
+    const height = typeof o.height === 'number' && o.height > 0 ? Math.round(o.height) : WEB_HEIGHT;
+    const id = this.openPage({ web, address: typeof o.url === 'string' ? o.url : '', title: typeof o.title === 'string' ? o.title : '' }, 'openAppWeb', width, height, o.focus === false);
+    const w = this.stack.find((x): x is PageWindow => x.id === id)!;
+    if (typeof o.x === 'number' && Number.isFinite(o.x)) w.x = Math.round(o.x);
+    if (typeof o.y === 'number' && Number.isFinite(o.y)) w.y = Math.round(o.y);
+    if (o.state === 'maximized' || o.state === 'fullscreen') this.pageState(w, o.state);
+    if (o.minimized) this.minimize(w);
+    if (web.hidden && this.pageFocus === w) this.focusOn(this.topmost());
+    for (const p of pids) this.appRegistry?.mapped(p, appId);
+    this.refresh();
+    return id;
   }
 
   /** The page's word of where the keyboard is (FromPage keyboard), sent ahead of a call of its desktop (page.ts ordered). */
@@ -3604,7 +3639,8 @@ export class Display implements ClientHost {
     if (focused && state === 'minimized') throw new DisplayError(EINVAL, 'update: a minimized window cannot have the keyboard');
     if (tiling(state ?? '') && this.snapsOf(w, 1) < 2) throw new DisplayError(EOPNOTSUPP, `window ${id} cannot be tiled: its size cannot be half the work area's`);
     if (isPage(w)) {
-      this.updatePage(w, { x, y, width, height, state, focused });
+      const hidden = w.web?.hostTab && typeof (change as { hidden?: unknown }).hidden === 'boolean' ? (change as { hidden: boolean }).hidden : undefined;
+      this.updatePage(w, { x, y, width, height, state, focused, hidden });
       if (agent) this.agentDid([]);
       return;
     }
@@ -3641,11 +3677,17 @@ export class Display implements ClientHost {
    * update() of a web window: in effect at once (no client to ask), units. Its size is kept within its least (leastOf) and the largest
    * side; a size or place given while it is maximized or fullscreen is the one it goes back to.
    */
-  private updatePage(w: PageWindow, c: { x?: number; y?: number; width?: number; height?: number; state?: WindowState; focused?: true }): void {
+  private updatePage(w: PageWindow, c: { x?: number; y?: number; width?: number; height?: number; state?: WindowState; focused?: true; hidden?: boolean }): void {
     if (c.width !== undefined) w.width = this.fit(w, c.width, 0);
     if (c.height !== undefined) w.height = this.fit(w, c.height, 1);
     if (c.x !== undefined) w.x = Math.round(c.x);
     if (c.y !== undefined) w.y = Math.round(c.y);
+    if (c.hidden !== undefined && w.web) {
+      if (c.hidden) {
+        w.web.hidden = true;
+        if (this.pageFocus === w) this.focusOn(this.topmost());
+      } else delete w.web.hidden;
+    }
     if (c.state === 'minimized') this.minimize(w);
     else if (c.state) this.pageState(w, c.state);
     if (c.focused) this.activate(w);
@@ -3670,8 +3712,8 @@ export class Display implements ClientHost {
     const w = this.window(id);
     // One a modal one is over: that one goes first (a file chooser answers that nothing was chosen).
     this.unblock(w);
-    // A notepad: its page knows whether it has changes not saved, and asks its user first (ToPage closing); it closes it (FromPage close).
-    if (isPage(w) && w.notepad && this.screen?.desktop) this.screen.page.postMessage({ type: 'closing', window: w.id });
+    // A notepad or app window with askClose: asks its page first (ToPage closing); the page closes it (FromPage close).
+    if (isPage(w) && ((w.notepad && this.screen?.desktop) || (w.web?.askClose && this.screen))) this.screen.page.postMessage({ type: 'closing', window: w.id });
     else if (isPage(w)) this.closePage(w);
     else w.top.res.post('close');
     if (agent) this.agentDid([]);
@@ -4136,16 +4178,16 @@ export class Display implements ClientHost {
         const x1 = Math.min(this.width, r.x + r.width);
         const y1 = Math.min(this.height, r.y + r.height);
         if (x1 <= x0 || y1 <= y0) throw new DisplayError(EINVAL, `capture: region ${r.width}x${r.height} at ${r.x},${r.y} is not on the ${this.width}x${this.height} output`);
-        out = crop(out, this.width, x0, y0, x1 - x0, y1 - y0);
         area = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
       }
     }
+    const pngMod = await this.host.loadPng();
+    if (window === undefined && region !== undefined) out = pngMod.crop(out, this.width, area.x, area.y, area.width, area.height);
     const output = { width: this.width, height: this.height, scale: this.scale };
     const [width, height] = fitWithin(area.width, area.height, maxSide, maxPixels);
-    if (width !== area.width || height !== area.height) out = shrink(out, area.width, area.height, width, height);
-    if (window !== undefined) unpremultiply(out);
-    const { encodePng } = await this.host.loadPng();
-    return { png: await encodePng(width, height, new Uint8Array(out.buffer, out.byteOffset, out.byteLength)), width, height, area, output, windows };
+    if (width !== area.width || height !== area.height) out = pngMod.shrink(out, area.width, area.height, width, height);
+    if (window !== undefined) pngMod.unpremultiply(out);
+    return { png: await pngMod.encodePng(width, height, new Uint8Array(out.buffer, out.byteOffset, out.byteLength)), width, height, area, output, windows };
   }
 
   /**
@@ -4211,60 +4253,5 @@ export class Display implements ClientHost {
         }
       }
     }
-  }
-}
-
-/** The `width` × `height` part at (x, y) of RGBA pixels `stride` pixels a row. */
-function crop(px: Uint8ClampedArray, stride: number, x: number, y: number, width: number, height: number): Uint8ClampedArray {
-  const out = new Uint8ClampedArray(width * height * 4);
-  for (let r = 0; r < height; r++) out.set(px.subarray(((y + r) * stride + x) * 4, ((y + r) * stride + x + width) * 4), r * width * 4);
-  return out;
-}
-
-/** RGBA pixels (premultiplied) `width` × `height` made `w` × `h` (no larger), each the average of the box of them it covers. */
-function shrink(px: Uint8ClampedArray, width: number, height: number, w: number, h: number): Uint8ClampedArray {
-  const out = new Uint8ClampedArray(w * h * 4);
-  const xs = Int32Array.from({ length: w + 1 }, (_, i) => Math.floor((i * width) / w));
-  const sum = new Float64Array(w * 4);
-  for (let ty = 0; ty < h; ty++) {
-    const y0 = Math.floor((ty * height) / h);
-    const y1 = Math.floor(((ty + 1) * height) / h);
-    sum.fill(0);
-    for (let y = y0; y < y1; y++) {
-      let i = y * width * 4;
-      for (let tx = 0; tx < w; tx++) {
-        let r = 0;
-        let g = 0;
-        let b = 0;
-        let a = 0;
-        for (let x = xs[tx]; x < xs[tx + 1]; x++, i += 4) {
-          r += px[i];
-          g += px[i + 1];
-          b += px[i + 2];
-          a += px[i + 3];
-        }
-        const o = tx * 4;
-        sum[o] += r;
-        sum[o + 1] += g;
-        sum[o + 2] += b;
-        sum[o + 3] += a;
-      }
-    }
-    for (let tx = 0; tx < w; tx++) {
-      const n = (xs[tx + 1] - xs[tx]) * (y1 - y0);
-      for (let c = 0; c < 4; c++) out[(ty * w + tx) * 4 + c] = sum[tx * 4 + c] / n;
-    }
-  }
-  return out;
-}
-
-/** Premultiplied alpha to straight (what PNG holds). */
-function unpremultiply(px: Uint8ClampedArray): void {
-  for (let i = 0; i < px.length; i += 4) {
-    const a = px[i + 3];
-    if (a === 0 || a === 255) continue;
-    px[i] = (px[i] * 255) / a;
-    px[i + 1] = (px[i + 1] * 255) / a;
-    px[i + 2] = (px[i + 2] * 255) / a;
   }
 }

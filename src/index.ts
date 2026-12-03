@@ -436,6 +436,11 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
       canOpenLinks: () => (boxRef ? browserLinkPolicy(boxRef.display).canOpenLinks() : { ok: false, reason: 'box is not ready' }),
       allowLink: (url, port) => (boxRef ? browserLinkPolicy(boxRef.display).allowLink(url, port) : Promise.resolve({ allowed: false, reason: 'box is not ready' })),
       openBrowserWindow: (title) => link.call<number>('display', 'openBrowser', title),
+      openAppWindow: (opts) => link.call<number>('display', 'openAppWeb', opts),
+      updateWindow: (id, change) => link.call<void>('display', 'update', id, change),
+      closeWindow: (id) => link.call<void>('display', 'close', id),
+      pickFile: (opts) => link.call('display', 'pick', opts),
+      displayInfo: () => link.call('display', 'info'),
       onOriginCrash: () => screens?.crashWebWindows?.(),
     });
     screens = pageScreens(link, base, options.preload, browser.getHost, () => browser.close());

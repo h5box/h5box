@@ -5,6 +5,7 @@
 // origin-wide renderer recovery, and the live tab state displayed by the
 // Desktop Browser App (src/display/browser.ts).
 
+import type { PickAnswer } from '../display/pick.ts';
 import { registerBrowserTab, type BrowserTabRegistration } from '../portal/client.ts';
 import { PORTAL_PREFIX, type PortalNetEvent } from '../portal/protocol.ts';
 import {
@@ -83,6 +84,21 @@ function originOfLogical(url: string): string {
   }
 }
 
+export interface AppWindowSink {
+  setTitle(title: string): void;
+  close(): void;
+}
+
+export interface AppWindowLayout {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  state: string;
+  hidden: boolean;
+  focused: boolean;
+}
+
 export interface BrowserHostEnv {
   /** Box portal id once box.enablePortals() was called; null before. */
   boxId(): string | null;
@@ -94,6 +110,16 @@ export interface BrowserHostEnv {
   allowLink(url: string, port: number): Promise<{ allowed: boolean; reason?: string }>;
   /** Opens or raises the Desktop Browser App window in the display; rejects if desktop is not attached. */
   openBrowserWindow(title?: string): Promise<number>;
+  /** Opens a chromeless app window (pywebview / Electron) in the display; returns its window id. */
+  openAppWindow?(opts: Record<string, unknown>): Promise<number>;
+  /** Updates a display window's geometry, state, focus, or hidden flag. */
+  updateWindow?(id: number, change: Record<string, unknown>): Promise<void>;
+  /** Requests closing a display window. */
+  closeWindow?(id: number): Promise<void>;
+  /** Opens the desktop file chooser modal over a display window. */
+  pickFile?(opts: Record<string, unknown>): Promise<PickAnswer>;
+  /** Queries the current display output dimensions and scale. */
+  displayInfo?(): Promise<{ width: number; height: number; scale: number }>;
   /** Called when origin-wide crash recovery tears down all browser iframes so same-origin web windows can also be torn down to release the wedged renderer process. */
   onOriginCrash?(): void;
 }
@@ -134,6 +160,11 @@ export interface BrowserHostApi {
   reloadTab(tabId: string): void;
   closeTab(tabId: string): void;
   captureActiveTabRgba(width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number } | null>;
+  captureTabRgba(tabId: string, width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number } | null>;
+  attachAppWindow(tabId: string, displayId: number, el: HTMLElement, sink: AppWindowSink): HTMLIFrameElement | null;
+  syncAppWindow(tabId: string, layout: AppWindowLayout): void;
+  detachAppWindow(tabId: string): void;
+  requestCloseAppWindow(displayId: number): void;
   tabsSnapshot(): BrowserUiState;
   close(): void;
 }
@@ -147,6 +178,37 @@ interface CdpSession {
   contexts: Set<string>;
   tabs: Set<Tab>;
   closed: boolean;
+}
+
+interface AppSession {
+  id: number;
+  pid: number;
+  pids: number[];
+  appId?: string;
+  windows: Map<string, Tab>;
+  closed: boolean;
+}
+
+interface AppWindowState {
+  uid: string;
+  session: AppSession;
+  displayId: number | null;
+  sink: AppWindowSink | null;
+  container: HTMLElement | null;
+  pendingTitle: string | null;
+  pendingClose: boolean;
+  askClose: boolean;
+  closingNotified: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  state: string;
+  hidden: boolean;
+  focused: boolean;
+  initialUrl: string;
+  initialNavStarted: boolean;
+  mountWaiters: (() => void)[];
 }
 
 interface ChildFrameInfo {
@@ -173,6 +235,7 @@ interface Tab {
   auto: boolean;
   headed: boolean;
   session: CdpSession | null;
+  app: AppWindowState | null;
   browserContextId: string;
   cdpSessionId: string | null;
   waitingForDebugger: boolean;
@@ -226,10 +289,12 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
   let nextContextNum = 1;
 
   const sessions = new Map<number, CdpSession>();
+  const appSessions = new Map<number, AppSession>();
   const tabsById = new Map<string, Tab>();
   const tabsByTarget = new Map<string, Tab>();
   const tabsByCdpSession = new Map<string, Tab>();
   const tabsByWindow = new Map<number, Tab>();
+  const appTabsByDisplayId = new Map<number, Tab>();
   const headedOrder: Tab[] = [];
   let activeHeadedTabId: string | null = null;
 
@@ -245,6 +310,16 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
   function sendCdp(session: CdpSession, payload: Record<string, unknown>): void {
     if (session.closed) return;
     sendKernel({ type: 'send', session: session.id, data: JSON.stringify(payload) });
+  }
+
+  function sendApp(session: AppSession, payload: Record<string, unknown>): void {
+    if (session.closed) return;
+    sendKernel({ type: 'send', session: session.id, data: JSON.stringify(payload) });
+  }
+
+  function emitAppEvent(session: AppSession | null | undefined, event: string, params: Record<string, unknown>): void {
+    if (!session || session.closed) return;
+    sendApp(session, { event, params });
   }
 
   function emitCdpEvent(session: CdpSession | null, cdpSessionId: string | null, method: string, params: Record<string, unknown>): void {
@@ -397,6 +472,9 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       tab.iframe.remove();
       if (tab.session && tab.cdpSessionId) {
         emitCdpEvent(tab.session, tab.cdpSessionId, 'Inspector.targetCrashed', {});
+      }
+      if (tab.app) {
+        emitAppEvent(tab.app.session, 'app.crashed', { uid: tab.app.uid, reason: 'page unresponsive' });
       }
     }
     // Same-origin Web Windows share the wedged DIP renderer process too; tear them down in the same tick so Chromium exits it.
@@ -585,10 +663,21 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
 
   // --- Tab creation, navigation, destruction ---------------------------------
 
-  function createIframe(headed: boolean, viewport: { width: number; height: number }): HTMLIFrameElement {
+  function createIframe(headed: boolean, viewport: { width: number; height: number }, detached = false): HTMLIFrameElement {
     const iframe = document.createElement('iframe');
     iframe.referrerPolicy = 'no-referrer';
     iframe.tabIndex = -1;
+    if (detached) {
+      Object.assign(iframe.style, {
+        position: 'absolute',
+        inset: '0',
+        width: '100%',
+        height: '100%',
+        border: '0',
+        display: 'block',
+      });
+      return iframe;
+    }
     if (headed && ui) {
       Object.assign(iframe.style, {
         position: 'absolute',
@@ -619,6 +708,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     auto: boolean;
     headed: boolean;
     session: CdpSession | null;
+    app?: AppWindowState | null;
     browserContextId: string;
     url: string;
     deferStart?: boolean;
@@ -628,8 +718,8 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     const tabId = `t${nextTabNum++}-${randomHex().slice(0, 6)}`;
     const targetId = randomHex();
     const windowId = nextWindowId++;
-    const viewport = { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
-    const iframe = createIframe(opts.headed, viewport);
+    const viewport = { width: opts.app?.width ?? DEFAULT_WIDTH, height: opts.app?.height ?? DEFAULT_HEIGHT };
+    const iframe = createIframe(opts.headed, viewport, Boolean(opts.app));
 
     const tab: Tab = {
       tabId,
@@ -639,6 +729,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       auto: opts.auto,
       headed: opts.headed,
       session: opts.session,
+      app: opts.app ?? null,
       browserContextId: opts.browserContextId,
       cdpSessionId: null,
       waitingForDebugger: Boolean(opts.deferStart),
@@ -729,7 +820,12 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     if (tab.crashed || !tab.iframe.isConnected) {
       tab.crashed = false;
       tab.unloading = false;
-      tab.iframe = createIframe(tab.headed, tab.viewport);
+      if (tab.app?.container) {
+        tab.iframe = createIframe(false, tab.viewport, true);
+        tab.app.container.append(tab.iframe);
+      } else {
+        tab.iframe = createIframe(tab.headed, tab.viewport);
+      }
     }
     const { portalUrl, logicalUrl } = await resolvePortalUrl(tab, rawUrl);
     if (tab.closed || tab.navSeq !== seq) {
@@ -765,7 +861,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     return { frameId: tab.frameId, loaderId };
   }
 
-  function closeTabInternal(tab: Tab): void {
+  function closeTabInternal(tab: Tab, fromDisplay = false): void {
     if (tab.closed) return;
     tab.closed = true;
     if (tab.blankTimer) {
@@ -795,6 +891,17 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       }
     }
     tab.session?.tabs.delete(tab);
+    if (tab.app) {
+      const app = tab.app;
+      for (const resolve of app.mountWaiters.splice(0)) resolve();
+      if (app.displayId !== null) appTabsByDisplayId.delete(app.displayId);
+      app.session.windows.delete(app.uid);
+      if (!fromDisplay && app.displayId !== null) {
+        if (app.sink) app.sink.close();
+        else void env.closeWindow?.(app.displayId).catch(() => {});
+      }
+      emitAppEvent(app.session, 'app.closed', { uid: app.uid });
+    }
     const idx = headedOrder.indexOf(tab);
     if (idx >= 0) {
       headedOrder.splice(idx, 1);
@@ -837,6 +944,13 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       } else if (msg.method === 'Page.frameStoppedLoading' && msg.params.frameId === tab.frameId) {
         tab.loading = false;
         if (tab.headed) syncUi();
+        if (tab.app) emitAppEvent(tab.app.session, 'app.loaded', { uid: tab.app.uid, url: tab.url, title: tab.title });
+      } else if (msg.method === 'Runtime.bindingCalled' && tab.app) {
+        emitAppEvent(tab.app.session, 'app.bindingCalled', {
+          uid: tab.app.uid,
+          name: String(msg.params.name ?? ''),
+          payload: String(msg.params.payload ?? ''),
+        });
       }
       emitCdpEvent(tab.session, tab.cdpSessionId, msg.method, msg.params);
       return;
@@ -1299,6 +1413,391 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     }
   }
 
+  // --- App-mode (pywebview / Electron / webapp) RPC dispatch -----------------
+
+  function appTabOf(session: AppSession, uid: unknown): Tab {
+    const key = typeof uid === 'string' ? uid : '';
+    const tab = session.windows.get(key);
+    if (!tab || tab.closed || !tab.app) throw new Error(`No app window with uid "${key}"`);
+    return tab;
+  }
+
+  function showConfirmOverlay(container: HTMLElement | null, title: string, message: string): Promise<boolean> {
+    if (!container) return Promise.resolve(false);
+    const doc = container.ownerDocument;
+    return new Promise<boolean>((resolve) => {
+      const backdrop = doc.createElement('div');
+      Object.assign(backdrop.style, {
+        position: 'absolute',
+        inset: '0',
+        zIndex: '9999',
+        display: 'grid',
+        placeItems: 'center',
+        background: 'rgba(0,0,0,0.45)',
+        font: '13px/1.4 system-ui, sans-serif',
+      });
+      const box = doc.createElement('div');
+      Object.assign(box.style, {
+        minWidth: '240px',
+        maxWidth: '380px',
+        padding: '16px',
+        borderRadius: '8px',
+        background: '#1e222a',
+        color: '#e6edf3',
+        border: '1px solid #30363d',
+        boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
+      });
+      const h = doc.createElement('div');
+      h.textContent = title || 'Confirm';
+      Object.assign(h.style, { fontWeight: '600', marginBottom: '8px' });
+      const p = doc.createElement('div');
+      p.textContent = message;
+      Object.assign(p.style, { marginBottom: '14px', whiteSpace: 'pre-wrap' });
+      const row = doc.createElement('div');
+      Object.assign(row.style, { display: 'flex', justifyContent: 'flex-end', gap: '8px' });
+      const mk = (text: string, primary: boolean): HTMLButtonElement => {
+        const b = doc.createElement('button');
+        b.type = 'button';
+        b.textContent = text;
+        Object.assign(b.style, {
+          padding: '5px 12px',
+          borderRadius: '5px',
+          border: primary ? '0' : '1px solid #484f58',
+          background: primary ? '#2f81f7' : 'transparent',
+          color: '#fff',
+          cursor: 'pointer',
+          font: 'inherit',
+        });
+        return b;
+      };
+      const cancelBtn = mk('Cancel', false);
+      const okBtn = mk('OK', true);
+      const finish = (ok: boolean): void => {
+        backdrop.remove();
+        resolve(ok);
+      };
+      cancelBtn.addEventListener('click', () => finish(false));
+      okBtn.addEventListener('click', () => finish(true));
+      row.append(cancelBtn, okBtn);
+      box.append(h, p, row);
+      backdrop.append(box);
+      container.append(backdrop);
+      okBtn.focus();
+    });
+  }
+
+  async function dispatchApp(session: AppSession, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    switch (method) {
+      case 'app.getScreens': {
+        const info = await env.displayInfo?.().catch(() => null);
+        const scale = info?.scale ?? (window.devicePixelRatio || 1);
+        const width = info ? Math.round(info.width / scale) : 1280;
+        const height = info ? Math.round(info.height / scale) : 800;
+        return { screens: [{ x: 0, y: 0, width, height, scale }] };
+      }
+
+      case 'app.createWindow': {
+        if (!env.openAppWindow) throw new Error('EOPNOTSUPP: display does not support app windows');
+        const uid = typeof params.uid === 'string' && params.uid ? params.uid : `w${nextWindowId++}`;
+        if (session.windows.has(uid)) throw new Error(`Window uid "${uid}" already exists`);
+        const rawUrl = typeof params.url === 'string' && params.url ? params.url : 'about:blank';
+        const width = typeof params.width === 'number' && params.width > 0 ? Math.round(params.width) : 800;
+        const height = typeof params.height === 'number' && params.height > 0 ? Math.round(params.height) : 600;
+        const x = typeof params.x === 'number' && Number.isFinite(params.x) ? Math.round(params.x) : 0;
+        const y = typeof params.y === 'number' && Number.isFinite(params.y) ? Math.round(params.y) : 0;
+        const title = typeof params.title === 'string' ? params.title : '';
+        const hidden = Boolean(params.hidden);
+        const minimized = Boolean(params.minimized);
+        const maximized = Boolean(params.maximized);
+        const fullscreen = Boolean(params.fullscreen);
+        const askClose = Boolean(params.askClose);
+
+        // Enforce embedder web.links gate upfront for box URLs before creating a desktop window.
+        const classified = classifyBrowserUrl(rawUrl);
+        if (classified.kind === 'box') {
+          const check = await env.allowLink(classified.url, classified.port);
+          if (!check.allowed) {
+            throw new Error(`EACCES: ${check.reason || 'blocked by embedder web.links policy'}`);
+          }
+        }
+
+        const appState: AppWindowState = {
+          uid,
+          session,
+          displayId: null,
+          sink: null,
+          container: null,
+          pendingTitle: null,
+          pendingClose: false,
+          askClose,
+          closingNotified: false,
+          x,
+          y,
+          width,
+          height,
+          state: minimized ? 'minimized' : fullscreen ? 'fullscreen' : maximized ? 'maximized' : 'normal',
+          hidden,
+          focused: params.focus !== false && !hidden && !minimized,
+          initialUrl: rawUrl,
+          initialNavStarted: false,
+          mountWaiters: [],
+        };
+
+        const tab = await createTab({
+          auto: true,
+          headed: false,
+          session: null,
+          app: appState,
+          browserContextId: `app-${session.id}`,
+          url: rawUrl,
+          deferStart: true,
+        });
+
+        // Register any initial bindings / init scripts before the first navigation commits.
+        if (Array.isArray(params.bindings)) {
+          for (const b of params.bindings) {
+            if (typeof b === 'string' && b) tab.bindings.push({ name: b });
+          }
+        }
+        if (Array.isArray(params.initScripts)) {
+          for (const src of params.initScripts) {
+            if (typeof src === 'string' && src) {
+              tab.initScripts.push({ id: String(nextAgentReqId++), source: src });
+            }
+          }
+        }
+
+        session.windows.set(uid, tab);
+        const resolved = await resolvePortalUrl(tab, rawUrl);
+        let displayId: number;
+        try {
+          displayId = await env.openAppWindow({
+            hostTab: tab.tabId,
+            pid: session.pid,
+            pids: session.pids,
+            appId: typeof params.appId === 'string' && params.appId ? params.appId : session.appId,
+            title,
+            url: resolved.logicalUrl,
+            portalUrl: resolved.portalUrl,
+            width,
+            height,
+            ...(typeof params.x === 'number' && Number.isFinite(params.x) ? { x } : {}),
+            ...(typeof params.y === 'number' && Number.isFinite(params.y) ? { y } : {}),
+            resizable: params.resizable !== false,
+            decorated: !params.frameless,
+            askClose,
+            hidden,
+            minimized,
+            state: fullscreen ? 'fullscreen' : maximized ? 'maximized' : 'normal',
+            focus: params.focus !== false,
+            ...(typeof params.backgroundColor === 'string' ? { bg: params.backgroundColor } : {}),
+          });
+        } catch (err) {
+          closeTabInternal(tab, true);
+          throw err;
+        }
+        appState.displayId = displayId;
+        appTabsByDisplayId.set(displayId, tab);
+
+        // Wait for webwin.js to mount the iframe into its permanent container before navigating.
+        if (!appState.sink && !tab.closed) {
+          await new Promise<void>((resolve) => {
+            const done = (): void => {
+              clearTimeout(t);
+              resolve();
+            };
+            const t = setTimeout(done, 5000);
+            appState.mountWaiters.push(done);
+          });
+        }
+        if (tab.closed) throw new Error('Window closed during creation');
+
+        emitAppEvent(session, 'app.shown', {
+          uid,
+          displayId,
+          x: appState.x,
+          y: appState.y,
+          width: appState.width,
+          height: appState.height,
+        });
+        return { winId: tab.tabId, displayId, x: appState.x, y: appState.y, width: appState.width, height: appState.height };
+      }
+
+      case 'app.loadUrl': {
+        const tab = appTabOf(session, params.uid);
+        const rawUrl = typeof params.url === 'string' ? params.url : 'about:blank';
+        const classified = classifyBrowserUrl(rawUrl);
+        if (classified.kind === 'box') {
+          const check = await env.allowLink(classified.url, classified.port);
+          if (!check.allowed) throw new Error(`EACCES: ${check.reason || 'blocked by embedder web.links policy'}`);
+        }
+        await navigateTabInternal(tab, rawUrl, true);
+        return { ok: true };
+      }
+
+      case 'app.evaluateJs': {
+        const tab = appTabOf(session, params.uid);
+        const expression = String(params.script ?? '');
+        const res = (await callAgentCdp(tab, 'Runtime.evaluate', {
+          expression,
+          returnByValue: true,
+          awaitPromise: Boolean(params.awaitPromise),
+        })) as { result?: { value?: unknown; type?: string; unserializableValue?: string }; exceptionDetails?: { text?: string; exception?: { description?: string } } };
+        if (res?.exceptionDetails) {
+          return { exception: res.exceptionDetails.exception?.description ?? res.exceptionDetails.text ?? 'Uncaught exception' };
+        }
+        return { value: res?.result?.value ?? null };
+      }
+
+      case 'app.addInitScript': {
+        const tab = appTabOf(session, params.uid);
+        const source = String(params.source ?? '');
+        const identifier = String(nextAgentReqId++);
+        tab.initScripts.push({ id: identifier, source });
+        return { identifier };
+      }
+
+      case 'app.addBinding': {
+        const tab = appTabOf(session, params.uid);
+        const name = String(params.name ?? '');
+        if (name) {
+          tab.bindings.push({ name });
+          if (tab.port) await callAgentCdp(tab, 'Runtime.addBinding', { name });
+        }
+        return { ok: true };
+      }
+
+      case 'app.setTitle': {
+        const tab = appTabOf(session, params.uid);
+        const title = String(params.title ?? '');
+        tab.title = title;
+        if (tab.app!.sink) tab.app!.sink.setTitle(title);
+        else tab.app!.pendingTitle = title;
+        return { ok: true };
+      }
+
+      case 'app.resize': {
+        const tab = appTabOf(session, params.uid);
+        const id = tab.app!.displayId;
+        const width = Number(params.width);
+        const height = Number(params.height);
+        if (id !== null && width > 0 && height > 0) {
+          const info = await env.displayInfo?.().catch(() => null);
+          const k = info?.scale ?? 1;
+          await env.updateWindow?.(id, { width: width * k, height: height * k });
+        }
+        return { ok: true };
+      }
+
+      case 'app.move': {
+        const tab = appTabOf(session, params.uid);
+        const id = tab.app!.displayId;
+        const x = Number(params.x);
+        const y = Number(params.y);
+        if (id !== null && Number.isFinite(x) && Number.isFinite(y)) {
+          const info = await env.displayInfo?.().catch(() => null);
+          const k = info?.scale ?? 1;
+          await env.updateWindow?.(id, { x: x * k, y: y * k });
+        }
+        return { ok: true };
+      }
+
+      case 'app.setState': {
+        const tab = appTabOf(session, params.uid);
+        const id = tab.app!.displayId;
+        const state = String(params.state ?? 'normal');
+        if (id !== null) {
+          await env.updateWindow?.(id, state === 'minimized' ? { state } : { state, focused: true });
+        }
+        return { ok: true };
+      }
+
+      case 'app.show': {
+        const tab = appTabOf(session, params.uid);
+        const id = tab.app!.displayId;
+        if (id !== null) await env.updateWindow?.(id, { hidden: false, state: 'normal', focused: true });
+        return { ok: true };
+      }
+
+      case 'app.hide': {
+        const tab = appTabOf(session, params.uid);
+        const id = tab.app!.displayId;
+        if (id !== null) await env.updateWindow?.(id, { hidden: true });
+        return { ok: true };
+      }
+
+      case 'app.focus': {
+        const tab = appTabOf(session, params.uid);
+        const id = tab.app!.displayId;
+        if (id !== null) await env.updateWindow?.(id, { focused: true });
+        return { ok: true };
+      }
+
+      case 'app.closeWindow': {
+        const tab = appTabOf(session, params.uid);
+        closeTabInternal(tab, false);
+        return { ok: true };
+      }
+
+      case 'app.allowClose': {
+        const tab = appTabOf(session, params.uid);
+        tab.app!.closingNotified = false;
+        if (params.allow) closeTabInternal(tab, false);
+        return { ok: true };
+      }
+
+      case 'app.getBounds': {
+        const tab = appTabOf(session, params.uid);
+        const a = tab.app!;
+        return { x: a.x, y: a.y, width: a.width, height: a.height, state: a.state, hidden: a.hidden, focused: a.focused, url: tab.url };
+      }
+
+      case 'app.getActiveWindow': {
+        for (const [uid, tab] of session.windows) {
+          if (!tab.closed && tab.app?.focused) return { uid };
+        }
+        return { uid: null };
+      }
+
+      case 'app.pickFile': {
+        const tab = appTabOf(session, params.uid);
+        if (!env.pickFile) return { cancel: true };
+        const opts: Record<string, unknown> = {
+          kind: params.kind === 'save' || params.kind === 'folder' ? params.kind : 'open',
+          ...(typeof params.multiple === 'boolean' ? { multiple: params.multiple } : {}),
+          ...(typeof params.title === 'string' && params.title ? { title: params.title } : {}),
+          ...(typeof params.acceptLabel === 'string' && params.acceptLabel ? { acceptLabel: params.acceptLabel } : {}),
+          ...(typeof params.currentFolder === 'string' && params.currentFolder ? { currentFolder: params.currentFolder } : {}),
+          ...(typeof params.currentName === 'string' && params.currentName ? { currentName: params.currentName } : {}),
+          ...(Array.isArray(params.filters) ? { filters: params.filters } : {}),
+          ...(tab.app!.displayId !== null ? { window: tab.app!.displayId } : {}),
+          ...(session.appId ? { app: session.appId } : {}),
+        };
+        try {
+          const ans = await env.pickFile(opts);
+          return ans as unknown as Record<string, unknown>;
+        } catch {
+          return { cancel: true };
+        }
+      }
+
+      case 'app.confirmDialog': {
+        const tab = appTabOf(session, params.uid);
+        const ok = await showConfirmOverlay(tab.app!.container, String(params.title ?? ''), String(params.message ?? ''));
+        return { ok };
+      }
+
+      case 'app.capturePage': {
+        const tab = appTabOf(session, params.uid);
+        const res = (await callAgentCdp(tab, 'Page.captureScreenshot', { format: 'png' })) as { data?: string };
+        return { data: res?.data ?? '' };
+      }
+
+      default:
+        throw new Error(`Unknown app method "${method}"`);
+    }
+  }
+
   // --- Kernel port handler ---------------------------------------------------
 
   async function onKernelMessage(msg: KernelToBrowser): Promise<void> {
@@ -1311,10 +1810,6 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       return;
     }
     if (msg.type === 'open') {
-      const parsed = parseChromeArgs(msg.argv);
-      if (parsed.unknown.length > 0) {
-        console.debug(`[h5box-browser] ignoring unknown chrome flags: ${parsed.unknown.join(' ')}`);
-      }
       if (!env.boxId()) {
         sendKernel({
           type: 'error',
@@ -1331,6 +1826,23 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
           message: `EACCES: ${linkCheck.reason ?? 'opening box pages is not allowed by the embedder'}`,
         });
         return;
+      }
+      if (msg.mode === 'app') {
+        const appSession: AppSession = {
+          id: msg.session,
+          pid: msg.pid,
+          pids: msg.pids?.length ? msg.pids : msg.pid ? [msg.pid] : [],
+          appId: msg.appId,
+          windows: new Map(),
+          closed: false,
+        };
+        appSessions.set(msg.session, appSession);
+        sendKernel({ type: 'ready', session: msg.session });
+        return;
+      }
+      const parsed = parseChromeArgs(msg.argv);
+      if (parsed.unknown.length > 0) {
+        console.debug(`[h5box-browser] ignoring unknown chrome flags: ${parsed.unknown.join(' ')}`);
       }
       if (!parsed.headless) {
         try {
@@ -1360,6 +1872,13 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       return;
     }
     if (msg.type === 'close') {
+      const appSession = appSessions.get(msg.session);
+      if (appSession) {
+        appSession.closed = true;
+        appSessions.delete(msg.session);
+        for (const tab of [...appSession.windows.values()]) closeTabInternal(tab, false);
+        return;
+      }
       const session = sessions.get(msg.session);
       if (!session) return;
       session.closed = true;
@@ -1368,6 +1887,28 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       return;
     }
     if (msg.type === 'msg') {
+      const appSession = appSessions.get(msg.session);
+      if (appSession) {
+        if (appSession.closed) return;
+        let req: { id?: number; method?: string; params?: Record<string, unknown> };
+        try {
+          req = JSON.parse(msg.data) as typeof req;
+        } catch {
+          return;
+        }
+        const id = req.id;
+        const method = req.method;
+        if (typeof method !== 'string') return;
+        try {
+          const result = await dispatchApp(appSession, method, req.params ?? {});
+          if (typeof id === 'number') sendApp(appSession, { id, result });
+        } catch (err) {
+          if (typeof id === 'number') {
+            sendApp(appSession, { id, error: { message: String((err as Error)?.message ?? err) } });
+          }
+        }
+        return;
+      }
       const session = sessions.get(msg.session);
       if (!session || session.closed) return;
       let req: { id?: number; method?: string; params?: Record<string, unknown>; sessionId?: string };
@@ -1393,6 +1934,23 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
         sendCdp(session, reply);
       }
     }
+  }
+
+  function captureTabRgbaInternal(tab: Tab | undefined, width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number } | null> {
+    if (!tab || tab.closed || tab.crashed || !tab.port) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const id = nextAgentReqId++;
+      const timer = setTimeout(() => {
+        if (tab.pendingRgba.delete(id)) resolve(null);
+      }, 4000);
+      tab.pendingRgba.set(id, {
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+      });
+      tab.port!.postMessage({ type: 'captureRgba', id, width, height } satisfies HostToAgent);
+    });
   }
 
   // --- Public BrowserHostApi -------------------------------------------------
@@ -1472,22 +2030,79 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       if (tab) closeTabInternal(tab);
     },
 
-    async captureActiveTabRgba(width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number } | null> {
-      const tab = headedOrder.find((t) => t.tabId === activeHeadedTabId);
-      if (!tab || tab.closed || tab.crashed || !tab.port) return null;
-      return new Promise((resolve) => {
-        const id = nextAgentReqId++;
-        const timer = setTimeout(() => {
-          if (tab.pendingRgba.delete(id)) resolve(null);
-        }, 4000);
-        tab.pendingRgba.set(id, {
-          resolve: (v) => {
-            clearTimeout(timer);
-            resolve(v);
-          },
-        });
-        tab.port!.postMessage({ type: 'captureRgba', id, width, height } satisfies HostToAgent);
-      });
+    captureActiveTabRgba(width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number } | null> {
+      return captureTabRgbaInternal(headedOrder.find((t) => t.tabId === activeHeadedTabId), width, height);
+    },
+
+    captureTabRgba(tabId: string, width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number } | null> {
+      return captureTabRgbaInternal(tabsById.get(tabId), width, height);
+    },
+
+    attachAppWindow(tabId: string, displayId: number, el: HTMLElement, sink: AppWindowSink): HTMLIFrameElement | null {
+      const tab = tabsById.get(tabId);
+      if (!tab || tab.closed || !tab.app) return null;
+      const app = tab.app;
+      app.displayId = displayId;
+      app.sink = sink;
+      app.container = el;
+      appTabsByDisplayId.set(displayId, tab);
+      if (tab.iframe.parentElement !== el) el.append(tab.iframe);
+      if (app.pendingTitle !== null) {
+        sink.setTitle(app.pendingTitle);
+        app.pendingTitle = null;
+      }
+      if (app.pendingClose) {
+        app.pendingClose = false;
+        sink.close();
+        return tab.iframe;
+      }
+      if (!app.initialNavStarted) {
+        app.initialNavStarted = true;
+        void navigateTabInternal(tab, app.initialUrl, true, { initialBlank: app.initialUrl === 'about:blank' }).catch(() => {});
+      }
+      for (const resolve of app.mountWaiters.splice(0)) resolve();
+      return tab.iframe;
+    },
+
+    syncAppWindow(tabId: string, layout: AppWindowLayout): void {
+      const tab = tabsById.get(tabId);
+      if (!tab || tab.closed || !tab.app) return;
+      const a = tab.app;
+      const resized = layout.width !== a.width || layout.height !== a.height;
+      const moved = layout.x !== a.x || layout.y !== a.y;
+      const stateChanged = layout.state !== a.state;
+      const focusChanged = layout.focused !== a.focused;
+      a.x = layout.x;
+      a.y = layout.y;
+      a.width = layout.width;
+      a.height = layout.height;
+      a.state = layout.state;
+      a.hidden = layout.hidden;
+      a.focused = layout.focused;
+      tab.viewport.width = layout.width;
+      tab.viewport.height = layout.height;
+      if (resized) emitAppEvent(a.session, 'app.resized', { uid: a.uid, width: layout.width, height: layout.height });
+      if (moved) emitAppEvent(a.session, 'app.moved', { uid: a.uid, x: layout.x, y: layout.y });
+      if (stateChanged) emitAppEvent(a.session, 'app.stateChanged', { uid: a.uid, state: layout.state });
+      if (focusChanged) emitAppEvent(a.session, layout.focused ? 'app.focused' : 'app.blurred', { uid: a.uid });
+    },
+
+    detachAppWindow(tabId: string): void {
+      const tab = tabsById.get(tabId);
+      if (tab && !tab.closed) closeTabInternal(tab, true);
+    },
+
+    requestCloseAppWindow(displayId: number): void {
+      const tab = appTabsByDisplayId.get(displayId);
+      if (!tab || tab.closed || !tab.app) return;
+      const a = tab.app;
+      if (a.session.closed) {
+        closeTabInternal(tab, false);
+        return;
+      }
+      if (a.closingNotified) return;
+      a.closingNotified = true;
+      emitAppEvent(a.session, 'app.closing', { uid: a.uid });
     },
 
     tabsSnapshot,
@@ -1501,6 +2116,9 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       for (const tab of [...tabsById.values()]) closeTabInternal(tab);
       for (const s of sessions.values()) s.closed = true;
       sessions.clear();
+      for (const s of appSessions.values()) s.closed = true;
+      appSessions.clear();
+      appTabsByDisplayId.clear();
       for (const [, w] of fileWaiters) w.reject(new Error('browser host closed'));
       fileWaiters.clear();
       hiddenHost?.remove();

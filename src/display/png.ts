@@ -51,3 +51,58 @@ export async function encodePng(width: number, height: number, rgba: Uint8Array)
   }
   return out;
 }
+
+/** The `width` × `height` part at (x, y) of RGBA pixels `stride` pixels a row. */
+export function crop(px: Uint8ClampedArray, stride: number, x: number, y: number, width: number, height: number): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(width * height * 4);
+  for (let r = 0; r < height; r++) out.set(px.subarray(((y + r) * stride + x) * 4, ((y + r) * stride + x + width) * 4), r * width * 4);
+  return out;
+}
+
+/** RGBA pixels (premultiplied) `width` × `height` made `w` × `h` (no larger), each the average of the box of them it covers. */
+export function shrink(px: Uint8ClampedArray, width: number, height: number, w: number, h: number): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(w * h * 4);
+  const xs = Int32Array.from({ length: w + 1 }, (_, i) => Math.floor((i * width) / w));
+  const sum = new Float64Array(w * 4);
+  for (let ty = 0; ty < h; ty++) {
+    const y0 = Math.floor((ty * height) / h);
+    const y1 = Math.floor(((ty + 1) * height) / h);
+    sum.fill(0);
+    for (let y = y0; y < y1; y++) {
+      let i = y * width * 4;
+      for (let tx = 0; tx < w; tx++) {
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let a = 0;
+        for (let x = xs[tx]; x < xs[tx + 1]; x++, i += 4) {
+          r += px[i];
+          g += px[i + 1];
+          b += px[i + 2];
+          a += px[i + 3];
+        }
+        const o = tx * 4;
+        sum[o] += r;
+        sum[o + 1] += g;
+        sum[o + 2] += b;
+        sum[o + 3] += a;
+      }
+    }
+    for (let tx = 0; tx < w; tx++) {
+      const n = (xs[tx + 1] - xs[tx]) * (y1 - y0);
+      for (let c = 0; c < 4; c++) out[(ty * w + tx) * 4 + c] = sum[tx * 4 + c] / n;
+    }
+  }
+  return out;
+}
+
+/** Premultiplied alpha to straight (what PNG holds). */
+export function unpremultiply(px: Uint8ClampedArray): void {
+  for (let i = 0; i < px.length; i += 4) {
+    const a = px[i + 3];
+    if (a === 0 || a === 255) continue;
+    px[i] = (px[i] * 255) / a;
+    px[i + 1] = (px[i + 1] * 255) / a;
+    px[i + 2] = (px[i + 2] * 255) / a;
+  }
+}

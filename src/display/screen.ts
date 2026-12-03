@@ -108,6 +108,20 @@ export interface ScreenWindow {
 export interface WebContent {
   app: string;
   url: string;
+  /** Host-managed app window tabId (browser.host.js, for pywebview / Electron): no address bar or tabs. */
+  hostTab?: string;
+  /** Owning process PID in the box (0 for Link web windows). */
+  pid?: number;
+  /** Whether the window may be resized by the user (default true). */
+  resizable?: boolean;
+  /** Whether the shell draws title bar and borders (default true; false for frameless). */
+  decorated?: boolean;
+  /** Whether close() asks the page (ToPage closing) before destroying the window. */
+  askClose?: boolean;
+  /** Whether the window is hidden via hide() (distinct from minimized). */
+  hidden?: boolean;
+  /** Initial background CSS color of the window container. */
+  bg?: string;
 }
 
 /** What a file window shows when it opens: directory `path` of the box (the user goes on from there; WindowInfo.path follows). */

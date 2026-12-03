@@ -164,6 +164,11 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
     canOpenLinks: () => ({ ok: true }),
     allowLink: async () => ({ allowed: true }),
     openBrowserWindow: (title) => link.call('display', 'openBrowser', title) as Promise<number>,
+    openAppWindow: (opts) => link.call('display', 'openAppWeb', opts) as Promise<number>,
+    updateWindow: (id, change) => link.call('display', 'update', id, change) as Promise<void>,
+    closeWindow: (id) => link.call('display', 'close', id) as Promise<void>,
+    pickFile: (opts) => link.call('display', 'pick', opts) as Promise<import('../display/pick.ts').PickAnswer>,
+    displayInfo: async () => screen?.info ?? { width: Math.round((innerWidth || 1280) * (devicePixelRatio || 1)), height: Math.round((innerHeight || 800) * (devicePixelRatio || 1)), scale: devicePixelRatio || 1 },
     onOriginCrash: () => screen?.crashWebWindows(),
   });
   const tell = (reply: FrameReply): void => control.postMessage(reply);
