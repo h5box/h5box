@@ -139,6 +139,38 @@ export default async function ({ page, step, assert, root, url, requested, brows
         }));
         assert.equal(inside.isolated, true);
         assert.match(inside.policy, new RegExp(`connect-src 'self' ${gateway.url}(;|$)`));
+        assert.match(inside.policy, /(?:^|; )form-action 'self'(?:;|$)/);
+        // A form in frame.html pointing outside its origin is blocked by form-action 'self' (zero requests reach third).
+        const formBlocked = await frame().evaluate(
+          (action) =>
+            new Promise((resolve) => {
+              const f = document.createElement('form');
+              f.method = 'POST';
+              f.action = action;
+              const inp = document.createElement('input');
+              inp.name = 'secret';
+              inp.value = '1';
+              f.append(inp);
+              const onV = (ev) => {
+                if (ev.effectiveDirective === 'form-action') {
+                  document.removeEventListener('securitypolicyviolation', onV);
+                  f.remove();
+                  resolve({ directive: ev.effectiveDirective, blockedURI: ev.blockedURI });
+                }
+              };
+              document.addEventListener('securitypolicyviolation', onV);
+              document.body.append(f);
+              f.submit();
+              setTimeout(() => {
+                document.removeEventListener('securitypolicyviolation', onV);
+                f.remove();
+                resolve(null);
+              }, 3000);
+            }),
+          `${thirdOrigin}/frame-form-leak`,
+        );
+        assert.equal(formBlocked?.directive, 'form-action', JSON.stringify(formBlocked));
+        assert.deepEqual(thirdLog.filter((u) => u.includes('frame-form-leak')), []);
       } else {
         assert.equal(browserName, 'firefox', 'Playwright reaches the frame in this browser');
       }

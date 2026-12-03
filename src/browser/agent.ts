@@ -637,7 +637,7 @@ function startAgent(): void {
       if (!nav.cancelable || nav.destination?.sameDocument || nav.downloadRequest != null || !nav.destination?.url) return;
       try {
         const to = new URL(nav.destination.url);
-        if (to.origin !== location.origin && (to.protocol === 'http:' || to.protocol === 'https:')) {
+        if (to.origin !== location.origin && to.protocol !== 'blob:') {
           nav.preventDefault();
           sendToHost({ type: 'open-url', frameId, url: to.href });
         }
@@ -646,6 +646,23 @@ function startAgent(): void {
       }
     });
   }
+  window.addEventListener('submit', (ev: SubmitEvent) => {
+    if (ev.defaultPrevented) return;
+    const form = ev.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    const submitter = ev.submitter as HTMLButtonElement | HTMLInputElement | null;
+    const rawAction = submitter?.hasAttribute('formaction') ? submitter.formAction : form.action;
+    if (!rawAction) return;
+    try {
+      const to = new URL(rawAction, location.href);
+      if (to.origin !== location.origin) {
+        ev.preventDefault();
+        sendToHost({ type: 'open-url', frameId, url: to.href });
+      }
+    } catch {
+      ev.preventDefault();
+    }
+  });
 
   if (typeof MutationObserver === 'function') {
     const titleObserver = new MutationObserver(() => checkMeta(false));

@@ -15,6 +15,7 @@
 //   hanging forever, kills the wedged DIP renderer, and allows a fresh session to succeed cleanly.
 
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fixtureDir } from '../../../tools/nodejs/fetch-fixtures.mjs';
 import { serveEmbedders } from '../embedders.mjs';
@@ -26,7 +27,7 @@ const SITE_PORT = 5173;
 const within = (ms, what, promise) =>
   Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${what}: timed out after ${ms} ms`)), ms))]);
 
-/** Minimal Node HTTP server inside the box serving the Stage 0 test site + CSP/loop/color pages. */
+/** Minimal Node HTTP server inside the box serving the Stage 0 test site + CSP/loop/color/form pages. */
 const BOX_SERVER_JS = `
 const http = require('node:http');
 const PORT = ${SITE_PORT};
@@ -83,6 +84,27 @@ window.__cspProbePromise = new Promise((resolve) => {
 \`;
 const STRICT_HTML = \`<!doctype html><html><head><meta charset="utf-8"><title>Strict CSP</title></head><body><h1>Strict</h1><p id="status">pending</p><script src="/strict-probe.js"></script></body></html>\`;
 const LOOP_HTML = \`<!doctype html><html><head><meta charset="utf-8"><title>Loop Page</title></head><body><h1>Looping</h1><script>window.startLoop = () => setTimeout(() => { while (true) {} }, 150);</script></body></html>\`;
+const formPage = (ext) => \`<!doctype html><html><head><meta charset="utf-8"><title>Form Test</title></head><body>
+<form id="js-form">
+  <input id="js-who" name="who" value="react">
+  <button id="js-submit" type="submit">JS Submit</button>
+</form>
+<p id="js-out"></p>
+<form id="post-form" method="POST" action="/form-echo">
+  <input id="post-who" name="who" value="box">
+  <button id="post-submit" type="submit">POST Submit</button>
+</form>
+<form id="ext-form" method="POST" action="\${ext}">
+  <input name="secret" value="nope">
+  <button id="ext-submit" type="submit">External Submit</button>
+</form>
+<script>
+document.getElementById('js-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  document.getElementById('js-out').textContent = 'onSubmit:' + document.getElementById('js-who').value;
+});
+</script>
+</body></html>\`;
 
 http.createServer((req, res) => {
   const u = new URL(req.url, 'http://localhost');
@@ -105,6 +127,15 @@ http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' }).end(STRICT_JS);
   } else if (u.pathname === '/loop.html') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(LOOP_HTML);
+  } else if (u.pathname === '/form.html') {
+    const ext = u.searchParams.get('ext') || 'https://example.invalid/leak';
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(formPage(ext));
+  } else if (u.pathname === '/form-echo' && req.method === 'POST') {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(\`<!doctype html><html><head><meta charset="utf-8"><title>Form Echo</title></head><body><p id="echo">POST:\${body}</p></body></html>\`);
+    });
   } else {
     res.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found');
   }
@@ -503,6 +534,115 @@ export default async function ({ page, step, skip, assert, root, browserName, ha
       }
     });
 
+    // 2b. Frame-mode forms: allow-forms + form-action 'self' lets in-box form submit and onSubmit work in Browser tabs and Web Windows while blocking external form actions.
+    if (hasNode) {
+      await step('frame mode forms: in-box submit and onSubmit work; external form action is blocked', async () => {
+        const extHits = [];
+        const extServer = http.createServer((req, res) => {
+          extHits.push(`${req.method} ${req.url}`);
+          res.writeHead(200).end('leaked');
+        });
+        await new Promise((resolve) => extServer.listen(0, '127.0.0.2', resolve));
+        const extOrigin = `http://127.0.0.2:${extServer.address().port}`;
+        const env = await bootEnv({ useFrame: true, allowLinks: true, enablePortals: true, attachDesktop: true, jsExecutables: true });
+        try {
+          // Open Desktop Browser App in cross-site frame mode.
+          const s0 = await env.waitState('Browser icon', (s) => s.icons.some((i) => i.name === 'Browser'));
+          const brIcon = s0.icons.find((i) => i.name === 'Browser');
+          await env.p.mouse.dblclick(brIcon.x, brIcon.y);
+          const s1 = await env.waitState('browser ready', (s) => s.browserPresent && s.tabs.length === 1 && s.urlBox);
+
+          // Navigate to /form.html?ext=<extOrigin>/tab-form-leak
+          const formUrl = `http://localhost:${SITE_PORT}/form.html?ext=${encodeURIComponent(`${extOrigin}/tab-form-leak`)}`;
+          await env.p.mouse.click(s1.urlBox.x, s1.urlBox.y);
+          await env.p.keyboard.type(formUrl);
+          await env.p.keyboard.press('Enter');
+          const sForm = await env.waitState('Form Test loaded', (x) => x.tabs[0]?.title === 'Form Test');
+          await env.p.mouse.click(sForm.tabs[0].x, sForm.tabs[0].y);
+          const tabFrame = env.screenFrame().frameLocator('.br-stage > iframe').first();
+
+          // 1) JS onSubmit (event.preventDefault(), React pattern) fires normally in Browser tab.
+          await tabFrame.locator('#js-submit').click();
+          await within(10000, 'browser tab onSubmit', tabFrame.locator('#js-out').waitFor({ state: 'visible' }));
+          assert.equal(await tabFrame.locator('#js-out').textContent(), 'onSubmit:react');
+
+          // 2) Native HTML POST form submission to in-box service works normally in Browser tab.
+          await tabFrame.locator('#post-submit').click();
+          await env.waitState('Form Echo loaded after POST', (x) => x.tabs[0]?.title === 'Form Echo');
+          assert.equal(await tabFrame.locator('#echo').textContent(), 'POST:who=box');
+
+          // 3) External form action in Browser tab is blocked with zero outbound requests.
+          await env.p.mouse.click(s1.urlBox.x, s1.urlBox.y);
+          await env.p.keyboard.press('Control+A');
+          await env.p.keyboard.type(formUrl);
+          await env.p.keyboard.press('Enter');
+          const sForm2 = await env.waitState('Form Test reloaded', (x) => x.tabs[0]?.title === 'Form Test');
+          await env.p.mouse.click(sForm2.tabs[0].x, sForm2.tabs[0].y);
+          await tabFrame.locator('#ext-submit').click();
+          await env.waitState('external form action blocked', (x) => x.tabs[0]?.title === 'Address blocked');
+          assert.deepEqual(extHits, [], `browser tab external form leaked: ${JSON.stringify(extHits)}`);
+          assert.deepEqual(env.externalReqs, [], `browser tab external request: ${JSON.stringify(env.externalReqs)}`);
+
+          // 4) Existing Web Window (Type=Link) in frame mode: onSubmit and POST form to in-box service both work.
+          await env.p.evaluate(async (port) => {
+            await window.box.writeFile('/usr/share/applications/formwin.desktop', `[Desktop Entry]\nType=Link\nName=FormWin\nURL=http://localhost:${port}/form.html\n`);
+            for (let i = 0; ; i++) {
+              try {
+                await window.box.display.launch('formwin.desktop');
+                break;
+              } catch (e) {
+                if (e?.code !== 'ENOENT' || i > 50) throw e;
+                await new Promise((r) => setTimeout(r, 50));
+              }
+            }
+          }, SITE_PORT);
+          const webFrame = env.screenFrame().frameLocator('.web > iframe').first();
+          await within(15000, 'web window form ready', webFrame.locator('#js-submit').waitFor({ state: 'visible' }));
+          await webFrame.locator('#js-submit').click();
+          assert.equal(await webFrame.locator('#js-out').textContent(), 'onSubmit:react');
+          await webFrame.locator('#post-submit').click();
+          await within(15000, 'web window POST echo', webFrame.locator('#echo').waitFor({ state: 'visible' }));
+          assert.equal(await webFrame.locator('#echo').textContent(), 'POST:who=box');
+
+          // 5) frame.html itself enforces form-action 'self': external form action inside frame.html is blocked by CSP with zero requests.
+          const frameBlocked = await env.screenFrame().evaluate(
+            (action) =>
+              new Promise((resolve) => {
+                const f = document.createElement('form');
+                f.method = 'POST';
+                f.action = action;
+                const inp = document.createElement('input');
+                inp.name = 'secret';
+                inp.value = '1';
+                f.append(inp);
+                const onV = (ev) => {
+                  if (ev.effectiveDirective === 'form-action') {
+                    document.removeEventListener('securitypolicyviolation', onV);
+                    f.remove();
+                    resolve({ directive: ev.effectiveDirective, blockedURI: ev.blockedURI });
+                  }
+                };
+                document.addEventListener('securitypolicyviolation', onV);
+                document.body.append(f);
+                f.submit();
+                setTimeout(() => {
+                  document.removeEventListener('securitypolicyviolation', onV);
+                  f.remove();
+                  resolve(null);
+                }, 3000);
+              }),
+            `${extOrigin}/frame-form-leak`,
+          );
+          assert.equal(frameBlocked?.directive, 'form-action', JSON.stringify(frameBlocked));
+          assert.deepEqual(extHits, [], `frame.html external form leaked: ${JSON.stringify(extHits)}`);
+          assert.deepEqual(env.errors, [], `no page errors: ${JSON.stringify(env.errors)}`);
+        } finally {
+          await env.cleanup();
+          await new Promise((resolve) => extServer.close(resolve));
+        }
+      });
+    }
+
     if (!hasNode || !pwFixture) {
       skip('playwright-cli and @playwright/test in box', !hasNode ? 'demo/rootfs.h5img has no /usr/bin/node' : 'playwright fixture missing (run node tools/nodejs/fetch-fixtures.mjs playwright)');
       return;
@@ -603,11 +743,8 @@ export default async function ({ page, step, skip, assert, root, browserName, ha
       }
     });
 
-    await step('unmodified @playwright/test: 5-case suite passes inside the box', async () => {
-      // Run in page mode: frame.html's sandbox deliberately omits `allow-forms` (docs/architecture.md),
-      // so native HTML <form> submission is blocked by the browser in frame mode; frame-mode Playwright is
-      // verified in the strict CSP step below.
-      const env = await bootEnv({ useFrame: false, allowLinks: true, enablePortals: true, attachDesktop: true, jsExecutables: true });
+    await step('unmodified @playwright/test (cross-site frame): 5-case suite passes inside the box', async () => {
+      const env = await bootEnv({ useFrame: true, allowLinks: true, enablePortals: true, attachDesktop: true, jsExecutables: true });
       try {
         await within(120000, 'fill playwright fixture', env.p.evaluate(fillBox, { box: 'box', origin: servedPw.origin, files: pwFiles.files, links: pwFiles.links }));
         await env.p.evaluate(

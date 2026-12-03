@@ -142,7 +142,7 @@ export function framePolicy(serviceWorker: string, connect: string[], sources: s
     ["connect-src 'self'", ...connect.map(cspSource), ...sources].join(' '),
     "object-src 'none'",
     "base-uri 'none'",
-    "form-action 'none'",
+    "form-action 'self'",
   ].join('; ');
 }
 

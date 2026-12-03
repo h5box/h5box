@@ -37,7 +37,7 @@ export interface FrameOptions {
   parent?: Element | ShadowRoot;
   /**
    * What the frame may ask the browser for besides its scripts, its origin, downloads (the browser's own download
-   * prompt guards them) and cross-origin isolation: none by default (docs/architecture.md, 隔离的源). 'pointer-lock' (the iframe's sandbox gets allow-pointer-lock): the
+   * prompt guards them), forms (bounded on the frame document itself by form-action 'self') and cross-origin isolation: none by default (docs/architecture.md, 隔离的源). 'pointer-lock' (the iframe's sandbox gets allow-pointer-lock): the
    * display locks the pointer for a program that asks (games, 3D views); 'fullscreen': the display goes fullscreen
    * for a program that asks in a user's gesture; 'screen-wake-lock': the display keeps the screen on while a program
    * asks (an idle inhibitor); 'autoplay' (sound without a click in the frame); 'clipboard-write': the fallback of a copy
@@ -59,8 +59,8 @@ export function frameAttributes(capabilities: readonly FrameCapability[] = []): 
   if (bad >= 0) throw new H5BoxError(`EINVAL: frame.allow: unknown capability ${String(JSON.stringify(capabilities[bad]))}: one of ${FRAME_CAPABILITIES.join(', ')}`, E.INVAL);
   const given = FRAME_CAPABILITIES.filter((c) => capabilities.includes(c));
   return {
-    // Downloads: the desktop's file windows (in the frame's document) and pages in the box start them; the browser's prompt is what guards them.
-    sandbox: `allow-scripts allow-same-origin allow-downloads${given[0] === 'pointer-lock' ? ' allow-pointer-lock' : ''}`,
+    // Downloads and forms: the desktop's file windows and pages in the box start them; downloads are guarded by the browser's prompt, and forms in the frame document itself by form-action 'self'.
+    sandbox: `allow-scripts allow-same-origin allow-downloads allow-forms${given[0] === 'pointer-lock' ? ' allow-pointer-lock' : ''}`,
     allow: ['cross-origin-isolated', ...given.filter((c) => c !== 'pointer-lock')].join('; '),
   };
 }

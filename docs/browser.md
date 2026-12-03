@@ -111,7 +111,7 @@ npx playwright test
 - **最小范围 CSP 放宽（`relaxAutomationCsp`，`src/shared/browser.ts`）**：
   - Portal **仅对已向 SW 登记的自动化标签页（`.auto`）**放宽响应头的 `Content-Security-Policy`：只在 `script-src`（没有 `script-src` 时改 `default-src`）追加 `'unsafe-eval'` 与当前 `portal.agent.js` 字节的 SHA-256 哈希（若存在 `script-src-elem` 则只在其中追加代理脚本哈希，不加 `'unsafe-eval'`），其余所有指令（如 `worker-src 'none'`、`connect-src`、`img-src`、`frame-src` 等）原封不动。
   - **用户自己开的浏览器标签页（`.tab`）与普通网页窗口完全不改 CSP**。
-- **frame 沙箱保持原样**：`src/api/frame.ts` 的 `sandbox="allow-scripts allow-same-origin allow-downloads"` 未放宽（仍不加 `allow-forms` 等权限）。
+- **frame 沙箱与表单**：`src/api/frame.ts` 的 `sandbox` 含 `allow-forms`（`allow-scripts allow-same-origin allow-downloads allow-forms`），使 frame 模式下的网页窗口与浏览器标签页里 `<form>` 提交给盒内服务和 `onSubmit`（如 React 表单）照常工作；同时 `src/frame/protocol.ts` 将 frame 文档自身的 CSP 由 `form-action 'none'` 改为 `form-action 'self'`，指向盒外地址的表单提交被拦截（零外发请求）。
 
 ## 测试与数字
 
@@ -120,13 +120,14 @@ npx playwright test
 - **单元测试**：
   - `tests/unit/browser.test.ts`：URL 分类与拦截、`parseChromeArgs`、CSP 放宽规则（`script-src` / 回落 `default-src` / `script-src-elem` / 不动其余指令 / 幂等）等。
   - `tests/unit/portal.test.ts`：`?isolate=1` 与 DIP 头、屏蔽盒内服务器同名头、自动化/用户标签页路由、仅对已登记 `.auto` 标签页放宽 CSP、`.blank`/`.blocked` 本地页。
-  - `tests/unit/frame.test.ts`：同站/跨站判断与 cookie 探测。
+  - `tests/unit/frame.test.ts`：同站/跨站判断与 cookie 探测、`allow-forms` 沙箱与 `form-action 'self'` 策略。
   - `tests/unit/session-bus.test.ts` 与 `tests/unit/shell-files.test.ts`：打包体积上限守卫（`display.js <= 47 300 B`、`desktop.js <= 28 000 B`）。
 - **集成测试**：
   - `tests/integration/browser.test.ts`：内核 `/run/h5box/browser` 按需懒安装桥接、冒充 `toolbox chrome` 经 fd 3/4 双向透传 NUL 帧（含 400 KB 大帧）、`readFile` 桥接、并发会话与关闭清理。
 - **浏览器 e2e 测试**：
+  - `tests/e2e/steps/55-frame.mjs`：验证 `frame.html` 的 `form-action 'self'` 拦截指向外部地址的表单提交（零请求）。
   - `tests/e2e/steps/56-portal-isolation.mjs`：完整 Chromium 159 下页面模式 DIP 隔离与 DOM 不可达、死循环不拖垮嵌入页并关窗恢复、跨站 frame 无 DIP 无警告、同站 frame 警告一次＋带 DIP＋死循环不拖垮嵌入页。
-  - `tests/e2e/steps/99-display-browser.mjs`：零字节懒加载、桌面浏览器应用全功能（页面与跨站 frame 两种模式）、URL 门禁零出网、全屏与单窗口 DOM 截图合成（浏览器＋网页窗口）、安全门禁（`EACCES` / `EOPNOTSUPP`）、原版 `playwright-cli` 完整 18 条无头验收序列＋有头点击联动、原版 `@playwright/test` 5 用例全过、跨站 frame 下严格 CSP 仅放宽自动化标签页（`worker-src 'none'` 仍生效，用户标签页与网页窗口 CSP 原封不动）、死循环下嵌入页响应＋心跳触发崩溃＋新会话恢复。
+  - `tests/e2e/steps/99-display-browser.mjs`：零字节懒加载、桌面浏览器应用全功能（页面与跨站 frame 两种模式）、URL 门禁零出网、frame 模式表单（向盒内服务 POST、React 风格 `onSubmit`、外部 `action` 被拦零请求，浏览器标签页与网页窗口均验）、全屏与单窗口 DOM 截图合成（浏览器＋网页窗口）、安全门禁（`EACCES` / `EOPNOTSUPP`）、原版 `playwright-cli` 完整 18 条无头验收序列＋有头点击联动、原版 `@playwright/test` 5 用例（跨站 frame 模式）全过、跨站 frame 下严格 CSP 仅放宽自动化标签页（`worker-src 'none'` 仍生效，用户标签页与网页窗口 CSP 原封不动）、死循环下嵌入页响应＋心跳触发崩溃＋新会话恢复。
 - **夹具**：`tests/fixtures/playwright/package.json` 与 `package-lock.json`（只入库 lockfile，按 `tools/nodejs/fetch-fixtures.mjs playwright` 获取，缺省时相关步骤跳过）。
 
 ### 产物体积（`gzip -9`，实测）
@@ -176,12 +177,11 @@ npx playwright test
 1. **同站 frame 部署的死循环**：`boot({ frame })` 若与嵌入页同站，Portal 会加 DIP 守住嵌入页，但死循环页面与 `frame.html` 落进同一进程，会导致**盒内桌面卡死直到重载**（`box.exec` 与内核照常）；frame 启动发现同站会在控制台警告一次，**建议把 frame 部署在独立站点上**。
 2. **同源标签页共享渲染进程**：同一个源下打开的多个浏览器标签页（及同源网页窗口）在 Chromium 中共用同一个 DIP 渲染进程；其中一个死循环时，心跳超时会一并停止该源全部浏览器标签页以杀掉进程，用户需点击“刷新”或重新打开。
 3. **自动化标签页的 CSP 差异**：真实 Chromium 的 CDP 执行不受页面 CSP 限制；本实现依赖页内代理脚本执行 Playwright 注入脚本，因此仅对自动化标签页在 `script-src`（无则 `default-src`）追加 `'unsafe-eval'` 与页内代理 SRI 哈希（其余指令不动，用户标签页与网页窗口不改）。若目标站点在测试中专门断言“`eval` 必须被 CSP 拦截”，在自动化标签页里会看到 `eval` 未被拦截。
-4. **frame 模式下的原生 HTML `<form>` 提交**：`frame.html` 的 `sandbox` 刻意不带 `allow-forms`（见 [architecture.md](architecture.md)），浏览器会把它继承给 frame 里的所有子 iframe（网页窗口与浏览器标签页），导致原生 `<form>` 提交（`form.requestSubmit()`、`form.submit()`、点击 `<button type="submit">`）在触发 `submit` 事件前就被浏览器拦截；页面模式无此限制，前端用 JS 按钮点击处理器（`onclick`）而非原生表单提交的应用不受影响。
-5. **DOM 截图近似**：`Page.captureScreenshot` 与屏幕浏览器/网页窗口截图合成均基于 SnapDOM，文字抗锯齿、原生表单控件外观、以及未设 `preserveDrawingBuffer: true` 的 WebGL 画布与真浏览器截屏存在细微差异。
-6. **隔离世界近似**：`Page.createIsolatedWorld` 通过闭包绑定近似，不隔离对 `window` / DOM 原型的修改。
-7. **非 Chromium 浏览器**：Firefox 与 WebKit 不支持 DIP（WebKit 亦无站点隔离），页面模式下页面死循环仍会拖死嵌入页；第 1 段验收以 Chromium 为准。
-8. **页面模式 DIP 对既有 Portal iframe 的影响**：Chromium 页面模式下加 DIP 后，嵌入页脚本不再能直接读取同源 Portal 预览 iframe 的 `contentDocument`（抛 `SecurityError`），盒内页面也再无法触碰嵌入页 DOM；`postMessage` 与 `box.capturePortal()` 不受影响。
-9. **Playwright 启动成本与镜像体积**：`@playwright/cli` 与 `@playwright/test` 不内置进默认 rootfs，需用户按需安装并开启 `jsExecutables: true`；因 `coreBundle.js`（6.4 MB）在盒内 Node 每次冷加载约 2.2–2.3 s，`playwright-cli` 每次子命令约 2.8–3.2 s、冷 `open` 约 5.6–6.2 s，适合脚本化测试（`@playwright/test` 单用例 < 1 s）或交互排障。
+4. **DOM 截图近似**：`Page.captureScreenshot` 与屏幕浏览器/网页窗口截图合成均基于 SnapDOM，文字抗锯齿、原生表单控件外观、以及未设 `preserveDrawingBuffer: true` 的 WebGL 画布与真浏览器截屏存在细微差异。
+5. **隔离世界近似**：`Page.createIsolatedWorld` 通过闭包绑定近似，不隔离对 `window` / DOM 原型的修改。
+6. **非 Chromium 浏览器**：Firefox 与 WebKit 不支持 DIP（WebKit 亦无站点隔离），页面模式下页面死循环仍会拖死嵌入页；第 1 段验收以 Chromium 为准。
+7. **页面模式 DIP 对既有 Portal iframe 的影响**：Chromium 页面模式下加 DIP 后，嵌入页脚本不再能直接读取同源 Portal 预览 iframe 的 `contentDocument`（抛 `SecurityError`），盒内页面也再无法触碰嵌入页 DOM；`postMessage` 与 `box.capturePortal()` 不受影响。
+8. **Playwright 启动成本与镜像体积**：`@playwright/cli` 与 `@playwright/test` 不内置进默认 rootfs，需用户按需安装并开启 `jsExecutables: true`；因 `coreBundle.js`（6.4 MB）在盒内 Node 每次冷加载约 2.2–2.3 s，`playwright-cli` 每次子命令约 2.8–3.2 s、冷 `open` 约 5.6–6.2 s，适合脚本化测试（`@playwright/test` 单用例 < 1 s）或交互排障。
 
 ---
 

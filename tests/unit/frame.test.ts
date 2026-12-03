@@ -48,7 +48,8 @@ describe('frame policy', () => {
     // Images from the frame's origin and data: URLs (the display's cursors), which load nothing.
     assert.deepEqual(directives.get('img-src'), ["'self'", 'data:']);
     assert.deepEqual(directives.get('script-src'), ["'self'", 'blob:', "'unsafe-eval'", "'wasm-unsafe-eval'"]);
-    for (const none of ['object-src', 'base-uri', 'form-action']) assert.deepEqual(directives.get(none), ["'none'"]);
+    for (const none of ['object-src', 'base-uri']) assert.deepEqual(directives.get(none), ["'none'"]);
+    assert.deepEqual(directives.get('form-action'), ["'self'"]);
     assert.equal(directives.size, 8);
     assert.match(framePolicy('http://box.example/portal.sw.js', []), /; connect-src 'self';/);
     assert.throws(() => framePolicy('http://box.example/portal.sw.js', ['ftp://x.example/']), TypeError);
@@ -354,14 +355,14 @@ describe('the frame in the embedding page (openFrame)', () => {
     assert.deepEqual(parent.children, []);
   });
 
-  it("allows the frame nothing but its scripts, its origin, downloads and isolation unless the embedder lists more (allow); refuses what it does not know before any iframe", async () => {
+  it("allows the frame nothing but its scripts, its origin, downloads, forms and isolation unless the embedder lists more (allow); refuses what it does not know before any iframe", async () => {
     mock.timers.enable({ apis: ['setTimeout'] });
     const { iframes } = page();
     const parent = new FakeNode();
     void openFrame({ url: `${BOX}/frame.html`, parent: parent as unknown as Element }, boot).catch(() => {});
-    assert.deepEqual([iframes[0].attributes, iframes[0].allow], [{ sandbox: 'allow-scripts allow-same-origin allow-downloads' }, 'cross-origin-isolated']);
+    assert.deepEqual([iframes[0].attributes, iframes[0].allow], [{ sandbox: 'allow-scripts allow-same-origin allow-downloads allow-forms' }, 'cross-origin-isolated']);
     void openFrame({ url: `${BOX}/frame.html`, parent: parent as unknown as Element, allow: ['fullscreen', 'pointer-lock'] }, boot).catch(() => {});
-    assert.deepEqual([iframes[1].attributes, iframes[1].allow], [{ sandbox: 'allow-scripts allow-same-origin allow-downloads allow-pointer-lock' }, 'cross-origin-isolated; fullscreen']);
+    assert.deepEqual([iframes[1].attributes, iframes[1].allow], [{ sandbox: 'allow-scripts allow-same-origin allow-downloads allow-forms allow-pointer-lock' }, 'cross-origin-isolated; fullscreen']);
     for (const bad of [['camera'], ['fullscreen', 'Fullscreen'], 'fullscreen', [1]]) {
       await assert.rejects(openFrame({ url: `${BOX}/frame.html`, parent: parent as unknown as Element, allow: bad as FrameCapability[] }, boot), {
         code: 'EINVAL',
@@ -372,10 +373,10 @@ describe('the frame in the embedding page (openFrame)', () => {
   });
 
   it('maps each capability: pointer-lock to the sandbox, the others to allow, in one order whatever the order given', () => {
-    assert.deepEqual(frameAttributes(), { sandbox: 'allow-scripts allow-same-origin allow-downloads', allow: 'cross-origin-isolated' });
+    assert.deepEqual(frameAttributes(), { sandbox: 'allow-scripts allow-same-origin allow-downloads allow-forms', allow: 'cross-origin-isolated' });
     assert.deepEqual(frameAttributes([]), frameAttributes());
     assert.deepEqual(frameAttributes(['clipboard-write', 'autoplay', 'screen-wake-lock', 'fullscreen', 'pointer-lock', 'fullscreen']), {
-      sandbox: 'allow-scripts allow-same-origin allow-downloads allow-pointer-lock',
+      sandbox: 'allow-scripts allow-same-origin allow-downloads allow-forms allow-pointer-lock',
       allow: 'cross-origin-isolated; fullscreen; screen-wake-lock; autoplay; clipboard-write',
     });
     assert.deepEqual(FRAME_CAPABILITIES, ['pointer-lock', 'fullscreen', 'screen-wake-lock', 'autoplay', 'clipboard-write']);
