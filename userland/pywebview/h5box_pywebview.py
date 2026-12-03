@@ -340,6 +340,8 @@ class _Bridge:
                     body = json.loads(str(params.get('payload') or '{}'))
                 except Exception:
                     return
+                if not isinstance(body, dict):
+                    return
                 func_name = body.get('funcName')
                 if func_name == '_pywebviewAlert':
                     threading.Thread(
@@ -577,9 +579,7 @@ def resize(width: int, height: int, uid: str, fix_point: FixPoint = FixPoint.NOR
     if fix_point & FixPoint.SOUTH:
         ny += view.height - h
     if nx != view.x or ny != view.y:
-        view.x, view.y = nx, ny
         _bridge.rpc('app.move', {'uid': uid, 'x': nx, 'y': ny})
-    view.width, view.height = w, h
     _bridge.rpc('app.resize', {'uid': uid, 'width': w, 'height': h})
 
 
@@ -587,8 +587,7 @@ def move(x: int, y: int, uid: str) -> None:
     view = _bridge.views.get(uid)
     if not view:
         return
-    view.x, view.y = int(x), int(y)
-    _bridge.rpc('app.move', {'uid': uid, 'x': view.x, 'y': view.y})
+    _bridge.rpc('app.move', {'uid': uid, 'x': int(x), 'y': int(y)})
 
 
 def hide(uid: str) -> None:
