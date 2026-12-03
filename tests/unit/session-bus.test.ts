@@ -1096,7 +1096,7 @@ describe('session bus: display.js without the bus (scripts/build.mjs)', () => {
     };
     const bus = ['src/display/bus.ts', 'src/display/dbus-wire.ts', 'src/display/portal.ts'];
     const display = await bundle('src/display/index.ts');
-    for (const f of bus) assert.ok(!display.inputs.includes(f), f);
+    for (const f of [...bus, 'src/display/png.ts']) assert.ok(!display.inputs.includes(f), f);
     assert.ok(display.inputs.includes('src/display/bus-gate.ts'));
     assert.ok(display.gz <= DISPLAY_GZ, `display.js: ${display.gz} bytes gzipped, over ${DISPLAY_GZ}`);
     const loaded = await bundle('src/display/portal.ts');

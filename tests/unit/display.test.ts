@@ -93,6 +93,9 @@ class FakeHost implements DisplayHost {
     this.busLoads++;
     return import('../../src/display/portal.ts');
   }
+  loadPng(): Promise<typeof import('../../src/display/png.ts')> {
+    return import('../../src/display/png.ts');
+  }
   private busAccepting: ((c: ClientConnection) => void) | null = null;
   /** A client of the session bus (one at a time, accepted before the next). */
   busConnect(peer: Peer): void {

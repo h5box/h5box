@@ -104,6 +104,8 @@ function targets(outdir, entry) {
     // display.bus.js: the display's session bus with its file chooser portal (src/display/portal.ts), which the kernel's
     // worker loads (importScripts) when a process first connects to the bus.
     { ...common, entryPoints: { 'display.bus': 'src/display/portal.ts' }, outdir, format: 'iife', globalName: 'h5boxBus' },
+    // display.png.js: PNG encoding for Display.capture() / screenshot() (src/display/png.ts), loaded on first capture.
+    { ...common, entryPoints: { 'display.png': 'src/display/png.ts' }, outdir, format: 'iife', globalName: 'h5boxPng' },
     // gpu.webgpu.js: a GPU worker's webgpu.h (src/gpu/webgpu.ts, docs/webgpu.md), which it loads (importScripts) when a process first asks.
     { ...common, entryPoints: { 'gpu.webgpu': 'src/gpu/webgpu.ts' }, outdir, format: 'iife', globalName: 'h5boxWebGpu' },
     // A lite box's worker: just-bash, whose browser build imports node:zlib for commands it leaves out, with h5box's patches.

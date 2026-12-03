@@ -93,6 +93,8 @@ export interface DisplayHost {
    * (bus-gate.ts); a host that has none rejects (each connection is closed, logged).
    */
   loadBus(): Promise<typeof import('./portal.ts')>;
+  /** Loads the PNG encoder (display.png.js: png.ts) on the first capture()/screenshot(). */
+  loadPng(): Promise<typeof import('./png.ts')>;
 }
 
 /** The box's files, paths absolute, symbolic links followed (but by copyDir()). */

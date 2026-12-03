@@ -38,7 +38,6 @@ import { keymapText, MOD, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES, keyFor, typedKeys, VISIBLE_ASCII } from './keys.ts';
 import { checkAnswer, checkPick, filesPath, type PickAnswer, type PickOptions } from './pick.ts';
 import { PICK_TITLES_EN, PICK_TITLES_ZH } from './files/words.ts';
-import { encodePng } from './png.ts';
 import type { Tell } from './portal.ts';
 import { convert, fitWithin } from './pixels.ts';
 import { ADJUST_BITS, complete, MAX_ANCHOR, newRules, place as placePopup, type Rect, type Rules } from './positioner.ts';
@@ -4145,6 +4144,7 @@ export class Display implements ClientHost {
     const [width, height] = fitWithin(area.width, area.height, maxSide, maxPixels);
     if (width !== area.width || height !== area.height) out = shrink(out, area.width, area.height, width, height);
     if (window !== undefined) unpremultiply(out);
+    const { encodePng } = await this.host.loadPng();
     return { png: await encodePng(width, height, new Uint8Array(out.buffer, out.byteOffset, out.byteLength)), width, height, area, output, windows };
   }
 

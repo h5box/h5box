@@ -132,14 +132,17 @@ npx playwright test
 
 ### 产物体积（`gzip -9`，实测）
 
-| 产物 | 第 0 段前（11-30 `main`） | 第 1 段后（`npm run build`） | 上限 / 说明 |
+| 产物 | `main`（`dd6c189`） | 第 1 段后（`npm run build`） | 上限 / 说明 |
 | --- | --: | --: | --- |
-| `dist/display.js` | 46 893 B（测构建 47 135 B） | 47 295 B（测构建 47 265 B） | ≤ 47 300 B（通过） |
+| `dist/display.js` | 46 893 B（测构建 47 179 B） | **46 895 B（测构建 46 868 B）** | ≤ 47 300 B（**余量 432 B**；见下方拆解） |
+| `dist/display.png.js` | —（原在 `display.js` 内） | 870 B（raw 1 597 B） | 仅首次 `capture()`/`screenshot()` 按需载入 |
 | `dist/desktop.js` | 27 211 B（测构建 27 436 B） | 27 761 B（测构建 27 736 B） | ≤ 28 000 B（通过） |
 | `dist/screen.js` | — | 12 496 B（raw 34 737 B） | 含 `web`/`browser` 截图合成 |
 | `dist/browser.host.js` | 新增（按需） | 10 285 B（raw 28 550 B） | 不用浏览器时 0 B 载入 |
 | `dist/desktop.browser.js` | 新增（按需） | 3 662 B（raw 9 448 B） | 不用浏览器时 0 B 载入 |
 | `dist/portal.agent.js` | 新增（按需） | 10 023 B（raw 28 384 B） | 仅注入浏览器/自动化标签页 |
+
+- **`display.js` 体积拆解**：相对主干 `dd6c189`（测构建 136 557 B raw / 47 179 B gz-9），第 1 段仅在 `src/display/display.ts` 增加了 `browser` 窗口类型与 `openBrowser`/`openOnce`（+254 B raw / +86 B gz-9，增至 47 265 B）。随后将非首屏必需的 PNG 编码器 `src/display/png.ts`（仅在 `Display.capture()` 时调用）拆入按需加载脚本 `dist/display.png.js`（沿用 `display.bus.js` 相同的 `Platform.loadPng` / `importScripts` 懒加载），使 `display.js` 测构建降至 **46 868 B**（比主干小 311 B，距 47 300 B 上限留出 **432 B** 余量）。
 
 ### 同源双标签死循环（`prototypes/browser/probe-tabs.mjs`，实测）
 

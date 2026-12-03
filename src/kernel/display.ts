@@ -293,6 +293,11 @@ export class KernelDisplayHost implements DisplayHost {
     return this.k.platform.loadBus();
   }
 
+  async loadPng(): Promise<typeof import('../display/png.ts')> {
+    if (!this.k.platform.loadPng) throw new Error('this host has no PNG encoder');
+    return this.k.platform.loadPng();
+  }
+
   async spawn(
     path: string,
     argv: string[],

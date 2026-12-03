@@ -213,6 +213,13 @@ function boot(msg: BootMessage): void {
       importScripts(busUrl);
       return (self as unknown as { h5boxBus: Awaited<ReturnType<NonNullable<Platform['loadBus']>>> }).h5boxBus;
     };
+    // PNG encoder for Display.capture() / screenshot() (an IIFE that sets h5boxPng), loaded on first capture.
+    const pngUrl = new URL('display.png.js', msg.processWorkerUrl).href;
+    platform.loadPng = async () => {
+      const g = self as unknown as { h5boxPng?: Awaited<ReturnType<NonNullable<Platform['loadPng']>>> };
+      if (!g.h5boxPng) importScripts(pngUrl);
+      return g.h5boxPng!;
+    };
     // GPU workers come from the document that started this worker (a nested worker has no requestAnimationFrame in Chromium).
     platform.requestGpu = (port) => self.postMessage({ type: 'gpu', port } satisfies FromKernelWorker, [port]);
     // --- sound (begin) ---
