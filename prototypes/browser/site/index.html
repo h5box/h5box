@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Test Home</title>
+<style>body{font-family:sans-serif} .hidden{display:none}</style></head>
+<body>
+<h1>Hello box</h1>
+<p id="count">Count: 0</p>
+<button id="inc" onclick="inc()">Increment</button>
+<form id="f" onsubmit="event.preventDefault(); document.getElementById('out').textContent = 'Hi ' + document.getElementById('name').value; console.log('submitted', document.getElementById('name').value);">
+<label for="name">Name</label> <input id="name" name="name" placeholder="Your name">
+<button type="submit">Submit</button>
+</form>
+<p id="out"></p>
+<a href="/page2.html">Page two</a>
+<script>
+let n = 0;
+function inc(){ n++; document.getElementById('count').textContent = 'Count: ' + n; console.log('count', n); }
+console.log('loaded');
+console.warn('a warning');
+fetch('/api.json').then(r => r.json()).then(j => console.log('api', j.ok));
+</script>
+</body></html>
