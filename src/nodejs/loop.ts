@@ -16,9 +16,8 @@
 // JavaScript cannot run the microtask queue synchronously (V8's
 // PerformMicrotaskCheckpoint has no JavaScript equivalent), so promise jobs
 // run when the loop yields to the host, at the end of every phase in which
-// JavaScript ran; nextTick callbacks still run after every callback. Node
-// runs promise jobs after every callback too: here those of one timer
-// callback run after the other timers due at the same time.
+// JavaScript ran and between due timers in runTimers(); nextTick callbacks
+// still run after every callback.
 
 import { inFrame, resetFrame } from './asynccontext.ts';
 import * as A from '../shared/abi.ts';
@@ -121,6 +120,8 @@ export class Loop {
   /** Whether a referenced timer is pending (unreferenced at start, as Node's timer handle). */
   private timerRef = false;
   private immediateRef = false;
+  private static readonly YIELD_MICROTASKS = Symbol('yieldMicrotasks');
+  private yieldMicrotasks = false;
   processTimers: ((now: number) => number) | null = null;
   processImmediate: (() => void) | null = null;
   /** Node's immediateInfo (timers binding): [kCount, kRefCount, kHasOutstanding]. */
@@ -240,26 +241,54 @@ export class Loop {
     if (on) this.wake();
   }
 
-  private runTimers(): void {
+  /** Called by task_queue.runMicrotasks(): yields to drain host microtasks between due timers. */
+  onRunMicrotasks(): void {
+    if (this.yieldMicrotasks) throw Loop.YIELD_MICROTASKS;
+  }
+
+  withoutMicrotaskYield(fn: () => void): void {
+    const prev = this.yieldMicrotasks;
+    this.yieldMicrotasks = false;
+    try {
+      fn();
+    } finally {
+      this.yieldMicrotasks = prev;
+    }
+  }
+
+  private async runTimers(): Promise<void> {
     if (this.timerDue === null || this.timerDue > this.now || !this.processTimers) return;
     this.timerDue = null;
     // As Environment::RunTimers: when a callback throws (reported to 'uncaughtException'), the other due timers still run.
     // Apply the next expiry immediately after processTimers returns (before hooks.call runs nextTicks), so timers scheduled
     // from a nextTick callback (e.g. stream.resume() -> 'data' -> setTimeout) are not overwritten by the stale return value.
+    // When multiple timers are due at the same `now`, unwind at runMicrotasks() between them so promise jobs and
+    // queueMicrotask callbacks (e.g. Next.js Cache Components staged prerendering) drain before the next timer runs.
+    const now = this.now;
     let done = false;
     while (!done) {
+      let yielded = false;
       this.invoke(() => {
-        const next = this.processTimers!(this.now);
-        done = true;
-        // 0: no timers left; otherwise the next expiry, negative when no timer left is referenced.
-        if (next === 0) {
-          this.timerDue = null;
-          this.timerRef = false;
-        } else {
-          this.timerDue = Math.abs(next);
-          this.timerRef = next > 0;
+        this.yieldMicrotasks = true;
+        try {
+          const next = this.processTimers!(now);
+          done = true;
+          // 0: no timers left; otherwise the next expiry, negative when no timer left is referenced.
+          if (next === 0) {
+            this.timerDue = null;
+            this.timerRef = false;
+          } else {
+            this.timerDue = Math.abs(next);
+            this.timerRef = next > 0;
+          }
+        } catch (err) {
+          if (err === Loop.YIELD_MICROTASKS) yielded = true;
+          else throw err;
+        } finally {
+          this.yieldMicrotasks = false;
         }
       });
+      if (yielded) await this.drain();
     }
   }
 
@@ -512,7 +541,7 @@ export class Loop {
         const turnStartMs = this.host.now();
         this.loopCount++;
         this.updateTime();
-        this.runTimers();
+        if (this.timerDue !== null && this.timerDue <= this.now && this.processTimers) await this.runTimers();
         await this.drain();
         this.runAll(this.pending);
         await this.drain();

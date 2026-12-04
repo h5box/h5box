@@ -916,8 +916,10 @@ export function createTaskQueueBinding(rt: Runtime): TickState {
         kPromiseResolveAfterResolved: 2,
         kPromiseRejectAfterResolved: 3,
       },
-      // Promise jobs cannot be run on demand from JavaScript: they run when the loop yields.
-      runMicrotasks() {},
+      // Promise jobs cannot be run synchronously from JavaScript: yield in runTimers() so the loop drains them.
+      runMicrotasks() {
+        rt.loop.onRunMicrotasks();
+      },
       setTickCallback(fn: () => void) {
         state.callback = fn;
       },
