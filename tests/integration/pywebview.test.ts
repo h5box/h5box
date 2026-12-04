@@ -32,7 +32,7 @@ function copyHostDirToKernel(kernel: Kernel, hostDir: string, guestDir: string):
 describe('h5box-webapp (generic desktop web-app runner)', () => {
   it('starts a backend, waits for its local port, opens an app window, and stops the backend when closed', async () => {
     const calls: { method: string; params: Record<string, unknown> }[] = [];
-    const opens: { session: number; mode?: string; pid: number; pids?: number[]; appId?: string }[] = [];
+    const opens: { session: number; mode?: string; protocolVersion?: unknown; pid: number; pids?: number[]; appId?: string }[] = [];
     let bridgePort: MessagePort | null = null;
     let activeSession = 0;
 
@@ -42,7 +42,7 @@ describe('h5box-webapp (generic desktop web-app runner)', () => {
       port.onmessage = (ev: MessageEvent) => {
         const msg = ev.data as KernelToBrowser;
         if (msg.type === 'open') {
-          opens.push({ session: msg.session, mode: msg.mode, pid: msg.pid, pids: msg.pids, appId: msg.appId });
+          opens.push({ session: msg.session, mode: msg.mode, protocolVersion: msg.protocolVersion, pid: msg.pid, pids: msg.pids, appId: msg.appId });
           activeSession = msg.session;
           port.postMessage({ type: 'ready', session: msg.session } satisfies BrowserToKernel);
         } else if (msg.type === 'msg') {
@@ -100,6 +100,7 @@ describe('h5box-webapp (generic desktop web-app runner)', () => {
       const createCall = calls.find((c) => c.method === 'app.createWindow');
       assert.ok(createCall, 'h5box-webapp should open app window once port is listening');
       assert.equal(opens[0]?.mode, 'app');
+      assert.equal(opens[0]?.protocolVersion, 1);
       assert.equal(opens[0]?.appId, 'demo-webapp');
       assert.ok(opens[0]?.pids?.includes(proc.pid));
       assert.equal(createCall.params.url, 'http://127.0.0.1:18765/');
@@ -734,5 +735,314 @@ print('BOTTLE_BODY:' + body[0])
         kernel.stop();
       }
     });
+
+    it('supports Stage 3 capabilities: protocolVersion 1, multi-window lifecycle, menu tree & callbacks, frameless/dragRegion, FilesDropped pywebviewFullPath, and messageDialog', async () => {
+      const created: Record<string, Record<string, unknown>> = {};
+      const moveCalls: Record<string, unknown>[] = [];
+      const messageDialogs: Record<string, unknown>[] = [];
+      const openVersions: unknown[] = [];
+      const wins = new Map<string, { uid: string; ctx: vm.Context; closed: boolean }>();
+
+      const platform = createNodePlatform({ log: quiet });
+      platform.requestBrowser = (port) => {
+        const send = (session: number, payload: unknown): void => {
+          port.postMessage({ type: 'send', session, data: JSON.stringify(payload) } satisfies BrowserToKernel);
+        };
+        const makeCtx = (session: number, uid: string, bindings: string[], initScripts: string[]): vm.Context => {
+          const listeners = new Map<string, ((ev: unknown) => void)[]>();
+          class EventTargetStub {}
+          class EventStub {
+            type: string;
+            constructor(type: string) {
+              this.type = type;
+            }
+          }
+          class WindowStub extends EventTargetStub {}
+          class NodeStub extends EventTargetStub {}
+          class DocumentStub extends NodeStub {}
+          class ElementStub extends NodeStub {}
+          class HTMLElementStub extends ElementStub {}
+          const docEl = Object.assign(new HTMLElementStub(), {
+            nodeType: 1,
+            tagName: 'HTML',
+            children: [],
+            ondrop: null as unknown,
+            onclick: null as unknown,
+            addEventListener(type: string, fn: (ev: unknown) => void) {
+              const list = listeners.get(type) ?? [];
+              list.push(fn);
+              listeners.set(type, list);
+            },
+            removeEventListener() {},
+            dispatchEvent(ev: { type: string }) {
+              for (const fn of listeners.get(ev.type) ?? []) fn(ev);
+              return true;
+            },
+          });
+          const doc = Object.assign(new DocumentStub(), {
+            title: '',
+            cookie: '',
+            ondrop: null as unknown,
+            onclick: null as unknown,
+            documentElement: docEl,
+            head: { appendChild() {} },
+            body: docEl,
+            createElement: () => ({ style: {}, setAttribute() {}, appendChild() {} }),
+            querySelector: () => docEl,
+            querySelectorAll: () => [docEl],
+            addEventListener: docEl.addEventListener,
+            removeEventListener: docEl.removeEventListener,
+            dispatchEvent: docEl.dispatchEvent,
+          });
+          const sandbox: Record<string, unknown> = {
+            console,
+            setTimeout,
+            clearTimeout,
+            document: doc,
+            navigator: { userAgent: 'h5box-test' },
+            location: { href: 'http://localhost/' },
+            EventTarget: EventTargetStub,
+            Event: EventStub,
+            Window: WindowStub,
+            Node: NodeStub,
+            Element: ElementStub,
+            HTMLElement: HTMLElementStub,
+            CustomEvent: class CustomEvent extends EventStub {
+              detail: unknown;
+              constructor(type: string, init?: { detail?: unknown }) {
+                super(type);
+                this.detail = init?.detail;
+              }
+            },
+            addEventListener: docEl.addEventListener,
+            dispatchEvent: docEl.dispatchEvent,
+          };
+          sandbox.window = sandbox;
+          sandbox.self = sandbox;
+          sandbox.globalThis = sandbox;
+          for (const b of bindings) {
+            sandbox[b] = (payload: string) => {
+              send(session, { event: 'app.bindingCalled', params: { uid, name: b, payload: String(payload) } });
+            };
+          }
+          const ctx = vm.createContext(sandbox);
+          for (const src of initScripts) vm.runInContext(src, ctx);
+          return ctx;
+        };
+
+        port.onmessage = (ev: MessageEvent) => {
+          const msg = ev.data as KernelToBrowser;
+          if (msg.type === 'open') {
+            openVersions.push(msg.protocolVersion);
+            port.postMessage({
+              type: 'ready',
+              session: msg.session,
+              data: JSON.stringify({ type: 'ready', protocolVersion: 1, capabilities: ['multiWindow', 'frameless', 'dragRegion', 'menu', 'fileDrop', 'messageDialog'] }),
+            } satisfies BrowserToKernel);
+            return;
+          }
+          if (msg.type !== 'msg') return;
+          const req = JSON.parse(msg.data) as { id?: number; method: string; params?: Record<string, unknown> };
+          const p = req.params ?? {};
+          const reply = (result: unknown) => {
+            if (typeof req.id === 'number') send(msg.session, { id: req.id, result });
+          };
+          switch (req.method) {
+            case 'app.createWindow': {
+              const uid = String(p.uid);
+              created[uid] = p;
+              const ctx = makeCtx(
+                msg.session,
+                uid,
+                Array.isArray(p.bindings) ? (p.bindings as string[]) : [],
+                Array.isArray(p.initScripts) ? (p.initScripts as string[]) : [],
+              );
+              wins.set(uid, { uid, ctx, closed: false });
+              reply({ uid, winId: uid, displayId: wins.size, x: 20, y: 30, width: Number(p.width || 400), height: Number(p.height || 300) });
+              queueMicrotask(() => send(msg.session, { event: 'app.loaded', params: { uid, url: String(p.url || '') } }));
+              break;
+            }
+            case 'app.evaluateJs': {
+              const w = wins.get(String(p.uid));
+              if (!w) {
+                reply({ value: null });
+                break;
+              }
+              try {
+                const value = vm.runInContext(String(p.script ?? ''), w.ctx);
+                reply({ value: value === undefined ? null : value });
+              } catch (err) {
+                reply({ exception: String((err as Error)?.message ?? err) });
+              }
+              break;
+            }
+            case 'app.move':
+              moveCalls.push(p);
+              reply({ ok: true });
+              break;
+            case 'app.messageDialog':
+              messageDialogs.push(p);
+              reply({ ok: true });
+              break;
+            case 'app.setTitle': {
+              const uid = String(p.uid);
+              if (p.title === '__TRIGGER_STAGE3__') {
+                // 1. Trigger a nested menu click (m2 = Sub -> Deep Action)
+                const menu = created[uid]?.menu as { items?: { type: string; id?: string; items?: { id?: string }[] }[] }[] | undefined;
+                const deepId = menu?.[0]?.items?.find((it) => it.type === 'submenu')?.items?.[0]?.id;
+                if (deepId) send(msg.session, { event: 'app.menuClicked', params: { uid, id: deepId } });
+                // 2. Simulate customize.js firing pywebviewMoveWindow -> backend must ignore it (no app.move)
+                send(msg.session, {
+                  event: 'app.bindingCalled',
+                  params: { uid, name: '__h5boxPywebviewBridge', payload: JSON.stringify({ funcName: 'pywebviewMoveWindow', params: [999, 888], id: 'move' }) },
+                });
+                // 3. Simulate window.alert() -> backend must route to app.messageDialog
+                send(msg.session, {
+                  event: 'app.bindingCalled',
+                  params: { uid, name: '__h5boxPywebviewBridge', payload: JSON.stringify({ funcName: '_pywebviewAlert', params: 'hello alert', id: 'alert' }) },
+                });
+                // 4. Simulate capture-ordered file drop: app.filesDropped followed immediately by pywebviewEventHandler drop
+                send(msg.session, {
+                  event: 'app.filesDropped',
+                  params: { uid, paths: ['/tmp/dropped_sample.txt'], x: 50, y: 60 },
+                });
+                send(msg.session, {
+                  event: 'app.bindingCalled',
+                  params: {
+                    uid,
+                    name: '__h5boxPywebviewBridge',
+                    payload: JSON.stringify({
+                      funcName: 'pywebviewEventHandler',
+                      params: {
+                        nodeId: 'document',
+                        event: { type: 'drop', dataTransfer: { files: [{ name: 'dropped_sample.txt' }] } },
+                      },
+                      id: 'ev1',
+                    }),
+                  },
+                });
+              }
+              reply({ ok: true });
+              break;
+            }
+            case 'app.closeWindow': {
+              const w = wins.get(String(p.uid));
+              if (w) {
+                w.closed = true;
+                reply({ ok: true });
+                send(msg.session, { event: 'app.closed', params: { uid: w.uid } });
+              } else reply({ ok: true });
+              break;
+            }
+            default:
+              reply({ ok: true });
+          }
+        };
+      };
+
+      const kernel = new Kernel({ platform });
+      kernel.start();
+      try {
+        await mountImage(kernel, await rootfsImage(true));
+        copyHostDirToKernel(kernel, join(pywebviewDir!, 'site-packages'), '/opt/pywebview-site');
+        kernel.writeFile('/tmp/dropped_sample.txt', 'dropped-content-pywebview-s3');
+
+        kernel.writeFile(
+          '/tmp/test_pywebview_s3.py',
+          `import json, threading, time
+import webview
+from webview.menu import Menu, MenuAction, MenuSeparator
+
+webview.settings['DRAG_REGION_SELECTOR'] = '.custom-titlebar'
+webview.settings['DRAG_REGION_DIRECT_TARGET_ONLY'] = True
+
+menu_hits = []
+drop_box = {}
+drop_ev = threading.Event()
+menu_ev = threading.Event()
+
+def on_deep_action():
+    menu_hits.append('deep-clicked')
+    menu_ev.set()
+
+app_menu = [
+    Menu('File', [
+        MenuAction('Open', lambda: menu_hits.append('open')),
+        MenuSeparator(),
+        Menu('More', [MenuAction('Deep Action', on_deep_action)]),
+    ])
+]
+
+w_main = webview.create_window(
+    'Main Frameless',
+    html='<div class="custom-titlebar">Drag</div>',
+    frameless=True,
+    easy_drag=True,
+    width=420,
+    height=300,
+)
+w_child = webview.create_window('Second Window', html='<h1>Child</h1>', width=300, height=200)
+
+def on_drop(e):
+    files = e.get('dataTransfer', {}).get('files', [])
+    full = files[0].get('pywebviewFullPath') if files else None
+    drop_box['path'] = full
+    drop_box['content'] = open(full).read() if full else None
+    drop_ev.set()
+
+def driver(w1, w2):
+    assert w1.events.loaded.wait(15), 'w1 loaded timeout'
+    assert w2.events.loaded.wait(15), 'w2 loaded timeout'
+    # Register a DOM drop listener directly on document (increments _dnd_state['num_listeners'])
+    w1.dom.document.events.drop += on_drop
+    # Create a third window dynamically after start()
+    w3 = webview.create_window('Dynamic Third', html='<h1>Dynamic</h1>', width=260, height=180)
+    assert w3.events.loaded.wait(15), 'w3 loaded timeout'
+
+    w1.set_title('__TRIGGER_STAGE3__')
+    assert menu_ev.wait(10), 'menu callback timeout'
+    assert drop_ev.wait(10), 'drop handler timeout'
+
+    # Close master FIRST to verify loop stays alive while child windows remain open
+    w1.destroy()
+    time.sleep(0.05)
+    assert not w2.events.closed.is_set() and not w3.events.closed.is_set()
+    w2.destroy()
+    w3.destroy()
+
+webview.start(driver, (w_main, w_child), menu=app_menu, gui='h5box')
+print('S3_JSON:' + json.dumps({'menu_hits': menu_hits, 'drop': drop_box}))
+`,
+        );
+
+        const r = await run(kernel, {
+          path: '/usr/bin/python3',
+          argv: ['python3', '/tmp/test_pywebview_s3.py'],
+          env: { ...ENV, PYTHONPATH: '/opt/pywebview-site' },
+          cwd: '/root',
+          timeoutMs: 60000,
+        });
+        assert.equal(r.code, 0, `exit ${r.code}\nstdout:\n${r.stdout}\nstderr:\n${r.stderr}`);
+        const line = r.stdout.split('\n').find((l) => l.startsWith('S3_JSON:'));
+        assert.ok(line, `missing S3_JSON:\n${r.stdout}`);
+        const out = JSON.parse(line.slice('S3_JSON:'.length));
+
+        assert.deepEqual(openVersions, [1]);
+        assert.equal(Object.keys(created).length, 3, 'opened master + initial child + dynamic child');
+        assert.equal(created.master.frameless, true);
+        assert.equal(created.master.easyDrag, true);
+        assert.equal(created.master.dragSelector, '.custom-titlebar');
+        assert.equal(created.master.dragDirectOnly, true);
+        assert.ok(Array.isArray(created.master.menu) && created.master.menu.length === 1);
+        assert.equal(moveCalls.length, 0, 'customize.js pywebviewMoveWindow must be ignored');
+        assert.equal(messageDialogs.length, 1, '_pywebviewAlert routed to app.messageDialog');
+        assert.equal(messageDialogs[0].message, 'hello alert');
+        assert.deepEqual(out.menu_hits, ['deep-clicked']);
+        assert.deepEqual(out.drop, { path: '/tmp/dropped_sample.txt', content: 'dropped-content-pywebview-s3' });
+      } finally {
+        kernel.stop();
+      }
+    });
   },
 );
+

@@ -6160,6 +6160,71 @@ describe('host-managed app windows (openAppWeb)', () => {
       display.detach();
     }
   });
+
+  it('openAppWeb({ owner }) creates a true desktop modal over its owner: centered, blocks & flashes, rejects EBUSY/ENOENT, closes with owner', async () => {
+    const host = new AppsHost();
+    const display = new Display(host, { width: 800, height: 600 });
+    display.start();
+    const p = attachPage(display, OUT, true, SHELL, false, true);
+    try {
+      const ownerId = display.openAppWeb({
+        hostTab: 't-owner',
+        title: 'Owner App',
+        width: 300,
+        height: 200,
+        x: 40,
+        y: 50,
+      });
+      // Missing / invalid owner errors before creating any window.
+      assert.throws(() => display.openAppWeb({ hostTab: 'dlg:bad1', owner: 9999 }), /no window 9999/);
+      assert.throws(() => display.openAppWeb({ hostTab: 'dlg:bad2', owner: 'nope' }), /owner/);
+
+      const dlgId = display.openAppWeb({
+        hostTab: 'dlg:1',
+        title: 'Confirm',
+        width: 160,
+        height: 100,
+        resizable: false,
+        owner: ownerId,
+      });
+      // Second modal over the same owner is rejected with EBUSY.
+      assert.throws(() => display.openAppWeb({ hostTab: 'dlg:2', owner: ownerId }), /has a modal window over it already/);
+
+      await synced(p, display);
+      const lay1 = layout(p)!.windows;
+      const ownerWin = lay1.find((w) => w.id === ownerId)!;
+      const dlgWin = lay1.find((w) => w.id === dlgId)!;
+      assert.equal(ownerWin.blocked, true, 'owner is marked blocked');
+      assert.deepEqual(dlgWin.modal, { owner: ownerId, flash: 0 });
+      assert.equal(info(display, dlgId).focused, true);
+      // Modal is centered over owner within work area.
+      assert.equal(dlgWin.x, 40 + (300 - 160) / 2);
+
+      // Focusing the blocked owner flashes the modal titlebar and keeps focus on the modal.
+      display.update(ownerId, { focused: true });
+      await until(() => layout(p)!.windows.find((w) => w.id === dlgId)?.modal?.flash === 1, 'modal flash increments');
+      assert.equal(info(display, dlgId).focused, true);
+
+      // Closing modal returns keyboard focus to owner and unblocks it.
+      display.close(dlgId);
+      await synced(p, display);
+      assert.equal(info(display, ownerId).focused, true);
+      assert.equal(layout(p)!.windows.find((w) => w.id === ownerId)?.blocked, undefined);
+
+      // Opening a modal and closing the owner automatically closes the modal too.
+      const dlg2 = display.openAppWeb({ hostTab: 'dlg:3', title: 'Alert', width: 160, height: 90, resizable: false, owner: ownerId });
+      await synced(p, display);
+      assert.equal(display.windowList().some((x) => x.id === dlg2), true);
+      display.close(ownerId);
+      await synced(p, display);
+      assert.equal(display.windowList().some((x) => x.id === ownerId), false);
+      assert.equal(display.windowList().some((x) => x.id === dlg2), false);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
 });
+
 
 

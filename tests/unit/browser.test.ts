@@ -3,7 +3,13 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { classifyBrowserUrl, parseChromeArgs, relaxAutomationCsp } from '../../src/shared/browser.ts';
+import {
+  APP_CAPABILITIES,
+  APP_PROTOCOL_VERSION,
+  classifyBrowserUrl,
+  parseChromeArgs,
+  relaxAutomationCsp,
+} from '../../src/shared/browser.ts';
 
 describe('browser: Chrome argument parsing', () => {
   it('parses Playwright flags, viewport, user-data-dir, headless, positional URLs, and logs unknown flags', () => {
@@ -104,5 +110,24 @@ describe('browser: automation-tab CSP relaxation', () => {
       relaxAutomationCsp(`script-src 'self' 'unsafe-eval', default-src 'self'`, HASH),
       `script-src 'self' 'unsafe-eval' '${HASH}', default-src 'self' 'unsafe-eval' '${HASH}'`,
     );
+  });
+});
+
+describe('browser: App Protocol v1 constants', () => {
+  it('exposes protocol version 1 and the complete Stage 3 capability set', () => {
+    assert.equal(APP_PROTOCOL_VERSION, 1);
+    for (const cap of [
+      'multiWindow',
+      'frameless',
+      'dragRegion',
+      'menu',
+      'fileDrop',
+      'fileDialog',
+      'messageDialog',
+      'confirmDialog',
+      'clipboard',
+    ] as const) {
+      assert.ok(APP_CAPABILITIES.includes(cap), `missing capability ${cap}`);
+    }
   });
 });
