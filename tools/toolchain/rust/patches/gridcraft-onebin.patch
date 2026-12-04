@@ -1,0 +1,130 @@
+Merge gridcraft-cli into gridcraft desktop binary (onebin prototype).
+
+diff --git a/Cargo.lock b/Cargo.lock
+index c2f218d..3b7b471 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2891,6 +2891,7 @@ dependencies = [
+  "egui",
+  "fmv-macos-events",
+  "getrandom 0.4.3",
++ "gridcraft-cli",
+  "gridcraft-engine",
+  "gridcraft-mcp",
+  "gridcraft-sandbox",
+diff --git a/apps/gridcraft-cli/Cargo.toml b/apps/gridcraft-cli/Cargo.toml
+index 83c45d0..4ac9233 100644
+--- a/apps/gridcraft-cli/Cargo.toml
++++ b/apps/gridcraft-cli/Cargo.toml
+@@ -9,6 +9,10 @@ publish = false
+ [lints]
+ workspace = true
+ 
++[lib]
++name = "gridcraft_cli"
++path = "src/main.rs"
++
+ [[bin]]
+ name = "gridcraft-cli"
+ path = "src/main.rs"
+diff --git a/apps/gridcraft-cli/src/main.rs b/apps/gridcraft-cli/src/main.rs
+index d049757..7b29b4e 100644
+--- a/apps/gridcraft-cli/src/main.rs
++++ b/apps/gridcraft-cli/src/main.rs
+@@ -36,6 +36,24 @@ mod sandbox_check;
+ use gridcraft_engine::Session;
+ use serde_json::{Value, json};
+ 
++/// Subcommands that route `gridcraft <subcmd> ...` directly to the headless CLI.
++#[allow(dead_code)]
++pub const SUBCOMMANDS: &[&str] = &[
++    "info",
++    "convert",
++    "eval",
++    "cat",
++    "run",
++    "check",
++    "sandbox-check",
++    "commands",
++    "functions",
++    "mcp",
++    "send",
++    "version",
++    "help",
++];
++
+ const USAGE: &str = "usage:
+   gridcraft-cli info <file> [--json]                      sheets, used ranges, tables, charts, names
+   gridcraft-cli convert <in> <out> [--sheet NAME]         xlsx/csv/tsv/json/html/pdf by extension
+@@ -82,7 +100,13 @@ fn launch_profile_argument(args: &[std::ffi::OsString]) -> Option<String> {
+     None
+ }
+ 
++#[allow(dead_code)]
+ fn main() -> ExitCode {
++    cli_main()
++}
++
++/// Headless CLI entry point shared with the `gridcraft` desktop binary.
++pub fn cli_main() -> ExitCode {
+     // A confined launcher run (and its probes) comes first, before anything else starts.
+     let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+     if let Some(code) = gridcraft_sandbox::handle_args(&raw) {
+diff --git a/apps/gridcraft/Cargo.toml b/apps/gridcraft/Cargo.toml
+index 145f1bb..443443a 100644
+--- a/apps/gridcraft/Cargo.toml
++++ b/apps/gridcraft/Cargo.toml
+@@ -11,6 +11,7 @@ description = "GridCraft desktop app"
+ workspace = true
+ 
+ [dependencies]
++gridcraft-cli = { path = "../gridcraft-cli" }
+ gridcraft-engine = { workspace = true }
+ gridcraft-ui-egui = { workspace = true }
+ gridcraft-sandbox = { workspace = true }
+diff --git a/apps/gridcraft/src/main.rs b/apps/gridcraft/src/main.rs
+index 791bfc4..f05297a 100644
+--- a/apps/gridcraft/src/main.rs
++++ b/apps/gridcraft/src/main.rs
+@@ -437,7 +437,40 @@ fn nightly_control_refused(nightly: bool, args: &[String]) -> bool {
+     nightly && args[..options_end].iter().any(|a| a == "--control" || a == "--control-token")
+ }
+ 
+-fn main() -> eframe::Result<()> {
++/// Route `gridcraft-cli` (by argv[0] basename) or CLI subcommands before any desktop init.
++fn dispatch_cli() -> Option<std::process::ExitCode> {
++    let mut args = std::env::args_os();
++    let invoked_as_cli = args
++        .next()
++        .and_then(|a| std::path::Path::new(&a).file_name().map(|n| n.to_string_lossy().into_owned()))
++        .is_some_and(|n| n.eq_ignore_ascii_case("gridcraft-cli") || n.eq_ignore_ascii_case("gridcraft-cli.exe"));
++    if invoked_as_cli {
++        return Some(gridcraft_cli::cli_main());
++    }
++    let is_subcmd = args
++        .next()
++        .and_then(|a| a.into_string().ok())
++        .is_some_and(|first| gridcraft_cli::SUBCOMMANDS.contains(&first.as_str()));
++    if is_subcmd {
++        return Some(gridcraft_cli::cli_main());
++    }
++    None
++}
++
++fn main() -> std::process::ExitCode {
++    if let Some(code) = dispatch_cli() {
++        return code;
++    }
++    match run_desktop() {
++        Ok(()) => std::process::ExitCode::SUCCESS,
++        Err(e) => {
++            eprintln!("Error: {e:?}");
++            std::process::ExitCode::FAILURE
++        }
++    }
++}
++
++fn run_desktop() -> eframe::Result<()> {
+     // A confined launcher run (`gridcraft_sandbox::launch_command`, which a Python cell starts from
+     // this same executable) comes before everything else: it opens no window, writes no log, and
+     // becomes the program it confines. It must stay ahead of the launch profile, or a nightly build
