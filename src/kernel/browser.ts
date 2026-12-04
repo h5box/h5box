@@ -227,7 +227,11 @@ export function installBrowserBridge(k: Kernel): BrowserBridge {
             chunks = [];
             buffered = 0;
           }
-          if (!handleFrame(frame)) return;
+          if (!handleFrame(frame)) {
+            await session.writeChain.catch(() => {});
+            await conn.idle(200).catch(() => {});
+            return;
+          }
           start = i + 1;
         }
         if (start < data.byteLength) {

@@ -363,13 +363,11 @@ export function createWebWindows(h: WebHost): WebWindows {
     const active = h.shadow.activeElement;
     const inWeb = [...shown.values()].some((s) => s.el.contains(active));
     const target = focused?.web && shown.get(focused.id);
-    if (target && (h.focused() || (inWeb && !target.el.contains(active)))) {
-      if (target.frame) {
-        syncOne(target);
-        target.frame.focus({ preventScroll: true });
-      } else if (target.hostTab) {
-        target.el.querySelector<HTMLElement>('[data-h5-default], button')?.focus({ preventScroll: true });
-      }
+    if (target && !target.frame && target.hostTab && !target.el.contains(active)) {
+      target.el.querySelector<HTMLElement>('[data-h5-default], button')?.focus({ preventScroll: true });
+    } else if (target?.frame && (h.focused() || (inWeb && !target.el.contains(active)))) {
+      syncOne(target);
+      target.frame.focus({ preventScroll: true });
     }
     // (No window has it, the one that had it minimized: out of its iframe too, which Firefox leaves the keyboard in hidden.)
     else if (!target && inWeb) h.focusScreen();

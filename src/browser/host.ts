@@ -1715,6 +1715,8 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     let activePanels: HTMLElement[] = [];
 
     const closePopup = (): void => {
+      const rootNode = container.getRootNode() as Document | ShadowRoot;
+      const hadFocus = activePanels.some((p) => p.contains(rootNode.activeElement));
       for (const p of activePanels) p.remove();
       activePanels = [];
       activeBackdrop?.remove();
@@ -1725,6 +1727,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
         activeTopBtn = null;
       }
       doc.removeEventListener('keydown', onEsc, true);
+      if (hadFocus && tab.app?.focused) tab.iframe.focus({ preventScroll: true });
     };
 
     const onEsc = (ev: KeyboardEvent): void => {
@@ -1939,6 +1942,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     const doc = el.ownerDocument;
     const root = doc.createElement('div');
     root.className = 'h5-app-ui h5-app-dialog';
+    root.tabIndex = -1;
     root.setAttribute('role', 'alertdialog');
     root.setAttribute('aria-modal', 'true');
     root.setAttribute('aria-label', dlg.title);
@@ -1954,6 +1958,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       color: '#e6edf3',
       font: '13px/1.45 system-ui, sans-serif',
       boxSizing: 'border-box',
+      outline: 'none',
     });
 
     const body = doc.createElement('div');
