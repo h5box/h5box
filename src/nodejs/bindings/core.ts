@@ -790,12 +790,15 @@ export const RESOURCE_NAME: Record<number, string> = {
   [PROVIDER.MESSAGEPORT]: 'MessagePort',
 };
 
+/** Indexes into async_hook_fields and async_id_fields (async_wrap.h). */
+const ASYNC_WRAP_CONSTANTS = {
+  kInit: 0, kBefore: 1, kAfter: 2, kDestroy: 3, kPromiseResolve: 4, kTotals: 5, kCheck: 6, kStackLength: 7,
+  kUsesExecutionAsyncResource: 8,
+  kExecutionAsyncId: 0, kTriggerAsyncId: 1, kAsyncIdCounter: 2, kDefaultTriggerAsyncId: 3,
+};
+
 export function createAsyncWrapBinding(rt: Runtime): Binding {
-  const constants = {
-    kInit: 0, kBefore: 1, kAfter: 2, kDestroy: 3, kPromiseResolve: 4, kTotals: 5, kCheck: 6, kStackLength: 7,
-    kUsesExecutionAsyncResource: 8,
-    kExecutionAsyncId: 0, kTriggerAsyncId: 1, kAsyncIdCounter: 2, kDefaultTriggerAsyncId: 3,
-  };
+  const constants = ASYNC_WRAP_CONSTANTS;
   const asyncHookFields = new Uint32Array(9);
   const asyncIdFields = new Float64Array(4);
   asyncIdFields[constants.kAsyncIdCounter] = 1;
@@ -888,6 +891,7 @@ export interface TickState {
 
 export function createTaskQueueBinding(rt: Runtime): TickState {
   const fields = new Uint8Array(2);
+  let hookFields: Uint32Array | null = null;
   // tickInfo[kHasTickScheduled] is written by process.nextTick(): wake a waiting loop.
   const tickInfo = {
     get 0() {
@@ -916,9 +920,12 @@ export function createTaskQueueBinding(rt: Runtime): TickState {
         kPromiseResolveAfterResolved: 2,
         kPromiseRejectAfterResolved: 3,
       },
-      // Promise jobs cannot be run synchronously from JavaScript: yield in runTimers() so the loop drains them.
+      // Promise jobs cannot be run synchronously from JavaScript: yield in runTimers() so the loop drains them. Only
+      // processTimers() between two due timers calls this with no async id on the stack; inside a callback (a binding's
+      // MakeCallback, process._tickCallback()) the yield would unwind that callback's caller.
       runMicrotasks() {
-        rt.loop.onRunMicrotasks();
+        hookFields ??= rt.binding('async_wrap').async_hook_fields as Uint32Array;
+        if (hookFields[ASYNC_WRAP_CONSTANTS.kStackLength] === 0) rt.loop.onRunMicrotasks();
       },
       setTickCallback(fn: () => void) {
         state.callback = fn;

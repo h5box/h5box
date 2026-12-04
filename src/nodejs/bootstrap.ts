@@ -485,11 +485,6 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   ]) {
     compileBuiltin(ctx.compile, id)(processObject, requireBuiltin, internalBinding, primordials);
   }
-  // User code calling process._tickCallback() inside a timer must not unwind processTimers().
-  const rawTickCallback = processObject._tickCallback as (() => void) | undefined;
-  if (typeof rawTickCallback === 'function') {
-    processObject._tickCallback = () => loop.withoutMicrotaskYield(rawTickCallback);
-  }
   // A JavaScript program cannot replace itself in its worker: without process.execve, callers that look for it
   // (TypeScript 7's tsc) spawn instead, and its experimental-feature warning is not printed for nothing.
   delete processObject.execve;

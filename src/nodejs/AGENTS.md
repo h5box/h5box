@@ -36,7 +36,7 @@
   better-sqlite3 由替身的 `betterSqlite3Addon` 落到 `DatabaseSync`（内部符号 `h5box.sqlite.internals`）。
 - 核心验证命令：单元 `node --test tests/unit/nodejs*.test.ts`；集成 `node --test --test-concurrency=1`
   跑 `tests/integration/nodejs*.test.ts`（基本、workers、tls、zlib、wasi、vite、frontend、dgram、dns、stack、
-  http2 含 gRPC、addons、async-context 含 Next.js、sqlite；要 `demo/apps/node.jsexe`，缺则跳过）；浏览器
+  http2 含 gRPC、addons、async-context 含 Next.js、web（同刻定时器间排空）、sqlite；要 `demo/apps/node.jsexe`，缺则跳过）；浏览器
   `STEPS='nodejs|node-|vite|tailwind' npm run test:e2e`（`50-nodejs` 到 `66-tailwind` 十个文件）；盒内 Node
   工程的公共辅助在 `tests/integration/node-apps.ts`；对真实 registry 的七个模板与真实的 HTTP/2 站点在
   `tests/e2e/demo-smoke.mjs`（手工）；Node 自己的测试 `node tools/nodejs/run-node-tests.mjs`（默认 2 路、

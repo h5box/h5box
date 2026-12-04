@@ -1,16 +1,17 @@
 // Web frameworks in a box booted from the demo's image, offline against the
-// web-next fixture (docs/compat/npm-web.md has the whole matrix): only what
+// nextjs fixture (docs/compat/npm-web.md has the whole matrix): only what
 // the box had to fix. Draining host microtasks (Promise reactions and
 // queueMicrotask, plus follow-up nextTick callbacks) between due timers in
-// Loop.runTimers(), and Next.js 16.5.0's Cache Components default build
-// (`next build --webpack` with `cacheComponents: true` and `app/favicon.ico`,
-// then `next start`). Skips when Node.js, BusyBox or the fixture is missing.
+// Loop.runTimers(), but never from inside a callback, and Next.js 16's Cache
+// Components build (`next build --webpack` with `cacheComponents: true` and
+// `app/favicon.ico`, then `next start`). Skips when Node.js, BusyBox or the
+// fixture is missing.
 
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { bootH5Box, mountImage, type H5Box, type Kernel } from '../../src/node/index.ts';
 import { fixtureDir } from '../../tools/nodejs/fetch-fixtures.mjs';
-import { hasApp, hasNode, rootfsImage } from './helpers.ts';
+import { hasApp, hasNode, nodeHasNative, rootfsImage } from './helpers.ts';
 import { APP, appTools, bootApp } from './node-apps.ts';
 
 const baseMissing = !hasNode()
@@ -142,6 +143,35 @@ EOF`);
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /uncaught-ok/);
   });
+
+  it(
+    'a timer callback feeding HTTP/2 over a JS duplex completes: only runNextTicks() between due timers yields, none inside a callback',
+    { skip: !nodeHasNative() && 'needs the native library (nghttp2)' },
+    async () => {
+      // The pushed preface and SETTINGS reach nghttp2 synchronously; its callback into lib/ (MakeCallback) then runs the
+      // queued nextTick, whose runMicrotasks() is not the one between two due timers.
+      const r = await sh(`node - <<'EOF'
+        const http2 = require('node:http2');
+        const { Duplex } = require('node:stream');
+        const s = new Duplex({ read() {}, write(chunk, enc, cb) { cb(); } });
+        const server = http2.createServer();
+        server.on('session', (session) => session.on('remoteSettings', () => console.log('remoteSettings')));
+        server.emit('connection', s);
+        setTimeout(() => {
+          process.nextTick(() => {});
+          try {
+            s.push(Buffer.concat([Buffer.from('PRI * HTTP/2.0\\r\\n\\r\\nSM\\r\\n\\r\\n'), Buffer.from([0, 0, 0, 4, 0, 0, 0, 0, 0])]));
+            console.log('pushed');
+          } finally {
+            console.log('finally');
+            s.destroy();
+          }
+        }, 10);
+EOF`);
+      assert.equal(r.code, 0, r.out);
+      assert.deepEqual(r.out.trim().split('\n'), ['remoteSettings', 'pushed', 'finally']);
+    },
+  );
 });
 
 // Minimal 1x1 ICO header (valid enough for Next.js static metadata route /favicon.ico).
@@ -156,17 +186,17 @@ const NEXT_FILES: Record<string, string> = {
   'app/page.jsx': 'export default function Page() { return <main><h1>Next Cache Components</h1></main>; }\n',
 };
 
-const webNextFixture = fixtureDir('web-next');
+const nextFixture = fixtureDir('nextjs');
 describe(
-  'Next.js 16.5.0 Cache Components (create-next-app default) offline',
-  { skip: baseMissing || (!webNextFixture && 'needs the web-next fixture (node tools/nodejs/fetch-fixtures.mjs web-next)') },
+  'Next.js 16 Cache Components offline',
+  { skip: baseMissing || (!nextFixture && 'needs the nextjs fixture (node tools/nodejs/fetch-fixtures.mjs nextjs)') },
   () => {
     let box: H5Box;
     let kernel: Kernel;
     const { sh, serve, get } = appTools(() => ({ box, kernel }));
 
     before(async () => {
-      ({ box, kernel } = await bootApp(webNextFixture!));
+      ({ box, kernel } = await bootApp(nextFixture!));
       for (const [rel, text] of Object.entries(NEXT_FILES)) {
         const idx = rel.lastIndexOf('/');
         if (idx > 0) kernel.mkdirp(`${APP}/${rel.slice(0, idx)}`);

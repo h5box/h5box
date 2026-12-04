@@ -246,16 +246,6 @@ export class Loop {
     if (this.yieldMicrotasks) throw Loop.YIELD_MICROTASKS;
   }
 
-  withoutMicrotaskYield(fn: () => void): void {
-    const prev = this.yieldMicrotasks;
-    this.yieldMicrotasks = false;
-    try {
-      fn();
-    } finally {
-      this.yieldMicrotasks = prev;
-    }
-  }
-
   private async runTimers(): Promise<void> {
     if (this.timerDue === null || this.timerDue > this.now || !this.processTimers) return;
     this.timerDue = null;

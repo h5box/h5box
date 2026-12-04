@@ -8,7 +8,7 @@
 - **结论**：主流程矩阵 **59/59 通过**（修复前 **57/59 通过、2/59 失败**：`create-next-app@16.5.0 --yes` 默认开启 Cache Components 后 `next build --webpack` 在静态预渲染 `/favicon.ico` 报 `InvariantError` 并阻塞 `next start`），另记 4 条边界场景（Next.js 默认 Turbopack `build`/`dev` 与 `--rspack` 归类为 `上游只发原生二进制`；`create-vite@9.4.0` 的 `qwik`/`qwik-ts` 默认 `npm install` 因 `vite@^8.4.0` 与 `@builder.io/qwik@1.20.4` 的 `peer vite: ">=5 <8"` 冲突在原生与盒内同样报 `ERESOLVE`，属 `上游限制`，加 `--legacy-peer-deps` 后完整通过）。
 - **C 侧问题**：本道未发现需要重编 C 程序或原生库才能修复的问题。
 - **需大改未做的项**：无。
-- **共用文件**：本道未修改 `src/nodejs/standins.cjs`、`tests/integration/node-apps.ts` 或 `src/kernel/`，全部修复仅涉及 `src/nodejs/{loop.ts,bindings/core.ts,bootstrap.ts}`；`h5box-dist` 增量 **0 字节**（`4,190,413` → `4,190,403` 字节），`node.jsexe` 由 `8088 KiB` 增至 `8089 KiB`。
+- **共用文件**：本道未修改 `src/nodejs/standins.cjs`、`tests/integration/node-apps.ts` 或 `src/kernel/`，全部修复仅涉及 `src/nodejs/{loop.ts,bindings/core.ts}`；`h5box-dist` 增量 **0 字节**（`4,190,413` → `4,190,403` 字节），`node.jsexe` 由 `8,282,038` 增至 `8,282,513` 字节（+475）。
 
 ## 兼容矩阵
 
@@ -82,12 +82,12 @@
 
 ## 修复清单与救回的项目
 
-1. **同 tick 多定时器之间排空宿主微任务队列**（`src/nodejs/loop.ts`、`src/nodejs/bindings/core.ts`、`src/nodejs/bootstrap.ts`，`运行时缺口`）
+1. **同 tick 多定时器之间排空宿主微任务队列**（`src/nodejs/loop.ts`、`src/nodejs/bindings/core.ts`，`运行时缺口`）
    - **根因**：`create-next-app@16.5.0 --yes` 默认开启 Cache Components（`cacheComponents: true`），预渲染通过 `fast-set-immediate.external.js` 与 `runInSequentialTasks` 用连续 `setTimeout(..., 0)` 分段调度，并在每段开头设状态为 `Waiting`、通过 `queueMicrotask(() => originalNextTick(...))` 收尾复位。真 Node 在 `lib/internal/timers.js` 的 `listOnTimeout`/`processTimers` 每两个到期定时器之间调 `runNextTicks()` → `task_queue.runMicrotasks()`（C++ 同步执行 `v8::MicrotaskQueue::PerformCheckpoint`）；盒内 `runMicrotasks()` 原为空实现，导致 `Loop.runTimers()` 在单次同步 `processTimers()` 内连跑多个到期定时器，前一个定时器的微任务尚未执行、后一个定时器已进入并抛出 `InvariantError: Cannot start capturing immediates again without finishing the previous task (state: Waiting)`。
-   - **修复**：不动 `lib/`；`Loop.runTimers()` 固定当轮 `now` 并在调用 `processTimers(now)` 期间置位 `yieldMicrotasks`，`task_queue.runMicrotasks()` 在该标志为真时抛出私有哨兵 `Loop.YIELD_MICROTASKS` 中止当次同步循环（`lib/internal/timers.js` 在取出下一个定时器/链表前调 `runNextTicks()`，队列状态完好），`Loop.runTimers()` 捕获后 `await this.drain()` 彻底排空所有 Promise / `queueMicrotask` 及后续 `nextTick`，再以同一 `now` 续跑剩余到期定时器。`bootstrap.ts` 包装 `process._tickCallback` 在调用期间暂关 `yieldMicrotasks`，防止用户代码在定时器内显式调用 `process._tickCallback()` 提前中止。`Loop.run()` 仅在有到期定时器时 `await this.runTimers()`，无定时器迭代零 Promise 分配。
+   - **修复**：不动 `lib/`；`Loop.runTimers()` 固定当轮 `now` 并在调用 `processTimers(now)` 期间置位 `yieldMicrotasks`，`task_queue.runMicrotasks()` 在该标志为真且异步 id 栈为空（`async_hook_fields[kStackLength] === 0`）时抛出私有哨兵 `Loop.YIELD_MICROTASKS` 中止当次同步循环（`lib/internal/timers.js` 在取出下一个定时器/链表前调 `runNextTicks()`，此时栈为空、队列状态完好），`Loop.runTimers()` 捕获后 `await this.drain()` 彻底排空所有 Promise / `queueMicrotask` 及后续 `nextTick`，再以同一 `now` 续跑剩余到期定时器。定时器回调内部的 `runMicrotasks()`（栈深 ≥1：绑定同步回调 lib 的 MakeCallback，如 http2、TLS、HTTP 解析器喂数据；用户显式调 `process._tickCallback()`）不抛，否则哨兵会穿过绑定成为 `Uncaught Symbol(yieldMicrotasks)`。`Loop.run()` 仅在有到期定时器时 `await this.runTimers()`，无定时器迭代零 Promise 分配。
    - **救回**：**Next.js 16.5.0** `create-next-app --yes` 默认流程的 `next build --webpack` 静态预渲染与 `next start`（#33、#34），以及所有依赖同 tick 多定时器间微任务严格排空的框架/库。
    - **验证**：Node 官方 `timers` 测试套件（`node tools/nodejs/run-node-tests.mjs --areas timers`）56/59 通过（95%，余 3 条均依赖 V8 内部标志 `--expose-gc` / `--allow-natives-syntax`，可运行用例 100% 通过）。
-   - **体积**：`h5box-dist-0.8.0.tar.gz` 改前 `4,190,413` 字节 → 改后 `4,190,403` 字节（`dist/` 增量 **0 字节**）；`demo/apps/node.jsexe` `8088 KiB` → `8089 KiB`。
+   - **体积**：`h5box-dist-0.8.0.tar.gz` 改前 `4,190,413` 字节 → 改后 `4,190,403` 字节（`dist/` 增量 **0 字节**）；`demo/apps/node.jsexe` `8,282,038` → `8,282,513` 字节（+475）。
 
 ## 比原生慢 5 倍以上的步骤
 
@@ -115,9 +115,11 @@
 | `setTimeout(0)` 同 tick 并发（×200） | 119.1 [106.2–123.5] ms | 113.5 [107.6–126.4] ms | -4.7%（区间重叠） |
 | `fs.writeFileSync` + `readFileSync`（×2000） | 159.9 [145.0–179.3] ms | 155.9 [141.7–193.0] ms | -2.5%（区间重叠） |
 
+上表 ×200 一项看不出差别：200 个同时到期的定时器只多约 1 ms，在该项的波动范围内。定时器阶段本身变慢：每多一个同时到期的定时器多一次宿主任务，约 5 µs；1 万个同时排上的 `setTimeout(0)`（从排第一个到最后一个回调跑完）Chromium 里 10.9 → 61.0 ms，Node.js 宿主下 26.0 → 69.7 ms（4 核，交替各 5 轮取中位数，详见 `docs/architecture.md` 的“事件循环”）。
+
 ## 离线回归夹具与测试
 
-- 夹具：`tests/fixtures/web-next/`（`next@16.5.0`、`@next/swc-wasm-nodejs@16.5.0`、`react@19.3.1`、`react-dom@19.3.1`，仅入库 `package.json` 与 `package-lock.json`，`tools/nodejs/fetch-fixtures.mjs` 自动发现）。
-- 集成测试 `tests/integration/nodejs-web.test.ts`（4 例，完全离线）：
-  - 3 例原语测试（仅需 `node.jsexe` + BusyBox）：同 tick 多定时器间 Promise / `queueMicrotask` / 嵌套 `nextTick` 排空（含模拟 `fast-set-immediate` 状态机）、跨延迟链表排空 + 微任务内 `clearTimeout` + 新定时器到期保留 + `process._tickCallback()` 保护 + `AsyncLocalStorage` 上下文保持、以及前一定时器抛 `uncaughtException` 后剩余定时器照常执行。
-  - 1 例端到端离线回归（需 `web-next` 夹具，缺则跳过并写明原因）：`cacheComponents: true` + `app/favicon.ico` 下 `next build --webpack` 预渲染通过，随后 `next start` 返回 `/` 与 `/favicon.ico` 200。
+- 夹具：复用现有的 `tests/fixtures/nextjs/`（`next@16.4.6`、`@next/swc-wasm-nodejs@16.4.6`、`react@19.3.1`、`react-dom@19.3.1`）；改前的 `node.jsexe` 在它上面同样报 `InvariantError`，不另设 Next 16.5 夹具。
+- 集成测试 `tests/integration/nodejs-web.test.ts`（5 例，完全离线）：
+  - 4 例原语测试（仅需 `node.jsexe` + BusyBox）：同 tick 多定时器间 Promise / `queueMicrotask` / 嵌套 `nextTick` 排空（含模拟 `fast-set-immediate` 状态机）、跨延迟链表排空 + 微任务内 `clearTimeout` + 新定时器到期保留 + `process._tickCallback()` 保护 + `AsyncLocalStorage` 上下文保持、前一定时器抛 `uncaughtException` 后剩余定时器照常执行，以及定时器回调里经 JS duplex 给 http2 推数据（排着 nextTick）不被哨兵中断（另需原生库）。
+  - 1 例端到端离线回归（需 `nextjs` 夹具，缺则跳过并写明原因）：`cacheComponents: true` + `app/favicon.ico` 下 `next build --webpack` 预渲染通过，随后 `next start` 返回 `/` 与 `/favicon.ico` 200。
