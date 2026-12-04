@@ -171,7 +171,8 @@ const TASKS_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://
 
 const NOTEPAD_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="4" y="2.5" width="16" height="19" rx="2" fill="#f4f6fa"/><rect x="4" y="2.5" width="16" height="4" rx="2" fill="#3b8fe0"/><path d="M7.5 10h9M7.5 13h9M7.5 16h6" stroke="#8a94a6" stroke-width="1.4" stroke-linecap="round"/><path d="M15.5 20.5l5-5 1.6 1.6-5 5h-1.6z" fill="#f2b233"/></svg>')}`;
 
-const BROWSER_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="#2f6fd6"/><path d="M12 2.5a13 13 0 0 1 0 19 13 13 0 0 1 0-19M3 9h18M3 15h18" fill="none" stroke="#eaf2ff" stroke-width="1.5"/></svg>')}`;
+/** The browser's picture: a ring of three colours around a blue centre. */
+const BROWSER_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><path d="M24 24 5.8 13.5A21 21 0 0 1 42.2 13.5z" fill="#38bdf8"/><path d="M24 24 42.2 13.5A21 21 0 0 1 24 45z" fill="#34d399"/><path d="M24 24V45A21 21 0 0 1 5.8 13.5z" fill="#6366f1"/><circle cx="24" cy="24" r="10.6" fill="#fff"/><circle cx="24" cy="24" r="8.2" fill="#2f7cf0"/></svg>')}`;
 
 /** A window the desktop draws itself in the element the screen made for it (a file window, the task manager, a notepad, the browser). */
 interface OwnWindow {
