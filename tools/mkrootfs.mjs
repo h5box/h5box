@@ -436,6 +436,11 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
       addFile('/usr/etc/npmrc', 'update-notifier=false\n');
     }
     entries.push(...standinEntries());
+    // Pure-JS app-window library over /run/h5box/browser (App Protocol v1, docs/browser.md),
+    // API-compatible with Winterreisender/webview-nodejs (resolvable via require/import 'webview-nodejs').
+    for (const f of ['package.json', 'index.cjs', 'index.mjs', 'index.d.ts']) {
+      addHostFile(`/usr/lib/node/webview-nodejs/${f}`, path.join(root, 'userland/webview', f), 0o644);
+    }
   }
   // --- nodejs (end) ---
   // Certificate authorities for TLS clients (curl, git): the bundle fetched by tools/toolchain/build-curl.sh.

@@ -1,0 +1,16 @@
+{
+  "name": "webview-nodejs",
+  "version": "1.0.0",
+  "description": "Pure-JS h5box app-window webview library over /run/h5box/browser (App Protocol v1), API-compatible with Winterreisender/webview-nodejs",
+  "license": "Apache-2.0",
+  "main": "./index.cjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs",
+      "require": "./index.cjs",
+      "default": "./index.cjs"
+    }
+  }
+}
