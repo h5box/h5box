@@ -11,6 +11,7 @@
 // while the keyboard is away on the embedder's page (the class away, page.ts): a page that takes it then by itself
 // (focus() in it, autofocus) has it given back there, and the user's own press comes to the screen first.
 
+import { collectDroppedFiles } from '../browser/agent-protocol.ts';
 import type { BrowserHostApi } from '../browser/host.ts';
 import {
   CAPTURE_MARK,
@@ -175,16 +176,49 @@ export function createWebWindows(h: WebHost): WebWindows {
     // answer where nothing changed (keyboard()). Not at the press: Firefox moves the focus after it, to the iframe's
     // element then (its document left without the keyboard).
     el.addEventListener('pointerdown', (ev) => {
+      const cur = shown.get(w.id);
+      const uiTarget = ev.target instanceof Element && Boolean(ev.target.closest('.h5-app-ui'));
+      if (uiTarget || (cur && !cur.frame)) {
+        if (cur && !cur.focused) {
+          h.send({ type: 'input', events: [] });
+          void h.call('update', w.id, { focused: true }).catch(() => {});
+        }
+        return;
+      }
       ev.preventDefault();
       // The user's input, which the screen's own handler does not get (an agent's waits after it, arbiter.ts).
       h.send({ type: 'input', events: [] });
       h.focusScreen();
-      h.call('update', w.id, { focused: true }).then(() => s.focused && keyboard(), () => {});
+      h.call('update', w.id, { focused: true }).then(() => cur?.focused && keyboard(), () => {});
     });
 
     const hostTab = w.web?.hostTab;
     if (hostTab) {
       const s: Shown = { el, frame: null, hostTab, host: null, loading: true, focused: false, inertDoc: null };
+      const hasFiles = (dt: DataTransfer | null): boolean => Boolean(dt && ((dt.files && dt.files.length > 0) || Array.from(dt.types ?? []).includes('Files')));
+      el.addEventListener('dragenter', (ev) => {
+        if (s.frame && hasFiles(ev.dataTransfer)) ev.preventDefault();
+      });
+      el.addEventListener('dragover', (ev) => {
+        if (s.frame && hasFiles(ev.dataTransfer)) {
+          ev.preventDefault();
+          if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+        }
+      });
+      el.addEventListener('drop', (ev) => {
+        if (!s.frame || !s.host) return;
+        const collected = collectDroppedFiles(ev.dataTransfer);
+        if (!collected) return;
+        ev.preventDefault();
+        const rect = el.getBoundingClientRect();
+        const x = Math.round(ev.clientX - rect.left);
+        const y = Math.round(ev.clientY - rect.top);
+        const send = (files: { path: string; blob: Blob | null }[]): void => {
+          if (files.length && s.host) s.host.dropOnAppWindow(hostTab, files, x, y);
+        };
+        if (Array.isArray(collected)) send(collected);
+        else void collected.then(send);
+      });
       void h.browserHost?.().then((host) => {
         if (shown.get(w.id) !== s) return;
         s.host = host;
@@ -194,6 +228,9 @@ export function createWebWindows(h: WebHost): WebWindows {
         });
         if (!f) {
           loaded(w.id, s);
+          const cur = windows.find((x) => x.id === w.id);
+          if (cur) s.focused = cur.info.focused;
+          if (s.focused && !h.away()) keyboard();
           return;
         }
         s.frame = f;
@@ -326,9 +363,13 @@ export function createWebWindows(h: WebHost): WebWindows {
     const active = h.shadow.activeElement;
     const inWeb = [...shown.values()].some((s) => s.el.contains(active));
     const target = focused?.web && shown.get(focused.id);
-    if (target?.frame && (h.focused() || (inWeb && !target.el.contains(active)))) {
-      syncOne(target);
-      target.frame.focus({ preventScroll: true });
+    if (target && (h.focused() || (inWeb && !target.el.contains(active)))) {
+      if (target.frame) {
+        syncOne(target);
+        target.frame.focus({ preventScroll: true });
+      } else if (target.hostTab) {
+        target.el.querySelector<HTMLElement>('[data-h5-default], button')?.focus({ preventScroll: true });
+      }
     }
     // (No window has it, the one that had it minimized: out of its iframe too, which Firefox leaves the keyboard in hidden.)
     else if (!target && inWeb) h.focusScreen();

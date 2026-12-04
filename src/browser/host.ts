@@ -9,17 +9,24 @@ import type { PickAnswer } from '../display/pick.ts';
 import { registerBrowserTab, type BrowserTabRegistration } from '../portal/client.ts';
 import { PORTAL_PREFIX, type PortalNetEvent } from '../portal/protocol.ts';
 import {
+  APP_CAPABILITIES,
+  APP_PROTOCOL_VERSION,
   classifyBrowserUrl,
   parseChromeArgs,
+  type AppDragRegion,
+  type AppErrorCode,
+  type AppMenuItem,
   type BrowserToKernel,
   type KernelToBrowser,
 } from '../shared/browser.ts';
+import { handedIfBlob } from '../shared/handoff.ts';
 import {
   AGENT_ATTACH,
   AGENT_HELLO,
   type AgentAttachMessage,
   type AgentHelloMessage,
   type AgentToHost,
+  type DroppedEntry,
   type HostToAgent,
   type InitScriptSpec,
 } from './agent-protocol.ts';
@@ -149,6 +156,102 @@ export interface BrowserUiSink {
   setWindowTitle(title: string): void;
 }
 
+const APP_ERROR_CODES = new Set<AppErrorCode>([
+  'EINVAL',
+  'ENOENT',
+  'EACCES',
+  'EOPNOTSUPP',
+  'EBUSY',
+  'EEXIST',
+  'ECLOSED',
+  'UNSUPPORTED_VERSION',
+  'INVALID_HELLO',
+  'NO_DISPLAY',
+  'UNKNOWN_METHOD',
+  'INTERNAL',
+]);
+
+class AppRpcError extends Error {
+  readonly code: AppErrorCode;
+  constructor(code: AppErrorCode, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function appErrorOf(err: unknown): { code: AppErrorCode; message: string } {
+  const msg = String((err as Error)?.message ?? err ?? 'internal error');
+  const rawCode = (err as { code?: unknown })?.code;
+  if (typeof rawCode === 'string' && APP_ERROR_CODES.has(rawCode as AppErrorCode)) {
+    return { code: rawCode as AppErrorCode, message: msg };
+  }
+  const m = msg.match(/^(EINVAL|ENOENT|EACCES|EOPNOTSUPP|EBUSY|EEXIST|ECLOSED|NO_DISPLAY):/);
+  if (m && APP_ERROR_CODES.has(m[1] as AppErrorCode)) {
+    return { code: m[1] as AppErrorCode, message: msg };
+  }
+  if (/Target closed|Window closed|disconnected/i.test(msg)) return { code: 'ECLOSED', message: msg };
+  if (/has a modal window over it/i.test(msg)) return { code: 'EBUSY', message: msg };
+  if (/no window \d+/i.test(msg)) return { code: 'ENOENT', message: msg };
+  if (/display is not enabled|display on a page/i.test(msg)) return { code: 'NO_DISPLAY', message: msg };
+  return { code: 'INTERNAL', message: msg };
+}
+
+const MENU_MAX_NODES = 256;
+const MENU_MAX_DEPTH = 4;
+const MENU_BAR_HEIGHT = 26;
+
+function normalizeMenu(raw: unknown): AppMenuItem[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw new AppRpcError('EINVAL', 'menu must be an array');
+  let count = 0;
+  const walk = (list: unknown[], depth: number): AppMenuItem[] => {
+    if (depth > MENU_MAX_DEPTH) throw new AppRpcError('EINVAL', `menu nesting exceeds ${MENU_MAX_DEPTH}`);
+    const out: AppMenuItem[] = [];
+    for (const entry of list) {
+      if (++count > MENU_MAX_NODES) throw new AppRpcError('EINVAL', `menu exceeds ${MENU_MAX_NODES} items`);
+      if (!entry || typeof entry !== 'object') throw new AppRpcError('EINVAL', 'menu item must be an object');
+      const o = entry as Record<string, unknown>;
+      if (o.type === 'separator') {
+        out.push({ type: 'separator' });
+      } else if (o.type === 'action') {
+        const id = typeof o.id === 'string' ? o.id : '';
+        const title = typeof o.title === 'string' ? o.title : '';
+        if (!id || !title) throw new AppRpcError('EINVAL', 'menu action requires non-empty id and title');
+        out.push({ type: 'action', id, title, ...(o.disabled ? { disabled: true } : {}) });
+      } else if (o.type === 'submenu') {
+        const title = typeof o.title === 'string' ? o.title : '';
+        if (!title || !Array.isArray(o.items)) throw new AppRpcError('EINVAL', 'menu submenu requires title and items array');
+        out.push({ type: 'submenu', title, items: walk(o.items, depth + 1), ...(o.disabled ? { disabled: true } : {}) });
+      } else {
+        throw new AppRpcError('EINVAL', `unknown menu item type: ${String(o.type)}`);
+      }
+    }
+    return out;
+  };
+  return walk(raw, 0);
+}
+
+function normalizeDragRegion(params: Record<string, unknown>, frameless: boolean): AppDragRegion | null {
+  if (params.dragRegion === null || params.enabled === false) return null;
+  if (params.dragRegion && typeof params.dragRegion === 'object') {
+    const d = params.dragRegion as Record<string, unknown>;
+    const easyDrag = Boolean(d.easyDrag);
+    const selector = typeof d.selector === 'string' ? d.selector : frameless ? '.pywebview-drag-region' : '';
+    const directOnly = Boolean(d.directOnly);
+    if (!easyDrag && !selector) return null;
+    return { easyDrag, ...(selector ? { selector } : {}), ...(directOnly ? { directOnly: true } : {}) };
+  }
+  const hasExplicit =
+    'easyDrag' in params || 'dragSelector' in params || 'selector' in params || 'dragDirectOnly' in params || 'directOnly' in params;
+  if (!frameless && !hasExplicit) return null;
+  const easyDrag = Boolean(params.easyDrag);
+  const rawSel = 'dragSelector' in params ? params.dragSelector : 'selector' in params ? params.selector : undefined;
+  const selector = typeof rawSel === 'string' ? rawSel : frameless ? '.pywebview-drag-region' : '';
+  const directOnly = Boolean(params.dragDirectOnly ?? params.directOnly);
+  if (!easyDrag && !selector) return null;
+  return { easyDrag, ...(selector ? { selector } : {}), ...(directOnly ? { directOnly: true } : {}) };
+}
+
 export interface BrowserHostApi {
   attachKernelPort(port: MessagePort): void;
   attachUi(ui: BrowserUiSink): { detach(): void; pendingAutomation: boolean };
@@ -164,6 +267,7 @@ export interface BrowserHostApi {
   attachAppWindow(tabId: string, displayId: number, el: HTMLElement, sink: AppWindowSink): HTMLIFrameElement | null;
   syncAppWindow(tabId: string, layout: AppWindowLayout): void;
   detachAppWindow(tabId: string): void;
+  dropOnAppWindow(tabId: string, files: DroppedEntry[], x: number, y: number): void;
   requestCloseAppWindow(displayId: number): void;
   tabsSnapshot(): BrowserUiState;
   close(): void;
@@ -189,6 +293,20 @@ interface AppSession {
   closed: boolean;
 }
 
+interface AppDialogState {
+  hostTab: string;
+  session: AppSession;
+  displayId: number | null;
+  sink: AppWindowSink | null;
+  kind: 'confirm' | 'info' | 'warning' | 'error';
+  title: string;
+  message: string;
+  okLabel: string;
+  cancelLabel: string;
+  closed: boolean;
+  finish: (ok: boolean) => void;
+}
+
 interface AppWindowState {
   uid: string;
   session: AppSession;
@@ -209,6 +327,12 @@ interface AppWindowState {
   initialUrl: string;
   initialNavStarted: boolean;
   mountWaiters: (() => void)[];
+  dragRegion: AppDragRegion | null;
+  drag: { startX: number; startY: number; scale: number; inFlight: boolean; pending: { x: number; y: number } | null } | null;
+  menu: AppMenuItem[];
+  menuBarEl: HTMLElement | null;
+  menuClose: (() => void) | null;
+  pendingDrop: Promise<void> | null;
 }
 
 interface ChildFrameInfo {
@@ -285,8 +409,10 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
   let nextCdpSessionNum = 1;
   let nextAgentReqId = 1;
   let nextFileReqId = 1;
+  let nextDialogNum = 1;
   let nextPingSeq = 1;
   let nextContextNum = 1;
+  let lastDisplayScale = 1;
 
   const sessions = new Map<number, CdpSession>();
   const appSessions = new Map<number, AppSession>();
@@ -295,10 +421,13 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
   const tabsByCdpSession = new Map<string, Tab>();
   const tabsByWindow = new Map<number, Tab>();
   const appTabsByDisplayId = new Map<number, Tab>();
+  const pendingDialogs = new Map<string, AppDialogState>();
   const headedOrder: Tab[] = [];
   let activeHeadedTabId: string | null = null;
 
   const fileWaiters = new Map<number, { resolve: (bytes: Uint8Array) => void; reject: (err: Error) => void }>();
+  const dropWaiters = new Map<number, { resolve: (v: { dir: string; paths: string[] }) => void; reject: (err: Error) => void }>();
+  const clipWaiters = new Map<number, { resolve: (text: string | null) => void; reject: (err: Error) => void }>();
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
   // --- kernel bridge messaging -----------------------------------------------
@@ -330,11 +459,40 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
   }
 
   function readBoxFile(path: string): Promise<Uint8Array> {
-    if (!kernelPort) return Promise.reject(new Error('browser bridge is not connected'));
+    if (!kernelPort) return Promise.reject(new AppRpcError('ECLOSED', 'browser bridge is not connected'));
     const id = nextFileReqId++;
     return new Promise<Uint8Array>((resolve, reject) => {
       fileWaiters.set(id, { resolve, reject });
       sendKernel({ type: 'readFile', id, path });
+    });
+  }
+
+  function mountDropFiles(raw: DroppedEntry[]): Promise<{ dir: string; paths: string[] }> {
+    if (!kernelPort) return Promise.reject(new AppRpcError('ECLOSED', 'browser bridge is not connected'));
+    const id = nextFileReqId++;
+    // Always re-wrap Blobs in this document via shared/handoff.ts before sending to the kernel worker.
+    const files = raw.map((f) => ({ path: f.path, blob: f.blob ? handedIfBlob(f.blob) : null }));
+    return new Promise<{ dir: string; paths: string[] }>((resolve, reject) => {
+      dropWaiters.set(id, { resolve, reject });
+      sendKernel({ type: 'mountDrop', id, files });
+    });
+  }
+
+  function readBoxClipboard(): Promise<string | null> {
+    if (!kernelPort) return Promise.reject(new AppRpcError('ECLOSED', 'browser bridge is not connected'));
+    const id = nextFileReqId++;
+    return new Promise<string | null>((resolve, reject) => {
+      clipWaiters.set(id, { resolve, reject });
+      sendKernel({ type: 'readClipboard', id });
+    });
+  }
+
+  function writeBoxClipboard(text: string): Promise<void> {
+    if (!kernelPort) return Promise.reject(new AppRpcError('ECLOSED', 'browser bridge is not connected'));
+    const id = nextFileReqId++;
+    return new Promise<void>((resolve, reject) => {
+      clipWaiters.set(id, { resolve: () => resolve(), reject });
+      sendKernel({ type: 'writeClipboard', id, text });
     });
   }
 
@@ -823,6 +981,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       if (tab.app?.container) {
         tab.iframe = createIframe(false, tab.viewport, true);
         tab.app.container.append(tab.iframe);
+        applyMenuLayout(tab);
       } else {
         tab.iframe = createIframe(tab.headed, tab.viewport);
       }
@@ -893,6 +1052,11 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     tab.session?.tabs.delete(tab);
     if (tab.app) {
       const app = tab.app;
+      app.menuClose?.();
+      app.menuClose = null;
+      app.menuBarEl?.remove();
+      app.menuBarEl = null;
+      app.drag = null;
       for (const resolve of app.mountWaiters.splice(0)) resolve();
       if (app.displayId !== null) appTabsByDisplayId.delete(app.displayId);
       app.session.windows.delete(app.uid);
@@ -911,6 +1075,52 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
   }
 
   // --- Page Agent handshake & message handling -------------------------------
+
+  function flushAppDrag(tab: Tab): void {
+    const app = tab.app;
+    if (!app?.drag || app.drag.inFlight || !app.drag.pending || app.displayId === null || !env.updateWindow) return;
+    const next = app.drag.pending;
+    app.drag.pending = null;
+    app.drag.inFlight = true;
+    const scale = app.drag.scale || 1;
+    void env
+      .updateWindow(app.displayId, { x: Math.round(next.x) * scale, y: Math.round(next.y) * scale })
+      .catch(() => {})
+      .finally(() => {
+        if (!app.drag) return;
+        app.drag.inFlight = false;
+        if (app.drag.pending) flushAppDrag(tab);
+      });
+  }
+
+  function handleAppDrop(tab: Tab, files: DroppedEntry[], x: number, y: number, notifySynthetic = false): void {
+    const app = tab.app;
+    if (!app || tab.closed || app.session.closed || !files.length) return;
+    const prev = app.pendingDrop;
+    const job = (async () => {
+      if (prev) await prev.catch(() => {});
+      if (tab.closed || app.session.closed) return;
+      const mounted = await mountDropFiles(files);
+      if (tab.closed || app.session.closed) return;
+      emitAppEvent(app.session, 'app.filesDropped', { uid: app.uid, paths: mounted.paths, x, y });
+      if (notifySynthetic && tab.port && !tab.closed) {
+        const names = files
+          .filter((f) => f.blob !== null)
+          .map((f) => ({
+            name: f.path.slice(f.path.lastIndexOf('/') + 1),
+            type: f.blob?.type || 'application/octet-stream',
+            size: f.blob?.size ?? 0,
+          }));
+        if (names.length) {
+          tab.port.postMessage({ type: 'syntheticDrop', names, x, y } satisfies HostToAgent);
+        }
+      }
+    })().catch(() => {});
+    app.pendingDrop = job;
+    void job.finally(() => {
+      if (app.pendingDrop === job) app.pendingDrop = null;
+    });
+  }
 
   function onAgentMessage(tab: Tab, port: MessagePort, msg: AgentToHost): void {
     if (tab.closed || tab.port !== port) return;
@@ -935,6 +1145,33 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       else pending.resolve(null);
       return;
     }
+    if (msg.type === 'appDragStart') {
+      const app = tab.app;
+      if (!app || app.displayId === null || app.state === 'maximized' || app.state === 'fullscreen') return;
+      app.drag = { startX: app.x, startY: app.y, scale: lastDisplayScale, inFlight: false, pending: null };
+      void env.displayInfo?.().then((info) => {
+        if (info?.scale) {
+          lastDisplayScale = info.scale;
+          if (app.drag) app.drag.scale = info.scale;
+        }
+      }, () => {});
+      return;
+    }
+    if (msg.type === 'appDragMove') {
+      const app = tab.app;
+      if (!app?.drag || app.displayId === null) return;
+      app.drag.pending = { x: app.drag.startX + msg.dx, y: app.drag.startY + msg.dy };
+      flushAppDrag(tab);
+      return;
+    }
+    if (msg.type === 'appDragEnd') {
+      if (tab.app) tab.app.drag = null;
+      return;
+    }
+    if (msg.type === 'appDrop') {
+      handleAppDrop(tab, msg.files, msg.x, msg.y, false);
+      return;
+    }
     if (msg.type === 'cdp-evt') {
       if (msg.method === 'Runtime.executionContextCreated') {
         const ctx = msg.params.context as { id?: number; auxData?: { frameId?: string } } | undefined;
@@ -946,11 +1183,19 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
         if (tab.headed) syncUi();
         if (tab.app) emitAppEvent(tab.app.session, 'app.loaded', { uid: tab.app.uid, url: tab.url, title: tab.title });
       } else if (msg.method === 'Runtime.bindingCalled' && tab.app) {
-        emitAppEvent(tab.app.session, 'app.bindingCalled', {
-          uid: tab.app.uid,
+        const app = tab.app;
+        const payload = {
+          uid: app.uid,
           name: String(msg.params.name ?? ''),
           payload: String(msg.params.payload ?? ''),
-        });
+        };
+        if (app.pendingDrop) {
+          void app.pendingDrop.catch(() => {}).then(() => {
+            if (!tab.closed && !app.session.closed) emitAppEvent(app.session, 'app.bindingCalled', payload);
+          });
+        } else {
+          emitAppEvent(app.session, 'app.bindingCalled', payload);
+        }
       }
       emitCdpEvent(tab.session, tab.cdpSessionId, msg.method, msg.params);
       return;
@@ -1083,6 +1328,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       baseContextId,
       initScripts: tab.initScripts.slice(),
       bindings: tab.bindings.slice(),
+      dragRegion: tab.app?.dragRegion ?? null,
     };
     newPort.postMessage(attach);
     if (tab.interceptFileChooser) {
@@ -1418,71 +1664,441 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
   function appTabOf(session: AppSession, uid: unknown): Tab {
     const key = typeof uid === 'string' ? uid : '';
     const tab = session.windows.get(key);
-    if (!tab || tab.closed || !tab.app) throw new Error(`No app window with uid "${key}"`);
+    if (!tab || tab.closed || !tab.app) throw new AppRpcError('ENOENT', `No app window with uid "${key}"`);
     return tab;
   }
 
-  function showConfirmOverlay(container: HTMLElement | null, title: string, message: string): Promise<boolean> {
-    if (!container) return Promise.resolve(false);
+  function applyMenuLayout(tab: Tab): void {
+    const app = tab.app;
+    if (!app) return;
+    const hasMenu = app.menu.length > 0;
+    tab.iframe.style.top = hasMenu ? `${MENU_BAR_HEIGHT}px` : '0';
+    tab.iframe.style.height = hasMenu ? `calc(100% - ${MENU_BAR_HEIGHT}px)` : '100%';
+  }
+
+  function renderMenuBar(tab: Tab): void {
+    const app = tab.app;
+    if (!app || !app.container) return;
+    app.menuClose?.();
+    app.menuClose = null;
+    app.menuBarEl?.remove();
+    app.menuBarEl = null;
+    applyMenuLayout(tab);
+    if (!app.menu.length) return;
+
+    const container = app.container;
     const doc = container.ownerDocument;
-    return new Promise<boolean>((resolve) => {
-      const backdrop = doc.createElement('div');
-      Object.assign(backdrop.style, {
+    const bar = doc.createElement('div');
+    bar.className = 'h5-app-ui h5-app-menubar';
+    bar.setAttribute('role', 'menubar');
+    Object.assign(bar.style, {
+      position: 'absolute',
+      top: '0',
+      left: '0',
+      right: '0',
+      height: `${MENU_BAR_HEIGHT}px`,
+      zIndex: '20',
+      display: 'flex',
+      alignItems: 'center',
+      gap: '2px',
+      padding: '0 4px',
+      background: '#20242c',
+      color: '#e6edf3',
+      borderBottom: '1px solid #30363d',
+      font: '12px/1 system-ui, sans-serif',
+      boxSizing: 'border-box',
+      userSelect: 'none',
+    });
+
+    let activeTopBtn: HTMLButtonElement | null = null;
+    let activeBackdrop: HTMLElement | null = null;
+    let activePanels: HTMLElement[] = [];
+
+    const closePopup = (): void => {
+      for (const p of activePanels) p.remove();
+      activePanels = [];
+      activeBackdrop?.remove();
+      activeBackdrop = null;
+      if (activeTopBtn) {
+        activeTopBtn.style.background = 'transparent';
+        activeTopBtn.setAttribute('aria-expanded', 'false');
+        activeTopBtn = null;
+      }
+      doc.removeEventListener('keydown', onEsc, true);
+    };
+
+    const onEsc = (ev: KeyboardEvent): void => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closePopup();
+      }
+    };
+
+    const buildPanel = (items: AppMenuItem[], left: number, top: number, depth: number): HTMLElement => {
+      const panel = doc.createElement('div');
+      panel.className = 'h5-app-ui h5-app-menu-popup';
+      panel.setAttribute('role', 'menu');
+      Object.assign(panel.style, {
         position: 'absolute',
-        inset: '0',
-        zIndex: '9999',
-        display: 'grid',
-        placeItems: 'center',
-        background: 'rgba(0,0,0,0.45)',
-        font: '13px/1.4 system-ui, sans-serif',
-      });
-      const box = doc.createElement('div');
-      Object.assign(box.style, {
-        minWidth: '240px',
-        maxWidth: '380px',
-        padding: '16px',
-        borderRadius: '8px',
+        left: `${Math.max(2, left)}px`,
+        top: `${top}px`,
+        minWidth: '150px',
+        maxWidth: '280px',
+        padding: '4px 0',
         background: '#1e222a',
         color: '#e6edf3',
-        border: '1px solid #30363d',
-        boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
+        border: '1px solid #363c46',
+        borderRadius: '6px',
+        boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+        font: '12px/1.35 system-ui, sans-serif',
+        zIndex: String(9992 + depth),
+        userSelect: 'none',
       });
-      const h = doc.createElement('div');
-      h.textContent = title || 'Confirm';
-      Object.assign(h.style, { fontWeight: '600', marginBottom: '8px' });
-      const p = doc.createElement('div');
-      p.textContent = message;
-      Object.assign(p.style, { marginBottom: '14px', whiteSpace: 'pre-wrap' });
-      const row = doc.createElement('div');
-      Object.assign(row.style, { display: 'flex', justifyContent: 'flex-end', gap: '8px' });
-      const mk = (text: string, primary: boolean): HTMLButtonElement => {
-        const b = doc.createElement('button');
-        b.type = 'button';
-        b.textContent = text;
-        Object.assign(b.style, {
+
+      const closeDeeper = (): void => {
+        while (activePanels.length > depth + 1) activePanels.pop()?.remove();
+      };
+
+      for (const item of items) {
+        if (item.type === 'separator') {
+          const hr = doc.createElement('div');
+          hr.setAttribute('role', 'separator');
+          Object.assign(hr.style, { height: '1px', margin: '4px 8px', background: '#30363d' });
+          panel.append(hr);
+          continue;
+        }
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'h5-app-ui';
+        btn.setAttribute('role', 'menuitem');
+        btn.disabled = Boolean(item.disabled);
+        Object.assign(btn.style, {
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '12px',
+          width: '100%',
           padding: '5px 12px',
-          borderRadius: '5px',
-          border: primary ? '0' : '1px solid #484f58',
-          background: primary ? '#2f81f7' : 'transparent',
-          color: '#fff',
-          cursor: 'pointer',
+          border: '0',
+          background: 'transparent',
+          color: item.disabled ? '#6e7681' : '#e6edf3',
+          cursor: item.disabled ? 'default' : 'pointer',
+          textAlign: 'left',
           font: 'inherit',
+          whiteSpace: 'nowrap',
         });
-        return b;
+        const label = doc.createElement('span');
+        label.textContent = item.title;
+        btn.append(label);
+
+        if (item.type === 'submenu') {
+          btn.setAttribute('aria-haspopup', 'menu');
+          const arrow = doc.createElement('span');
+          arrow.textContent = '▸';
+          arrow.style.opacity = '0.7';
+          btn.append(arrow);
+          const openSub = (): void => {
+            if (item.disabled) return;
+            closeDeeper();
+            const subLeft = panel.offsetLeft + panel.offsetWidth - 2;
+            const subTop = panel.offsetTop + btn.offsetTop - 4;
+            const subPanel = buildPanel(item.items, subLeft, subTop, depth + 1);
+            activePanels.push(subPanel);
+            container.append(subPanel);
+            if (subPanel.offsetLeft + subPanel.offsetWidth > container.clientWidth - 2) {
+              subPanel.style.left = `${Math.max(2, panel.offsetLeft - subPanel.offsetWidth + 2)}px`;
+            }
+          };
+          btn.addEventListener('pointerenter', () => {
+            if (!item.disabled) {
+              btn.style.background = '#2f81f7';
+              openSub();
+            }
+          });
+          btn.addEventListener('pointerleave', () => {
+            btn.style.background = 'transparent';
+          });
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            openSub();
+          });
+        } else {
+          btn.dataset.menuId = item.id;
+          btn.addEventListener('pointerenter', () => {
+            closeDeeper();
+            if (!item.disabled) btn.style.background = '#2f81f7';
+          });
+          btn.addEventListener('pointerleave', () => {
+            btn.style.background = 'transparent';
+          });
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            if (item.disabled) return;
+            closePopup();
+            emitAppEvent(app.session, 'app.menuClicked', { uid: app.uid, id: item.id });
+          });
+        }
+        panel.append(btn);
+      }
+      return panel;
+    };
+
+    const openTopMenu = (btn: HTMLButtonElement, items: AppMenuItem[]): void => {
+      if (activeTopBtn === btn) {
+        closePopup();
+        return;
+      }
+      closePopup();
+      const backdrop = doc.createElement('div');
+      backdrop.className = 'h5-app-ui';
+      Object.assign(backdrop.style, {
+        position: 'absolute',
+        inset: `${MENU_BAR_HEIGHT}px 0 0 0`,
+        zIndex: '9990',
+        background: 'transparent',
+      });
+      backdrop.addEventListener('pointerdown', (ev) => {
+        ev.stopPropagation();
+        closePopup();
+      });
+      activeBackdrop = backdrop;
+      activeTopBtn = btn;
+      btn.style.background = '#2f81f7';
+      btn.setAttribute('aria-expanded', 'true');
+      const panel = buildPanel(items, btn.offsetLeft, MENU_BAR_HEIGHT, 0);
+      activePanels = [panel];
+      container.append(backdrop, panel);
+      doc.addEventListener('keydown', onEsc, true);
+    };
+
+    for (const item of app.menu) {
+      if (item.type === 'separator') {
+        const sep = doc.createElement('div');
+        sep.setAttribute('role', 'separator');
+        Object.assign(sep.style, { width: '1px', height: '14px', margin: '0 4px', background: '#363c46' });
+        bar.append(sep);
+        continue;
+      }
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'h5-app-ui';
+      btn.setAttribute('role', 'menuitem');
+      btn.textContent = item.title;
+      btn.disabled = Boolean(item.disabled);
+      Object.assign(btn.style, {
+        height: '20px',
+        padding: '0 8px',
+        border: '0',
+        borderRadius: '4px',
+        background: 'transparent',
+        color: item.disabled ? '#6e7681' : '#e6edf3',
+        cursor: item.disabled ? 'default' : 'pointer',
+        font: 'inherit',
+        whiteSpace: 'nowrap',
+      });
+      if (item.type === 'submenu') {
+        btn.setAttribute('aria-haspopup', 'menu');
+        btn.setAttribute('aria-expanded', 'false');
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (!item.disabled) openTopMenu(btn, item.items);
+        });
+        btn.addEventListener('pointerenter', () => {
+          if (activeTopBtn && activeTopBtn !== btn && !item.disabled) openTopMenu(btn, item.items);
+          else if (!activeTopBtn && !item.disabled) btn.style.background = '#2b313c';
+        });
+        btn.addEventListener('pointerleave', () => {
+          if (activeTopBtn !== btn) btn.style.background = 'transparent';
+        });
+      } else {
+        btn.dataset.menuId = item.id;
+        btn.addEventListener('pointerenter', () => {
+          if (!item.disabled) btn.style.background = '#2b313c';
+        });
+        btn.addEventListener('pointerleave', () => {
+          btn.style.background = 'transparent';
+        });
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (item.disabled) return;
+          closePopup();
+          emitAppEvent(app.session, 'app.menuClicked', { uid: app.uid, id: item.id });
+        });
+      }
+      bar.append(btn);
+    }
+
+    app.menuBarEl = bar;
+    app.menuClose = closePopup;
+    container.append(bar);
+  }
+
+  function mountAppDialog(dlg: AppDialogState, el: HTMLElement, sink: AppWindowSink): void {
+    dlg.sink = sink;
+    const doc = el.ownerDocument;
+    const root = doc.createElement('div');
+    root.className = 'h5-app-ui h5-app-dialog';
+    root.setAttribute('role', 'alertdialog');
+    root.setAttribute('aria-modal', 'true');
+    root.setAttribute('aria-label', dlg.title);
+    Object.assign(root.style, {
+      position: 'absolute',
+      inset: '0',
+      display: 'flex',
+      flexDirection: 'column',
+      justifyContent: 'space-between',
+      gap: '14px',
+      padding: '16px',
+      background: '#1e222a',
+      color: '#e6edf3',
+      font: '13px/1.45 system-ui, sans-serif',
+      boxSizing: 'border-box',
+    });
+
+    const body = doc.createElement('div');
+    Object.assign(body.style, { display: 'flex', gap: '12px', alignItems: 'flex-start', flex: '1', minHeight: '0' });
+
+    const badge = doc.createElement('div');
+    const badgeMeta: Record<AppDialogState['kind'], { glyph: string; bg: string }> = {
+      confirm: { glyph: '?', bg: '#2f81f7' },
+      info: { glyph: 'i', bg: '#2f81f7' },
+      warning: { glyph: '!', bg: '#d29922' },
+      error: { glyph: '×', bg: '#f85149' },
+    };
+    const meta = badgeMeta[dlg.kind];
+    badge.textContent = meta.glyph;
+    badge.setAttribute('aria-hidden', 'true');
+    Object.assign(badge.style, {
+      flex: '0 0 28px',
+      width: '28px',
+      height: '28px',
+      borderRadius: '50%',
+      background: meta.bg,
+      color: '#fff',
+      display: 'grid',
+      placeItems: 'center',
+      fontWeight: '700',
+      fontSize: '15px',
+    });
+
+    const msg = doc.createElement('div');
+    msg.textContent = dlg.message;
+    Object.assign(msg.style, { flex: '1', whiteSpace: 'pre-wrap', wordBreak: 'break-word', overflow: 'auto', maxHeight: '100%' });
+    body.append(badge, msg);
+
+    const row = doc.createElement('div');
+    Object.assign(row.style, { display: 'flex', justifyContent: 'flex-end', gap: '8px', flexShrink: '0' });
+
+    const mkBtn = (label: string, primary: boolean, action: 'ok' | 'cancel'): HTMLButtonElement => {
+      const b = doc.createElement('button');
+      b.type = 'button';
+      b.className = 'h5-app-ui';
+      b.textContent = label;
+      b.dataset.dialogAction = action;
+      if (primary) b.dataset.h5Default = '1';
+      Object.assign(b.style, {
+        minWidth: '72px',
+        padding: '6px 14px',
+        borderRadius: '6px',
+        border: primary ? '0' : '1px solid #484f58',
+        background: primary ? '#2f81f7' : '#262b35',
+        color: '#fff',
+        cursor: 'pointer',
+        font: 'inherit',
+      });
+      b.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        dlg.finish(action === 'ok');
+      });
+      return b;
+    };
+
+    const cancelBtn = dlg.kind === 'confirm' ? mkBtn(dlg.cancelLabel, false, 'cancel') : null;
+    const okBtn = mkBtn(dlg.okLabel, true, 'ok');
+    if (cancelBtn) row.append(cancelBtn);
+    row.append(okBtn);
+
+    root.addEventListener('keydown', (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        dlg.finish(false);
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        dlg.finish(ev.target !== cancelBtn);
+      }
+    });
+
+    root.append(body, row);
+    el.append(root);
+    okBtn.focus({ preventScroll: true });
+  }
+
+  async function openAppDialog(
+    session: AppSession,
+    ownerTab: Tab,
+    opts: { kind: AppDialogState['kind']; title: string; message: string; okLabel?: string; cancelLabel?: string },
+  ): Promise<boolean> {
+    if (!env.openAppWindow) throw new AppRpcError('NO_DISPLAY', 'display does not support app windows');
+    const hostTab = `dlg:${nextDialogNum++}`;
+    const title = opts.title || (opts.kind === 'confirm' ? 'Confirm' : opts.kind === 'warning' ? 'Warning' : opts.kind === 'error' ? 'Error' : 'Message');
+    const message = opts.message;
+    const lines = Math.max(1, message.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 44)), 0));
+    const width = 380;
+    const height = Math.min(340, Math.max(148, 108 + lines * 20));
+    const ownerDisplayId = ownerTab.app?.displayId ?? null;
+
+    return await new Promise<boolean>((resolve, reject) => {
+      const dlg: AppDialogState = {
+        hostTab,
+        session,
+        displayId: null,
+        sink: null,
+        kind: opts.kind,
+        title,
+        message,
+        okLabel: opts.okLabel || 'OK',
+        cancelLabel: opts.cancelLabel || 'Cancel',
+        closed: false,
+        finish: (ok: boolean) => {
+          if (dlg.closed) return;
+          dlg.closed = true;
+          pendingDialogs.delete(hostTab);
+          if (dlg.sink) dlg.sink.close();
+          else if (dlg.displayId !== null) void env.closeWindow?.(dlg.displayId).catch(() => {});
+          resolve(ok);
+        },
       };
-      const cancelBtn = mk('Cancel', false);
-      const okBtn = mk('OK', true);
-      const finish = (ok: boolean): void => {
-        backdrop.remove();
-        resolve(ok);
-      };
-      cancelBtn.addEventListener('click', () => finish(false));
-      okBtn.addEventListener('click', () => finish(true));
-      row.append(cancelBtn, okBtn);
-      box.append(h, p, row);
-      backdrop.append(box);
-      container.append(backdrop);
-      okBtn.focus();
+      pendingDialogs.set(hostTab, dlg);
+      void env
+        .openAppWindow!({
+          hostTab,
+          pid: session.pid,
+          pids: session.pids,
+          appId: session.appId,
+          title,
+          width,
+          height,
+          resizable: false,
+          ...(ownerDisplayId !== null ? { owner: ownerDisplayId } : {}),
+          bg: '#1e222a',
+        })
+        .then(
+          (displayId) => {
+            if (dlg.closed) {
+              void env.closeWindow?.(displayId).catch(() => {});
+              return;
+            }
+            dlg.displayId = displayId;
+          },
+          (err) => {
+            pendingDialogs.delete(hostTab);
+            dlg.closed = true;
+            reject(err);
+          },
+        );
     });
   }
 
@@ -1491,33 +2107,59 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       case 'app.getScreens': {
         const info = await env.displayInfo?.().catch(() => null);
         const scale = info?.scale ?? (window.devicePixelRatio || 1);
+        lastDisplayScale = scale;
         const width = info ? Math.round(info.width / scale) : 1280;
         const height = info ? Math.round(info.height / scale) : 800;
         return { screens: [{ x: 0, y: 0, width, height, scale }] };
       }
 
+      case 'app.listWindows': {
+        const list: Record<string, unknown>[] = [];
+        for (const tab of session.windows.values()) {
+          if (tab.closed || !tab.app) continue;
+          const a = tab.app;
+          list.push({
+            uid: a.uid,
+            displayId: a.displayId,
+            title: tab.title,
+            url: tab.url,
+            x: a.x,
+            y: a.y,
+            width: a.width,
+            height: a.height,
+            state: a.state,
+            hidden: a.hidden,
+            focused: a.focused,
+          });
+        }
+        return { windows: list };
+      }
+
       case 'app.createWindow': {
-        if (!env.openAppWindow) throw new Error('EOPNOTSUPP: display does not support app windows');
+        if (!env.openAppWindow) throw new AppRpcError('NO_DISPLAY', 'display does not support app windows');
         const uid = typeof params.uid === 'string' && params.uid ? params.uid : `w${nextWindowId++}`;
-        if (session.windows.has(uid)) throw new Error(`Window uid "${uid}" already exists`);
+        if (session.windows.has(uid)) throw new AppRpcError('EEXIST', `Window uid "${uid}" already exists`);
         const rawUrl = typeof params.url === 'string' && params.url ? params.url : 'about:blank';
         const width = typeof params.width === 'number' && params.width > 0 ? Math.round(params.width) : 800;
         const height = typeof params.height === 'number' && params.height > 0 ? Math.round(params.height) : 600;
         const x = typeof params.x === 'number' && Number.isFinite(params.x) ? Math.round(params.x) : 0;
         const y = typeof params.y === 'number' && Number.isFinite(params.y) ? Math.round(params.y) : 0;
         const title = typeof params.title === 'string' ? params.title : '';
+        const frameless = Boolean(params.frameless);
         const hidden = Boolean(params.hidden);
         const minimized = Boolean(params.minimized);
         const maximized = Boolean(params.maximized);
         const fullscreen = Boolean(params.fullscreen);
         const askClose = Boolean(params.askClose);
+        const menu = normalizeMenu(params.menu);
+        const dragRegion = normalizeDragRegion(params, frameless);
 
         // Enforce embedder web.links gate upfront for box URLs before creating a desktop window.
         const classified = classifyBrowserUrl(rawUrl);
         if (classified.kind === 'box') {
           const check = await env.allowLink(classified.url, classified.port);
           if (!check.allowed) {
-            throw new Error(`EACCES: ${check.reason || 'blocked by embedder web.links policy'}`);
+            throw new AppRpcError('EACCES', check.reason || 'blocked by embedder web.links policy');
           }
         }
 
@@ -1541,6 +2183,12 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
           initialUrl: rawUrl,
           initialNavStarted: false,
           mountWaiters: [],
+          dragRegion,
+          drag: null,
+          menu,
+          menuBarEl: null,
+          menuClose: null,
+          pendingDrop: null,
         };
 
         const tab = await createTab({
@@ -1584,7 +2232,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
             ...(typeof params.x === 'number' && Number.isFinite(params.x) ? { x } : {}),
             ...(typeof params.y === 'number' && Number.isFinite(params.y) ? { y } : {}),
             resizable: params.resizable !== false,
-            decorated: !params.frameless,
+            decorated: !frameless,
             askClose,
             hidden,
             minimized,
@@ -1610,7 +2258,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
             appState.mountWaiters.push(done);
           });
         }
-        if (tab.closed) throw new Error('Window closed during creation');
+        if (tab.closed) throw new AppRpcError('ECLOSED', 'Window closed during creation');
 
         emitAppEvent(session, 'app.shown', {
           uid,
@@ -1620,7 +2268,24 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
           width: appState.width,
           height: appState.height,
         });
-        return { winId: tab.tabId, displayId, x: appState.x, y: appState.y, width: appState.width, height: appState.height };
+        return { uid, winId: tab.tabId, displayId, x: appState.x, y: appState.y, width: appState.width, height: appState.height };
+      }
+
+      case 'app.setMenu': {
+        const tab = appTabOf(session, params.uid);
+        const items = normalizeMenu('items' in params ? params.items : params.menu);
+        tab.app!.menu = items;
+        renderMenuBar(tab);
+        return { ok: true };
+      }
+
+      case 'app.setDragRegion': {
+        const tab = appTabOf(session, params.uid);
+        const cfg = normalizeDragRegion(params, false);
+        tab.app!.dragRegion = cfg;
+        if (!cfg) tab.app!.drag = null;
+        if (tab.port) tab.port.postMessage({ type: 'setDragRegion', config: cfg } satisfies HostToAgent);
+        return { ok: true };
       }
 
       case 'app.loadUrl': {
@@ -1629,7 +2294,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
         const classified = classifyBrowserUrl(rawUrl);
         if (classified.kind === 'box') {
           const check = await env.allowLink(classified.url, classified.port);
-          if (!check.allowed) throw new Error(`EACCES: ${check.reason || 'blocked by embedder web.links policy'}`);
+          if (!check.allowed) throw new AppRpcError('EACCES', check.reason || 'blocked by embedder web.links policy');
         }
         await navigateTabInternal(tab, rawUrl, true);
         return { ok: true };
@@ -1660,10 +2325,9 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       case 'app.addBinding': {
         const tab = appTabOf(session, params.uid);
         const name = String(params.name ?? '');
-        if (name) {
-          tab.bindings.push({ name });
-          if (tab.port) await callAgentCdp(tab, 'Runtime.addBinding', { name });
-        }
+        if (!name) throw new AppRpcError('EINVAL', 'binding name must be non-empty');
+        tab.bindings.push({ name });
+        if (tab.port) await callAgentCdp(tab, 'Runtime.addBinding', { name });
         return { ok: true };
       }
 
@@ -1681,9 +2345,11 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
         const id = tab.app!.displayId;
         const width = Number(params.width);
         const height = Number(params.height);
-        if (id !== null && width > 0 && height > 0) {
+        if (!(width > 0) || !(height > 0)) throw new AppRpcError('EINVAL', 'width and height must be positive numbers');
+        if (id !== null) {
           const info = await env.displayInfo?.().catch(() => null);
           const k = info?.scale ?? 1;
+          lastDisplayScale = k;
           await env.updateWindow?.(id, { width: width * k, height: height * k });
         }
         return { ok: true };
@@ -1694,9 +2360,11 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
         const id = tab.app!.displayId;
         const x = Number(params.x);
         const y = Number(params.y);
-        if (id !== null && Number.isFinite(x) && Number.isFinite(y)) {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) throw new AppRpcError('EINVAL', 'x and y must be finite numbers');
+        if (id !== null) {
           const info = await env.displayInfo?.().catch(() => null);
           const k = info?.scale ?? 1;
+          lastDisplayScale = k;
           await env.updateWindow?.(id, { x: x * k, y: y * k });
         }
         return { ok: true };
@@ -1706,6 +2374,9 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
         const tab = appTabOf(session, params.uid);
         const id = tab.app!.displayId;
         const state = String(params.state ?? 'normal');
+        if (!['normal', 'minimized', 'maximized', 'fullscreen'].includes(state)) {
+          throw new AppRpcError('EINVAL', `invalid window state "${state}"`);
+        }
         if (id !== null) {
           await env.updateWindow?.(id, state === 'minimized' ? { state } : { state, focused: true });
         }
@@ -1761,9 +2432,13 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
 
       case 'app.pickFile': {
         const tab = appTabOf(session, params.uid);
-        if (!env.pickFile) return { cancel: true };
+        if (!env.pickFile) throw new AppRpcError('EOPNOTSUPP', 'desktop file chooser is not available');
+        const kind = params.kind === undefined ? 'open' : params.kind;
+        if (kind !== 'open' && kind !== 'save' && kind !== 'folder') {
+          throw new AppRpcError('EINVAL', `invalid pickFile kind "${String(kind)}"`);
+        }
         const opts: Record<string, unknown> = {
-          kind: params.kind === 'save' || params.kind === 'folder' ? params.kind : 'open',
+          kind,
           ...(typeof params.multiple === 'boolean' ? { multiple: params.multiple } : {}),
           ...(typeof params.title === 'string' && params.title ? { title: params.title } : {}),
           ...(typeof params.acceptLabel === 'string' && params.acceptLabel ? { acceptLabel: params.acceptLabel } : {}),
@@ -1773,18 +2448,46 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
           ...(tab.app!.displayId !== null ? { window: tab.app!.displayId } : {}),
           ...(session.appId ? { app: session.appId } : {}),
         };
-        try {
-          const ans = await env.pickFile(opts);
-          return ans as unknown as Record<string, unknown>;
-        } catch {
-          return { cancel: true };
-        }
+        const ans = await env.pickFile(opts);
+        return ans as unknown as Record<string, unknown>;
       }
 
       case 'app.confirmDialog': {
         const tab = appTabOf(session, params.uid);
-        const ok = await showConfirmOverlay(tab.app!.container, String(params.title ?? ''), String(params.message ?? ''));
+        const ok = await openAppDialog(session, tab, {
+          kind: 'confirm',
+          title: String(params.title ?? ''),
+          message: String(params.message ?? ''),
+          okLabel: typeof params.okLabel === 'string' && params.okLabel ? params.okLabel : 'OK',
+          cancelLabel: typeof params.cancelLabel === 'string' && params.cancelLabel ? params.cancelLabel : 'Cancel',
+        });
         return { ok };
+      }
+
+      case 'app.messageDialog': {
+        const tab = appTabOf(session, params.uid);
+        const rawKind = params.kind === undefined ? 'info' : params.kind;
+        if (rawKind !== 'info' && rawKind !== 'warning' && rawKind !== 'error') {
+          throw new AppRpcError('EINVAL', `invalid messageDialog kind "${String(rawKind)}"`);
+        }
+        await openAppDialog(session, tab, {
+          kind: rawKind,
+          title: String(params.title ?? ''),
+          message: String(params.message ?? ''),
+          okLabel: typeof params.okLabel === 'string' && params.okLabel ? params.okLabel : 'OK',
+        });
+        return { ok: true };
+      }
+
+      case 'app.readClipboard': {
+        const text = await readBoxClipboard();
+        return { text };
+      }
+
+      case 'app.writeClipboard': {
+        if (typeof params.text !== 'string') throw new AppRpcError('EINVAL', 'text must be a string');
+        await writeBoxClipboard(params.text);
+        return { ok: true };
       }
 
       case 'app.capturePage': {
@@ -1794,7 +2497,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       }
 
       default:
-        throw new Error(`Unknown app method "${method}"`);
+        throw new AppRpcError('UNKNOWN_METHOD', `Unknown app method "${method}"`);
     }
   }
 
@@ -1809,11 +2512,28 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       else waiter.resolve(msg.bytes);
       return;
     }
+    if (msg.type === 'mountedDrop') {
+      const waiter = dropWaiters.get(msg.id);
+      if (!waiter) return;
+      dropWaiters.delete(msg.id);
+      if (msg.error || !msg.dir || !msg.paths) waiter.reject(new Error(msg.error || 'failed to mount dropped files'));
+      else waiter.resolve({ dir: msg.dir, paths: msg.paths });
+      return;
+    }
+    if (msg.type === 'clipboard') {
+      const waiter = clipWaiters.get(msg.id);
+      if (!waiter) return;
+      clipWaiters.delete(msg.id);
+      if (msg.error) waiter.reject(new Error(msg.error));
+      else waiter.resolve(typeof msg.text === 'string' ? msg.text : null);
+      return;
+    }
     if (msg.type === 'open') {
       if (!env.boxId()) {
         sendKernel({
           type: 'error',
           session: msg.session,
+          code: 'EOPNOTSUPP',
           message: 'EOPNOTSUPP: portals are not enabled (call box.enablePortals() before launching the browser)',
         });
         return;
@@ -1823,11 +2543,23 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
         sendKernel({
           type: 'error',
           session: msg.session,
+          code: 'EACCES',
           message: `EACCES: ${linkCheck.reason ?? 'opening box pages is not allowed by the embedder'}`,
         });
         return;
       }
       if (msg.mode === 'app') {
+        const ver = msg.protocolVersion === undefined ? APP_PROTOCOL_VERSION : msg.protocolVersion;
+        if (ver !== APP_PROTOCOL_VERSION) {
+          sendKernel({
+            type: 'error',
+            session: msg.session,
+            code: 'UNSUPPORTED_VERSION',
+            message: `Unsupported app protocol version: ${String(ver)} (supported: [${APP_PROTOCOL_VERSION}])`,
+            supportedVersions: [APP_PROTOCOL_VERSION],
+          });
+          return;
+        }
         const appSession: AppSession = {
           id: msg.session,
           pid: msg.pid,
@@ -1837,7 +2569,15 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
           closed: false,
         };
         appSessions.set(msg.session, appSession);
-        sendKernel({ type: 'ready', session: msg.session });
+        sendKernel({
+          type: 'ready',
+          session: msg.session,
+          data: JSON.stringify({
+            type: 'ready',
+            protocolVersion: APP_PROTOCOL_VERSION,
+            capabilities: APP_CAPABILITIES,
+          }),
+        });
         return;
       }
       const parsed = parseChromeArgs(msg.argv);
@@ -1876,6 +2616,9 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       if (appSession) {
         appSession.closed = true;
         appSessions.delete(msg.session);
+        for (const dlg of [...pendingDialogs.values()]) {
+          if (dlg.session === appSession) dlg.finish(false);
+        }
         for (const tab of [...appSession.windows.values()]) closeTabInternal(tab, false);
         return;
       }
@@ -1896,15 +2639,22 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
         } catch {
           return;
         }
+        if (!req || typeof req !== 'object') return;
         const id = req.id;
         const method = req.method;
-        if (typeof method !== 'string') return;
+        if (typeof method !== 'string' || !method) {
+          if (typeof id === 'number') {
+            sendApp(appSession, { id, error: { code: 'EINVAL', message: 'missing method' } });
+          }
+          return;
+        }
+        const params = req.params && typeof req.params === 'object' ? req.params : {};
         try {
-          const result = await dispatchApp(appSession, method, req.params ?? {});
+          const result = await dispatchApp(appSession, method, params);
           if (typeof id === 'number') sendApp(appSession, { id, result });
         } catch (err) {
           if (typeof id === 'number') {
-            sendApp(appSession, { id, error: { message: String((err as Error)?.message ?? err) } });
+            sendApp(appSession, { id, error: appErrorOf(err) });
           }
         }
         return;
@@ -2039,6 +2789,12 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     },
 
     attachAppWindow(tabId: string, displayId: number, el: HTMLElement, sink: AppWindowSink): HTMLIFrameElement | null {
+      const dlg = pendingDialogs.get(tabId);
+      if (dlg) {
+        dlg.displayId = displayId;
+        mountAppDialog(dlg, el, sink);
+        return null;
+      }
       const tab = tabsById.get(tabId);
       if (!tab || tab.closed || !tab.app) return null;
       const app = tab.app;
@@ -2047,6 +2803,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       app.container = el;
       appTabsByDisplayId.set(displayId, tab);
       if (tab.iframe.parentElement !== el) el.append(tab.iframe);
+      if (app.menu.length) renderMenuBar(tab);
       if (app.pendingTitle !== null) {
         sink.setTitle(app.pendingTitle);
         app.pendingTitle = null;
@@ -2088,8 +2845,19 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     },
 
     detachAppWindow(tabId: string): void {
+      const dlg = pendingDialogs.get(tabId);
+      if (dlg) {
+        dlg.sink = null;
+        dlg.finish(false);
+        return;
+      }
       const tab = tabsById.get(tabId);
       if (tab && !tab.closed) closeTabInternal(tab, true);
+    },
+
+    dropOnAppWindow(tabId: string, files: DroppedEntry[], x: number, y: number): void {
+      const tab = tabsById.get(tabId);
+      if (tab && !tab.closed && tab.app) handleAppDrop(tab, files, x, y, true);
     },
 
     requestCloseAppWindow(displayId: number): void {
@@ -2113,6 +2881,11 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
       }
+      for (const dlg of [...pendingDialogs.values()]) {
+        dlg.sink = null;
+        dlg.finish(false);
+      }
+      pendingDialogs.clear();
       for (const tab of [...tabsById.values()]) closeTabInternal(tab);
       for (const s of sessions.values()) s.closed = true;
       sessions.clear();
@@ -2121,6 +2894,10 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       appTabsByDisplayId.clear();
       for (const [, w] of fileWaiters) w.reject(new Error('browser host closed'));
       fileWaiters.clear();
+      for (const [, w] of dropWaiters) w.reject(new Error('browser host closed'));
+      dropWaiters.clear();
+      for (const [, w] of clipWaiters) w.reject(new Error('browser host closed'));
+      clipWaiters.clear();
       hiddenHost?.remove();
       hiddenHost = null;
       kernelPort?.close();

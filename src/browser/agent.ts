@@ -13,10 +13,12 @@ import {
   type CaptureScript,
   type CaptureSettings,
 } from '../portal/protocol.ts';
+import type { AppDragRegion } from '../shared/browser.ts';
 import {
   AGENT_ATTACH,
   AGENT_GLOBAL,
   AGENT_HELLO,
+  collectDroppedFiles,
   type AgentAttachMessage,
   type AgentHelloMessage,
   type AgentScriptMeta,
@@ -1486,6 +1488,204 @@ function startAgent(): void {
     }
   }
 
+  // --- App-window drag regions and file drop capture -------------------------
+
+  let dragRegion: AppDragRegion | null = null;
+  let suppressDropCapture = false;
+  const NO_DRAG_SEL = 'a,button,input,select,textarea,option,summary,label,[contenteditable]:not([contenteditable="false"]),[role="button"],[role="textbox"],.pywebview-no-drag,[data-no-drag]';
+
+  function isDragTarget(rawTarget: EventTarget | null): boolean {
+    if (!dragRegion) return false;
+    const el = rawTarget instanceof Element ? rawTarget : rawTarget instanceof Node ? rawTarget.parentElement : null;
+    if (!el) return false;
+    if (el.closest('.pywebview-no-drag,[data-no-drag]')) return false;
+    const sel = dragRegion.selector;
+    if (sel) {
+      let matched = false;
+      try {
+        matched = dragRegion.directOnly ? el.matches(sel) : Boolean(el.closest(sel));
+      } catch {
+        matched = false;
+      }
+      if (matched) {
+        if (dragRegion.directOnly) return true;
+        // Allow interactive controls (e.g. close/minimize buttons) nested inside a custom title bar.
+        const inter = el.closest(NO_DRAG_SEL);
+        if (!inter) return true;
+        try {
+          if (inter.matches(sel)) return true;
+        } catch {
+          // ignore
+        }
+        return false;
+      }
+    }
+    if (dragRegion.easyDrag) {
+      return !el.closest(NO_DRAG_SEL);
+    }
+    return false;
+  }
+
+  let dragState: {
+    pointerId: number;
+    target: Element | null;
+    startScreenX: number;
+    startScreenY: number;
+    startClientX: number;
+    startClientY: number;
+    active: boolean;
+    prevSelect: string;
+  } | null = null;
+
+  function endAppDrag(): void {
+    if (!dragState) return;
+    const st = dragState;
+    dragState = null;
+    if (st.active) {
+      document.documentElement.style.userSelect = st.prevSelect;
+      try {
+        st.target?.releasePointerCapture?.(st.pointerId);
+      } catch {
+        // ignore
+      }
+      sendToHost({ type: 'appDragEnd' });
+    }
+  }
+
+  function installAppInteractions(): void {
+    if (!meta.auto) return;
+    window.addEventListener(
+      'pointerdown',
+      (ev: PointerEvent) => {
+        if (ev.button !== 0 || !ev.isPrimary || !dragRegion) return;
+        if (!isDragTarget(ev.target)) return;
+        const target = ev.target instanceof Element ? ev.target : null;
+        dragState = {
+          pointerId: ev.pointerId,
+          target,
+          startScreenX: ev.screenX,
+          startScreenY: ev.screenY,
+          startClientX: ev.clientX,
+          startClientY: ev.clientY,
+          active: false,
+          prevSelect: document.documentElement.style.userSelect,
+        };
+      },
+      true,
+    );
+    window.addEventListener(
+      'pointermove',
+      (ev: PointerEvent) => {
+        if (!dragState || ev.pointerId !== dragState.pointerId) return;
+        if ((ev.buttons & 1) === 0) {
+          endAppDrag();
+          return;
+        }
+        const fallback =
+          dragState.startScreenX === 0 &&
+          dragState.startScreenY === 0 &&
+          ev.screenX === 0 &&
+          ev.screenY === 0 &&
+          (ev.clientX !== dragState.startClientX || ev.clientY !== dragState.startClientY);
+        const dx = fallback ? ev.clientX - dragState.startClientX : ev.screenX - dragState.startScreenX;
+        const dy = fallback ? ev.clientY - dragState.startClientY : ev.screenY - dragState.startScreenY;
+        if (!dragState.active) {
+          if (Math.hypot(dx, dy) < 3) return;
+          dragState.active = true;
+          document.documentElement.style.userSelect = 'none';
+          try {
+            window.getSelection()?.removeAllRanges();
+          } catch {
+            // ignore
+          }
+          try {
+            dragState.target?.setPointerCapture?.(dragState.pointerId);
+          } catch {
+            // ignore
+          }
+          sendToHost({ type: 'appDragStart', screenX: dragState.startScreenX, screenY: dragState.startScreenY });
+        }
+        sendToHost({ type: 'appDragMove', dx, dy });
+      },
+      true,
+    );
+    window.addEventListener('pointerup', (ev: PointerEvent) => {
+      if (dragState && ev.pointerId === dragState.pointerId) endAppDrag();
+    }, true);
+    window.addEventListener('pointercancel', (ev: PointerEvent) => {
+      if (dragState && ev.pointerId === dragState.pointerId) endAppDrag();
+    }, true);
+    window.addEventListener('blur', () => endAppDrag());
+
+    const hasFiles = (dt: DataTransfer | null): boolean => {
+      if (!dt) return false;
+      if (dt.files && dt.files.length > 0) return true;
+      return Array.from(dt.types ?? []).includes('Files');
+    };
+    window.addEventListener('dragenter', (ev: DragEvent) => {
+      if (!ev.defaultPrevented && hasFiles(ev.dataTransfer)) ev.preventDefault();
+    });
+    window.addEventListener('dragover', (ev: DragEvent) => {
+      if (!ev.defaultPrevented && hasFiles(ev.dataTransfer)) {
+        ev.preventDefault();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+      }
+    });
+    // Capture-phase drop forwards files to Page Host BEFORE page bubble listeners (e.g. pywebview's
+    // FilesDropped bridge call) run, eliminating any race between path mounting and JS drop handlers.
+    window.addEventListener(
+      'drop',
+      (ev: DragEvent) => {
+        if (suppressDropCapture) return;
+        const collected = collectDroppedFiles(ev.dataTransfer);
+        if (!collected) return;
+        const x = Math.round(ev.clientX);
+        const y = Math.round(ev.clientY);
+        if (Array.isArray(collected)) {
+          sendToHost({ type: 'appDrop', files: collected, x, y });
+        } else {
+          void collected.then((files) => {
+            if (files.length) sendToHost({ type: 'appDrop', files, x, y });
+          });
+        }
+      },
+      true,
+    );
+    window.addEventListener('drop', (ev: DragEvent) => {
+      if (!ev.defaultPrevented && hasFiles(ev.dataTransfer)) ev.preventDefault();
+    });
+  }
+
+  function dispatchSyntheticDrop(names: { name: string; type: string; size: number }[], x: number, y: number): void {
+    const dt = new DataTransfer();
+    for (const f of names) {
+      try {
+        dt.items.add(new File([new Uint8Array(0)], f.name, { type: f.type || 'application/octet-stream' }));
+      } catch {
+        // ignore
+      }
+    }
+    const target = document.elementFromPoint(x, y) ?? document.body ?? document.documentElement;
+    if (!target) return;
+    let ev: DragEvent;
+    try {
+      ev = new DragEvent('drop', { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: dt });
+    } catch {
+      ev = new Event('drop', { bubbles: true, cancelable: true }) as DragEvent;
+      try {
+        Object.defineProperty(ev, 'dataTransfer', { value: dt });
+      } catch {
+        // ignore
+      }
+    }
+    suppressDropCapture = true;
+    try {
+      target.dispatchEvent(ev);
+    } finally {
+      suppressDropCapture = false;
+    }
+  }
+
   // --- Host message handling -------------------------------------------------
 
   function applyInitScripts(scripts: InitScriptSpec[]): void {
@@ -1508,6 +1708,7 @@ function startAgent(): void {
     nextContextOffset = 1;
     initScripts = msg.initScripts;
     savedBindings = msg.bindings.slice();
+    if (msg.dragRegion !== undefined) dragRegion = msg.dragRegion;
     attached = true;
 
     const defCtx = createContext(baseContextId, '', true);
@@ -1557,6 +1758,15 @@ function startAgent(): void {
     if (msg.type === 'setInitScripts') {
       initScripts = msg.initScripts;
       for (const ch of children.values()) ch.onMsg(msg);
+      return;
+    }
+    if (msg.type === 'setDragRegion') {
+      dragRegion = msg.config;
+      if (!dragRegion) endAppDrag();
+      return;
+    }
+    if (msg.type === 'syntheticDrop') {
+      dispatchSyntheticDrop(msg.names, msg.x, msg.y);
       return;
     }
     if (msg.type === 'captureRgba') {
@@ -1655,6 +1865,7 @@ function startAgent(): void {
   }
 
   if (window.parent && window.parent !== window) {
+    installAppInteractions();
     const ch = new MessageChannel();
     port = ch.port1;
     port.onmessage = (ev: MessageEvent) => handleHostMessage(ev.data as HostToAgent | AgentAttachMessage);
