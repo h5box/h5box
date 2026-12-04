@@ -4,15 +4,8 @@
 // transferred via window.parent.postMessage, so it works across DIP / site
 // isolation without requiring direct DOM access from the host page.
 
-import {
-  AGENT_ATTRIBUTE,
-  CAPTURE_GLOBAL,
-  CAPTURE_VERSION,
-  PORTAL_PREFIX,
-  type CaptureReply,
-  type CaptureScript,
-  type CaptureSettings,
-} from '../portal/protocol.ts';
+import { AGENT_ATTRIBUTE, CAPTURE_GLOBAL, CAPTURE_VERSION, PORTAL_PREFIX } from '../portal/const.ts';
+import type { CaptureReply, CaptureScript, CaptureSettings } from '../portal/protocol.ts';
 import type { AppDragRegion } from '../shared/browser.ts';
 import {
   AGENT_ATTACH,

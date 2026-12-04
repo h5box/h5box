@@ -349,16 +349,17 @@ w.show();
 
 | 产物 | `main`（`dd6c189`） | 第 1 段后 | 第 2 段后 | 第 3 段后（`npm run build`） | 上限 / 说明 |
 | --- | --: | --: | --: | --: | --- |
-| `dist/h5box.js` | — | — | 39 418 B | **39 418 B**（raw 108 800 B） | 首屏 **0 B 增长** |
+| `dist/h5box.js` | — | — | 39 418 B | **39 423 B**（raw 108 808 B） | 首屏基本不变（+5 B gz） |
 | `dist/display.js` | 46 893 B（测构建 47 179 B） | 46 895 B（测构建 46 868 B） | 47 083 B（测构建 47 054 B） | **47 188 B（测构建 46 944 B）** | ≤ 47 300 B（测构建比第 2 段小 110 B，**余量 356 B**） |
 | `dist/display.png.js` | —（原在 `display.js` 内） | 870 B（raw 1 597 B） | 1 274 B | **1 274 B**（raw 2 429 B） | 仅首次 `capture()`/`screenshot()` 按需载入 |
 | `dist/desktop.js` | 27 211 B（测构建 27 436 B） | 27 761 B（测构建 27 736 B） | 27 761 B | **27 761 B（测构建 27 736 B）** | ≤ 28 000 B（首屏 **0 B 增长**，余量 264 B） |
 | `dist/screen.js` | — | 12 496 B（raw 34 737 B） | 12 570 B | **12 570 B**（raw 35 093 B） | 首屏 **0 B 增长** |
 | `dist/shell.js` | — | — | 3 148 B | **3 148 B**（raw 7 960 B） | 首屏 **0 B 增长** |
-| `dist/webwin.js` | — | — | 3 347 B | **4 219 B**（raw 9 929 B） | 按需载入（含未聚焦窗口拖入与对话框焦点路由） |
-| `dist/browser.host.js` | 新增（按需） | 10 285 B（raw 28 550 B） | 13 566 B | **18 323 B**（raw 54 533 B） | 按需载入（含 App Protocol v1、菜单栏与真模态框） |
+| `dist/webwin.js` | — | — | 3 347 B | **4 220 B**（raw 9 929 B） | 按需载入（含未聚焦窗口拖入与对话框焦点路由） |
+| `dist/browser.host.js` | 新增（按需） | 10 285 B（raw 28 550 B） | 13 566 B | **17 616 B**（raw 53 437 B） | 按需载入（抽离 `portal/tab.ts` 与 `portal/const.ts`，不再重复打入 `portal/client.ts`） |
 | `dist/desktop.browser.js` | 新增（按需） | 3 662 B（raw 9 448 B） | 3 662 B | **3 662 B**（raw 9 448 B） | 不用浏览器时 0 B 载入 |
-| `dist/portal.agent.js` | 新增（按需） | 10 023 B（raw 28 384 B） | 10 111 B | **11 645 B**（raw 33 432 B） | 仅注入浏览器/自动化/应用标签页（含拖动区与拖入捕获） |
+| `dist/portal.agent.js` | 新增（按需） | 10 023 B（raw 28 384 B） | 10 111 B | **11 624 B**（raw 33 385 B） | 仅注入浏览器/自动化/应用标签页（含拖动区与拖入捕获） |
+| `h5box-dist-0.8.0.tar.gz` | — | — | — | **4 185 451 B** | ≤ 4 MiB（`4 194 304 B`，余量 **8 853 B**，`pack-dist.test.ts` 通过） |
 | `userland/bin/toolbox.wasm` | 85 295 B raw | 91 650 B raw | 105 397 B raw | **105 413 B raw**（34 674 B `gzip -9`） | 第 3 段 `h5box-webapp` 握手带 `protocolVersion: 1`；`clang-20` 可复现编出 |
 
 - **`display.js` 体积拆解**：相对主干 `dd6c189`（测构建 136 557 B raw / 47 179 B gz-9），第 1 段将 PNG 编码器拆进 `dist/display.png.js` 降至 46 868 B；第 2 段将截图裁剪/缩放一并移进 `dist/display.png.js` 保持在 47 054 B；第 3 段在 `openAppWeb` 支持 `owner` 模态归属的同时抽取与 `pick()` 共用的 `modalOwner()` / `centerOver()` 并合并 `refresh()` 的 `modal` 序列化，使测构建进一步降至 **46 944 B**（距 47 300 B 上限留出 **356 B** 余量）。

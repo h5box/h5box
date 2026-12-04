@@ -6,8 +6,9 @@
 // Desktop Browser App (src/display/browser.ts).
 
 import type { PickAnswer } from '../display/pick.ts';
-import { registerBrowserTab, type BrowserTabRegistration } from '../portal/client.ts';
-import { PORTAL_PREFIX, type PortalNetEvent } from '../portal/protocol.ts';
+import { PORTAL_PREFIX } from '../portal/const.ts';
+import type { PortalNetEvent } from '../portal/protocol.ts';
+import { registerBrowserTab, type BrowserTabRegistration } from '../portal/tab.ts';
 import {
   APP_CAPABILITIES,
   APP_PROTOCOL_VERSION,

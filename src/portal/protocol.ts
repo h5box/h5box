@@ -14,8 +14,28 @@
 // MessagePort asks the worker which policy it adds (a Policy on the port);
 // once activated, it tells every window the same (a Policy).
 
-/** URL path prefix of portals: /__portal__/<box id>/<port>/<path>. */
-export const PORTAL_PREFIX = '/__portal__/';
+import {
+  AGENT_ATTRIBUTE,
+  BROWSER_TAB_REGISTER,
+  CAPTURE_GLOBAL,
+  CAPTURE_MARK,
+  CAPTURE_MARKED,
+  CAPTURE_REQUEST,
+  CAPTURE_VERSION,
+  PORTAL_PREFIX,
+} from './const.ts';
+
+export {
+  AGENT_ATTRIBUTE,
+  BROWSER_TAB_REGISTER,
+  CAPTURE_GLOBAL,
+  CAPTURE_MARK,
+  CAPTURE_MARKED,
+  CAPTURE_REQUEST,
+  CAPTURE_VERSION,
+  PORTAL_PREFIX,
+};
+
 export const OWNER_QUERY = 'h5box-portal';
 export const CONNECT_REQUEST = 'h5box-portal-connect';
 /** Attribute of the script element that installs the WebSocket shim: the portal's name (portalName()). */
@@ -24,10 +44,6 @@ export const SHIM_ATTRIBUTE = 'data-h5box-portal';
 export const ROUTE_ATTRIBUTE = 'data-h5box-route';
 /** Script loaded only in browser/automation tabs (dist/portal.agent.js), next to portal.sw.js. */
 export const AGENT_SCRIPT = 'portal.agent.js';
-/** Attribute on the injected portal.agent.js tag carrying tab metadata JSON. */
-export const AGENT_ATTRIBUTE = 'data-h5box-agent';
-/** Message type to register/unregister a browser or automation tab with the portal service worker. */
-export const BROWSER_TAB_REGISTER = 'h5box-portal-browser-tab';
 
 /**
  * What a portal of a box serves: a server's port. Its name is "<box id>/<port>": its address below PORTAL_PREFIX, the
@@ -176,15 +192,9 @@ export interface Policy {
 //
 // Only the service worker hands a document a request: only pages of its origin can message it.
 
-export const CAPTURE_MARK = 'h5box-portal-capture-mark';
-export const CAPTURE_MARKED = 'h5box-portal-capture-marked';
-export const CAPTURE_REQUEST = 'h5box-portal-capture';
 export const CAPTURE_QUERY = 'h5box-portal-capture-query';
 /** The script that draws a document (dist/portal.capture.js), next to portal.sw.js. */
 export const CAPTURE_SCRIPT = 'portal.capture.js';
-/** Where portal.capture.js leaves what it gives (Symbol.for), and the version of it that the shim of this build takes. */
-export const CAPTURE_GLOBAL = 'h5box-portal-capture';
-export const CAPTURE_VERSION = 1;
 /** The image types a capture is encoded as. */
 export const CAPTURE_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
 export type CaptureType = (typeof CAPTURE_TYPES)[number];
