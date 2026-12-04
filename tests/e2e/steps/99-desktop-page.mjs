@@ -126,6 +126,33 @@ export default async function ({ page, step, assert, root, browserName }) {
       assert.match(await e.evaluate(() => window.h5box.readFile('/root/Desktop/Welcome.txt', 'utf-8')), /^Welcome to h5box\n/);
     });
 
+    await step("desktop page: the desktop's browser opens a page the box serves where the browser keeps it apart (DIP), else says why", async () => {
+      const b = await open();
+      await b.goto(at(server, '?lang=zh'));
+      await ready(b);
+      await b.evaluate(async () => {
+        await window.h5box.createDirectory('/srv/hello', { recursive: true });
+        await window.h5box.writeFile('/srv/hello/index.html', '<!doctype html><meta charset="utf-8"><title>盒里的网页</title><p>你好');
+        window.h5box.run('/bin/toolbox', ['httpd', '-p', '8000', '/srv/hello']);
+      });
+      await hasIcon(b, '浏览器');
+      const icon = (await b.evaluate(look)).icons.find((i) => i.name === '浏览器');
+      await b.mouse.dblclick(icon.x, icon.y);
+      await until(b, 'the browser window', () => document.querySelector('#screen > div').shadowRoot.querySelector('.br .br-url'), undefined, 30_000);
+      await b.evaluate(() => document.querySelector('#screen > div').shadowRoot.querySelector('.br .br-url').focus());
+      await b.keyboard.type('http://localhost:8000/');
+      await b.keyboard.press('Enter');
+      // Chromium honours the portals' Document-Isolation-Policy; Firefox and WebKit do not, and the page says so instead.
+      if (browserName === 'chromium') {
+        await until(b, 'the page in the browser', () => document.querySelector('#screen > div').shadowRoot.querySelector('.br .br-tab-t')?.textContent === '盒里的网页', undefined, 30_000);
+        assert.equal((await b.evaluate(look)).notice, null);
+      } else {
+        await until(b, 'the notice', () => /没法把盒里的网页和本页隔开/.test(document.getElementById('notice')?.hidden === false ? document.getElementById('notice').textContent : ''), undefined, 30_000);
+        const title = await b.evaluate(() => document.querySelector('#screen > div').shadowRoot.querySelector('.br .br-tab-t')?.textContent);
+        assert.notEqual(title, '盒里的网页');
+      }
+    });
+
     await step('desktop page: the home folder kept across a reload, the deleted welcome file not put back', async () => {
       await p.evaluate(async () => {
         await window.h5box.writeFile('/root/Desktop/kept.txt', 'still here\n');

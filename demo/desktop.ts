@@ -1,6 +1,6 @@
 // The desktop page (demo/index.html, the site's front page): a box that opens as a computer. The home folder (/root, with the desktop) is a
 // volume in this page's IndexedDB; the rest of the system starts afresh each time (docs/volumes.md). Only the public
-// API: boot(), box.mount(), box.display.enable(), apps() and attach(el, { desktop }).
+// API: boot(), box.enablePortals(), box.mount(), box.display.enable(), apps() and attach(el, { desktop, web }).
 //
 // ?lang=zh|en (default: the browser's language); #reset at the end of the address (or ?reset=1) asks, always, then empties
 // the home folder; ?net=, ?relay=, ?fetch=, &proxy=, &dns= as on the developer view (network.ts).
@@ -51,6 +51,7 @@ const WORDS = {
     storeFailed: '存储出错：之后的改动只在这一次的内存里，刷新或关掉页面就没了。点一下关掉这条提示。',
     notKept: '这台电脑已在另一个标签页里开着：这里的改动不会保存。点一下关掉这条提示。',
     notKeptOther: '这个浏览器不让保存文件：这里的改动刷新后就没了。点一下关掉这条提示。',
+    shared: '这个浏览器没法把盒里的网页和本页隔开，所以不打开它们。请用新版的 Chrome 或 Edge。点一下关掉这条提示。',
     welcomeName: '欢迎.txt',
     welcome: (app: (id: string) => string | undefined) => [
       '欢迎使用 h5box',
@@ -102,6 +103,7 @@ const WORDS = {
     storeFailed: 'Storage failed: what you change from now on is only in memory: gone after a reload. Click to dismiss.',
     notKept: 'This computer is already open in another tab: what you change here is not kept. Click to dismiss.',
     notKeptOther: 'This browser does not let the site keep files: what you change here is gone after a reload. Click to dismiss.',
+    shared: "This browser cannot keep the box's web pages apart from this page, so they do not open. Use a recent Chrome or Edge. Click to dismiss.",
     welcomeName: 'Welcome.txt',
     welcome: (app: (id: string) => string | undefined) => [
       'Welcome to h5box',
@@ -320,6 +322,38 @@ function notice(text: string): () => void {
   return () => void (notices === mine && (n.hidden = true));
 }
 
+/**
+ * Whether this browser keeps the box's pages apart from this page, whose origin they share without a frame: the
+ * portals' documents carry a Document-Isolation-Policy (docs/browser.md), which only some browsers honour. A portal
+ * address nothing listens on still answers with a document of the box (its error); reaching that document from here
+ * means they are not kept apart. Asked once, when the first page of the box is to open.
+ */
+function keptApart(box: H5Box): Promise<boolean> {
+  const url = box.portalUrl?.(1);
+  if (!url) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const probe = document.createElement('iframe');
+    probe.hidden = true;
+    const done = (apart: boolean): void => {
+      clearTimeout(late);
+      probe.remove();
+      resolve(apart);
+    };
+    const late = setTimeout(() => done(false), 10_000);
+    probe.onload = () => {
+      let reached: boolean;
+      try {
+        reached = probe.contentDocument !== null;
+      } catch {
+        reached = false;
+      }
+      done(!reached);
+    };
+    probe.src = url;
+    document.body.append(probe);
+  });
+}
+
 /** The welcome file, on the desktop of a new home folder (the image's tour for the terminal page left out). */
 async function welcome(box: H5Box, apps: AppInfo[]): Promise<void> {
   for (const file of ['/root/README.txt', '/root/demo.sh']) await box.remove(file).catch(() => {});
@@ -383,6 +417,11 @@ async function main(): Promise<void> {
   });
   // For the browser's console (and tests), as on the developer view.
   Object.assign(window, { h5box: box });
+  // The desktop's browser and the box's application windows show the box's own pages through portals (docs/browser.md);
+  // registered while the home folder and the desktop are got ready, waited for before the desktop is drawn.
+  const portals = box
+    .enablePortals({ serviceWorkerUrl: new URL('../portal.sw.js', import.meta.url) })
+    .catch((err: unknown) => console.warn('portals are unavailable:', err));
 
   step(1);
   let kept = true;
@@ -403,7 +442,15 @@ async function main(): Promise<void> {
   step(3);
   if (fresh) await welcome(box, apps);
 
-  await box.display.attach(el('screen'), { desktop: { lang } });
+  await portals;
+  // The box's pages (the desktop's browser, its programs' windows) open only where this browser keeps them apart from this page.
+  let apart: Promise<boolean> | null = null;
+  const links = async (): Promise<boolean> => {
+    const yes = await (apart ??= keptApart(box));
+    if (!yes) notice(T.shared);
+    return yes;
+  };
+  await box.display.attach(el('screen'), { desktop: { lang }, web: { links } });
   // The desktop lists the applications as it is attached, then draws: once this list is back, so is the desktop's.
   await box.display.apps({ lang });
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));

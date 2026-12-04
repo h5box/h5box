@@ -1671,7 +1671,7 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
 ## 演示站的桌面页
 
 站点的首页 `demo/index.html`（`/`）与 `demo/desktop.ts`（构建成 `demo/dist/computer.js`：`desktop.js` 这个名字是显示的桌面模式的）：打开就是一台电脑；原来的终端加面板的页面是开发者视图 `demo/dev.html`（`/dev.html`，页眉的 desktop 链接回到这里）。
-它也是给嵌入方看的范例，只用公开接口：`boot()`、`box.mount()`、`box.display.enable()`、`apps()`、`attach(el, { desktop })`。
+它也是给嵌入方看的范例，只用公开接口：`boot()`、`box.enablePortals()`、`box.mount()`、`box.display.enable()`、`apps()`、`attach(el, { desktop, web })`。
 
 - **启动画面**：深色底、名字与一条按步骤走的进度（启动系统、打开文件、准备桌面、画桌面；只有步骤，没有百分比：镜像与程序按需下载，
   页面量不到总量）。`attach()` 之后再要一次 `apps()`（桌面接上时自己要的那次先回来）、等两帧，桌面已画出，画面淡出。
@@ -1701,16 +1701,21 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
 - **欢迎文件**：新的主文件夹（启动时还没有 `~/Desktop`）在登记复制完 `/etc/skel/Desktop` 之后放 `欢迎.txt`（英文 `Welcome.txt`），
   双击由记事本打开；只放这一次，删了不再放。写到的程序名取 `apps()` 里的名字，镜像里没有那个程序就不写那一行。
   同时去掉镜像给开发者视图的终端放在 `/root` 的 `README.txt`、`demo.sh`（新主文件夹里只有桌面）。
+- **盒里的网页**（12-05 用户定：只在隔得开的浏览器里开）：启动时与挂卷并行 `enablePortals()`（注册 `portal.sw.js`），接桌面前等它；
+  页面模式下盒里的网页与本页同源，`web.links` 第一次被问时探一次：用 `box.portalUrl(1)`（没人监听，Portal 照样回一页带 DIP 的错误页）
+  开一个隐藏 iframe，碰得到它的文档就是没隔开。隔得开（Chromium）才放行桌面的浏览器、网页窗口与应用窗口；隔不开（Firefox、WebKit）
+  一律不开，顶上提示条说“请用新版的 Chrome 或 Edge”。探的那一下 Chromium 控制台有一行 502。
 - **地址参数**：`?lang=zh|en`（默认 `navigator.language`）、`#reset`（或 `?reset=1`）；网络的 `?net=`、`?relay=`、`?fetch=`、`&proxy=`、`&dns=` 与开发者视图
   同一份解析（`demo/network.ts`；桌面上没有分享按钮，`relay` 只让盒里的开发服务器认中继的域名）。
 - **部署**：要 COOP `same-origin` 与 COEP `require-corp` 两个响应头（`scripts/serve.mjs` 照发）；`demo/` 整个目录一起上（页面、`dist/`、
-  `desktop.h5img`；`portal.sw.js` 在根上，桌面页不注册它），程序包解在 `demo/apps/` 后再构建。
+  `desktop.h5img`；`portal.sw.js` 在根上，两个页面都注册它），程序包解在 `demo/apps/` 后再构建。
 - **测试**：`tests/e2e/steps/99-desktop-page.mjs`（Chromium、Firefox）：画出、系统图标、欢迎文件与记事本（中英）、刷新后还在、删了不再放、
   `?reset=1` 的两种回答、带 `?net=` 的地址加 `#reset`（启动时与开着时，地址逐字不变）、`#reset=yes`／`#reset=1` 也先问、
   另一个标签页开着时不删（等时说“正在检查…”）并再试一次、
   写完立即刷新被拦与存好后不拦、没存的记事本也拦（Playwright 的 `dialog`）、注入 `QuotaExceededError` 时的提示条与收起、
   1024×600 与 1920×1080 量任务栏与显示的输出、缺隔离头（没有重试）、`kernel.worker.js` 与 `screen.js` 下载失败与 404 的两种说法（404 没有重试）、
-  每行不短于最长一行的四分之一、Worker 抛出没有消息的错误不当成没下载下来、重试；
+  每行不短于最长一行的四分之一、Worker 抛出没有消息的错误不当成没下载下来、重试；双击“浏览器”在地址栏打开盒里 `toolbox httpd` 的页面
+  （Chromium 打开，Firefox 不开并出提示条）；
   有程序包时核对桌面上的终端与文字处理。打印冷启动与再次打开的耗时、字节。
 - **启动时的请求**（11-30，Chromium 158，本机回环，每个请求晚答 D ms 当一个往返，[status.md](status.md)“嵌入方启动成本”）：`boot({ preload: 'desktop' })`（`demo/desktop.ts`）与
   `<head>` 里把 `screen.js`、`shell.js`、`desktop.js` 写成 `<script type="module" async src>`（`demo/index.html`；不用 `modulepreload`：WebKit 里没下成的预载重载也救不回）让整条链是：页面 → `computer.js` 与这三个脚本 → `kernel.worker.js`、
