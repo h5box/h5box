@@ -3227,6 +3227,10 @@ export class Display implements ClientHost {
       changed: () => {
         this.appsWatcher?.();
         toPage({ type: 'apps' });
+        // A link in ~/Desktop to an entry that came or went (the registry watches the applications directories) is listed
+        // otherwise now (its targetType, kernel/page-files.ts), though no name in ~/Desktop changed: the desktop leaves out
+        // one that leads nowhere (files/model.ts onDesk).
+        if (this.watchedDirs.has(DESKTOP)) toPage({ type: 'files', dirs: [DESKTOP] });
         // The windows' applications may be others now.
         this.refresh();
       },

@@ -11,7 +11,7 @@
 import type { BrowserHostApi } from '../browser/host.ts';
 import type { AppIcon, AppInfo } from './apps.ts';
 import { FOLDER, NO_ICON } from './files/icons.ts';
-import type { Item, Listing } from './files/model.ts';
+import { onDesk, type Item, type Listing } from './files/model.ts';
 import { createFileShell, FILES_STYLE } from './files/shell.ts';
 import { cellsOf, keyOf, SPOTS, SPOTS_MAX, spotsOf, type Spots } from './files/spots.ts';
 import type { FileWindow } from './files/window.ts';
@@ -390,7 +390,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     if (!spots) return;
     // Once drawn, whatever ~/Desktop is (there may be none); at most PRELOAD_MS on: a page kept busy (three at once on four cores) may have no idle time for long.
     if (!preload) preload = idle(() => load().catch(() => {}), { timeout: PRELOAD_MS } as never) as number;
-    const listed = listing?.state === 'ready' ? fs.items(listing) : [];
+    const listed = listing?.state === 'ready' ? fs.items(listing).filter(onDesk) : [];
     // A file of ~/Desktop by another name, the same thing (renamed: here, in a file window, by a program): its cell goes with it.
     const now = new Map(listed.map((i) => [`${i.entry!.dev}:${i.entry!.ino}`, keyOf(i)]));
     for (const [id, k] of now) {

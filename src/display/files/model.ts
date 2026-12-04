@@ -86,6 +86,13 @@ export function itemsOf(l: Listing, apps: ReadonlyMap<string, AppInfo>, hidden =
 }
 
 /**
+ * Whether the desktop shows item `i` of ~/Desktop: not a launcher whose desktop entry is gone, a link named *.desktop
+ * that leads nowhere (/etc/skel/Desktop's, once the image has its program no more), which a file window still lists.
+ * The display has ~/Desktop listed again when the applications change (an entry that comes back, its launcher with it).
+ */
+export const onDesk = (i: Item): boolean => i.entry?.targetType !== 'missing' || !i.path.endsWith('.desktop');
+
+/**
  * `items` in order: system icons and places first (as given; by another column or the other way round, places by it too), then directories, then the rest, each group by what `by` says of each
  * item (numbers, or words as `collator` orders them), from the largest with `desc`; by name (numbers in it by value)
  * without `by`, and from A on where `by` does not tell two apart.

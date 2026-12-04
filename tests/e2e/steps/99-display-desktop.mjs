@@ -3,7 +3,9 @@
 // that quits at once): the launchers of ~/Desktop (from /etc/skel) drawn with their icons and localized names; a double
 // click on foot starts it, a taskbar button with its icon comes for its window, "starting" shows meanwhile; the
 // launcher (the task manager first) opens by click and by keyboard and starts sdl3-demo; the desktop's icons by keyboard; a launch that quits
-// says so; buttons with roles and names; at devicePixelRatio 2 the icons are drawn at twice the pixels. Without
+// says so; buttons with roles and names; at devicePixelRatio 2 the icons are drawn at twice the pixels; a launcher whose
+// entry is gone (a link of /etc/skel/Desktop's that leads nowhere) is not drawn, a file window lists it, and it is drawn
+// again once its entry is back. Without
 // desktop, attach() is as before: no desktop.js, the panel as it was. In a frame on another origin the same, the
 // desktop in the frame's document (Playwright's Firefox delivers no input into a cross-origin iframe: there the
 // embedder's launch() stands in for the double click). Then the numbers: attach() to the desktop drawn, double click to
@@ -69,6 +71,8 @@ function look() {
     toast: root.querySelector('.toast:not([hidden])')?.textContent ?? null,
     focus: active ? `${active.tagName.toLowerCase()}.${active.className}:${active.getAttribute('role') ?? ''}:${active.textContent}` : null,
     frameLabels: [...root.querySelectorAll('.frame button')].map((b) => b.getAttribute('aria-label')),
+    // What the file windows list.
+    files: [...root.querySelectorAll('.fwin .fv .icon')].map((b) => b.textContent),
     // What markup.desktop's name would make, were it taken as markup: its <b>bold</b> and its <img src=x>, wherever
     // they would be (the shell draws <b> of its own: the tray's mark, a menu's strong entry).
     markup: [...root.querySelectorAll('b, img')].filter((e) => e.textContent === 'bold' || e.getAttribute('src') === 'x').length,
@@ -446,6 +450,26 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await until(p, false, (x) => x.menu && !x.menu.hidden, 'the launcher open');
         await shot(p, 'page-dpr2-launcher');
       }
+      await p.evaluate(() => window.box.shutdown());
+    });
+
+    await step('desktop: a launcher whose entry is gone (a link that leads nowhere) is not drawn, a file window lists it; drawn again with its entry', async () => {
+      const p = await open({ viewport: { width: 1000, height: 700 } });
+      await start(p, false, { desktop: { lang: 'en' } });
+      const names = (x) => x.icons.map((i) => i.name);
+      await until(p, false, (x) => names(x).includes('SDL3 Demo'), 'the desktop drawn');
+      // Another link that leads nowhere, not named as a launcher: a file on the desktop, as before.
+      await p.evaluate(() => window.box.exec('ln -s /nowhere /root/Desktop/elsewhere'));
+      await until(p, false, (x) => names(x).includes('elsewhere'), 'the other link drawn');
+      // The program's entry goes (as in an image without it); the home's link to it stays, leading nowhere: nothing of it is drawn
+      // (the display has the desktop list ~/Desktop again, though no name in it changed).
+      await p.evaluate(() => window.box.exec('mv /usr/share/applications/sdl3-demo.desktop /tmp/'));
+      const s = await until(p, false, (x) => !names(x).some((n) => /SDL3 Demo|sdl3-demo/.test(n)), 'the launcher gone');
+      assert.ok(names(s).includes('elsewhere'), JSON.stringify(names(s)));
+      await p.evaluate(() => window.box.display.openFiles('/root/Desktop'));
+      await until(p, false, (x) => x.files.some((n) => n.includes('sdl3-demo.desktop')) && x.files.some((n) => n.includes('elsewhere')), 'the link in a file window on ~/Desktop');
+      await p.evaluate(() => window.box.exec('mv /tmp/sdl3-demo.desktop /usr/share/applications/'));
+      await until(p, false, (x) => names(x).includes('SDL3 Demo'), 'the launcher drawn again');
       await p.evaluate(() => window.box.shutdown());
     });
 

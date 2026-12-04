@@ -1,15 +1,22 @@
 // The box's applications (docs/desktop.md) under Node, headless: box.display.apps(), icon(), launch(), onApps() over
 // desktop entries in a real box; windows that know their application (by the launched process, by app_id); a
 // launch that quits before its window; the desktop of a new home from /etc/skel, on a volume mounted before or after
-// enable(), and a launcher deleted staying deleted in the next box; the image's entries and icons (mkrootfs's
-// desktopEntries); foot's, WordCraft's and GridCraft's entries and icons (h5box's own), in the program package.
+// enable(), a launcher deleted staying deleted in the next box, and one whose entry is gone (off the desktop, in a file
+// window, back with its entry); the image's entries and icons (mkrootfs's desktopEntries); foot's, WordCraft's and
+// GridCraft's entries and icons (h5box's own), in the program package.
 
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { boxFiles } from '../../src/display/files/client.ts';
+import { itemsOf, onDesk, type Listing } from '../../src/display/files/model.ts';
+import type { ToPage } from '../../src/display/screen.ts';
+import { displayCall } from '../../src/kernel/display.ts';
+import { dropStorage } from '../../src/kernel/service.ts';
 import { bootH5Box, hostDirVolumeStore, type AppInfo, type H5Box, type WindowInfo } from '../../src/node/index.ts';
+import { restarting } from '../../src/shared/errno.ts';
 import { WAYLAND_CLIENT_PY } from './display-cases.ts';
 import { APPS_DIR, hasApp, rootfsImage } from './helpers.ts';
 import { cachedRootfsImage } from './image-cache.ts';
@@ -216,6 +223,62 @@ describe('the desktop of a home on a volume', { skip: !hasApp('busybox') && 'nee
     assert.equal(made.exitCode, 0, made.stderr);
     await until('the launcher', async () => (await launchers(d)).length > 0);
     assert.deepEqual(await launchers(d), ['/root/Desktop/one.desktop']);
+  });
+
+  it("a launcher whose entry is gone (a default's link that leads nowhere) is not on the desktop, a file window lists it; it is back with its entry", async () => {
+    const { box, kernel } = bootH5Box();
+    boxes.push(box);
+    await box.mountImage(image);
+    await box.mount('/root', volume('v3'));
+    await box.display.enable();
+    // A page of the test's own attached as a desktop, showing ~/Desktop: the display's calls as the screen makes them for its views.
+    const call = (op: string, ...args: unknown[]): Promise<unknown> => Promise.resolve(restarting(() => displayCall(kernel, op, args, () => {}, dropStorage(kernel))));
+    const page = new MessageChannel();
+    const painter = new MessageChannel();
+    const told: ToPage[] = [];
+    page.port1.onmessage = (ev) => told.push(ev.data as ToPage);
+    painter.port1.onmessage = () => {};
+    try {
+      await call('attach', { page: page.port2, painter: painter.port2, width: 800, height: 600, scale: 1, visible: true, shell: { title: 30, border: 5, panel: 40 }, clipboard: false, desktop: true, lang: 'en' });
+      await call('watchFiles', ['/root/Desktop']);
+      const files = boxFiles((op, ...args) => call(op, ...args));
+      /** ~/Desktop as a file window lists it and as the desktop shows it (files/model.ts): its paths, a launcher's as its application's id. */
+      const look = async (): Promise<{ window: string[]; desk: string[] }> => {
+        const apps = await box.display.apps();
+        const l: Listing = { path: '/root/Desktop', entries: await files.list('/root/Desktop'), state: 'ready', truncated: false, dev: -1 };
+        const items = itemsOf(l, new Map(apps.map((a) => [a.file, a])));
+        const paths = (list: typeof items): string[] => list.map((i) => (i.app ? `app ${i.app.id}` : i.path)).sort();
+        return { window: paths(items), desk: paths(items.filter(onDesk)) };
+      };
+      /** Word, after the first `from` messages, that the applications changed and then that ~/Desktop is to be listed again. */
+      const heard = (from: number): boolean => {
+        const at = told.findIndex((m, i) => i >= from && m.type === 'apps');
+        return at >= 0 && told.slice(at).some((m) => m.type === 'files' && m.dirs.includes('/root/Desktop'));
+      };
+      await until('the defaults', async () => (await launchers(box)).length === 2);
+      // Another link that leads nowhere, not named as a launcher: a file on the desktop as before.
+      assert.equal((await box.exec('ln -s /nowhere /root/Desktop/elsewhere')).exitCode, 0);
+      const all = ['/root/Desktop/elsewhere', 'app /root/Desktop/one.desktop', 'app /root/Desktop/two.desktop'];
+      assert.deepEqual(await look(), { window: all, desk: all });
+      // The program goes (as an image without it): its entry with it; the home's link stays, leading nowhere.
+      let from = told.length;
+      assert.equal((await box.exec('rm /usr/share/applications/two.desktop')).exitCode, 0);
+      // The registry's watch saw it: the page hears to list ~/Desktop again, though no name in it changed.
+      await until('word that ~/Desktop is to be listed again', async () => heard(from));
+      const off = await look();
+      assert.deepEqual(off, { window: ['/root/Desktop/elsewhere', '/root/Desktop/two.desktop', 'app /root/Desktop/one.desktop'], desk: ['/root/Desktop/elsewhere', 'app /root/Desktop/one.desktop'] });
+      const link = (await files.list('/root/Desktop')).find((e) => e.name === 'two.desktop');
+      assert.deepEqual([link?.type, link?.targetType], ['symlink', 'missing']);
+      // It comes back: the launcher is on the desktop again.
+      from = told.length;
+      await box.writeFile('/usr/share/applications/two.desktop', entry({ Name: 'Two', Exec: 'true' }));
+      await until('word that ~/Desktop is to be listed again', async () => heard(from));
+      assert.deepEqual(await look(), { window: all, desk: all });
+    } finally {
+      await call('detach').catch(() => {});
+      page.port1.close();
+      painter.port1.close();
+    }
   });
 });
 
