@@ -238,6 +238,8 @@ v0.8.0 这一轮的备查：
   核对名字：放一个只答一句话的任务（名字不对时 `err.log` 列出可用的）。临时调大 `parallel` 放探针之前，先把排着的任务改名成
   `.task.hold`：探针一退出，排着的会顶上来（12-05 第四条兼容道因此提前起跑过一次，撤回后换编号重排）。
   要编 C/Rust 的重活同时最多放 2 个（吃多核的构建本来就排队，磁盘只剩约 50 GB）；兼容道只跑测试、一棵约 2 GB，不算在内，总数由 `parallel` 管。
+- **云端对话**（12-05 07:10 开，高档模型、思考强度次高一档）：[tasks/posix-spawn.md](tasks/posix-spawn.md) 的第 1 段，分支 `task/posix-spawn`，
+  报告与提问照 README 放在分支上。它是主会话开的子会话（标签 `posix-spawn`），做完不一定回信：隔两小时左右看一次分支与会话状态。
 - **交回待审**（12-05 06:48 退出 0）：`13-craft-onebin-product`（12-05 下发）：办公程序合一做成正式功能，任务书 [tasks/craft-onebin-product.md](tasks/craft-onebin-product.md)
   （用户 12-05 05:38 定；控制通道按主会话的建议走按进程号的 Unix 套接字）。结果在分支 `task/craft-onebin-product` 与工作站 `w59-onebin/`。
 - **在跑与排队的兼容道**（12-05 下发；用户定大改不做、体积与性能优先，规矩、目录与分支见 [tasks/README.md](tasks/README.md)“兼容道”）：
