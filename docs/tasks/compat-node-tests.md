@@ -1,11 +1,12 @@
 # 任务书：Node 自带的测试集对着盒里的 Node 跑，按模块分道补缺口
 
-> 2026-11-27 写，交给接手的人独立完成（不连工作站），可几个人各领一条道同时做。全部做完，主会话把各道结果并进
-> [architecture.md](../architecture.md)“Node.js（原型）”的证据表与 [status.md](../status.md)，删掉这份任务书与 `docs/compat/node-*.md`。
+> 2026-11-27 写；12-05 起余下的 data 道交用户电脑上的 agent，共用的规矩、环境与分支见 [README.md](README.md)“兼容道”
+> （大改不做，体积与性能优先）。全部做完，主会话把各道结果并进 [architecture.md](../architecture.md)“Node.js（原型）”的证据表与
+> [status.md](../status.md)，删掉这份任务书与 `docs/compat/node-*.md`。
 
 ## 背景
 
-- 项目所有者 11-27 定：先做兼容与稳定。接手的会话没有 C/Rust 工具链，只改 TypeScript 一侧（`src/nodejs`、`src/kernel` 等）。
+- 项目所有者 11-27 定：先做兼容与稳定。接手的只改 TypeScript 一侧（`src/nodejs`、`src/kernel` 等），不重编 C/Rust。
 - 已做过（不重做）：`tools/nodejs/run-node-tests.mjs` 跑 v26.13.1（盒里 Node 的版本）的 `test/parallel`；architecture.md 记了
   18 个领域约 80%（1904 个），另有 crypto、tls、https、zlib、wasi、dns、http2、dgram、sqlite 的数与失败原因。
 - 没做的：数是几轮前的；默认领域外的（process、os、assert、async-hooks、whatwg、blob 等，以 `ls test/parallel` 为准）
@@ -15,17 +16,15 @@
 
 AGENTS.md、`src/nodejs/AGENTS.md`、architecture.md“Node.js（原型）”、运行器的文件头、[testing.md](../testing.md) 的“命令”与“怎样加测试”。
 
-## 环境（全新云端容器）
+## 环境
 
-1. `npm install`；v0.6.0 release 的程序包放仓库根目录，照 README 解开：
-   `tar -xzf h5box-apps-0.6.0.tar.gz -C demo --strip-components=1 h5box-apps-0.6.0/apps`。
-2. `node tools/nodejs/fetch-fixtures.mjs`（夹具）；`npm run build:node`（按本树编 `node.jsexe`，嵌程序包的原生库）；`npm run build`；
-   盒里试 `node bin/h5box.mjs --rootfs demo/rootfs.h5img --js-executables sh`（出网加 `--net direct`）。
-3. `node tools/nodejs/run-node-tests.mjs --areas fs,path --json <盒外>.json`（另有 `--filter`、`--verbose`、`SHOW_STDERR=1`）；
-   集成单文件 `node --test --test-concurrency=1 tests/integration/nodejs-zlib.test.ts`；单元
-   `node --import ./src/lite/just-bash-register.ts --test tests/unit/<名>.test.ts`；`npm run typecheck`。
-4. 合入前 `npm run regress -- --plan` 看计划、`npm run regress`（affected，按改动挑），不跑 `full`；有 Playwright 与无头 Chromium
-   时它连 `e2e:chromium` 一起跑，单步 `STEP_FILES=50-nodejs.mjs npm run test:e2e`。Firefox 由主会话跑。
+共用的几步（克隆、程序包、`npm run build:node`、盒里出网、回归）见 README“兼容道”。本道另要：
+
+1. `node tools/nodejs/fetch-fixtures.mjs`（夹具）。
+2. `node tools/nodejs/run-node-tests.mjs --areas stream,zlib,crypto,webcrypto,buffer,string-decoder,blob --json <盒外>.json`
+   （另有 `--filter`、`--verbose`、`SHOW_STDERR=1`；测试取自 `build:node` 下载的同版本源码包）。
+3. 集成单文件 `node --test --test-concurrency=1 tests/integration/nodejs-zlib.test.ts`；单元
+   `node --import ./src/lite/just-bash-register.ts --test tests/unit/<名>.test.ts`；`npm run typecheck`。浏览器里的步骤（`50-nodejs.mjs` 等）经 `regress.sh` 跑。
 
 ## 道（互不相交，一人一道）
 
@@ -59,16 +58,16 @@ misc 道交出来的（明细见 [compat/node-misc.md](../compat/node-misc.md) �
 ## 不做与并行的规矩
 
 - 不做：不改 Node 的 `lib/`；不重编 C 程序、原生库、程序包；不碰别的道的领域。
-- 每道一个从最新 main 开的分支（如 `compat/node-<道>`），合入前 rebase 到最新 main 再跑 `npm run regress`。
+- 分支、交之前的 rebase 与回归见 README“兼容道”。
 - 结果只写 `docs/compat/node-<道>.md`：前后的通过/失败/跳过、分类计数、剩下的每条缺口一行（测试名、原因、归哪类）。
-- 回归测试放该模块已有的 `tests/integration/nodejs-<模块>.test.ts`，没有就新建，不往 `nodejs.test.ts` 里堆；两道要改同一个
-  内核文件时，那处改动单独一个提交并在回报里写明，由主会话排先后。
+- 回归测试放该模块已有的 `tests/integration/nodejs-<模块>.test.ts`，没有就新建，不往 `nodejs.test.ts` 里堆。
 
 ## 验收与交付
 
-- 本道前后的数与分类表；每个修复有回归测试，`npm run regress` 全绿；C 侧问题清单（现象、盒里的复现命令、判断）。
+- 本道前后的数与分类表；每个修复有回归测试、记了 dist 字节的增减（动到热路径的另记前后的中位数），回归全绿；
+  C 侧问题清单（现象、盒里的复现命令、判断）；要大改、没做的清单（现象、根因、要改哪里、估计多大）。
 - **提交**：格式照 CLAUDE.md（中文 `type:简短说明`，下面每行 `- 描述`），结果文档与每类修复分开提交。**回报**：前后通过率；
-  修了什么、各救回几个测试；交回的 C 侧问题；没查清的与偶发的。
+  修了什么、各救回几个测试、dist 各增减多少；交回的 C 侧问题与要大改的；慢的一类与倍数；没查清的与偶发的。
 
 ## 规矩
 

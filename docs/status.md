@@ -455,8 +455,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   首屏的代码挪进按需脚本；第二批里通知区、文件拖进程序窗口发版后再议（“设置”项目所有者 11-30 定先不加）。
 - 以后统一考虑 `desktop_input` 的 `type` 的语义（11-28 定，现在不做）：`\t`、`\n` 这类控制字符算什么；用临时键表打任意
   文字，顺带去掉“只收键盘的程序打不了中文”的限制。
-- 方向（项目所有者 11-27 定）：先做兼容与稳定。三份任务书交 Gemini 的云端会话（可同时开多个；不连工作站，只改 TypeScript 一侧，
-  查出要重编 C 的问题交回主会话）：Node 自带的测试集（[tasks/compat-node-tests.md](tasks/compat-node-tests.md)，五条道）、真实的 npm 负载
+- 方向（项目所有者 11-27 定）：先做兼容与稳定。三份任务书交别的 agent 分道做（只改 TypeScript 一侧，查出要重编 C 的问题
+  交回主会话；余下五条道 12-05 交用户电脑上的 agent，大改不做、体积与性能优先，[tasks/README.md](tasks/README.md)“兼容道”）：Node 自带的测试集（[tasks/compat-node-tests.md](tasks/compat-node-tests.md)，五条道）、真实的 npm 负载
   （[tasks/compat-npm-workloads.md](tasks/compat-npm-workloads.md)，四条道）、CPython 自带的测试集
   （[tasks/compat-python-tests.md](tasks/compat-python-tests.md)，四条道）；盒内 C 编译器的探索已做完（见下文编译器一条）。要工具链的活由主会话派子代理或另开会话在工作站做。
   Node 测试集的 fs 道做完（11-27，分支 `compat/node-fs`）：fs、path、readline、url 的 `.js` 277/39/15 → 302/14/15（过/败/跳过，96%），

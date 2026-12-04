@@ -1,11 +1,12 @@
 # 任务书：真实的 npm 负载在盒里跑一遍，记矩阵、补缺口、留回归
 
-> 2026-11-27 写，交给接手的人独立完成（不连工作站），可几个人各领一条道同时做。做完主会话把矩阵并进 [compat.md](../compat.md)
+> 2026-11-27 写；12-05 起余下的 web、data 两道交用户电脑上的 agent，一道一个任务，共用的规矩、环境与分支见
+> [README.md](README.md)“兼容道”（大改不做，体积与性能优先）。做完主会话把矩阵并进 [compat.md](../compat.md)
 > 新的一章、各包状态并进 [node-addons.md](../node-addons.md) 与 [status.md](../status.md)，删掉任务书与 `docs/compat/npm-*.md`。
 
 ## 背景
 
-- 项目所有者 11-27 定：先做兼容与稳定。接手的会话没有 C/Rust 工具链，只改 TypeScript 一侧（`src/nodejs`、`src/kernel`、替身表）。
+- 项目所有者 11-27 定：先做兼容与稳定。接手的只改 TypeScript 一侧（`src/nodejs`、`src/kernel`、替身表），不重编 C/Rust。
 - 已验过、不重做（architecture.md“Node.js（原型）”的真实程序、node-addons.md、node-sqlite.md）：npm 从真实 registry 装、Express、
   tsc（TS 7 由 TS 6 代跑）、create-vite 的七个模板与 Vite 5–8、vitest（forks/threads，happy-dom、jsdom）、模板里的 ESLint、
   svelte-check、prettier、terser、Rollup 与 esbuild 的 Wasm 版、tsx、tsup、Tailwind 4、Next.js 16（webpack 一路）、sharp 的基本用法、
@@ -17,16 +18,14 @@
 AGENTS.md、`src/nodejs/AGENTS.md`（替身、原生插件）、node-addons.md、architecture.md 的“原生依赖的替身”、
 `tests/integration/node-apps.ts` 与 `tools/nodejs/fetch-fixtures.mjs` 的文件头、[testing.md](../testing.md)“怎样加测试”。
 
-## 环境（全新云端容器）
+## 环境
 
-1. `npm install`；v0.6.0 release 的程序包放仓库根目录，照 README 解开：
-   `tar -xzf h5box-apps-0.6.0.tar.gz -C demo --strip-components=1 h5box-apps-0.6.0/apps`。
-2. `node tools/nodejs/fetch-fixtures.mjs`；`npm run build:node`（按本树编 `node.jsexe`）；`npm run build`；盒里试
-   `node bin/h5box.mjs --rootfs demo/rootfs.h5img --js-executables --net direct sh`（容器出网的 TLS 被代理重签时加
-   `--net-allow-private`，把代理的 CA 证书所在目录 `--copy` 进盒，盒里设 `NODE_EXTRA_CA_CERTS`）。
-3. 集成单文件 `node --test --test-concurrency=1 tests/integration/nodejs-frontend.test.ts`；`npm run typecheck`；合入前
-   `npm run regress -- --plan`、`npm run regress`（affected），不跑 `full`。有 Playwright 与无头 Chromium 时浏览器一道随之跑，
-   单步 `STEP_FILES=60-vite.mjs npm run test:e2e`；Firefox 由主会话跑。
+共用的几步（克隆、程序包、`npm run build:node`、盒里出网、回归）见 README“兼容道”。本道另要：
+
+1. `node tools/nodejs/fetch-fixtures.mjs`；盒里 `node bin/h5box.mjs --rootfs demo/rootfs.h5img --js-executables --net direct --net-allow-private sh`。
+2. 原生对照用 README 里的 Node v22（盒里是 v26），只因版本不同的差别在矩阵里注明。
+3. 集成单文件 `node --test --test-concurrency=1 tests/integration/nodejs-frontend.test.ts`；`npm run typecheck`；
+   浏览器里的步骤（`60-vite.mjs` 等）经 `regress.sh` 跑。
 
 ## 道（互不相交，一人一道）
 
@@ -51,14 +50,15 @@ AGENTS.md、`src/nodejs/AGENTS.md`（替身、原生插件）、node-addons.md�
 ## 不做与并行的规矩
 
 - 不做：不重编 C 程序、原生库、程序包；不碰别的道的项目；自动测试不连真实 registry。
-- 每道一个从最新 main 开的分支（如 `compat/npm-<道>`），合入前 rebase 到最新 main 再跑 `npm run regress`。
-- 替身表、`node-apps.ts`、内核文件是共用的：改它们的那处单独一个提交并在回报里写明，由主会话排先后。
+- 分支、交之前的 rebase 与回归、几道改同一处的规矩见 README“兼容道”。
 
 ## 验收与交付
 
-- 矩阵；每个修复有回归测试，`npm run regress` 全绿；C 侧问题清单（现象、盒里的复现命令、判断）。
+- 矩阵；每个修复有回归测试、记了 dist 字节的增减（动到热路径的另记前后的中位数），回归全绿；C 侧问题清单（现象、盒里的复现命令、
+  判断）；要大改、没做的清单（现象、根因、要改哪里、估计多大）。
 - **提交**：格式照 CLAUDE.md（中文 `type:简短说明`，下面每行 `- 描述`），矩阵与每类修复分开提交。**回报**：矩阵的通过数；
-  修了什么、各救回哪些项目；交回的 C 侧问题与“上游只发原生二进制”的清单；没查清的与偶发的。
+  修了什么、各救回哪些项目、dist 各增减多少；交回的 C 侧问题、要大改的与“上游只发原生二进制”的清单；比原生慢得多的步骤与倍数；
+  没查清的与偶发的。
 
 ## 规矩
 

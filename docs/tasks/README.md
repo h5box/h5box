@@ -45,3 +45,37 @@
 
 主会话取分支，审代码，照计划跑回归（`npm run regress -- --plan`），合入；要改的地方回到同一个对话里说。
 合入后任务书、报告、提问三个文件删掉，结论进手册。
+
+## 兼容道（三份 `compat-*.md` 共用，12-05 起）
+
+用户 12-05 定：余下的兼容道交用户电脑上的 agent，一道一个任务；**大改不做，体积与性能优先**。
+
+| 道 | 任务书 | 工作站目录 | 分支（报告、提问照它命名） | 结果文档 |
+| --- | --- | --- | --- | --- |
+| Node data | `compat-node-tests.md` | `w60-node-data` | `task/compat-node-data` | `docs/compat/node-data.md` |
+| npm web | `compat-npm-workloads.md` | `w61-npm-web` | `task/compat-npm-web` | `docs/compat/npm-web.md` |
+| npm data | `compat-npm-workloads.md` | `w62-npm-data` | `task/compat-npm-data` | `docs/compat/npm-data.md` |
+| CPython proc | `compat-python-tests.md` | `w63-py-proc` | `task/compat-python-proc` | `docs/compat/python-proc.md` |
+| CPython rest | `compat-python-tests.md` | `w64-py-rest` | `task/compat-python-rest` | `docs/compat/python-rest.md` |
+
+- **只做小而准的修**：一个根因一处改动，不动结构，不加模块、依赖、对外的接口与选项。要新的子系统、改接口、跨几层才修得了的，
+  写进报告（现象、根因、要改哪里、估计多大），不做；拿不准算不算大改的，也不做、写进报告。可以改 `src/` 下 TypeScript 一侧
+  （内核、运行时、`src/nodejs`、替身表；上面“不许做”里内核那条对兼容道不适用），`tools/release/`、`.github/` 照旧不改。
+- **体积**：`pack-dist.test.ts` 的 4 MiB 上限 12-05 只剩约 3.9 KB，几道合起来很快用完（map 内嵌源码，注释也算字节）。每个修复的提交，
+  报告里记 `npm run build && node scripts/pack-dist.mjs` 打印的字节数改前、改后；同样的效果挑短的写法，注释只写代码看不出的。
+  超了上限照样提交、报告里写明，由主会话按用户对余量的决定处理；不为省字节删别处的注释或改写无关的代码。
+- **性能**：热路径（读写、`poll`、futex、管道、套接字、进程起停，流、crypto、zlib 的绑定）不许变慢。动到它们的，在机器空闲时
+  （`with-lock.mjs --list` 是空的）改前、改后两棵树轮流各跑 5 次盒里同一条命令，报告里记中位数；慢了的不交。超时的、比原生慢 5 倍以上的
+  单列一类，量出倍数；找得到热点又能小改的就做，否则写进报告。超时与计时类的失败，机器空闲时单跑复核再归类。
+- **环境**（工作站上照 `HOST.md` 建克隆，目录与分支照上表；12-05 在工作站上照这几步走通过）：
+  1. `export PATH=$HOME/h5box-toolchain/w11-regress/hnode/bin:$PATH`（Node v22 带 npm，也是“原生对照”用的 Node）；
+     在 WSL 里直接跑的命令一律套 `taskset -c 0-15`（16–23 号线程是 Windows 与演示站的）。
+  2. `npm ci`；`mkdir -p demo/apps && tar -xzf ~/h5box-toolchain/w10/apps-sc2b.tgz -C demo/apps`（现在的默认程序包）；
+     `npm run build:node`（盒里的 Node v26.13.1）；`npm run build`（出 `dist/` 与 `demo/rootfs.h5img`）。一棵约 2 GB。
+  3. 盒里：`node bin/h5box.mjs --rootfs demo/rootfs.h5img sh`；跑 Node 加 `--js-executables`；出网加 `--net direct --net-allow-private`
+     （这台机器的 DNS 回 `198.18.0.0/15` 的替身地址，不加连不上；TLS 不被重签，不用另配证书）。
+  4. 回归不在 WSL 里直接跑（那里没有浏览器），照 [handover.md](../handover.md) 第 5 节用 `w11-regress/regress.sh`：
+     `npm run --silent regress -- --plan --json --since win/main` 出计划，`git archive` 出源码包，两样放进 `w11-regress/upload/`
+     （文件名以自己的目录名开头，用完删），跑计划里的道（Chromium、Firefox 都在里面）；只跑几个文件时派生只含它们的计划。
+- **几道同时跑**：替身表、`node-apps.ts`、内核文件是共用的，改它们的那处单独一个提交、报告里写明，由主会话排先后；不等别的道。
+  交之前照 `HOST.md` 跟上最新的 main（rebase），再跑一轮回归。

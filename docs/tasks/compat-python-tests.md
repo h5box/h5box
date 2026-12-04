@@ -1,31 +1,30 @@
 # 任务书：CPython 自带的测试集在盒里跑一遍，按模块分道归类、补内核缺口
 
-> 2026-11-27 写，交给接手的人独立完成（不连工作站），可几个人各领一条道同时做。做完主会话把各道结果并进
+> 2026-11-27 写；12-05 起余下的 proc、rest 两道交用户电脑上的 agent，一道一个任务，共用的规矩、环境与分支见
+> [README.md](README.md)“兼容道”（大改不做，体积与性能优先）。做完主会话把各道结果并进
 > [compat.md](../compat.md) 新的一章与 [status.md](../status.md) 的 Python 一行，删掉任务书与 `docs/compat/python-*.md`。
 
 ## 背景
 
-- 项目所有者 11-27 定：先做兼容与稳定。接手的会话没有 C/Rust 工具链，只改 TypeScript 一侧（主要是 `src/kernel`）。
+- 项目所有者 11-27 定：先做兼容与稳定。接手的只改 TypeScript 一侧（主要是 `src/kernel`），不重编 C/Rust。
 - 盒里是 CPython 3.14.10（`python3.wasm` 加 `python3-lib.tar.gz`，在程序包里）。跑过的只有零散的：`python.test.ts` 与
   `python-cases.ts`、扩展与 wheel 的测试、几个第三方包自带的测试；CPython 自己的测试集没跑过。
-- 程序包预计不带 `test` 包：`tools/toolchain/build-python.sh` 用了 `--disable-test-modules`（`_testcapi` 一类也没编），先核实。
+- 程序包不带 `test` 包（12-05 在 `apps-sc2b` 上核过）：`tools/toolchain/build-python.sh` 用了 `--disable-test-modules`（`_testcapi` 一类也没编）。
   构建时有意去掉的：ctypes、tkinter 与 IDLE、curses、readline、dbm.gnu/ndbm、uuid 的 C 部分（见该脚本的注释）。
 
 ## 先读
 
 AGENTS.md、toolchain.md“Python”、`build-python.sh` 文件头、[limits.md](../limits.md)、[testing.md](../testing.md)“怎样加测试”。
 
-## 环境（全新云端容器）
+## 环境
 
-1. `npm install`；v0.6.0 release 的程序包放仓库根目录，照 README 解开：
-   `tar -xzf h5box-apps-0.6.0.tar.gz -C demo --strip-components=1 h5box-apps-0.6.0/apps`；`npm run build`。
-2. 盒里：`node bin/h5box.mjs --rootfs demo/rootfs.h5img sh`，先 `python3 -VV`、`python3 -c 'import test.support'`。
-3. 不带时取同版本的源码包（python.org 的 `Python-3.14.10.tar.xz`，核对官方给的校验和），解出 `Lib/test` 放盒外，
-   启动时 `--copy <它>:/usr/lib/python3.14/test`；结果写到 `--mount <盒外目录>:/out`。
-4. 跑：`python3 -m test --list-tests` 列全部；`python3 -m test -j2 --timeout 600 --junit-xml /out/<批>.xml --fromfile <清单>`，
+共用的几步（克隆、程序包、`npm run build`、盒里、回归）见 README“兼容道”。本道另要：
+
+1. 盒里 `python3 -VV` 是 3.14.10。取同版本的源码包（python.org 的 `Python-3.14.10.tar.xz`，sha256 与 `build-python.sh` 里钉住的
+   一致），解出 `Lib/test` 放盒外，启动时 `--copy <它>:/usr/lib/python3.14/test`；结果写到 `--mount <盒外目录>:/out`。
+2. 跑：`python3 -m test --list-tests` 列全部；`python3 -m test -j2 --timeout 600 --junit-xml /out/<批>.xml --fromfile <清单>`，
    单个模块 `python3 -m test -v test_os`。`-j` 每个工作进程是一个盒里的 python 进程，先 2 路，按内存再调。
-5. 集成单文件 `node --test --test-concurrency=1 tests/integration/python.test.ts`；`npm run typecheck`；合入前
-   `npm run regress -- --plan`、`npm run regress`（affected），不跑 `full`。有无头 Chromium 时浏览器一道随之跑；Firefox 由主会话跑。
+3. 集成单文件 `node --test --test-concurrency=1 tests/integration/python.test.ts`；`npm run typecheck`。
 
 ## 道（互不相交，一人一道；各道清单以 `--list-tests` 为准，同类的归同一道）
 
@@ -47,18 +46,18 @@ AGENTS.md、toolchain.md“Python”、`build-python.sh` 文件头、[limits.md]
 ## 不做与并行的规矩
 
 - 不做：不重编 python3、musl、程序包；不改 CPython 的测试；不碰别的道的模块。
-- 每道一个从最新 main 开的分支（如 `compat/python-<道>`），合入前 rebase 到最新 main 再跑 `npm run regress`。
+- 分支、交之前的 rebase 与回归、几道改同一处的规矩见 README“兼容道”。
 - 结果只写 `docs/compat/python-<道>.md`：每个模块的通过/失败/跳过、归类计数、剩下的每条问题一行。
 - 回归：盒里几行 Python 的放新的 `tests/integration/python-<道>.test.ts`（不改共用的 `python-cases.ts`）；要更贴近系统调用的
   写成 `tests/programs/` 的无 libc 测试程序，`npm run build:programs -- <名>` 只编这一个（要带 wasm32 的 clang 与 wasm-ld），
-  产物一起提交（容器里没有这样的 clang 时，把程序源码与预期输出交主会话编）。两道要改同一个内核文件时，那处改动单独一个
-  提交并在回报里写明。
+  产物一起提交（编不成就把程序源码与预期输出交主会话编）。
 
 ## 验收与交付
 
-- 各模块前后的数与归类表；每个修复有回归测试，`npm run regress` 全绿；交回主会话的 C 侧清单。
+- 各模块前后的数与归类表；每个修复有回归测试、记了 dist 字节的增减（动到热路径的另记前后的中位数），回归全绿；
+  交回主会话的 C 侧清单；要大改、没做的清单（现象、根因、要改哪里、估计多大）。
 - **提交**：格式照 CLAUDE.md（中文 `type:简短说明`，下面每行 `- 描述`），结果与每类修复分开提交。**回报**：前后的通过数；
-  修了什么、各救回几个测试；C 侧清单；不适用的类别与数目；没查清的与偶发的。
+  修了什么、各救回几个测试、dist 各增减多少；C 侧清单与要大改的；不适用的类别与数目；慢的一类与倍数；没查清的与偶发的。
 
 ## 规矩
 
