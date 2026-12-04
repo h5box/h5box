@@ -1,7 +1,7 @@
 # 办公程序合成一个可执行文件（原型）
 
-> 12-05 交来、主会话核过（产物的 sha256、字节数、`gzip -6`、有没有导入 `fork` 逐项重量，与下文一致）。**原型，不进产品、不进程序包**：
-> 要不要产品化等用户定（[handover.md](handover.md) 第 3 节）。原型脚本在 [`prototypes/craft-onebin/`](../prototypes/craft-onebin/)，
+> 12-05 交来、主会话核过（产物的 sha256、字节数、`gzip -6`、有没有导入 `fork` 逐项重量，与下文一致）。**原型，不进产品、不进程序包**；
+> 12-05 用户定做成正式功能（控制走按进程号的 Unix 套接字），在做，任务书 [tasks/craft-onebin-product.md](tasks/craft-onebin-product.md)。原型脚本在 [`prototypes/craft-onebin/`](../prototypes/craft-onebin/)，
 > 配方与补丁是 `tools/toolchain/rust/craft/{wordcraft,gridcraft}-onebin.env` 与 `tools/toolchain/rust/patches/*-onebin.patch`。
 
 ## 用户要的与做法
