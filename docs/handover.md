@@ -90,7 +90,7 @@ v0.8.0 这一轮的备查：
   要做的：运行时给 Wasm 程序加入口；内核补 POSIX 的语义（继承没标 CLOEXEC 的描述符、信号屏蔽与被忽略的信号、按次序的文件动作）；
   Rust std 再打一个补丁（`Command` 退回 fork 的那条路也会链进来）；出新镜像、重链。现成的收益：rg、fd 不再过 Asyncify（现在因此大 25%），
   `system()`、`popen()` 快一点；直接调 `fork()` 的（bash、BusyBox、git、Python）不变。建议分两步：先原型量数，数字好再出镜像；
-- **内核的监听队列有两处与 Linux 不同**（12-05 审办公程序的补丁时发现，待修，交高档模型的子代理）：`listen()` 的 backlog 是负数时
+- **内核的监听队列有两处与 Linux 不同**（12-05 审办公程序的补丁时发现；07:30 交新开的云端对话，分支 `task/listen-backlog`）：`listen()` 的 backlog 是负数时
   被夹成 1（Linux 取上限；Rust std 的 `UnixListener::bind` 传的就是 -1）；队列满时 connect 立刻回 `ECONNREFUSED`
   （Linux 上阻塞的连接是等，Unix 域非阻塞的回 `EAGAIN`）。`src/kernel/net/socket.ts` 的 `listen()` 与 `enqueue()`。
 - **下一批做什么**（v0.8.0 之后的方向）：用户 12-01 18:51 说不着急，没有定；能自己推的在第 2 节（当时在查的那一批 12-01 晚上做完了，之后没有另开新的批）。
@@ -245,6 +245,7 @@ v0.8.0 这一轮的备查：
   要编 C/Rust 的重活同时最多放 2 个（吃多核的构建本来就排队，磁盘只剩约 50 GB）；兼容道只跑测试、一棵约 2 GB，不算在内，总数由 `parallel` 管。
 - **云端对话**（12-05 07:10 开，高档模型、思考强度次高一档）：[tasks/posix-spawn.md](tasks/posix-spawn.md) 的第 1 段，分支 `task/posix-spawn`，
   报告与提问照 README 放在分支上。它是主会话开的子会话（标签 `posix-spawn`），做完不一定回信：隔两小时左右看一次分支与会话状态。
+  另一个（12-05 07:30 开，同档）：内核监听队列照 Linux（第 3 节那条），分支 `task/listen-backlog`，标签 `listen-backlog`。
 - **返工中**：`13-craft-onebin-product`（12-05 下发，06:48 交回）：办公程序合一做成正式功能，任务书 [tasks/craft-onebin-product.md](tasks/craft-onebin-product.md)
   （用户 12-05 05:38 定；控制通道按主会话的建议走按进程号的 Unix 套接字）。结果在分支 `task/craft-onebin-product` 与工作站 `w59-onebin/`；
   主会话把它的四个提交重放到主干之上（只在本地，没推），带候选包跑了门槛 `w48-54ba56e-1205-071415`：`99-display-appwin` 败
