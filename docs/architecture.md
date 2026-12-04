@@ -116,7 +116,8 @@ npm run test:e2e
   产物的字节随 clang 的版本变：入库的程序是 clang 20 编的（2026-11-28 用 20.1.2 全部重编，`tests/programs/` 里除 `reuse.wasm`、`userland/` 里除
   `toolbox.wasm` 之外都逐字节相同；18、19 编出来的都不同），提交新编的程序前用同一个版本，免得别人重编时对不上。
 - 调试时给内核传 `trace: true` 可以打印每一次系统调用。程序卡住时看 `box.processes()`：每个进程的 `threads` 给出各线程所在的内核调用和系统调用通道的状态（`idle`：在跑自己的代码；`request`：请求发出了、内核还没接手；`response`：内核答了、线程还没取走），由此分得出是哪一侧没动。
-- 构建产物默认是压缩过的，并附带 source map；需要可读的输出时用 `node scripts/build.mjs --no-minify`。
+- 构建产物默认是压缩过的，并附带 source map（只有位置，不内嵌源码：发布包小一半，源码看仓库；12-05 用户定）；
+  需要可读的输出时用 `node scripts/build.mjs --no-minify`。发布包的上限 2.5 MiB（`pack-dist.test.ts`；12-05 约 2.1 MB）。
 - `npm run test:compat`：agent 常发的 494 条 shell 命令在跑脚本的 Linux 与 box 里各跑一遍，比较退出码与输出（约 5 分钟，`-- --save` 存基线）；`npm run profile:compat`：系统调用与进程启动的画像（约 45 分钟）。都不进 `npm test`，见 [compat.md](compat.md)。内核的统计开关 `KernelOptions.stats`（默认关）记每种调用的次数与内核处理时间。
 - 期望必须来自 Linux 的测试程序（如 `tests/programs/limits.c`）用 `tests/programs/native/` 里 `wali.h` 的 Linux 版在真实 Linux 上编、跑，再在 box 里跑同一份（见那里的 README）。
 - 跑在 box 里的第三方 npm 包不入库，是测试夹具：`node tools/nodejs/fetch-fixtures.mjs` 按 `tests/fixtures/<名字>/` 的 package.json 和 package-lock.json 把它装进 `node_modules/.cache/h5box-fixtures/<名字>/`，装法与 box 里一样（`npm ci --cpu=wasm32 --os=linux`，于是装上原生包的 Wasm 版）；要访问 npm registry。现有：`vite`（create-vite 9.3.4 的 vanilla 模板）、`vite-react-ts`（react-ts 模板加 `npm install -D vitest`）、`vite-vue-ts`、`vite-svelte-ts`、`standins`（镜像的替身要装的 lightningcss-wasm 与 TypeScript 6，测试用 `packedFixture()` 打成 tarball，由 box 里的最小 registry `REGISTRY` 提供，不连互联网）。缺夹具时用它的测试（`nodejs-vite.test.ts`、`nodejs-frontend.test.ts`、浏览器步骤 `60-vite`、`65-vite-react`）自己跳过。

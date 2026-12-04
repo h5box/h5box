@@ -100,6 +100,6 @@ describe('the dist package (scripts/pack-dist.mjs)', () => {
       at += 512 + Math.ceil(size / 512) * 512;
     }
     assert.deepEqual(entries, [`${top}/`, ...names.map((n) => `${top}/${n}`)]);
-    assert.ok(statSync(join(a, `${top}.tar.gz`)).size < 4 << 20);
+    assert.ok(statSync(join(a, `${top}.tar.gz`)).size < 2.5 * 2 ** 20);
   });
 });

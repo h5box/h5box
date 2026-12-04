@@ -34,6 +34,8 @@ const common = {
   minify: !args.has('--no-minify'),
   target: 'es2022',
   sourcemap: true,
+  // Positions only, no sources inside: the release package stays small; the sources are in the repository.
+  sourcesContent: false,
   logLevel: 'info',
   absWorkingDir: root,
 };
