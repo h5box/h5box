@@ -36,8 +36,13 @@ _webview_bound = False
 FileDialog: Any = None
 WebViewException: Any = RuntimeError
 _state: dict[str, Any] = {}
+_settings: dict[str, Any] = {}
+_dnd_state: dict[str, Any] | None = None
 windows: list[Any] = []
 Screen: Any = None
+Menu: Any = None
+MenuAction: Any = None
+MenuSeparator: Any = None
 DEFAULT_HTML: str = ''
 base_uri: Any = None
 create_cookie: Any = None
@@ -49,12 +54,15 @@ Window: Any = None
 
 
 def _bind_webview() -> None:
-    global _webview_bound, FileDialog, WebViewException, _state, windows, Screen
+    global _webview_bound, FileDialog, WebViewException, _state, _settings, _dnd_state, windows, Screen
+    global Menu, MenuAction, MenuSeparator
     global DEFAULT_HTML, base_uri, create_cookie, inject_pywebview, js_bridge_call, parse_file_type
     global FixPoint, Window
     if _webview_bound:
         return
-    from webview import FileDialog as _FD, WebViewException as _WVE, _state as _st, windows as _ws
+    from webview import FileDialog as _FD, WebViewException as _WVE, _state as _st, settings as _cfg, windows as _ws
+    from webview.dom import _dnd_state as _dnd
+    from webview.menu import Menu as _Menu, MenuAction as _MenuAction, MenuSeparator as _MenuSeparator
     from webview.screen import Screen as _Scr
     from webview.util import (
         DEFAULT_HTML as _DH,
@@ -66,8 +74,9 @@ def _bind_webview() -> None:
     )
     from webview.window import FixPoint as _FP, Window as _Win
 
-    FileDialog, WebViewException, _state, windows = _FD, _WVE, _st, _ws
+    FileDialog, WebViewException, _state, _settings, _dnd_state, windows = _FD, _WVE, _st, _cfg, _dnd, _ws
     Screen = _Scr
+    Menu, MenuAction, MenuSeparator = _Menu, _MenuAction, _MenuSeparator
     DEFAULT_HTML, base_uri, create_cookie, inject_pywebview, js_bridge_call, parse_file_type = (
         _DH,
         _bu,
@@ -293,13 +302,18 @@ class _Bridge:
                     f'h5box pywebview: cannot connect to {BROWSER_SOCKET}: {exc}'
                 ) from exc
 
-            hello: dict[str, Any] = {'type': 'hello', 'mode': 'app', 'pid': os.getpid()}
+            hello: dict[str, Any] = {
+                'type': 'hello',
+                'mode': 'app',
+                'protocolVersion': 1,
+                'pid': os.getpid(),
+            }
             app_id = os.environ.get('H5BOX_APP_ID')
             if app_id:
                 hello['appId'] = app_id
             sock.sendall(json.dumps(hello).encode('utf-8') + b'\0')
 
-            # Read handshake reply frame ({type:'ready'} or {type:'error', message:...}).
+            # Read handshake reply frame ({type:'ready', protocolVersion:1, ...} or {type:'error', code, message}).
             buf = b''
             while b'\0' not in buf:
                 chunk = sock.recv(65536)
@@ -311,7 +325,9 @@ class _Bridge:
             reply = json.loads(first.decode('utf-8'))
             if reply.get('type') == 'error':
                 sock.close()
-                raise WebViewException(str(reply.get('message') or 'h5box browser host error'))
+                code = reply.get('code')
+                msg = str(reply.get('message') or 'h5box browser host error')
+                raise WebViewException(f'{code}: {msg}' if code else msg)
             if reply.get('type') != 'ready':
                 sock.close()
                 raise WebViewException(f'h5box pywebview: unexpected handshake reply: {reply}')
@@ -405,7 +421,12 @@ class _Bridge:
                 ev, box = entry
                 if 'error' in msg:
                     err = msg['error']
-                    box['error'] = err.get('message', str(err)) if isinstance(err, dict) else str(err)
+                    if isinstance(err, dict):
+                        code = err.get('code')
+                        text = err.get('message', str(err))
+                        box['error'] = f'{code}: {text}' if code and not str(text).startswith(f'{code}:') else str(text)
+                    else:
+                        box['error'] = str(err)
                 else:
                     box['result'] = msg.get('result', {})
                 ev.set()
@@ -429,6 +450,27 @@ class _Bridge:
             # synchronous before_load handlers can safely call window RPCs.
             threading.Thread(target=inject_pywebview, args=('gtkwebkit2', view.window), daemon=True).start()
 
+        elif event == 'app.filesDropped':
+            raw_paths = params.get('paths')
+            if isinstance(raw_paths, list) and _dnd_state is not None and _dnd_state.get('num_listeners', 0) > 0:
+                pairs = [(os.path.basename(p), str(p)) for p in raw_paths if isinstance(p, str) and p]
+                if pairs:
+                    _dnd_state['paths'] += pairs
+                    if len(_dnd_state['paths']) > 256:
+                        del _dnd_state['paths'][:-256]
+
+        elif event == 'app.menuClicked':
+            mid = params.get('id')
+            fn = view.menu_actions.get(mid) if isinstance(mid, str) else None
+            if callable(fn):
+                def _run_menu(action: Any = fn) -> None:
+                    try:
+                        action()
+                    except Exception:
+                        logger.exception('Exception in pywebview menu handler')
+
+                threading.Thread(target=_run_menu, daemon=True).start()
+
         elif event == 'app.bindingCalled':
             if params.get('name') == '__h5boxPywebviewBridge':
                 try:
@@ -438,10 +480,14 @@ class _Bridge:
                 if not isinstance(body, dict):
                     return
                 func_name = body.get('funcName')
+                if func_name == 'pywebviewMoveWindow':
+                    # Frameless / easy_drag window dragging is handled directly by Page Agent + Page Host
+                    # in desktop coordinates; ignore customize.js's OS-screen-coordinate move requests.
+                    return
                 if func_name == '_pywebviewAlert':
                     threading.Thread(
                         target=self.rpc,
-                        args=('app.confirmDialog', {'uid': view.uid, 'title': view.title, 'message': str(body.get('params', ''))}, None),
+                        args=('app.messageDialog', {'uid': view.uid, 'title': view.title, 'message': str(body.get('params', '')), 'kind': 'info'}, None),
                         daemon=True,
                     ).start()
                 elif isinstance(func_name, str):
@@ -509,6 +555,20 @@ class _Bridge:
         self._done.set()
 
 
+def _serialize_menu(items: list[Any], actions: dict[str, Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in items:
+        if MenuSeparator is not None and isinstance(item, MenuSeparator):
+            out.append({'type': 'separator'})
+        elif MenuAction is not None and isinstance(item, MenuAction):
+            mid = f'm{len(actions) + 1}'
+            actions[mid] = item.function
+            out.append({'type': 'action', 'id': mid, 'title': str(item.title)})
+        elif Menu is not None and isinstance(item, Menu):
+            out.append({'type': 'submenu', 'title': str(item.title), 'items': _serialize_menu(list(item.items), actions)})
+    return out
+
+
 class _AppView:
     def __init__(self, bridge: _Bridge, window: Window) -> None:
         self.bridge = bridge
@@ -522,6 +582,7 @@ class _AppView:
         self.state = 'fullscreen' if window.fullscreen else 'maximized' if window.maximized else 'minimized' if window.minimized else 'normal'
         self.is_fullscreen = bool(window.fullscreen)
         self.current_url: str | None = None
+        self.menu_actions: dict[str, Any] = {}
         self.closed = False
 
     def open(self) -> None:
@@ -536,6 +597,13 @@ class _AppView:
         with self.bridge._lock:
             self.bridge.views[self.uid] = self
 
+        raw_menu = list(getattr(self.window, 'menu', None) or _state.get('menu') or [])
+        self.menu_actions.clear()
+        serialized_menu = _serialize_menu(raw_menu, self.menu_actions) if raw_menu else []
+
+        drag_selector = str(_settings.get('DRAG_REGION_SELECTOR', '.pywebview-drag-region') or '')
+        drag_direct_only = bool(_settings.get('DRAG_REGION_DIRECT_TARGET_ONLY', False))
+
         params: dict[str, Any] = {
             'uid': self.uid,
             'title': self.window.title,
@@ -544,6 +612,9 @@ class _AppView:
             'height': self.height,
             'resizable': bool(self.window.resizable),
             'frameless': bool(self.window.frameless),
+            'easyDrag': bool(self.window.easy_drag),
+            'dragSelector': drag_selector,
+            'dragDirectOnly': drag_direct_only,
             'hidden': bool(self.window.hidden),
             'minimized': bool(self.window.minimized),
             'maximized': bool(self.window.maximized),
@@ -554,6 +625,8 @@ class _AppView:
             'bindings': ['__h5boxPywebviewBridge'],
             'initScripts': [_BRIDGE_INIT_JS],
         }
+        if serialized_menu:
+            params['menu'] = serialized_menu
         if self.window.initial_x is not None:
             params['x'] = int(self.window.initial_x)
         if self.window.initial_y is not None:
@@ -831,7 +904,11 @@ def create_file_dialog(
     if filters:
         params['filters'] = filters
 
-    res = _bridge.rpc('app.pickFile', params, timeout=None)
+    try:
+        res = _bridge.rpc('app.pickFile', params, timeout=None)
+    except WebViewException as exc:
+        logger.warning('create_file_dialog failed: %s', exc)
+        return None
     if res.get('cancel') or not res.get('paths'):
         return None
     paths = [str(p) for p in res['paths']]
