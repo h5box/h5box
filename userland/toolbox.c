@@ -2775,7 +2775,7 @@ static int cmd_webapp(int argc, char **argv) {
   // Handshake in mode: 'app'.
   u8 *msg = NULL;
   usize mlen = 0, mcap = 0;
-  ch_push_str(&msg, &mlen, &mcap, "{\"type\":\"hello\",\"mode\":\"app\",\"pid\":");
+  ch_push_str(&msg, &mlen, &mcap, "{\"type\":\"hello\",\"mode\":\"app\",\"protocolVersion\":1,\"pid\":");
   ch_push_i64(&msg, &mlen, &mcap, sys_getpid());
   if (app_id && *app_id) {
     ch_push_str(&msg, &mlen, &mcap, ",\"appId\":");

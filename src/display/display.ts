@@ -2711,8 +2711,8 @@ export class Display implements ClientHost {
       this.titlePress = { w, at: now, x, y };
       if (last?.w === w && now - last.at < DOUBLE_PRESS_MS && Math.abs(last.x - x) <= DOUBLE_PRESS_SLOP && Math.abs(last.y - y) <= DOUBLE_PRESS_SLOP) {
         this.titlePress = null;
-        // A file chooser is not maximized: it has no button for it either.
-        if (!w.picker) this.pageState(w, w.state === 'maximized' ? 'normal' : 'maximized');
+        // A file chooser or modal dialog is not maximized: it has no button for it either.
+        if (!w.picker && !w.over) this.pageState(w, w.state === 'maximized' ? 'normal' : 'maximized');
         hold = true;
       }
     }
@@ -3066,8 +3066,8 @@ export class Display implements ClientHost {
         const o = this.origin(w);
         if (isPage(w)) {
           const g = this.geometry(w);
-          const shows = w.web ? { web: w.web } : w.files ? { files: w.files } : w.notepad ? { notepad: { path: w.notepad.path } } : w.picker ? { picker: w.picker, modal: { owner: w.over?.id ?? null, flash: w.flash ?? 0 } } : w.browser ? { browser: true as const } : { tasks: true as const };
-          return { id: w.id, x: o.x, y: o.y, width: g.width, height: g.height, hidden: this.hidden(w), frame: this.frameOf(w), surfaces: [], info: list[i], ...shows, ...(this.modalOf(w) && { blocked: true as const }) };
+          const shows = w.web ? { web: w.web } : w.files ? { files: w.files } : w.notepad ? { notepad: { path: w.notepad.path } } : w.picker ? { picker: w.picker } : w.browser ? { browser: true as const } : { tasks: true as const };
+          return { id: w.id, x: o.x, y: o.y, width: g.width, height: g.height, hidden: this.hidden(w), frame: this.frameOf(w), surfaces: [], info: list[i], ...shows, ...((w.picker || w.over) && { modal: { owner: w.over?.id ?? null, flash: w.flash ?? 0 } }), ...(this.modalOf(w) && { blocked: true as const }) };
         }
         const s = w.top.xdg.surface;
         const surfaces = this.layers(w).map((p) => {
@@ -3407,13 +3407,19 @@ export class Display implements ClientHost {
       ...(o.hidden ? { hidden: true } : {}),
       ...(typeof o.bg === 'string' && o.bg ? { bg: o.bg.slice(0, 64) } : {}),
     };
+    let owner: Shown | undefined;
+    if (o.owner !== undefined && o.owner !== null) {
+      if (typeof o.owner !== 'number' || !Number.isInteger(o.owner)) throw new DisplayError(EINVAL, 'openAppWeb: owner');
+      owner = this.modalOwner(o.owner, 'openAppWeb');
+    }
     const width = typeof o.width === 'number' && o.width > 0 ? Math.round(o.width) : WEB_WIDTH;
     const height = typeof o.height === 'number' && o.height > 0 ? Math.round(o.height) : WEB_HEIGHT;
     const id = this.openPage({ web, address: typeof o.url === 'string' ? o.url : '', title: typeof o.title === 'string' ? o.title : '' }, 'openAppWeb', width, height, o.focus === false);
     const w = this.stack.find((x): x is PageWindow => x.id === id)!;
+    if (owner) this.centerOver(w, owner);
     if (typeof o.x === 'number' && Number.isFinite(o.x)) w.x = Math.round(o.x);
     if (typeof o.y === 'number' && Number.isFinite(o.y)) w.y = Math.round(o.y);
-    if (o.state === 'maximized' || o.state === 'fullscreen') this.pageState(w, o.state);
+    if (!owner && (o.state === 'maximized' || o.state === 'fullscreen')) this.pageState(w, o.state);
     if (o.minimized) this.minimize(w);
     if (web.hidden && this.pageFocus === w) this.focusOn(this.topmost());
     for (const p of pids) this.appRegistry?.mapped(p, appId);
@@ -3574,24 +3580,34 @@ export class Display implements ClientHost {
     } catch (err) {
       throw new DisplayError(EINVAL, (err as Error).message);
     }
-    const owner = o.window === null ? undefined : this.stack.find((w) => w.id === o.window);
-    if (o.window !== null && !owner) throw new DisplayError(ENOENT, `pick: no window ${o.window}`);
-    if (owner && this.modalOf(owner)) throw new DisplayError(EBUSY, `pick: window ${o.window} has a modal window over it already`);
+    const owner = o.window === null ? undefined : this.modalOwner(o.window, 'pick');
     const id = this.openPage({ picker: o, address: '', title: o.title || (/^zh(?![a-z])/i.test(this.screen.lang ?? '') ? PICK_TITLES_ZH : PICK_TITLES_EN)[o.kind] }, 'pick', PICK_WIDTH, PICK_HEIGHT, false);
     const w = this.stack.find((x): x is PageWindow => x.id === id)!;
     shown?.(id);
     if (owner) {
-      // In the middle of its owner, within the work area.
-      w.over = owner;
-      const p = this.place(owner);
-      const g = this.geometry(owner);
-      const a = this.areaFor(true);
-      const border = this.screen.shell?.border ?? 0;
-      w.x = Math.round(Math.max(a.x + border, Math.min(p.x + (g.width - w.width) / 2, a.x + a.width - w.width - border)));
-      w.y = Math.round(Math.max(a.y + border, Math.min(p.y + (g.height - w.height) / 2, a.y + a.height - w.height - border)));
+      this.centerOver(w, owner);
       this.refresh();
     }
     return await new Promise((resolve) => this.picks.set(w, resolve));
+  }
+
+  /** Looks up the owner window of a modal window (`op`), refusing missing (ENOENT) or already-modalized (EBUSY) ones. */
+  private modalOwner(id: number, op: string): Shown {
+    const owner = this.stack.find((w) => w.id === id);
+    if (!owner) throw new DisplayError(ENOENT, `${op}: no window ${id}`);
+    if (this.modalOf(owner)) throw new DisplayError(EBUSY, `${op}: window ${id} has a modal window over it already`);
+    return owner;
+  }
+
+  /** Makes `w` modal over `owner` and centers it over `owner` within the work area. */
+  private centerOver(w: PageWindow, owner: Shown): void {
+    w.over = owner;
+    const p = this.place(owner);
+    const g = this.geometry(owner);
+    const a = this.areaFor(true);
+    const border = this.screen?.shell?.border ?? 0;
+    w.x = Math.round(Math.max(a.x + border, Math.min(p.x + (g.width - w.width) / 2, a.x + a.width - w.width - border)));
+    w.y = Math.round(Math.max(a.y + border, Math.min(p.y + (g.height - w.height) / 2, a.y + a.height - w.height - border)));
   }
 
   /** Shown again with the modal ones over it and, a modal one, its owner: they go together (docs/desktop.md 选择框). */

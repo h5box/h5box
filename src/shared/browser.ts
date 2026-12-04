@@ -5,25 +5,77 @@
 // frames over the MessagePort between the kernel worker and the Page Host
 // (browser.host.js) running in the browser page or frame.
 
-/** Unix socket path listened on by the kernel for fake Chromium processes. */
+/** Unix socket path listened on by the kernel for fake Chromium and app-window clients. */
 export const BROWSER_SOCKET = '/run/h5box/browser';
-/** Maximum single CDP message length accepted over the socket (32 MiB). */
+/** Maximum single message length accepted over the socket (32 MiB). */
 export const BROWSER_MAX_MSG = 32 << 20;
+
+/** Current public version of the `/run/h5box/browser` (`mode: 'app'`) protocol. */
+export const APP_PROTOCOL_VERSION = 1;
+/** Capabilities advertised by the Page Host in the `mode: 'app'` `ready` handshake frame. */
+export const APP_CAPABILITIES = [
+  'multiWindow',
+  'frameless',
+  'dragRegion',
+  'menu',
+  'fileDrop',
+  'fileDialog',
+  'messageDialog',
+  'confirmDialog',
+  'clipboard',
+] as const;
+export type AppCapability = (typeof APP_CAPABILITIES)[number];
+
+/** Structured error codes returned in App Protocol v1 handshake and JSON-RPC error responses. */
+export type AppErrorCode =
+  | 'EINVAL'
+  | 'ENOENT'
+  | 'EACCES'
+  | 'EOPNOTSUPP'
+  | 'EBUSY'
+  | 'EEXIST'
+  | 'ECLOSED'
+  | 'UNSUPPORTED_VERSION'
+  | 'INVALID_HELLO'
+  | 'NO_DISPLAY'
+  | 'UNKNOWN_METHOD'
+  | 'INTERNAL';
+
+/** Menu bar item tree accepted by `app.createWindow({ menu })` and `app.setMenu`. */
+export type AppMenuItem =
+  | { type: 'action'; id: string; title: string; disabled?: boolean }
+  | { type: 'submenu'; title: string; items: AppMenuItem[]; disabled?: boolean }
+  | { type: 'separator' };
+
+/** Drag region configuration for frameless or custom-titlebar app windows. */
+export interface AppDragRegion {
+  /** Allow dragging the window from any non-interactive point in the page. */
+  easyDrag?: boolean;
+  /** CSS selector marking draggable titlebar elements (default `.pywebview-drag-region`). */
+  selector?: string;
+  /** When true, only pointer presses directly on matching elements (not descendants) drag. */
+  directOnly?: boolean;
+}
 
 /** Kernel -> Page Host messages over the browser bridge MessagePort. */
 export type KernelToBrowser =
-  | { type: 'open'; session: number; pid: number; pids?: number[]; mode?: 'cdp' | 'app'; appId?: string; argv: string[] }
+  | { type: 'open'; session: number; pid: number; pids?: number[]; mode?: 'cdp' | 'app'; protocolVersion?: unknown; appId?: string; argv: string[] }
   | { type: 'msg'; session: number; data: string }
   | { type: 'close'; session: number }
-  | { type: 'file'; id: number; bytes?: Uint8Array; error?: string };
+  | { type: 'file'; id: number; bytes?: Uint8Array; error?: string }
+  | { type: 'mountedDrop'; id: number; dir?: string; paths?: string[]; error?: string }
+  | { type: 'clipboard'; id: number; text?: string | null; error?: string };
 
 /** Page Host -> Kernel messages over the browser bridge MessagePort. */
 export type BrowserToKernel =
-  | { type: 'ready'; session: number }
-  | { type: 'error'; session: number; message: string }
+  | { type: 'ready'; session: number; data?: string }
+  | { type: 'error'; session: number; code?: AppErrorCode; message: string; supportedVersions?: number[] }
   | { type: 'send'; session: number; data: string }
   | { type: 'close'; session: number }
-  | { type: 'readFile'; id: number; path: string };
+  | { type: 'readFile'; id: number; path: string }
+  | { type: 'mountDrop'; id: number; files: { path: string; blob: Blob | null }[] }
+  | { type: 'readClipboard'; id: number }
+  | { type: 'writeClipboard'; id: number; text: string };
 
 /** Parsed Chromium command-line options relevant to h5box. */
 export interface ParsedChromeArgs {

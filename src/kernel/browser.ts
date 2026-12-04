@@ -12,6 +12,7 @@
 // connections immediately receive a clear error frame and close.
 
 import { BROWSER_MAX_MSG, BROWSER_SOCKET, type BrowserToKernel, type KernelToBrowser } from '../shared/browser.ts';
+import { mountDisplayDrop, readDisplayClipboard, writeDisplayClipboard } from './display.ts';
 import type { Kernel } from './kernel.ts';
 import { HostUnixListener, type HostUnixConnection } from './net/unix-host.ts';
 
@@ -86,14 +87,40 @@ export function installBrowserBridge(k: Kernel): BrowserBridge {
         );
         return;
       }
+      if (msg.type === 'mountDrop') {
+        void mountDisplayDrop(k, msg.files).then(
+          ({ dir, paths }) => port?.postMessage({ type: 'mountedDrop', id: msg.id, dir, paths } satisfies KernelToBrowser),
+          (err) => port?.postMessage({ type: 'mountedDrop', id: msg.id, error: String((err as Error)?.message ?? err) } satisfies KernelToBrowser),
+        );
+        return;
+      }
+      if (msg.type === 'readClipboard') {
+        void readDisplayClipboard(k).then(
+          (text) => port?.postMessage({ type: 'clipboard', id: msg.id, text } satisfies KernelToBrowser),
+          (err) => port?.postMessage({ type: 'clipboard', id: msg.id, error: String((err as Error)?.message ?? err) } satisfies KernelToBrowser),
+        );
+        return;
+      }
+      if (msg.type === 'writeClipboard') {
+        try {
+          writeDisplayClipboard(k, String(msg.text ?? ''));
+          port?.postMessage({ type: 'clipboard', id: msg.id } satisfies KernelToBrowser);
+        } catch (err) {
+          port?.postMessage({ type: 'clipboard', id: msg.id, error: String((err as Error)?.message ?? err) } satisfies KernelToBrowser);
+        }
+        return;
+      }
       const s = sessions.get(msg.session);
       if (!s) return;
       if (msg.type === 'ready') {
-        void sendFrame(s, '{"type":"ready"}');
+        void sendFrame(s, msg.data ?? '{"type":"ready"}');
       } else if (msg.type === 'send') {
         void sendFrame(s, msg.data);
       } else if (msg.type === 'error') {
-        void sendFrame(s, JSON.stringify({ type: 'error', message: msg.message }))
+        const body: Record<string, unknown> = { type: 'error', message: msg.message };
+        if (msg.code) body.code = msg.code;
+        if (msg.supportedVersions) body.supportedVersions = msg.supportedVersions;
+        void sendFrame(s, JSON.stringify(body))
           .then(() => s.conn.idle(200).catch(() => {}))
           .finally(() => {
             s.closed = true;
@@ -121,6 +148,7 @@ export function installBrowserBridge(k: Kernel): BrowserBridge {
       await conn.receive().catch(() => {});
       const err = JSON.stringify({
         type: 'error',
+        code: 'NO_DISPLAY',
         message: 'h5box browser: no browser page is attached (headless host cannot render pages)',
       });
       await conn.send(encoder.encode(`${err}\0`), []).catch(() => {});
@@ -140,14 +168,18 @@ export function installBrowserBridge(k: Kernel): BrowserBridge {
     const handleFrame = (bytes: Uint8Array): boolean => {
       const text = decoder.decode(bytes);
       if (!opened) {
-        let hello: { type?: string; mode?: string; pid?: number; appId?: unknown; argv?: unknown };
+        let hello: { type?: string; mode?: string; protocolVersion?: unknown; pid?: number; appId?: unknown; argv?: unknown };
         try {
-          hello = JSON.parse(text) as { type?: string; mode?: string; pid?: number; appId?: unknown; argv?: unknown };
+          hello = JSON.parse(text) as { type?: string; mode?: string; protocolVersion?: unknown; pid?: number; appId?: unknown; argv?: unknown };
         } catch {
+          void sendFrame(session, JSON.stringify({ type: 'error', code: 'INVALID_HELLO', message: 'h5box browser: invalid JSON in hello frame' }));
           return false;
         }
         const mode: 'cdp' | 'app' = hello?.mode === 'app' ? 'app' : 'cdp';
-        if (hello?.type !== 'hello' || (mode === 'cdp' && !Array.isArray(hello.argv))) return false;
+        if (hello?.type !== 'hello' || (mode === 'cdp' && !Array.isArray(hello.argv))) {
+          void sendFrame(session, JSON.stringify({ type: 'error', code: 'INVALID_HELLO', message: 'h5box browser: invalid hello frame' }));
+          return false;
+        }
         opened = true;
         const pid = conn.pid || (typeof hello.pid === 'number' ? hello.pid : 0);
         const pids: number[] = [];
@@ -155,7 +187,17 @@ export function installBrowserBridge(k: Kernel): BrowserBridge {
         if (pids.length === 0 && pid > 0) pids.push(pid);
         const argv = Array.isArray(hello.argv) ? hello.argv.map((a) => String(a)) : [];
         const appId = typeof hello.appId === 'string' && hello.appId ? hello.appId.slice(0, 256) : undefined;
-        p.postMessage({ type: 'open', session: id, pid, pids, mode, ...(appId && { appId }), argv } satisfies KernelToBrowser);
+        const hasVersion = Object.prototype.hasOwnProperty.call(hello, 'protocolVersion');
+        p.postMessage({
+          type: 'open',
+          session: id,
+          pid,
+          pids,
+          mode,
+          ...(hasVersion ? { protocolVersion: hello.protocolVersion } : {}),
+          ...(appId && { appId }),
+          argv,
+        } satisfies KernelToBrowser);
         return true;
       }
       p.postMessage({ type: 'msg', session: id, data: text } satisfies KernelToBrowser);

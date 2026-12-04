@@ -468,6 +468,75 @@ class GpuDisplayHost extends KernelDisplayHost {
 const displays = new WeakMap<Kernel, Promise<Display>>();
 /** The display of a kernel once it is there (for what the kernel tells it as it happens: limitTaken()). */
 const enabled = new WeakMap<Kernel, Display>();
+const hosts = new WeakMap<Kernel, KernelDisplayHost>();
+const appDrops = new WeakMap<Kernel, { next: number; mounts: string[] }>();
+
+const APP_DROP_DIR = '/run/user/0/drop';
+const APP_DROP_MAX = 256;
+const APP_DROP_KEEP = 16;
+
+/** Reads the box display's clipboard text for an app window, or null when unset / display disabled. */
+export async function readDisplayClipboard(k: Kernel): Promise<string | null> {
+  const d = enabled.get(k);
+  if (!d) throw new KError(E.NODEV, 'the display is not enabled');
+  const v = await d.readClipboard();
+  return typeof v === 'string' ? v : null;
+}
+
+/** Writes text to the box display's clipboard from an app window. */
+export function writeDisplayClipboard(k: Kernel, text: string): void {
+  const d = enabled.get(k);
+  if (!d) throw new KError(E.NODEV, 'the display is not enabled');
+  d.writeClipboard(text);
+}
+
+/**
+ * Mounts files dropped onto an app window read-only under `/run/user/0/drop/app-<N>` (same Blob storage
+ * and eviction policy as Wayland drops) and returns the mount directory and unique top-level box paths.
+ */
+export async function mountDisplayDrop(
+  k: Kernel,
+  raw: { path: string; blob: Blob | null }[],
+): Promise<{ dir: string; paths: string[] }> {
+  const host = hosts.get(k);
+  if (!host) throw new KError(E.NODEV, 'the display is not enabled');
+  if (!Array.isArray(raw) || raw.length === 0) throw new KError(E.INVAL, 'drop: no files');
+  if (raw.length > APP_DROP_MAX) throw new KError(E.INVAL, `drop: more than ${APP_DROP_MAX} files and directories`);
+  const seen = new Set<string>();
+  const files: { path: string; blob: Blob | null }[] = [];
+  const tops: string[] = [];
+  const topSeen = new Set<string>();
+  const enc = new TextEncoder();
+  for (const item of raw) {
+    const p = item?.path;
+    const blob = item?.blob ?? null;
+    if (typeof p !== 'string' || !p) throw new KError(E.INVAL, 'drop: invalid path');
+    const parts = p.split('/');
+    if (parts.some((n) => n === '' || n === '.' || n === '..' || n.includes('\0') || enc.encode(n).byteLength > 255)) {
+      throw new KError(E.INVAL, `drop: invalid path ${JSON.stringify(p)}`);
+    }
+    if (blob !== null && !(blob instanceof Blob)) throw new KError(E.INVAL, `drop: ${p} is not a Blob`);
+    if (seen.has(p)) throw new KError(E.INVAL, `drop: duplicate path ${p}`);
+    seen.add(p);
+    files.push({ path: p, blob });
+    if (!topSeen.has(parts[0])) {
+      topSeen.add(parts[0]);
+      tops.push(parts[0]);
+    }
+  }
+  let state = appDrops.get(k);
+  if (!state) appDrops.set(k, (state = { next: 1, mounts: [] }));
+  const dir = `${APP_DROP_DIR}/app-${state.next++}`;
+  await host.mountFiles(dir, files);
+  state.mounts.push(dir);
+  for (const old of state.mounts.slice(0, -APP_DROP_KEEP)) {
+    if (await host.unmountFiles(old).catch(() => false)) {
+      const idx = state.mounts.indexOf(old);
+      if (idx >= 0) state.mounts.splice(idx, 1);
+    }
+  }
+  return { dir, paths: tops.map((n) => `${dir}/${n}`) };
+}
 
 /** What the desktop's task manager asks of the box (docs/desktop.md 任务管理器): box.usage(), box.processes(), box.kill(). */
 export interface DisplayBox {
@@ -518,6 +587,7 @@ export async function displayCall(
         d.asker = (ask) => tell({ type: 'webAsk', ...ask });
         d.start();
         enabled.set(k, d);
+        hosts.set(k, host);
         return d;
       });
       displays.set(k, display);
