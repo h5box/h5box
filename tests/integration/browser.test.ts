@@ -631,7 +631,7 @@ describe('in-box pure-JS webview-nodejs library (userland/webview)', () => {
     try {
       installFile(kernel, NODE_RUNTIME, '/usr/bin/node');
       kernel.mkdirp('/usr/lib/node/webview-nodejs');
-      for (const f of ['package.json', 'index.cjs', 'index.mjs', 'index.d.ts']) {
+      for (const f of ['package.json', 'index.cjs', 'esm.mjs', 'index.d.ts']) {
         kernel.writeFile(`/usr/lib/node/webview-nodejs/${f}`, readFileSync(join(USERLAND_DIR, 'webview', f)));
       }
 

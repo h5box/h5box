@@ -52,7 +52,7 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   display: { bundles: ['display.js', 'display.png.js', 'screen.js', 'display.worker.js', 'shell.js'], source: /\.display\.\w|\bdisplay\.js\b/ },
   // What the screen loads when attach() asks for the desktop (with the first file window, desktop.files.js), and with the first web window.
   desktop: { bundles: ['desktop.js', 'desktop.files.js', 'desktop.tasks.js', 'desktop.notepad.js'], source: /\bdesktop\s*:(?!\s*false\b)|[{,]\s*desktop\s*[,}]|\bdesktop(?:\.files|\.tasks|\.notepad)?\.js\b/ },
-  webwin: { bundles: ['webwin.js'], source: /web ?windows?\b|\bwebwin/i },
+  webwin: { bundles: ['webwin.js'], source: /web ?windows?\b|\bwebwin|app ?windows?\b|\bappwin|pywebview|webview-nodejs/i },
   // A process's GPU worker, which a program that draws with OpenGL ES or WebGPU starts (each such program says so in its
   // name or its step), and its WebGPU.
   gpu: { bundles: ['gpu.worker.js'], source: /gpu|gles|opengl|\begl\b|webgl|es2gears|raylib|imgui|egui|sdl3-gl|wordcraft|gridcraft/i },
@@ -60,7 +60,7 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   // The display's session bus, which the kernel's worker loads when a program first connects to it.
   bus: { bundles: ['display.bus.js'], source: /\bdisplay\.bus\.js\b|DBUS_SESSION_BUS_ADDRESS|session-bus-cases/ },
   audio: { bundles: ['audio.js', 'audio.worklet.js'], source: /\.audio\.\w|\baudio\.js\b|\/dev\/dsp\b/ },
-  browser: { bundles: ['browser.host.js', 'desktop.browser.js', 'portal.agent.js'], source: /\b(?:browser\.host|desktop\.browser|portal\.agent)\.js\b|\bopenBrowser\b|playwright|display-browser/i },
+  browser: { bundles: ['browser.host.js', 'desktop.browser.js', 'portal.agent.js'], source: /\b(?:browser\.host|desktop\.browser|portal\.agent)\.js\b|\bopenBrowser\b|playwright|display-browser|appwin|pywebview|webview-nodejs/i },
   // The site's front page, the desktop (demo/index.html, demo/desktop.ts): the steps that open it name its script.
   'desktop-page': { bundles: ['computer.js'], source: /\bcomputer\.js\b/ },
 };
