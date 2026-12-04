@@ -47,6 +47,7 @@ v0.8.0 发完之后，用户说下一批不着急（12-01 18:51；往下怎么�
 5. 第 9 节其余没排期的。
 
 用户定了往后放、等他说了再做的（余下的五条兼容道 12-05 交出去了，见第 11 节）：
+串口、摄像头、录屏三项外设（12-05 06:50 定往后放；主会话重估的结论在 [browser-capabilities.md](browser-capabilities.md) K、M4 两条的“12-05 重估”）；
 盒里 Node 的 WebCrypto 乙、丙两档（Ed448、X448、KMAC、Argon2、AES-OCB、ML-KEM、ML-DSA，`process.versions.openssl` 不改；`docs/compat/node-misc.md`“C 侧问题清单”）；
 手机端的附加键栏与只移动选区的光标操作；可挂载的 `.h5img`。
 
@@ -80,6 +81,12 @@ v0.8.0 这一轮的备查：
 - **12-05 05:59 定了的**：发布件的 source map 不再内嵌源码（12-04 提的余量那一问的②）：`h5box-dist` 压缩包 4,190,406 → 2,111,310 字节；
   `pack-dist.test.ts` 的上限由主会话从 4 MiB 收到 2.5 MiB（留约 500 KB）。没选的：① map 拆成单独的附件；③ 上限提到 6 MiB。
 
+- **wali-musl 的 `posix_spawn` 接内核已有的 `spawn`**（12-05 用户转来的外部建议，主会话核过后的看法：方向对、不是轻改，等用户点头）。
+  现在 `posix_spawn` 走 fork（`wali-musl-posix-spawn-fork.patch`），程序导入 fork 就整个过 Asyncify；内核的 `spawn`（230）只给盒里的 Node 用。
+  要做的：运行时给 Wasm 程序加入口；内核补 POSIX 的语义（继承没标 CLOEXEC 的描述符、信号屏蔽与被忽略的信号、按次序的文件动作）；
+  Rust std 再打一个补丁（`Command` 退回 fork 的那条路也会链进来）；出新镜像、重链。现成的收益：rg、fd 不再过 Asyncify（现在因此大 25%），
+  `system()`、`popen()` 快一点；直接调 `fork()` 的（bash、BusyBox、git、Python）不变。建议分两步：先原型量数，数字好再出镜像；
+  由主会话做（改内核又重编 C），排在办公程序合一收回之后。
 - **下一批做什么**（v0.8.0 之后的方向）：用户 12-01 18:51 说不着急，没有定；能自己推的在第 2 节（当时在查的那一批 12-01 晚上做完了，之后没有另开新的批）。
 - **WebKit 里内核会停在建共享内存里，怎么办**（12-01 晚上报给用户，等答复，不急；第 2 节第 1 项）。可选的：
   甲、产品不动，只把 `99-display-shell-tasks` 这一步在 WebKit 里改成它起得来的规模、一个个起（记录道不再白等 300 秒），限制已写进已知限制；
@@ -224,10 +231,10 @@ v0.8.0 这一轮的备查：
   三轮对话真的同时跑过（各写一个文件，都退出 0）。云端那条路（`remote: yes`）无人值守用不了：那个工具的云端方式不支持非交互运行，退出 2。
   模型与思考强度不写就用那台电脑上该工具的默认设置（现在是它的高档）；重活可以在任务文件里用 `model:`、`effort:` 单独指定。
   要编 C/Rust 的重活同时最多放 2 个（吃多核的构建本来就排队，磁盘只剩约 50 GB）；兼容道只跑测试、一棵约 2 GB，不算在内，总数由 `parallel` 管。
-- **在跑**：`13-craft-onebin-product`（12-05 下发）：办公程序合一做成正式功能，任务书 [tasks/craft-onebin-product.md](tasks/craft-onebin-product.md)
+- **交回待审**（12-05 06:48 退出 0）：`13-craft-onebin-product`（12-05 下发）：办公程序合一做成正式功能，任务书 [tasks/craft-onebin-product.md](tasks/craft-onebin-product.md)
   （用户 12-05 05:38 定；控制通道按主会话的建议走按进程号的 Unix 套接字）。结果在分支 `task/craft-onebin-product` 与工作站 `w59-onebin/`。
 - **在跑与排队的兼容道**（12-05 下发；用户定大改不做、体积与性能优先，规矩、目录与分支见 [tasks/README.md](tasks/README.md)“兼容道”）：
-  `14-compat-node-data`、`15-compat-npm-web` 与 13 同时跑；`16-compat-npm-data`、`17-compat-python-proc`、`18-compat-python-rest`
+  `14-compat-node-data`、`15-compat-npm-web`、`16-compat-npm-data` 在跑（16 是 13 退出后起的）；`17-compat-python-proc`、`18-compat-python-rest`
   在 `queue/` 里，前面退出一个起一个。
 - **12-05 交回的**：`07-craft-onebin`（03:56 起，04:58 退出 0，三段都做完、没有提问），审过、核过数字，原型合入 `a39e59d`，任务书与报告已删，分支 `task/craft-onebin` 留着备查。
   它是并行版脚本之前下发的（看 `inbox/`）；用户旧的终端窗口现在可以关了。并行版在用户另开的窗口里跑，此后的任务都放 `queue/`，编号接着 12 往下排。

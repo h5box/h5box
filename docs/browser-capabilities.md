@@ -256,6 +256,10 @@ frame 一栏没测成，原因没查。
   `WorkerNavigator.serial` C、F 都有（实测内核那种专用 Worker 里有 `navigator.serial`），授权过的口内核 Worker 能直接开；`requestPort()`
   要页面上的手势。接到内核的 tty 层成 `/dev/ttyUSB0`（外部报告说改波特率要关了重开，未核实）。要真开发板测（esptool、mpremote）。
 - 摄像头（不做）：`MediaStreamTrackProcessor` Firefox 没有，Chromium 只在 Window 上（BCD；实测 Worker 里 C、F 都没有）；V4L2 整套太重。
+- 12-05 重估（用户问 `/dev/ttyUSB0`、`/dev/video0`、`/dev/video1`，随后定往后放；都是估计，没做原型）：串口值得做，内核 tty 补波特率与
+  DTR/RTS（esptool 靠它进烧录模式），pyserial 是纯 Python 不用重编，约 2–3 天，要真设备测。摄像头做得了：帧在页面里取
+  （`<video>` 加 `VideoFrame`，不靠 `MediaStreamTrackProcessor`）交给内核，照 `/dev/webcodecs` 一帧一次拷进程序内存；V4L2 的 mmap 流式
+  接口约 15 个 ioctl 仍是大头，约 4–6 天；盒里现在没有用摄像头的程序（FFmpeg、SDL3 编的时候关了，OpenCV 没编），有具体用途再做。
 
 ## L. Wasm 的编译选项
 
@@ -277,6 +281,8 @@ frame 一栏没测成，原因没查。
 - M2 媒体控制（Media Session，观望）：C73、F82、S15；有了 I 再看，媒体键要内核的输入设备。
 - M3 Web MIDI（不做）：Safari 没有；Firefox 108 起要附加组件（BCD 注）；Linux 上的 MIDI 程序多用 ALSA 序列器，不读 `/dev/midi`（推断）。
 - M4 屏幕采集（不做）：Android 没有、要 V4L2 与逐帧拷贝，用处少。
+  12-05 重估：与摄像头是同一个设备实现、只是帧的来源不同（`getDisplayMedia`，每次要用户选、手机上没有），摄像头做了之后约多 1 天；
+  要录的若是盒子自己的桌面，不走这条路（合成器本来就有整屏画面，不用浏览器授权）。用户定往后放。
 
 ## 要人测的
 
