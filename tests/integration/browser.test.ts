@@ -170,6 +170,8 @@ function startChrome(tag) {
       assert.equal(opened.length, 2);
       assert.ok(opened.some((o) => o.argv.includes('--unknown-test=A')));
       assert.ok(opened.some((o) => o.argv.includes('--unknown-test=B')));
+      // The kernel posts 'close' when it reads the end of a session's socket, which can come after the process has exited.
+      for (const end = Date.now() + 5000; closed.length < 2 && Date.now() < end; ) await new Promise((r) => setTimeout(r, 10));
       assert.equal(closed.length, 2);
 
       // Verify readFile over the bridge port.
