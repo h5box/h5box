@@ -12,6 +12,8 @@
 > - 改了的：几处写过头的（Portal 暴露的性质与“必做”前置、写授予的继承、性能差异的原因、WordCraft 绕过 `--connect` 的“零补丁”），
 >   文档行数，工作量；补了“零期”与按窗口避让的局限（4.4、3.3）。
 
+> **12-05**：把 CLI 合进桌面版、用命令行控制开着的窗口（不经 MCP）做了原型，体积、启动与控制端口的副作用见 [craft-onebin.md](craft-onebin.md)。
+
 ## 结论摘要
 
 1. **盒内无界面 MCP 全部直接可用**：v0.6.0 程序包里的 `wordcraft-cli.wasm` 与 `gridcraft-cli.wasm` 均已完整编入 MCP stdio 服务，经 `box.run(..., { openStdin: true })` 管道对话 JSON-RPC 2.0 一次走通：`initialize` → `notifications/initialized` → `tools/list` → `tools/call` 改文档/改表 → 检查工具与 CLI 读回均通过；WordCraft 甚至可在无 GPU 的盒内用 `render_page` 渲染出带简体中文的 PNG。
