@@ -128,7 +128,7 @@ v0.8.0 这一轮的备查：
   1. 本机 `git archive --format=tar.gz -o <绝对路径> <全哈希>` 出源码包，连同计划传到 `upload/`，两边核 sha256
      （SSH 连接器的文件工具给一次性的上传地址，`curl -T` 传上去，它回显收到的字节数与 sha256）。
   2. `(setsid nohup ./regress.sh upload/src-w48-<h>.tar.gz <sha256> --plan-file upload/plan-<h>.json --lane <计划里的道> > logs/w48-<h>.out 2>&1 < /dev/null &)`；
-     它自己经 `with-lock.mjs` 排队（≤16 线程）。等 `results/runs.txt` 出现这一轮的行；按改动约 15 分钟，整套约 20 分钟。
+     它自己经 `with-lock.mjs` 排队（≤16 线程），外面不要再包一层 `with-lock.mjs`（两层互等，排在后面的也跟着堵住）。等 `results/runs.txt` 出现这一轮的行；按改动约 15 分钟，整套约 20 分钟。
   3. 结果目录里 `summary.txt`、各道的 `.json` 与 `.log`。失败的文件各单跑一次（派生只含它的计划），如实记“首跑败、单跑过”或“仍败”。
   4. 改动碰到桌面、启动器、外壳时，先单跑 `99-display-desktop.mjs`、`98-agent-desktop.mjs`（要真程序），过了再跑全量。
   5. 单独把一个步骤文件跑多遍的现成脚本在 `logs/` 下（`w48-*-cmp.sh`、`w48-sd2-snap.sh`）。用完删自己传的包与计划，结果与日志留着。
