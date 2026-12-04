@@ -367,6 +367,8 @@ interface Tab {
   initialUrl: string;
   initialStarted: boolean;
   blankTimer: ReturnType<typeof setTimeout> | null;
+  /** The first document (/.blank/) is on its way: navigations wait for its hello, which steers it to the latest. */
+  blankUnderWay: boolean;
   iframe: HTMLIFrameElement;
   reg: BrowserTabRegistration | null;
   port: MessagePort | null;
@@ -895,6 +897,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       initialUrl: opts.url || 'about:blank',
       initialStarted: false,
       blankTimer: null,
+      blankUnderWay: false,
       iframe,
       reg: null,
       port: null,
@@ -977,6 +980,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     const seq = ++tab.navSeq;
     // If the tab previously crashed (iframe removed to kill wedged renderer), recreate a fresh iframe.
     if (tab.crashed || !tab.iframe.isConnected) {
+      tab.blankUnderWay = false;
       tab.crashed = false;
       tab.unloading = false;
       if (tab.app?.container) {
@@ -1009,6 +1013,16 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
 
     if (opts?.reload && tab.port && !tab.unloading) {
       tab.port.postMessage({ type: 'reload' } satisfies HostToAgent);
+    } else if (tab.blankUnderWay) {
+      // The blank's hello steers it here (handleWindowMessage); setting the src as well could commit the page
+      // twice, once from each. A blank that never says hello leaves it to the src after 2 s.
+      tab.lastPortalUrl = portalUrl;
+      const nav = tab.pendingNav;
+      setTimeout(() => {
+        if (tab.closed || !tab.blankUnderWay || tab.pendingNav !== nav) return;
+        tab.blankUnderWay = false;
+        tab.iframe.src = portalUrl;
+      }, 2000);
     } else if (tab.port && !tab.unloading && tab.iframe.getAttribute('src') === portalUrl) {
       // Returning to the exact same iframe src attribute (e.g. Back after an in-frame link click):
       // delegate to location.assign inside the live agent so it always navigates cleanly.
@@ -1017,6 +1031,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     } else {
       tab.lastPortalUrl = portalUrl;
       tab.iframe.src = portalUrl;
+      tab.blankUnderWay = opts?.initialBlank === true;
     }
     return { frameId: tab.frameId, loaderId };
   }
@@ -1273,9 +1288,10 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     if (!tab || tab.closed || tab.crashed || ev.source !== tab.iframe.contentWindow) return;
 
     const newPort = ev.ports[0];
-    // If a stale about:blank commits while a non-blank navigation is pending, Chromium may have dropped
-    // the mid-commit iframe.src assignment under DIP — actively steer the committed blank document to
-    // pendingNav.portalUrl via location.assign so the navigation never stalls.
+    tab.blankUnderWay = false;
+    // A stale about:blank while a non-blank navigation is pending: the navigation came while the blank was
+    // on its way and waited for it (navigateTabInternal), or Chromium dropped a mid-commit iframe.src
+    // assignment under DIP. Steer the blank to pendingNav.portalUrl via location.assign.
     if (data.url === 'about:blank' && (tab.pendingNav ? tab.pendingNav.url !== 'about:blank' : tab.url !== 'about:blank')) {
       if (tab.pendingNav && tab.pendingNav.url !== 'about:blank') {
         newPort.postMessage({ type: 'navigate', url: tab.pendingNav.portalUrl } satisfies HostToAgent);
