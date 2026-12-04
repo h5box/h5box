@@ -42,6 +42,9 @@ v0.8.0 发完之后，用户说下一批不着急（12-01 18:51；往下怎么�
    （`docs/status.md`“接着做与待定”启动成本一条）。
 4. **文档里已知过时的两处**：`docs/compat/node-proc.md` 把 4 个 JSStream 测试列为不支持而 `js_stream.ts` 已有；`docs/architecture.md` 的 Node 表里几行。
 5. 第 9 节其余没排期的。
+6. **办公程序合成一个可执行文件（原型）**：任务书 [tasks/craft-onebin.md](tasks/craft-onebin.md)（12-05 写，还没下发）。用户要一个程序：双击开界面、
+   命令行无头处理文件、命令行控制开着的界面，不靠 MCP。主会话核过：CLI 是引擎的第二份（现在的包里“文档”59.9 MB 加 28.0 MB、“表格”26.2 MB 加 10.1 MB），
+   桌面版已带 CLI 的全部依赖与控制通道，缺的只是入口处的一层；上游 12-04 的 main 仍拒绝经 MCP 连开着的窗口。做法：钉住上游、叠小补丁，不硬分叉。
 
 用户定了往后放、等他说了再做的：余下的五条兼容道（Node 的 data；npm 的 web、data；CPython 的 proc、rest，任务书在 `docs/tasks/`）；
 盒里 Node 的 WebCrypto 乙、丙两档（Ed448、X448、KMAC、Argon2、AES-OCB、ML-KEM、ML-DSA，`process.versions.openssl` 不改；`docs/compat/node-misc.md`“C 侧问题清单”）；
@@ -108,6 +111,8 @@ v0.8.0 这一轮的备查：
   热路径变慢、首屏包无谓变大都必须改（上限：`display.js` 47 300、`desktop.js` 28 000，测试构建、gzip -9）。
 - 时间只写当场用 `TZ=Asia/Shanghai date` 取到的；实测与推断分开写；不在已知清单里的失败要查到根因或给出与改动无关的证据，不贴“偶发”了事。
 - 给用户看的文件放在工作目录里；要用户执行的命令单独成块。
+- 12-05 03:14 用户定（额度紧）：不直接改内核的任务交给用户电脑上的 agent。要用工作站的，在那台电脑上本地跑；不用工作站的，用它的云端环境，
+  少占工作站。主会话写任务书、审查、合入；规矩与来回的办法在 [tasks/README.md](tasks/README.md)。
 
 ## 5. 合入的做法
 
