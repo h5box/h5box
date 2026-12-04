@@ -441,7 +441,7 @@ kit.offersDesktop;                                       // true：options.deskt
 | 工具 | `action` / 参数 | 做什么 |
 |---|---|---|
 | `desktop_look` | `windows` | 窗口清单：编号、标题、`app_id`、位置大小（截图的像素）、状态、哪个有键盘。不截图，几十个 token |
-| | `screenshot`（`window` 可选） | 整个屏幕或一个窗口的图，随图给窗口清单（截图里没有窗口框） |
+| | `screenshot`（`window` 可选） | 整个屏幕或一个窗口的图，随图给窗口清单（截图里没有窗口框；整个屏幕的图里浏览器窗口带标题栏，它的标签页在那里） |
 | | `wait`（`until`：`appears`、`closes`、`changes`；`window`、`title`（包含，不分大小写）、`app_id`；`timeout_ms` 默认 10000、至多 60000） | 等窗口出现、关掉、变化，用 `onWindows()`，不反复截图 |
 | | `read_clipboard` | 剪贴板的文本 |
 | | `apps` | 能起的程序（`box.display.apps()` 里 `type` 是 `Application`、不是 `noDisplay`、不是 `~/Desktop` 的启动器的）：id、名字、通用名、说明（盒里来的字一律加引号）、要不要终端 |

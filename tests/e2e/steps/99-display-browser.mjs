@@ -3,6 +3,11 @@
 // - Desktop Browser App (page mode with web.links, cross-site frame mode): open via desktop icon / launcher,
 //   navigate logical box URLs, link click, Back/Forward/Reload, tabs (+/-), external URL blocked with zero
 //   outbound requests, page mode without web.links refused (EACCES), without enablePortals refused (EOPNOTSUPP).
+// - Its tabs in its frame's title bar (Chromium and Firefox): within the title band with room to drag left before the
+//   window buttons, the title bar's drag and double press, presses on tabs, "+" and "x" keep the keyboard in the
+//   window (and bring it there), the keyboard through the tabs, unfocused colours, many tabs, under a modal chooser,
+//   fullscreen, minimize, close; the full screen capture shows them where they are, the single-window one has none
+//   (as no frame is in it).
 // - Screen capture compositing (box.display.screenshot() / capture() / single-window capture) for both
 //   Desktop Browser App and Web Windows (page mode and frame mode).
 // - Unmodified @playwright/cli full acceptance sequence (open, snapshot, click, fill, press Enter, snapshot,
@@ -19,6 +24,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fixtureDir } from '../../../tools/nodejs/fetch-fixtures.mjs';
 import { serveEmbedders } from '../embedders.mjs';
+import { pressesReach } from '../frame-focus.mjs';
 import { fillBox, serveHostFiles, urlPath } from '../host-files.mjs';
 
 const SITE_PORT = 5173;
@@ -206,32 +212,52 @@ function collectFixture(fixtureRoot, destPrefix) {
   return { files, links };
 }
 
-/** In page/frame document: inspects the desktop shadow root's browser UI state. */
+/**
+ * In page/frame document: inspects the desktop shadow root's browser UI state. The tabs and their "+" are in the
+ * browser window's frame's title bar (`frame`, `bar`; `buttons`, its first window button); rects have their edges too.
+ */
 function inspectBrowser() {
   const host = document.querySelector('#screen > div') ?? [...document.body.children].find((el) => el.shadowRoot);
   const root = host?.shadowRoot;
   if (!root) return null;
   const br = root.querySelector('.br');
+  const strip = br ? root.querySelector('.br-tabs') : null;
+  const frame = strip?.closest('.frame');
   const rect = (el) => {
     if (!el) return null;
     const r = el.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, x0: r.left, y0: r.top, x1: r.right, y1: r.bottom };
   };
+  const a = root.activeElement;
   return {
     icons: [...root.querySelectorAll('.desk .icon')].map((el) => ({ name: el.textContent, ...rect(el) })),
     launcher: rect(root.querySelector('.panel .start')),
     browserPresent: !!br,
-    tabs: br
-      ? [...br.querySelectorAll('.br-tab')].map((el) => ({
+    tabs: strip
+      ? [...strip.querySelectorAll('.br-tab')].map((el) => ({
           id: el.dataset.tab,
           title: el.querySelector('.br-tab-t')?.textContent ?? '',
           selected: el.getAttribute('aria-selected') === 'true',
-          auto: !!el.querySelector('.br-tab-dot'),
+          auto: !!el.querySelector('.br-tab-dot:not([hidden])'),
+          color: getComputedStyle(el).color,
+          background: getComputedStyle(el).backgroundColor,
           ...rect(el),
           close: rect(el.querySelector('.br-x')),
         }))
       : [],
-    addTab: br ? rect(br.querySelector('.br-add')) : null,
+    addTab: rect(strip?.querySelector('.br-add')),
+    strip: !!strip?.isConnected,
+    frame: rect(frame),
+    bar: rect(frame?.querySelector('.bar')),
+    barColor: frame ? getComputedStyle(frame.querySelector('.bar')).color : null,
+    barBackground: frame ? getComputedStyle(frame.querySelector('.bar')).backgroundColor : null,
+    buttons: rect(frame?.querySelector('.bar > button:not([hidden])')),
+    titleShown: frame ? !frame.querySelector('.bar > .title').hidden : null,
+    frameLabel: frame?.getAttribute('aria-label') ?? null,
+    content: rect(br),
+    toolbar: rect(br?.querySelector('.br-bar')),
+    toolbarBackground: br ? getComputedStyle(br.querySelector('.br-bar')).backgroundColor : null,
+    active: a ? a.className || a.localName : null,
     back: br ? { disabled: br.querySelector('.br-back')?.disabled, ...rect(br.querySelector('.br-back')) } : null,
     fwd: br ? { disabled: br.querySelector('.br-fwd')?.disabled, ...rect(br.querySelector('.br-fwd')) } : null,
     reload: br ? { disabled: br.querySelector('.br-reload')?.disabled, ...rect(br.querySelector('.br-reload')) } : null,
@@ -290,14 +316,33 @@ function findSnapshotRef(text, pattern) {
   return null;
 }
 
-export default async function ({ page, step, skip, assert, root, browserName, has }) {
-  if (browserName !== 'chromium') {
-    skip('in-box browser', `Stage 1 acceptance targets Chromium (running on ${browserName})`);
-    return;
-  }
+/** Decodes a PNG in page context: the share of the pixels in `rect` within 6 of colour `rgb` ([r, g, b]). */
+async function sampleShare(p, pngBytes, rect, rgb) {
+  return p.evaluate(
+    async ([arr, r, [R, G, B]]) => {
+      const bmp = await createImageBitmap(new Blob([new Uint8Array(arr)], { type: 'image/png' }));
+      const c = new OffscreenCanvas(bmp.width, bmp.height);
+      const ctx = c.getContext('2d');
+      ctx.drawImage(bmp, 0, 0);
+      bmp.close();
+      const data = ctx.getImageData(Math.floor(r.x0), Math.floor(r.y0), Math.max(1, Math.floor(r.x1 - r.x0)), Math.max(1, Math.floor(r.y1 - r.y0))).data;
+      let n = 0;
+      for (let i = 0; i < data.length; i += 4) if (Math.abs(data[i] - R) <= 6 && Math.abs(data[i + 1] - G) <= 6 && Math.abs(data[i + 2] - B) <= 6) n++;
+      return n / (data.length / 4);
+    },
+    [[...pngBytes], rect, rgb],
+  );
+}
 
+/** [r, g, b] of a computed colour (rgb() or rgba()). */
+const rgbOf = (css) => css.match(/\d+(\.\d+)?/g).slice(0, 3).map(Number);
+
+const UNREACHABLE = "Playwright's Firefox cannot reach into a cross-origin iframe (no evaluation, no input)";
+
+export default async function ({ page, step, skip, assert, root, browserName, has }) {
+  const chromium = browserName === 'chromium';
   const hasNode = await has('/usr/bin/node');
-  const pwFixture = fixtureDir('playwright');
+  const pwFixture = chromium ? fixtureDir('playwright') : null;
   const srv = await serveEmbedders(root);
   const frameUrl = `http://localhost:${srv.port}/dist/frame.html`;
   const browser = page.context().browser();
@@ -391,7 +436,195 @@ export default async function ({ page, step, skip, assert, root, browserName, ha
       ),
     );
 
+  /**
+   * The tabs in the browser window's frame's title bar (docs/browser.md 标签页在标题栏里), on about:blank tabs (no
+   * server in the box: Firefox too).
+   */
+  const titleBarTabs = async (useFrame) => {
+    const env = await bootEnv({ useFrame, jsExecutables: false });
+    const { p } = env;
+    // Every press waits for the screen's document to have the pointer there (pointerReaches()): not a tab's iframe.
+    if (chromium) pressesReach(p, env.screenFrame);
+    const wins = () => p.evaluate(() => window.box.display.windows());
+    const update = (id, change) => p.evaluate(([i, c]) => window.box.display.update(i, c), [id, change]);
+    const waitWins = async (what, pred) => {
+      const end = performance.now() + 10000;
+      let last = null;
+      while (performance.now() < end) {
+        last = await wins();
+        if (pred(last)) return last;
+        await p.waitForTimeout(40);
+      }
+      throw new Error(`timed out waiting for ${what}: ${JSON.stringify(last)}`);
+    };
+    const click = (r) => p.mouse.click(r.x, r.y);
+    /** The classes of what is at each point of the screen. */
+    const hits = (...points) =>
+      env.screenFrame().evaluate((pts) => {
+        const sr = (document.querySelector('#screen > div') ?? [...document.body.children].find((el) => el.shadowRoot)).shadowRoot;
+        return pts.map(([x, y]) => sr.elementFromPoint(x, y)?.className ?? null);
+      }, points);
+    /** The tabs and "+" in the title bar: below its top, right of its left end, 40 pixels or more left of the window buttons. */
+    const inBand = (x) => !!x.bar && [...x.tabs, x.addTab].every((r) => r.x0 >= x.bar.x0 && r.y0 >= x.bar.y0 && r.y1 <= x.bar.y1 && r.x1 <= x.buttons.x0 - 40);
+    /** A point of the title bar with nothing on it: in the 40 pixels before the window buttons. */
+    const grip = (x) => ({ x: x.buttons.x0 - 20, y: x.bar.y });
+    try {
+      const s0 = await env.waitState('desktop drawn', (x) => x.icons.some((i) => i.name === 'Browser'));
+      const icon = s0.icons.find((i) => i.name === 'Browser');
+      await p.mouse.dblclick(icon.x, icon.y);
+      await env.waitState('the browser window, its tab in its title bar', (x) => x.tabs.length === 1 && x.bar && x.active === 'br-url');
+      const id = (await wins()).find((w) => w.kind === 'browser').id;
+      await update(id, { x: 400, y: 40, width: 640, height: 420 });
+      let s = await env.waitState('the browser window placed', (x) => x.content?.x0 === 400 && x.content.w === 640 && x.tabs.length === 1);
+      assert.ok(inBand(s), `the tab and "+" in the title bar: ${JSON.stringify(s)}`);
+      assert.equal(s.bar.y1, s.content.y0, 'the title bar right over the window');
+      assert.equal(s.toolbar.y0, s.content.y0, 'no row of tabs in the window: the toolbar is its first row');
+      assert.equal(s.titleShown, false, 'no title in the title bar');
+      assert.equal(s.frameLabel, 'Browser', 'the frame still named by the title');
+      assert.deepEqual(await hits([grip(s).x, grip(s).y], [s.buttons.x, s.buttons.y]), ['bar', 'minimize'], 'the title bar before the window buttons, and the buttons');
+
+      // "+": a new tab, the keyboard in its address bar.
+      await click(s.addTab);
+      s = await env.waitState('a second tab, the keyboard in its address bar', (x) => x.tabs.length === 2 && x.tabs[1].selected && x.active === 'br-url' && x.url === '');
+      await p.keyboard.type('two');
+      await env.waitState('"two" in the address bar', (x) => x.url === 'two');
+
+      // Another window over it with the keyboard: the browser's title bar in its colours unfocused, the active tab in the toolbar's.
+      const focusedBar = s.barBackground;
+      const pc = s.icons.find((i) => i.name === 'This PC');
+      await p.mouse.dblclick(pc.x, pc.y);
+      const files = (await waitWins('a file window on top, with the keyboard', (w) => w.at(-1).kind === 'files' && w.at(-1).focused)).at(-1).id;
+      await update(files, { x: 140, y: 480, width: 400, height: 200 });
+      s = await env.waitState('the browser unfocused', (x) => x.barBackground !== focusedBar && x.tabs.length === 2);
+      assert.equal(s.tabs[0].color, s.barColor, `an inactive tab in the title bar's colour: ${JSON.stringify(s.tabs)}`);
+      assert.equal(s.tabs[1].background, s.toolbarBackground, `the active tab in the toolbar's: ${JSON.stringify(s.tabs)}`);
+      assert.notEqual(s.tabs[1].color, s.tabs[1].background);
+
+      // A press on the other tab: shown, the browser raised with the keyboard, in its address bar.
+      await click(s.tabs[0]);
+      await env.waitState('the first tab, the keyboard in the address bar', (x) => x.tabs[0].selected && x.active === 'br-url' && x.url === '');
+      await waitWins('the browser on top, with the keyboard', (w) => w.at(-1).id === id && w.at(-1).focused);
+      await p.keyboard.type('one');
+      await env.waitState('"one" in the address bar', (x) => x.url === 'one');
+
+      // The keyboard away on the embedder's page: a press on the tab shown brings it back into the window.
+      await p.evaluate(() => {
+        const input = Object.assign(document.createElement('input'), { id: 'outside' });
+        input.style.cssText = 'position: fixed; right: 0; bottom: 0';
+        document.body.append(input);
+        input.focus();
+      });
+      s = await env.state();
+      await click(s.tabs[0]);
+      await env.waitState('the keyboard back in the address bar', (x) => x.active === 'br-url');
+      await p.keyboard.type('back');
+      await env.waitState('"back" in the address bar', (x) => x.url === 'back');
+      assert.equal(await p.evaluate(() => document.getElementById('outside').value), '', 'nothing typed on the embedder\'s page');
+
+      // "x" on the other tab: closed, the keyboard in the address bar.
+      await click(s.tabs[1].close);
+      s = await env.waitState('one tab, the keyboard in the address bar', (x) => x.tabs.length === 1 && x.active === 'br-url');
+      await p.keyboard.type('x');
+      await env.waitState('"x" in the address bar', (x) => x.url === 'x');
+
+      // The keyboard through the tabs (after the window's content): Enter on a tab shows it and leaves the keyboard on
+      // it; on its "x", closes it.
+      await click(s.addTab);
+      s = await env.waitState('two tabs again', (x) => x.tabs.length === 2 && x.tabs[1].selected && x.active === 'br-url');
+      const second = s.tabs[1].id;
+      for (let i = 0; i < 12 && s.active !== 'br-tab'; i++) {
+        await p.keyboard.press('Tab');
+        s = await env.state();
+      }
+      assert.equal(s.active, 'br-tab', 'Tab reaches the tabs');
+      await p.keyboard.press('Enter');
+      await env.waitState('the first tab shown, the keyboard on it', (x) => x.tabs[0].selected && x.active === 'br-tab');
+      await p.keyboard.press('Tab');
+      await env.waitState('the keyboard on its "x"', (x) => x.active === 'br-x');
+      await p.keyboard.press('Enter');
+      s = await env.waitState('the first tab closed, the keyboard in the address bar', (x) => x.tabs.length === 1 && x.tabs[0].id === second && x.active === 'br-url');
+
+      // The title bar right of "+": a drag moves the window, one from a tab does not; a double press maximizes it (the
+      // tabs in its title bar), another restores it.
+      const was = (await wins()).find((w) => w.id === id);
+      for (const [from, dx, dy] of [[s.tabs[0], 40, 40], [grip(s), -60, 50]]) {
+        await p.mouse.move(from.x, from.y);
+        await p.mouse.down();
+        await p.mouse.move(from.x + dx, from.y + dy, { steps: 6 });
+        await p.mouse.up();
+      }
+      await waitWins('the browser moved by the drag on the title bar alone', (w) => {
+        const b = w.find((x) => x.id === id);
+        return Math.abs(b.x - (was.x - 60)) <= 1 && Math.abs(b.y - (was.y + 50)) <= 1 && b.width === was.width;
+      });
+      s = await env.waitState('its tabs with it', (x) => Math.abs(x.content.x0 - (s.content.x0 - 60)) <= 1 && inBand(x));
+      await p.mouse.dblclick(grip(s).x, grip(s).y);
+      await waitWins('maximized by a double press', (w) => w.find((x) => x.id === id).state === 'maximized');
+      s = await env.waitState('the tabs in the maximized title bar', (x) => x.bar?.x0 === 0 && x.bar.y0 === 0 && inBand(x));
+      await p.mouse.dblclick(grip(s).x, grip(s).y);
+      await waitWins('restored by another', (w) => w.find((x) => x.id === id).state === 'normal');
+      s = await env.waitState('the tabs in the title bar again', (x) => x.bar?.x0 > 0 && inBand(x));
+
+      // Many tabs: smaller, more than there is room for; "+" and 40 pixels of title bar before the window buttons all the same.
+      while (s.tabs.length < 14) {
+        const n = s.tabs.length;
+        await click(s.addTab);
+        s = await env.waitState(`tab ${n + 1}`, (x) => x.tabs.length === n + 1);
+      }
+      assert.ok(s.tabs[0].w < 180, `the tabs shrank: ${s.tabs[0].w}`);
+      assert.ok(s.addTab.x1 <= s.buttons.x0 - 40 && s.addTab.y0 >= s.bar.y0, `"+" in the title bar: ${JSON.stringify(s.addTab)} ${JSON.stringify(s.buttons)}`);
+      assert.deepEqual(await hits([grip(s).x, grip(s).y], [s.buttons.x, s.buttons.y]), ['bar', 'minimize'], 'with many tabs');
+
+      // Under a modal window (a file chooser over it, moved off the title bar; the file window over both): a press on a
+      // tab is the title bar's, which brings the chooser forward with the keyboard; no tab switched.
+      p.evaluate((i) => window.box.display.pick({ kind: 'open', window: i }), id).catch(() => {});
+      const chooser = (await waitWins('a chooser over the browser', (w) => w.at(-1).id !== id && w.at(-1).focused)).at(-1).id;
+      await update(chooser, { x: 420, y: 300 });
+      await update(files, { focused: true });
+      await waitWins('the chooser moved, the file window on top', (w) => w.find((x) => x.id === chooser).x === 420 && w.at(-1).id === files);
+      s = await env.state();
+      await click(s.tabs[0]);
+      await waitWins('the chooser brought forward', (w) => w.at(-1).id === chooser && w.at(-1).focused);
+      s = await env.state();
+      assert.ok(!s.tabs[0].selected && s.tabs[13].selected, 'no tab switched under the chooser');
+      await p.evaluate((i) => window.box.display.close(i), chooser);
+      await waitWins('the chooser closed', (w) => !w.some((x) => x.id === chooser));
+
+      // Minimized and shown again: the tabs with it. Fullscreen: no frame, no tabs; back in the title bar after it.
+      await update(id, { state: 'minimized' });
+      await env.waitState('minimized', (x) => x.bar?.w === 0 && x.strip);
+      await update(id, { state: 'normal' });
+      await env.waitState('shown again', (x) => x.bar?.w > 0 && inBand({ ...x, tabs: [] }));
+      await update(id, { state: 'fullscreen' });
+      await env.waitState('no frame, no tabs while fullscreen', (x) => x.browserPresent && !x.strip && !x.frame);
+      await update(id, { state: 'normal' });
+      await env.waitState('the tabs back in the title bar', (x) => x.strip && inBand({ ...x, tabs: [] }) && x.tabs.length === 14);
+
+      // Closed: nothing of it left in the title bars.
+      await p.evaluate((i) => window.box.display.close(i), id);
+      await env.waitState('the browser closed', (x) => !x.browserPresent);
+      assert.equal(await env.screenFrame().evaluate(() => (document.querySelector('#screen > div') ?? [...document.body.children].find((el) => el.shadowRoot)).shadowRoot.querySelectorAll('.br-tabs, .slot > *').length), 0);
+      assert.deepEqual(env.errors, [], `no page errors: ${JSON.stringify(env.errors)}`);
+    } finally {
+      await env.cleanup();
+    }
+  };
+
   try {
+    // 0. The tabs in the title bar (docs/browser.md 标签页在标题栏里): Chromium and Firefox.
+    for (const mode of ['page', 'frame']) {
+      const name = `browser tabs in the title bar (${mode}): in the title band, its drag and double press, presses on tabs keep the keyboard in the window, fullscreen, close`;
+      if (mode === 'frame' && !chromium) {
+        skip(name, UNREACHABLE);
+        continue;
+      }
+      await step(name, () => titleBarTabs(mode === 'frame'));
+    }
+    if (!chromium) {
+      skip('in-box browser', `Stage 1 acceptance targets Chromium (running on ${browserName})`);
+      return;
+    }
+
     // 1. Lazy loading + Desktop Browser App UI + URL gate + security checks (page mode & cross-site frame mode).
     for (const mode of ['page', 'frame']) {
       const useFrame = mode === 'frame';
@@ -502,6 +735,21 @@ export default async function ({ page, step, skip, assert, root, browserName, ha
             assert.ok(fullWeb.red > 100, `full screenshot shows red web window content (not placeholder): ${JSON.stringify(fullWeb)}`);
             assert.ok(soloBr.green > 100, `single-window browser capture shows green content: ${JSON.stringify(soloBr)}`);
             assert.ok(soloWeb.red > 100, `single-window web capture shows red content: ${JSON.stringify(soloWeb)}`);
+            // Over the browser window its title bar, as on the screen (docs/browser.md 屏幕截图合成): its tab in the
+            // toolbar's colour, the rest right of "+" in the title bar's; none in its single-window picture (no frame is).
+            const shown = await env.state();
+            const k = brRect.width / shown.content.w;
+            const inCap = (r) => ({
+              x0: brRect.x + (r.x0 - shown.content.x0) * k + 3,
+              y0: brRect.y + (r.y0 - shown.content.y0) * k + 3,
+              x1: brRect.x + (r.x1 - shown.content.x0) * k - 3,
+              y1: brRect.y + (r.y1 - shown.content.y0) * k - 3,
+            });
+            const tabShare = await sampleShare(env.p, cap.full, inCap(shown.tabs[0]), rgbOf(shown.toolbarBackground));
+            const barShare = await sampleShare(env.p, cap.full, inCap({ ...shown.bar, x0: shown.addTab.x1 }), rgbOf(shown.barBackground));
+            assert.ok(tabShare > 0.6, `the tab in the full picture where it is on the screen: ${tabShare} ${JSON.stringify(shown.tabs)}`);
+            assert.ok(barShare > 0.95, `the title bar right of "+" in its colour: ${barShare} ${shown.barBackground}`);
+            assert.deepEqual([soloBr.width, soloBr.height], [brRect.width, brRect.height], 'the single-window picture: the window alone');
           }
           assert.deepEqual(env.errors, [], `no page errors: ${JSON.stringify(env.errors)}`);
         } finally {

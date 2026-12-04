@@ -138,8 +138,11 @@ export interface Desktop {
   over(ev: Event): boolean;
   /** The keyboard where the display has it, among the desktop's own views and the screen (now that the screen's buttons are up). */
   keyboard(): void;
-  /** Captures a desktop-drawn window's DOM content (browser) as RGBA pixels for display.screenshot()/capture(). */
-  captureWindow(id: number, width: number, height: number): Promise<Uint8Array | null>;
+  /**
+   * Captures a desktop-drawn window's DOM content (browser) as RGBA pixels for display.screenshot()/capture(): `top`
+   * rows of its title bar over its `height` (what it puts there, Shell.title).
+   */
+  captureWindow(id: number, width: number, height: number, top?: number): Promise<Uint8Array | null>;
   /**
    * A drag from the system at `ev`: null where it is on nothing of the desktop's own (the screen's: a program's window);
    * else the element of the desktop's that takes files dropped there (null: none does, nothing is dropped).
@@ -173,12 +176,14 @@ const BROWSER_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http:
 /** A window the desktop draws itself in the element the screen made for it (a file window, the task manager, a notepad, the browser). */
 interface OwnWindow {
   readonly el: HTMLElement;
+  /** What it shows in its frame's title bar in place of its title (Shell.title): the browser's tabs. */
+  readonly title?: HTMLElement;
   layout(w: ScreenWindow, whole: boolean): void;
   focus(): void;
   detaching?(): void;
   /** Asked to close (ToPage closing): a notepad's, which asks its user first where it has changes not saved. */
   closing?(): void;
-  capture?(width: number, height: number): Promise<Uint8Array | null>;
+  capture?(width: number, height: number, top?: number): Promise<Uint8Array | null>;
   remove(): void;
 }
 /** Whether the desktop draws window `w` itself (ScreenWindow's flag of each such kind). */
@@ -671,6 +676,11 @@ export function createDesktop(h: DesktopHost): Desktop {
   // The keyboard comes into the desktop's view (a press, Tab): no window has it from then on.
   desk.addEventListener('pointerdown', () => claim(null), true);
   desk.addEventListener('focusin', () => claim(null, true));
+  const drop = (id: number): void => {
+    wins.get(id)!.remove();
+    wins.delete(id);
+    shell.title(id, null);
+  };
   const ownWindows = (): void => {
     const whole = Number.isInteger(h.scale());
     const seen = new Set<number>();
@@ -684,18 +694,17 @@ export function createDesktop(h: DesktopHost): Desktop {
         fw = make(w, box, whole) ?? undefined;
         if (!fw) continue;
         const id = w.id;
-        fw.el.addEventListener('focusin', () => claim(id, true));
+        for (const el of [fw.el, fw.title]) el?.addEventListener('focusin', () => claim(id, true));
+        shell.title(id, fw.title ?? null);
         wins.set(id, fw);
       }
       if (fw.el.parentNode !== box) box.append(fw.el);
       fw.layout(w, whole);
     }
-    for (const [id, fw] of wins) {
-      if (seen.has(id)) continue;
-      fw.remove();
-      wins.delete(id);
-    }
+    for (const id of wins.keys()) if (!seen.has(id)) drop(id);
   };
+  /** Whether `el` is in own window `fw` (its element, its title bar's content). */
+  const holds = (fw: OwnWindow, el: Element | null): boolean => !!el && (fw.el.contains(el) || !!fw.title?.contains(el));
   /**
    * The keyboard where the display has just put it: into the file window that has it there (once its content is there);
    * out of the desktop's own views to the screen when a program's window (or a web window) has it. Not while a button
@@ -711,9 +720,9 @@ export function createDesktop(h: DesktopHost): Desktop {
     // Only from within the screen: the page's focus outside it (on the embedder's page, its body too) is never taken by
     // what the box does (a window opened or closed). A window going with the focus in it gave it to the screen (page.ts).
     const active = h.root.activeElement;
-    const own = active !== null && (desk.contains(active) || [...wins.values()].some((w) => w.el.contains(active)));
+    const own = active !== null && (desk.contains(active) || [...wins.values()].some((w) => holds(w, active)));
     if (fw) {
-      if (!fw.el.contains(active) && (own || h.focused() || h.screen.contains(active))) fw.focus();
+      if (!holds(fw, active) && (own || h.focused() || h.screen.contains(active))) fw.focus();
     } else if (focused) own && h.focus();
     // No window has it: the desktop's view, from the screen's element (where no key would reach anyone).
     else if (h.focused()) deskView.focus();
@@ -725,9 +734,10 @@ export function createDesktop(h: DesktopHost): Desktop {
     return drawn(w) && w!.frame ? w : undefined;
   };
   // A press on a file window's frame: the display hears of it ahead of the input that follows (as of a web window's,
-  // webwin.ts), and moves, resizes or raises the window by it. Not one on the frame's buttons: those are the shell's.
+  // webwin.ts), and moves, resizes or raises the window by it. Not one on the frame's buttons (the shell's), nor on what
+  // the window put in its title bar that takes the pointer (Shell.title: its own).
   const onPress = (ev: PointerEvent): void => {
-    const w = ev.isPrimary && !ev.composedPath().some((n) => (n as Element).localName === 'button') ? frameOf(ev) : undefined;
+    const w = ev.isPrimary && !ev.composedPath().some((n) => (n as Element).localName === 'button' || (n as Element).classList?.contains('slot')) ? frameOf(ev) : undefined;
     if (!w?.frame) return;
     const at = h.where(ev);
     const k = h.scale();
@@ -835,7 +845,7 @@ export function createDesktop(h: DesktopHost): Desktop {
       for (const w of wins.values()) w.detaching?.();
     },
     keyboard,
-    captureWindow: (id, width, height) => wins.get(id)?.capture?.(width, height) ?? Promise.resolve(null),
+    captureWindow: (id, width, height, top) => wins.get(id)?.capture?.(width, height, top) ?? Promise.resolve(null),
     dropAt(ev) {
       const path = ev.composedPath();
       return path.includes(desk) || [...wins.values()].some((w) => path.includes(w.el)) ? { zone: fs.dropZone(ev) } : null;
@@ -875,8 +885,7 @@ export function createDesktop(h: DesktopHost): Desktop {
       clearTimeout(unread);
       offDesk();
       offPlaces();
-      for (const w of wins.values()) w.remove();
-      wins.clear();
+      for (const id of wins.keys()) drop(id);
       fs.remove();
       for (const el of [desk, toast, launcher, pending, fs.tray, clock, show]) el.remove();
     },

@@ -418,8 +418,11 @@ commit 不上传。
 - **展台模式**：只有一个窗口且它全屏时，没有框也没有面板（同一套，不另做）；几个窗口时，最上面、有键盘的那个全屏时也不画面板。
 - **高分屏**：框与面板是 DOM 与 SVG 图标，由浏览器按 `devicePixelRatio` 画，不糊（DPR 2 下标题栏与窗口内容的交界没有混色，浏览器步骤核对）。
 - **桌面模式**（桌面第 1 步，`attach(container, { desktop })`，默认关）：同一个外壳多出桌面图标与任务栏（启动器、窗口按钮带程序的图标与名字、时钟），
-  脚本 `desktop.js` 只在要它时载入；外壳为它留了三个口子（按钮的文字 `labels`、放窗口按钮的 `tasks`、画窗口按钮的 `decorate`），关着时与以前逐像素
-  相同。见 [desktop.md](desktop.md)。
+  脚本 `desktop.js` 只在要它时载入；外壳为它留了四个口子（按钮的文字 `labels`、放窗口按钮的 `tasks`、画窗口按钮的 `decorate`、标题栏里代替标题的
+  `title`），关着时与以前逐像素相同。见 [desktop.md](desktop.md)。`title(id, el)`：`el` 放进窗口 `id` 的标题栏、不显示标题（`null` 换回标题；
+  任务栏按钮与框的 `aria-label` 照旧用标题），窗口有框时在，没有框时（全屏、不画框）不在页面里，再有框时回来；`el` 里只有接指针的部分（CSS
+  `pointer-events`）是窗口的，其余与窗口按钮前总空着的 40 像素是标题栏（拖动、双击、贴边照旧）；窗口被模态框挡着时整个不接（`inert`），按下
+  同按标题栏。桌面的浏览器把标签页放在这里（[browser.md](browser.md)）。
 - **网页窗口**：框与面板按钮同 Wayland 的窗口（框带 `data-window`，网页窗口框上的按下由 `webwin.js` 先告诉合成器，框上的三个按钮除外）；
   iframe 在窗口的元素里，由 `webwin.js` 放一次、不再移动（[desktop.md](desktop.md)“网页窗口”）。`shell: false` 时网页窗口没有框，由自己的界面用 `update()` 摆。
 - **自己画外壳**（不用 frame 时）：`shell: false`，然后用 `windows()`/`onWindows()` 与 `update()`、`close()` 做。合成器这时不给窗口框命中

@@ -33,16 +33,19 @@ export async function clickIn(p, x, y, options) {
 // In a frame, Chromium sends the mouse into the iframe by the compositor's hit-test data, which a page screenshot or a
 // change of the frame's layers leaves stale for a moment: a press then goes to the embedder's page, the iframe hears
 // nothing (99-display-window-fit after its screenshots; 99-display-shell-files under load, a click on a desktop icon
-// that never came). A person's pointer is over the point before they press.
+// that never came). So too on a page: a press on its screen can go to an iframe of the screen's that was at the point
+// a moment before (99-display-browser: a browser window's tab after the window got smaller). A person's pointer is
+// over the point before they press.
 
 /**
  * Moves page `p`'s mouse to (x, y) (the page's CSS pixels), two pixels aside and back in turn, until the document of
- * frame `screen` has had the pointer there; the mouse ends at (x, y). Nothing to wait for where the point is outside
- * that frame, or on a frame inside it. There: within a pixel, as WebKit gives a pointer event's place in whole pixels
- * (536.5 comes as 536); the two places are two pixels apart so that the event of one is never taken for the other's.
+ * frame `screen` (or of page `p` itself) has had the pointer there; the mouse ends at (x, y). Nothing to wait for where
+ * the point is outside that frame, or on a frame inside it. There: within a pixel, as WebKit gives a pointer event's
+ * place in whole pixels (536.5 comes as 536); the two places are two pixels apart so that the event of one is never
+ * taken for the other's.
  */
 export async function pointerReaches(p, screen, x, y, ms = 10000) {
-  const box = await (await screen.frameElement()).boundingBox();
+  const box = screen.parentFrame?.() ? await (await screen.frameElement()).boundingBox() : { x: 0, y: 0, width: Infinity, height: Infinity };
   if (!box || x < box.x || y < box.y || x >= box.x + box.width || y >= box.y + box.height) return;
   const inner = await screen.evaluate(
     ([x, y]) => {
@@ -69,7 +72,8 @@ export async function pointerReaches(p, screen, x, y, ms = 10000) {
 
 /**
  * From here on, page `p`'s presses (mouse.click, dblclick, down: at the pointer's place) wait for pointerReaches() into
- * the frame `screen()` gives (none: no wait; none either while `p.mouse.blind` is set). Once per page; for the steps whose screen is in a frame.
+ * the frame (or page) `screen()` gives (none: no wait; none either while `p.mouse.blind` is set). Once per page; for
+ * the steps whose screen is in a frame, or has iframes of its own.
  */
 export function pressesReach(p, screen) {
   const mouse = p.mouse;

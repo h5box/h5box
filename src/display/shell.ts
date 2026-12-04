@@ -1,10 +1,11 @@
 // The default shell (dist/shell.js, docs/display.md 默认外壳): what box.display.attach() draws around and beside the
-// windows unless asked not to: a frame for each window the display frames (a title bar with the window's title and
-// buttons to minimize, maximize or restore, and close it; a border to resize it by), and a panel along the bottom
-// with a button for each window. The display does what a press on a frame does (it hit-tests frames by the same
-// metrics, ShellMetrics): this draws them, where the layout says, and shows the cursor for each part. Its buttons
-// act through the window operations box.display has (update, close). A fullscreen window has no frame, and no panel
-// over it while it is on top with the keyboard (or the only one). Styles are its own, in the screen's shadow root.
+// windows unless asked not to: a frame for each window the display frames (a title bar with the window's title, or
+// what the window puts there, and buttons to minimize, maximize or restore, and close it; a border to resize it by),
+// and a panel along the bottom with a button for each window. The display does what a press on a frame does (it
+// hit-tests frames by the same metrics, ShellMetrics): this draws them, where the layout says, and shows the cursor for
+// each part. Its buttons act through the window operations box.display has (update, close). A fullscreen window has
+// no frame, and no panel over it while it is on top with the keyboard (or the only one). Styles are its own, in the
+// screen's shadow root.
 
 import type { WindowChange, WindowInfo } from './display.ts';
 import type { Rect } from './positioner.ts';
@@ -48,6 +49,12 @@ export interface Shell {
   decorate: ((button: HTMLButtonElement, w: ScreenWindow) => void) | null;
   /** The windows changed (the screen's layout): bottom to top; `snap`, where a window moved now would go if let go (ToPage layout). */
   layout(windows: ScreenWindow[], snap?: Rect): void;
+  /**
+   * Puts `el` in window `id`'s title bar in place of its title (a desktop's browser: its tabs); null: the title again.
+   * Shown while the window has a frame, out of the page while it has none. Only what in it takes the pointer (CSS
+   * pointer-events: the rest is the title bar's, as the 40 pixels before the buttons always are) is the window's.
+   */
+  title(id: number, el: HTMLElement | null): void;
   remove(): void;
 }
 
@@ -75,12 +82,13 @@ const STYLE = `
 .bar.flash { animation: h5box-flash 0.16s 4 alternate; }
 @keyframes h5box-flash { to { background: var(--h5box-accent, #6aa8ff); color: #fff; } }
 .bar .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bar .slot { flex: 1; min-width: 0; align-self: stretch; margin-right: 40px; overflow: clip; pointer-events: none; }
 button { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; cursor: default; color: inherit; border-radius: 4px; }
 button:focus-visible { outline: 2px solid #6aa8ff; outline-offset: -2px; }
 button[hidden] { display: none; }
-.bar button { width: 28px; height: 22px; flex: none; }
-.bar button:hover { background: rgb(255 255 255 / 14%); }
-.bar button.close:hover { background: #c42b1c; color: #fff; }
+.bar > button { width: 28px; height: 22px; flex: none; }
+.bar > button:hover { background: rgb(255 255 255 / 14%); }
+.bar > button.close:hover { background: #c42b1c; color: #fff; }
 svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.25; pointer-events: none; }
 .panel { position: absolute; left: 0; right: 0; bottom: 0; height: var(--p); box-sizing: border-box; display: flex; align-items: center; gap: 4px; padding: 4px 6px;
   background: rgb(22 22 22 / 94%); border-top: 1px solid #000; z-index: 1; font: 13px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -133,6 +141,8 @@ function ownPress(el: HTMLElement): void {
 class Frame {
   readonly el = document.createElement('div');
   private readonly title = document.createElement('span');
+  /** What the window shows in place of its title (Shell.title). */
+  private readonly slot = document.createElement('div');
   private readonly max: HTMLButtonElement;
   private readonly min: HTMLButtonElement;
   private readonly bar = document.createElement('div');
@@ -156,6 +166,8 @@ class Frame {
     const bar = this.bar;
     bar.className = 'bar';
     this.title.className = 'title';
+    this.slot.className = 'slot';
+    this.slot.hidden = true;
     const button = (name: string, label: string, act: () => Promise<unknown>): HTMLButtonElement => {
       const b = document.createElement('button');
       b.className = name;
@@ -171,7 +183,7 @@ class Frame {
     const max = (this.max = button('maximize', '', () => host.ops.update(id, { state: this.info?.state === 'maximized' ? 'normal' : 'maximized' })));
     const close = button('close', labels.close, () => host.ops.close(id));
     close.append(icon('close'));
-    bar.append(this.title, min, max, close);
+    bar.append(this.title, this.slot, min, max, close);
     this.el.append(edge, bar);
     // The cursor of the part under the pointer (the display acts on a press by the same parts).
     this.el.addEventListener('pointermove', (ev) => {
@@ -188,6 +200,8 @@ class Frame {
     this.frame = f;
     const info = (this.info = w.info);
     this.blocked = !!w.blocked;
+    // Under a modal window: a press there is the title bar's (it brings that one forward).
+    this.slot.inert = this.blocked;
     Object.assign(this.el.style, { left: `${f.x}px`, top: `${f.y}px`, width: `${f.width}px`, height: `${f.height}px`, zIndex: String(z), display: w.hidden ? 'none' : '' });
     this.el.style.setProperty('--b', `${f.border}px`);
     this.el.style.setProperty('--t', `${f.title}px`);
@@ -214,6 +228,12 @@ class Frame {
     }
     this.flashed = flash;
   }
+
+  fill(el: HTMLElement | null): void {
+    this.slot.replaceChildren(...(el ? [el] : []));
+    this.slot.hidden = !el;
+    this.title.hidden = !!el;
+  }
 }
 
 /** Makes the default shell in `host`'s screen. */
@@ -221,6 +241,7 @@ export function createShell(host: ShellHost): Shell {
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(STYLE);
   const frames = new Map<number, Frame>();
+  const slots = new Map<number, HTMLElement>();
   const panel = document.createElement('div');
   panel.className = 'panel';
   panel.setAttribute('role', 'toolbar');
@@ -251,6 +272,7 @@ export function createShell(host: ShellHost): Shell {
         if (w.frame) {
           if (!f) {
             frames.set(w.id, (f = new Frame(host, w.id, shell.labels)));
+            f.fill(slots.get(w.id) ?? null);
             host.screen.append(f.el);
           }
           f.show(w, 2 * i + 1);
@@ -302,6 +324,11 @@ export function createShell(host: ShellHost): Shell {
       // Nothing over the top window when it is fullscreen and has the keyboard (or is the only one: a kiosk).
       const top = windows.findLast((w) => !w.hidden);
       panel.hidden = top?.info.state === 'fullscreen' && (top.info.focused || windows.length === 1);
+    },
+    title(id, el) {
+      if (el) slots.set(id, el);
+      else slots.delete(id);
+      frames.get(id)?.fill(el);
     },
     remove() {
       for (const f of frames.values()) f.el.remove();

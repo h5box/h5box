@@ -566,12 +566,15 @@ class PageScreen implements Screen {
     this.listen();
   }
 
-  /** Captures a web or browser window's DOM as straight RGBA pixels (`width` x `height`), or null if unavailable. */
-  private async snapRgba(window: number, width: number, height: number): Promise<Uint8Array | null> {
+  /**
+   * Captures a web or browser window's DOM as straight RGBA pixels (`width` x `height`, a browser window's with `top`
+   * rows of its title bar over it: `width` x (`top` + `height`)), or null if unavailable.
+   */
+  private async snapRgba(window: number, width: number, height: number, top = 0): Promise<Uint8Array | null> {
     if (this.gone || width <= 0 || height <= 0) return null;
     try {
       const w = this.windows.find((x) => x.id === window);
-      if (w?.browser && this.desktop) return await this.desktop.captureWindow(window, width, height);
+      if (w?.browser && this.desktop) return await this.desktop.captureWindow(window, width, height, top);
       if (w?.web && this.webwin && !(this.webwin instanceof Promise)) return await this.webwin.capture(window, width, height);
     } catch {
       return null;
@@ -592,20 +595,27 @@ class PageScreen implements Screen {
     });
   }
 
-  /** Composites visible web and browser windows' DOM screenshots onto a display capture PNG (null if unchanged). */
+  /**
+   * Composites visible web and browser windows' DOM screenshots onto a display capture PNG (null if unchanged): a
+   * browser window's with its title bar, which has its tabs (docs/browser.md), where the frame has one.
+   */
   async composite(c: Capture): Promise<Uint8Array | null> {
     if (this.gone || c.width <= 0 || c.height <= 0 || c.area.width <= 0 || c.area.height <= 0) return null;
     const targets = c.windows
-      .map((w, idx) => ({ w, idx }))
-      .filter(({ w }) =>
+      .map((w, idx) => {
+        const f = w.kind === 'browser' ? this.windows.find((x) => x.id === w.id)?.frame : null;
+        const top = f ? toPixels(f.title, this.output.scale) : 0;
+        return { w, idx, top, y: w.y - top, height: w.height + top };
+      })
+      .filter(({ w, y, height }) =>
         w.state !== 'minimized' &&
         (w.kind === 'web' || w.kind === 'browser') &&
         w.width > 0 && w.height > 0 &&
         w.x + w.width > c.area.x && w.x < c.area.x + c.area.width &&
-        w.y + w.height > c.area.y && w.y < c.area.y + c.area.height);
+        y + height > c.area.y && y < c.area.y + c.area.height);
     if (!targets.length) return null;
-    const snaps = await Promise.all(targets.map(async (t) => ({ ...t, rgba: await this.snapRgba(t.w.id, t.w.width, t.w.height) })));
-    const ready = snaps.filter((s): s is typeof s & { rgba: Uint8Array } => s.rgba !== null && s.rgba.byteLength === s.w.width * s.w.height * 4);
+    const snaps = await Promise.all(targets.map(async (t) => ({ ...t, rgba: await this.snapRgba(t.w.id, t.w.width, t.w.height, t.top) })));
+    const ready = snaps.filter((s): s is typeof s & { rgba: Uint8Array } => s.rgba !== null && s.rgba.byteLength === s.w.width * s.height * 4);
     if (!ready.length || this.gone) return null;
     const bitmap = await createImageBitmap(new Blob([new Uint8Array(c.png)], { type: 'image/png' }));
     const canvas = document.createElement('canvas');
@@ -622,11 +632,11 @@ class PageScreen implements Screen {
     const dst = img.data;
     const sx = c.width / c.area.width;
     const sy = c.height / c.area.height;
-    for (const { w, idx, rgba } of ready) {
+    for (const { w, idx, rgba, y, height } of ready) {
       const ix0 = Math.max(0, Math.floor((w.x - c.area.x) * sx));
-      const iy0 = Math.max(0, Math.floor((w.y - c.area.y) * sy));
+      const iy0 = Math.max(0, Math.floor((y - c.area.y) * sy));
       const ix1 = Math.min(c.width, Math.ceil((w.x + w.width - c.area.x) * sx));
-      const iy1 = Math.min(c.height, Math.ceil((w.y + w.height - c.area.y) * sy));
+      const iy1 = Math.min(c.height, Math.ceil((y + height - c.area.y) * sy));
       const above = c.windows
         .slice(idx + 1)
         .filter((u) => u.state !== 'minimized' && u.width > 0 && u.height > 0)
@@ -637,7 +647,7 @@ class PageScreen implements Screen {
           Math.ceil((u.y + u.height - c.area.y) * sy),
         ] as const);
       for (let iy = iy0; iy < iy1; iy++) {
-        const srcY = Math.min(w.height - 1, Math.max(0, Math.floor(iy / sy + c.area.y - w.y)));
+        const srcY = Math.min(height - 1, Math.max(0, Math.floor(iy / sy + c.area.y - y)));
         for (let ix = ix0; ix < ix1; ix++) {
           const d = (iy * c.width + ix) * 4;
           let covered = false;

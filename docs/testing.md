@@ -234,7 +234,9 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
   用 `ctx.skip(步骤名, 原因)` 登记（结果文件的 `reason`，汇总里列出），不要不声不响地 `return`。
 - frame 模式（屏幕在另一个源的 iframe 里）下用 `page.mouse` 按屏幕里的东西：在 `start` 里装 `tests/e2e/frame-focus.mjs` 的
   `pressesReach(p, () => 屏幕的 frame)`（或按前调 `pointerReaches()`）：Chromium 按合成器的命中数据送鼠标，截图或层变了之后那一下
-  会落到嵌入页面上；它先把指针挪到那一点、等屏幕的文档收到再按。页面模式不装；按完要键盘的照旧用 `clickIn()`。
+  会落到嵌入页面上；它先把指针挪到那一点、等屏幕的文档收到再按。页面模式不装，除非屏幕里有另一个进程的 iframe（浏览器的标签页带 DIP）：
+  窗口变了之后那一下同样会落进刚才在那一点的 iframe（还原后标题栏上的标签页），装 `pressesReach(p, () => p)`（`99-display-browser` 的
+  标签页一步）；按完要键盘的照旧用 `clickIn()`。
 - 要让页面的 `keyboard` 消息晚到（造它与桌面的调用两条路的先后）：在屏幕所在的文档里 `evaluate(lateKeyboard, [ms, all])`（`frame-focus.mjs`），不另写注入；`99-display-shell-picker`、`-tasks`、`-files` 用它。
 - 一次交互只走一条输入的路：页面的指针、键盘与输入法（`page.mouse`、`page.keyboard`、`clickIn()`、CDP 组字），或 `box.display.input()` 注入，不混用。两条路到合成器的先后没有保证，混用时要在中间等一个看得见的条件（程序已经处理了前一下），不能靠固定延时。
 - 读也一样：外壳的窗口（记事本、文件窗口）的标题与文件由页面经它的端口告诉显示，`box.display.windows()` 走内核链路，页面显示出新内容时显示未必已经听到。`windows()` 里的 `title`、`path` 要等到要的值（`until`；两个步骤文件里的 `titled`），不在页面的状态之后只读一次。

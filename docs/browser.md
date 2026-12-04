@@ -31,7 +31,11 @@ await box.enablePortals({ serviceWorkerUrl: '/dist/portal.sw.js' });
 ```
 
 - **桌面浏览器应用**：用户在桌面双击“浏览器”图标、或从启动器打开、或经 `box.display.launch('browser.desktop')` 启动；窗口的 `kind` 为 `'browser'`。地址栏输入逻辑地址 `http://localhost:<端口>/…`，支持多标签页（`+`/`×`）、后退/前进/刷新。
-- **屏幕截图合成**：`box.display.screenshot()` 与 `box.display.capture()`（全屏与单窗口）会把当前可见的浏览器窗口与网页窗口的 DOM 内容按叠放顺序（z-order）合成进 PNG，不再只显示灰色占位块。
+- **标签页在标题栏里**（同 Chrome）：标签页与 `+` 在窗口框标题栏的左边，最小化、最大化、关闭在右边，窗口里不另占一行（工具栏是第一行）；标题栏不显示标题（任务栏按钮与框的 `aria-label` 照旧用它）。
+  - 标签页与 `+` 之外的标题栏同别的窗口：拖动、双击最大化/还原、贴边；标签再多，`+` 与窗口按钮之间也总留 40 像素空的标题栏（标签页先变窄，至多到 72 像素；再多就排出标签栏，看不见的用 Tab 走到，同以前的标签栏）。
+  - 点标签页切换并抬起窗口，`×` 关掉那一页，`+` 新开一页；都不拖窗口，键盘留在这扇窗口里（切换、关掉、新开之后在地址栏；点当前页而键盘本来就在窗口里时不动），不去别的窗口或桌面，键盘在嵌入页上时也拿回来。Tab 在窗口内容之后、窗口按钮之前走到标签页，Enter、空格切换（键盘留在标签页上）。
+  - 没有键盘时标签栏用标题栏未聚焦的配色，选中的那页用工具栏的颜色（连着工具栏）；最大化时照旧在标题栏里；全屏没有框，也就没有标签栏，退出全屏后回来；窗口被模态框（选择框）挡着时按标签页同按标题栏（把模态框提到前面），不切换。
+- **屏幕截图合成**：`box.display.screenshot()` 与 `box.display.capture()`（全屏与单窗口）会把当前可见的浏览器窗口与网页窗口的 DOM 内容按叠放顺序（z-order）合成进 PNG，不再只显示灰色占位块。全屏的图里浏览器窗口上方带它的标题栏，标签页与 `+` 在屏幕上的位置、颜色（外壳的窗口按钮不画）；单窗口的图只有窗口本身，同别的窗口（图里从不画窗口框）。
 
 ### 盒里运行原版 Playwright
 
@@ -294,7 +298,8 @@ w.show();
    - 内置每进程回环 `_HtmlStoreServer` 托管 `html=` / `load_html()`（含 `base_uri` 静态资源），打开窗口前 `_wait_local_http_ready()` 轮询本地 TCP 端口避免与异步 `BottleServer` 竞态；通过 init script 暴露 `window.webkit.messageHandlers.jsBridge.postMessage` 转到 `Runtime.addBinding('__h5boxPywebviewBridge')`，直接复用上游 `inject_pywebview('gtkwebkit2', window)`、`api.js` 与 `js_bridge_call`。
 6. **桌面浏览器、应用窗口与屏幕截图合成（`src/display/display.ts`、`webwin.ts`、`page.ts`、`png.ts`、`browser.ts`）**：
    - `desktop.browser.js` 只在打开浏览器窗口时按需加载；应用窗口复用 `kind: 'web'`（`WebContent.hostTab`）与按需的 `webwin.js`，`desktop.js` 体积 0 字节增长，自动继承任务栏图标、`SingleMainWindow=true` 切回、启动占位消除（`Apps.mapped`）、模态 `box.display.pick()` 与焦点交接。
-   - 屏幕截图合成逻辑放在 `src/display/page.ts`（`screen.js`，frame 模式经 `FrameRequest` 的 `composite`/`captureWindow` 转发，且 `src/api/frame.ts` 按不可信 frame 原则仅接受 PNG 字节并重新校验），只在有可见的 `browser`/`web` 窗口时触发，按 z-order 仅替换其占位色块（`#3c4452`），保证被更高层窗口遮挡的区域不被覆盖；应用窗口的截图复用 `host.captureTabRgba()`。
+   - 屏幕截图合成逻辑放在 `src/display/page.ts`（`screen.js`，frame 模式经 `FrameRequest` 的 `composite`/`captureWindow` 转发，且 `src/api/frame.ts` 按不可信 frame 原则仅接受 PNG 字节并重新校验），只在有可见的 `browser`/`web` 窗口时触发，按 z-order 仅替换其占位色块（`#3c4452`），保证被更高层窗口遮挡的区域不被覆盖；应用窗口的截图复用 `host.captureTabRgba()`。有框的浏览器窗口多要标题栏那 `top` 行（框的 `title` 高度，`browser.ts` 的 `capture(width, height, top)` 按标签页在屏幕上的位置与计算后的颜色画），单窗口截图不要。
+   - 标签页在标题栏里：`browser.ts` 把标签栏（`.br-tabs`）交给桌面（`OwnWindow.title`），桌面经外壳的通用口子 `Shell.title(id, el)` 放进那扇窗口框的标题栏、代替标题（[display.md](display.md)“默认外壳”）；`shell.js` 里没有浏览器的代码。标签栏里只有标签页与 `+` 接指针（CSS `pointer-events`），其余是标题栏自己的：按下照旧经 `desktop.ts` 的 `onPress` 送合成器（`FromPage press`），拖动、双击、贴边与别的窗口同一条路。按在标签页、`+`、`×` 上时 `pointerdown` 抬起窗口、`mousedown` 不移焦点，点完由它自己放键盘；焦点进了标签栏算这扇窗口有键盘（[desktop.md](desktop.md)“键盘归谁”）。
 
 ## 安全
 
@@ -334,7 +339,7 @@ w.show();
   - `tests/e2e/steps/55-frame.mjs`：验证 `frame.html` 的 `form-action 'self'` 拦截指向外部地址的表单提交（零请求）。
   - `tests/e2e/steps/56-portal-isolation.mjs`：完整 Chromium 159 下页面模式 DIP 隔离与 DOM 不可达、死循环不拖垮嵌入页并关窗恢复、跨站 frame 无 DIP 无警告、同站 frame 警告一次＋带 DIP＋死循环不拖垮嵌入页。
   - `tests/e2e/steps/99-display-webwin.mjs`：新增 frame 模式下**普通网页窗口（无 `portal.agent.js`、默认 `enablePortals()`）**的表单边界步骤——`action` 指向盒外地址（`_self` POST/GET、`_blank`、`_top`、`_parent`）提交后均发 0 请求，盒内表单与 `onSubmit` 照常，在 Chromium 159 与 Firefox 159 下均通过。
-  - `tests/e2e/steps/99-display-browser.mjs`：零字节懒加载、桌面浏览器应用全功能（页面与跨站 frame 两种模式）、URL 门禁零出网、frame 模式表单、全屏与单窗口 DOM 截图合成、安全门禁、原版 `playwright-cli` 完整 18 条无头验收序列＋有头点击联动、原版 `@playwright/test` 5 用例、严格 CSP 仅放宽自动化标签页、死循环下嵌入页响应＋心跳触发崩溃＋同源网页窗口清理＋新会话恢复。
+  - `tests/e2e/steps/99-display-browser.mjs`：零字节懒加载、桌面浏览器应用全功能（页面与跨站 frame 两种模式）、标签页在标题栏里（Chromium 页面与 frame、Firefox 页面：在标题栏的带里、窗口按钮前留 40 像素，空处拖动与双击，点标签页、`+`、`×` 键盘留在窗口里，Tab 与 Enter，未聚焦的配色，14 个标签页，模态选择框下，最小化、全屏、关闭不留东西）、URL 门禁零出网、frame 模式表单、全屏（带标题栏的标签页）与单窗口 DOM 截图合成、安全门禁、原版 `playwright-cli` 完整 18 条无头验收序列＋有头点击联动、原版 `@playwright/test` 5 用例、严格 CSP 仅放宽自动化标签页、死循环下嵌入页响应＋心跳触发崩溃＋同源网页窗口清理＋新会话恢复。
   - `tests/e2e/steps/99-display-pywebview.mjs`：零字节懒加载、未改源码 `pywebview 6.2.1` 计数器应用装成桌面图标（页面模式与跨站 frame 模式）与 `h5box-webapp` 桌面图标启停及安全门禁。
   - `tests/e2e/steps/99-display-appwin.mjs`：第 3 段端到端验收（**Chromium 159 与 Firefox 159 均通过**）：
     1. 直接 App Protocol v1（不经 `pywebview`）：版本协商拒 v99、双窗与 `listWindows`、无边框拖动区真实鼠标拖动、窗口内精简菜单栏与嵌套子菜单点击、真桌面模态 `confirmDialog`（遮挡盾牌、点击宿主保焦、Escape 取消与 OK 确认）与 `messageDialog`、Save/Open/Folder 文件选择框、与 `box.display` 互通剪贴板。
@@ -362,6 +367,7 @@ w.show();
 | `h5box-dist-0.8.0.tar.gz` | — | — | — | **4 185 451 B** | ≤ 4 MiB（`4 194 304 B`，余量 **8 853 B**，`pack-dist.test.ts` 通过） |
 | `userland/bin/toolbox.wasm` | 85 295 B raw | 91 650 B raw | 105 397 B raw | **105 413 B raw**（34 674 B `gzip -9`） | 第 3 段 `h5box-webapp` 握手带 `protocolVersion: 1`；`clang-20` 可复现编出 |
 
+- **标签页进标题栏**（`node scripts/build.mjs`，`gzip -9`，之前是 origin/main 的 00e8384）：`desktop.browser.js` 3 654 → 4 097 B（按需），`shell.js` 3 144 → 3 283 B，`screen.js` 12 557 → 12 634 B，`desktop.js` 27 531 → 27 610 B（≤ 28 000 B），`h5box.js` 不变（39 310 B）；发布件 `h5box-dist-0.8.0.tar.gz` 4 186 026 → 4 189 954 B（≤ 4 MiB，余量 8 278 → 4 350 B，多出的约八成在这四个脚本的源码映射里：映射带着源码）。
 - **`display.js` 体积拆解**：相对主干 `dd6c189`（测构建 136 557 B raw / 47 179 B gz-9），第 1 段将 PNG 编码器拆进 `dist/display.png.js` 降至 46 868 B；第 2 段将截图裁剪/缩放一并移进 `dist/display.png.js` 保持在 47 054 B；第 3 段在 `openAppWeb` 支持 `owner` 模态归属的同时抽取与 `pick()` 共用的 `modalOwner()` / `centerOver()` 并合并 `refresh()` 的 `modal` 序列化，使测构建进一步降至 **46 944 B**（距 47 300 B 上限留出 **356 B** 余量）。
 - **`userland/bin/toolbox.wasm` 工具链与可复现验证**：
   - 编译工具链：Ubuntu 24.04 x86_64 宿主上的 `clang-20`（`Ubuntu clang version 20.1.2 (0ubuntu1~24.04.3)`，包 `clang-20=1:20.1.2-0ubuntu1~24.04.3`）＋ `lld-20`（`Ubuntu LLD 20.1.2`，包 `lld-20=1:20.1.2-0ubuntu1~24.04.3`）＋ 仓库锁定的 `binaryen 132.0.0`（与 [architecture.md](architecture.md) 约定的 `clang 20 / 20.1.2` 一致）。

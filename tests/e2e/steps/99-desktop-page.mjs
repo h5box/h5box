@@ -144,11 +144,11 @@ export default async function ({ page, step, assert, root, browserName }) {
       await b.keyboard.press('Enter');
       // Chromium honours the portals' Document-Isolation-Policy; Firefox and WebKit do not, and the page says so instead.
       if (browserName === 'chromium') {
-        await until(b, 'the page in the browser', () => document.querySelector('#screen > div').shadowRoot.querySelector('.br .br-tab-t')?.textContent === '盒里的网页', undefined, 30_000);
+        await until(b, 'the page in the browser', () => document.querySelector('#screen > div').shadowRoot.querySelector('.br-tabs .br-tab-t')?.textContent === '盒里的网页', undefined, 30_000);
         assert.equal((await b.evaluate(look)).notice, null);
       } else {
         await until(b, 'the notice', () => /没法把盒里的网页和本页隔开/.test(document.getElementById('notice')?.hidden === false ? document.getElementById('notice').textContent : ''), undefined, 30_000);
-        const title = await b.evaluate(() => document.querySelector('#screen > div').shadowRoot.querySelector('.br .br-tab-t')?.textContent);
+        const title = await b.evaluate(() => document.querySelector('#screen > div').shadowRoot.querySelector('.br-tabs .br-tab-t')?.textContent);
         assert.notEqual(title, '盒里的网页');
       }
     });
