@@ -20,7 +20,8 @@
   11-30 18:07 重启过 WSL（第 6 节），机器快了约四分之一：此后各轮的用时不要和 11-21 到 11-30 之间的直接比。
 - **演示站**：线上跑的是 v0.8.0 的树（`366d3dcc`，版本号的提交；程序包 `apps-sc2b.tgz`）的构建，12-01 17:05 换的（用户 16:33 说换）：预览站的自检、浏览器检查与巡览全过，
   替换停机 2 秒，替换后的验证两遍 `verify: ok`，线上的 `main.js`、`desktop.js`、`screen.js`、`display.js`、`shell.js`、`frame.js` 与三个 Worker 脚本同本机按发版的树构建的逐字节相同。
-  预览站 current＝`site-366d3dc`、previous＝`site-c7ad9bd`；回退位 `demo-src-prev` 是 `c7ad9bd3` 的构建；`demo-src-v030` 任何时候都不动。
+  预览站 current＝`site-9718f55`、previous＝`site-063687c`（12-05 构建，自检 `check: ok`，桌面的浏览器开盒里的页面截图看过）；
+  线上还是 `366d3dcc`，等用户说换；回退位 `demo-src-prev` 是 `c7ad9bd3` 的构建；`demo-src-v030` 任何时候都不动。
   `preview.sh` 默认的程序包是 `apps-sc2b.tgz`（改前的脚本 `preview.sh.bak-sc2a`、`.bak-sc1j`）。此后每批改了代码的提交进主干，照第 6 节跟着换，换站先问用户。
 - **授权**：工作站的 ssh 授权是按会话给的，接手的会话要请用户重新授权（经用户配的 SSH 连接器申请：给用户授权页的链接，
   批了才能用，一次一天；到期时间记在 `AGENTS.md`“项目记忆”的环境一条）；用户的 Windows 主机（发版用）每次单独授权。
@@ -192,6 +193,8 @@ v0.8.0 这一轮的备查：
   README 的 `boot({ frame })` 一句只写了核实过的做法；
   `docs/compat/node-proc.md` 把 4 个 JSStream 测试列为不支持而 `js_stream.ts` 已有；`docs/architecture.md` 的 Node 表里几行过时；
   兼容道遗留的已知差异在各自的 `docs/compat/` 手册里。
+- **盒里的浏览器不放行时说的是开发者的英文**：没开 portal 时窗口里是 `EOPNOTSUPP: box.enablePortals() must be called…`，`web.links` 不放行时
+  标签页是 SW 的 “Cannot open external address” 页，嵌入方换不成给用户看的话（演示的桌面页 12-05 用自己的提示条说明）。
 - 12-04 门槛里露出的两处测试工具的毛病（与产品无关）：`pack-dist` 把 `dist/` 里以前构建留下的文件一起打包（只该打这次构建的产物），它出错后 `serve.mjs` 以 `rootDir` 为空抛未捕获异常、整片退出；`99-display-gridcraft` 每次按键之间写死 150 ms，软件渲染的 WebGL 一帧更慢时（云端容器）就丢键，`99-display-shell-files` 的 frame 模式两步在那里也败。
 
 ## 10. 只在原来那个容器里、没推上来的
