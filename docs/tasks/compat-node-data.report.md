@@ -2,7 +2,7 @@
 
 > 分支：`task/compat-node-data`，基线提交：`f3c4712c`
 > 范围：`stream`、`zlib`、`crypto`、`webcrypto`、`buffer`、`string-decoder`、`blob`（`test/parallel`，默认参数 2 路、30 s、1 GiB，宿主 Node v22.23.5）
-> 阶段状态：基线与初版分类完成（即将进入按模块小修与逐条复核）
+> 阶段状态：按模块小修中（已完成批次 1–3；stream 剩余 2 条已确认跨层/大改不做；即将继续 crypto/webcrypto 修复）
 
 ## 初始产物大小（基线 `f3c4712c`）
 
@@ -61,6 +61,9 @@
 | --- | --- | --- | --: | --- | --- |
 | 1 | `579b925d` | `blob` (`revokeObjectURL`)、`buffer` (detached `isAscii`/`isUtf8`/`stringLengthUtf8`、`setDetachKey`/`transfer`、`fill` 负边界)、`string_decoder` (`utf16le` 高位代理+奇数字节)；新增 `nodejs-buffer.test.ts` | +7（blob +1、buffer +5、string-decoder +1） | `4,190,413` → `4,190,413` (+0 B) | `8,282,038` → `8,283,873` (+1,835 B) |
 | 2 | `b3094dab` | `zlib`（冻结 `constants` 与 `Z_MAX_CHUNK=Infinity`、修复多成员 gzip 死循环与跨块魔数/`rejectGarbageAfterEnd`、Bad dictionary、`params()`、写入中/未完成帧 `reset()`、真实槽边界校验）；补充 `nodejs-zlib.test.ts` | +12（zlib 65→77，可执行用例 100%） | `4,190,413` → `4,190,413` (+0 B) | `8,283,873` → `8,286,787` (+2,914 B) |
+| 3 | `5a821da0` | `crypto` 哈希/XOF/HMAC/cSHAKE（`Hash.copy` 终结后报 `ERR_OSSL_EVP_FINAL_ERROR`、XOF 无 `outputLength` 复制回落默认长度、非 XOF 拒绝不匹配 `outputLength`、`dss1` 别名、WebCrypto `HashJob` cSHAKE 位长折算）；新增 `nodejs-crypto.test.ts` | +5（crypto +3、webcrypto +2） | `4,190,413` → `4,190,315` (-98 B，gzip 抖动，dist 源码无改动) | `8,286,787` → `8,287,486` (+699 B) |
+
+注：`stream` 剩余 2 条候选（`test-stream-compose.js`、`test-stream-pipeline.js`）经核查分别涉及 `host.ts` 微任务/未处理拒绝转发时序与 HTTP/回环客户端请求头冲刷时序（跨 `net` 层），均归入“大改/跨层不做”。
 
 ## 工作站日志与结果
 
