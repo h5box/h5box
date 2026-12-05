@@ -3,7 +3,7 @@
 // platform. A box is linux-wasm32 (process.arch is wasm32), so npm installs
 // the WebAssembly builds napi-rs packages publish (rolldown's), but some
 // packages need a native build that does not exist for wasm32 and fail,
-// although a WebAssembly build of the same code is published under another
+// although a WebAssembly build of the same code is published under anothe
 // name (lightningcss-wasm, esbuild-wasm, @rollup/wasm-node), or their command
 // has a JavaScript equivalent (TypeScript 7's compiler is a Go port of
 // TypeScript 6). They fail in one of three ways, one table each:
@@ -16,7 +16,7 @@
 //                as it loads: the runtime's CommonJS loader runs the file as
 //                usual and, if it throws, gives it the stand-in's exports
 //                instead (bindings/modules.ts).
-//   EXECUTABLES  the package runs a native executable for the platform, or
+//   EXECUTABLES  the package runs a native executable for the platform, o
 //                the one an environment variable names: every Node process in
 //                the box that does not set the variable itself gets it, naming
 //                a script in /usr/lib/h5box/bin that runs the stand-in.
@@ -37,7 +37,7 @@
 // `binding(dir)` (the native module's functions, taken from what binding()
 // returns for the installed package's directory), `commands` (name -> script
 // in that directory, run in place of the missing executable; an executable's
-// entry also has `env`, the variable, and may have `versionFrom(args)`) or
+// entry also has `env`, the variable, and may have `versionFrom(args)`) o
 // `file` (the module in that directory whose exports the failed file gets).
 // An entry with only `missing` explains why there is nothing to stand in; a
 // file's with `explain()` does not run at all: it prints why and exits with 1,
@@ -177,6 +177,13 @@ const FILES = {
     for: 'node-gyp',
     explain() {
       const pkg = process.env.npm_package_name;
+      if (pkg === 'better-sqlite3') {
+        try {
+          require('node:sqlite');
+          process.stderr.write('h5box: better-sqlite3 runs over node:sqlite in a box; skipping native addon build\n');
+          process.exit(0);
+        } catch {}
+      }
       const who = pkg ? `${pkg}${process.env.npm_package_version ? `@${process.env.npm_package_version}` : ''} compiles a native addon with node-gyp, which` : 'node-gyp';
       return `h5box: ${who} cannot work in a box: a box has no C/C++ compiler, and a native addon is machine code ` +
         `for a real CPU, while a box runs WebAssembly only (process.arch is wasm32).\n${advice(pkg)}\n`;
@@ -210,6 +217,23 @@ const FILES = {
         }
       },
     }),
+  },
+  // better-sqlite3 12 (used by @prisma/adapter-better-sqlite3) loads its addon via bindings('better_sqlite3.node')
+  // rather than lib/binding.js; fall back to the node:sqlite stand-in only when that lookup fails.
+  'bindings/bindings.js': {
+    for: 'bindings',
+    wrap: (exports) =>
+      typeof exports === 'function'
+        ? Object.assign(function bindings(opts) {
+            try {
+              return exports.apply(this, arguments);
+            } catch (error) {
+              const name = typeof opts === 'string' ? opts : opts && opts.bindings;
+              if (name !== 'better_sqlite3.node' && name !== 'better_sqlite3') throw error;
+              return betterSqlite3(error);
+            }
+          }, exports)
+        : exports,
   },
   // Rollup 4 (Vite 7 and older, tsup) loads its parser and hashes from a native binding, and dist/native.js throws
   // on a platform there is none for, wasm32 included. @rollup/wasm-node is rollup built with the same Rust code
@@ -264,9 +288,7 @@ function isPnpmNative(file) {
  * as it would the native one. Without node:sqlite (a runtime built without its native library) this throws why,
  * with what to use. What is and is not covered: docs/node-sqlite.md.
  */
-let betterSqlite3Binding = null;
 function betterSqlite3(error) {
-  if (betterSqlite3Binding) return betterSqlite3Binding;
   let sqlite;
   try {
     sqlite = require('node:sqlite');
@@ -276,7 +298,7 @@ function betterSqlite3(error) {
       'WebAssembly, the database in a file) or sql.js (in memory).');
     throw Object.assign(err, { code: 'H5BOX_NO_WASM_BUILD', cause: error });
   }
-  return (betterSqlite3Binding = betterSqlite3Addon(sqlite.DatabaseSync));
+  return betterSqlite3Addon(sqlite.DatabaseSync);
 }
 
 // SQLite's result codes as better-sqlite3 names them (src/util/constants.cpp), by number.
@@ -458,7 +480,7 @@ function betterSqlite3Addon(DatabaseSync) {
     get safeIntegers() {
       return this.#safe;
     }
-    prepare(source, database, pragmaMode, explainMode) {
+    prepare(source, database, pragmaMode, explainMode = false) {
       want(typeof source === 'string', 'first argument to be a string');
       want(typeof database === 'object' && database !== null, 'second argument to be an object');
       want(typeof pragmaMode === 'boolean', 'third argument to be a boolean');
@@ -579,8 +601,10 @@ function betterSqlite3Addon(DatabaseSync) {
           columns,
           directOnly,
           useBigIntArguments: true,
+          [INTERNALS]: 'omittedUndefined',
           *rows(...args) {
-            for (const row of rows(...args.map((a) => value(a, safe)))) {
+            if (args.includes(null)) return;
+            for (const row of rows(...args.map((a) => (a === undefined ? undefined : value(a, safe))))) {
               const values = row.slice(n);
               for (const v of values) result(name, v, 'Virtual table module "%s" yielded');
               yield values;
@@ -941,6 +965,9 @@ function betterSqlite3Addon(DatabaseSync) {
     initialize(errorClass, arrayFactory, arrayAppender, rowFactory, record) {
       SqliteError = errorClass;
       recordFactory = record;
+    },
+    setErrorConstructor(errorClass) {
+      SqliteError = errorClass;
     },
   };
 }
