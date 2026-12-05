@@ -16,6 +16,7 @@ import { injectRestarts } from '../../src/kernel/fs/extfs.ts';
 import { mount, run, unmount, type RunResult } from '../../src/node/index.ts';
 import type { Process } from '../../src/kernel/task.ts';
 import { Pipe, PipeEnd } from '../../src/kernel/pipe.ts';
+import { openPtmx, type PtyMaster } from '../../src/kernel/pty.ts';
 import * as A from '../../src/shared/abi.ts';
 import { E } from '../../src/shared/errno.ts';
 import { K } from '../../src/shared/kcalls.ts';
@@ -659,6 +660,53 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
     assert.equal(free.session, 0, 'after a missing program');
     failed(await spawn(new Parent(), { path: '/tmp/ttyprobe', actions: [take], attr: { flags: SETSID } }, { limits: { tasks: 1 } }), E.AGAIN, 'no task left');
     assert.equal(free.session, 0, 'after a refused reservation');
+  });
+
+  it('a terminal taken for a POSIX_SPAWN_SETSID child is no group\'s until the child is made: ^C and a hangup then do not reach the caller', async () => {
+    // On Linux the child is made first and gets them (SIGINT, SIGHUP). Here the child is not made yet: ^C signals no
+    // one, and a terminal hung up by then is not the child's.
+    const k = t.kernel;
+    const readers = (path: string): number => {
+      try {
+        return (k.vfs.resolveInode(k.hostCtx, k.vfs.root, path, true, null) as unknown as { bound: Pipe | null }).bound?.readers ?? 0;
+      } catch {
+        return 0;
+      }
+    };
+    for (const what of ['^C', 'a hangup']) {
+      const master = openPtmx(k, A.O_RDWR | A.O_NOCTTY, null) as PtyMaster;
+      master.ref();
+      master.ioctl(null, A.TIOCSPTLCK, 0);
+      const tty = master.tty;
+      const fifo = `/tmp/ps/fifo-tty-${what === '^C' ? 'intr' : 'hup'}`;
+      const p = new Parent();
+      p.ok('SYS_mknodat', A.AT_FDCWD, p.d.str(fifo), A.S_IFIFO | 0o644, 0);
+      // The terminal is taken by the first action; the second waits for a writer, the child not made yet.
+      const actions: Action[] = [['open', 3, `/dev/pts/${tty.index}`, A.O_RDWR, 0], ['open', 4, fifo, A.O_RDONLY, 0]];
+      const path = install(p, { path: '/tmp/ttyprobe', actions, attr: { flags: SETSID } });
+      const before = held();
+      const proc: Process = await k.spawn({ path, argv: ['parent'], env: [] });
+      const exited = k.waitExit(proc);
+      for (let i = 0; readers(fifo) === 0; i++) {
+        assert.ok(i < 2000 && proc.state === 'running', 'the open of the FIFO never waited');
+        await sleep(5);
+      }
+      assert.notEqual(tty.session, 0, 'the terminal was taken');
+      if (what === '^C') tty.input(Uint8Array.of(3));
+      else master.unref();
+      await sleep(50);
+      const writer = await k.openFifo(k.vfs.resolveInode(k.hostCtx, k.vfs.root, fifo, true, null), A.O_WRONLY | A.O_NONBLOCK, null);
+      try {
+        // After ^C the child has the terminal; after a hangup it has none (ENXIO).
+        assert.equal(await exited, (what === '^C' ? 0 : 100 + E.NXIO) << 8, `${what}: the caller is not signalled, the child as said`);
+      } finally {
+        writer.ref();
+        writer.unref();
+        if (what === '^C') master.unref();
+      }
+      assert.deepEqual([tty.session, tty.fgPgid], [0, 0], `${what}: no session has the terminal now`);
+      await heldAsBefore(before);
+    }
   });
 
   it("the child keeps the caller's nice value", async () => {

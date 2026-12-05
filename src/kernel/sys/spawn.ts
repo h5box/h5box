@@ -234,9 +234,12 @@ function actingChild(task: Task, fds: FdTable, fs: FsContext, cred: Cred, group:
   const proc = new Process(task.proc.pid, fs, cred);
   proc.fds = fds;
   proc.group = group;
-  // /dev/tty is the child's terminal: none after setsid, which musl's child does first.
-  if (setsid) proc.ctty = null;
-  else {
+  // /dev/tty is the child's terminal: none after setsid, which musl's child does first. A terminal taken then is no
+  // group's until the child is made (Kernel.spawnChild): what it would signal (^C, a resize) reaches no one.
+  if (setsid) {
+    proc.ctty = null;
+    proc.pgid = 0;
+  } else {
     proc.ctty = task.proc.ctty;
     proc.sid = 0;
   }

@@ -236,14 +236,15 @@ export class PtyMaster extends File implements TtyPeer {
     const node = pts.lookup(String(tty.index), null);
     if (node && node.rdev === makedev(PTS_MAJOR, tty.index)) pts.unlink(String(tty.index));
 
-    // vhangup(): the session loses its terminal and its leader gets SIGHUP.
-    const sid = tty.session;
+    // vhangup(): the session loses its terminal and its leader gets SIGHUP. A terminal posix_spawn took for a child
+    // not made yet has the caller's pid as its session, and is not the caller's.
+    const leader = tty.session ? k.procs.get(tty.session) : undefined;
+    const signalled = leader?.ctty === tty ? leader : undefined;
     tty.hangup();
     for (const p of k.procs.values()) if (p.ctty === tty) p.ctty = null;
-    const leader = sid ? k.procs.get(sid) : undefined;
-    if (leader) {
-      k.sendSignal(leader, A.SIG.HUP);
-      k.sendSignal(leader, A.SIG.CONT);
+    if (signalled) {
+      k.sendSignal(signalled, A.SIG.HUP);
+      k.sendSignal(signalled, A.SIG.CONT);
     }
     if (tty.openFiles === 0) this.free();
   }

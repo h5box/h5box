@@ -1425,9 +1425,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
         if (act.handler === A.SIG_IGN && !(posix.sigdef & sigbit(sig))) child.sigactions[sig] = { ...act };
       }
     }
-    // The terminal a file action took with POSIX_SPAWN_SETSID is the child's session's.
+    // The terminal a file action took with POSIX_SPAWN_SETSID is the child's session's, unless it was hung up since.
     const tty = made?.tty;
-    if (tty) {
+    if (tty && !tty.hungUp) {
       child.ctty = tty;
       tty.session = child.sid;
       tty.fgPgid = child.pgid;
