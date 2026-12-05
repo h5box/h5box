@@ -1417,10 +1417,12 @@ libEGL、libGLESv2 与 Wayland 的库，用它的 wayland-scanner；imgui 链它
   CPython 的 `PY_SSIZE_T_MAX` 取它，算出的整数最大位数存进 `Py_ssize_t` 后成了负数，启动即失败；
   `patches/wali-musl-ssize-max.patch` 改为指针宽度（`__INTPTR_MAX__`）。改后要重建镜像。
 - **`posix_spawn()`、`system()`、`popen()` 总是失败**。musl 用 `clone(CLONE_VM|CLONE_VFORK)` 起子进程，WALI 没有；
-  `patches/wali-musl-posix-spawn-fork.patch` 改为 fork（同 vfork，不跑 atfork 回调）。用到它们的程序因此导入 `SYS_fork`，
-  要过 prepare-wasm。这样起的子进程原来在线程结构里留着父进程的线程号，子进程里的 `abort()`、`raise()` 发给了父进程
-  （vfork 的子进程死于非法指令、父进程收到它的 SIGABRT）；`w10` 起这个补丁让 `posix_spawn()`、`vfork()` 的子进程像 `_Fork`
-  一样复位（`__fork_child()`，三处共用），`tests/programs/musl/spawn.c`（`musl-spawn.wasm`）在 box 里与真实 Linux 输出相同。
+  `patches/wali-musl-posix-spawn-fork.patch` 原来改为 fork（同 vfork，不跑 atfork 回调），用到它们的程序因此导入 `SYS_fork`、
+  要过 prepare-wasm。补丁现在改为调运行时的 `wali.SYS_h5box_spawn`，由内核一次起子进程、不 fork（architecture.md“posix_spawn”），
+  用新补丁出镜像之后，只经它们起子进程的程序不再导入 `SYS_fork`；现在的镜像（sc2 及以前）仍是 fork 的版本。fork 起的子进程
+  原来在线程结构里留着父进程的线程号，子进程里的 `abort()`、`raise()` 发给了父进程（vfork 的子进程死于非法指令、父进程收到它的
+  SIGABRT）；`w10` 起这个补丁让 `vfork()`（及当时的 `posix_spawn()`）的子进程像 `_Fork` 一样复位（`__fork_child()`），
+  `tests/programs/musl/spawn.c`（`musl-spawn.wasm`）在 box 里与真实 Linux 输出相同。
   在旧镜像上编的程序（已发布的 BusyBox、bash、git 等）仍有这个问题，只影响“exec 之前子进程给自己发信号”的情形。
 - **分离线程退出时在 stdout 打印并泄漏栈**。musl 的 `__unmapself` 要切换到另一个栈，wali-musl 做不到，改成打印
   `== Detached Thread End: unmapself TBD`，线程的栈和 TLS 不释放（CPython 的 http.server 每个请求一个分离线程，每次漏

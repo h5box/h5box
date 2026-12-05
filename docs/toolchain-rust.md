@@ -68,9 +68,12 @@ node bin/h5box.mjs --add foo.wasm foo
 - `run.sh` 把当前目录挂到 `/work`、以调用者的 uid 运行、`HOME=/tmp`；`CARGO_HOME` 指到工程里，下载的 crate 下次还在。
 - `-Zbuild-std=std,panic_abort`：每个工程（每个 profile）第一次编时连 std 一起编，3 个核约 15–20 秒，之后增量。`panic_abort`
   见下面的“panic”。
-- 产物在 `target/wasm32-wali-linux-musl/<profile>/`，名字带 `.wasm`。没有过 prepare-wasm 的也能跑，但不能 fork（`Command`）、
-  不做循环头的信号检查。用了 `std::process::Command` 的程序导入 `wali.SYS_fork`（wali-musl 的 `posix_spawn` 用 fork），
-  prepare-wasm 给它做 Asyncify，几 MB 的程序在工作站上要一两分钟。
+- 产物在 `target/wasm32-wali-linux-musl/<profile>/`，名字带 `.wasm`。没有过 prepare-wasm 的也能跑，但不能 fork、
+  不做循环头的信号检查。现在的镜像里，用了 `std::process::Command` 的程序导入 `wali.SYS_fork`（std 留着退回 fork 的路，
+  wali-musl 的 `posix_spawn` 也用 fork），prepare-wasm 给它做 Asyncify，几 MB 的程序在工作站上要一两分钟。带上
+  `patches/rust-std-wali-spawn.patch` 与新的 `wali-musl-posix-spawn-fork.patch`（`posix_spawn` 经内核起子进程，不 fork；
+  architecture.md“posix_spawn”）出镜像之后，`Command` 只用 `posix_spawn`，程序不再导入 `SYS_fork`；值不值得出镜像先量（任务书
+  `tasks/posix-spawn.md` 第 2 段），没出之前照旧。
 - 要加编译参数时别直接设 `RUSTFLAGS`：它会盖掉镜像给目标的那组参数（cargo 只取一处）。在原值后面追加：
   `CARGO_TARGET_WASM32_WALI_LINUX_MUSL_RUSTFLAGS="$CARGO_TARGET_WASM32_WALI_LINUX_MUSL_RUSTFLAGS -C target-cpu=..."`。
 - 带 C 代码的 crate（cc crate）直接能编，用镜像里的 `wali-cc`；要链系统库的 `*-sys` crate 经 pkg-config 找它时，设
@@ -99,6 +102,10 @@ thread-local、`Mutex`/`Condvar`、`RwLock`、`Barrier`、`OnceLock`、`park`、
   `_Unwind_Backtrace` 不回调）。panic 的消息和位置照常。
 - **栈溢出**：wasm 没有保护页。主线程的栈在内存最前面（目标链接时 `--stack-first`），溢出时访存越界，进程以
   SIGSEGV 结束；线程的栈在堆里，溢出会悄悄改坏别的内存。std 给线程的默认栈 2 MiB（`RUST_MIN_STACK` 可改）。
+- **`Command` 只用 `posix_spawn` 时**（`rust-std-wali-spawn.patch` 进镜像之后）：要 fork 才做得到的 `uid()`、`gid()`、`groups()`、
+  `chroot()`、`pre_exec()` 与 `create_pidfd()`（unstable）让 `spawn()` 回 `ErrorKind::Unsupported`；要它们的程序自己调 `libc::fork`
+  （照旧导入 `SYS_fork`、过 Asyncify）。改了 `PATH`（含 `env_clear()`）又不带斜杠的程序名，std 照 `execvpe` 在子进程的 `PATH` 里逐个目录
+  `posix_spawn`；`setsid(true)`（unstable）走 `POSIX_SPAWN_SETSID`。`CommandExt::exec` 照旧（进程内 `execvp`）。
 - 直接调用 wali-musl 没有的 libc 函数（例如 `libc::statx`）是链接错误（“坑”2）；std 自己用到的都在。
 - Rust 写的主程序还做不成能装共享库的那种（`-rdynamic` 链接没成：libc 重复定义，放开之后又缺 compiler-rt 的 `__multc3`，见
   [webgpu.md](webgpu.md)“Rust：wgpu”）；crate 要 `dlopen()` 的 C 库静态链进并由 `static-dl.c` 回答。C 的主程序装 Rust 编的库没有问题：
@@ -248,7 +255,8 @@ wgpu-core、wgpu-hal 或 naga，脚本失败。三件事：
    | wgpu-rs-compute | 972,833 | 324,387 | 16 秒 | 650,799 | 236,231 | 0.7 秒 |
 
    链接产物两边只差几十字节（改前 5,446,587、5,941,248、2,621,674、804,183）。eframe 示例与 WordCraft 的对照见下文各自一节。
-   仍用 `Command` 的程序（上文 rg、fd，下文 wl-copy、wl-paste）照旧导入 `SYS_fork`、过 Asyncify。
+   仍用 `Command` 的程序（上文 rg、fd，下文 wl-copy、wl-paste）在现在的镜像上照旧导入 `SYS_fork`、过 Asyncify；带上
+   `rust-std-wali-spawn.patch` 与新的 wali-musl 补丁重编后不再导入（`Command` 只用 `posix_spawn`，上文“编”一节；数字待量）。
 4. **坑**：wali-musl 没有 `gettid()`（链得上，调用是陷阱：弱的未定义符号）；`cargo fetch --target` 在改条件之前取不全（见 1）。
 
 ## eframe 与 winit 0.30

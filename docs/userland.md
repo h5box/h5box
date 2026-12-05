@@ -134,10 +134,12 @@ zip 的文件名没有 UTF-8 标志（通用位 11）时是什么编码，包里
 - **`patches/wali-musl-progname.patch`**：启动时没有设 `__progname`，`err()`、`warn()` 和 gnulib 的 `getprogname()` 打印 `(null):`。
 - **`patches/wali-musl-timer-create-enosys.patch`**：`timer_create()` 的桩回答 `EINVAL`，改为没有 POSIX 定时器的 Linux 的 `ENOSYS`，
   GNU `timeout` 对它悄悄改用 `alarm()`（以前每次警告）。
-- **`patches/wali-musl-posix-spawn-fork.patch`**（扩充）：`posix_spawn()` 与 `vfork()` 的子进程来自裸的 fork 系统调用，线程结构里留着
-  父进程的线程号，子进程里 `abort()`、`raise()` 发给了父进程；它们现在像 `_Fork` 一样复位（`__fork_child()`，三处共用）。
-  `tests/programs/musl/spawn.c` 在 box 里与真实 Linux（glibc 2.39）输出相同；在旧镜像上编的版本，vfork 的子进程死于非法指令、父进程
-  收到它的 SIGABRT。
+- **`patches/wali-musl-posix-spawn-fork.patch`**：`posix_spawn()`、`posix_spawnp()` 不再 fork，调运行时的 `wali.SYS_h5box_spawn`，由内核一次
+  起子进程（文件动作、信号、进程组与会话、RESETIDS、`posix_spawnp` 的 PATH 查找照 musl 的子进程做，失败时不留子进程；做法与导入的布局
+  见 architecture.md“posix_spawn”）；只经它起子进程的程序（`system()`、`popen()`）不再导入 `SYS_fork`、不过 Asyncify。`vfork()` 仍是 fork，
+  它的子进程像 `_Fork` 一样复位线程号（`__fork_child()`；原来子进程里 `abort()`、`raise()` 发给了父进程）。`tests/programs/musl/spawn.c`
+  的期望是真实 Linux（glibc 2.39）的输出（`spawn.expected`）；用新补丁编之前，已入库的 `musl-spawn.wasm` 仍是 fork 的版本。
+  在旧镜像上编的版本，vfork 的子进程死于非法指令、父进程收到它的 SIGABRT。
 
 ## 交付：按需下载的程序登记表
 

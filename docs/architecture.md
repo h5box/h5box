@@ -18,6 +18,20 @@
 - **ABI 适配**（`src/runtime/wali/`）在进程 Worker 里把 `wali.SYS_*` 翻译成内核调用。内核只处理普通数据（字符串、数字、对象），不知道任何内存布局，以后加别的 ABI（如 WASI）不用动内核。
 - **加载时改写**（`src/wasm/module.ts`）。每个程序的线性内存被改成“共享的导入内存”，由内核创建并持有，这是 `fork`（复制内存）、线程（多个实例共用内存）和 `mmap`（内核驱动增长）的基础；函数表和可变全局变量被导出，用于调用信号 handler、给 fork 出的子进程恢复栈指针。只改接口段，不碰代码。
 - **fork**。Wasm 不能复制调用栈。`fork()` 触发 Asyncify 把栈展开保存到线性内存，内核把父进程的内存复制给子进程（只复制写过的部分，`Mm.dirtyBytes`；先复制、后实例化，见[process-start.md](process-start.md)的“内存池的清零”），父子双方再各自“倒带”回到调用点。
+- **posix_spawn**（`wali.SYS_h5box_spawn`：`src/runtime/wali/syscalls.ts`；内核 `spawn` 的 `posix`：`src/kernel/sys/spawn.ts`）。wali-musl 的
+  `posix_spawn`、`posix_spawnp`（`system()`、`popen()`、Rust 的 `Command` 都经它）不 fork：一次同步的内核调用起子进程，程序不因它导入
+  `SYS_fork`、不过 Asyncify。导入是 `long SYS_h5box_spawn(path, actions, attr, argv, envp, search)`（6 个 i32；回 pid 或 -errno），后三样直接是
+  musl 的结构（wasm32：指针 4 字节，`long` 8 字节），0 表示没有：`actions` 是 `posix_spawn_file_actions_t.__actions`，即 `struct fdop` 链表里
+  最新加的一个（`next@0 prev@4 cmd@8 fd@12 srcfd@16 oflag@20 mode@24 path@28`，`next` 指向更早加的；`cmd` 是 `fdop.h` 的 1 close、2 dup2、
+  3 open、4 chdir、5 fchdir）；`attr` 是 `posix_spawnattr_t`（336 字节，读 `__flags@0`、`__pgrp@4`，128 字节的 `sigset_t` `__def@8`、`__mask@136`
+  只读头 8 字节）；`search` 是 `posix_spawnp` 时调用者的 `PATH`。布局只在 `runtime/wali/structs.ts` 里读，换 libc 版本时核对 musl 的
+  `fdop.h`、`spawn.h`。内核照 musl 的子进程做：调用者描述符表（含 CLOEXEC 的）的副本上按添加的次序做文件动作，再 close-on-exec；屏蔽字取
+  调用线程的（或 SETSIGMASK 的），被忽略的处置留着（SETSIGDEF 的除外），其余回默认；SETPGROUP、SETSID、RESETIDS、nice 同 fork+exec；
+  `posix_spawnp` 在动作之后照 `__execvpe` 查 PATH（EACCES 记着接着找，`ENOEXEC` 不退回 `/bin/sh`）。文件动作与查找由“代行线程”做：它的进程是
+  替身（父进程的 pid，子进程的描述符、目录、身份、终端与将进的资源组），权限与“写要授予”按子进程算，睡眠与打断转给调用线程；调用期间
+  调用线程的信号全屏蔽（SIGKILL、SIGSTOP 除外），同 musl。能失败的都在建进程之前：失败时副本表关掉、预留还回，不留子进程；外部存储的
+  Restart 只重跑那一步（`step()`）。一次最多 4096 个文件动作（`SPAWN_MAX_ACTIONS`，多了 `ENOMEM`）。与 Linux 的小差别：文件动作里的
+  `/proc/self` 是父进程；子进程不继承调度策略与 CPU 集合；装了处理函数的 32–34 号信号回默认（musl 设成忽略）。
 - **setjmp/longjmp**。`setjmp` 保存一份展开后的栈快照；`longjmp` 用 JS 异常把栈展开到顶，再用快照倒带回 `setjmp` 处。Lua 的 `pcall`/`error` 就是靠它工作的。
 - **execve**。展开当前程序，在同一个 Worker 里实例化新镜像，pid 不变。
 - **动态装载**（`src/runtime/dl.ts`、`src/kernel/dl.ts`；方案与证据见 [dynamic-loading.md](dynamic-loading.md)）。`wali-cc -rdynamic` 链的程序能
@@ -1420,9 +1434,11 @@ Node 里（同为 V8）同步编 1.1 MB 的 SQLite 只要 1.6–3 ms，函数到
 
 **构建**（`tools/nodejs/build.mjs`）：取固定版本的 Node.js 源码包（v26.13.1，当前的 Active LTS，sha256 校验，缓存在 `node_modules/.cache/h5box-nodejs`），把 `lib/` 和 `deps/` 里的 acorn、minimatch、undici 共 431 个内置模块各自包成 `module.exports = function (exports, require, module, process, internalBinding, primordials) {…}`，用 esbuild 降级引擎可能缺的语法（`using` 声明）。运行时的程序（约 370 KiB）之后是数据段：每个内置模块一条“id 长度\n源码”（公共模块的条目头另带它的尾调用的位置，见下文“与 V8 相容的调用栈”），启动时只扫一遍条目头，每个模块是这一个大字符串的切片，第一次 require 时才编译（`src/nodejs/lib.ts`）。原先这些源码是程序里的字符串字面量，4 MB 每次都要被解析一遍。系统常量（errno、信号、open 标志、zlib、http2 的常量）取自构建机上的 Node，要求构建机是 Linux，和 box 一致。产物逐字节可复现：内置模块按 id 的顺序写入（原先按 esbuild 转换完成的先后，每次不同），本机（Node 22.23.4）和工作站容器（Node 22.23.5，路径不同）编出的 `node.jsexe` sha256 相同。少有进程用的大内置模块不进 `node.jsexe`：擦 TypeScript 类型的 amaro（3.7 MB，内含 swc 的 Wasm）单独写成旁边的 `node-amaro.js`（头部带 amaro 与 swc 的许可），镜像放 `/usr/lib/h5box/`，进程第一次擦类型时才读（`lib.ts` 的 `LIB_FILES`），不跑 `.ts` 的 box 不下载它；没有这个文件时跑 `.ts` 报 `ERR_NO_TYPESCRIPT`，同不带 TypeScript 的 Node 构建。
 
-**没有线性内存的进程**：内核调用本来就与 ABI 无关，参数和结果是值（`shared/codec.ts`），字节就是 `Uint8Array`，所以 `read`、`write`、`recvfrom` 等原样可用（`src/nodejs/sys.ts`）。新增的 kcall（`src/kernel/sys/spawn.ts`）都不是 Linux 系统调用，WALI 程序不会导入它们，所以没有 WALI 适配：
+**没有线性内存的进程**：内核调用本来就与 ABI 无关，参数和结果是值（`shared/codec.ts`），字节就是 `Uint8Array`，所以 `read`、`write`、`recvfrom` 等原样可用（`src/nodejs/sys.ts`）。新增的 kcall（`src/kernel/sys/spawn.ts`）都不是 Linux 系统调用；其中只有 `spawn` 另经 WALI 的 `SYS_h5box_spawn` 给 Wasm 程序的
+posix_spawn 用（见上文“posix_spawn”），其余 WALI 程序不会导入：
 
-- `spawn`（230）：posix_spawn。JS 进程不能 fork，子进程的描述符表由调用者直接给出（子进程第 i 号描述符 = 父进程的哪一个，或 -1），另有工作目录、进程组（沿用 / 新建 / 加入）、新会话（`detached`）、uid/gid；子进程的信号全部是默认处置、不屏蔽，与 libuv 一致。PATH 查找在运行时里做（execvp 的语义）。
+- `spawn`（230）：posix_spawn。JS 进程不能 fork，子进程的描述符表由调用者直接给出（子进程第 i 号描述符 = 父进程的哪一个，或 -1），另有工作目录、进程组（沿用 / 新建 / 加入）、新会话（`detached`）、uid/gid；子进程的信号全部是默认处置、不屏蔽，与 libuv 一致。PATH 查找在运行时里做（execvp 的语义）。请求带 `posix` 时（Wasm 程序的 posix_spawn）
+子进程照 fork+exec 的样子起，见上文“posix_spawn”；Node 的请求不带它，行为不变。
 - `wait_events`（231）：可取消的 epoll_wait，见下。
 - `thread_create`（240）、`thread_kill`（241）：worker_threads，见下。
 
