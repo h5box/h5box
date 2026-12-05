@@ -29,7 +29,12 @@ docker build --build-arg BASE=h5box-toolchain:w12 -t h5box-toolchain-rust:w12 to
 `h5box-toolchain-rust:g14` 是以 `h5box-toolchain:g12`（sysroot 里有 webgpu.h）为底、用同一个 Dockerfile 打的（`--build-arg BASE=h5box-toolchain:g12`），
 给 wgpu 的程序（下文“wgpu 与 winit”）：它们链 `build-gles.sh`、`build-webgpu.sh` 编的库，这两个脚本要 g12。Dockerfile 没有改。
 
-现在用的是 `h5box-toolchain-rust:sc1`（id `sha256:885e8ae3146c…`，2.6 GB）：同一个 Dockerfile，`--build-arg BASE=h5box-toolchain:sc1`。
+现在用的是 `h5box-toolchain-rust:sc3`（id `sha256:2c85d7ea09ee…`，2,605,138,404 字节，约 2.61 GB）：同一个 Dockerfile，`--build-arg BASE=h5box-toolchain:sc3`。
+与 `h5box-toolchain-rust:sc1` 比 `/opt` 下全部 7,242 项（普通文件与符号链接）的 sha256，只有 3 个文件不同：
+`wali/sysroot/lib/libc.a`（承自 sc2 的 `pidfd`/`preadv2` 加 sc3 的 `posix_spawn`，`self-contained/libc.a` 符号链接指向它）、`wali/sysroot/include/sys/uio.h`（承自 sc2 的 `preadv2`/`pwritev2` 与 `RWF_*`，`-rust:sc1` 是基于 sc1 的）与打了 `patches/rust-std-wali-spawn.patch` 的 `rust/lib/rustlib/src/rust/library/std/src/sys/process/unix/unix.rs`。
+自 sc3 起，Rust 的 `std::process::Command` 仅走 `posix_spawn`（`wali.SYS_h5box_spawn`），不再链接 `fork`（下文“Asyncify”）。`tools/toolchain/check-dl.py` 在此镜像上全项通过。
+
+上一版是 `h5box-toolchain-rust:sc1`（id `sha256:885e8ae3146c…`，2.6 GB）：同一个 Dockerfile，`--build-arg BASE=h5box-toolchain:sc1`。
 sc1 与 g12 只差 `libc.a`，`syscall()` 不再带 fork（toolchain.md“现在的镜像”），Rust 程序因此不再为锁整个过 Asyncify（下文“Asyncify”）。
 Rust 一侧的输入（Dockerfile、std 补丁、`unwind.c`、`side-target.py`、`wali-rust-ld`）自 g14 没有改。
 
@@ -69,11 +74,7 @@ node bin/h5box.mjs --add foo.wasm foo
 - `-Zbuild-std=std,panic_abort`：每个工程（每个 profile）第一次编时连 std 一起编，3 个核约 15–20 秒，之后增量。`panic_abort`
   见下面的“panic”。
 - 产物在 `target/wasm32-wali-linux-musl/<profile>/`，名字带 `.wasm`。没有过 prepare-wasm 的也能跑，但不能 fork、
-  不做循环头的信号检查。现在的镜像里，用了 `std::process::Command` 的程序导入 `wali.SYS_fork`（std 留着退回 fork 的路，
-  wali-musl 的 `posix_spawn` 也用 fork），prepare-wasm 给它做 Asyncify，几 MB 的程序在工作站上要一两分钟。带上
-  `patches/rust-std-wali-spawn.patch` 与新的 `wali-musl-posix-spawn-fork.patch`（`posix_spawn` 经内核起子进程，不 fork；
-  architecture.md“posix_spawn”）出镜像之后，`Command` 只用 `posix_spawn`，程序不再导入 `SYS_fork`；值不值得出镜像先量（任务书
-  `tasks/posix-spawn.md` 第 2 段），没出之前照旧。
+  不做循环头的信号检查。在 `h5box-toolchain-rust:sc3`（含 `patches/rust-std-wali-spawn.patch` 与新的 `wali-musl-posix-spawn-fork.patch`，`posix_spawn` 经内核起子进程，不 fork；architecture.md“posix_spawn”）上，`std::process::Command` 只用 `posix_spawn`，只经 `Command` 起子进程的程序不再导入 `wali.SYS_fork`，`prepare-wasm` 不再给它们做 Asyncify（几 MB 的程序预处理从一两分钟降到约 1 秒）。直接调用 `libc::fork` 的程序（如 `wl-copy`）仍导入 `SYS_fork` 并过 Asyncify。
 - 要加编译参数时别直接设 `RUSTFLAGS`：它会盖掉镜像给目标的那组参数（cargo 只取一处）。在原值后面追加：
   `CARGO_TARGET_WASM32_WALI_LINUX_MUSL_RUSTFLAGS="$CARGO_TARGET_WASM32_WALI_LINUX_MUSL_RUSTFLAGS -C target-cpu=..."`。
 - 带 C 代码的 crate（cc crate）直接能编，用镜像里的 `wali-cc`；要链系统库的 `*-sys` crate 经 pkg-config 找它时，设
@@ -102,7 +103,7 @@ thread-local、`Mutex`/`Condvar`、`RwLock`、`Barrier`、`OnceLock`、`park`、
   `_Unwind_Backtrace` 不回调）。panic 的消息和位置照常。
 - **栈溢出**：wasm 没有保护页。主线程的栈在内存最前面（目标链接时 `--stack-first`），溢出时访存越界，进程以
   SIGSEGV 结束；线程的栈在堆里，溢出会悄悄改坏别的内存。std 给线程的默认栈 2 MiB（`RUST_MIN_STACK` 可改）。
-- **`Command` 只用 `posix_spawn` 时**（`rust-std-wali-spawn.patch` 进镜像之后）：要 fork 才做得到的 `uid()`、`gid()`、`groups()`、
+- **`Command` 只用 `posix_spawn`**（`sc3` 镜像起，`rust-std-wali-spawn.patch`）：要 fork 才做得到的 `uid()`、`gid()`、`groups()`、
   `chroot()`、`pre_exec()` 与 `create_pidfd()`（unstable）让 `spawn()` 回 `ErrorKind::Unsupported`；要它们的程序自己调 `libc::fork`
   （照旧导入 `SYS_fork`、过 Asyncify）。改了 `PATH`（含 `env_clear()`）又不带斜杠的程序名，std 照 `execvpe` 在子进程的 `PATH` 里逐个目录
   `posix_spawn`；`setsid(true)`（unstable）走 `POSIX_SPAWN_SETSID`。`CommandExt::exec` 照旧（进程内 `execvp`）。
@@ -141,11 +142,11 @@ H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=
 ## ripgrep 与 fd
 
 ```sh
-export H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w10
-tools/toolchain/run.sh tools/toolchain/rust/build-ripgrep.sh out/ripgrep   # 下载、校验，编 PCRE2 与 rg，3 个核约 40 秒
-tools/toolchain/run.sh tools/toolchain/rust/build-fd.sh out/fd             # 约 40 秒
-node tools/prepare-wasm.mjs out/ripgrep/rg.wasm demo/apps/rg.wasm -O       # 约 85 秒（工作站）
-node tools/prepare-wasm.mjs out/fd/fd.wasm demo/apps/fd.wasm -O            # 约 50 秒
+export H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:sc3
+tools/toolchain/run.sh tools/toolchain/rust/build-ripgrep.sh out/ripgrep   # 下载、校验，编 PCRE2 与 rg，16 核约 40 秒
+tools/toolchain/run.sh tools/toolchain/rust/build-fd.sh out/fd             # 约 30 秒
+node tools/prepare-wasm.mjs out/ripgrep/rg.wasm demo/apps/rg.wasm -O       # sc3 上不过 Asyncify，约 1.2 秒
+node tools/prepare-wasm.mjs out/fd/fd.wasm demo/apps/fd.wasm -O            # sc3 上不过 Asyncify，约 0.8 秒
 ```
 
 源码是 crates.io 上发布的包（带发布时的 `Cargo.lock`，依赖按 `--locked` 取），sha256 写在脚本开头；共用的部分（下载、
@@ -173,11 +174,13 @@ node tools/prepare-wasm.mjs out/fd/fd.wasm demo/apps/fd.wasm -O            # 约
 **体积**（字节；gzip 是 `-9`）：
 
 | | 链接产物 | 预处理后 | gzip（预处理后） |
-| --- | --- | --- | --- |
-| rg（带 PCRE2） | 4,383,062 | 5,492,151 | 1,712,861 |
-| fd | 3,295,326 | 4,137,298 | 1,312,703 |
+| --- | ---: | ---: | ---: |
+| rg（带 PCRE2，w10，过 Asyncify） | 4,383,200 | 5,492,242 | 1,712,853 |
+| rg（带 PCRE2，sc3，不过 Asyncify） | 4,371,745 | 3,914,302 | 1,254,558 |
+| fd（w10，过 Asyncify） | 3,295,464 | 4,137,395 | 1,312,701 |
+| fd（sc3，不过 Asyncify） | 3,285,782 | 2,888,755 | 972,719 |
 
-PCRE2 让 rg 大了约 0.7 MB。两个都 fork（rg 的 `--pre`、`-z`，fd 的 `-x`、`-X`），所以都过 Asyncify（预处理后大 25%）。
+PCRE2 让 rg 大了约 0.7 MB。在 w10 上两个程序都因 `Command`（rg 的 `--pre`、`-z`，fd 的 `-x`、`-X`）导入 `wali.SYS_fork` 而过 Asyncify（预处理后大 25%）；在 `sc3` 上重编后不再导入 `SYS_fork`、只加信号检查，预处理后分别缩小 28.7%（-1.58 MB，gzip -458 KB）与 30.2%（-1.25 MB，gzip -340 KB），预处理耗时从约 90 s / 50 s 降至 1.2 s / 0.8 s（候选包 `apps-sc3a-spawn.tgz`）。
 预处理的结果与机器无关：本机和工作站上预处理出的字节相同。
 
 **验证**：`tests/integration/rust.test.ts`（Node）与浏览器步骤 `tests/e2e/steps/77-rust.mjs`（Chromium）跑
@@ -255,8 +258,13 @@ wgpu-core、wgpu-hal 或 naga，脚本失败。三件事：
    | wgpu-rs-compute | 972,833 | 324,387 | 16 秒 | 650,799 | 236,231 | 0.7 秒 |
 
    链接产物两边只差几十字节（改前 5,446,587、5,941,248、2,621,674、804,183）。eframe 示例与 WordCraft 的对照见下文各自一节。
-   仍用 `Command` 的程序（上文 rg、fd，下文 wl-copy、wl-paste）在现在的镜像上照旧导入 `SYS_fork`、过 Asyncify；带上
-   `rust-std-wali-spawn.patch` 与新的 wali-musl 补丁重编后不再导入（`Command` 只用 `posix_spawn`，上文“编”一节；数字待量）。
+   仍用 `Command` 的程序（上文 rg、fd，下文 `wl-paste`）在 `sc1` 上仍导入 `SYS_fork`、过 Asyncify；在 `h5box-toolchain-rust:sc3`（带 `rust-std-wali-spawn.patch` 与新的 `wali-musl-posix-spawn-fork.patch`）上重编后不再导入 `SYS_fork`、只加信号检查（`wl-copy` 直接调 `libc::fork`，仍过 Asyncify）：
+
+   | 产物 | 改前预处理后（w10/g14） | gzip | 改后预处理后（sc3） | gzip | 预处理耗时（sc3） |
+   | --- | ---: | ---: | ---: | ---: | ---: |
+   | `rg.wasm` | 5,492,242 | 1,712,853 | 3,914,302 | 1,254,558 | 1.18 秒 |
+   | `fd.wasm` | 4,137,395 | 1,312,701 | 2,888,755 | 972,719 | 0.84 秒 |
+   | `wl-paste.wasm` | 1,679,383 | 559,469 | 1,129,579 | 380,812 | 0.43 秒 |
 4. **坑**：wali-musl 没有 `gettid()`（链得上，调用是陷阱：弱的未定义符号）；`cargo fetch --target` 在改条件之前取不全（见 1）。
 
 ## eframe 与 winit 0.30
@@ -341,10 +349,10 @@ device，经 `WgpuSetup::Existing` 交给 eframe；窗口的表面由 eframe 在
 
 `build-wl-clipboard.sh` 从钉定的上游归档构建 `wl-clipboard-rs-tools` 0.9.4 的 `wl-copy` 与 `wl-paste`。
 两个命令走纯 Rust 的 Wayland 后端，与 WordCraft 的剪贴板库同版。按 `rust/wl-clipboard/Cargo.lock` 取 crate。
-锁文件将 rustix、libc 更新到 1.1.6、0.2.191，和 egui 示例相同。两条命令直接用 fork，仍过 Asyncify。
+锁文件将 rustix、libc 更新到 1.1.6、0.2.191，和 egui 示例相同。`wl-copy` 直接调用 `libc::fork`（后台常驻提供选区），仍过 Asyncify；`wl-paste` 仅经 `std::process::Command`（`--watch`）起子进程，在 `h5box-toolchain-rust:sc3` 上不再导入 `wali.SYS_fork`，预处理只加信号检查（1,679,383 → 1,129,579 字节，gzip -9 559,469 → 380,812 字节，预处理约 0.43 秒）。
 
 ```sh
-H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:sc1 tools/toolchain/run.sh \
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:sc3 tools/toolchain/run.sh \
   tools/toolchain/rust/build-wl-clipboard.sh out/wl-clipboard
 for app in wl-copy wl-paste; do
   node tools/prepare-wasm.mjs "out/wl-clipboard/$app.wasm" "demo/apps/$app.wasm" -O

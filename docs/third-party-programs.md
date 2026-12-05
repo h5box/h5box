@@ -906,6 +906,30 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 - **行为与性能验证**：以 `apps-sc2b.tgz` 独立 CLI 为对照，`compare-cli.mjs`（14 项）与 `compare-gridcraft-cli.mjs`（10 项）全过；Chromium 153 交替对比 3 轮，首帧中位 WordCraft 1,268.9 → 1,282.3 ms、GridCraft 1,668.7 → 816.4 ms（快路径 642.9 → 699.1 ms），线程各 +1（静置 2s CPU 0 ms），线性内存各 +1.71 / +2.03 MiB；空闲窗口 `--control` TCP 连发 20 条中位 11.1 / 13.4 ms，8 并发 `ctl` 均 8/8 通过。
 - **工作站回归**（`regress.sh`，`H5BOX_APPS` 指候选包，计划按主干以来的改动（`npm run regress -- --plan --json --since`）；结果 `w11-regress/results/w59-src-v2-3ce6680f-1205-083645/`）：`typecheck` 1/0、`unit` 71/0、`integration` 1,495/0/3、`e2e:firefox`（Firefox 155）469/0/57、`e2e-noapps:chromium` 3/0/28 全部通过，`99-display-appwin.mjs`（5/5）及 WordCraft 与 GridCraft 全部端到端步骤（含双窗口 `ctl`、8 并发与关闭按钮清理套接字）均一次通过；`e2e:chromium`（Chromium 153）530/1/2 唯一失败为与办公程序无关的既有问题 `99-display-pywebview.mjs`（`frame: window closed: timed out`，此前基线对照已证实 `apps-sc2b.tgz` 同错）。
 
+### 候选包 `apps-sc3a-spawn.tgz`：`posix_spawn` 不经 fork，11 个程序去 Asyncify（未随版本发出）
+
+工作站 `w10/apps-sc3a-spawn.tgz`（160,791,464 字节，sha256 `dc95a5e21dc09d8505c45d5e8290cb1315c9aabbb7b4a3a97144716fedced6b9`，142 个文件，`.files.txt` 与 `.sha256` 在旁边；未更换工作站回归与预览站默认包）= `w10/apps-sc2d-onebin.tgz`（162,337,207 字节，142 个文件）替换下表 11 个 `.wasm` 程序，其余 131 个文件逐字节相同，整包减少 1,545,743 字节（-0.95%）。打法同前：先用 `tar -xzpf` 解开 `w10/apps-sc2d-onebin.tgz`，以 `tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n` 重打并逐字节复现底包（sha256 `718b221d9158264e8b40242b1c3cb8cf7f416dc4b2670707db95be2182ed9c28`），再以 `0644` 替换这 11 个文件并连打两次 `cmp` 逐字节一致；外层文本文件扫描 0 个 CR。这 11 个程序依赖新运行时导入 `wali.SYS_h5box_spawn`（`xz`、`pgrep` 除外），须与包含 `posix_spawn` 内核/运行时改动的 `dist` 同版使用。
+
+| 换下的文件 | 字节（之前 → 之后） | `gzip -n -9`（之前 → 之后） | sha256（之前 → 之后） |
+| --- | ---: | ---: | --- |
+| `rg.wasm` | 5,492,242 → 3,914,302 | 1,712,853 → 1,254,558 | `f28c37b8…` → `7b061fdd6b859a669095e01200535aa6b28b8576403dab1dec56839028149b5c` |
+| `fd.wasm` | 4,137,395 → 2,888,755 | 1,312,701 → 972,719 | `e8ea77b7…` → `a4a557c4d8f37f439d4f4c5c48e0b764b3a3ab134a18a6b43d2bacdf15a43dcf` |
+| `wl-paste.wasm` | 1,679,383 → 1,129,579 | 559,469 → 380,812 | `e5be1758…` → `1d9c0dce63f86381d69cf3563942a88af5b277731967f1ed74b47d3ddcb54a48` |
+| `sqlite3.wasm` | 3,555,670 → 2,167,629 | 1,207,956 → 818,139 | `ae5500d2…` → `83b4b130edccdc169da7e56671059a5f2cebecdd6895e3bdd43a8f120cb98030` |
+| `make.wasm` | 435,395 → 286,862 | 153,973 → 113,272 | `f42ce9f7…` → `3eeac25625523a3a96e8aa795f0d37f0a5fa0fc7ba4c11155f3cadbd52dc0c4d` |
+| `zip.wasm` | 351,833 → 249,083 | 126,627 → 96,585 | `7f3d82d4…` → `435d620aa42e144e2d931bd5592266d74cd44d811a5abf09d5b215753bcc39df` |
+| `sed.wasm` | 346,347 → 294,761 | 116,905 → 92,448 | `e117d719…` → `628baca5203bec25c4fdb10aac37444ae6b3b662b2b9fe3bdba82b47cd4453c3` |
+| `patch.wasm` | 286,304 → 209,888 | 105,657 → 84,143 | `4b173d3a…` → `dab422828dd918303538a2f07a0ba4ed79bc9fbb2dc41622900cb137be82dc1f` |
+| `tput.wasm` | 144,638 → 114,956 | 56,484 → 47,242 | `e963c026…` → `54fea52cd819a847fcbe1812562b8bf157bc9bf39ab82e309c62acb13f5424b8` |
+| `xz.wasm` | 377,818 → 282,551 | 143,247 → 117,539 | `0665fa86…` → `672154ac796f8b489dbe7e452ce1065f1a447f287fbca2cd93007bbc00aa9fbb` |
+| `pgrep.wasm` | 254,064 → 309,105 | 90,444 → 77,090 | `53454897…` → `94795304e7bd08ffb78a0a266f40dbcd877522dadcdf0077bae6cc19e511b11b` |
+| **11 个合计** | **17,061,089 → 11,847,471（-30.56%）** | **5,586,316 → 4,054,547（-27.42%）** | — |
+
+- **编法**：8 个 C 程序（`sqlite3`、`make`、`zip`、`sed`、`patch`、`tput`、`xz`、`pgrep`）在 `h5box-toolchain:sc3` 上用分支现有的 `tools/toolchain/build-*.sh` 构建（`build-ncurses.sh` 传 `JOBS=1` 避开上游 `curses.h` 并行生成竞态，其余 `JOBS=16`、`0-15` 核，经 `with-lock.mjs` 排队）；3 个 Rust 程序（`rg`、`fd`、`wl-paste`）在 `h5box-toolchain-rust:sc3` 上用 `tools/toolchain/rust/build-{ripgrep,fd,wl-clipboard}.sh` 构建（`RUST_SRC` 置于仓库 `.git` 之外，避免 `rg` 版本串带入仓库提交号）。全部 11 个产物均经 `node tools/prepare-wasm.mjs … -O` 处理，上游版本、源码包与许可均与底包完全相同；3 份 Rust `crates.txt` 与旧版逐行一致。同脚本带出的 `wl-copy.wasm`、`unzip.wasm`、`terminfo.tar.gz`、`ps.wasm`、`free.wasm`、`uptime.wasm` 均未换入包。
+- **导入表**（`WebAssembly.Module.imports`）：全部 11 个程序均已移除 `wali.SYS_fork` 与 Asyncify 导出，`prepare-wasm --no-signal-poll` 均输出 `no fork/setjmp imports`；前 9 个（`rg`、`fd`、`wl-paste`、`sqlite3`、`make`、`zip`、`sed`、`patch`、`tput`）新增 `wali.SYS_h5box_spawn`，`xz` 与 `pgrep` 不使用 `posix_spawn`（旧版仅因 `w10` 的 `syscall()` 间接导入 `SYS_fork`）。`pgrep` 未压缩增大 55 KB（但 `CODE` 段缩小 36.8 KB、`gzip -n -9` 缩小 13.4 KB）是因 `sc3`（自 `w12`）提供 `dlopen` 后 `procps-ng` 的 `numa_init` 链入 `h5box_dl.o`（含 95,264 字节全零 `__h5box_dl_registry`），且不再过 Asyncify 时 `prepare-wasm -O` 不跑 `memory-packing` 所致。
+- **验证**：盒内逐项对比 11 个程序的版本输出与 12 项功能/子进程冒烟（`rg --pre`、`rg -z`、`fd -x`、`fd -X`、`sqlite3` `.shell`/`.system`、`make` recipe 与 `$(shell …)`、`zip -T`、`sed` `e` 与 `s///e`、`patch`、`tput init`/`reset`、`xz` 压缩解压、`pgrep -l`），输出与底包逐字节一致、内核零日志；`wl-paste` 在集成 `display-data-control.test.ts` 与浏览器 `99-display-data-control.mjs` 验证通过。
+- **工作站回归**（`regress.sh`，`H5BOX_APPS=../w10/apps-sc3a-spawn.tgz`，计划 `npm run regress -- --plan --json --since origin/main` 含第 1、2 段改动；结果 `w11-regress/results/w66-sc3a-1205-174549/`）：`typecheck` 1/0、`unit` 925/0、`integration` 1,566/0/3（1 组跳过；含 `rust` 17/0、`userland` 41/0、`display-data-control` 3/0、`musl` 6/0、`posix-spawn` 23/0、`nodejs-sqlite` 8/0）、`e2e:firefox`（Firefox 155.0）469/0/57 全部通过；`e2e:chromium`（Chromium 153.0.8010.12）530/1/2（`46-userland`、`77-rust`、`99-display-data-control`、`61-node-sqlite` 等全过），唯一失败为既有问题 `99-display-pywebview.mjs`（cross-site frame mode: `window closed: timed out`）。同树单跑该步骤对照：`apps-sc2d-onebin.tgz`（`w11-regress/results/w66-pyw-1205-175816/`）与 `apps-sc3a-spawn.tgz`（`w11-regress/results/w66-pyw-1205-175909/`）均为 6/1/33 同错，确认非新包引入。
+
 ## 出附件：`tools/release/`
 
 程序包以及要在盒内使用的桌面条目、图标、fontconfig 配置和脚本，都从 WSL 检出或提交归档生成。

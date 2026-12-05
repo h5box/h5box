@@ -8,10 +8,12 @@
 # The crates.io package (fd-find, with the Cargo.lock it was released with)
 # is downloaded and checked into $RUST_SRC (default: src/) and built there;
 # the registry's crates go to $CARGO_HOME (default $RUST_SRC/cargo-home).
-# out-dir (default: out/fd) receives fd.wasm (it forks, for -x and -X, so
-# prepare-wasm Asyncifies it), crates.txt (the crates linked into it, with
-# their licences) and the build log. FD_VERSION and FD_SHA256 select another
-# release. The profile is fd's release profile (LTO, one codegen unit).
+# out-dir (default: out/fd) receives fd.wasm (on sc3 it starts children for
+# -x and -X through posix_spawn / wali.SYS_h5box_spawn and does not import
+# SYS_fork, so prepare-wasm only adds the signal poll, no Asyncify),
+# crates.txt (the crates linked into it, with their licences) and the build
+# log. FD_VERSION and FD_SHA256 select another release. The profile is fd's
+# release profile (LTO, one codegen unit).
 #
 # One change: clap's wrap_help feature is dropped. It measures the terminal
 # with terminal_size, which needs rustix, and rustix (with linux-raw-sys)

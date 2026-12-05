@@ -8,10 +8,12 @@
 # The crates.io package (with the Cargo.lock it was released with) and PCRE2
 # are downloaded and checked into $RUST_SRC (default: src/) and built there;
 # the registry's crates go to $CARGO_HOME (default $RUST_SRC/cargo-home).
-# out-dir (default: out/ripgrep) receives rg.wasm (it forks, for --pre and
-# -z, so prepare-wasm Asyncifies it), crates.txt (the crates linked into it,
-# with their licences) and the build logs. RIPGREP_VERSION and
-# RIPGREP_SHA256, PCRE2_VERSION and PCRE2_SHA256 select other releases.
+# out-dir (default: out/ripgrep) receives rg.wasm (on sc3 it starts children
+# for --pre and -z through posix_spawn / wali.SYS_h5box_spawn and does not
+# import SYS_fork, so prepare-wasm only adds the signal poll, no Asyncify),
+# crates.txt (the crates linked into it, with their licences) and the build
+# logs. RIPGREP_VERSION and RIPGREP_SHA256, PCRE2_VERSION and PCRE2_SHA256
+# select other releases.
 #
 # The profile is release-lto, the one ripgrep builds its release binaries
 # with (fat LTO, one codegen unit, panic=abort).

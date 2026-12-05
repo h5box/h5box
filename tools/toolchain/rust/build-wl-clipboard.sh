@@ -1,14 +1,18 @@
 #!/bin/sh
 # Builds the upstream wl-copy and wl-paste with the Rust Wayland backend.
-# Run inside h5box-toolchain-rust:sc1:
+# Run inside h5box-toolchain-rust:sc3:
 #
-#   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:sc1 tools/toolchain/run.sh \
+#   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:sc3 tools/toolchain/run.sh \
 #     tools/toolchain/rust/build-wl-clipboard.sh [out-dir]
 #   for app in wl-copy wl-paste; do
 #     node tools/prepare-wasm.mjs "out/wl-clipboard/$app.wasm" "demo/apps/$app.wasm" -O
 #   done
 #
-# The output includes the two linked programs, crates.txt and the build logs.
+# The output includes the two linked programs (on sc3 wl-paste uses
+# posix_spawn / wali.SYS_h5box_spawn and does not import SYS_fork, so
+# prepare-wasm only adds the signal poll, no Asyncify; wl-copy calls
+# libc::fork directly and still goes through Asyncify), crates.txt and the
+# build logs.
 set -eu
 
 version=0.9.4

@@ -9,7 +9,9 @@
 #
 # Sources are downloaded and checked into $SQLITE3_SRC (default: src/) and
 # built there; out-dir (default: out/sqlite3) receives sqlite3.wasm (not yet
-# prepared: .system and .shell fork) and the build log. SQLITE_VERSION (as
+# prepared; on sc3 .system and .shell go through posix_spawn /
+# wali.SYS_h5box_spawn without SYS_fork, so prepare-wasm only adds the signal
+# poll, no Asyncify) and the build log. SQLITE_VERSION (as
 # in the file name, 3540100 = 3.54.1), SQLITE_YEAR and SQLITE_SHA256 select
 # another release, LINENOISE_COMMIT and the LINENOISE_*_SHA256 another
 # linenoise.

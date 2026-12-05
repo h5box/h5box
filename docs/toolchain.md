@@ -54,7 +54,18 @@ clang 这时怎样编没有试，要异常就给 `-fwasm-exceptions`。带异常
 相同，sysroot 里只有 `bits/alltypes.h` 的 C++ 分支不同；`wali-cc` 新加的 `-fno-builtin-lrint…`（见“坑”）只改变调用这几个
 函数的程序，它们以前链接出的是会陷入的桩。所以已有程序不必重编。
 
-### 现在的镜像：`h5box-toolchain:sc2`
+### 现在的镜像：`h5box-toolchain:sc3`
+
+工作站上的标签是 `h5box-toolchain:sc3`（id `sha256:81c2b765023d…`，1,697,271,311 字节）。比 sc2 只改了一个补丁 `patches/wali-musl-posix-spawn-fork.patch`：
+`posix_spawn()` / `posix_spawnp()` 改为直接调运行时的 `wali.SYS_h5box_spawn` 导入，由内核一次完成文件动作、信号屏蔽与处置、进程组与会话、`PATH` 查找并起子进程，不再走 fork（[architecture.md](architecture.md)“posix_spawn”）；`system()`、`popen()` 随之不再带进 `wali.SYS_fork`，只经它们起子进程的程序在 `prepare-wasm` 时不再过 Asyncify。`vfork()` 与 `_Fork()` 里的 `__fork_child()` 照旧。
+Rust 镜像同步出 `h5box-toolchain-rust:sc3`（以它为底并打 `rust-std-wali-spawn.patch`，见 [toolchain-rust.md](toolchain-rust.md)）。
+
+**构建与核对**：`H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:sc3 tools/toolchain/build-image.sh --cpuset-cpus 0-15`（LLVM、UAPI 阶段命中缓存，重编 wali-musl 与四份 libc++）。
+与 sc2 比 `/opt` 下全部 3,332 项（普通文件与符号链接）的 sha256，**只有 `wali/sysroot/lib/libc.a` 不同**（1,613,274 → 1,610,906 字节，sha256 `ad7463d0…` → `6747f8cb…`）；四份 libc++/libc++abi/libunwind 均逐字节相同。宿主 `dpkg` 清单只有 `libexpat1` / `libexpat1-dev` 随 Ubuntu 安全更新从 `2.6.1-2ubuntu0.7` 升至 `2.6.1-2ubuntu0.8`。
+`llvm-nm libc.a` 核对：引用 `__syscall_SYS_fork` 的目标文件只剩 `_Fork.o`、`vfork.o`，`posix_spawn.o` 引用 `__h5box_spawn`。
+新旧镜像以同名输出各编一遍 `tests/programs/musl/hello.c`，产物逐字节相同（54,866 字节，sha256 `e619b494…`）；在 sc3 上编 `tests/programs/musl/spawn.c` 并经 `prepare-wasm -O`，与分支上的 `tests/programs/bin/musl-spawn.wasm` 逐字节相同（59,280 字节，sha256 `d2d479fe…`）；在 `h5box-toolchain-rust:sc3` 上跑 `tools/toolchain/check-dl.py` 全项通过（13 项 `ok`、7 项 `default ... unchanged`）。
+
+### `h5box-toolchain:sc2`
 
 工作站上的标签是 `h5box-toolchain:sc2`（id `sha256:a8e417c0ce46…`，1,697,261,663 字节）。比 sc1 多一个补丁 `patches/wali-musl-pidfd-preadv2.patch`：
 `syscall()` 的表里有了 `pidfd_open`、`pidfd_send_signal`（musl 1.2.3 没有这两个的函数，程序经 `syscall(SYS_pidfd_open, …)` 去调，CPython 的
@@ -827,7 +838,7 @@ RTREE、`SECURE_DELETE`、列元数据、`dbstat`、`UPDATE/DELETE … LIMIT`、
 `^R` 搜索（GNU readline 是 GPL，还要 curses）。终端上 3.54 的默认输出是带框的表格（`.mode`），提示符带库名与颜色。
 
 产物 2,248,768 字节，预处理（`.system`、`.shell` 要 fork，所以带 Asyncify）后 3,555,670 字节（gzip -9 1,207,969；WALI 那个
-2,028,065、gzip 747,759），sha256 `ae5500d2…8c297d5e8168`；与 Python 同一个镜像 `h5box-toolchain:w5`，两次构建逐字节相同。
+2,028,065、gzip 747,759），sha256 `ae5500d2…8c297d5e8168`；与 Python 同一个镜像 `h5box-toolchain:w5`，两次构建逐字节相同（在 `h5box-toolchain:sc3` 上重编后不再导入 `wali.SYS_fork`、不过 Asyncify：链接 2,259,481、预处理后 2,167,629 字节、gzip -9 818,139，预处理约 0.9 秒，见 [第三方清单](third-party-programs.md)“候选包 `apps-sc3a-spawn.tgz`”）。
 WALI 那个在一个参数里有几条 SELECT 时只打印第一个结果集（`sqlite3 x.db 'SELECT 1; SELECT 2'` 只有 `1`），新编的没有这个问题。
 验证：`tests/compat` 里用到 sqlite3 的命令与参考机一致；`bigfile` 的 SQLite 用例（回滚日志与独占锁下的 WAL）；`node:sqlite`、
 Python 与它三方同写一个库（`sqlite-cases.ts`）；Chromium 的“real program: SQLite”步骤；终端上的历史与补全。
@@ -1418,8 +1429,8 @@ libEGL、libGLESv2 与 Wayland 的库，用它的 wayland-scanner；imgui 链它
   `patches/wali-musl-ssize-max.patch` 改为指针宽度（`__INTPTR_MAX__`）。改后要重建镜像。
 - **`posix_spawn()`、`system()`、`popen()` 总是失败**。musl 用 `clone(CLONE_VM|CLONE_VFORK)` 起子进程，WALI 没有；
   `patches/wali-musl-posix-spawn-fork.patch` 原来改为 fork（同 vfork，不跑 atfork 回调），用到它们的程序因此导入 `SYS_fork`、
-  要过 prepare-wasm。补丁现在改为调运行时的 `wali.SYS_h5box_spawn`，由内核一次起子进程、不 fork（architecture.md“posix_spawn”），
-  用新补丁出镜像之后，只经它们起子进程的程序不再导入 `SYS_fork`；现在的镜像（sc2 及以前）仍是 fork 的版本。fork 起的子进程
+  要过 prepare-wasm。补丁现在改为调运行时的 `wali.SYS_h5box_spawn`，由内核一次起子进程、不 fork（architecture.md“posix_spawn”）；
+  镜像 sc3 起已用上新补丁，只经它们起子进程的程序不再导入 `SYS_fork`（sc2 及以前仍是 fork 的版本）。fork 起的子进程
   原来在线程结构里留着父进程的线程号，子进程里的 `abort()`、`raise()` 发给了父进程（vfork 的子进程死于非法指令、父进程收到它的
   SIGABRT）；`w10` 起这个补丁让 `vfork()`（及当时的 `posix_spawn()`）的子进程像 `_Fork` 一样复位（`__fork_child()`），
   `tests/programs/musl/spawn.c`（`musl-spawn.wasm`）在 box 里与真实 Linux 输出相同。
