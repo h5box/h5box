@@ -190,6 +190,7 @@ flowchart TB
 - `docs/compat/`：各条兼容道的记录（过了多少、修了什么、已知差异）：node-{data,fs,misc,net,proc}、
   npm-{data,pm,tools,web}、python-{fs,net,proc,rest}。
 - `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–7 步已做：wheel、C++ 异常、Rust 扩展、255 个库）。
+- `docs/go-wasm.md`：Go 编到 Wasm 的实测（TS 7.1 官方 Wasm 版、`wasip1` 程序、多线程的收益），脚本在 `prototypes/go-wasm/`
 - `docs/jspi-threads.md`：把所有线程放进内核线程（每线程一条 JSPI 栈）的调研与原型：做得成、不能取代现有模型；11-29 定不立项。
 - `docs/portal-chooser.md`：会话总线与 FileChooser portal 的调研（客户要什么、协议子集、分步）；②a、②b 已做，现状以
   display.md“会话总线与 portal”、desktop.md“选择框”为准；③ 办公程序走 portal 也做了（11-30），
@@ -259,7 +260,7 @@ flowchart TB
 - 11-21 用户决定：00:17 Python 的原生包预装进镜像、由嵌入方按清单挑（不发索引、不改 pip 配置）；08:43 lxml 写 GBK 不做，
   pip 能装的纯 Python 包不进程序包；19:25 下一个带程序包的版本起源码附件不放宽松许可组件的源码；11-24 19:08 范围：只略去只进宽松许可程序的那一类。
 - 11-27 用户定：先做兼容与稳定，盒内 C 编译器先不做。12-05：不直接改内核的任务与五条兼容道交用户电脑上的 agent（大改不做、体积与
-  性能优先，累活脏活都可给它，模型见 handover 第 11 节）；内核与核心任务交高档模型的子代理（思考强度取次高或最高）或新开云端对话。路线图新增：12-05 原生 pnpm 12；12-06 Go（目标含真多线程，分三步、每步看数再定，第一步只量）。
+  性能优先，累活给它，模型见 handover 第 11 节）；内核与核心交高档子代理（思考强度次高或最高）或新云端对话。路线图：12-05 加 pnpm 12，12-06 加 Go（真多线程）。
 - 11-27 19:15 用户决定：盒里页面（端口预览、网页窗口）与控制面分源往后放：要单独的源，部署要求太高；21:47 frame 默认放行下载（不做开关）。
 - 11-28 01:35 用户决定：作者栏不留工具名，合入前本地统一身份、不动远端。12-05 05:38：办公程序合一做成正式功能，控制走 Unix 套接字。
 - 11-29 用户决定（安全）：内核审查里改动大的以后做；守住盒内与盒外的边界即可，此外性能与体积优先于盒内的安全加固。
@@ -283,7 +284,7 @@ flowchart TB
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091，WSL 重启后手动 `docker start`）；回归 `w11-regress/regress.sh <源码包> <sha256> [参数]`（
-  `cache/`、`results/`），产物包 `w10/apps-sc3a-spawn.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。
+  `cache/`、`results/`），包 `w10/apps-sc3a-spawn.tgz`（换包 `H5BOX_APPS=`）；DNS fake-IP，网关带 `--allow-net`。
   一次只跑一个吃 CPU 的：`regress.sh` 自己排队，别的起容器的命令包进 `w11-regress/with-lock.mjs`（`--list` 看队列），只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。
