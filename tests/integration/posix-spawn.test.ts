@@ -640,4 +640,53 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
       }
     }
   });
+
+  it('a SIGKILL while an action waits for storage (not asleep) ends the call there: no later action is done or waits for ever', async () => {
+    const k = t.kernel;
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-posix-spawn-'));
+    mkdirSync(join(dir, 'slow'));
+    let reached!: () => void;
+    const reading = new Promise<void>((resolve) => (reached = resolve));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    // Reading the directory takes until the test lets it: the action awaits the storage, no waiter is set.
+    const listed = async (at: string): Promise<void> => {
+      if (at !== join(dir, 'slow')) return;
+      reached();
+      await gate;
+    };
+    await mount(k, '/mnt/slow', { type: 'directory', handle: fakeDirHandle(dir, { listed }) });
+    const fifo = '/tmp/ps/fifo-slow';
+    try {
+      const p = new Parent();
+      p.ok('SYS_mknodat', A.AT_FDCWD, p.d.str(fifo), A.S_IFIFO | 0o644, 0);
+      p.ok('SYS_pipe2', p.d.zero(8), 0); // 3, 4: copied for the child
+      const actions: Action[] = [
+        ['open', 5, '/mnt/slow/slow/a', A.O_RDONLY | A.O_CREAT, 0o644],
+        ['open', 6, '/tmp/ps/after-kill', A.O_WRONLY | A.O_CREAT, 0o644],
+        ['open', 7, fifo, A.O_RDONLY, 0],
+      ];
+      const path = install(p, { path: '/tmp/probe', actions });
+      const before = held();
+      const proc: Process = await k.spawn({ path, argv: ['parent'], env: [] });
+      await reading;
+      const end = proc.fds.get(4) as PipeEnd;
+      k.sendSignal(proc, A.SIG.KILL);
+      assert.equal(await k.waitExit(proc), A.SIG.KILL, 'killed at once');
+      release();
+      await sleep(200);
+      const node = k.vfs.resolveInode(k.hostCtx, k.vfs.root, fifo, true, null) as unknown as { bound: Pipe | null };
+      assert.equal(node.bound?.readers ?? 0, 0, 'no open of the FIFO is waiting');
+      assert.equal(end.pipe.writers, 0, "the child's copy of the descriptors is gone");
+      assert.ok(!exists('/tmp/ps/after-kill'), 'the next action was not done');
+      await heldAsBefore(before);
+    } finally {
+      release();
+      // An open left waiting for a writer (the failure) ends with one.
+      const inode = k.vfs.resolveInode(k.hostCtx, k.vfs.root, fifo, true, null);
+      await k.openFifo(inode, A.O_WRONLY | A.O_NONBLOCK, null).then((w) => (w.ref(), w.unref()), () => {});
+      await unmount(k, '/mnt/slow');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

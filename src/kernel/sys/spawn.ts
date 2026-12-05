@@ -240,7 +240,8 @@ function resetIds(c: Cred): void {
  * stands in for the child: the caller's pid (the child is a copy of the caller until its exec: /proc/self/exe), the
  * child's descriptors, directory, ids and terminal, and the group it joins, by which it may change a mount or not
  * (SuperBlock.ungranted: the caller's own group and its command's together may hold more). It sleeps as the caller
- * does: the caller's signals end its sleep (an open of a FIFO), its death above all.
+ * does: the caller's signals end its sleep (an open of a FIFO), its death above all, which may come while it awaits
+ * something else (storage): a sleep begun after it ends at once.
  */
 function actingChild(task: Task, fds: FdTable, fs: FsContext, cred: Cred, group: ResourceGroup | null, ctty: Tty | null): Task {
   const proc = new Process(task.proc.pid, fs, cred);
@@ -252,7 +253,7 @@ function actingChild(task: Task, fds: FdTable, fs: FsContext, cred: Cred, group:
     get: () => task.waiter,
     set: (w: Waiter | null) => void (task.waiter = w),
   });
-  t.interruptCheck = () => task.hasInterruptingSignal();
+  t.interruptCheck = () => task.exited || task.hasInterruptingSignal();
   return t;
 }
 
@@ -302,9 +303,16 @@ function fileAction(k: Kernel, t: Task, [cmd, fd, arg, mode, path]: SpawnAction)
  * as musl's __execvpe looks: EACCES is kept and the search goes on, as after ENOENT and ENOTDIR; any other error
  * ends it (ENOEXEC too: no /bin/sh). Each try runs again alone when storage asks it to (Restart).
  */
-async function findProgram(k: Kernel, t: Task, path: string, argv: string[], search: string | null): Promise<LoadedExecutable> {
+async function findProgram(
+  k: Kernel,
+  t: Task,
+  path: string,
+  argv: string[],
+  search: string | null,
+  run: <T>(fn: () => T | Promise<T>) => Promise<T>,
+): Promise<LoadedExecutable> {
   const { fs, cred } = t.proc;
-  const load = (p: string): Promise<LoadedExecutable> => step(() => k.loader.load(fs, cred, fs.cwd, p, argv, t));
+  const load = (p: string): Promise<LoadedExecutable> => run(() => k.loader.load(fs, cred, fs.cwd, p, argv, t));
   if (search === null || path.includes('/')) return load(path);
   if (path === '') throw new KError(E.NOENT);
   if (path.length > NAME_MAX) throw new KError(E.NAMETOOLONG);
@@ -326,7 +334,8 @@ async function findProgram(k: Kernel, t: Task, path: string, argv: string[], sea
  * setpgid (checked here, done when the child is made), POSIX_SPAWN_RESETIDS, then the file actions in the order
  * they were added on a copy of the caller's descriptors and in its directory, then the program, looked up once
  * the actions are done (posix_spawnp). Each action runs again alone when storage asks it to (Restart): those
- * before it are not done twice. A failure leaves nothing but what the actions made, as on Linux.
+ * before it are not done twice. A failure leaves nothing but what the actions made, as on Linux; so does the
+ * caller's death (SIGKILL), after which nothing more is done, not even an action again.
  */
 export async function posixSpawnSetup(
   k: Kernel,
@@ -343,10 +352,15 @@ export async function posixSpawnSetup(
   const fds = parent.fds.clone();
   // /dev/tty is the child's terminal: none after setsid, which musl's child does first.
   const t = actingChild(task, fds, fs, cred, parent.childGroup ?? parent.group, req.setsid ? null : parent.ctty);
+  const run = <T>(fn: () => T | Promise<T>): Promise<T> =>
+    step(() => {
+      if (task.exited) throw new KError(E.INTR);
+      return fn();
+    });
   try {
-    for (const action of posix.actions) await step(() => fileAction(k, t, action));
+    for (const action of posix.actions) await run(() => fileAction(k, t, action));
     fds.closeOnExec();
-    const loaded = await findProgram(k, t, req.path, req.argv, posix.search);
+    const loaded = await findProgram(k, t, req.path, req.argv, posix.search, run);
     return { fs: t.proc.fs, fds, loaded };
   } catch (err) {
     fds.closeAll();
