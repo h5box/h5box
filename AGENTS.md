@@ -187,7 +187,8 @@ flowchart TB
 - `docs/third-party-programs.md`：release 附带程序包（两个附件）的组件、许可与构建提交，出附件用 `tools/release/`；发版时更新。
 - `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断、只读文件的租约。
-- `docs/compat/`：各条兼容道的记录（过了多少、修了什么、已知差异）：node-{fs,misc,net,proc}、npm-{pm,tools}、python-{fs,net}。
+- `docs/compat/`：各条兼容道的记录（过了多少、修了什么、已知差异）：node-{data,fs,misc,net,proc}、
+  npm-{data,pm,tools,web}、python-{fs,net,rest}。
 - `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–7 步已做：wheel、C++ 异常、Rust 扩展、255 个库）。
 - `docs/jspi-threads.md`：把所有线程放进内核线程（每线程一条 JSPI 栈）的调研与原型：做得成、不能取代现有模型；11-29 定不立项。
 - `docs/portal-chooser.md`：会话总线与 FileChooser portal 的调研（客户要什么、协议子集、分步）；②a、②b 已做，现状以
