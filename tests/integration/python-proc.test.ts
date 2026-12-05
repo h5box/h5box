@@ -152,4 +152,54 @@ print("ok")
     assert.equal(out, 'ok\n');
     assert.deepEqual(problems(t), []);
   });
+
+  it('/proc/<pid>/status reports SigPnd, ShdPnd, SigBlk, SigIgn, and SigCgt masks', async () => {
+    const out = await py(
+      t,
+      `
+import os, signal, subprocess
+
+def masks(text):
+    d = {}
+    for line in text.splitlines():
+        if line.startswith(("Sig", "Shd")):
+            k, v = line.split(":", 1)
+            v = v.strip()
+            assert len(v) == 16, (k, v)
+            d[k] = int(v, 16)
+    return d
+
+signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+signal.signal(signal.SIGUSR2, lambda s, f: None)
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1})
+os.kill(os.getpid(), signal.SIGUSR1)
+
+m = masks(open("/proc/self/status").read())
+assert m["SigIgn"] & (1 << (signal.SIGPIPE - 1)), hex(m["SigIgn"])
+assert m["SigCgt"] & (1 << (signal.SIGUSR2 - 1)), hex(m["SigCgt"])
+assert m["SigBlk"] & (1 << (signal.SIGUSR1 - 1)), hex(m["SigBlk"])
+assert m["ShdPnd"] & (1 << (signal.SIGUSR1 - 1)), hex(m["ShdPnd"])
+assert m["SigPnd"] == 0, hex(m["SigPnd"])
+
+# Thread-directed pending signal appears in SigPnd
+signal.pthread_kill(signal.pthread_self() if hasattr(signal, "pthread_self") else __import__("threading").get_ident(), signal.SIGUSR1)
+m2 = masks(open("/proc/self/status").read())
+assert m2["SigPnd"] & (1 << (signal.SIGUSR1 - 1)), hex(m2["SigPnd"])
+
+# Unblock after ignoring so the queued SIGUSR1 does not kill the test
+signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGUSR1})
+
+# Matches CPython test_subprocess.POSIXProcessTestCase.test_restore_signals
+keep = masks(subprocess.check_output(["cat", "/proc/self/status"], restore_signals=False).decode())
+restored = masks(subprocess.check_output(["cat", "/proc/self/status"], restore_signals=True).decode())
+assert keep["SigIgn"] & (1 << (signal.SIGPIPE - 1)), hex(keep["SigIgn"])
+assert not (restored["SigIgn"] & (1 << (signal.SIGPIPE - 1))), hex(restored["SigIgn"])
+
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+    assert.deepEqual(problems(t), []);
+  });
 });

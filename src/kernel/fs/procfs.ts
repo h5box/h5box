@@ -413,7 +413,7 @@ export class ProcFs extends SuperBlock {
     return m;
   }
 
-  private pidEntries(proc: Process): Map<string, () => Inode> {
+  private pidEntries(proc: Process, thread?: Task): Map<string, () => Inode> {
     const k = this.k;
     const m = new Map<string, () => Inode>();
     const zero = (strs: string[]): Uint8Array => encodeOsBytes(strs.map((s) => s + '\0').join(''));
@@ -460,6 +460,15 @@ export class ProcFs extends SuperBlock {
       const c = proc.cred;
       const kb = Math.floor(k.limits.memoryOf(proc) / 1024);
       const peak = Math.max(kb, Math.floor(proc.peakBytes / 1024));
+      const hex = (v: bigint): string => BigInt.asUintN(64, v).toString(16).padStart(16, '0');
+      let ign = 0n;
+      let cgt = 0n;
+      for (let sig = 1; sig < A.NSIG; sig++) {
+        const h = proc.sigactions[sig].handler;
+        if (h === A.SIG_IGN) ign |= 1n << BigInt(sig - 1);
+        else if (h !== A.SIG_DFL) cgt |= 1n << BigInt(sig - 1);
+      }
+      const who = thread ?? proc.mainTask;
       return (
         `Name:\t${proc.comm}\n` +
         `State:\t${STATE_NAMES[procState(proc)]}\n` +
@@ -467,7 +476,12 @@ export class ProcFs extends SuperBlock {
         `Uid:\t${c.uid}\t${c.euid}\t${c.suid}\t${c.euid}\n` +
         `Gid:\t${c.gid}\t${c.egid}\t${c.sgid}\t${c.egid}\n` +
         `VmPeak:\t${peak} kB\nVmSize:\t${kb} kB\nVmHWM:\t${peak} kB\nVmRSS:\t${kb} kB\n` +
-        `Threads:\t${Math.max(1, proc.threads.size)}\n`
+        `Threads:\t${Math.max(1, proc.threads.size)}\n` +
+        `SigPnd:\t${hex(who?.sigpending ?? 0n)}\n` +
+        `ShdPnd:\t${hex(proc.sigpending)}\n` +
+        `SigBlk:\t${hex(who?.sigmask ?? 0n)}\n` +
+        `SigIgn:\t${hex(ign)}\n` +
+        `SigCgt:\t${hex(cgt)}\n`
       );
     }));
     m.set('limits', this.file(() => formatLimits(k, proc)));
@@ -489,7 +503,7 @@ export class ProcFs extends SuperBlock {
       // init (pid 1) runs no thread but still shows itself, as its main thread.
       const tids = proc.threads.size > 0 ? [...proc.threads.keys()] : [proc.pid];
       for (const tid of tids) {
-        tasks.set(String(tid), () => new ProcDir(this, () => this.pidEntries(proc)));
+        tasks.set(String(tid), () => new ProcDir(this, () => this.pidEntries(proc, proc.threads.get(tid))));
       }
       return tasks;
     }));
