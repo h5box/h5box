@@ -302,10 +302,13 @@ describe('memory reuse', () => {
     ] as [string[], number][]) {
       const before = stats();
       const proc = await startAndWait(argv, state);
+      // Enough to tell a miss apart: whether it still ran and where, how it ended, how large its memory was.
+      const seen = { proc: proc.state, channel: t.kernel.tasks.get(proc.pid)?.server?.state(), bytes: proc.mm?.memory.buffer.byteLength };
       t.kernel.sendSignal(proc, 9);
-      await t.kernel.waitExit(proc);
-      assert.equal(stats().pooled, before.pooled + 1, argv.join(' '));
-      assert.equal(stats().unsafe, before.unsafe, argv.join(' '));
+      const status = await t.kernel.waitExit(proc);
+      const why = `${argv.join(' ')}: ${JSON.stringify({ ...seen, status, before, after: stats() })}`;
+      assert.equal(stats().pooled, before.pooled + 1, why);
+      assert.equal(stats().unsafe, before.unsafe, why);
       const check = await t.exec(['reuse', 'check']);
       assert.equal(check.code, 0, check.stderr);
     }
