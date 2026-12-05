@@ -41,6 +41,8 @@
   TypeScript 7 一节读的是 typescript-go 仓库关闭前的最后一版，与实测的 7.1 没对照，已在文中注明。
   内核直接运行 WASI 程序：12-06 用户定先做，开了新的云端对话（标签 `wasi-exec`，任务书 [tasks/wasi-exec.md](tasks/wasi-exec.md)，
   分支 `task/wasi-exec`）；隔两小时左右看一次分支与会话状态。交回后：审（高档子代理复审），跑门槛（Firefox 在工作站），合入。
+  串口（Web Serial 做成按需加载的 `/dev/ttyUSB0`）：12-06 用户定做，开了新的云端对话（标签 `serial`，任务书 [tasks/serial.md](tasks/serial.md)，
+  分支 `task/serial`，从开发分支开）；同样隔两小时左右看一次。交回后：审，跑门槛（Firefox 在工作站），真设备请用户照交回的 `docs/serial.md` 测。
 - **授权**：工作站的 ssh 授权是按会话给的，接手的会话要请用户重新授权（经用户配的 SSH 连接器申请：给用户授权页的链接，
   批了才能用，一次一天；到期时间记在 `AGENTS.md`“项目记忆”的环境一条）；用户的 Windows 主机（发版用）每次单独授权。
   发 v0.8.0 用的那次主机授权 12-01 18:58 到期，主机上的临时文件发完就删了。
@@ -73,7 +75,7 @@ v0.8.0 发完之后，用户说下一批不着急（12-01 18:51；往下怎么�
 
 用户定了往后放、等他说了再做的（余下的五条兼容道 12-05 交出去了，见第 11 节）：
 终端里的粘贴（Windows 式的 Ctrl+V 与右键，或在“欢迎.txt”里加一句；12-05 07:00 定后面再说）；
-串口、摄像头、录屏三项外设（12-05 06:50 定往后放；主会话重估的结论在 [browser-capabilities.md](browser-capabilities.md) K、M4 两条的“12-05 重估”）；
+摄像头、录屏两项外设（12-05 06:50 定往后放；串口 12-06 用户定做，见第 1 节；主会话重估的结论在 [browser-capabilities.md](browser-capabilities.md) K、M4 两条的“12-05 重估”）；
 盒里 Node 的 WebCrypto 乙、丙两档（Ed448、X448、KMAC、Argon2、AES-OCB、ML-KEM、ML-DSA，`process.versions.openssl` 不改；`docs/compat/node-misc.md`“C 侧问题清单”）；
 手机端的附加键栏与只移动选区的光标操作；可挂载的 `.h5img`。
 
