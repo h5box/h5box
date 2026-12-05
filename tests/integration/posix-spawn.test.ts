@@ -844,10 +844,11 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
       const path = install(p, { path: '/tmp/probe', actions });
       const before = held();
       const proc: Process = await k.spawn({ path, argv: ['parent'], env: [] });
-      await reading;
+      const exited = k.waitExit(proc);
+      assert.equal(await Promise.race([reading.then(() => 'waiting'), exited]), 'waiting', 'the first action waits for the storage');
       const end = proc.fds.get(4) as PipeEnd;
       k.sendSignal(proc, A.SIG.KILL);
-      assert.equal(await k.waitExit(proc), A.SIG.KILL, 'killed at once');
+      assert.equal(await exited, A.SIG.KILL, 'killed at once');
       release();
       await sleep(200);
       const node = k.vfs.resolveInode(k.hostCtx, k.vfs.root, fifo, true, null) as unknown as { bound: Pipe | null };
