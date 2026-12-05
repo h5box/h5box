@@ -71,8 +71,17 @@
 - `test_subprocess.POSIXProcessTestCase.test_send_signal` 在基线 `-j2` 下耗时 30.08s（仍通过）；独立复现 15 次（含 0~0.2s 延迟）均为 0.10~0.32s。原因：`SIGINT` 恰在子进程 `write("x\n")` 返回后、进入 `time.sleep(30)` 的 `clock_nanosleep` 前经 `SYS_clock_gettime` 边界投递，CPython `signal_handler` 仅置 `tripped_signal` 而 `pysleep()` 在 `clock_nanosleep` 前未再调 `PyErr_CheckSignals()`，导致睡满 30s 后抛出 `KeyboardInterrupt`；属 CPython 固有预睡竞争窗口，非内核缺陷。
 - 除上述 `WithProcessesTestBarrier` 功能性死锁外，其余 2369 条用例在单路下无异常超时（单模块最慢 `test_multiprocessing_spawn.test_processes` 40.7s、`test_concurrent_futures.test_process_pool` 39.8s）。原生对比基准待修复完成后在机器空闲时补测。
 
-## 三、下一步计划（小而准修复）
+## 三、已完成修复（按类分提交）
 
-1. **`ITIMER_VIRTUAL` 与 `ITIMER_PROF`**（`src/kernel/task.ts`、`src/kernel/sys/signal.ts`、`src/kernel/acct.ts`、`src/kernel/sys/process.ts`）：在 `Process` 记录虚拟/剖析间隔定时器，在 `acct.ts` 现有 10ms CPU 采样 `enforce()` 中到期发送 `SIGVTALRM`/`SIGPROF`，`fork` 时清零、与真实 Linux 核对语义；救回 `test_signal` 2 条失败（`test_signal` 清零全过）。
-2. **`/proc/<pid>/status` 信号掩码行**（`src/kernel/fs/procfs.ts`）：按 Linux 格式补 `SigPnd`、`ShdPnd`、`SigBlk`、`SigIgn`、`SigCgt`；救回 `test_subprocess.POSIXProcessTestCase.test_restore_signals`（跳过 → 通过）。
-3. 为两项修复编写回归测试（`tests/integration/python-proc.test.ts`），记录每次提交的 `pack-dist` 字节变化；若改动触及热路径则做空闲 5 轮中位数对照。
+### 修复 1：`feat:支持 ITIMER_VIRTUAL 与 ITIMER_PROF 间隔定时器`（`986afeec`）
+
+- **改动文件**：`src/kernel/task.ts`、`src/kernel/sys/signal.ts`、`src/kernel/acct.ts`、`tests/integration/python-proc.test.ts`（涉及共用内核文件，独立提交）
+- **做法**：在 `Process` 中增加轻量 `itimerVirtual`/`itimerProf` 字段，复用 `acct.ts` 现有 10ms CPU 采样节拍的 `enforce()` 检查用户态/总 CPU 时间并触发 `SIGVTALRM`/`SIGPROF`；`setitimer`/`getitimer` 校验 `which` 与负值参数（`EINVAL`），`fork` 清零、`execve` 保留；不触及任何系统调用热路径。
+- **救回测试**：**+2**（`test_signal.ItimerTest.test_itimer_virtual`、`test_signal.ItimerTest.test_itimer_prof`，`test_signal` 57/57 全过，13 跳过；`ItimerTest` 连跑 10/10 全过）。
+- **验证**：`npm run typecheck`、`tests/unit/{wall-clock,regress}.test.ts`（55/55）、`tests/integration/{python-proc,syscalls,sigpoll,limits}.test.ts`（61/61）全过。
+- **`pack-dist` 体积**：`2,111,357` → `2,112,002` bytes（**+645 bytes**，sha256 `24e4c1d01615a1c869de57364fa65c3ae8c3b50f6c25ed7efb914c3c9dfab776`）。
+
+## 四、待做修复
+
+1. **`/proc/<pid>/status` 信号掩码行**（`src/kernel/fs/procfs.ts`）：按 Linux 格式补 `SigPnd`、`ShdPnd`、`SigBlk`、`SigIgn`、`SigCgt`；救回 `test_subprocess.POSIXProcessTestCase.test_restore_signals`（跳过 → 通过）。
+2. 全道复测、原生耗时对照、结果文档 `docs/compat/python-proc.md`、rebase 到最新 `main` 并按计划跑工作站回归。
