@@ -3,14 +3,14 @@
 // (tools/toolchain/node-native/sqlite.c).
 //
 // This is a port of node_sqlite.cc, kept close to it: argument checks and
-// their order (options are read with getters that may run user code), error
+// their order (options are read with getters that may run user code), erro
 // codes and messages, the guards that keep callbacks from re-entering what
 // SQLite is running, and the objects as V8's templates make them (methods on
 // the prototype, accessors and the sqlite-type symbol on each instance). The
 // C side only turns SQLite's callbacks into calls of the runtime's imports
 // (sqcb_*) with the id of the registration; SQLite's API is called directly.
 //
-// Exceptions never unwind through the library: a callback catches what user
+// Exceptions never unwind through the library: a callback catches what use
 // code throws and leaves it pending, as V8 does with a C++ caller, and the
 // binding's entry point (entry()) throws it when it returns. SQLite then sees
 // an error, which Node ignores in favour of the pending exception
@@ -28,6 +28,7 @@ import type { DiagnosticsChannels, NativeChannel } from './diagnostics.ts';
 import { type Lib, native, setCallbacks } from './native.ts';
 
 const NativeProxy = Proxy;
+const INTERNALS = Symbol.for('h5box.sqlite.internals');
 
 // sqlite3.h
 const OK = 0;
@@ -393,7 +394,7 @@ type Registration =
       inverse: ((...a: unknown[]) => unknown) | null;
       result: ((...a: unknown[]) => unknown) | null;
     }
-  | { kind: 'module'; db: DbState; rows: (...a: unknown[]) => unknown; hidden: number; bigint: boolean }
+  | { kind: 'module'; db: DbState; rows: (...a: unknown[]) => unknown; hidden: number; bigint: boolean; omittedUndefined: boolean }
   | { kind: 'changeset'; filter: ((t: string) => boolean) | null; conflict: ((type: number) => number) | null };
 
 export function createSqliteBinding(rt: Runtime, channels: DiagnosticsChannels): Binding {
@@ -903,7 +904,7 @@ export function createSqliteBinding(rt: Runtime, channels: DiagnosticsChannels):
       if (closeIterator(db, cursor)) return propagate(db, pending!.error);
       cursor.iterator = null;
       cursor.row = undefined;
-      const a: unknown[] = new Array(m.hidden).fill(null);
+      const a: unknown[] = new Array(m.hidden).fill(m.omittedUndefined ? undefined : null);
       let res: unknown;
       try {
         for (let i = 0; i < argc; i++) a[i32(params + 4 * i)] = value(i32(argv + 4 * i), m.bigint);
@@ -1638,7 +1639,8 @@ export function createSqliteBinding(rt: Runtime, channels: DiagnosticsChannels):
       schema += ')';
       if (!db.conn) throw badState(NOT_OPEN);
       const id = nextId++;
-      registrations.set(id, { kind: 'module', db, rows: rows as (...a: unknown[]) => unknown, hidden: hidden.length, bigint });
+      const omittedUndefined = (options as Record<symbol, unknown>)[INTERNALS] === 'omittedUndefined';
+      registrations.set(id, { kind: 'module', db, rows: rows as (...a: unknown[]) => unknown, hidden: hidden.length, bigint, omittedUndefined });
       const list = new Uint8Array(new Int32Array(hidden).buffer);
       const r = withBytes(list, (p) =>
         withStrings([mname, schema], (n, s) => sq.sq_create_module(db.conn, n, id, s, count, p, hidden.length, +directOnly)),
@@ -2037,7 +2039,6 @@ export function createSqliteBinding(rt: Runtime, channels: DiagnosticsChannels):
 
   // What node:sqlite does not expose and the better-sqlite3 stand-in needs (src/nodejs/standins.cjs): a
   // statement's parameter names and sqlite3_stmt_readonly(), a connection's sqlite3_total_changes64().
-  const INTERNALS = Symbol.for('h5box.sqlite.internals');
   Object.defineProperty(StmtProto, INTERNALS, {
     value(this: object) {
       return entry(() => {
