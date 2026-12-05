@@ -546,4 +546,83 @@ describe('Node.js runtime: zlib compatibility fixes', { skip: !hasNode() && 'nee
       await assert.rejects(finished(g2), { code: 'ERR_ZLIB_INCOMPLETE_FRAME' });
     `);
   });
+
+  it('params() from level 0 to 9, back to 0 and to 6 mid-stream: deflate and raw inflate natively to the input', async () => {
+    const res = JSON.parse(await node(`
+      const zlib = require('node:zlib');
+      let x = 777;
+      const rnd = (n) => { x = (x * 1103515245 + 12345) & 0x7fffffff; return x % n; };
+      // Each piece repeats much of the one before it, so the next level finds matches in the window.
+      const pieces = []; let prev = null;
+      for (const size of [40000, 40000, 20000, 40000]) {
+        const p = Buffer.alloc(size);
+        for (let i = 0; i < size; i++) p[i] = prev && rnd(3) ? prev[i % prev.length] : 97 + rnd(20);
+        pieces.push(p); prev = p;
+      }
+      const res = { plain: Buffer.concat(pieces).toString('base64') };
+      for (const mode of ['deflate', 'raw']) {
+        const z = mode === 'raw' ? zlib.createDeflateRaw({ level: 0 }) : zlib.createDeflate({ level: 0 });
+        const chunks = []; z.on('data', (c) => chunks.push(c));
+        const ended = new Promise((r) => z.on('end', r));
+        for (const [i, level] of [0, 9, 0, 6].entries()) {
+          await new Promise((r) => z.params(level, zlib.constants.Z_DEFAULT_STRATEGY, r));
+          await new Promise((r) => z.write(pieces[i], r));
+        }
+        z.end();
+        await ended;
+        res[mode] = Buffer.concat(chunks).toString('base64');
+      }
+      console.log(JSON.stringify(res));`));
+    const plain = Buffer.from(res.plain, 'base64');
+    const same = (f: () => Buffer): boolean | string => {
+      try {
+        return f().equals(plain);
+      } catch (e) {
+        return `${(e as NodeJS.ErrnoException).code}: ${(e as Error).message}`;
+      }
+    };
+    const got = { deflate: same(() => zlib.inflateSync(Buffer.from(res.deflate, 'base64'))), raw: same(() => zlib.inflateRawSync(Buffer.from(res.raw, 'base64'))) };
+    assert.deepEqual(got, { deflate: true, raw: true });
+  });
+
+  it('a gzip member followed by garbage fails as in native Node: text, 1f 00 01 02, a lone 1f', async () => {
+    const tails: Record<string, number[]> = { text: [...Buffer.from('xyz')], '1f00': [0x1f, 0x00, 1, 2], lone1f: [0x1f] };
+    const outcome = (f: () => Buffer): unknown => {
+      try {
+        return f().toString();
+      } catch (e) {
+        const err = e as NodeJS.ErrnoException;
+        return [err.code, err.errno, err.message];
+      }
+    };
+    const member = zlib.gzipSync('abc');
+    const want = Object.fromEntries(Object.entries(tails).map(([name, tail]) => {
+      const data = Buffer.concat([member, Buffer.from(tail)]);
+      return [name, [outcome(() => zlib.gunzipSync(data)), outcome(() => zlib.unzipSync(data))]];
+    }));
+    const res = JSON.parse(await node(`
+      const zlib = require('node:zlib');
+      const outcome = (f) => { try { return f().toString(); } catch (e) { return [e.code, e.errno, e.message]; } };
+      const member = zlib.gzipSync('abc');
+      // Written a byte at a time: the same error as in one go.
+      const streamed = (data) => new Promise((resolve) => {
+        const z = zlib.createGunzip(); const out = [];
+        z.on('data', (c) => out.push(c));
+        z.on('error', (e) => resolve([e.code, e.errno, e.message]));
+        z.on('end', () => resolve(Buffer.concat(out).toString()));
+        for (const b of data) z.write(Buffer.from([b]));
+        z.end();
+      });
+      const res = {};
+      for (const [name, tail] of Object.entries(${JSON.stringify(tails)})) {
+        const data = Buffer.concat([member, Buffer.from(tail)]);
+        res[name] = [outcome(() => zlib.gunzipSync(data)), outcome(() => zlib.unzipSync(data)), await streamed(data)];
+      }
+      console.log(JSON.stringify(res));`));
+    for (const name of Object.keys(tails)) {
+      assert.deepEqual(res[name].slice(0, 2), want[name], name);
+      assert.deepEqual(res[name][2], want[name][0], `${name}, a byte at a time`);
+    }
+    assert.deepEqual([res.text[0][0], res['1f00'][0][0], res.lone1f[0][0]], ['Z_DATA_ERROR', 'Z_DATA_ERROR', 'Z_BUF_ERROR']);
+  });
 });

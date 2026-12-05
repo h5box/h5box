@@ -9,7 +9,7 @@
 // ERR_FEATURE_UNAVAILABLE_ON_PLATFORM.
 
 import type { Runtime } from '../runtime.ts';
-import { safeBytes } from './buffer.ts';
+import { checkedBytes, subBytes } from './buffer.ts';
 import { native, type Lib } from './native.ts';
 
 /**
@@ -56,8 +56,8 @@ export abstract class NativeStream {
   protected readonly held: Held;
   protected writeState: Uint32Array | null = null;
   protected callback: (() => void) | null = null;
-  /** The input whole() copied (`size` bytes at held.in): the memory and end of the write it came from, what is left. */
-  private copied = { src: null as ArrayBufferLike | null, base: 0, end: 0, size: 0, left: 0 };
+  /** The input whole() copied (`size` bytes at held.in): the write's view and end it came from, what is left. */
+  private copied = { src: null as Uint8Array | null, end: 0, size: 0, left: 0 };
   private writing = false;
   private closeAfterWrite = false;
   private readonly rt: Runtime;
@@ -105,9 +105,9 @@ export abstract class NativeStream {
     const h = this.held;
     const c = this.copied;
     // The rest of the input the last write left: it is in the library already.
-    if (!(inLen && input!.buffer === c.src && input!.byteOffset === c.base && inOff + inLen === c.end && inLen === c.left)) {
+    if (!(inLen && input === c.src && inOff + inLen === c.end && inLen === c.left)) {
       [h.in, h.inSize] = space(h.lib, h.in, h.inSize, Math.max(1, inLen));
-      if (inLen) h.lib.u8().set(input!.subarray(inOff, inOff + inLen), h.in);
+      if (inLen) h.lib.u8().set(subBytes(input!, inOff, inLen), h.in);
       c.size = inLen;
     }
     return h.in + c.size - inLen;
@@ -115,14 +115,14 @@ export abstract class NativeStream {
 
   /** After a call on whole()'s input: how much of it is left. */
   protected left(input: Uint8Array | null, inOff: number, inLen: number, left: number): void {
-    Object.assign(this.copied, { left, src: left ? input!.buffer : null, base: input?.byteOffset ?? 0, end: inOff + inLen });
+    Object.assign(this.copied, { left, src: left ? input : null, end: inOff + inLen });
   }
 
   /** Bytes `at`..`at + n` of a write's input in the library (n <= SLICE): where they are. */
   protected slice(input: Uint8Array | null, at: number, n: number): number {
     const h = this.held;
     [h.in, h.inSize] = space(h.lib, h.in, h.inSize, Math.max(1, n));
-    if (n) h.lib.u8().set(input!.subarray(at, at + n), h.in);
+    if (n) h.lib.u8().set(subBytes(input!, at, n), h.in);
     return h.in;
   }
 
@@ -130,23 +130,16 @@ export abstract class NativeStream {
     if (err) this.onerror?.call(this, ...err);
   }
 
-  private checked(input: ArrayBufferView | null, inOff: number, inLen: number, out: Uint8Array, outOff: number, outLen: number): [Uint8Array | null, Uint8Array] {
-    const inBuf = input ? safeBytes(input) : null;
-    const outBuf = safeBytes(out);
-    if ((inBuf && (inOff < 0 || inLen < 0 || inOff + inLen > inBuf.byteLength)) || outOff < 0 || outLen < 0 || outOff + outLen > outBuf.byteLength) {
-      throw Object.assign(new RangeError('Out of range'), { code: 'ERR_OUT_OF_RANGE' });
-    }
-    return [inBuf, outBuf];
-  }
-
   // The input is any ArrayBufferView (a Uint16Array, a DataView), its offset and length in bytes.
   writeSync(flush: number, input: ArrayBufferView | null, inOff: number, inLen: number, out: Uint8Array, outOff: number, outLen: number): void {
-    const [inBuf, outBuf] = this.checked(input, inOff, inLen, out, outOff, outLen);
+    const inBuf = input && checkedBytes(input, inOff, inLen);
+    const outBuf = checkedBytes(out, outOff, outLen);
     this.report(this.run(flush, inBuf, inBuf ? inOff : 0, inBuf ? inLen : 0, outBuf, outOff, outLen));
   }
 
   write(flush: number, input: ArrayBufferView | null, inOff: number, inLen: number, out: Uint8Array, outOff: number, outLen: number): void {
-    const [inBuf, outBuf] = this.checked(input, inOff, inLen, out, outOff, outLen);
+    const inBuf = input && checkedBytes(input, inOff, inLen);
+    const outBuf = checkedBytes(out, outOff, outLen);
     // Like the thread pool: the work now, its outcome in the loop's next pending phase.
     const err = this.run(flush, inBuf, inBuf ? inOff : 0, inBuf ? inLen : 0, outBuf, outOff, outLen);
     this.writing = true;

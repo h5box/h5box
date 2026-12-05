@@ -33,6 +33,8 @@ const TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
 const taBuffer = Object.getOwnPropertyDescriptor(TypedArrayProto, 'buffer')!.get!;
 const taByteOffset = Object.getOwnPropertyDescriptor(TypedArrayProto, 'byteOffset')!.get!;
 const taByteLength = Object.getOwnPropertyDescriptor(TypedArrayProto, 'byteLength')!.get!;
+/** The typed array's own type name, undefined for anything else (a DataView, an ArrayBuffer). */
+const taTag = Object.getOwnPropertyDescriptor(TypedArrayProto, Symbol.toStringTag)!.get!;
 const dvBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get!;
 const dvByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get!;
 const dvByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get!;
@@ -67,6 +69,21 @@ export function markNonDetachable(obj: unknown, key: unknown = true): void {
 
 export function isDetached(ab: ArrayBufferLike): boolean {
   return ab instanceof ArrayBuffer && !!abDetached?.call(ab);
+}
+
+const isShared = (ab: ArrayBufferLike): boolean => sabByteLength !== undefined && ab instanceof SharedArrayBuffer;
+
+/** A Uint8Array (a Buffer) by its internal slot, whatever its prototype says. */
+const isUint8Array = (v: unknown): v is Uint8Array => taTag.call(v) === 'Uint8Array';
+
+/** A typed array's byteLength from its internal slot, whatever its own properties say. */
+export const byteLengthOf = (u: Uint8Array): number => taByteLength.call(u);
+
+/** The bytes of a binding call's `len` bytes at `off` in `v`: a Uint8Array as it is, else through safeBytes(). */
+export function checkedBytes(v: ArrayBufferView, off: number, len: number): Uint8Array {
+  const b = v instanceof Uint8Array ? v : safeBytes(v);
+  if (off < 0 || len < 0 || off + len > taByteLength.call(b)) throw Object.assign(new RangeError('Out of range'), { code: 'ERR_OUT_OF_RANGE' });
+  return b;
 }
 
 /** Internal-slot view extraction: ignores shadowed own getters on TypedArray/DataView/Buffer. */
@@ -405,7 +422,7 @@ export function createBufferBinding(): Binding {
     fill(buf: ArrayBufferView, value: unknown, offset: number, end: number, encoding?: string) {
       const b = view(buf);
       if (offset < 0 || end < 0) {
-        throw Object.assign(new RangeError('The value of "end" is out of range.'), { code: 'ERR_OUT_OF_RANGE' });
+        throw Object.assign(new RangeError('Index out of range'), { code: 'ERR_OUT_OF_RANGE' });
       }
       if (offset > end || end > b.length) return -2;
       let bytes: Uint8Array;
@@ -431,16 +448,30 @@ export function createBufferBinding(): Binding {
     swap16: (buf: ArrayBufferView) => swap(view(buf), 2),
     swap32: (buf: ArrayBufferView) => swap(view(buf), 4),
     swap64: (buf: ArrayBufferView) => swap(view(buf), 8),
+    // TextDecoder reads the view's internal slots (a detached one decodes as empty); engines that refuse
+    // shared memory get a copy of it.
     isUtf8(v: ArrayBufferView | ArrayBuffer) {
-      const b = safeBytes(v);
       try {
-        utf8Fatal.decode(b.buffer instanceof SharedArrayBuffer ? new Uint8Array(b) : b);
+        utf8Fatal.decode(v);
+        return true;
+      } catch {
+        if (!isShared(taTag.call(v) !== undefined ? taBuffer.call(v) : v)) return false;
+      }
+      try {
+        utf8Fatal.decode(copyBytes(safeBytes(v)));
         return true;
       } catch {
         return false;
       }
     },
     isAscii(v: ArrayBufferView | ArrayBuffer) {
+      // A short Buffer is walked as it is. Past that a fresh view pays for itself: its own length bounds the
+      // loop, so V8 drops the bounds check of each read (a Buffer's own length may lie).
+      const n: number = isUint8Array(v) ? taByteLength.call(v) : -1;
+      if (n >= 0 && n < 256) {
+        for (let i = 0; i < n; i++) if ((v as Uint8Array)[i] >= 0x80) return false;
+        return true;
+      }
       const b = safeBytes(v);
       for (let i = 0; i < b.length; i++) if (b[i] >= 0x80) return false;
       return true;

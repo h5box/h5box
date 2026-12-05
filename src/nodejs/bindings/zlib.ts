@@ -9,7 +9,7 @@ import * as inflate from 'pako/lib/zlib/inflate.js';
 import ZStream from 'pako/lib/zlib/zstream.js';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { createBrotliClasses } from './brotli.ts';
-import { bytes, safeBytes, utf8Encode } from './buffer.ts';
+import { bytes, checkedBytes, utf8Encode } from './buffer.ts';
 import { createZstdClasses } from './zstd.ts';
 
 const NONE = 0;
@@ -36,7 +36,6 @@ const LEVEL_CFG: [number, number, number, number][] = [
   [0, 0, 0, 0], [4, 4, 8, 4], [4, 5, 16, 8], [4, 6, 32, 32], [4, 4, 16, 16],
   [8, 16, 32, 32], [8, 16, 128, 128], [8, 32, 128, 256], [32, 128, 258, 1024], [32, 258, 258, 4096],
 ];
-const MAGIC_1F = new Uint8Array([0x1f]);
 
 export function createZlibBinding(rt: Runtime): Binding {
   class Zlib {
@@ -59,9 +58,6 @@ export function createZlibBinding(rt: Runtime): Binding {
     private emitted = false;
     private frameComplete = true;
     private gzipMember = false;
-    private memberEnded = false;
-    private pendingMagic = false;
-    private ignoringTrailing = false;
     private sawFirst = false;
     onerror: ((message: string, errno: number, code: string) => void) | null = null;
 
@@ -96,9 +92,6 @@ export function createZlibBinding(rt: Runtime): Binding {
       this.emitted = false;
       this.frameComplete = true;
       this.gzipMember = this.mode === GUNZIP;
-      this.memberEnded = false;
-      this.pendingMagic = false;
-      this.ignoringTrailing = false;
       this.sawFirst = false;
       let wb = this.windowBits;
       if (this.mode === GZIP || this.mode === GUNZIP) wb += 16;
@@ -113,15 +106,6 @@ export function createZlibBinding(rt: Runtime): Binding {
         this.err = compress ? deflate.deflateSetDictionary(strm, this.dictionary) : inflate.inflateSetDictionary(strm, this.dictionary);
       }
       return this.err;
-    }
-
-    private checked(input: ArrayBufferView | null, inOff: number, inLen: number, out: Uint8Array, outOff: number, outLen: number): [Uint8Array | null, Uint8Array] {
-      const inBuf = input ? safeBytes(input) : null;
-      const outBuf = safeBytes(out);
-      if ((inBuf && (inOff < 0 || inLen < 0 || inOff + inLen > inBuf.byteLength)) || outOff < 0 || outLen < 0 || outOff + outLen > outBuf.byteLength) {
-        throw Object.assign(new RangeError('Out of range'), { code: 'ERR_OUT_OF_RANGE' });
-      }
-      return [inBuf, outBuf];
     }
 
     /** One zlib call over the given buffers (DoThreadPoolWork), then the error check. */
@@ -150,79 +134,20 @@ export function createZlibBinding(rt: Runtime): Binding {
           this.sawFirst = true;
           if (this.mode === UNZIP) this.gzipMember = strm.input[inOff] === 0x1f;
         }
-        if (this.ignoringTrailing) {
-          strm.avail_in = 0;
-          this.err = Z_STREAM_END;
-        } else {
-          if (!this.memberEnded) {
-            this.err = inflate.inflate(strm, flush);
-            if (this.err === Z_NEED_DICT && this.dictionary) {
-              this.err = inflate.inflateSetDictionary(strm, this.dictionary);
-              if (this.err === Z_DATA_ERROR) this.badDict = true;
-              else if (this.err === Z_OK) this.err = inflate.inflate(strm, flush);
-            }
-            if (this.err === Z_STREAM_END && this.gzipMember && !this.rejectGarbage) this.memberEnded = true;
-          }
-          // Multi-member gzip (unless rejectGarbageAfterEnd is set, which rejects anything after member 1).
-          while (this.memberEnded && strm.avail_in > 0 && strm.avail_out > 0) {
-            const nextIn = strm.next_in;
-            const availIn = strm.avail_in;
-            const b0 = strm.input[nextIn];
-            if (!this.pendingMagic) {
-              if (b0 !== 0x1f) {
-                this.ignoringTrailing = true;
-                strm.avail_in = 0;
-                this.err = Z_STREAM_END;
-                break;
-              }
-              if (availIn === 1) {
-                this.pendingMagic = true;
-                strm.next_in = nextIn + 1;
-                strm.avail_in = 0;
-                this.err = Z_STREAM_END;
-                break;
-              }
-              if (strm.input[nextIn + 1] !== 0x8b) {
-                this.ignoringTrailing = true;
-                strm.avail_in = 0;
-                this.err = Z_STREAM_END;
-                break;
-              }
-            } else {
-              this.pendingMagic = false;
-              if (b0 !== 0x8b) {
-                this.ignoringTrailing = true;
-                strm.avail_in = 0;
-                this.err = Z_STREAM_END;
-                break;
-              }
-              const nextOut = strm.next_out;
-              const availOut = strm.avail_out;
-              this.start();
-              this.gzipMember = true;
-              this.sawFirst = true;
-              strm = this.strm;
-              Object.assign(strm, { input: MAGIC_1F, next_in: 0, avail_in: 1, output: out, next_out: nextOut, avail_out: availOut });
-              inflate.inflate(strm, 0);
-              Object.assign(strm, { input: input!, next_in: nextIn, avail_in: availIn });
-              this.err = inflate.inflate(strm, flush);
-              if (this.err === Z_STREAM_END) this.memberEnded = true;
-              continue;
-            }
-            const nextOut = strm.next_out;
-            const availOut = strm.avail_out;
-            this.start();
-            this.gzipMember = true;
-            this.sawFirst = true;
-            strm = this.strm;
-            Object.assign(strm, { input: input!, next_in: nextIn, avail_in: availIn, output: out, next_out: nextOut, avail_out: availOut });
-            this.err = inflate.inflate(strm, flush);
-            if (this.err === Z_STREAM_END) this.memberEnded = true;
-          }
-          if (this.memberEnded && this.pendingMagic && flush === Z_FINISH && strm.avail_in === 0) {
-            this.pendingMagic = false;
-            this.err = Z_STREAM_END;
-          }
+        this.err = inflate.inflate(strm, flush);
+        if (this.err === Z_NEED_DICT && this.dictionary) {
+          this.err = inflate.inflateSetDictionary(strm, this.dictionary);
+          if (this.err === Z_DATA_ERROR) this.badDict = true;
+          else if (this.err === Z_OK) this.err = inflate.inflate(strm, flush);
+        }
+        // As node_zlib.cc: a non-zero byte after a gzip member starts the next member (garbage fails there).
+        while (this.gzipMember && this.err === Z_STREAM_END && !this.rejectGarbage && strm.avail_in > 0 && strm.input[strm.next_in] !== 0) {
+          const { next_in, avail_in, next_out, avail_out } = strm;
+          this.start();
+          this.gzipMember = this.sawFirst = true;
+          strm = this.strm;
+          Object.assign(strm, { input: input!, next_in, avail_in, output: out, next_out, avail_out });
+          this.err = inflate.inflate(strm, flush);
         }
       }
       this.writeState![0] = strm.avail_out;
@@ -253,12 +178,14 @@ export function createZlibBinding(rt: Runtime): Binding {
 
     // The input is any ArrayBufferView (lib/zlib.js passes a Uint16Array or a DataView as it is); offsets are in bytes.
     writeSync(flush: number, input: ArrayBufferView | null, inOff: number, inLen: number, out: Uint8Array, outOff: number, outLen: number): void {
-      const [inBuf, outBuf] = this.checked(input, inOff, inLen, out, outOff, outLen);
+      const inBuf = input && checkedBytes(input, inOff, inLen);
+      const outBuf = checkedBytes(out, outOff, outLen);
       this.run(flush, inBuf, inBuf ? inOff : 0, inBuf ? inLen : 0, outBuf, outOff, outLen);
     }
 
     write(flush: number, input: ArrayBufferView | null, inOff: number, inLen: number, out: Uint8Array, outOff: number, outLen: number): void {
-      const [inBuf, outBuf] = this.checked(input, inOff, inLen, out, outOff, outLen);
+      const inBuf = input && checkedBytes(input, inOff, inLen);
+      const outBuf = checkedBytes(out, outOff, outLen);
       // Like the thread pool: the work now, the callback in the loop's next pending phase.
       const ok = this.run(flush, inBuf, inBuf ? inOff : 0, inBuf ? inLen : 0, outBuf, outOff, outLen);
       this.writing = true;
@@ -270,12 +197,17 @@ export function createZlibBinding(rt: Runtime): Binding {
     }
 
     params(level: number, strategy: number): void {
-      if (this.mode !== DEFLATE && this.mode !== GZIP && this.mode !== DEFLATERAW) return;
+      // As SetParams: deflateParams() for deflate and raw deflate only, gzip keeps its parameters.
+      if (this.mode !== DEFLATE && this.mode !== DEFLATERAW) return;
       const lv = level === -1 ? 6 : level;
       this.level = lv;
       this.strategy = strategy;
       const s = this.strm.state;
       if (!s) return;
+      if (s.level === 0 && s.matches !== 0 && lv !== 0) {
+        s.head.fill(0);
+        s.matches = 0;
+      }
       s.level = lv;
       s.strategy = strategy;
       const [good, lazy, nice, chain] = LEVEL_CFG[lv] ?? LEVEL_CFG[6];
@@ -288,7 +220,7 @@ export function createZlibBinding(rt: Runtime): Binding {
     reset(): void {
       if (this.writing) throw new Error('Cannot reset zlib stream while a write is in progress');
       if (this.mode === GZIP && this.emitted && !this.frameComplete) {
-        this.onerror?.call(this, 'Cannot reset a gzip stream with an incomplete frame', -2, 'ERR_ZLIB_INCOMPLETE_FRAME');
+        this.onerror?.call(this, 'Cannot reset a gzip stream with an incomplete member; end the stream or start a new gzip compressor', -2, 'ERR_ZLIB_INCOMPLETE_FRAME');
         return;
       }
       this.start();

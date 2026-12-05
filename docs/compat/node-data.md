@@ -2,7 +2,7 @@
 
 > 对应任务书：`docs/tasks/compat-node-tests.md`（data 道）与 `docs/tasks/README.md`“兼容道”规矩。
 > 测试版本：Node.js v26.13.1 `test/parallel`（含 `.js` 与 `.mjs`），默认参数（2 路并行、30 s 超时、1 GiB 堆上限、BusyBox 根文件系统），宿主 Node v22.23.5（V8 12.4）。
-> 基线提交：`f3c4712c`（后变基至最新 `main` `29a180ea`）；小修提交：`46d9cce3`、`0d16ae70`、`8ef78b36`、`33faf295`、`ecc3c5c8`、`3f9958af`、`cf9c1c74`。
+> 基线提交：`f3c4712c`（后变基至 `main` `4ea2e6d`）；小修提交（变基后）：`1a731491`、`31062ae7`、`77641f42`、`f25d3929`、`219cbf02`、`2d0afc32`、`1dfb5649`；另有一批审查修正（见“审查修正”）。
 > 原则：大改不做，体积与性能优先；所有修复均留在 `src/nodejs/`（`h5box-dist` 源码零改动），未改 Node 的 `lib/`，未重编 C/Rust 原生库；WebCrypto 乙/丙档（12-01 已定不做）未引入。
 
 ## 前后通过率
@@ -33,6 +33,7 @@
 - 改前：**452 / 157 / 44**（74.2%），总耗时 156 s（含 4 条 `zlib` 死循环超时）。
 - 改后：**516 / 92 / 45**（84.9%，净增 **+64** 条通过，另有 `test-crypto-cipheriv-cbc-cts.js` 由 fail 转为 skip，**0 条回退**），总耗时 83 s（`.js` 79 s + `.mjs` 4 s）。
 - 其中 `string-decoder` 100%，`blob`、`zlib` 除 `--expose-gc` 与宿主 `using` 语法外 100%，`webcrypto` `.js` 除 12-01 已定不做的乙/丙档算法外 100%。
+- 审查修正后（`--jobs 1`）重跑 `zlib`、`buffer`、`string-decoder`、`blob`、`crypto`、`webcrypto` 的 `.js`，逐文件结果与修正前相同；`worker` 及 `messagechannel`/`messageport`/`structuredClone`/`v8-serdes` 等消息相关测试逐文件对比见“审查修正”；`stream` 与 `.mjs` 未重跑。
 
 ## 修复汇总、回归测试与体积/性能影响
 
@@ -40,21 +41,44 @@
 
 | 批次 | 提交 | 涉及文件 | 修复要点 | 救回条数 | 回归测试 | `h5box-dist` 增量 | `node.jsexe` 增量 |
 | --- | --- | --- | --- | --: | --- | --: | --: |
-| 1 | `46d9cce3` | `bindings/blob.ts`、`bindings/buffer.ts`、`bootstrap.ts` | `URL.revokeObjectURL` 剥 `blob:nodedata:` 前缀；`safeBytes`/`isDetached` 走缓存槽读取并处理 detached 缓冲区；`stringLengthUtf8` 支持 UTF-8/SAB/detached；`setDetachKey`/`markUntransferable` 拦 `ArrayBuffer.prototype.transfer`；`fill` 负边界报 `ERR_OUT_OF_RANGE`；`string_decoder` UTF-16LE 高位代理+奇数字节 | +7 | `tests/integration/nodejs-buffer.test.ts` | +0 B | +1,835 B |
-| 2 | `0d16ae70` | `bindings/index.ts`、`bindings/nativezlib.ts`、`bindings/zlib.ts` | 冻结 `zlib.constants` 并补 `Z_MAX_CHUNK=Infinity`；修多成员 gzip `while` 循环未更新局部 `strm` 的死循环（救回 4 条超时）、跨块 `1f 8b` 魔数与 `rejectGarbageAfterEnd`；`inflateSetDictionary` 报 `Bad dictionary`；`params()` 更新 pako 压缩等级/策略；`writing`/`closeAfterWrite` 保护与未完成帧 `reset()` 报 `ERR_ZLIB_INCOMPLETE_FRAME`；真实槽边界检查 | +12 | `tests/integration/nodejs-zlib.test.ts` | +0 B | +2,914 B |
-| 3 | `8ef78b36` | `bindings/crypto.ts` | `Hash.copy` 终结后报 `ERR_OSSL_EVP_FINAL_ERROR`；XOF（`shake128`/`shake256`）无 `outputLength` 复制回落默认长度（16/32）；非 XOF 拒绝不匹配 `outputLength`；补 `dss1=sha1` 别名；WebCrypto `HashJob` 对 cSHAKE 按位长折算字节 | +5 | `tests/integration/nodejs-crypto.test.ts` | +0 B（-98 B gzip 抖动） | +699 B |
-| 4 | `33faf295` | `bindings/core.ts`、`bindings/buffer.ts`、`bindings/crypto.ts` | PBKDF2/HKDF/Scrypt/EC/Named/AES 作业构造期同步校验；异步 `ondone` 成功首参改传 `undefined`；`CipherBase` 拒 `ctsMode`/`xtsStandard` 与未指定 `authTagLength` 的短 GCM 标签；`SecretKeyGenJob` 区分 Node 向下取整与 WebCrypto 向上取整清零尾位；`KeyObject`/`CryptoKey` 品牌校验；`Mac` 报 `ERR_CRYPTO_MAC_NOT_SUPPORTED`；统一走 `safeBytes`/`copyBytes`/`ownArrayBuffer`/`subBytes` 规避 detached、属性遮蔽与 `Symbol.species`；WebCrypto 结果遮蔽继承 `then`；`async_wrap` 栈容量用闭包防污染；异步 `CryptoJob` 接入 `async_hooks`/`domain` | +20（+1 fail→skip） | `tests/integration/nodejs-crypto.test.ts` | +0 B（+4 B vs 基线 gzip 抖动） | +2,444 B |
-| 5 | `ecc3c5c8`、`cf9c1c74` | `bindings/keys.ts`、`bindings/asym.ts`、`bindings/x509.ts`、`bindings/crypto.ts` | 补导 `RSA_PKCS1_PSS_PADDING` 与 `OPENSSL_EC_*` 常量（修复 WebCrypto RSA-PSS 静默回退 PKCS#1 v1.5 的真实缺陷）；补 RSA-PSS 默认 `saltLength`、上下限、禁加密与禁 PKCS1 填充；新增 EC 点规范化（支持压缩 02/03、混合 06/07 与曲线校验），修 `ECDH('secp256k1')`、`ECDH.convertKey` 与压缩 SPKI/SEC1 范围校验；补 EC/RSA/OKP JWK 与 raw 密钥类型校验（无原生库单元测试跳过 `d*G` 核对）；PKCS#1 RSA 公钥支持不定长 BER 与尾数据；X.509 名称解析跳过非字符串 ASN.1 节点 | +10 | `tests/integration/nodejs-crypto.test.ts`、`tests/unit/nodejs-tls.test.ts` | +0 B（-12 B vs 基线 gzip 抖动） | +5,077 B |
-| 6 | `3f9958af` | `bindings/messaging.ts`、`bindings/keys.ts`、`bindings/x509.ts`、`bindings/crypto.ts` | `messaging.ts` 新增 `nativeCloners` WeakMap，在保持零自有属性与零原型符号的前提下支持 `KeyObject`/`CryptoKey`/`X509Certificate` 的 `structuredClone`、`MessageChannel`、`Worker` 跨线程克隆与 `markAsUncloneable` | +10 | `tests/integration/nodejs-crypto.test.ts` | +0 B（-7 B vs 基线 gzip 抖动） | +1,653 B |
-| **合计** | — | 全部在 `src/nodejs/` | — | **+64** | 3 个集成测试 + 1 个单元测试 | **+0 B 源码**（变基前 `4,190,413` → `4,190,406` B；变基至 `29a180ea` 后 `2,111,352` B） | **+14,622 B**（`8,282,038` → `8,296,660` B，+0.18%） |
+| 1 | `1a731491` | `bindings/blob.ts`、`bindings/buffer.ts`、`bootstrap.ts` | `URL.revokeObjectURL` 剥 `blob:nodedata:` 前缀；`safeBytes`/`isDetached` 走缓存槽读取并处理 detached 缓冲区；`stringLengthUtf8` 支持 UTF-8/SAB/detached；`setDetachKey`/`markUntransferable` 拦 `ArrayBuffer.prototype.transfer`；`fill` 负边界报 `ERR_OUT_OF_RANGE`；`string_decoder` UTF-16LE 高位代理+奇数字节 | +7 | `tests/integration/nodejs-buffer.test.ts` | +0 B | +1,835 B |
+| 2 | `31062ae7` | `bindings/index.ts`、`bindings/nativezlib.ts`、`bindings/zlib.ts` | 冻结 `zlib.constants` 并补 `Z_MAX_CHUNK=Infinity`；修多成员 gzip `while` 循环未更新局部 `strm` 的死循环（救回 4 条超时）与 `rejectGarbageAfterEnd`；`inflateSetDictionary` 报 `Bad dictionary`；`params()` 更新 pako 压缩等级/策略（多成员与 `params()` 的最终写法见“审查”行）；`writing`/`closeAfterWrite` 保护与未完成帧 `reset()` 报 `ERR_ZLIB_INCOMPLETE_FRAME`；真实槽边界检查 | +12 | `tests/integration/nodejs-zlib.test.ts` | +0 B | +2,914 B |
+| 3 | `77641f42` | `bindings/crypto.ts` | `Hash.copy` 终结后报 `ERR_OSSL_EVP_FINAL_ERROR`；XOF（`shake128`/`shake256`）无 `outputLength` 复制回落默认长度（16/32）；非 XOF 拒绝不匹配 `outputLength`；补 `dss1=sha1` 别名；WebCrypto `HashJob` 对 cSHAKE 按位长折算字节 | +5 | `tests/integration/nodejs-crypto.test.ts` | +0 B（-98 B gzip 抖动） | +699 B |
+| 4 | `f25d3929` | `bindings/core.ts`、`bindings/buffer.ts`、`bindings/crypto.ts` | PBKDF2/HKDF/Scrypt/EC/Named/AES 作业构造期同步校验；异步 `ondone` 成功首参改传 `undefined`；`CipherBase` 拒 `ctsMode`/`xtsStandard` 与未指定 `authTagLength` 的短 GCM 标签；`SecretKeyGenJob` 区分 Node 向下取整与 WebCrypto 向上取整清零尾位；`KeyObject`/`CryptoKey` 品牌校验；`Mac` 报 `ERR_CRYPTO_MAC_NOT_SUPPORTED`；统一走 `safeBytes`/`copyBytes`/`ownArrayBuffer`/`subBytes` 规避 detached、属性遮蔽与 `Symbol.species`；WebCrypto 结果遮蔽继承 `then`；`async_wrap` 栈容量用闭包防污染；异步 `CryptoJob` 接入 `async_hooks`/`domain` | +20（+1 fail→skip） | `tests/integration/nodejs-crypto.test.ts` | +0 B（+4 B vs 基线 gzip 抖动） | +2,444 B |
+| 5 | `219cbf02`、`1dfb5649` | `bindings/keys.ts`、`bindings/asym.ts`、`bindings/x509.ts`、`bindings/crypto.ts` | 补导 `RSA_PKCS1_PSS_PADDING` 与 `OPENSSL_EC_*` 常量（修复 WebCrypto RSA-PSS 静默回退 PKCS#1 v1.5 的真实缺陷）；补 RSA-PSS 默认 `saltLength`、上下限、禁加密与禁 PKCS1 填充；新增 EC 点规范化（支持压缩 02/03、混合 06/07 与曲线校验），修 `ECDH('secp256k1')`、`ECDH.convertKey` 与压缩 SPKI/SEC1 范围校验；补 EC/RSA/OKP JWK 与 raw 密钥类型校验（无原生库单元测试跳过 `d*G` 核对）；PKCS#1 RSA 公钥支持不定长 BER 与尾数据；X.509 名称解析跳过非字符串 ASN.1 节点 | +10 | `tests/integration/nodejs-crypto.test.ts`、`tests/unit/nodejs-tls.test.ts` | +0 B（-12 B vs 基线 gzip 抖动） | +5,077 B |
+| 6 | `2d0afc32` | `bindings/messaging.ts`、`bindings/keys.ts`、`bindings/x509.ts`、`bindings/crypto.ts` | `messaging.ts` 新增 `nativeCloners` WeakMap，在保持零自有属性与零原型符号的前提下支持 `KeyObject`/`CryptoKey`/`X509Certificate` 的 `structuredClone`、`MessageChannel`、`Worker` 跨线程克隆与 `markAsUncloneable` | +10 | `tests/integration/nodejs-crypto.test.ts` | +0 B（-7 B vs 基线 gzip 抖动） | +1,653 B |
+| 审查 | 见“审查修正” | `bindings/zlib.ts`、`bindings/nativezlib.ts`、`bindings/buffer.ts`、`bindings/crypto.ts`、`bindings/native.ts`、`bootstrap.ts` | `params()` 离开 level 0 时清哈希表（原先输出静默损坏），对 gzip 照 `SetParams` 不生效；多成员 gzip 照 `node_zlib.cc`：成员后非零字节即开新成员，垃圾报 `Z_DATA_ERROR`/`Z_BUF_ERROR`（原先静默吞掉），删去魔数拆分状态；`isUtf8`/短输入 `isAscii`/`update()`/zlib 每块不再新建视图；Brotli/zstd 拷入原生库改用不经 `Symbol.species` 的视图，`Lib.put` 与 `CipherOp.update` 按内部槽长度分配；`reset()`、`fill` 报错文案照 Node | +0 | `tests/integration/nodejs-zlib.test.ts`（+2 条） | 未重测（改动只在 `src/nodejs/`） | -830 B |
+| **合计** | — | 全部在 `src/nodejs/` | — | **+64** | 3 个集成测试 + 1 个单元测试 | **+0 B 源码**（变基前 `4,190,413` → `4,190,406` B；变基至 `29a180ea` 后 `2,111,352` B） | **+13,792 B**（本机：`8,282,056` → `8,295,848` B，+0.17%；审查前 `8,296,678` B） |
 
-### 热路径性能对照（机器空闲时 `win/main` 与 HEAD 交替 5 轮中位数）
+### 审查修正
 
-| 基准项 | `win/main` 中位数 | HEAD 中位数 | 变化 | 说明 |
-| --- | --: | --: | --: | --- |
-| `buffer_ops`（`byteLength`/`isUtf8`/`isAscii`/`fill` ×400） | 146.38 ms | 38.41 ms | **-73.8%** | 缓存槽读取与快路径显著提速 |
-| `zlib_gzip`（35 KB `gzipSync`+`gunzipSync` ×40） | 16.39 ms | 16.70 ms | +1.9% | 极差 15.5–19.4 ms 内噪声持平 |
-| `crypto_hash_gcm`（64 KB SHA-256 + 4 KB AES-256-GCM 加解密 ×200） | 80.36 ms | 79.75 ms | -0.8% | 无回退 |
+- **`params()` 数据损坏**：pako 的 `deflate_stored` 在 level 0 时累加 `s.matches`，zlib 的 `deflateParams` 离开 level 0 时要清哈希表，原写法没清，之后的块引用过期位置；deflate 解压时报错（`incorrect data check` 或 `unexpected end of file`），raw deflate 无校验和、可能静默解出错数据。现在清表（`matches == 1` 时 zlib 用 `slide_hash`，这里也清表：输出合法，下一块压缩率可能略差）。Node 的 `SetParams` 只处理 deflate 与 raw deflate，gzip 照此不生效。
+- **多成员 gzip**：照 `node_zlib.cc` 的循环，成员后只要下一字节非零就重置再解，`'xyz'`、`1f 00 01 02` 报 `Z_DATA_ERROR`，单个 `1f` 报 `Z_BUF_ERROR unexpected end of file`；零填充照旧结束。
+- **热路径**：`isUtf8` 直接交给 `TextDecoder`（读内部槽，不经被遮蔽的 getter），只有引擎拒收共享内存时才复制；`isAscii` 对 256 B 以下的 Uint8Array 按内部槽长度原地遍历，更长的照旧建新视图并以视图自身 `length` 为界（V8 才消去逐字节越界检查，比按 getter 长度遍历 Buffer 快约 20%）；zlib/Brotli/zstd 每块用 `checkedBytes()`（Uint8Array 原样，长度取内部槽）。
+- **原生库拷贝**：Brotli/zstd 拷入原生库改用 `subBytes()`（原先 `subarray()` 走 `Symbol.species`，可被换成更长的数组写出分配区）；`Lib.put()` 与 `CipherOp.update()` 按内部槽长度分配与传长。
+- **取舍**：`Hash`/`Hmac`/`Sign`/`Cipher` 的 `update()` 对 Uint8Array 不再新建视图（与 `main` 相同）。Cipher 长度取内部槽，不受遮蔽影响；JavaScript 哈希（`@noble/hashes`）读的是对象自己的 `length`/`buffer`，自有属性遮蔽了这些的 Buffer 会算出与真 Node 不同的摘要（`main` 亦然，Node 自带测试不覆盖）；要保住这一点，代价是 64 B 小块 `hash.update` 慢约 8–12%。
+- **回归测试**：`tests/integration/nodejs-zlib.test.ts` 新增两条（`params()` 0→9→0→6 的 deflate/raw 与输入逐字节比对；成员后三种垃圾与原生 Node 同错），修正前失败、修正后通过。
+
+### 热路径性能对照
+
+盒内计时：`main`（`4ea2e6d`）、分支（审查前）、审查修正后三个构建轮换先后交替 12 轮，每轮新开盒、盒内取 5 次最好值，表中为 12 轮中位数（ms）；`main` 同一构建再测一列作对照，显示噪声（±2–4%）。4 核，计时期间 load1 1.0–1.8（同机另有任务）。
+
+| 基准项 | `main` | 分支 | 修正后 | 修正后 vs `main` | 对照 |
+| --- | --: | --: | --: | --: | --: |
+| `buffer_ops`（64 KB `byteLength`/`isUtf8`/`isAscii`/`fill` ×400） | 240.75 | 73.99 | 84.90 | **-64.7%** | -0.0% |
+| `isUtf8` 11 B ×200k | 18.39 | 28.30 | 18.09 | -1.6% | +3.9% |
+| `isUtf8` 64 KB ×400 | 3.09 | 3.18 | 3.08 | -0.3% | +0.6% |
+| `isAscii` 11 B ×200k | 16.47 | 8.71 | 3.10 | **-81.2%** | +0.3% |
+| `isAscii` 64 KB ×400 | 159.57 | 19.21 | 19.25 | **-87.9%** | +0.1% |
+| `cipher.update` 64 B ×200k（`aes-128-ctr`） | 275.73 | 284.05 | 283.48 | +2.8% | -2.0% |
+| `hash.update` 64 B ×200k（`sha256`） | 79.44 | 85.64 | 77.83 | -2.0% | +0.3% |
+| `hmac.update` 64 B ×200k（`sha256`） | 80.92 | 88.99 | 79.37 | -1.9% | +0.2% |
+| `gunzipSync` 280 KB 文本，`chunkSize` 512 ×40 | 88.15 | 88.08 | 85.04 | -3.5% | -2.0% |
+| `brotliDecompressSync` 同上 ×40 | 32.70 | 36.07 | 34.58 | +5.7% | -0.6% |
+
+- `cipher.update`：四次独立计时为 -0.8%、-0.2%、+2.4%、+2.8%，落在对照噪声内；每次调用多两次内部槽长度读取（约 1%），换来 `Lib.put` 不按被遮蔽的 `length` 少分配。
+- `brotliDecompressSync`：分支 +7%～+12%，修正后 +2%～+6%；只跑两项 zlib 时 +2.0%，去掉 `checkedBytes()` 边界检查的对照构建 +3.3%，余量不在每块调用路径上，未定位。
+- `buffer_ops` 比分支慢：分项单测与分支持平或更快，合在一个循环里 V8 内联走向不同；`isUtf8` 改走 `TextDecoder` 后小输入比分支快 36%。
 
 ### 慢用例（空闲单跑 > 2000 ms 或较原生 Node 慢 5× 以上）
 

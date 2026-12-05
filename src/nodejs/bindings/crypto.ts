@@ -18,7 +18,7 @@ import { sha3_224, sha3_256, sha3_384, sha3_512, shake128, shake256 } from '@nob
 import { turboshake128, turboshake256 } from '@noble/hashes/sha3-addons';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import * as asym from './asym.ts';
-import { copyBytes, decodeBytes, encodeString, encodingNumber, ownArrayBuffer, safeBytes, subBytes } from './buffer.ts';
+import { byteLengthOf, copyBytes, decodeBytes, encodeString, encodingNumber, ownArrayBuffer, safeBytes, subBytes } from './buffer.ts';
 import * as D from './der.ts';
 import {
   AsymKey,
@@ -105,6 +105,9 @@ function bytesOf(data: unknown, encoding?: string): Uint8Array {
   if (typeof data === 'string') return encodeString(data, encodingNumber(encoding ?? 'utf8'));
   return safeBytes(data as ArrayBufferView | ArrayBuffer | SharedArrayBuffer);
 }
+
+/** A chunk for update(): a Uint8Array (a Buffer) as it is, no view per call; anything else as bytesOf() has it. */
+const chunkOf = (data: unknown, encoding?: string): Uint8Array => (data instanceof Uint8Array ? data : bytesOf(data, encoding));
 
 const err = (ctor: ErrorConstructor, message: string, code: string): Error => Object.assign(new ctor(message), { code });
 const unknownCipher = (): Error => err(Error, 'Unknown cipher', 'ERR_CRYPTO_UNKNOWN_CIPHER');
@@ -207,9 +210,10 @@ class CipherOp {
 
   /** Output, or a negative PSA error. */
   update(data: Uint8Array): Uint8Array | number {
-    const size = data.length + 32;
+    const n = byteLengthOf(data);
+    const size = n + 32;
     const fn = this.aead ? this.lib.x.nt_aead_update : this.lib.x.nt_cipher_update;
-    return this.lib.run([data], size, ([p], out) => fn(this.op, p, data.length, out, size));
+    return this.lib.run([data], size, ([p], out) => fn(this.op, p, n, out, size));
   }
 
   finish(tagLength: number): Uint8Array | number {
@@ -380,7 +384,7 @@ export function createCryptoBinding(rt: Runtime): Binding {
     }
     update(data: unknown, encoding?: string): boolean {
       if (this.finalized) return false;
-      this.h.update(bytesOf(data, encoding));
+      this.h.update(chunkOf(data, encoding));
       return true;
     }
     digest(encoding?: string): string | Uint8Array {
@@ -418,7 +422,7 @@ export function createCryptoBinding(rt: Runtime): Binding {
     }
     update(data: unknown, encoding?: string): boolean {
       if (!this.h) return false;
-      this.h.update(bytesOf(data, encoding));
+      this.h.update(chunkOf(data, encoding));
       return true;
     }
     digest(encoding?: string): string | Uint8Array {
@@ -642,7 +646,7 @@ export function createCryptoBinding(rt: Runtime): Binding {
       nativeCloners.set(this, () => ({
         binding: 'crypto',
         ctor: 'CloneCryptoKey',
-        args: [...serializeHandle(handle), alg && typeof alg === 'object' ? cloneAlg(alg as AnyObject) : alg, usages, extractable],
+        args: [...serializeHandle(handle), alg, usages, extractable],
       }));
     }
   }
@@ -756,7 +760,7 @@ export function createCryptoBinding(rt: Runtime): Binding {
       this.h = HASHES[n].create();
     }
     update(data: unknown, encoding?: string): void {
-      this.h!.update(bytesOf(data, encoding));
+      this.h!.update(chunkOf(data, encoding));
     }
   }
   class Sign extends SignBase {
@@ -822,7 +826,7 @@ export function createCryptoBinding(rt: Runtime): Binding {
     update(data: unknown, encoding?: string): Uint8Array {
       if (this.finished) throw err(Error, 'Unsupported state', 'ERR_CRYPTO_INVALID_STATE');
       const op = this.start();
-      let input = bytesOf(data, encoding);
+      let input = chunkOf(data, encoding);
       if (this.held) {
         const all = concatBytes(this.held, input);
         // Decryption keeps the last whole block: its padding is removed in final().

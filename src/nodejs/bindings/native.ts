@@ -25,7 +25,7 @@ import { Mem } from '../../runtime/mem.ts';
 import { createWaliSyscalls, type WaliImpl } from '../../runtime/wali/syscalls.ts';
 import type { Runtime } from '../runtime.ts';
 import { haveNative, libNative } from '../lib.ts';
-import { encodeString } from './buffer.ts';
+import { byteLengthOf, encodeString } from './buffer.ts';
 
 const ENOMEM = -12;
 const ENOTTY = -25;
@@ -52,7 +52,8 @@ export class Lib {
   put(data: Uint8Array | string | null): number {
     if (data === null) return 0;
     const bytes = typeof data === 'string' ? encodeString(`${data}\0`, 1) : data;
-    const p = this.alloc(bytes.length);
+    // set() copies what the internal slots say; the space must too.
+    const p = this.alloc(byteLengthOf(bytes));
     this.u8().set(bytes, p);
     return p;
   }
