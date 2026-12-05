@@ -32,6 +32,9 @@
   新程序包 `w10/apps-sc3b-deck.tgz`）12-06 交工作站。交回后：审补丁与译文（抽查术语与占位），跑门槛，合入，换默认包与线上演示。
   `24-pdfcraft`（PDF 程序 PdfCraft；任务书 [tasks/pdfcraft.md](tasks/pdfcraft.md)，`w69-pdfcraft`，分支 `task/pdfcraft`，新包 `w10/apps-sc3c-pdf.tgz`）同时做；
   两边都改 `build-craft.sh`、`mkrootfs.mjs` 的表与几处测试和文档，后合入的那个跟上 main 再合；默认包最后由主会话拼成同时带两个程序的一个。
+  拼包时顺带重编 GridCraft：12-06 用户截图里 AI 从命令行起的“表格”自己画标题栏，与从图标起、由盒子画框的并存，
+  因为 `GRIDCRAFT_SYSTEM_TITLEBAR=1` 只写在桌面条目里（现默认包同样如此）。修法：盒里编译时默认用盒子画框，
+  桌面条目与测试去掉这个变量，e2e 断言不带变量起的窗口也由盒子画框；审“演示”“PDF”时查有没有同类写法。
   `22-go-wasm-measure`（Go 路线图第一步，只量）12-06 02:03 交回，审过：倍数都由原始数复算过，几处讲原因的说法改成“没查实”或“推测”；
   结果在 [go-wasm.md](go-wasm.md)，脚本与 Go 基准在 `prototypes/go-wasm/`，原始数据在工作站 `w67-go-measure/out/`（带 `SHA256SUMS`），任务书已删。
   Go 多线程的只读摸底（读 Go 1.27.4 与上游主干的源码）12-06 交回，审过入库 [go-threads.md](go-threads.md)：出处抽查都对得上；
