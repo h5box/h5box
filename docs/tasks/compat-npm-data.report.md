@@ -34,6 +34,9 @@
 
 ### 计划的小修（3 项，均小而准、零热路径回退）
 
-1. **`src/nodejs/bindings/fs.ts`**：`readInto()` 保持 `length <= MAX_IO_BYTES` 与短读的零开销快路径；仅当返回字节恰等于 `MAX_IO_BYTES` 且尚未读满请求长度、且 `fstat` 确认为普通文件（`S_IFREG`）时继续分段读完。预计救回 `sharp` `gain-map.js` 全部 10 项及所有单次 `fs.read`/`readSync` > 1 MiB 的普通文件读取。
+1. **[已完成] `src/nodejs/bindings/fs.ts`**：`readInto()` 保持 `length <= MAX_IO_BYTES` 与短读的零开销快路径；仅当返回字节恰等于 `MAX_IO_BYTES` 且尚未读满请求长度、且 `fstat` 确认为普通文件（`S_IFREG`）时继续分段读完。
+   - **验证**：`npm run typecheck` 通过；`sharp` `gain-map.js` 从 `0/10` 升至 **`10/10` 全过**（`sharp` 盒内单元测试 56/59 → **57/59**，1823 → **1833 通过**，对齐原生 Node + `@img/sharp-wasm32`）。
+   - **体积**：`release/h5box-dist-0.8.0.tar.gz` `2,111,306` → `2,111,304` 字节（`-2` B，属 tar 压缩抖动，实际 0 增）；`demo/apps/node.jsexe` 保持 `8,088 KiB`。
+   - **性能（初测，待空载复核）**：`with-lock.mjs --list` 当时有两项回归在跑；20,000 次 4 KiB `fs.readSync` 交替 5 轮中位数 `254.61` → `212.52` ms，待机器空闲时复测记录最终中位数。
 2. **`src/nodejs/standins.cjs`（共用文件单独提交）**：支持 `better-sqlite3` v12（`node-gyp` 替身在 `node:sqlite` 可用时对 `better-sqlite3` 放行并退出 0；`bindings/bindings.js` 包装在找不到 `better_sqlite3.node` 时回落到 `betterSqlite3` 替身；补 `setErrorConstructor` 与 3 参数 `prepare` 兼容；每次返回独立实例以支持同进程共存多版本）。预计救回 `@prisma/adapter-better-sqlite3` 开箱安装与运行及所有依赖 `better-sqlite3@12.x` 的包。
 3. **`src/nodejs/bindings/sqlite.ts` + `src/nodejs/standins.cjs`**：通过内部选项让 `better-sqlite3` 虚表的省略隐藏参数传 `undefined` 而非 `null`，并在替身中对显式 `null` 参数直接返空。预计救回 `better-sqlite3` `34.database.table.js` 2 项（303 → 305）。

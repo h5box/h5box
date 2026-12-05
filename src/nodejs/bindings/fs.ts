@@ -6,6 +6,7 @@
 // event loop's next pending phase, as libuv reports thread-pool work.
 
 import * as A from '../../shared/abi.ts';
+import { MAX_IO_BYTES } from '../../shared/channel.ts';
 import { decodeOsBytes, encodeOsBytes } from '../../shared/codec.ts';
 import type { KDirent, KStat } from '../../shared/kcalls.ts';
 import { K } from '../../shared/kcalls.ts';
@@ -178,7 +179,7 @@ export function createFsBinding(rt: Runtime): Binding {
   };
 
   /**
-   * An asynchronous read of a pipe, socket or terminal waits in the loop for
+   * An asynchronous read of a pipe, socket or terminal waits in the loop fo
    * data, then reads: libuv blocks a thread of its pool there, not the loop.
    * It watches a duplicate, which leaves any stream on the descriptor alone.
    */
@@ -217,7 +218,19 @@ export function createFsBinding(rt: Runtime): Binding {
     const r = pos < 0 ? sys.call(K.read, fd, length) : sys.call(K.pread, fd, length, pos);
     const data = check(r, 'read') as Uint8Array;
     buf.set(data, offset);
-    return data.length;
+    let done = data.length;
+    if (done === MAX_IO_BYTES && done < length) {
+      const st = sys.call(K.fstat, fd) as KStat | number;
+      if (typeof st === 'object' && (st.mode & A.S_IFMT) === A.S_IFREG) {
+        while (done < length) {
+          const next = check(pos < 0 ? sys.call(K.read, fd, length - done) : sys.call(K.pread, fd, length - done, pos + done), 'read') as Uint8Array;
+          if (next.length === 0) break;
+          buf.set(next, offset + done);
+          done += next.length;
+        }
+      }
+    }
+    return done;
   };
   const writeFrom = (fd: number, data: Uint8Array, position: number | bigint | null): number => {
     const pos = position === null || position === undefined || Number(position) < 0 ? -1 : Number(position);
