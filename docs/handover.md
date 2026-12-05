@@ -113,6 +113,16 @@ v0.8.0 这一轮的备查：
   12-04 04:58 用户定：应用包的形态还没想好，第 3 段改做应用窗口（webview）的底层能力。没定的提议：应用＝前端网页加清单（Web App Manifest），
   要后端带 Node 或 Python；打成一个 zip 文件（如 `.h5app`），带代码与依赖、不带运行环境与数据，清单有 `id`、`version`，再装即升级；
   装别人的应用弹一次确认，盒里不另加隔离；“另一个盒子”是自己的、发给别人，还是嵌入方上架（要公开接口）没定。任务书 [tasks/browser.md](tasks/browser.md)（12-03 交出去）。
+- **12-05 用户提的方向（往后放，到时一起设计）：把 MCP 统一起来**。程序越来越多，MCP 越来越杂：盒里的、盒外的、操控界面的、
+  无头的各有一套。现有的：① 盒外 agent 用盒子：`h5box/agent/mcp`（七个通用工具、检查点、桌面工具，资源 `h5box://environment/agent.md`，
+  stdio 与 Streamable HTTP，页面发起的远程通道与多用户边车；[agent.md](agent.md)、[agent-remote.md](agent-remote.md)）；② 盒里的 MCP 服务：
+  WordCraft、GridCraft 的 `mcp` 子命令（stdio），盒外够不着，盒里别的 MCP 服务同理；探索报告推荐的通用桥（方案甲）没做
+  （[craft-mcp-explore.md](craft-mcp-explore.md)）；③ 操控界面：桌面工具、办公程序的 `ctl`（不经 MCP）、应用窗口协议 v1、盒里的
+  `playwright-cli`（[browser.md](browser.md)）；④ 无头：Node 宿主、精简 box、命令行程序，以及宿主命令（[host-commands.md](host-commands.md)）。
+  看过 `openai/mcpfs`（12-05）：把 MCP 服务挂成只读文件系统（工具是可执行脚本，资源与 skill 是文件，带搜索），Rust 写的，靠 Linux 的
+  FUSE 或 virtio-fs 加它自定义的 ioctl，自称开发演示、只有一个提交。不能直接拿来（盒里没有 FUSE，接进来是大改）；可借它的约定：
+  工具成命令（`--help`、具名参数或 stdin 给 JSON、退出码报成败）、资源与 skill 成文件、一个搜索入口、凭据留在盒外。
+  落到这里，现成的底子是宿主命令（嵌入方的函数注册成盒里的命令，本来就不把凭据放进盒里）。
 - 定了的（11-30）：手机端的附加键栏（Tab、Esc、Ctrl、Alt）与只移动选区的光标操作（空格滑动、触控板）暂不考虑；可挂载的 `.h5img`
   （字体层做成能直接 `mountImage()` 的镜像随 release 发）暂时不做；
   下游的挂载配置那一问（反馈里重复的两项是同一个目录还是两个路径）由用户转告时一并问。
