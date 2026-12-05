@@ -81,7 +81,16 @@
 - **验证**：`npm run typecheck`、`tests/unit/{wall-clock,regress}.test.ts`（55/55）、`tests/integration/{python-proc,syscalls,sigpoll,limits}.test.ts`（61/61）全过。
 - **`pack-dist` 体积**：`2,111,357` → `2,112,002` bytes（**+645 bytes**，sha256 `24e4c1d01615a1c869de57364fa65c3ae8c3b50f6c25ed7efb914c3c9dfab776`）。
 
-## 四、待做修复
+### 修复 2：`feat:/proc/<pid>/status 输出 SigPnd/ShdPnd/SigBlk/SigIgn/SigCgt 信号掩码`（`c61f9be9`）
 
-1. **`/proc/<pid>/status` 信号掩码行**（`src/kernel/fs/procfs.ts`）：按 Linux 格式补 `SigPnd`、`ShdPnd`、`SigBlk`、`SigIgn`、`SigCgt`；救回 `test_subprocess.POSIXProcessTestCase.test_restore_signals`（跳过 → 通过）。
-2. 全道复测、原生耗时对照、结果文档 `docs/compat/python-proc.md`、rebase 到最新 `main` 并按计划跑工作站回归。
+- **改动文件**：`src/kernel/fs/procfs.ts`、`tests/integration/python-proc.test.ts`（涉及共用内核文件，独立提交）
+- **做法**：在 `/proc/<pid>/status` 与 `/proc/<pid>/task/<tid>/status` 按 Linux 16 位小写十六进制格式输出 `SigPnd`、`ShdPnd`、`SigBlk`、`SigIgn`、`SigCgt` 五行；不触及任何热路径。
+- **救回测试**：**+1**（`test_subprocess.POSIXProcessTestCase.test_restore_signals`，由跳过转通过；`test_subprocess` 353 条 313 过 / 0 败 / 40 跳过）。
+- **验证**：`npm run typecheck`、`tests/unit/{wall-clock,regress}.test.ts`（55/55）、`tests/integration/{python-proc,syscalls}.test.ts`（32/32）全过。
+- **`pack-dist` 体积**：`2,112,002` → `2,112,408` bytes（**+406 bytes**，两项合计 **+1,051 bytes**，sha256 `b2239497a6524dc8641af92a99a0def7e724a51d56237197ab6c25b9788088cd`）。
+
+## 四、待做收尾
+
+1. 复测 `proc` 道全部 26 个模块（确认 0 回退与最终前后通过数）。
+2. 在机器空闲时补充原生耗时对比基准，写全结果文档 `docs/compat/python-proc.md`。
+3. rebase 到最新 `main`，用 `w11-regress/regress.sh` 跑按改动计划的完整工作站回归（含 Chromium、Firefox），更新最终报告并清理目录。
