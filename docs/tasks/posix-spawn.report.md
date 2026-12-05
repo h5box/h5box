@@ -153,20 +153,24 @@ e2e:chromium: 77-volumes.mjs   （sh: tar: command not found）
 | 描述符继承与 CLOEXEC，open/close/dup2/chdir/fchdir 按次序，dup2 到自己清 CLOEXEC | “inherits the descriptors …”、“opens as musl does …”（open 落在最低号再 dup2）、“changes directory …” |
 | 任一步失败回那一步的 errno、不留子进程 | “fails with the errno …”（ENOENT、EBADF、ENOTDIR、动作的错先于程序的错；先前动作建的文件留着） |
 | 屏蔽字与忽略的继承、SETSIGMASK、SETSIGDEF；调用者的屏蔽字回来后不变 | “the child keeps the caller's signal mask …” |
-| SETPGROUP（0、调用者自己的组、不存在的组 EPERM、负数 EINVAL）、SETSID、两者同时 EPERM | “POSIX_SPAWN_SETPGROUP and POSIX_SPAWN_SETSID” |
+| SETPGROUP（0、调用者自己的组、不存在的组与另一会话的组 EPERM、负数 EINVAL）、SETSID、两者同时 EPERM | “POSIX_SPAWN_SETPGROUP and POSIX_SPAWN_SETSID” |
 | RESETIDS（root 与非 root；在文件动作之前：重置后打不开 root 的文件） | “POSIX_SPAWN_RESETIDS …” |
+| 起的程序（execve、posix_spawn、带 RESETIDS 的）保存的 id 等于有效的 | “a program started (execve, posix_spawn …) has its saved ids …” |
 | 找不到、没有执行权限、目录、ENOEXEC、ENOTDIR | “reports a missing program …” |
-| posix_spawnp 照 execvpe 查 PATH（EACCES 记着继续、ENOENT/ENOTDIR 继续、ENOEXEC 停、空项是当前目录、带斜杠不查、空名、超过 NAME_MAX；O_EXCL 的动作只做一次） | “posix_spawnp looks the name up …” |
+| posix_spawnp 照 execvpe 查 PATH（EACCES 记着继续、ENOENT/ENOTDIR 继续且都没有时回最后一个、ENOEXEC 停、空项是当前目录、带斜杠不查、空名、超过 NAME_MAX；O_EXCL 的动作只做一次） | “posix_spawnp looks the name up …” |
 | 限额：RLIMIT_NPROC、命令组的任务数与内存、RLIMIT_NOFILE（dup2） | “counts against the caller's limits …”；“more file actions than the kernel takes …”（4097 个动作 ENOMEM，一个都没做） |
 | 授予按子进程将进的组 | “opens as the child, in the group it joins …” |
-| 调用期间屏蔽信号；SIGKILL 结束 FIFO 上的等待且副本表放掉 | “holds the caller's signals …” |
+| 调用期间屏蔽信号；SIGKILL 结束 FIFO 上的等待且副本表放掉；SIGSTOP 停住调用者、不打断等待 | “holds the caller's signals …” |
+| 调用者在动作等存储时被 SIGKILL：后面的动作不做、没有永远的等待 | “a SIGKILL while an action waits for storage …” |
+| 副本表在各种结局下都关掉（动作、程序、限额、子进程退出） | “the child's copy of the descriptors goes however the call ends …” |
 | 外部存储的 Restart 逐步重跑 | “on storage that must be asked again (Restart) …”（目录句柄挂载 + `injectRestarts`） |
-| /dev/tty | “/dev/tty in a file action …” |
+| /dev/tty；动作打开的终端只在 SETSID 时归子进程的会话，失败时放开 | “/dev/tty in a file action …”、“a terminal a file action opens …” |
 | nice | “the child keeps the caller's nice value” |
 
 三条关键用例另做了变异检查（临时改坏实现，看用例是否转败，之后恢复）：代行线程改用父进程的资源组 → 授予一条败；去掉调用期间的
 信号屏蔽 → FIFO 一条败；文件动作去掉 `step()` → Restart 一条败（`actual: 217` 即 EEXIST）。Restart 一条起初没测到要害（注入只在
-`restarting()` 的同步段里生效），变异检查发现后改成让后面的动作碰上真的 Restart（还没读过的子目录）。
+`restarting()` 的同步段里生效），变异检查发现后改成让后面的动作碰上真的 Restart（还没读过的子目录）。审查后加的用例各自的
+变异检查见第 7 节。
 
 ### libc 补丁（第 3 条）
 
@@ -203,29 +207,36 @@ e2e:chromium: 77-volumes.mjs   （sh: tar: command not found）
 
 **体积**（`npm run build && node scripts/pack-dist.mjs`；改前是 `origin/main` 的工作树）：
 
-| | 改前 | 改后 | 差 |
-| --- | ---: | ---: | ---: |
-| `h5box-dist-0.8.0.tar.gz` | 2,111,463 | 2,115,049 | +3,586 |
-| `kernel.worker.js` | 526,058 | 528,726 | +2,668 |
-| `kernel.worker.js`（gzip -9） | 179,105 | 180,211 | +1,106 |
-| `process.worker.js` | 101,940 | 102,731 | +791 |
-| `process.worker.js`（gzip -9） | 36,737 | 37,091 | +354 |
+| | 改前 | 审查前 | 现在 | 差（现在 − 改前） |
+| --- | ---: | ---: | ---: | ---: |
+| `h5box-dist-0.8.0.tar.gz` | 2,111,463 | 2,115,049 | 2,115,381 | +3,918 |
+| `kernel.worker.js` | 526,058 | 528,726 | 529,007 | +2,949 |
+| `kernel.worker.js`（gzip -9） | 179,105 | 180,211 | 180,337 | +1,232 |
+| `process.worker.js` | 101,940 | 102,731 | 102,735 | +795 |
+| `process.worker.js`（gzip -9） | 36,737 | 37,091 | 37,083 | +346 |
 
-其余产物字节不变。增量就是这个功能本身（请求校验、文件动作、代行线程、PATH 查找、两个结构的读法）；压缩后的代码看过，没有
+其余产物字节不变。审查后的 +281 字节（kernel.worker.js）是终端的交接与放开、调用者已死的检查、`ENOTDIR`、exec 的保存 id，
+减去 RESETIDS 与 `FDOP_*` 去重省下的。增量就是这个功能本身（请求校验、文件动作、代行线程、PATH 查找、两个结构的读法）；压缩后的代码看过，没有
 可去的重复。没能做到“字节不增”：要不增只能把这段放进按需载入的模块，2.7 KB 不到值得的程度，第一次 spawn 还要多等一次载入。
 
-**起进程**（Node 宿主，`helpers.boot()` 的内核，每次一个新内核、先预热一轮再量一轮；N=200；改前、改后按 ABBA 次序各跑 8 次取中位数；
-机器空闲时跑；计时脚本在 scratchpad，没入库）：
+**起进程**（Node 宿主，`helpers.boot()` 的内核，每次一个新内核、先预热一轮再量一轮；N=200；改前、现在按 ABBA 次序各跑 8 次取中位数；
+机器空闲时跑；计时脚本在 scratchpad，没入库）。审查后重跑：
 
-| 负载 | 改前中位数 | 改后中位数 | 每个进程（改前 → 改后） |
+| 负载 | 改前中位数 | 现在中位数 | 每个进程（改前 → 现在） |
 | --- | ---: | ---: | --- |
-| fork+exec：toolbox `sh -c` 连跑 200 个 `/bin/hello` | 508.5 ms | 463 ms | 2.54 → 2.32 ms |
-| exec：宿主起 200 次 `sh -c 'exec /bin/hello'` | 737 ms | 734 ms | 3.69 → 3.67 ms |
-| 盒里 Node：`spawnSync('/bin/hello')` 200 次 | 599.5 ms | 571.5 ms | 3.00 → 2.86 ms |
-| posix_spawn：WAT 程序经导入起 200 次 `/bin/hello`（stdout 一个 open 动作到 /dev/null） | — | 335.5 ms | 1.68 ms |
+| fork+exec：toolbox `sh -c` 连跑 200 个 `/bin/hello` | 447 ms | 450.5 ms | 2.24 → 2.25 ms |
+| exec：宿主起 200 次 `sh -c 'exec /bin/hello'` | 668.5 ms | 689.5 ms | 3.34 → 3.45 ms |
+| 盒里 Node：`spawnSync('/bin/hello')` 200 次 | 490.5 ms | 535.5 ms | 2.45 → 2.68 ms |
+| 同上，只量这一项，ABBA 各 12 次 | 517.5 ms | 516.5 ms | 2.59 → 2.58 ms |
+| posix_spawn：WAT 程序经导入起 200 次 `/bin/hello`（stdout 一个 open 动作到 /dev/null） | — | 311.5 ms | 1.56 ms |
+
+审查前的一次（同样 ABBA 各 8 次）：fork+exec 508.5 → 463，exec 737 → 734，Node 599.5 → 571.5，posix_spawn 335.5（ms）。Node 一项在
+审查后的 8 次里高了 9%，于是单独再量 12 次，两边相差 1 ms：是噪声。内核调用这一层另量了（2 万次 ENOENT 的 spawn，Node 那条路，
+处理函数到 `spawnChild`，两棵树交错 4 组、各 5 轮）：改前每次 4.366 µs，现在 4.456 µs，多 0.09 µs，不到起一个进程所需时间的万分之一。
 
 单次的离散约 ±15%（N=50 时两种次序各跑 5 次，fork+exec 的中位数一次改后高、一次改前高，都在这个范围里）。改动不在 fork、exec、
-Node 那条路上（Node 的请求不带 `posix`，`spawnChild` 多一次判断、一层函数调用）。最后一行不能直接与 fork+exec 比（父进程不同：
+Node 那条路上：Node 的请求不带 `posix`，处理函数多一次判断（审查后去掉了多的一层 async，见第 7 节 E3）；各条路共用的
+`setImage` 多两次赋值（F）。最后一行不能直接与 fork+exec 比（父进程不同：
 那边是 toolbox 的 sh），真正的对比在第 2 段（同一个程序里 fork+exec 与 posix_spawn，父进程写过 1 MB 与 100 MB）。
 
 ## 5. 没做成的、没核对的
