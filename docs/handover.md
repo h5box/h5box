@@ -28,7 +28,9 @@
   回退位 `demo-src-prev` 是 `75edbdd` 的构建；`demo-src-v030` 任何时候都不动。
   `preview.sh` 默认的程序包是 `apps-sc3a-spawn.tgz`（改前的脚本 `preview.sh.bak-sc2d`、`.bak-sc2b` 等）。此后每批改了代码的提交进主干，照第 6 节跟着换，
   **12-05 05:24 用户定：预览站全过就直接换线上，不再先问**（换完在回话里说一声）。
-- **在外面的任务**：没有。`22-go-wasm-measure`（Go 路线图第一步，只量）12-06 02:03 交回，审过：倍数都由原始数复算过，几处讲原因的说法改成“没查实”或“推测”；
+- **在外面的任务**：`23-deckcraft`（演示程序 DeckCraft 进盒子并做简体中文；任务书 [tasks/deckcraft.md](tasks/deckcraft.md)，工作站目录 `w68-deckcraft`，分支 `task/deckcraft`，
+  新程序包 `w10/apps-sc3b-deck.tgz`）12-06 交工作站。交回后：审补丁与译文（抽查术语与占位），跑门槛，合入，换默认包与线上演示。
+  `22-go-wasm-measure`（Go 路线图第一步，只量）12-06 02:03 交回，审过：倍数都由原始数复算过，几处讲原因的说法改成“没查实”或“推测”；
   结果在 [go-wasm.md](go-wasm.md)，脚本与 Go 基准在 `prototypes/go-wasm/`，原始数据在工作站 `w67-go-measure/out/`（带 `SHA256SUMS`），任务书已删。
   12-06 起：Go 多线程的只读摸底交了高档子代理（读 Go 1.27.4 与上游主干的源码），产出 `docs/go-threads.md`，主会话审过再入库。
 - **授权**：工作站的 ssh 授权是按会话给的，接手的会话要请用户重新授权（经用户配的 SSH 连接器申请：给用户授权页的链接，
