@@ -182,4 +182,28 @@ export class CpuAccounting {
     const utime = (proc.cpuRead = Math.max(proc.cpuRead, t.user + since));
     return { utime, stime: t.system, maxrss: peak(proc) };
   }
+
+  /**
+   * Dynamic POSIX CPU clock IDs (Linux posix-timers.h): negative clock IDs
+   * encode `(~id << 3) | (perthread ? 4 : 0) | which`, where `which` is
+   * 0 (PROF), 1 (VIRT), or 2 (SCHED); 3 is invalid. Returns ms or null.
+   */
+  cpuClock(task: Task, clk: number): number | null {
+    const which = clk & 3;
+    if (clk >= 0 || which === 3) return null;
+    const id = ~(clk >> 3);
+    const since = this.timer !== null ? Math.max(0, performance.now() - this.last) : 0;
+    if (clk & 4) {
+      const target = id === 0 ? task : this.k.tasks.get(id);
+      if (!target || target.exited || target.proc !== task.proc) return null;
+      const utime = target === task ? (target.cpuRead = Math.max(target.cpuRead, target.utime + since)) : target.utime;
+      return which === 1 ? utime : utime + target.stime;
+    }
+    const target = id === 0 ? task.proc : this.k.procs.get(id);
+    if (!target || target.state === 'zombie') return null;
+    if (target !== task.proc && task.proc.cred.euid !== 0 && target.cred.uid !== task.proc.cred.uid) return null;
+    const t = this.times(target);
+    const utime = target === task.proc ? (target.cpuRead = Math.max(target.cpuRead, t.user + since)) : t.user;
+    return which === 1 ? utime : utime + t.system;
+  }
 }

@@ -328,6 +328,13 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     }
   };
 
+  /** Dynamic POSIX CPU clock IDs (pthread_getcpuclockid / clock_getcpuclockid). */
+  const dynCpuClock = (clk: number): number | null => {
+    if (clk >= 0 || (clk & 3) === 3) return null;
+    const r = call(K.getrusage, 0, clk);
+    return typeof r === 'number' ? null : (r as unknown as Rusage).utime;
+  };
+
   /** The kernel's getrusage(): times in ms, maxrss in bytes; null if it failed. */
   const rusage = (who: number): Rusage | null => {
     const r = call(K.getrusage, who);
@@ -1213,7 +1220,12 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     // --- time ------------------------------------------------------------------------
     SYS_clock_gettime: (clk, ts) => {
       const t = clockNow(clk);
-      if (t === null) return -E.INVAL;
+      if (t === null) {
+        const dt = dynCpuClock(clk);
+        if (dt === null) return -E.INVAL;
+        S.writeTimespec(mem, ts >>> 0, dt);
+        return 0;
+      }
       let [sec, nsec] = S.splitMs(t);
       // Not after the last reading, by less than a millisecond: the host's clock has not moved
       // (more than that behind is the clock set back, and is what the program gets).
@@ -1233,7 +1245,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       return 0;
     },
     SYS_clock_getres: (clk, ts) => {
-      if (clockNow(clk) === null) return -E.INVAL;
+      if (clockNow(clk) === null && dynCpuClock(clk) === null) return -E.INVAL;
       if (ts >>> 0 !== 0) {
         mem.setI64(ts >>> 0, 0);
         mem.setI64((ts >>> 0) + 8, 1000);

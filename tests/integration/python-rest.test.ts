@@ -126,4 +126,82 @@ print("ok")
     assert.equal(out, 'ok\n');
     assert.deepEqual(problems(t), []);
   });
+
+  it('clock_gettime and clock_getres support dynamic thread and process CPU clock IDs', async () => {
+    const out = await py(
+      t,
+      `
+import errno, os, resource, threading, time
+
+# Calling thread's pthread_getcpuclockid
+clk = time.pthread_getcpuclockid(threading.get_ident())
+assert isinstance(clk, int) and clk < 0 and clk != time.CLOCK_THREAD_CPUTIME_ID
+res = time.clock_getres(clk)
+assert 0 < res <= 1.0
+t1 = time.clock_gettime(clk)
+t2 = time.clock_gettime(clk)
+assert 0 <= t1 <= t2
+
+# Sibling thread while alive, then EINVAL after exit
+ready_ev = threading.Event()
+stop_ev = threading.Event()
+child_clk = [None]
+def worker():
+    child_clk[0] = time.pthread_getcpuclockid(threading.get_ident())
+    _ = sum(range(20000))
+    ready_ev.set()
+    stop_ev.wait()
+th = threading.Thread(target=worker)
+th.start()
+assert ready_ev.wait(5)
+ct1 = time.clock_gettime(child_clk[0])
+ct2 = time.clock_gettime(child_clk[0])
+assert 0 <= ct1 <= ct2
+assert time.clock_getres(child_clk[0]) > 0
+stop_ev.set()
+th.join()
+# Python's Thread.join() releases _tstate_lock slightly before the OS thread runs SYS_exit.
+deadline = time.monotonic() + 2.0
+while True:
+    try:
+        time.clock_gettime(child_clk[0])
+    except OSError as e:
+        assert e.errno == errno.EINVAL, f"dead thread errno={e.errno}"
+        break
+    if time.monotonic() >= deadline:
+        raise AssertionError("dead thread clock never failed with EINVAL")
+    time.sleep(0.01)
+
+# Process CPU clocks (self pid and pid=0), PROF/VIRT/SCHED bits
+for pid in (os.getpid(), 0):
+    for which in (0, 1, 2):
+        pclk = (~pid << 3) | which
+        assert time.clock_gettime(pclk) >= 0
+        assert time.clock_getres(pclk) > 0
+
+# Invalid bottom bits (which=3) and nonexistent tid/pid -> EINVAL
+for bad_clk in ((~os.getpid() << 3) | 3, (~threading.get_native_id() << 3) | 7, (~999999 << 3) | 6, (~999999 << 3) | 2):
+    for fn in (time.clock_gettime, time.clock_getres):
+        try:
+            fn(bad_clk)
+        except OSError as e:
+            assert e.errno == errno.EINVAL, f"{fn.__name__}({bad_clk}) errno={e.errno}"
+        else:
+            raise AssertionError(f"{fn.__name__}({bad_clk}) did not fail")
+
+# Invalid getrusage(who=-2) still fails with EINVAL
+try:
+    resource.getrusage(-2)
+except ValueError:
+    pass
+except OSError as e:
+    assert e.errno == errno.EINVAL
+else:
+    raise AssertionError("getrusage(-2) did not fail")
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+    assert.deepEqual(problems(t), []);
+  });
 });

@@ -177,7 +177,12 @@ export function installProcessSyscalls(k: Kernel): void {
   };
 
   /** RUSAGE_SELF, RUSAGE_THREAD, RUSAGE_CHILDREN: { utime, stime } in ms, maxrss in bytes (acct.ts). */
-  h[K.getrusage] = (task, who: number) => {
+  h[K.getrusage] = (task, who: number, cpuClock?: number) => {
+    if (cpuClock !== undefined) {
+      const ms = k.acct.cpuClock(task, cpuClock);
+      if (ms === null) throw new KError(E.INVAL);
+      return { utime: ms, stime: 0, maxrss: 0 };
+    }
     if (who !== A.RUSAGE_SELF && who !== A.RUSAGE_THREAD && who !== A.RUSAGE_CHILDREN) throw new KError(E.INVAL);
     return k.acct.rusage(task, who);
   };
