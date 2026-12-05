@@ -471,7 +471,8 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
     const once: Action[] = [['open', 5, '/tmp/ps/once', A.O_WRONLY | A.O_CREAT | A.O_EXCL, 0o644]];
     assert.equal((await found('/tmp/ps/p1:/tmp/ps/none:/tmp/ps/p2', { actions: once })).fds, '0,1,2,5', 'O_EXCL: done once');
     await fails('prog', '/tmp/ps/p1:/tmp/ps/none', E.ACCES, 'only one it may not run');
-    await fails('prog', '/tmp/ps/none:/tmp/ps/file', E.NOENT, 'nowhere');
+    await fails('prog', '/tmp/ps/none:/tmp/ps/file', E.NOTDIR, "nowhere: the last directory's error");
+    await fails('prog', '/tmp/ps/file:/tmp/ps/none', E.NOENT, "nowhere: the last directory's error, again");
     await fails('prog', '/tmp/ps/p3:/tmp/ps/p2', E.NOEXEC, 'ENOEXEC ends the search (no /bin/sh)');
     await fails('', '/tmp/ps/p2', E.NOENT, 'empty name');
     await fails('x'.repeat(256), '/tmp/ps/p2', E.NAMETOOLONG, 'longer than NAME_MAX');

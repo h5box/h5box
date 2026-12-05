@@ -306,8 +306,9 @@ function fileAction(k: Kernel, t: Task, [cmd, fd, arg, mode, path]: SpawnAction)
 
 /**
  * The program posix_spawn starts: `path`, or for posix_spawnp (`search`) the first of the directories that has it,
- * as musl's __execvpe looks: EACCES is kept and the search goes on, as after ENOENT and ENOTDIR; any other error
- * ends it (ENOEXEC too: no /bin/sh). Each try runs again alone when storage asks it to (Restart).
+ * as musl's __execvpe looks: EACCES is kept and the search goes on, as after ENOENT and ENOTDIR (the last of which
+ * is the error when no EACCES came); any other error ends it (ENOEXEC too: no /bin/sh). Each try runs again alone
+ * when storage asks it to (Restart).
  */
 async function findProgram(
   k: Kernel,
@@ -323,16 +324,18 @@ async function findProgram(
   if (path === '') throw new KError(E.NOENT);
   if (path.length > NAME_MAX) throw new KError(E.NAMETOOLONG);
   let denied = false;
+  let last: number = E.NOENT;
   for (const dir of search.split(':')) {
     try {
       return await load(dir ? `${dir}/${path}` : path);
     } catch (err) {
       const errno = err instanceof KError ? err.errno : 0;
       if (errno === E.ACCES) denied = true;
-      else if (errno !== E.NOENT && errno !== E.NOTDIR) throw err;
+      else if (errno === E.NOENT || errno === E.NOTDIR) last = errno;
+      else throw err;
     }
   }
-  throw new KError(denied ? E.ACCES : E.NOENT);
+  throw new KError(denied ? E.ACCES : last);
 }
 
 /** What posixSpawnSetup made for the child: its directory, descriptors and program, and the terminal it took (SETSID). */

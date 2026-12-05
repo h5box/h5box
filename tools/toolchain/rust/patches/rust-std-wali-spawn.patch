@@ -21,8 +21,8 @@ posix_spawn starts the child in the kernel without fork
  }
  
 +/// h5box: musl's __execvpe search for `file` in `path` (None: unset, musl's default), each candidate started with
-+/// `spawn` (posix_spawn): EACCES is remembered and the search goes on, as after ENOENT and ENOTDIR; any other
-+/// result ends it. The command's file actions (dup2, chdir) are done again for each one, which changes nothing.
++/// `spawn` (posix_spawn): EACCES is remembered and the search goes on, as after ENOENT and ENOTDIR (the last of
++/// which is the result otherwise); any other result ends it. The command's file actions are done again, harmlessly.
 +#[cfg(all(target_family = "wasm", target_os = "linux"))]
 +fn spawn_in_path(
 +    path: Option<&crate::ffi::OsStr>,
@@ -37,7 +37,7 @@ posix_spawn starts the child in the kernel without fork
 +        return libc::ENAMETOOLONG;
 +    }
 +    let path = path.map_or(&b"/usr/local/bin:/bin:/usr/bin"[..], OsStrExt::as_bytes);
-+    let mut denied = false;
++    let (mut denied, mut last) = (false, libc::ENOENT);
 +    for dir in path.split(|&b| b == b':') {
 +        let mut name = Vec::with_capacity(dir.len() + file.len() + 2);
 +        name.extend_from_slice(dir);
@@ -48,11 +48,11 @@ posix_spawn starts the child in the kernel without fork
 +        name.push(0);
 +        match spawn(name.as_ptr().cast()) {
 +            libc::EACCES => denied = true,
-+            libc::ENOENT | libc::ENOTDIR => {}
++            r @ (libc::ENOENT | libc::ENOTDIR) => last = r,
 +            r => return r,
 +        }
 +    }
-+    if denied { libc::EACCES } else { libc::ENOENT }
++    if denied { libc::EACCES } else { last }
 +}
 +
  ////////////////////////////////////////////////////////////////////////////////
