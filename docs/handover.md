@@ -12,21 +12,21 @@
   起子进程的数字在 process-start.md“posix_spawn”）。门槛：旧包 `w48-09dedad`、新包 `w66-sc3a` 都只败已知的 pywebview（testing.md 门槛表）。
 - **v0.8.0 已发布**（12-01 18:05；[release](https://github.com/h5box/h5box/releases/tag/v0.8.0)，标签在 `10ce817f`）：`dist` 发布件、程序包、`SHA256SUMS` 三个附件，
   源码附件照旧不上传，留在工作站 `w55-rel080/out-1`。**主干 `main` 与开发分支是同一个头**，标签之后只有文档提交与开发依赖的一处修正（`875d9e33`，不动产物，第 2 节第 2 项）
-  （`git log --format='%h %s' -3 origin/main` 核对；开发分支随会话换名，这一个会话用 `claude/cool-maxwell-416xei`）。
+  （`git log --format='%h %s' -3 origin/main` 核对；开发分支随会话换名，这一个会话用 `claude/dreamy-fermat-l735gw`）。
   产品代码停在 `034b91a1`；版本号的提交是 `366d3dcc`，发版回归就是在它上面跑的整套（`rel080-366d3dcc-1201-164600`，六道拦截道第一遍全过）。
   这一版带了什么：release 说明与 `docs/status.md`“随 v0.8.0 发出的”。**手上没有在做的批，也没有没合入的改动。**
-- **程序包是 `w10/apps-sc2d-onebin.tgz`**（12-05 起：v0.8.0 的 `apps-sc2b.tgz` 换上合一的两个办公程序、去掉两个独立的 CLI，`third-party-programs.md`
-  “候选包 `apps-sc2d-onebin.tgz`”；v0.8.0 发出的是 `apps-sc2b.tgz` 加发版回归编出的 `node.jsexe`、`node-amaro.js`）：
-  仓库里终端、Python、盒里 Node 的密码学与两个办公程序的测试要配它；工作站回归与预览站默认的包就是它（改前的脚本是 `regress.sh.bak-sc2b`、`preview.sh.bak-sc2b`），
-  本机的 `demo/apps` 也要是这个包的。环境的停止检查要求未推的提交都推上去，所以没过门槛的提交也会先在开发分支上，`main` 只快进到过了门槛的那个提交。
+- **程序包是 `w10/apps-sc3a-spawn.tgz`**（12-05 起：`apps-sc2d-onebin.tgz` 里那 11 个程序换成 sc3 重编的；sc2d 是 v0.8.0 的 `apps-sc2b.tgz`
+  换上合一的两个办公程序、去掉两个独立的 CLI；`third-party-programs.md` 两节“候选包”；v0.8.0 发出的是 `apps-sc2b.tgz` 加发版回归编出的
+  `node.jsexe`、`node-amaro.js`）：仓库里终端、Python、盒里 Node 的密码学与两个办公程序的测试要配它；工作站回归与预览站默认的包就是它
+  （改前的脚本是 `regress.sh.bak-sc2d`、`preview.sh.bak-sc2d`），本机的 `demo/apps` 也要是这个包的。环境的停止检查要求未推的提交都推上去，所以没过门槛的提交也会先在开发分支上，`main` 只快进到过了门槛的那个提交。
 - **门槛的近况**：v0.7.0 之后每一批的门槛、败的归类与根因都在 `docs/testing.md`（门槛表 `46b1125` 起的各行、偶发清单 11-30 与 12-01 的条目、“失败的归类”），逐批的经过见 `10ce817f` 上本节的旧版。
   最近四轮都是整套（`full`），六道拦截道第一遍全过：`d005a88d`、`5f9bdc83`、`034b91a1` 与发版回归 `366d3dcc`；WebKit 记录道后两轮都是 429 过、3 败、23 跳过，败的三条登记在第 9 节。
   发版之后的 `875d9e33`（开发依赖）按改动跑了五道的全部文件，第一遍全过（`w56-875d9e33-1201-182816`）。
   11-30 18:07 重启过 WSL（第 6 节），机器快了约四分之一：此后各轮的用时不要和 11-21 到 11-30 之间的直接比。
-- **演示站**：线上跑的是 `75edbdd` 的构建（npm data、CPython proc 两道合入后；程序包 `apps-sc2d-onebin.tgz`），
-  12-05 11:25 换的（11:03 先换过一次 `dab7f33`）：预览站自检、浏览器检查全过，替换后的验证两遍 `verify: ok`。预览站 current＝`site-75edbdd`、
-  previous＝`site-dab7f33`；回退位 `demo-src-prev` 是 `dab7f33` 的构建；`demo-src-v030` 任何时候都不动。
-  `preview.sh` 默认的程序包是 `apps-sc2d-onebin.tgz`（改前的脚本 `preview.sh.bak-sc2b`、`.bak-sc2a`、`.bak-sc1j`）。此后每批改了代码的提交进主干，照第 6 节跟着换，
+- **演示站**：线上跑的是 `42d15db` 的构建（posix_spawn 三段合入后；程序包 `apps-sc3a-spawn.tgz`），12-05 18:39 换的：
+  预览站自检、浏览器检查全过，替换后的验证两遍 `verify: ok`。预览站 current＝`site-42d15db`、previous＝`site-75edbdd`；
+  回退位 `demo-src-prev` 是 `75edbdd` 的构建；`demo-src-v030` 任何时候都不动。
+  `preview.sh` 默认的程序包是 `apps-sc3a-spawn.tgz`（改前的脚本 `preview.sh.bak-sc2d`、`.bak-sc2b` 等）。此后每批改了代码的提交进主干，照第 6 节跟着换，
   **12-05 05:24 用户定：预览站全过就直接换线上，不再先问**（换完在回话里说一声）。
 - **授权**：工作站的 ssh 授权是按会话给的，接手的会话要请用户重新授权（经用户配的 SSH 连接器申请：给用户授权页的链接，
   批了才能用，一次一天；到期时间记在 `AGENTS.md`“项目记忆”的环境一条）；用户的 Windows 主机（发版用）每次单独授权。

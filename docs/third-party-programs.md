@@ -890,7 +890,7 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 
 ### 候选包 `apps-sc2d-onebin.tgz`：办公程序合一与 Unix 套接字控制通道（未随版本发出）
 
-工作站 `w10/apps-sc2d-onebin.tgz`（从 `w59-onebin/out/` 原样拷来，12-05 起工作站回归与预览站默认用它；162,337,207 字节，sha256 `718b221d9158264e8b40242b1c3cb8cf7f416dc4b2670707db95be2182ed9c28`，142 个文件，`.files.txt` 与 `.sha256` 在旁边；返工前版本 `apps-sc2c-onebin.tgz` 原样保留）= `w10/apps-sc2b.tgz`（176,409,829 字节，144 个文件）换下 `wordcraft.wasm`、`gridcraft.wasm` 并移除独立的 `wordcraft-cli.wasm`、`gridcraft-cli.wasm`，其余 140 个文件逐字节相同，整包减少 14,072,622 字节（-7.98%）。打法同前：先用 `tar -xzpf` 解开 `w10/apps-sc2b.tgz`，以 `tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n` 重打并逐字节复现原包（sha256 `020d34b024dc5f052548c24e41d951569cacbdf84463b2733b15f386513db3b7`），再替换两文件、删两 CLI 文件并连打两次 `cmp` 逐字节一致。
+工作站 `w10/apps-sc2d-onebin.tgz`（从 `w59-onebin/out/` 原样拷来，12-05 白天是工作站回归与预览站的默认，当晚换成下节的 `apps-sc3a-spawn.tgz`；162,337,207 字节，sha256 `718b221d9158264e8b40242b1c3cb8cf7f416dc4b2670707db95be2182ed9c28`，142 个文件，`.files.txt` 与 `.sha256` 在旁边；返工前版本 `apps-sc2c-onebin.tgz` 原样保留）= `w10/apps-sc2b.tgz`（176,409,829 字节，144 个文件）换下 `wordcraft.wasm`、`gridcraft.wasm` 并移除独立的 `wordcraft-cli.wasm`、`gridcraft-cli.wasm`，其余 140 个文件逐字节相同，整包减少 14,072,622 字节（-7.98%）。打法同前：先用 `tar -xzpf` 解开 `w10/apps-sc2b.tgz`，以 `tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n` 重打并逐字节复现原包（sha256 `020d34b024dc5f052548c24e41d951569cacbdf84463b2733b15f386513db3b7`），再替换两文件、删两 CLI 文件并连打两次 `cmp` 逐字节一致。
 
 | 文件 | 变更 | 字节（之前 → 之后） | `gzip -6`（之前 → 之后） | sha256（之前 → 之后） |
 | --- | --- | ---: | ---: | --- |
