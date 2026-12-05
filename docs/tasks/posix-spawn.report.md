@@ -537,3 +537,185 @@ fd.wasm (-O):               signal poll at 4629 loops (3286446 -> 2889337 bytes,
 
 日志：`out/bench-node.log`、`out/bench-node-2.log`、`out/bench-chromium.log`、`out/q4-and-std-verify.log`、`out/rg.crates.txt`、`out/fd.crates.txt`、`out/SHA256SUMS`。
 
+---
+
+## 第 3 段（工作站）
+
+分支 `task/posix-spawn-3`（基于 `09dedad8`），在工作站目录 `~/h5box-toolchain/w66-posix-spawn-3/` 完成。未改动 `src/` 与两份补丁，未覆盖或删除已有镜像及 `w10/` 里已有程序包，未改回归与预览站默认包；所有多核构建、重编与回归均经 `w11-regress/with-lock.mjs` 排队并限定 `0-15` 核（开工及每次大构建前检查磁盘余量均在 44–48 GB，高于 15 GB 下限）。
+
+### 1. 工具链镜像：`h5box-toolchain:sc3` 与 `h5box-toolchain-rust:sc3`
+
+| 镜像标签 | 镜像 ID（sha256） | 大小（字节） | 构建耗时 | 关键核对 |
+| --- | --- | ---: | ---: | --- |
+| `h5box-toolchain:sc3` | `81c2b765023d0c586f3dbdabab408056e44ac9fc1e8b19298a0361dbf4e49939` | 1,697,271,311（1.7 GB） | 425 s（含等锁） | `/opt` 3,332 项与 `sc2` 比仅 `wali/sysroot/lib/libc.a` 不同 |
+| `h5box-toolchain-rust:sc3` | `2c85d7ea09ee15f032c5823a56074d578d0e94913fb6db39a10159896f3bb4c5` | 2,605,138,404（2.61 GB） | 40 s | `/opt` 7,242 项与 `-rust:sc1` 比仅 3 个文件不同（下述） |
+
+#### 1.1 `h5box-toolchain:sc3` 核对
+
+- **构建命令**：`H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:sc3 ./tools/toolchain/build-image.sh --cpuset-cpus 0-15`（LLVM、UAPI 阶段命中缓存）。
+- **`/opt` 逐项对比 `sc2`（3,332 项，含普通文件 sha256 与符号链接目标）**：仅 1 处不同：
+  - `wali/sysroot/lib/libc.a`：`ad7463d04e2eb0bcd71198806c2621d424b4a125a7bdbc76b64ccc6059800d93`（1,613,274 B）→ `6747f8cb86799bd5f43770baf5f6a94d5e7271f71c76407411cdab9aafa603da`（1,610,906 B）。
+  - 四份 libc++/libc++abi/libunwind（`lib/`、`lib/pic/`、`lib/eh/`、`lib/pic/eh/`）及全部头文件与工具逐字节相同。
+  - 宿主 `dpkg` 清单仅 `libexpat1`、`libexpat1-dev` 随 Ubuntu 安全源更新从 `2.6.1-2ubuntu0.7` 升至 `2.6.1-2ubuntu0.8`（仅宿主构建辅助库，不进目标产物）。
+- **`llvm-nm -A /opt/wali/sysroot/lib/libc.a` 符号核对**（筛选 `SYS_fork|h5box_spawn`）：
+  ```text
+  /opt/wali/sysroot/lib/libc.a:_Fork.o:          U __syscall_SYS_fork
+  /opt/wali/sysroot/lib/libc.a:posix_spawn.o:    U __h5box_spawn
+  /opt/wali/sysroot/lib/libc.a:vfork.o:          U __syscall_SYS_fork
+  ```
+- **`tests/programs/musl/spawn.c` 重编对照**：在 `sc3` 上 `wali-cc -O2` 编出 55,888 B，经 `prepare-wasm -O` 输出 59,280 B（sha256 `d2d479fe33a09fdfdce8da0920c9c7a1a1707321943bdd5f47cc598ea66dd4f2`），与分支上的 `tests/programs/bin/musl-spawn.wasm` **逐字节相同**（无需替换）。
+- **`tests/programs/musl/hello.c` 对照**：`sc2` 与 `sc3` 以相同输出文件名 `hello.wasm` 编译，均 54,866 B，sha256 均为 `e619b494ca32afb00b54fa3d83429209eec2f344a748a68aa68cdecfbf2bd626`（逐字节相同）。
+
+#### 1.2 `h5box-toolchain-rust:sc3` 核对
+
+- **构建命令**：`docker build --cpuset-cpus 0-15 --build-arg BASE=h5box-toolchain:sc3 -t h5box-toolchain-rust:sc3 tools/toolchain/rust`。
+- **`/opt` 逐项对比 `-rust:sc1`（7,242 项，含普通文件 sha256 与符号链接目标）**：仅 3 个文件不同：
+  1. `rust/lib/rustlib/src/rust/library/std/src/sys/process/unix/unix.rs`：`15e4fb4a…` → `2864c1db…`（打了 `rust-std-wali-spawn.patch`）。
+  2. `wali/sysroot/include/sys/uio.h`：`e2e1a669…` → `41721e79…`（承自 `sc2` 的 `wali-musl-pidfd-preadv2.patch`：`-rust:sc1` 基于 `sc1`，未出过 `-rust:sc2`）。
+  3. `wali/sysroot/lib/libc.a`：`3f7e35e9…` → `6747f8cb…`（承自 `sc2` 的 pidfd/preadv2 与 `sc3` 的 posix_spawn；`self-contained/libc.a` 符号链接路径不变，指向此文件）。
+  - 其余 7,239 项（含两份 `libunwind.a` 与 `wasm32-wali-linux-musl-side/target.json`）均逐字节相同。
+- **`tools/toolchain/check-dl.py`**：在 `h5box-toolchain-rust:sc3` 上全项通过（13 项 `ok`、7 项 `default ... unchanged`、0 项 `FAIL`）。
+
+---
+
+### 2. 重链 11 个程序
+
+8 个 C 程序在 `h5box-toolchain:sc3` 上用分支的 `tools/toolchain/build-*.sh` 构建（`build-ncurses.sh` 设 `JOBS=1` 避开上游 `ncurses-6.6-native` 并行构建 `curses.h` 竞态，其余 `JOBS=16`）；3 个 Rust 程序在 `h5box-toolchain-rust:sc3` 上用 `tools/toolchain/rust/build-{ripgrep,fd,wl-clipboard}.sh` 构建（`RUST_SRC` 放于仓库 `.git` 之外，避免 `rg` 的 `build.rs` 探测外层 `.git` 在版本串附带 `(rev 09dedad857)`）。全部 11 个上游源码包 sha256 与脚本钉定值一致，版本与 `apps-sc2d-onebin.tgz` 完全一致；3 份 Rust `crates.txt` 与之前逐行相同。
+
+#### 2.1 体积、摘要与预处理耗时（改前为 `apps-sc2d-onebin.tgz` 及同机核对过的原链接产物）
+
+注：除 `sqlite3`（未在工作站保留 `w5` 原链接产物，表中引 `docs/toolchain.md` 记数）外，其余 10 个改前原链接产物均在同机经 `prepare-wasm -O` 复核并产出与 `apps-sc2d-onebin.tgz` 逐字节相同的 sha256；全部 11 个新链接产物经 `prepare-wasm --no-signal-poll` 均打印 **`no fork/setjmp imports`**。
+
+| 程序 | 上游版本（盒内输出一致） | 改前链接（B / sha256） | 改前预处理后（B / sha256） | 改前 `gzip -n -9` | 改前 `-O` 耗时 | 改后链接（B / sha256） | 改后预处理后（B / sha256） | 改后 `gzip -n -9` | 改后 `-O` 耗时 | 预处理差 / gz9 差 |
+| --- | --- | --- | --- | ---: | ---: | --- | --- | ---: | ---: | --- |
+| `rg` | `ripgrep 15.2.0`（链 PCRE2 10.49，绑定报 10.45） | 4,383,200 `3be34c08…` | 5,492,242 `f28c37b8…` | 1,712,853 | 93,853 ms | 4,371,745 `947d18b5…` | 3,914,302 `7b061fdd…` | 1,254,558 | 1,182 ms（79.4×） | -1,577,940 (-28.7%) / -458,295 (-26.8%) |
+| `fd` | `fd 10.5.2` | 3,295,464 `752bf1a1…` | 4,137,395 `e8ea77b7…` | 1,312,701 | 50,770 ms | 3,285,782 `d0d31b26…` | 2,888,755 `a4a557c4…` | 972,719 | 841 ms（60.4×） | -1,248,640 (-30.2%) / -339,982 (-25.9%) |
+| `wl-paste` | `wl-paste 0.9.4` | 1,489,638 `c3726ec3…` | 1,679,383 `e5be1758…` | 559,469 | 26,539 ms | 1,455,921 `3047592d…` | 1,129,579 `1d9c0dce…` | 380,812 | 432 ms（61.4×） | -549,804 (-32.7%) / -178,657 (-31.9%) |
+| `sqlite3` | `3.54.1`（+linenoise `a473823`） | 2,248,768（文档记） | 3,555,670 `ae5500d2…` | 1,207,956 | ~45 s（文档记） | 2,259,481 `cfe90cef…` | 2,167,629 `83b4b130…` | 818,139 | 902 ms | -1,388,041 (-39.0%) / -389,817 (-32.3%) |
+| `make` | `GNU Make 4.4.1` | 299,912 `bc05894f…` | 435,395 `f42ce9f7…` | 153,973 | 7,171 ms | 301,476 `f322a023…` | 286,862 `3eeac256…` | 113,272 | 173 ms（41.5×） | -148,533 (-34.1%) / -40,701 (-26.4%) |
+| `zip` | `Zip 3.0`（Debian 3.0-16） | 266,319 `add3debd…` | 351,833 `7f3d82d4…` | 126,627 | 5,553 ms | 267,115 `ccfe93c0…` | 249,083 `435d620a…` | 96,585 | 124 ms（44.8×） | -102,750 (-29.2%) / -30,042 (-23.7%) |
+| `sed` | `GNU sed 4.10` | 300,833 `81f56982…` | 346,347 `e117d719…` | 116,905 | 3,845 ms | 301,609 `cbd08cb4…` | 294,761 `628baca5…` | 92,448 | 144 ms（26.7×） | -51,586 (-14.9%) / -24,457 (-20.9%) |
+| `patch` | `GNU patch 2.8.1` | 223,728 `64526b10…` | 286,304 `4b173d3a…` | 105,657 | 4,219 ms | 225,962 `777fa68d…` | 209,888 `dab42282…` | 84,143 | 118 ms（35.8×） | -76,416 (-26.7%) / -21,514 (-20.4%) |
+| `tput` | `ncurses 6.6.20251230` | 121,012 `d2c1f92b…` | 144,638 `e963c026…` | 56,484 | 1,897 ms | 121,814 `a1e75a0b…` | 114,956 `54fea52c…` | 47,242 | 77 ms（24.6×） | -29,682 (-20.5%) / -9,242 (-16.4%) |
+| `xz` | `XZ Utils 5.8.4` | 297,412 `362a14cf…` | 377,818 `0665fa86…` | 143,247 | 3,875 ms | 302,783 `a48c1c94…` | 282,551 `672154ac…` | 117,539 | 141 ms（27.5×） | -95,267 (-25.2%) / -25,708 (-17.9%) |
+| `pgrep` | `procps-ng 4.0.7` | 219,247 `685a4cc5…` | 254,064 `53454897…` | 90,444 | 3,099 ms | 321,740 `616c6494…` | 309,105 `94795304…` | 77,090 | 120 ms（25.8×） | +55,041 (+21.7%)* / -13,354 (-14.8%) |
+| **合计** | — | — | **17,061,089** | **5,586,316** | — | **12,715,428** | **11,847,471** | **4,054,547** | **4,254 ms** | **-5,213,618 (-30.56%) / -1,531,769 (-27.42%)** |
+
+\* `pgrep` 未压缩体积增大 55 KB（`CODE` 段由 209,566 降至 172,770 B，`-17.6%`；`DATA` 段由 31,345 增至 131,368 B，`+100 KB`；`gzip -n -9` 缩小 13.4 KB）：实核 `llvm-nm` 与 `strings`，`w10` 镜像尚无 `dlopen`，升级到 `sc3`（含 `w12`+ `wali-musl-dlopen.patch`）后 `procps-ng` 的 `numa_init` 链接进 `dlopen("libnuma.so.1")`，带入 `h5box_dl.o` 的 95,264 字节全零 `__h5box_dl_registry`；因不再过 Asyncify，`prepare-wasm -O` 跳过 `mod.optimize()`（含 `memory-packing`），全零段未在未压缩文件里剔除，但压缩后仅占约百字节。
+
+完整预处理后 sha256（见 `w66-posix-spawn-3/out/SHA256SUMS` 与 `w10/apps-sc3a-spawn.files.txt`）：
+- `rg.wasm`: `7b061fdd6b859a669095e01200535aa6b28b8576403dab1dec56839028149b5c`
+- `fd.wasm`: `a4a557c4d8f37f439d4f4c5c48e0b764b3a3ab134a18a6b43d2bacdf15a43dcf`
+- `wl-paste.wasm`: `1d9c0dce63f86381d69cf3563942a88af5b277731967f1ed74b47d3ddcb54a48`
+- `sqlite3.wasm`: `83b4b130edccdc169da7e56671059a5f2cebecdd6895e3bdd43a8f120cb98030`
+- `make.wasm`: `3eeac25625523a3a96e8aa795f0d37f0a5fa0fc7ba4c11155f3cadbd52dc0c4d`
+- `zip.wasm`: `435d620aa42e144e2d931bd5592266d74cd44d811a5abf09d5b215753bcc39df`
+- `sed.wasm`: `628baca5203bec25c4fdb10aac37444ae6b3b662b2b9fe3bdba82b47cd4453c3`
+- `patch.wasm`: `dab422828dd918303538a2f07a0ba4ed79bc9fbb2dc41622900cb137be82dc1f`
+- `tput.wasm`: `54fea52cd819a847fcbe1812562b8bf157bc9bf39ab82e309c62acb13f5424b8`
+- `xz.wasm`: `672154ac796f8b489dbe7e452ce1065f1a447f287fbca2cd93007bbc00aa9fbb`
+- `pgrep.wasm`: `94795304e7bd08ffb78a0a266f40dbcd877522dadcdf0077bae6cc19e511b11b`
+
+#### 2.2 导入表（`WebAssembly.Module.imports`）改前改后逐条差
+
+全部 11 个程序改后均无 `wali.SYS_fork`，`asyncify_start_unwind` 导出均由 `true` 变为 `false`。
+
+| 程序 | 导入数（改前 → 改后） | 减少的导入 | 新增的导入 |
+| --- | :---: | --- | --- |
+| `rg.wasm` | 158 → 158 | `wali.SYS_fork`, `wali.SYS_h5box_sem_post`, `wali.SYS_h5box_sem_wait` | `wali.SYS_h5box_spawn`, `wali.SYS_pidfd_open`, `wali.SYS_pidfd_send_signal` |
+| `fd.wasm` | 158 → 160 | `wali.SYS_fork` | `wali.SYS_h5box_spawn`, `wali.SYS_pidfd_open`, `wali.SYS_pidfd_send_signal` |
+| `wl-paste.wasm` | 157 → 157 | `wali.SYS_fork`, `wali.SYS_h5box_sem_post`, `wali.SYS_h5box_sem_wait` | `wali.SYS_h5box_spawn`, `wali.SYS_pidfd_open`, `wali.SYS_pidfd_send_signal` |
+| `sqlite3.wasm` | 80 → 74 | `wali.SYS_dup2`, `wali.SYS_dup`, `wali.SYS_execve`, `wali.SYS_fchdir`, `wali.SYS_fork`, `wali.SYS_getgid`, `wali.SYS_setgid`, `wali.SYS_setpgid`, `wali.SYS_setsid`, `wali.SYS_setuid` | `wali.SYS_clock_nanosleep`, `wali.SYS_getrlimit`, `wali.SYS_h5box_spawn`, `wali.SYS_prlimit64` |
+| `make.wasm` | 73 → 66 | `wali.SYS_dup2`, `wali.SYS_fchdir`, `wali.SYS_fork`, `wali.SYS_gettid`, `wali.SYS_setgid`, `wali.SYS_setpgid`, `wali.SYS_setsid`, `wali.SYS_setuid` | `wali.SYS_h5box_spawn` |
+| `zip.wasm` | 62 → 48 | `wali.SYS_chdir`, `wali.SYS_dup2`, `wali.SYS_dup`, `wali.SYS_execve`, `wali.SYS_fchdir`, `wali.SYS_fork`, `wali.SYS_getgid`, `wali.SYS_gettid`, `wali.SYS_getuid`, `wali.SYS_setgid`, `wali.SYS_setpgid`, `wali.SYS_setsid`, `wali.SYS_setuid`, `wali.SYS_tkill`, `wali.SYS_write` | `wali.SYS_h5box_spawn` |
+| `sed.wasm` | 59 → 47 | `wali.SYS_chdir`, `wali.SYS_dup2`, `wali.SYS_dup`, `wali.SYS_execve`, `wali.SYS_fchdir`, `wali.SYS_fork`, `wali.SYS_getgid`, `wali.SYS_gettid`, `wali.SYS_getuid`, `wali.SYS_setgid`, `wali.SYS_setpgid`, `wali.SYS_setsid`, `wali.SYS_setuid`, `wali.SYS_write` | `wali.SYS_h5box_spawn`, `wali.SYS_lstat` |
+| `patch.wasm` | 156 → 159 | `wali.SYS_fork` | `wali.SYS_h5box_spawn`, `wali.SYS_pidfd_open`, `wali.SYS_pidfd_send_signal`, `wali.SYS_set_robust_list` |
+| `tput.wasm` | 55 → 42 | `wali.SYS_chdir`, `wali.SYS_dup2`, `wali.SYS_dup`, `wali.SYS_execve`, `wali.SYS_fchdir`, `wali.SYS_fork`, `wali.SYS_getgid`, `wali.SYS_gettid`, `wali.SYS_getuid`, `wali.SYS_pipe2`, `wali.SYS_pipe`, `wali.SYS_setgid`, `wali.SYS_setpgid`, `wali.SYS_setsid`, `wali.SYS_setuid`, `wali.SYS_tkill` | `wali.SYS_getrlimit`, `wali.SYS_h5box_spawn`, `wali.SYS_prlimit64` |
+| `xz.wasm` | 156 → 157 | `wali.SYS_fork` | `wali.SYS_pidfd_open`, `wali.SYS_pidfd_send_signal` |
+| `pgrep.wasm` | 153 → 159 | `wali.SYS_fork` | `wali.SYS_pidfd_open`, `wali.SYS_pidfd_send_signal`, `wali.SYS_set_robust_list`, `wali.h5box_dlclose`, `wali.h5box_dlerror`, `wali.h5box_dlopen`, `wali.h5box_dlsym` |
+
+注：`SYS_pidfd_open`/`SYS_pidfd_send_signal` 出自 `sc2` 的 `syscall()` 补丁（链入 `syscall()` 的程序自动带上）；`make`/`zip`/`sed`/`tput`/`sqlite3` 大量减少 `dup2`/`setsid`/`setpgid`/`setuid`/`setgid` 等是旧 musl `posix_spawn.c` 子进程逻辑移除所致；`pgrep` 的 `h5box_dl*` 为 `procps-ng` `numa_init` 探测 `libnuma.so.1` 所致。
+
+#### 2.3 同脚本伴随文件对照（均未换入包）
+
+| 文件 | 来源脚本 | 底包字节 / sha256 | `sc3` 新编预处理后字节 / sha256 | 是否相同 | 说明 |
+| --- | --- | --- | --- | :---: | --- |
+| `wl-copy.wasm` | `build-wl-clipboard.sh` | 1,598,776 `a001a950…` | 1,588,651 `0f443f01…` | 不同 | 直接调 `libc::fork`，仍过 Asyncify；因 `sc3` libc 与 std 补丁微变 |
+| `unzip.wasm` | `build-infozip.sh` | 371,400 `c02914e8…` | 376,107 `57112b05…` | 不同 | `w10` → `sc3` libc 变化（自 `w12` 起 `long double` printf 等） |
+| `terminfo.tar.gz` | `build-ncurses.sh` | 6,563 `52e50c51…` | 6,563 `52e50c51…` | **逐字节相同** | 宿主 `tic` 产物不受目标 libc 影响 |
+| `ps.wasm` | `build-procps.sh` | 260,667 `39108b70…` | 359,720 `068b28fb…` | 不同 | 同 `pgrep`：`sc3` 提供 `dlopen` 后链入 `h5box_dl.o` 登记表 |
+| `free.wasm` | `build-procps.sh` | 80,569 `32aa9ec1…` | 76,058 `2d67d2de…` | 不同 | `w10` → `sc3` libc 变化（且去除 `w10` compiler-rt 调试信息） |
+| `uptime.wasm` | `build-procps.sh` | 137,694 `746ee422…` | 237,263 `0587ee47…` | 不同 | 同 `pgrep`/`ps`：链入 `h5box_dl.o` 登记表 |
+
+#### 2.4 盒内冒烟验证（与底包逐字对照）
+
+全部 11 个版本命令与 12 项子进程/功能冒烟在 Node 宿主盒内（`demo/rootfs.h5img` 覆盖 `/usr/bin/<程序>`）对底包与新编程序各跑一遍，**输出与退出码逐字节一致、内核零告警**（`wl-paste` 另在集成与浏览器显示步骤验证）：
+
+| 项 | 盒内命令 | 退出码与输出（改前、改后完全一致） |
+| --- | --- | --- |
+| `rg --pre` | `rg --pre /tmp/smoke/pre.sh --no-heading --sort path NEEDLE_PRE a.txt b.txt` | `rc=0`: `a.txt:beta NEEDLE_PRE` / `b.txt:epsilon NEEDLE_PRE` |
+| `rg -z` | `rg -z --no-heading needle c.txt.gz` | `rc=0`: `hello compressed needle` |
+| `fd -x` | `fd -e txt -j1 -x sh -c 'echo "ITEM:$1"' _ {} \| sort` | `rc=0`: `ITEM:./a.txt` / `ITEM:./b.txt` |
+| `fd -X` | `fd -e txt -X sh -c 'for x in "$@"; do echo "BATCH:$x"; done' _ {} \| sort` | `rc=0`: `BATCH:./a.txt` / `BATCH:./b.txt` |
+| `sqlite3` | `sqlite3 :memory: ".shell echo FROM_SHELL" ".system echo FROM_SYSTEM" "SELECT 6*7;"` | `rc=0`: `FROM_SHELL` / `FROM_SYSTEM` / `42` |
+| `make` | `make -C /tmp/smoke/mk`（含 `$(shell echo MAKE_SHELL_OK)` 与两条 recipe） | `rc=0`: `RECIPE:MAKE_SHELL_OK` / `RECIPE_SUB_OK` |
+| `zip -T` | `zip -q -T test.zip hello.txt && unzip -p test.zip hello.txt` | `rc=0`: `ZIP_RC=0` / `zip payload 123` |
+| `sed` | `printf 'echo SED_CMD_E\n' \| sed 'e'` 与 `printf 'echo SED_SUBST_E\n' \| sed 's/.*/&/e'` | `rc=0`: `SED_CMD_E` / `SED_SUBST_E` |
+| `patch` | `patch -s orig.txt < change.diff && cat orig.txt` | `rc=0`: `line1` / `line2_patched` / `line3` |
+| `tput` | PTY 下 `tput -T xterm-256color init`、`tput -T xterm-256color reset`、`cols` | `rc=0`: `rc_init=0 rc_reset=0 cols=80 init=1b5b21701b5b3f333b346c1b5b346c1b3e1b5b3f36396c reset=1b631b5d313034071b5b21701b5b3f333b346c1b5b346c1b3e1b5b3f36396c` |
+| `xz` | `xz -c xz.in > xz.in.xz && xz -dc xz.in.xz > xz.out && cmp xz.in xz.out` | `rc=0`: `XZ_ROUNDTRIP_OK` / `The quick brown fox jumps over the lazy dog 0123456789` |
+| `pgrep -l` | `/usr/bin/sleep 5 & pgrep -l sleep` | `rc=0`: `<PID> sleep` |
+| `wl-paste` | `display-data-control.test.ts` 与浏览器 `99-display-data-control.mjs` | 集成 3/0、Chromium 2/0、Firefox 2/0 全通过 |
+
+---
+
+### 3. 新程序包 `w10/apps-sc3a-spawn.tgz`
+
+- **路径**：`~/h5box-toolchain/w10/apps-sc3a-spawn.tgz`（同目录 `apps-sc3a-spawn.files.txt`、`apps-sc3a-spawn.sha256`）。
+- **大小**：`160,791,464` 字节（底包 `apps-sc2d-onebin.tgz` 为 `162,337,207` 字节，净减少 **1,545,743 字节 / -0.95%**）。
+- **sha256**：`dc95a5e21dc09d8505c45d5e8290cb1315c9aabbb7b4a3a97144716fedced6b9`。
+- **可复现与差异核对**：
+  1. 用 `tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n` 重打底包 `apps-sc2d-onebin.tgz`，sha256 `718b221d9158264e8b40242b1c3cb8cf7f416dc4b2670707db95be2182ed9c28`，与原包逐字节相同（`cmp` 退出 0）。
+  2. 以 `0644` 替换 11 个 `.wasm` 后连打两遍，`cmp` 逐字节相同；解包后共 142 个文件，与底包 `.files.txt` 比对恰差这 11 个文件，其余 131 个逐字节相同；外层文本文件 0 个 CR。
+
+---
+
+### 4. 回归与底包对照
+
+- **主回归**（`H5BOX_APPS=../w10/apps-sc3a-spawn.tgz`，计划 `npm run regress -- --plan --json --since win/main` 覆盖第 1、2 段全部改动；结果目录 `w11-regress/results/w66-sc3a-1205-174549`）：
+
+| 道 | passed | failed | skipped | groups skipped | 用时 | 结论 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `typecheck` | 1 | 0 | 0 | 0 | 1.7 s | ok |
+| `unit` | 925 | 0 | 0 | 0 | 20 s | ok |
+| `integration` | 1,566 | 0 | 3 | 1 | 548 s | ok |
+| `e2e:chromium`（Chromium 153.0.8010.12） | 530 | 1 | 2 | 0 | 579 s | FAILED（1 条既有，下核） |
+| `e2e:firefox`（Firefox 155.0） | 469 | 0 | 57 | 0 | 396 s | ok |
+
+- 关键相关文件全过：集成 `rust.test.ts` 17/0、`userland.test.ts` 41/0、`display-data-control.test.ts` 3/0、`musl.test.ts` 6/0、`posix-spawn.test.ts` 23/0、`nodejs-sqlite.test.ts` 8/0；Chromium 与 Firefox 各自的 `46-userland.mjs` 2/0、`77-rust.mjs` 2/0、`99-display-data-control.mjs` 2/0、`61-node-sqlite.mjs` 1/0、`99-display-wordcraft.mjs` 6/0、`99-display-gridcraft.mjs` 5/0。
+- **失败对照**（唯一失败为 `e2e:chromium` 的 `99-display-pywebview.mjs`: `pywebview desktop app end-to-end (cross-site frame mode)`，报错 `Error: frame: window closed: timed out (last=false)`）：
+  - 在同一棵树（`09dedad8`）上以同一单步骤计划分别跑底包与新包：
+    - 底包 `apps-sc2d-onebin.tgz`（`w11-regress/results/w66-pyw-1205-175816`）：`e2e:chromium` 6 passed / 1 failed / 33 skipped，**完全相同的报错**；
+    - 新包 `apps-sc3a-spawn.tgz`（`w11-regress/results/w66-pyw-1205-175909`）：`e2e:chromium` 6 passed / 1 failed / 33 skipped，**完全相同的报错**。
+  - 确认系既有问题（同 `third-party-programs.md` 中 `apps-sc2d-onebin.tgz` 回归记录），非新包引入。
+
+---
+
+### 5. 没做成的、拿不准的与注意事项
+
+- `sqlite3.wasm` 未在工作站找到 `w5` 时期的未预处理原链接产物，其改前链接体积与预处理耗时沿用 `docs/toolchain.md` 既有记录（改前预处理后体积、gzip 与 sha256 均由 `apps-sc2d-onebin.tgz` 实测）；其余 10 个程序均已用原链接产物在同机复核。
+- `pgrep.wasm` 因 `sc3` 提供 `dlopen` 链入 `h5box_dl.o` 全零登记表且不再过 Asyncify 时 `prepare-wasm -O` 跳过 `memory-packing`，未压缩体积比 `w10` 大 55 KB（代码段小 36.8 KB，gzip -9 小 13.4 KB）；按任务书“不改 `src/`、用分支现有脚本”未另作裁剪。
+- `build-ncurses.sh` 的宿主 `tic` 构建在 `JOBS=16` 时偶现上游 `curses.h` 并行生成竞态，本次构建传 `JOBS=1` 绕过，未修改 `build-ncurses.sh` 构建逻辑。
+- `tools/release/` 未改（按分工留待发版时更新 `components.tsv` 与模板）；回归与预览站默认程序包未换。
+
+---
+
+### 6. 工作站交付产物与日志
+
+留在 `~/h5box-toolchain/w66-posix-spawn-3/out/`（附 `SHA256SUMS`，临时构建目录与 `w11-regress/upload/` 临时文件均已清理）：
+- `out/prepared/`：11 个预处理后的 `.wasm`（与 `w10/apps-sc3a-spawn.tgz` 逐字节一致）
+- `out/crates/`：`rg.crates.txt`、`fd.crates.txt`、`wl-clipboard.crates.txt`
+- `out/apps-sc3a-spawn.files.txt`、`out/apps-sc3a-spawn.sha256`、`out/SHA256SUMS`
+- 日志：`out/build-sc3-c.log`、`out/build-sc3-rust.log`、`out/build-11-programs.log`、`out/rebuild-rust-clean.log`、`out/build-package.log`、`out/baseline-stats.txt`、`out/baseline-smoke.json`、`out/new-smoke.json`、`out/compare-11.log`、`out/base-prepare-bench.log`、`out/regress-sc3a.log`、`out/regress-pywebview-cmp.log`、`out/regress-pywebview-cmp2.log`
+- 新包位于 `~/h5box-toolchain/w10/apps-sc3a-spawn.{tgz,files.txt,sha256}`。
+
