@@ -16,8 +16,9 @@
 //
 // Each tick also enforces RLIMIT_CPU, as Linux does: SIGXCPU at the soft
 // limit and every second after it (the soft limit moves up a second each
-// time), SIGKILL at the hard limit; and the CPU limit of each group
-// (limits.ts), whose processes are all killed. docs/limits.md has the details.
+// time), SIGKILL at the hard limit; the CPU limit of each group (limits.ts),
+// whose processes are all killed; and ITIMER_VIRTUAL and ITIMER_PROF
+// (sys/signal.ts). docs/limits.md has the details.
 
 import * as A from '../shared/abi.ts';
 import { ST_IDLE, ST_REQUEST, ST_RESPONSE, ST_WAITING } from '../shared/channel.ts';
@@ -33,6 +34,15 @@ export const TICK_MS = 10;
  * frozen stopped its threads too.
  */
 const MAX_CHARGE_MS = 2000;
+
+/**
+ * The next deadline of a periodic CPU timer that has expired: a period after the last one, as Linux's
+ * check_cpu_itimer() (not after the tick that saw it, which would lose up to a tick each period); after a
+ * late tick that passed that one too, a period from now rather than a signal every tick until it catches up
+ * (the missed ones could not be told apart: a pending signal does not queue).
+ */
+const nextDeadline = (deadline: number, interval: number, used: number): number =>
+  interval <= 0 ? 0 : deadline + interval > used ? deadline + interval : used + interval;
 
 export interface CpuTimes {
   /** ms */
@@ -119,12 +129,12 @@ export class CpuAccounting {
         const t = this.times(proc);
         const vt = proc.itimerVirtual;
         if (vt.deadline > 0 && t.user >= vt.deadline) {
-          vt.deadline = vt.intervalMs > 0 ? t.user + vt.intervalMs : 0;
+          vt.deadline = nextDeadline(vt.deadline, vt.intervalMs, t.user);
           k.sendSignal(proc, A.SIG.VTALRM);
         }
         const pt = proc.itimerProf;
         if (proc.state === 'running' && pt.deadline > 0 && t.user + t.system >= pt.deadline) {
-          pt.deadline = pt.intervalMs > 0 ? t.user + t.system + pt.intervalMs : 0;
+          pt.deadline = nextDeadline(pt.deadline, pt.intervalMs, t.user + t.system);
           k.sendSignal(proc, A.SIG.PROF);
         }
       }
@@ -146,6 +156,11 @@ export class CpuAccounting {
     task.proc.utime += task.utime;
     task.proc.stime += task.stime;
     task.utime = task.stime = 0;
+  }
+
+  /** Time since the last tick: the next one charges it to the threads that run now (the caller of a call among them). */
+  uncharged(): number {
+    return this.timer !== null ? Math.max(0, performance.now() - this.last) : 0;
   }
 
   times(proc: Process): CpuTimes {
@@ -188,7 +203,7 @@ export class CpuAccounting {
     const proc = task.proc;
     const peak = (p: Process): number => Math.max(p.peakBytes, this.k.limits.memoryOf(p));
     if (who === A.RUSAGE_CHILDREN) return { utime: proc.cutime, stime: proc.cstime, maxrss: proc.childPeakBytes };
-    const since = this.timer !== null ? Math.max(0, performance.now() - this.last) : 0;
+    const since = this.uncharged();
     if (who === A.RUSAGE_THREAD) {
       const utime = (task.cpuRead = Math.max(task.cpuRead, task.utime + since));
       return { utime, stime: task.stime, maxrss: peak(proc) };
@@ -207,7 +222,7 @@ export class CpuAccounting {
     const which = clk & 3;
     if (clk >= 0 || which === 3) return null;
     const id = ~(clk >> 3);
-    const since = this.timer !== null ? Math.max(0, performance.now() - this.last) : 0;
+    const since = this.uncharged();
     if (clk & 4) {
       const target = id === 0 ? task : this.k.tasks.get(id);
       if (!target || target.exited || target.proc !== task.proc) return null;

@@ -36,6 +36,23 @@ describe('signals reach spinning threads', () => {
     for (const m of r.stdout.matchAll(/^(handler|tgkill): .*$/gm)) console.log(`# ${m[0]}`);
   });
 
+  // ITIMER_VIRTUAL and ITIMER_PROF run on the kernel's CPU samples (kernel/acct.ts); tests/programs/itimer.c says why
+  // the checks hold on a loaded machine.
+  it('a CPU-time interval timer never expires before the time asked for (tests/programs/itimer.c)', async () => {
+    const r = await t.exec(['itimer', 'early']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.match(r.stdout, /^early: 40 expiries, none before the time asked for/m);
+    console.log(`# ${r.stdout.trim()}`);
+  });
+
+  it('a periodic CPU-time interval timer runs from its last expiry (tests/programs/itimer.c)', async () => {
+    const r = await t.exec(['itimer', 'period']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.match(r.stdout, /^period: ITIMER_VIRTUAL every 25 ms, \d+ signals/m);
+    assert.match(r.stdout, /^period: ITIMER_PROF every 25 ms, \d+ signals/m);
+    for (const line of r.stdout.trim().split('\n')) console.log(`# ${line}`);
+  });
+
   it('prepare-wasm upgrades a binary prepared before (Asyncify only) in place, once', async () => {
     // The committed musl-hello predates the signal poll: it runs without it
     // (tests/integration/musl.test.ts) and gains it here.

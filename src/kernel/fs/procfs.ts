@@ -469,6 +469,19 @@ export class ProcFs extends SuperBlock {
         else if (h !== A.SIG_DFL) cgt |= 1n << BigInt(sig - 1);
       }
       const who = thread ?? proc.mainTask;
+      // SigQ: the signals pending for the process's real user (all its processes and threads), as Linux counts them,
+      // out of RLIMIT_SIGPENDING; signals do not queue in the box, so each pending one (a bit of a set) counts once.
+      const bits = (v: bigint): number => {
+        let n = 0;
+        for (; v; v &= v - 1n) n++;
+        return n;
+      };
+      let queued = 0;
+      for (const p of k.procs.values()) {
+        if (p.state !== 'running' || p.cred.uid !== c.uid) continue;
+        queued += bits(p.sigpending);
+        for (const t of p.threads.values()) queued += bits(t.sigpending);
+      }
       return (
         `Name:\t${proc.comm}\n` +
         `State:\t${STATE_NAMES[procState(proc)]}\n` +
@@ -477,6 +490,7 @@ export class ProcFs extends SuperBlock {
         `Gid:\t${c.gid}\t${c.egid}\t${c.sgid}\t${c.egid}\n` +
         `VmPeak:\t${peak} kB\nVmSize:\t${kb} kB\nVmHWM:\t${peak} kB\nVmRSS:\t${kb} kB\n` +
         `Threads:\t${Math.max(1, proc.threads.size)}\n` +
+        `SigQ:\t${queued}/${k.limits.rlimit(proc, A.RLIMIT_SIGPENDING).cur}\n` +
         `SigPnd:\t${hex(who?.sigpending ?? 0n)}\n` +
         `ShdPnd:\t${hex(proc.sigpending)}\n` +
         `SigBlk:\t${hex(who?.sigmask ?? 0n)}\n` +

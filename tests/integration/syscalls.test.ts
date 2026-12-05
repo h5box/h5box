@@ -460,6 +460,12 @@ describe('syscall behaviour', () => {
     assert.equal(r.stdout, 'sigign ok\n');
   });
 
+  it('setitimer refuses a timeval Linux refuses (tv_sec < 0, tv_usec outside [0, 999999]) and arms nothing', async () => {
+    const r = await t.exec(['itimer', 'einval']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.match(r.stdout, /^einval: setitimer refuses /m);
+  });
+
   it('setjmp/longjmp', async () => {
     const r = await t.exec(['jmp']);
     assert.equal(r.code, 0, r.stderr + r.stdout);

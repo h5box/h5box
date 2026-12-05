@@ -123,9 +123,11 @@ export function installSignalSyscalls(k: Kernel): void {
     stage();
   };
 
+  // Counted as used: the time since the last tick, which the next one charges to the caller (a deadline from before
+  // it would come up to a tick early; Linux adds a tick for the same reason, set_cpu_itimer()).
   const cpuUsed = (proc: Process, which: number): number => {
     const t = k.acct.times(proc);
-    return which === A.ITIMER_VIRTUAL ? t.user : t.user + t.system;
+    return (which === A.ITIMER_VIRTUAL ? t.user : t.user + t.system) + k.acct.uncharged();
   };
 
   const cpuTimerState = (proc: Process, which: number): KValue => {
@@ -146,12 +148,7 @@ export function installSignalSyscalls(k: Kernel): void {
     const old = cpuTimerState(task.proc, which);
     const t = which === A.ITIMER_VIRTUAL ? task.proc.itimerVirtual : task.proc.itimerProf;
     t.intervalMs = intervalMs;
-    if (valueMs > 0) {
-      t.deadline = cpuUsed(task.proc, which) + valueMs;
-      k.acct.wake();
-    } else {
-      t.deadline = 0;
-    }
+    t.deadline = valueMs > 0 ? cpuUsed(task.proc, which) + valueMs : 0;
     return old;
   };
 

@@ -77,14 +77,17 @@ python3 -m test -j2 --timeout 600 --junit-xml /out/mp_<m>.xml test_multiprocessi
 
 ## 三、本次修复清单（TypeScript 内核）
 
-每类修复单独提交，均附带回归测试（[tests/integration/python-proc.test.ts](../../tests/integration/python-proc.test.ts)）并与原生 Linux 核对语义：
+每类修复单独提交，均附带回归测试（[tests/integration/python-proc.test.ts](../../tests/integration/python-proc.test.ts)，第 3 项另有 [tests/programs/itimer.c](../../tests/programs/itimer.c)）并与原生 Linux 核对语义：
 
 | 序号 | 提交说明 | 涉及文件 | 救回测试 | `pack-dist` 字节变化（相对 `8e319470`） |
 | ---: | --- | --- | --- | ---: |
 | 1 | `feat:支持 ITIMER_VIRTUAL 与 ITIMER_PROF 间隔定时器` | `src/kernel/task.ts`、`src/kernel/sys/signal.ts`、`src/kernel/acct.ts`、`tests/integration/python-proc.test.ts` | **+2**（`test_signal.ItimerTest.{test_itimer_virtual,test_itimer_prof}`，`test_signal` 全过） | `+685 B`（`2,111,994 → 2,112,679`） |
 | 2 | `feat:/proc/<pid>/status 输出 SigPnd/ShdPnd/SigBlk/SigIgn/SigCgt 信号掩码` | `src/kernel/fs/procfs.ts`、`tests/integration/python-proc.test.ts` | **+1**（`test_subprocess.POSIXProcessTestCase.test_restore_signals`，跳过 → 通过） | `+352 B`（`2,112,679 → 2,113,031`） |
+| 3 | 审查后补修：`setitimer` 按 Linux 的 `timeval_valid` 校验（`tv_sec` 为负、`tv_usec` 不在 [0, 999999] 时 `EINVAL`）；CPU 定时器不早到（设定时把距上一节拍的时间算作已用）；周期从上一次到期点往后推（不再每周期丢最多一个节拍）；`status` 补 `SigQ` | `src/runtime/wali/syscalls.ts`、`src/kernel/acct.ts`、`src/kernel/sys/signal.ts`、`src/kernel/fs/procfs.ts`、`tests/programs/itimer.c`、`tests/integration/{syscalls,sigpoll,python-proc}.test.ts` | +0（CPython 用例不涉及；改前 25 ms 周期每 CPU 秒 31 次、Linux 39 次，5 ms 的一次性定时器最早 0.19 ms 就到期） | `+480 B`（本机构建，`2,113,059 → 2,113,539`） |
 
-> **共享内核文件变动提示**：未新增 `kcalls.ts` 编号；仅触及 `src/kernel/task.ts`、`src/kernel/sys/signal.ts`、`src/kernel/acct.ts`、`src/kernel/fs/procfs.ts`，均为局部增量改动，未修改系统调用热路径。两项合计压缩发布包体积仅增 **+1,037 B**（`dist/h5box.js`、`dist/agent.js`、`dist/process.worker.js`、`dist/lite.worker.js` 均为 0 字节变化）。
+> **共享内核文件变动提示**：未新增 `kcalls.ts` 编号；第 1、2 项仅触及 `src/kernel/task.ts`、`src/kernel/sys/signal.ts`、`src/kernel/acct.ts`、`src/kernel/fs/procfs.ts`，第 3 项另改 `src/runtime/wali/syscalls.ts` 的 `SYS_setitimer`（只在这个调用里多两次比较），均为局部增量改动，未修改系统调用热路径。第 1、2 项合计压缩发布包体积仅增 **+1,037 B**（`dist/h5box.js`、`dist/agent.js`、`dist/process.worker.js`、`dist/lite.worker.js` 均为 0 字节变化；第 3 项未压缩的 `kernel.worker.js` +294 B、`process.worker.js` +103 B）。
+>
+> **精度与已知差异**：`ITIMER_VIRTUAL`/`ITIMER_PROF` 由 `acct.ts` 的 10 ms 采样节拍驱动，晚到最多一个节拍（节拍迟到时更晚，单次最多记 2 秒），不早到，周期不漂移；CPU 时间按墙钟记，负载高时按真正用掉的 CPU 看比 Linux 早到。详见 [limits.md](../limits.md)“CPU 时间：采样”。`/proc/<pid>/status` 的 `SigQ` 数的是同一真实用户各进程、线程挂起的信号（盒里信号不排队，每个挂起位算一个），上限是 `RLIMIT_SIGPENDING`。
 
 ---
 
@@ -170,7 +173,7 @@ python3 -m test -j2 --timeout 600 --junit-xml /out/mp_<m>.xml test_multiprocessi
 
 ### 1. 改前 vs 改后热路径对照（`4ea2e6d8` vs 修复后，交替 5 轮，机器空闲）
 
-两项修复均未进入系统调用热路径（`ITIMER_VIRTUAL`/`ITIMER_PROF` 仅在 `acct.ts` 现有 10ms 采样节拍中增加两次 `deadline > 0` 比较；`/proc/<pid>/status` 仅在读取 procfs 时执行）。交替 5 轮盒内 `os.fork() + _exit() + waitpid()` × 30：
+两项修复均未进入系统调用热路径（`ITIMER_VIRTUAL`/`ITIMER_PROF` 仅在 `acct.ts` 现有 10ms 采样节拍中对每个进程增加两次 `deadline > 0` 比较，直接量 `enforce()`（假内核、真 `Process` 对象、9 轮中位数）每节拍每进程多约 0.5–2 ns，256 个进程时每节拍多约 0.4 µs，节拍本身 22–87 µs；第 3 项不改这条路径；`/proc/<pid>/status` 仅在读取 procfs 时执行，每次多约 1 µs）。交替 5 轮盒内 `os.fork() + _exit() + waitpid()` × 30：
 
 | 版本 | 5 轮耗时（ms） | 中位数（ms） |
 | --- | --- | ---: |
@@ -198,4 +201,4 @@ python3 -m test -j2 --timeout 600 --junit-xml /out/mp_<m>.xml test_multiprocessi
 - **`test_subprocess.POSIXProcessTestCase.test_send_signal`**：基线 `-j2` 中出现一次 30.08s 耗时（仍通过），随后空闲下连测 15 次（含 0–0.2s 延迟）与修复后复测均为 0.10–0.32s。原因为 `SIGINT` 恰在子进程 `write("x\n")` 返回后、进入 `time.sleep(30)` 的 `clock_nanosleep` 前于 `SYS_clock_gettime` 边界投递，CPython 信号处理器仅置 `tripped_signal` 而 `pysleep()` 在进入睡眠前未再调 `PyErr_CheckSignals()`，导致睡满 30s 后再抛出 `KeyboardInterrupt`；属 CPython 固有预睡竞争窗口，非内核缺陷。
 - **`test_signal.ItimerTest`**：修复后连续压测 10 轮 **10/10 全过**（每轮 2.3s）。
 - **`test_multiprocessing_{forkserver,spawn}.test_manager` 在 `-j2` 下的邻损**：同盒并行运行 `test_misc.test_large_pool`（`Pool(200)`）触碰 96 进程上限导致邻居报 `EAGAIN`，单路运行 100% 稳定通过（3/3 均 82/82 全过）。
-- `tests/integration/python-proc.test.ts` 覆盖两类修复的全部边界条件，并校验运行期间无任何 `fatal:` 或 `unimplemented import` 日志。
+- `tests/integration/python-proc.test.ts` 覆盖两类修复经 Python 可达的行为（含 `task/<tid>/status` 读该线程的掩码、`SigQ` 的位置），并校验运行期间无任何 `fatal:` 或 `unimplemented import` 日志；Python 构造不出的非法 `timeval`、不早到与周期由 `tests/programs/itimer.c` 测（只断言下限与按 CPU 时间计数，负载高时也稳定）。

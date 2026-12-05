@@ -58,9 +58,9 @@ assert signal.getitimer(signal.ITIMER_VIRTUAL) == (0.0, 0.0)
 slept_fired = []
 signal.signal(signal.SIGVTALRM, lambda s, f: slept_fired.append("vt"))
 signal.signal(signal.SIGPROF, lambda s, f: slept_fired.append("prof"))
-signal.setitimer(signal.ITIMER_VIRTUAL, 0.05)
-signal.setitimer(signal.ITIMER_PROF, 0.05)
-time.sleep(0.15)
+signal.setitimer(signal.ITIMER_VIRTUAL, 0.1)
+signal.setitimer(signal.ITIMER_PROF, 0.1)
+time.sleep(0.5)
 assert slept_fired == [], slept_fired
 signal.setitimer(signal.ITIMER_VIRTUAL, 0)
 signal.setitimer(signal.ITIMER_PROF, 0)
@@ -162,7 +162,7 @@ import os, signal, subprocess
 def masks(text):
     d = {}
     for line in text.splitlines():
-        if line.startswith(("Sig", "Shd")):
+        if line.startswith(("SigPnd", "ShdPnd", "SigBlk", "SigIgn", "SigCgt")):
             k, v = line.split(":", 1)
             v = v.strip()
             assert len(v) == 16, (k, v)
@@ -174,7 +174,14 @@ signal.signal(signal.SIGUSR2, lambda s, f: None)
 signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1})
 os.kill(os.getpid(), signal.SIGUSR1)
 
-m = masks(open("/proc/self/status").read())
+status = open("/proc/self/status").read()
+m = masks(status)
+# Where Linux has them: SigQ (pending for the user / RLIMIT_SIGPENDING) between Threads and the masks.
+keys = [line.split(":", 1)[0] for line in status.splitlines()]
+i = keys.index("Threads")
+assert keys[i:i + 7] == ["Threads", "SigQ", "SigPnd", "ShdPnd", "SigBlk", "SigIgn", "SigCgt"], keys
+queued, limit = (int(x) for x in status.splitlines()[i + 1].split(":", 1)[1].strip().split("/"))
+assert queued >= 1 and limit > 0, (queued, limit)
 assert m["SigIgn"] & (1 << (signal.SIGPIPE - 1)), hex(m["SigIgn"])
 assert m["SigCgt"] & (1 << (signal.SIGUSR2 - 1)), hex(m["SigCgt"])
 assert m["SigBlk"] & (1 << (signal.SIGUSR1 - 1)), hex(m["SigBlk"])
@@ -185,6 +192,26 @@ assert m["SigPnd"] == 0, hex(m["SigPnd"])
 signal.pthread_kill(signal.pthread_self() if hasattr(signal, "pthread_self") else __import__("threading").get_ident(), signal.SIGUSR1)
 m2 = masks(open("/proc/self/status").read())
 assert m2["SigPnd"] & (1 << (signal.SIGUSR1 - 1)), hex(m2["SigPnd"])
+
+# /proc/self/task/<tid>/status shows that thread's own mask and pending set, /proc/self/status the main thread's
+import threading
+ready, done, tids = threading.Event(), threading.Event(), []
+def blocker():
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR2})
+    tids.append(threading.get_native_id())
+    ready.set()
+    done.wait()
+th = threading.Thread(target=blocker)
+th.start()
+ready.wait()
+signal.pthread_kill(th.ident, signal.SIGUSR2)
+usr2 = 1 << (signal.SIGUSR2 - 1)
+mine = masks(open("/proc/self/status").read())
+theirs = masks(open(f"/proc/self/task/{tids[0]}/status").read())
+assert theirs["SigBlk"] & usr2 and theirs["SigPnd"] & usr2, (hex(theirs["SigBlk"]), hex(theirs["SigPnd"]))
+assert not (mine["SigBlk"] & usr2) and not (mine["SigPnd"] & usr2), (hex(mine["SigBlk"]), hex(mine["SigPnd"]))
+done.set()
+th.join()
 
 # Unblock after ignoring so the queued SIGUSR1 does not kill the test
 signal.signal(signal.SIGUSR1, signal.SIG_IGN)

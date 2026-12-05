@@ -651,6 +651,12 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     return list.length;
   };
 
+  /** True if the timeval at `ptr` is valid as setitimer() takes it (Linux's timeval_valid: sec >= 0, 0 <= usec < 1e6). */
+  const timevalValid = (ptr: number): boolean => {
+    const usec = mem.i64n(ptr + 8);
+    return mem.i64n(ptr) >= 0 && usec >= 0 && usec < 1e6;
+  };
+
   // --- timerfd, epoll_pwait2 (begin) ---------------------------------------------------
 
   /** True if the timespec at `ptr` is a valid duration or time (sec >= 0, nsec < 1e9). */
@@ -1187,6 +1193,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     SYS_pause: () => n(K.pause),
     SYS_setitimer: (which, newv, oldv) => {
       const p = newv >>> 0;
+      if (p && !(timevalValid(p) && timevalValid(p + S.SIZEOF_TIMEVAL))) return -E.INVAL;
       const interval = p ? S.readTimeval(mem, p) : 0;
       const value = p ? S.readTimeval(mem, p + S.SIZEOF_TIMEVAL) : 0;
       const r = call(K.setitimer, which, value, interval);

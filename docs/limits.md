@@ -41,6 +41,14 @@ box 用来执行别人写的命令（例如 AI agent 写的），这些命令可
 
 **RLIMIT_CPU 的执行**也在节拍里：进程（全部线程，含已退出的）的 CPU 时间到软上限时发 `SIGXCPU`，并把软上限加 1 秒（`getrlimit` 看得到，同 Linux 的 `check_process_timers`），所以忽略或捕获它的进程每秒再收到一次；到硬上限时 `SIGKILL`。`ulimit -t 1` 同时设软硬上限，所以 bash 和 ash 里看到的是 `Killed`（137）；`ulimit -St 1` 才是 `CPU time limit exceeded`（152）——这两点在真实 Linux 上核对过。
 
+**`ITIMER_VIRTUAL`、`ITIMER_PROF`**（`setitimer`，`sys/signal.ts`）也在节拍里：进程（全部线程，含已退出的）的用户时间、用户加系统时间到期时给进程发 `SIGVTALRM`、`SIGPROF`；fork 的子进程没有，execve 之后还在，同 Linux。精度就是上面采样的精度：
+
+- 到期只在节拍上发现，晚到最多一个节拍（10 ms）；节拍迟到（内核忙、页面在后台被拉长到 1 秒左右）就晚到那么多，单次最多记 2 秒。设得比 10 ms 短的周期每个节拍最多一次。
+- 不早到：设定时把距上一节拍的时间算作已用（下一节拍会把这段记给调用者；Linux 在 `set_cpu_itimer` 里为同一原因多加一个节拍）。只在别的线程同时在跑时，它们设定前的那一段仍可能让到期早不到一个节拍。
+- 周期从上一次到期点往后推（同 Linux 的 `check_cpu_itimer`），不累积节拍的误差：25 ms 的周期每 CPU 秒 39–40 次（Linux 39）；节拍迟到超过一个周期时跳过错过的那些，不补发。
+- 记的是墙钟（见上）：宿主没给线程核的时间也算，所以负载高时，按真正用掉的 CPU 看，到期比 Linux 早。
+- `tests/programs/itimer.c`（`sigpoll.test.ts`、`syscalls.test.ts`）核对不早到、周期与参数校验（`tv_sec` 为负、`tv_usec` 不在 [0, 999999] 时 `EINVAL`，什么也不设）。
+
 **没有循环头检查的二进制**（`--no-signal-poll` 构建的，或别处编的）：默认动作（终止）由内核直接执行，结束 Worker，所以 `SIGXCPU`、`SIGKILL` 照样结束它；装了 `SIGXCPU` handler 的，handler 要等它下一次进内核才运行，在那之前到硬上限的 `SIGKILL` 仍然有效。有检查的二进制（`tools/prepare-wasm.mjs` 默认加）在下一个循环头就进 handler。
 
 ### 内存：进程持有的线性内存（`Mm.usedBytes`）
