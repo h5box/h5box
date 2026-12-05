@@ -46,6 +46,8 @@
   分支 `task/wasi-exec`）；隔两小时左右看一次分支与会话状态。交回后：审（高档子代理复审），跑门槛（Firefox 在工作站），合入。
   串口（Web Serial 做成按需加载的 `/dev/ttyUSB0`）：12-06 用户定做，开了新的云端对话（标签 `serial`，任务书 [tasks/serial.md](tasks/serial.md)，
   分支 `task/serial`，从开发分支开）；同样隔两小时左右看一次。交回后：审，跑门槛（Firefox 在工作站），真设备请用户照交回的 `docs/serial.md` 测。
+  发版准备：12-06 交工作站 `26-release-prep`（任务书 [tasks/release-prep.md](tasks/release-prep.md)，`w72-rel-prep`，分支 `task/release-prep`）：
+  脚本叠到 0.8.0、拿 `apps-sc3d-frame.tgz` 预演两遍、起草发版说明；“演示”“PDF”合入后在同一对话里续第二段（加两个程序、换合并的包）。
 - **授权**：工作站的 ssh 授权是按会话给的，接手的会话要请用户重新授权（经用户配的 SSH 连接器申请：给用户授权页的链接，
   批了才能用，一次一天；到期时间记在 `AGENTS.md`“项目记忆”的环境一条）；用户的 Windows 主机（发版用）每次单独授权。
   发 v0.8.0 用的那次主机授权 12-01 18:58 到期，主机上的临时文件发完就删了。
