@@ -1,0 +1,136 @@
+std's Command::spawn falls back to fork() and exec when posix_spawn cannot
+do what was asked, so every program that uses Command links fork, and
+prepare-wasm runs the whole program through Asyncify. On h5box, wali-musl's
+posix_spawn starts the child in the kernel without fork
+(wali-musl-posix-spawn-fork.patch), so on wasm32-wali-linux-musl:
+
+- do_fork() is Unsupported, as std has it for tvOS and watchOS: fork is no
+  longer linked. What only fork can do fails with ErrorKind::Unsupported:
+  uid(), gid(), groups(), chroot(), pre_exec() and create_pidfd().
+- A command that changed PATH (env("PATH", ..), env_remove("PATH"),
+  env_clear()) and names its program without a slash no longer forks to have
+  execvp look in the child's PATH: spawn_in_path() looks there as musl's
+  __execvpe does, starting each candidate with posix_spawn (Command's own
+  file actions, dup2 and chdir, change nothing when done again).
+- setsid(true) uses POSIX_SPAWN_SETSID, as on glibc.
+
+--- a/library/std/src/sys/process/unix/unix.rs
++++ b/library/std/src/sys/process/unix/unix.rs
+@@ -47,6 +47,41 @@
+     _ => {}
+ }
+ 
++/// h5box: musl's __execvpe search for `file` in `path` (None: unset, musl's default), each candidate started with
++/// `spawn` (posix_spawn): EACCES is remembered and the search goes on, as after ENOENT and ENOTDIR; any other
++/// result ends it. The command's file actions (dup2, chdir) are done again for each one, which changes nothing.
++#[cfg(all(target_family = "wasm", target_os = "linux"))]
++fn spawn_in_path(
++    path: Option<&crate::ffi::OsStr>,
++    file: &[u8],
++    mut spawn: impl FnMut(*const libc::c_char) -> c_int,
++) -> c_int {
++    use crate::os::unix::ffi::OsStrExt;
++    if file.is_empty() {
++        return libc::ENOENT;
++    }
++    if file.len() > 255 {
++        return libc::ENAMETOOLONG;
++    }
++    let path = path.map_or(&b"/usr/local/bin:/bin:/usr/bin"[..], OsStrExt::as_bytes);
++    let mut denied = false;
++    for dir in path.split(|&b| b == b':') {
++        let mut name = Vec::with_capacity(dir.len() + file.len() + 2);
++        name.extend_from_slice(dir);
++        if !dir.is_empty() {
++            name.push(b'/');
++        }
++        name.extend_from_slice(file);
++        name.push(0);
++        match spawn(name.as_ptr().cast()) {
++            libc::EACCES => denied = true,
++            libc::ENOENT | libc::ENOTDIR => {}
++            r => return r,
++        }
++    }
++    if denied { libc::EACCES } else { libc::ENOENT }
++}
++
+ ////////////////////////////////////////////////////////////////////////////////
+ // Command
+ ////////////////////////////////////////////////////////////////////////////////
+@@ -187,12 +222,23 @@
+         target_os = "watchos",
+         target_os = "tvos",
+         target_os = "nto",
+-        target_os = "qnx"
++        target_os = "qnx",
++        all(target_family = "wasm", target_os = "linux"),
+     )))]
+     unsafe fn do_fork(&mut self) -> Result<pid_t, io::Error> {
+         cvt(libc::fork())
+     }
+ 
++    // h5box: wasm32-wali-linux-musl starts processes with posix_spawn alone, which the h5box kernel does
++    // without fork; a program that forks goes through Asyncify as a whole (h5box's docs/toolchain-rust.md).
++    #[cfg(all(target_family = "wasm", target_os = "linux"))]
++    unsafe fn do_fork(&mut self) -> Result<pid_t, io::Error> {
++        Err(io::const_error!(
++            ErrorKind::Unsupported,
++            "processes start with posix_spawn on this target: uid, gid, groups, chroot, pre_exec and create_pidfd need fork",
++        ))
++    }
++
+     // On QNX SDP, fork can fail with EBADF in case "another thread might have opened
+     // or closed a file descriptor while the fork() was occurring".
+     // Documentation says "... or try calling fork() again". This is what we do here.
+@@ -468,7 +514,7 @@
+ 
+         if self.get_gid().is_some()
+             || self.get_uid().is_some()
+-            || (self.env_saw_path() && !self.program_is_path())
++            || (self.env_saw_path() && !self.program_is_path() && !cfg!(all(target_family = "wasm", target_os = "linux")))
+             || !self.get_closures().is_empty()
+             || self.get_groups().is_some()
+             || self.get_chroot().is_some()
+@@ -764,7 +810,7 @@
+ 
+             if self.get_setsid() {
+                 cfg_select! {
+-                    all(target_os = "linux", target_env = "gnu") => {
++                    any(all(target_os = "linux", target_env = "gnu"), all(target_family = "wasm", target_os = "linux")) => {
+                         flags |= libc::POSIX_SPAWN_SETSID as i32;
+                     }
+                     _ => {
+@@ -779,10 +825,31 @@
+             let _env_lock = sys::env::env_read_lock();
+             let envp = envp.map(|c| c.as_ptr()).unwrap_or_else(|| *sys::env::environ() as *const _);
+ 
+-            #[cfg(not(any(target_os = "nto", target_os = "qnx")))]
++            #[cfg(not(any(target_os = "nto", target_os = "qnx", all(target_family = "wasm", target_os = "linux"))))]
+             let spawn_fn = libc::posix_spawnp;
+             #[cfg(any(target_os = "nto", target_os = "qnx"))]
+             let spawn_fn = retrying_libc_posix_spawnp;
++            // h5box: posix_spawnp looks a name up in this process's PATH. Where the command changed PATH (or
++            // cleared the environment), the name is looked up in the child's instead, as execvp did in the forked
++            // child (spawn_in_path).
++            #[cfg(all(target_family = "wasm", target_os = "linux"))]
++            let spawn_fn = {
++                let search = (self.env_saw_path() && !self.program_is_path()).then(|| {
++                    let path = self.get_envs().find(|(k, _)| *k == "PATH").and_then(|(_, v)| v);
++                    (path, self.get_program_cstr().to_bytes())
++                });
++                move |pid: *mut pid_t,
++                      file: *const libc::c_char,
++                      fa: *const libc::posix_spawn_file_actions_t,
++                      attr: *const libc::posix_spawnattr_t,
++                      argv: *const *mut libc::c_char,
++                      envp: *const *mut libc::c_char| match search {
++                    Some((path, name)) => {
++                        spawn_in_path(path, name, |at| libc::posix_spawn(pid, at, fa, attr, argv, envp))
++                    }
++                    None => libc::posix_spawnp(pid, file, fa, attr, argv, envp),
++                }
++            };
+ 
+             #[cfg(target_os = "linux")]
+             if self.get_create_pidfd() && PIDFD_SUPPORTED.load(Ordering::Relaxed) == SPAWN {
