@@ -770,7 +770,7 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
 
   it("holds the caller's signals while the file actions run: a FIFO's wait ends with SIGKILL only, which leaves nothing behind", async () => {
     const k = t.kernel;
-    for (const sig of [A.SIG.TERM, A.SIG.KILL]) {
+    for (const sig of [A.SIG.TERM, A.SIG.STOP, A.SIG.KILL]) {
       const fifo = `/tmp/ps/fifo-${sig}`;
       const p = new Parent();
       p.ok('SYS_mknodat', A.AT_FDCWD, p.d.str(fifo), A.S_IFIFO | 0o644, 0);
@@ -794,13 +794,19 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
         await heldAsBefore(before);
         assert.equal(out, '');
       } else {
-        assert.equal(proc.state, 'running', 'SIGTERM waits until the call is over');
+        // SIGSTOP stops the caller, as on Linux, and the wait goes on.
+        if (sig === A.SIG.STOP) assert.ok(proc.stopped, 'SIGSTOP stops the caller');
+        else assert.equal(proc.state, 'running', 'SIGTERM waits until the call is over');
         // A writer comes, and writes nothing: the child, which reads nothing, may have exited before it would.
         const writer = await k.openFifo(k.vfs.resolveInode(k.hostCtx, k.vfs.root, fifo, true, null), A.O_WRONLY | A.O_NONBLOCK, null);
         try {
-          assert.equal(await k.waitExit(proc), sig, 'then it takes the caller');
           for (let i = 0; i < 400 && !out.includes('fds='); i++) await sleep(10);
-          assert.equal(fields(out).fds, '0,1,2,3,4,5', 'and the child was started');
+          assert.equal(fields(out).fds, '0,1,2,3,4,5', 'the child was started');
+          if (sig === A.SIG.STOP) {
+            assert.ok(proc.stopped, 'while the caller is stopped');
+            k.sendSignal(proc, A.SIG.CONT);
+          }
+          assert.equal(await k.waitExit(proc), sig === A.SIG.STOP ? 0 : sig, 'then the signal takes the caller, or the call returns');
         } finally {
           writer.ref();
           writer.unref();
