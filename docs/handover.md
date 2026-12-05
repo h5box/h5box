@@ -19,9 +19,9 @@
   最近四轮都是整套（`full`），六道拦截道第一遍全过：`d005a88d`、`5f9bdc83`、`034b91a1` 与发版回归 `366d3dcc`；WebKit 记录道后两轮都是 429 过、3 败、23 跳过，败的三条登记在第 9 节。
   发版之后的 `875d9e33`（开发依赖）按改动跑了五道的全部文件，第一遍全过（`w56-875d9e33-1201-182816`）。
   11-30 18:07 重启过 WSL（第 6 节），机器快了约四分之一：此后各轮的用时不要和 11-21 到 11-30 之间的直接比。
-- **演示站**：线上跑的是 `42db2d2` 的构建（盒里 Node 的同刻定时器之间排空微任务、内核监听队列照 Linux；程序包 `apps-sc2b.tgz`），
-  12-05 08:54 换的：预览站自检、浏览器检查全过，替换后的验证两遍 `verify: ok`。预览站 current＝`site-42db2d2`、previous＝`site-29a180e`；
-  回退位 `demo-src-prev` 是 `29a180e` 的构建；`demo-src-v030` 任何时候都不动。
+- **演示站**：线上跑的是 `10a27e7` 的构建（CPython rest、办公程序合一、Node data 三批；程序包 `apps-sc2d-onebin.tgz`），
+  12-05 10:35 换的：预览站自检、浏览器检查全过，替换后的验证两遍 `verify: ok`。预览站 current＝`site-10a27e7`、previous＝`site-42db2d2`；
+  回退位 `demo-src-prev` 是 `42db2d2` 的构建；`demo-src-v030` 任何时候都不动。
   `preview.sh` 默认的程序包是 `apps-sc2d-onebin.tgz`（改前的脚本 `preview.sh.bak-sc2b`、`.bak-sc2a`、`.bak-sc1j`）。此后每批改了代码的提交进主干，照第 6 节跟着换，
   **12-05 05:24 用户定：预览站全过就直接换线上，不再先问**（换完在回话里说一声）。
 - **授权**：工作站的 ssh 授权是按会话给的，接手的会话要请用户重新授权（经用户配的 SSH 连接器申请：给用户授权页的链接，
@@ -246,7 +246,8 @@ v0.8.0 这一轮的备查：
 - **云端对话**（主会话开的子会话，高档模型、思考强度次高一档；做完不一定回信，隔两小时左右看一次分支与会话状态）：
   posix_spawn 第 1 段（12-05 07:10 开，标签 `posix-spawn`）08:07 做完，分支 `task/posix-spawn`；高档模型的子代理以最高一档审过，09:05 把必改的
   （调用者在文件动作之间被 SIGKILL 留下杀不掉的等待、打开的终端归了调用者的会话、`posix_spawnp` 找不到时的 errno 等）发回同一对话，
-  它已推了 5 个修正；之后又补发一处：Rust std 补丁里 `uid()`、`pre_exec()` 先建 SEQPACKET 的 socketpair，报“套接字类型不支持”而不是 Unsupported。
+  之后又补发一处：Rust std 补丁里 `uid()`、`pre_exec()` 先建 SEQPACKET 的 socketpair，报“套接字类型不支持”而不是 Unsupported。10:15 改完（`b2e858b`），
+  子代理以次高一档复审：先前提的都改对了；又审出带 SETSID 时、子进程建好之前终端的 ^C 与挂断落到调用者身上（Linux 上不会），10:33 发回同一对话改。
   第 2 段 `20-posix-spawn-measure` 09:27 交回（分支 `task/posix-spawn-2`，3 个提交，产物在工作站 `w65-posix-spawn/out/`）：libc 补丁对齐钉住的 wali-musl 重做好；
   写脏 100 MB 后起 200 次 `/bin/true`，fork+exec 对 posix_spawn：Node 7.2 s 对 0.26 s，Chromium 4.5 s 对 0.13 s；`rg`、`fd` 不再导 fork（体积 -29%、-30%）；
   程序包 73 个程序里 9 个只因 posix_spawn、system、popen 或 Rust 的 Command 导 fork，重链约省 5.1 MB（gzip 1.47 MB）。**出不出新的 C/Rust 工具链镜像等用户定**，
@@ -259,6 +260,7 @@ v0.8.0 这一轮的备查：
 - **在跑与排队的兼容道**（12-05 下发；用户定大改不做、体积与性能优先，规矩、目录与分支见 [tasks/README.md](tasks/README.md)“兼容道”）：
   `15-compat-npm-web` 已进主干：子代理审出定时器的让出会从回调里漏出来（http2/TLS 走 JS 流时进程崩），改成只在 async id 栈为空时让出；
   大批同刻到期的定时器每个多约 5 µs，**12-05 08:05 用户定：照这样合（甲）**，要与真 Node 一致的次序。
-  `16-compat-npm-data` 08:27 交回：对方的编辑工具把几行注释的末字截掉了，交子代理恢复并审。`19-compat-python-proc` 在跑（带用户定的模型；17 是提前起跑后撤回的那一次）。
+  `16-compat-npm-data` 08:27 交回：对方的编辑工具把几行注释的末字截掉了，交子代理恢复并审。`19-compat-python-proc` 09:58 交回（分支 `task/compat-python-proc`：`ITIMER_VIRTUAL`/`ITIMER_PROF` 与
+  `/proc/<pid>/status` 的信号掩码五行，救回 3 条测试，dist +1 KB；17 是提前起跑后撤回的那一次），改了内核，高档模型的子代理在审。
 - **12-05 交回的**：`07-craft-onebin`（03:56 起，04:58 退出 0，三段都做完、没有提问），审过、核过数字，原型合入 `a39e59d`，任务书与报告已删，分支 `task/craft-onebin` 留着备查。
   它是并行版脚本之前下发的（看 `inbox/`）；用户旧的终端窗口现在可以关了。并行版在用户另开的窗口里跑，此后的任务都放 `queue/`，编号接着 12 往下排。
