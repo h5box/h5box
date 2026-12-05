@@ -58,6 +58,8 @@ const RX_CAPACITY = 256 * 1024;
 const BUF_MAX = 212992;
 /** Most datagrams queued on a socket before UNIX-domain senders wait (UDP drops instead). */
 const DGRAM_QUEUE = 256;
+/** Linux's net.core.somaxconn: what listen()'s backlog is held to. */
+const SOMAXCONN = 4096;
 const EMPTY = new Uint8Array(0);
 
 export interface NetHost {
@@ -186,7 +188,9 @@ export class NetStack {
     const client = new Socket(this, A.AF_INET, A.SOCK_STREAM, 0, 0);
     client.local = { family: A.AF_INET, addr: '10.0.2.2', port: from };
     client.ref();
-    if (!listener.enqueue(client, { family: A.AF_INET, addr: BOX_ADDRESS, port })) {
+    // The host does not wait (that would hold up the page): its connection is queued past a full backlog, up to the
+    // most Linux queues, as a client outside the box sends again until the program accepts.
+    if (!listener.enqueue(client, { family: A.AF_INET, addr: BOX_ADDRESS, port }, SOMAXCONN)) {
       client.unref();
       return null;
     }
@@ -252,6 +256,8 @@ export class Socket extends File implements ScmHolder {
   private backlog: Socket[] = [];
   private backlogLimit = 0;
   readonly acceptWait = new WaitQueue();
+  /** Connections that wait for room in the queue (made by the first of them): woken by an accept, a bigger backlog, the close. */
+  private roomWait: WaitQueue | null = null;
 
   private datagrams: Datagram[] = [];
   /** Bytes held in `datagrams`. */
@@ -433,7 +439,10 @@ export class Socket extends File implements ScmHolder {
       this.state = 'bound';
     }
     if (this.state !== 'bound' && this.state !== 'listening') throw new KError(E.INVAL);
-    this.backlogLimit = Math.max(1, Math.min(backlog || 1, 4096));
+    // As Linux: unsigned (-1 asks for the most), held to somaxconn. A bigger one makes room for connections that wait.
+    const limit = Math.min(backlog >>> 0, SOMAXCONN);
+    if (limit > this.backlogLimit) this.roomWait?.wake();
+    this.backlogLimit = limit;
     if (this.state !== 'listening') {
       const port = this.domain !== A.AF_UNIX ? (this.local?.port ?? 0) : 0;
       if (port) this.net.tcp.checkListen(port, this);
@@ -444,12 +453,13 @@ export class Socket extends File implements ScmHolder {
   }
 
   /**
-   * Completes a connection from `client` to this listening socket. `to`: the address a TCP client
+   * Completes a connection from `client` to this listening socket; false when it does not listen or its queue is full:
+   * as Linux, when it holds more than the backlog (`limit` unless given). `to`: the address a TCP client
    * asked for. As on Linux, both ends then name that address, not the listener's, which may be any
    * address (getpeername of the client, getsockname of the accepted socket).
    */
-  enqueue(client: Socket, to: SockAddr | null = null): boolean {
-    if (this.state !== 'listening' || this.backlog.length >= this.backlogLimit) return false;
+  enqueue(client: Socket, to: SockAddr | null = null, limit = this.backlogLimit): boolean {
+    if (this.state !== 'listening' || this.backlog.length > limit) return false;
     const server = new Socket(this.net, this.domain, this.type, this.protocol, 0);
     // Like Linux, the new connection starts with the listener's options.
     for (const [k, v] of this.options) server.options.set(k, v);
@@ -487,7 +497,9 @@ export class Socket extends File implements ScmHolder {
       await this.block(task, this.acceptWait, deadline);
       if (this.state !== 'listening') throw new KError(E.INVAL);
     }
-    return this.backlog.shift() as Socket;
+    const conn = this.backlog.shift() as Socket;
+    if (this.backlog.length <= this.backlogLimit) this.roomWait?.wake();
+    return conn;
   }
 
   async connect(task: Task, addr: SockAddr | null): Promise<void> {
@@ -540,22 +552,75 @@ export class Socket extends File implements ScmHolder {
     }
     if (this.state === 'connected') throw new KError(E.ISCONN);
     if (this.state === 'listening') throw new KError(E.INVAL);
-    let listener: Socket | null | undefined;
-    if (this.domain === A.AF_UNIX) {
-      const path = addr.path ?? '';
-      listener = path.startsWith('\0') ? this.net.abstractUnix.get(path) : this.net.host.lookupUnixPath(task, path);
-    } else {
-      if (addr.family !== A.AF_INET && addr.family !== A.AF_INET6) throw new KError(E.AFNOSUPPORT);
-      if (this.v6only && mappedIpv4(addr.addr)) throw new KError(E.NETUNREACH);
-      if (!isLocalAddress(addr)) return this.connectOutside(task, addr);
-      // The box talking to itself: as Linux, from the address it connects to.
-      const source = addressIn(this.domain, arrivalAddress(addr));
-      if (!this.local) this.local = { family: this.domain, addr: source, port: this.net.allocPort(this.net.tcp) };
-      else if (isAnyAddress(this.local.addr)) this.local = { ...this.local, addr: source };
-      listener = this.net.tcp.receiver(addr.port ?? 0, this.local.port ?? 0, destKey(addr));
+    if (this.domain === A.AF_UNIX) return this.connectUnix(task, addr.path ?? '');
+    if (addr.family !== A.AF_INET && addr.family !== A.AF_INET6) throw new KError(E.AFNOSUPPORT);
+    if (this.v6only && mappedIpv4(addr.addr)) throw new KError(E.NETUNREACH);
+    if (!isLocalAddress(addr)) return this.connectOutside(task, addr);
+    // The box talking to itself: as Linux, from the address it connects to.
+    const source = addressIn(this.domain, arrivalAddress(addr));
+    if (!this.local) this.local = { family: this.domain, addr: source, port: this.net.allocPort(this.net.tcp) };
+    else if (isAnyAddress(this.local.addr)) this.local = { ...this.local, addr: source };
+    const listener = this.listenerAt(addr);
+    if (!listener) throw new KError(E.CONNREFUSED);
+    if (listener.enqueue(this, addr)) return;
+    // Its queue is full. As Linux, where the SYN goes again until there is room, the attempt goes on in the background.
+    this.state = 'connecting';
+    this.rx.writers = 1;
+    this.connectPending = true;
+    void this.connectInside(addr, listener);
+    if (this.nonblock) throw new KError(E.INPROGRESS);
+    return this.waitConnected(task);
+  }
+
+  /** The TCP socket in the box listening at `addr` that a connection from this one goes to. */
+  private listenerAt(addr: SockAddr): Socket | undefined {
+    return this.net.tcp.receiver(addr.port ?? 0, this.local?.port ?? 0, destKey(addr));
+  }
+
+  /**
+   * Connects to the UNIX-domain socket listening at `path`. While its queue is full a connect() waits for room
+   * (SO_SNDTIMEO: then EAGAIN), as Linux's; one that may not wait gets EAGAIN.
+   */
+  private async connectUnix(task: Task, path: string): Promise<void> {
+    const deadline = this.deadline(A.SO_SNDTIMEO);
+    let held = false;
+    try {
+      for (;;) {
+        // Looked up again after a wait, as Linux: the name may be another socket's by then.
+        const listener = path.startsWith('\0') ? this.net.abstractUnix.get(path) : this.net.host.lookupUnixPath(task, path);
+        if (listener?.enqueue(this)) break;
+        if (listener?.state !== 'listening') throw new KError(E.CONNREFUSED);
+        if (this.nonblock) throw new KError(E.AGAIN);
+        // The call holds the socket, as on Linux: another thread's close() does not end the wait.
+        if (!held) this.ref();
+        held = true;
+        await this.block(task, (listener.roomWait ??= new WaitQueue()), deadline);
+        // Another thread connected it, or made it listen, meanwhile.
+        if (this.state === 'connected') throw new KError(E.ISCONN);
+        if (this.state === 'listening') throw new KError(E.INVAL);
+      }
+      this.peer!.peerCred = credOf(task);
+    } finally {
+      if (held) this.unref();
     }
-    if (!listener || !listener.enqueue(this, this.domain === A.AF_UNIX ? null : addr)) throw new KError(E.CONNREFUSED);
-    if (this.domain === A.AF_UNIX) this.peer!.peerCred = credOf(task);
+  }
+
+  /**
+   * A connection in the box whose listener's queue was full: made once there is room, refused once nothing listens at
+   * `addr` (SO_ERROR), given up when the socket closes.
+   */
+  private async connectInside(addr: SockAddr, listener: Socket | undefined): Promise<void> {
+    while (listener) {
+      await sleepOn(null, [(listener.roomWait ??= new WaitQueue()), this.changeWait]);
+      if (this.state !== 'connecting') return;
+      listener = this.listenerAt(addr);
+      if (listener?.enqueue(this, addr)) return this.changeWait.wake();
+    }
+    this.soError = E.CONNREFUSED;
+    this.state = this.local?.port && this.net.tcp.holds(this.local.port, this) ? 'bound' : 'new';
+    this.rx.writers = 0;
+    this.rx.readWait.wake();
+    this.changeWait.wake();
   }
 
   /** Connects to a host outside the box through the network backend. */
@@ -749,6 +814,14 @@ export class Socket extends File implements ScmHolder {
     };
     if (this.out && (this.state === 'connected' || this.state === 'connecting')) {
       return this.sendOutside(task, this.out, data, flags, broken);
+    }
+    if (this.state === 'connecting') {
+      // A connection in the box that waits for room at its listener (connectInside): as Linux, a send waits for it.
+      if (this.nonblock || (flags & A.MSG_DONTWAIT) !== 0) throw new KError(E.AGAIN);
+      const own = data.slice(); // the caller's buffer is only valid until we sleep
+      const deadline = this.deadline(A.SO_SNDTIMEO);
+      while (this.state === 'connecting') await this.block(task, this.changeWait, deadline);
+      return this.sendData(task, own, flags, to, anc, ipMeta);
     }
     if (this.state !== 'connected' || !peer) {
       if (this.soError) throw new KError(this.takeError());
@@ -1247,6 +1320,7 @@ export class Socket extends File implements ScmHolder {
     }
     this.backlog = [];
     this.acceptWait.wake();
+    this.roomWait?.wake();
     // Descriptors in flight to us are closed.
     this.dropAncillary();
     // Tell the peer we are gone: it reads EOF and its writes fail; after a
