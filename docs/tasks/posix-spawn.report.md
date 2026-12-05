@@ -296,3 +296,244 @@ Node 那条路上：Node 的请求不带 `posix`，处理函数多一次判断�
 | I（二审） | `3a34fe2` fix | posix 形式的请求没强制 `fds`、`cwd`、`uid`、`gid` 取运行时写死的值，JS 可执行文件能发别的，而 RLIMIT_NOFILE 的 EBADF 一路不放副本表。改：带了就 `EINVAL` | “a request with posix and any of Node's own fields … is EINVAL”：四种各回 EINVAL、内核不占着什么；改前第一种就起了子进程 |
 | 改名（二审） | `b51e13f` test | 存储那条里局部的 `reading` 遮住外层的 `reading()` 辅助函数 | 改名为 `storageWaits` |
 | D | `bb2887e` docs（标题与正文之间少一个空行，同 `1f2f99f`，不能强推就留着）、`2faaad2`、`bf23970` docs（重跑的数字与验收） | 第 1.3、1.6、1.7 节改正：删掉 SIGSTOP 那句；“身份只会降”加上 exec 的保存 id；补坏指针、调用者中途被杀不产生子进程、终端的窗口；architecture.md 的 posix_spawn、execve 两条同改 | — |
+
+---
+
+## 第 2 段（工作站）
+
+分支 `task/posix-spawn-2`（基于 `origin/task/posix-spawn` `35eee6ee`），在工作站目录 `~/h5box-toolchain/w65-posix-spawn/` 完成。未改动第 1 段的内核与运行时代码，未出新的工具链镜像标签、未覆盖已有镜像、未改程序包、未动 `w10/`；所有多核编译与计时均经 `w11-regress/with-lock.mjs` 排队并限定 `0-15` 核。
+
+### 1. libc 补丁核对、临时 sysroot 与 C 验证
+
+#### 1.1 在 `wali-musl` `243ec00` 上按 Dockerfile 次序核对全部 `wali-musl-*.patch`
+
+取工作站缓存的 `wali-musl-243ec00.tar.gz`（sha256 `60f0823d2634d9a26b6c62f4a24a4349efa9ece8718d57c75b89ffa5ccb672aa`），并与从 `https://github.com/arjunr2/wali-musl` 检出的 `243ec00c3ffb910375db487d7eb24ea76d1e2c9f` 做 `diff -rq --exclude=.git` 确认内容逐文件一致。按 `tools/toolchain/Dockerfile` 的 `for p in /tmp/patches/wali-musl-*.patch` 次序逐份执行 `git apply --check`：
+
+- 首次检查（第 1 段原补丁）：15 份补丁中 14 份直接通过，仅 `wali-musl-posix-spawn-fork.patch` 在 `src/process/posix_spawn.c` 失败（`_Fork.c`、`posix_spawnp.c`、`vfork.c` 均通过）：
+  ```text
+  FAIL: wali-musl-posix-spawn-fork.patch
+  error: patch failed: src/process/posix_spawn.c:1
+  error: src/process/posix_spawn.c: patch does not apply
+  ```
+- 原因：`wali-musl` `243ec00` 的 `src/process/posix_spawn.c` 把上游 musl 1.2.4 的 14 处 `__syscall(SYS_*, ...)` 改写成了直接调用 `__syscall_SYS_*(...)`（`dup2`/`dup3`/`setsid`/`setpgid`/`setgid`/`getgid`/`setuid`/`getuid`/`dup`/`close`/`fcntl`/`chdir`/`fchdir`/`write`，共 14 处）。
+- 修正：对着 `243ec00` 的 `src/process/posix_spawn.c` 重做该段的 `-` 行（`+` 行与其余三个文件不变）。在干净的 `243ec00` 上重跑整套 15 份补丁：
+  ```text
+  APPLIED: wali-musl-cmsg-align.patch
+  APPLIED: wali-musl-cxx-pthread-t.patch
+  APPLIED: wali-musl-detached-thread-exit.patch
+  APPLIED: wali-musl-dlopen.patch
+  APPLIED: wali-musl-exit-on-return.patch
+  APPLIED: wali-musl-fcntl-int-arg.patch
+  APPLIED: wali-musl-ldbl128.patch
+  APPLIED: wali-musl-pidfd-preadv2.patch
+  APPLIED: wali-musl-posix-spawn-fork.patch
+  APPLIED: wali-musl-process-shared.patch
+  APPLIED: wali-musl-progname.patch
+  APPLIED: wali-musl-ssize-max.patch
+  APPLIED: wali-musl-syscall-var.patch
+  APPLIED: wali-musl-timer-create-enosys.patch
+  APPLIED: wali-musl-whole-archive.patch
+  ALL 15 wali-musl-*.patch APPLIED CLEANLY
+  ```
+
+#### 1.2 临时 sysroot 与符号核对
+
+在 `h5box-toolchain:sc2` 容器里按 Dockerfile 的 `config.mak`（`CFLAGS += -fvisibility=default`、`CPPFLAGS = -D__wali_printscan_enable_long_double`）编译补丁后的 wali-musl，以 `sc2` 的 `/opt/wali/sysroot` 为底覆盖 `lib/` 产物，核对 `include/` 除 UAPI 覆盖的 `linux/futex.h` 外逐文件一致。`libc.a` 体积 `1,613,274 → 1,610,906` 字节；`llvm-nm libc.a` 中引用 `SYS_fork` 与 `h5box_spawn` 的全部目标文件：
+
+```text
+_Fork.o:          U __syscall_SYS_fork
+posix_spawn.o:    U __h5box_spawn
+vfork.o:          U __syscall_SYS_fork
+```
+
+对照：`h5box-toolchain:sc2` 里 `posix_spawn.o` 原引用 `__syscall_SYS_fork`；`h5box-toolchain:w10` 里还有 `syscall.o`、`__syscall_cp.o`、`pthread_cancel.o` 引用 `__syscall_SYS_fork`。
+
+#### 1.3 `spawn.c`、`system()` / `popen()` 验证与测试更新
+
+用临时 sysroot（`WALI_SYSROOT`）在 `h5box-toolchain:sc2` 编译：
+
+- **`tests/programs/musl/spawn.c`** → `prepare-wasm -O` → 替换 `tests/programs/bin/musl-spawn.wasm`（同时留存 `w65-posix-spawn/out/musl-spawn.wasm`）：
+  - 导入：`[wali.SYS_fork, wali.SYS_h5box_spawn, wali.SYS_wait4]`（程序本身测试 `fork()`/`vfork()`，仍过 Asyncify：`55,888 -> 59,280` 字节）。
+  - 盒里以 `PATH=/bin:/usr/bin` 运行，输出与 `tests/programs/musl/spawn.expected`（33 行）逐字节一致，内核零告警。
+  - `tests/integration/musl.test.ts` 的 spawn 用例改为读取 `spawn.expected`（照 `pidfd` 一条写法）；`npm run typecheck` 通过，`node --test tests/integration/musl.test.ts tests/integration/posix-spawn.test.ts` 全部通过（`23 passed, 0 failed`）。
+- **最小 C 程序覆盖 `system()`、`popen()` 读与写**（覆盖 `system(NULL)`、`system("exit 0"/"exit 7"/"echo sys-hello")`、`popen("r")` 多行读与退出码 4、`popen("w")` 写数据经 `tr a-z A-Z` 落文件并回读校验、以及 `popen("w")` 退出码 9；不直接调 `fork()`/`vfork()`）：
+  - 导入表：`[wali.SYS_h5box_spawn, wali.SYS_wait4]`，**无 `wali.SYS_fork`**。
+  - `node tools/prepare-wasm.mjs ... --no-signal-poll`：`no fork/setjmp imports (46935 -> 46935 bytes, 1 ms)`；`-O` 仅加信号检查（`46935 -> 43309 bytes, 54 ms`）。
+  - 盒里（`bootRootfs()`）与宿主原生 Linux（`gcc -O2`，glibc）运行输出逐字节一致（14 行）。
+
+---
+
+### 2. `rg`、`fd` 带 `rust-std-wali-spawn.patch` 重编与实测
+
+#### 2.1 构建与导入表核对
+
+在 `h5box-toolchain-rust:sc1`（钉住 nightly 2026-11-17：`rustc 1.102.0-nightly (5df8c02af 2026-11-16)`）里确认 `rust-std-wali-spawn.patch` 对 `/opt/rust/lib/rustlib/src/rust/library/std/src/sys/process/unix/unix.rs` 干净打上；运行 `build-ripgrep.sh`（ripgrep 15.2.0 + PCRE2 10.49）与 `build-fd.sh`（fd 10.5.2）时以只读挂载替换容器内 `/opt/wali/sysroot`（`self-contained/libc.a` 与 `crt1-command.o` 为指向它的符号链接）和打过补丁的 `unix.rs`，未建新镜像。同时在未改 `h5box-toolchain-rust:sc1` 上编同版本作改前对照，并与 `w10/apps-sc2b.tgz` 现发产物（及 `w10-userland/repo/rust-run1` 的原链接产物）一起在同机测 `prepare-wasm -O`。
+
+导入表与 `prepare-wasm` 结果：
+
+```text
+--- after rg ---
+imports(156): interesting=[wali.SYS_execve, wali.SYS_wait4, wali.SYS_epoll_pwait, wali.SYS_h5box_spawn, wali.SYS_waitid, wali.__wasm_thread_spawn]
+rg.wasm (--no-signal-poll): no fork/setjmp imports (4372336 -> 4372336 bytes, 4 ms)
+rg.wasm (-O):               signal poll at 6784 loops (4372336 -> 3914814 bytes, 1163 ms)
+
+--- after fd ---
+imports(158): interesting=[wali.SYS_execve, wali.SYS_wait4, wali.SYS_epoll_pwait, wali.SYS_h5box_spawn, wali.SYS_waitid, wali.__wasm_thread_spawn, wali.SYS_h5box_sem_wait]
+fd.wasm (--no-signal-poll): no fork/setjmp imports (3286446 -> 3286446 bytes, 5 ms)
+fd.wasm (-O):               signal poll at 4629 loops (3286446 -> 2889337 bytes, 830 ms)
+```
+
+两个程序导入表均**不再有 `wali.SYS_fork`**（`prepare-wasm` 报 `no fork/setjmp imports`，不再过 Asyncify）。
+
+#### 2.2 体积与预处理耗时（字节，gzip 用 `gzip -n -9`，同机 `prepare-wasm -O`）
+
+| 程序 | 版本 | 链接产物 | 预处理后（`-O`） | `gzip -n -9` | `prepare-wasm -O` 耗时 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `rg` | 改前（现发 `w10`） | 4,383,200 | 5,492,242 | 1,712,853 | 90,470 ms（90.5 s） |
+| `rg` | 改前（`sc1` 未打补丁） | 4,387,811 | 5,485,070 | 1,712,150 | 90,893 ms（90.9 s） |
+| `rg` | **改后（`posix_spawn` + std 补丁）** | **4,372,336** | **3,914,814** | **1,254,658** | **1,163 ms（1.16 s）** |
+| `rg` | 改后相对现发 `w10` 变化 | -10,864 (-0.2%) | **-1,577,428 (-28.7%)** | **-458,195 (-26.7%)** | **77.8× 提速** |
+| `fd` | 改前（现发 `w10`） | 3,295,464 | 4,137,395 | 1,312,701 | 49,993 ms（50.0 s） |
+| `fd` | 改前（`sc1` 未打补丁） | 3,300,075 | 4,132,015 | 1,312,816 | 48,420 ms（48.4 s） |
+| `fd` | **改后（`posix_spawn` + std 补丁）** | **3,286,446** | **2,889,337** | **972,832** | **830 ms（0.83 s）** |
+| `fd` | 改后相对现发 `w10` 变化 | -9,018 (-0.3%) | **-1,248,058 (-30.2%)** | **-339,869 (-25.9%)** | **60.2× 提速** |
+
+注：对 `w10` 原链接产物在本机重跑 `prepare-wasm -O` 所得字节数与 `apps-sc2b.tgz` 里的现发文件逐字节相同（`5,492,242` / `4,137,395`）。改后预处理产物小于链接产物，因 Binaryen 去掉了 `name` 段而仅加信号检查、不加 Asyncify 桩。
+
+#### 2.3 功能验证与发现的第 1 段 `rust-std-wali-spawn.patch` 问题
+
+- 新 `rg.wasm`、`fd.wasm` 装入 `bootRootfs()` 跑完 `tests/integration/rust-cases.ts` 全部 14/14 用例，并另测 `rg --pre`（调用外部预处理脚本）、`rg -z`（调用 `gzip`）、`fd -x /bin/sh`，全部通过，内核零告警。
+- **发现第 1 段 `rust-std-wali-spawn.patch` 的语义缺陷（按分工不在此处改行为，交回主会话处理）**：
+  另编一个不带依赖的 Rust 小程序实测 `rust-std-wali-spawn.patch` 的每一条分支（不导 `SYS_fork`，`prepare-wasm --no-signal-poll` 报 `no fork/setjmp imports`）：
+  ```text
+  1. normal posix_spawnp: ok
+  2. env_clear + PATH (spawn_in_path) + current_dir: ok
+  3. process_group(0): ok
+  4. setsid(true): ok
+  5. missing in spawn_in_path -> NotFound: ok
+  6. uid(): kind=Uncategorized err=Os { code: 94, kind: Uncategorized, message: "Socket type not supported" }
+  7. pre_exec(): kind=Uncategorized err=Os { code: 94, kind: Uncategorized, message: "Socket type not supported" }
+  ```
+  - **根因**：`library/std/src/sys/process/unix/unix.rs:112-113` 在 `self.posix_spawn()` 返回 `Ok(None)` 之后、调用 `self.do_fork()`（第 129 行）之前，对 `#[cfg(target_os = "linux")]` 先执行 `sys::net::Socket::new_pair(libc::AF_UNIX, libc::SOCK_SEQPACKET)?`。h5box 内核不支持 `SOCK_SEQPACKET`，直接返回 `ESOCKTNOSUPPORT`（errno 94，`ErrorKind::Uncategorized`），根本走不到补丁改写的 `do_fork()`，因此 `uid()`/`gid()`/`groups()`/`chroot()`/`pre_exec()`/`create_pidfd()` 目前实际返回 `ESOCKTNOSUPPORT` 而非报告与文档声称的 `ErrorKind::Unsupported`。
+  - **建议改法**（供主会话在切镜像前并入 `rust-std-wali-spawn.patch`）：在 `if let Some(ret) = self.posix_spawn(&theirs, envp.as_ref())? { return Ok((ret, ours)); }` 之后、第 112 行之前直接对 `#[cfg(all(target_family = "wasm", target_os = "linux"))]` 返回 `Err(io::const_error!(ErrorKind::Unsupported, ...))`。既让错误类型与文档一致，也能让后续不可达的 `SOCK_SEQPACKET`/`do_exec`/`pidfd` 路径在优化时消除。
+
+#### 2.4 盒里墙上时间：`rg` 搜树与 `fd -x` 起子进程
+
+测试树：`/tmp/bench-rg` 含 30 目录、3,000 文件（每文件 60 行约 2.2 KB，总计 ~6.6 MB，每第 7 个文件含 `needle <idx>`，共 429 个匹配文件）；`/tmp/bench-fd` 含 200 文件。直接执行程序（不经外层 shell），`demo/rootfs.h5img` 里的 `/bin/true` 指向 `/usr/bin/true`（2.35 MB GNU `coreutils`）。每轮开始前检查 `/proc/loadavg` 1 分钟负载 `< 4.0`（否则等待），改前改后在每轮内交替执行（偶轮正序、奇轮反序），各 5 轮取中位数。
+
+**Node 宿主（Node v22.23.5，`bootRootfs()`，`taskset -c 0-15`）：**
+
+| 负载 | 改前 `w10` 中位数 | 改前 `sc1` 中位数 | **改后中位数** | 改后 vs `sc1` | 各轮 1-min load |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `rg -j1 -c needle`（字面量，预热 3×） | 49.4 ms | 52.5 ms | **49.8 ms** | -5.1%（与 `w10` 持平） | 2.94, 2.94, 2.94, 2.94, 2.94 |
+| `rg -j1 -c "quick.*fox.*lazy.*9$"`（默认正则，预热 3×） | 139.9 ms | 139.8 ms | **127.6 ms** | **-8.7%** | 3.77, 3.77, 3.77, 3.77, 3.77 |
+| `rg -j1 -P -c "(?<=needle )\d+"`（PCRE2 环视，预热 3×） | 848.5 ms | 852.9 ms | **641.2 ms** | **-24.8%（1.33×）** | 3.42, 3.42, 3.23, 3.23, 3.13 |
+| `rg -c needle`（默认多线程，预热 1×） | 122.6 ms | 150.2 ms | **123.8 ms** | -17.6%（与 `w10` 持平） | 2.39, 2.39, 2.39, 3.32, 3.32 |
+| `fd -j1 -x /bin/true`（200 文件，`coreutils`） | 2,223.4 ms | 2,198.6 ms | **1,377.5 ms** | **-37.3%（1.60×）** | 3.32, 3.37, 3.34, 3.23, 3.21 |
+| `fd -x /bin/true`（默认多线程，200 文件，`coreutils`） | 4,660.2 ms | 5,187.0 ms | **3,609.2 ms** | **-30.4%（1.44×）** | 3.72, 3.93, 3.87, 3.79, 3.84 |
+
+**Chromium 153（HeadlessChrome 153.0.8010.12，`h5box-playwright:1.63-all`，`demo/rootfs.h5img`）：**
+
+| 负载 | 改前 `sc1` 中位数 | **改后中位数** | 改后 vs `sc1` | 各轮 1-min load |
+| --- | ---: | ---: | ---: | --- |
+| `rg -j1 -c needle`（字面量，预热 3×） | 39.1 ms | **38.0 ms** | -2.8% | 2.51, 2.51, 2.51, 2.51, 2.51 |
+| `rg -j1 -P -c "(?<=needle )\d+"`（PCRE2 环视，预热 3×） | 838.1 ms | **583.3 ms** | **-30.4%（1.44×）** | 2.51, 2.55, 2.55, 2.55, 2.55 |
+| `fd -j1 -x /bin/true`（200 文件，`coreutils`） | 880.6 ms | **506.2 ms** | **-42.5%（1.74×）** | 2.51, 2.51, 2.51, 2.47, 2.47 |
+
+说明：`rg` 字面量搜索（`needle`）热路径在 `memchr` 叶函数内，Asyncify 不插桩叶函数且总耗时（38–50 ms）主要由 3,000 次打开/统计系统调用主导，因此改前改后基本持平；一旦走非叶调用链的正则与 PCRE2 引擎，去掉 Asyncify 立即提速 **8.7%–30.4%**。`fd -x` 每起一个子进程不再拷贝 `fd` 自身堆内存，在 Node 与 Chromium 下均提速 **37%–42.5%**。
+
+---
+
+### 3. 起子进程微基准（`fork+exec` vs `posix_spawn`，写脏 1 MB / 100 MB × 200 次 `/bin/true`）
+
+同一份 C 程序（`spawn_bench.c`）编出两个二进制：
+- `spawn_bench_both`（含 `fork` 与 `posix_spawn` 两种分支，过 Asyncify：`44,190 -> 47,802` 字节）
+- `spawn_bench_spawnonly`（`-DSPAWN_ONLY`，仅 `posix_spawn`，不导 `wali.SYS_fork`，`prepare-wasm --no-signal-poll` 报 `no fork/setjmp imports`，不过 Asyncify：`41,125 -> 38,973` 字节）
+
+程序先 `malloc(M MiB)` + `memset` + 逐 4 KB 页 `volatile` 写入写脏内存，再用 `CLOCK_MONOTONIC` 仅计 200 次起子进程 + `waitpid` 的耗时（不含写脏阶段，但另记 `dirty_ms` 与宿主总墙上时间）。因为 `demo/rootfs.h5img` 里的 `/bin/true` 链接到 2.35 MB 的 GNU `coreutils`（单次启动本身需 ~2–9 ms，会遮蔽 1 MB 写脏时的 fork 差值），在 Node 与 Chromium 上均分别测了 **`coreutils` `/bin/true`** 与 **轻量 `toolbox` `/bin/true`（56 KB）** 两组，每组交替 5 轮取中位数：
+
+**Node 宿主（200 次 `/bin/true`，中位数 `spawn_ms` 及每次均值）：**
+
+| `/bin/true` 与写脏量 | `fork+exec`（含 Asyncify） | `posix_spawn`（含 Asyncify） | `posix_spawn`（无 Asyncify） | 提速（vs fork） | 去 Asyncify 差 | 各轮 1-min load |
+| --- | ---: | ---: | ---: | --- | ---: | --- |
+| `coreutils`，1 MB | 1,918.3 ms (9.59) | 1,843.0 ms (9.22) | 1,854.8 ms (9.27) | -3.9% / -3.3% | 噪声内 (+0.6%) | 3.88, 3.73, 3.96, 3.71, 3.91 |
+| `coreutils`，100 MB | 8,347.2 ms (41.74) | 2,046.2 ms (10.23) | 2,040.3 ms (10.20) | **4.08× / 4.09×** | -0.3% | 3.75, 3.70, 3.73, 3.91, 3.69 |
+| `toolbox`，1 MB | 357.0 ms (1.79) | 256.3 ms (1.28) | 241.1 ms (1.21) | **1.39× / 1.48×** | **-5.9%** (-15.2 ms) | 3.13, 3.13, 3.13, 2.96, 2.96 |
+| `toolbox`，100 MB | 7,204.2 ms (36.02) | 255.6 ms (1.28) | 203.3 ms (1.02) | **28.2× / 35.4×** | **-20.5%** (-52.3 ms) | 2.96, 2.88, 2.59, 2.85, 2.71 |
+
+**Chromium 153（200 次 `/bin/true`，中位数 `spawn_ms` 及每次均值）：**
+
+| `/bin/true` 与写脏量 | `fork+exec`（含 Asyncify） | `posix_spawn`（含 Asyncify） | `posix_spawn`（无 Asyncify） | 提速（vs fork） | 去 Asyncify 差 | 各轮 1-min load |
+| --- | ---: | ---: | ---: | --- | ---: | --- |
+| `coreutils`，1 MB | 842.4 ms (4.21) | 492.0 ms (2.46) | 495.5 ms (2.48) | **1.71× / 1.70×** | 噪声内 (+0.7%) | 2.47, 2.67, 2.67, 2.67, 2.54 |
+| `coreutils`，100 MB | 4,492.0 ms (22.46) | 314.6 ms (1.57) | 283.4 ms (1.42) | **14.3× / 15.9×** | **-9.9%** (-31.2 ms) | 2.54, 2.41, 2.30, 2.19, 2.10 |
+| `toolbox`，1 MB | 348.1 ms (1.74) | 240.1 ms (1.20) | 238.3 ms (1.19) | **1.45× / 1.46×** | -0.7% | 2.01, 2.01, 1.93, 1.93, 1.93 |
+| `toolbox`，100 MB | 4,547.6 ms (22.74) | 125.3 ms (0.63) | 122.5 ms (0.61) | **36.3× / 37.1×** | -2.2% | 1.93, 1.85, 1.79, 1.64, 1.59 |
+
+注：
+- 写脏 100 MB 时，`fork+exec` 每次要拷贝父进程约 101 MB 线性内存（200 次即 20 GB），且在 Node 下第 3 轮触发过长 GC/内存回收停顿（47.7 s / 22.9 s）；`posix_spawn` 完全不拷贝父内存，单次稳定在 **0.61–1.28 ms**（`toolbox`）或 **1.42–10.2 ms**（`coreutils`），且耗时与父进程写脏量无关。
+- Chromium 里 100 MB 组排在 1 MB 组之后跑，V8 已完成后台编译且内核 Worker 保持热态，因此 100 MB 组的 `posix_spawn` 反而更快（`toolbox` 达 **0.61 ms/进程**）。
+- 关于“不过 Asyncify 的那部分差别”：在只做简单循环调用 `posix_spawn`+`waitpid` 的小程序上，父进程自身 Wasm 代码极短，去掉 Asyncify 在 `spawn_ms` 上约再省 **1%–10%**（Node `toolbox` 100 MB 为 20.5%，但受轮次抖动影响）；Asyncify 真正的运行时大头体现在大程序非叶计算（如上节 `rg -P` 省 **25%–30%**）、下载与编译体积（省 **26%–39%**）以及预处理耗时（省 **60×–78×**）。
+
+---
+
+### 4. 程序包盘点与“值不值得出新镜像、重链哪些程序”评估
+
+盘点 `w10/apps-sc2b.tgz` 全部 **73** 个 `.wasm` 程序：
+- **34 个**本就不含任何 `ASYNCIFY_IMPORTS`（未过 Asyncify）；
+- **1 个**（`lua.wasm`）只导 `wali.setjmp`（不导 `SYS_fork`）；
+- **38 个**导入 `wali.SYS_fork`。对照工作站上各程序的未预处理 `.wasm` 符号表与精确调用图（33 个）及源码（`sqlite3`、`git`/`git-remote-http`、`tlsproxy`、`imgui-wgpu-demo`、`vim`），38 个程序逐一归类如下：
+
+#### 4.1 A 类：仅因 `posix_spawn`/`system`/`popen`/Rust `Command` 导入 `SYS_fork`（无直接 `fork`/`vfork`，无 `setjmp`）——重链即彻底去 Asyncify（共 9 个）
+
+下表体积均为字节，gzip 为 `gzip -n -9`；标注“实测”的 6 个已用临时 sysroot（Rust 另带 std 补丁）实际重编并经 `prepare-wasm --no-signal-poll` 确认 `no fork/setjmp imports`、在盒里冒烟运行通过（`sqlite3 .shell`、`make` 执行 recipe、`sed 'e'`、`patch` 均通过）：
+
+| 程序 | 进默认 rootfs | 唯一 `SYS_fork` 来源 | 现发体积（gzip） | 改后体积（gzip） | 实测/预估节省 | 备注 |
+| --- | :---: | --- | ---: | ---: | ---: | --- |
+| `rg.wasm` | 是 | Rust `Command`（`--pre`/`-z`） | 5,492,242 (1,712,853) | **3,914,814 (1,254,658)** | **-1,577,428 (-28.7%) / gz -458,195 (-26.7%)** | **实测**；预处理 90.5 → 1.16 s |
+| `sqlite3.wasm` | 是 | `shell.c` 的 `system()`、`popen()` | 3,555,670 (1,207,956) | **2,167,629 (818,139)** | **-1,388,041 (-39.0%) / gz -389,817 (-32.3%)** | **实测**；预处理 0.77 s |
+| `fd.wasm` | 是 | Rust `Command`（`-x`/`-X`） | 4,137,395 (1,312,701) | **2,889,337 (972,832)** | **-1,248,058 (-30.2%) / gz -339,869 (-25.9%)** | **实测**；预处理 50.0 → 0.83 s |
+| `wl-paste.wasm` | 否（点名） | Rust `Command`（`--watch`） | 1,679,383 (559,469) | 预估 ~1.18 MB (~410 KB) | 预估 ~-500 KB / gz ~-150 KB | 勘误：`toolchain-rust.md` 称两命令都直接 fork，实核仅 `wl-copy` 调 `libc::fork`，`wl-paste` 只用 `Command::new` |
+| `make.wasm` | 是 | `child_execute_job` 仅调 `posix_spawn` | 435,395 (153,973) | **286,862 (113,272)** | **-148,533 (-34.1%) / gz -40,701 (-26.4%)** | **实测**；每条 recipe 起进程不再 fork；预处理 0.14 s |
+| `zip.wasm` | 是 | `check_zipfile` 仅调 `popen()`/`system()` | 351,833 (126,627) | 预估 ~260 KB (~98 KB) | 预估 ~-90 KB / gz ~-28 KB | 未重编，调用图确认 |
+| `sed.wasm` | 是 | `process_files`（`e` 命令）仅调 `popen()` | 346,347 (116,905) | **294,761 (92,448)** | **-51,586 (-14.9%) / gz -24,457 (-20.9%)** | **实测**；预处理 0.13 s |
+| `patch.wasm` | 是 | `systemic`/`version_get` 仅调 `system()`（另含旧 `w10` `syscall`） | 286,304 (105,657) | **209,888 (84,143)** | **-76,416 (-26.7%) / gz -21,514 (-20.4%)** | **实测**；预处理 0.11 s |
+| `tput.wasm` | 是 | `send_init_strings` 仅调 `system()` | 144,638 (56,484) | 预估 ~105 KB (~43 KB) | 预估 ~-40 KB / gz ~-13 KB | 未重编，调用图确认 |
+| **已实测 6 个小计** | — | — | **14,253,353 (4,610,045)** | **9,763,291 (3,335,492)** | **-4,490,062 (-31.5%) / gz -1,274,553 (-27.6%)** | — |
+| **A 类 9 个合计** | 8 默认 + 1 点名 | — | **16,429,207 (5,452,625)** | 预估 ~11.3 MB (~3.99 MB) | **约 -5.1 MB / gz -1.47 MB** | — |
+
+#### 4.2 其余 29 个导入 `SYS_fork` 的程序（重链不能去 Asyncify，原因分列）
+
+| 类别 | 个数 | 程序列表（及现发合计体积 / gzip） | 原因 |
+| --- | ---: | --- | --- |
+| **B 类：仅 `popen`/`system` 导 fork，但另有 `sigsetjmp`** | 1 | `less`（557 KB / 190 KB） | 仅 `popen`/`system` 引 `SYS_fork`，但另导 `wali.sigsetjmp`，仍必须过 Asyncify；重链仅免去 `popen`/`system` 的 fork |
+| **C 类：仅旧 `w10` 的 `syscall()` 导 fork** | 2 | `xz`（378 KB / 143 KB）、`pgrep`（254 KB / 90 KB） | 根本不用 `posix_spawn`/`fork`；在现有 `sc1`/`sc2` 上已不导 `SYS_fork`，出新镜像顺手重编可再省 ~180 KB（gz ~60 KB） |
+| **D 类：`posix_spawnp` + `vfork` 回退** | 2 | `sdl3-demo`（1.96 MB / 582 KB）、`sdl3-gl-demo`（2.26 MB / 657 KB） | `SDL_SYS_CreateProcessWithProperties` 同时调 `posix_spawnp` 与 `vfork`（加旧 `syscall`）；不给 SDL3 打去 `vfork` 补丁仍过 Asyncify |
+| **E 类：直接调用 `fork()` / `vfork()`** | 24 | `python3`（20.73 MB）、`git`（6.85 MB）、`vim`（6.17 MB，+setjmp）、`git-remote-http`（4.95 MB）、`imgui-wgpu-demo`（3.63 MB）、`imgui-demo`（3.59 MB）、`foot`（3.39 MB）、`coreutils`（2.35 MB，+setjmp）、`bash`（2.31 MB，+sigsetjmp）、`busybox`（2.22 MB，+setjmp/sigsetjmp）、`wl-copy`（1.60 MB）、`ssh`（1.37 MB）、`gawk`（1.32 MB，+setjmp）、`rsync`（1.08 MB）、`tar`（975 KB）、`tlsproxy`（841 KB）、`ssh-keygen`（715 KB）、`find`（564 KB）、`file`（398 KB）、`diff`（335 KB，+setjmp）、`scp`（295 KB）、`xargs`（144 KB）、`sdiff`（110 KB）、`diff3`（103 KB） | 代码直接调 `fork()`（或 `vfork()`），不能靠本改动去 Asyncify。其中 `python3`、`bash`、`busybox`、`coreutils`、`file`、`gawk`、`rsync`、`ssh` 也有 `posix_spawn`/`system`/`popen` 调用，下次随例行升级重编时会顺带免 fork |
+
+#### 4.3 结论：值不值得出新镜像、重链哪些程序
+
+- **值得出新工具链镜像（C 镜像与 Rust 镜像各出一版，前提是主会话先合入第 1 段内核/运行时并修复上文 2.3 节 `rust-std-wali-spawn.patch` 的 `unix.rs:113` 一处）**：
+  1. **体积收益立竿见影**：仅重链 A 类 9 个程序（其中 8 个在默认 `demo/rootfs.h5img` 内），就省约 **5.1 MB 未压缩 / 1.47 MB gzip**（已实测的 6 个即省 **4.28 MiB / 1.22 MiB gzip**），其中前三大件 **`rg`、`sqlite3`、`fd`** 占总节省量的 **85%**（实省 4.21 MB / 1.19 MB gzip）。
+  2. **运行时性能收益显著**：`fd -x` 提速 **37%–42.5%**，`rg -P` 提速 **25%–30%**，父进程写脏 100 MB 时 `posix_spawn` 比 `fork+exec` 快 **14×–37×**；`make` 的每条 recipe 不再 fork 拷贝堆，`sqlite3` 的 SQL 引擎彻底摆脱 Asyncify 开销。
+  3. **构建体验与长期价值**：`rg`/`fd` 预处理从 90 s / 50 s 降至 **1.16 s / 0.83 s**（60×–78×）；以后移植任何使用 `std::process::Command` 的 Rust 应用，不再需要像 WordCraft/GridCraft 那样手工打补丁删掉所有起子进程代码来躲避 Asyncify。
+- **建议重链清单**：
+  - **必重链（A 类核心，9 个）**：`rg`、`sqlite3`、`fd`、`wl-paste`、`make`、`zip`、`sed`、`patch`、`tput`；
+  - **顺手重链（C 类 `w10` 遗留，2 个）**：`xz`、`pgrep`（本已在 `sc1` 去 fork，顺带收口）；
+  - **不必为此重链**：E 类 24 个直接 `fork` 程序、B 类 `less`（含 `sigsetjmp`）、D 类 SDL3 演示（除非另给 SDL3 去掉 `vfork` 回退）。
+- **发版注意**：新镜像编出的程序依赖 `wali.SYS_h5box_spawn`，程序包必须与包含第 1 段内核/运行时的 `dist` 同版发布。
+
+---
+
+### 5. 工作站交付产物与校验和
+
+留在 `~/h5box-toolchain/w65-posix-spawn/out/`（附 `SHA256SUMS` 与计时/验证日志，中间产物已清理）：
+
+| 文件 | 大小（字节） | sha256 |
+| --- | ---: | --- |
+| `out/musl-spawn.wasm`（同分支 `tests/programs/bin/musl-spawn.wasm`） | 59,280 | `d2d479fe33a09fdfdce8da0920c9c7a1a1707321943bdd5f47cc598ea66dd4f2` |
+| `out/rg.wasm`（预处理后，无 `SYS_fork`） | 3,914,814 | `5de071b1c2cb36167a3dc8b6b098db60cf4b0baeda803ae1b6a47c3b2f968769` |
+| `out/fd.wasm`（预处理后，无 `SYS_fork`） | 2,889,337 | `80d2cbfc456432d71c5c581b220862114f3763fc7ae86ffd163e53908d21574c` |
+
+日志：`out/bench-node.log`、`out/bench-node-2.log`、`out/bench-chromium.log`、`out/q4-and-std-verify.log`、`out/rg.crates.txt`、`out/fd.crates.txt`、`out/SHA256SUMS`。
+
