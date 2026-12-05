@@ -1,6 +1,6 @@
 # 报告：`posix_spawn` 不经 fork（第 1 段，云端）
 
-分支 `task/posix-spawn`。这一节是动手前定下的设计；后面各节随每条做完补上。
+分支 `task/posix-spawn`。第 1 节是动手前定下的设计（做的时候补了两处，标“做时补”）；第 2 节起是做了什么、验收与数字。
 
 ## 1. 设计
 
@@ -54,8 +54,8 @@ posix?: {
 | --- | --- | --- |
 | 继承描述符 | 内核 | 子进程的表是调用者整张表的副本（含 `FD_CLOEXEC` 的：dup2 的来源常是带 CLOEXEC 的管道），文件动作做完再 `closeOnExec()`，同 fork+exec |
 | 文件动作 | 内核 | 照添加的次序：`close` 的错误不管（同 musl）；`dup2` 到别的号清 CLOEXEC，到自己时也清（同 Linux 与 musl）；`open` 先占最低的空号、不是目标号再 dup2 过去并关掉（同 musl，所以 `O_CLOEXEC` 只在恰好落在目标号时留着）；`chdir`、`fchdir` 改子进程的目录。任何一步失败，整个调用回那一步的 errno |
-| 以谁的身份做 | 内核 | 文件动作与程序查找由一个“代行线程”做：它的进程是替身（父进程的 pid；子进程的描述符表、目录、身份、将进的资源组 `childGroup ?? group`），睡眠与打断转给调用线程。于是路径的搜索权限、`open` 的权限按子进程的身份（RESETIDS 之后），外部挂载的“写要授予”按子进程的组（`SuperBlock.ungranted`：父进程的 `group ∪ childGroup` 可能更宽，不能拿它放行）。`/proc/self` 是父进程（exec 之前的子进程本是父进程的副本：`/proc/self/exe` 相同） |
-| 调用期间调用线程的信号 | 内核 | 像 musl 一样全屏蔽（SIGKILL、SIGSTOP 除外），回来时恢复，挂着的那时送达。所以打开 FIFO 等对端时只有 SIGKILL 打断（父进程被杀，整个作废、收拾干净） |
+| 以谁的身份做 | 内核 | 文件动作与程序查找由一个“代行线程”做：它的进程是替身（父进程的 pid；子进程的描述符表、目录、身份、终端（做时补：`/dev/tty` 是调用者的终端，SETSID 时没有）、将进的资源组 `childGroup ?? group`），睡眠与打断转给调用线程。于是路径的搜索权限、`open` 的权限按子进程的身份（RESETIDS 之后），外部挂载的“写要授予”按子进程的组（`SuperBlock.ungranted`：父进程的 `group ∪ childGroup` 可能更宽，不能拿它放行）。`/proc/self` 是父进程（exec 之前的子进程本是父进程的副本：`/proc/self/exe` 相同） |
+| 调用期间调用线程的信号 | 内核 | 像 musl 一样全屏蔽（SIGKILL、SIGSTOP 除外），从进入调用一直到子进程建好（做时补：不只是文件动作期间，载入与预留期间同样），回来时恢复，挂着的那时送达。所以打开 FIFO 等对端时只有 SIGKILL 打断（父进程被杀，整个作废、收拾干净） |
 | 子进程的屏蔽字 | 内核 | SETSIGMASK 用 `attr` 的，否则调用线程调用时的 |
 | 子进程的处置 | 内核 | 被忽略的仍忽略（除非在 SETSIGDEF 里），其余回默认，同 exec；SETSIGDEF 的回默认 |
 | SETSID、SETPGROUP | 内核 | 同 musl 的次序先 setsid、后 setpgid：两个都要时 `EPERM`（会话首进程不能换组，同 Linux）；`pgrp > 0` 要在同一会话里有这个组，否则 `EPERM`；`pgrp < 0` 在运行时回 `EINVAL` |
@@ -100,3 +100,142 @@ Node 的绑定（`src/nodejs/bindings/process.ts`）不改，请求里没有 `po
 - musl/glibc 的子进程会把装了处理函数的 32–34 号（libc 内部信号）设成忽略、带过 exec；这里按 exec 的规则回默认。
 - 文件动作里的 `/proc/self` 指父进程（Linux 是子进程：`/proc/self/fd/N`、`/proc/self/cwd` 看的是父进程的表与目录）。
 - 子进程不继承调度策略与 CPU 集合（见上表 nice 一行）。
+- 文件动作在 FIFO 上等对端时，SIGSTOP 也会打断它（`EINTR`，Linux 会停住、继续后接着等）；只这一种组合。
+
+## 2. 做了什么（分支上的提交）
+
+| 提交 | 内容 |
+| --- | --- |
+| `1f2f99f` docs | 第 1 节设计（这个提交的标题与正文之间少一个空行；想 amend 后强推自己的分支，被权限拒了，就留着） |
+| `d18f5a2` feat | 第 1、2 条：运行时导入 `wali.SYS_h5box_spawn`（`runtime/wali/syscalls.ts`、`structs.ts`）；`SpawnRequest.posix` 与它的语义（`kernel/sys/spawn.ts` 的 `posixSpawnSetup`，`Kernel.spawnChild` 分出 `startChild`）；`step()` 从 page-files 挪到 `shared/errno.ts` 共用；`chdir`、`fchdir` 的实现提成函数；第 5 条的集成测试 `tests/integration/posix-spawn.test.ts`（17 条） |
+| `14d223e` build | 第 3 条：`wali-musl-posix-spawn-fork.patch` 的 `posix_spawn.c` 改调导入、`posix_spawnp.c` 给 PATH；第 5 条的 `tests/programs/musl/spawn.c` 新用例与 `spawn.expected` |
+| `d0ccc35` build | 第 4 条：`tools/toolchain/rust/patches/rust-std-wali-spawn.patch` |
+| `8ad1394` docs | 第 6 条：architecture.md（新的“posix_spawn”一条，`spawn`（230）一条）、userland.md、toolchain.md、toolchain-rust.md |
+| （本次） docs | 这份报告的第 2–6 节 |
+
+没有新的 kcall 号（沿用 `spawn` 230），没有对外的接口与选项；盒里 Node 的绑定一行没动。
+
+## 3. 验收
+
+| 验收 | 结果 |
+| --- | --- |
+| `npm run typecheck` | 过（回归的 typecheck 道：`1 passed, 0 failed`） |
+| `npm run regress -- --plan` 里云端能跑的道 | 计划：typecheck、unit（50 个文件）、integration（102 个）、e2e:chromium、e2e:firefox。跑了前四道（`npm run regress -- --lane typecheck,unit,integration,e2e:chromium`）：unit `904 passed, 0 failed`；integration `572 passed, 2 failed, 54 skipped`；e2e:chromium `173 passed, 3 failed, 11 skipped`。5 条失败在改前的树（`origin/main` 的工作树）上单跑同样失败，都是这台机器没有 `demo/apps` 程序包所致（见下）。e2e:firefox 没跑（工作站） |
+| 新集成测试覆盖第 2 条每一小条，改前败、改后过 | 现在这份测试文件放到改前的树上：`# tests 17 # pass 0 # fail 17`（15 条 `actual: 238` 即 200 + ENOSYS：导入没实现）；改后 `# pass 17 # fail 0`（单跑与回归里 3 个并行都过） |
+| 盒里 Node 起子进程的现有测试不变 | `jsexe.test.ts` 4/4（直接发 `K.spawn` 的探针）、`syscalls.test.ts` 30/30（含两条 K32）、`nodejs-child-process.test.ts` 4 过 1 败、`nodejs-process.test.ts` 5/5；那 1 条改前同样败 |
+| `npm run build && node scripts/pack-dist.mjs` 字节数 | 2,111,463 → 2,115,049（+3,586，上限 2.5 MiB），见第 4 节 |
+| 起进程的热路径不变慢 | fork+exec、exec、盒里 Node 的 spawn 改前改后各 8 次的中位数都在噪声内、没变慢，见第 4 节 |
+
+失败的 5 条（改前改后一样）：
+
+```
+integration: nodejs-child-process.test.ts > inherits blocking stdio pipes across chained child processes   （1 !== 0：根镜像里的 sh/grep 是 toolbox 的，要 BusyBox）
+integration: nodejs-misc.test.ts > ...SQLite-backed localStorage...   （ReferenceError: Storage is not defined：node.jsexe 没带原生库）
+e2e:chromium: 60-vite.mjs、65-vite-react.mjs   （exec: npm: not found）
+e2e:chromium: 77-volumes.mjs   （sh: tar: command not found）
+```
+
+第 2 条各小条与测试的对应（`tests/integration/posix-spawn.test.ts`；父程序与探针用 WAT 写、binaryen 汇编，父程序把 musl 的结构
+原样摆在自己的内存里调导入，失败时先核对 `wait4(-1, WNOHANG)` 回 `ECHILD` 再以 200 + errno 退出，每条之后核对内核的任务数、进程数与预留都回到原值）：
+
+| 小条 | 用例 |
+| --- | --- |
+| 描述符继承与 CLOEXEC，open/close/dup2/chdir/fchdir 按次序，dup2 到自己清 CLOEXEC | “inherits the descriptors …”、“opens as musl does …”（open 落在最低号再 dup2）、“changes directory …” |
+| 任一步失败回那一步的 errno、不留子进程 | “fails with the errno …”（ENOENT、EBADF、ENOTDIR、动作的错先于程序的错；先前动作建的文件留着） |
+| 屏蔽字与忽略的继承、SETSIGMASK、SETSIGDEF；调用者的屏蔽字回来后不变 | “the child keeps the caller's signal mask …” |
+| SETPGROUP（0、调用者自己的组、不存在的组 EPERM、负数 EINVAL）、SETSID、两者同时 EPERM | “POSIX_SPAWN_SETPGROUP and POSIX_SPAWN_SETSID” |
+| RESETIDS（root 与非 root；在文件动作之前：重置后打不开 root 的文件） | “POSIX_SPAWN_RESETIDS …” |
+| 找不到、没有执行权限、目录、ENOEXEC、ENOTDIR | “reports a missing program …” |
+| posix_spawnp 照 execvpe 查 PATH（EACCES 记着继续、ENOENT/ENOTDIR 继续、ENOEXEC 停、空项是当前目录、带斜杠不查、空名、超过 NAME_MAX；O_EXCL 的动作只做一次） | “posix_spawnp looks the name up …” |
+| 限额：RLIMIT_NPROC、命令组的任务数与内存、RLIMIT_NOFILE（dup2） | “counts against the caller's limits …”；“more file actions than the kernel takes …”（4097 个动作 ENOMEM，一个都没做） |
+| 授予按子进程将进的组 | “opens as the child, in the group it joins …” |
+| 调用期间屏蔽信号；SIGKILL 结束 FIFO 上的等待且副本表放掉 | “holds the caller's signals …” |
+| 外部存储的 Restart 逐步重跑 | “on storage that must be asked again (Restart) …”（目录句柄挂载 + `injectRestarts`） |
+| /dev/tty | “/dev/tty in a file action …” |
+| nice | “the child keeps the caller's nice value” |
+
+三条关键用例另做了变异检查（临时改坏实现，看用例是否转败，之后恢复）：代行线程改用父进程的资源组 → 授予一条败；去掉调用期间的
+信号屏蔽 → FIFO 一条败；文件动作去掉 `step()` → Restart 一条败（`actual: 217` 即 EEXIST）。Restart 一条起初没测到要害（注入只在
+`restarting()` 的同步段里生效），变异检查发现后改成让后面的动作碰上真的 Restart（还没读过的子目录）。
+
+### libc 补丁（第 3 条）
+
+- 云端取不到 wali-musl `243ec00`（不读别的仓库）。从 musl.libc.org 取了上游 1.2.3、1.2.4、1.2.5：原补丁的 `posix_spawn.c` 两段在
+  1.2.3/1.2.4 上零偏移地打上（1.2.5 偏 5 行），`fdop.h`、`spawn.h`、`posix_spawnp.c`、`execvp.c` 三个版本相同，所以按 1.2.4 的文件写。
+- `git apply --check -v --exclude=src/process/_Fork.c` 在干净的 musl 1.2.4 上：`posix_spawn.c`、`posix_spawnp.c`、`vfork.c` 都过；
+  `_Fork.c` 一段与 wali-musl 的不同、在上游核对不了，它与原补丁逐字相同（已经在用）。**没在 wali-musl 243ec00 加其余补丁上核对**：
+  `posix_spawn.c` 那一段替换整个文件，要它与 1.2.4 的逐字相同（原补丁的上下文零偏移，说明前 197 行的行数一样）。
+- 打上之后用宿主 clang 18 以 musl 自己的编译参数编 `posix_spawn.c`、`posix_spawnp.c`、`system.c`、`popen.c`：过；`-Wall -Wextra`
+  只有 x86 上“未知属性 `__import_module__` 被忽略”两条。`clang --target=wasm32` 编出的目标文件导入表：
+  `[ env.__linear_memory, wali.SYS_h5box_spawn ]`。
+- `posix_spawn_file_actions_addclosefrom_np` 不加（理由见 1.4）。
+
+### Rust std 补丁（第 4 条）
+
+- 从 static.rust-lang.org 取 Dockerfile 钉的 2026-11-17 nightly（rustc、cargo、host 的 rust-std、rust-src，四个 sha256 都与 Dockerfile 一致），
+  照 Dockerfile 装进 scratchpad 的前缀，按序 `patch -p1`：`rust-std-wali-fd.patch`、`rust-std-wali-spawn.patch` 都干净地打上。
+- 一个用 `Command`（`output`、`env_clear().env("PATH")`、`current_dir`、`process_group`、`setsid`、`uid`）的小工程：
+  `cargo check -Zbuild-std=std,panic_abort --target wasm32-wali-linux-musl --release` 过；改成库再 `cargo build`（只出 rlib、不链接）过。
+- std 的目标文件（`libstd-*.rlib` 里的 `.o`）的导入：打补丁的有 `posix_spawn`、`posix_spawnp`、`execvp`，**没有 `fork`**；对照（撤掉本补丁）
+  有 `fork`。没链接、没在盒里跑（这里没有 WALI 的 libc.a 与 wasm-ld）。
+- 退回的情形回 `Unsupported`、不留编译期开关；因此不能用的 `Command` 用法：`uid()`、`gid()`、`groups()`、`chroot()`、`pre_exec()`、
+  `create_pidfd()`（unstable）。原来也退回 fork、现在改走 posix_spawn 的：改了 PATH（含 `env_clear()`）又不带斜杠的程序名、`setsid(true)`。
+
+### `spawn.c`（第 5 条的 C 用例）
+
+在这台 Linux 上用 gcc（glibc 2.39）编、照注释的方式跑，输出存为 `tests/programs/musl/spawn.expected`；用上游 musl 1.2.5（未打补丁，
+`musl-gcc -static`）编的同一个程序，新加的各段与它逐行相同，只有原有的 vfork 一行不同（上游 musl 的 vfork 真的共享内存，这个程序
+原本就对照 glibc 写）。没有为 WALI 编（第 2 段）。
+
+## 4. 数字
+
+**体积**（`npm run build && node scripts/pack-dist.mjs`；改前是 `origin/main` 的工作树）：
+
+| | 改前 | 改后 | 差 |
+| --- | ---: | ---: | ---: |
+| `h5box-dist-0.8.0.tar.gz` | 2,111,463 | 2,115,049 | +3,586 |
+| `kernel.worker.js` | 526,058 | 528,726 | +2,668 |
+| `kernel.worker.js`（gzip -9） | 179,105 | 180,211 | +1,106 |
+| `process.worker.js` | 101,940 | 102,731 | +791 |
+| `process.worker.js`（gzip -9） | 36,737 | 37,091 | +354 |
+
+其余产物字节不变。增量就是这个功能本身（请求校验、文件动作、代行线程、PATH 查找、两个结构的读法）；压缩后的代码看过，没有
+可去的重复。没能做到“字节不增”：要不增只能把这段放进按需载入的模块，2.7 KB 不到值得的程度，第一次 spawn 还要多等一次载入。
+
+**起进程**（Node 宿主，`helpers.boot()` 的内核，每次一个新内核、先预热一轮再量一轮；N=200；改前、改后按 ABBA 次序各跑 8 次取中位数；
+机器空闲时跑；计时脚本在 scratchpad，没入库）：
+
+| 负载 | 改前中位数 | 改后中位数 | 每个进程（改前 → 改后） |
+| --- | ---: | ---: | --- |
+| fork+exec：toolbox `sh -c` 连跑 200 个 `/bin/hello` | 508.5 ms | 463 ms | 2.54 → 2.32 ms |
+| exec：宿主起 200 次 `sh -c 'exec /bin/hello'` | 737 ms | 734 ms | 3.69 → 3.67 ms |
+| 盒里 Node：`spawnSync('/bin/hello')` 200 次 | 599.5 ms | 571.5 ms | 3.00 → 2.86 ms |
+| posix_spawn：WAT 程序经导入起 200 次 `/bin/hello`（stdout 一个 open 动作到 /dev/null） | — | 335.5 ms | 1.68 ms |
+
+单次的离散约 ±15%（N=50 时两种次序各跑 5 次，fork+exec 的中位数一次改后高、一次改前高，都在这个范围里）。改动不在 fork、exec、
+Node 那条路上（Node 的请求不带 `posix`，`spawnChild` 多一次判断、一层函数调用）。最后一行不能直接与 fork+exec 比（父进程不同：
+那边是 toolbox 的 sh），真正的对比在第 2 段（同一个程序里 fork+exec 与 posix_spawn，父进程写过 1 MB 与 100 MB）。
+
+## 5. 没做成的、没核对的
+
+- 补丁没在 wali-musl `243ec00` 本身上 `git apply --check`、没用 WALI 工具链编（见第 3 节）。
+- `spawn.c` 没为 WALI 编；已入库的 `tests/programs/bin/musl-spawn.wasm` 仍是旧 libc（fork）编的，`musl.test.ts` 的断言也没改（改了就在
+  新二进制出来之前败）——两样留给第 2 段一起换（`musl.test.ts` 可照 pidfd 那条改成读 `spawn.expected`）。
+- std 补丁没链接、没跑：只在真实目标上做了类型检查与 std 的代码生成。
+- e2e:firefox 与要 `demo/apps` 程序包的步骤没跑。
+- 没改 `AGENTS.md`、`docs/handover.md`（照分工留给主会话）。建议：handover 第 87 行“posix_spawn 走 fork …… spawn（230）只给盒里的
+  Node 用”改为现状；AGENTS.md 的系统调用链一条可提一句“WALI 的 `SYS_h5box_spawn` 是 `K.spawn` 的 posix 形式”。
+
+## 6. 第 2 段要注意的
+
+1. 先在工作站的 Docker 里对 wali-musl `243ec00` 按序打全部 `wali-musl-*.patch`（Dockerfile 的 `git apply` 循环）：`posix_spawn.c` 那段替换
+   整个文件，不吻合就照第 3 节的说明对着 243ec00 的文件重做那一段（新文件的内容在补丁的 `+` 行里）。
+2. 用新 libc 编的程序要新的运行时：旧的 h5box 不认识 `wali.SYS_h5box_spawn`，`posix_spawn` 回 `ENOSYS`。程序包与 dist 要一起换。
+3. `spawn.c`：盒里的输出应与 `spawn.expected` 相同（盒里以 `PATH=/bin:/usr/bin` 跑，cwd 由程序自己切到 `/`）；之后换 `musl-spawn.wasm`、
+   把 `musl.test.ts` 的那条改成读 `spawn.expected`。
+4. rg、fd 带 std 补丁重编后，先看导入表里还有没有 `wali.SYS_fork`（`prepare-wasm` 说 “no fork/setjmp imports” 才算）；还有的话，是别的
+   crate 直接调了 `libc::fork`/`posix_spawn` 之外的路，照 toolchain-rust.md 用 `wasm-opt --print-call-graph` 反查。
+5. 起子进程的对比（第 3 问）：fork+exec 一侧要 Asyncify，同一个程序两种起法时整个程序仍过 Asyncify（它导入 fork）；只量 posix_spawn
+   的话另编一个不 fork 的版本，才看得到“不过 Asyncify”带来的那部分。
+6. Python：`os.system` 经 `system()` 走新路；`os.posix_spawn` 直接走；但 Python 自己导入 fork（`os.fork`、`_posixsubprocess`），
+   仍过 Asyncify。`subprocess` 在 musl 上不走 posix_spawn（`_use_posix_spawn()` 只认 glibc），行为不变。
