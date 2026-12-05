@@ -2,7 +2,7 @@
 
 > 分支：`task/compat-node-data`，基线提交：`f3c4712c`
 > 范围：`stream`、`zlib`、`crypto`、`webcrypto`、`buffer`、`string-decoder`、`blob`（`test/parallel`，默认参数 2 路、30 s、1 GiB，宿主 Node v22.23.5）
-> 阶段状态：基线完成（正在进行失败分类与空闲复核）
+> 阶段状态：基线与初版分类完成（即将进入按模块小修与逐条复核）
 
 ## 初始产物大小（基线 `f3c4712c`）
 
@@ -39,6 +39,21 @@
 ### 合并总计（653 条）
 
 - 通过 **452** / 失败 **157** / 跳过 **44**，通过率 **74.2%**（452 / 609）。
+
+## 失败分类（基线 157 条：`.js` 154 + `.mjs` 3）
+
+| 分类 | 计数 | 主要分布与典型用例 |
+| --- | --: | --- |
+| 运行时缺口（可小修候选） | 79 | blob (1)、buffer (6)、string-decoder (1)、stream (2)、zlib (11，含 4 条死循环超时)、crypto (41)、webcrypto (17) |
+| 运行时缺口（大改不做） | 7 | `zlib-params`（pako 无 `deflateParams`）、`crypto-pkcs12` / `crypto.js`（PKCS#12）、`crypto-certificate`（SPKAC）、`crypto-subtle-cross-realm`（vm 跨 realm）、`crypto-key-objects-messageport`、`webcrypto-promise-prototype-pollution.mjs` |
+| C 侧（原生库缺算法/能力） | 40 | 经典 DH (12)、DSA (3)、素数 (2)、3DES (2)、多素数 RSA (1)、RSA-OAEP 独立 MGF1 (1)、RSA 513 位 (1)、secp224r1 (1)、KEM (1)、WebCrypto 乙/丙不做项 Ed448/X448/KMAC/Argon2/ML-*/SLH-DSA/AES-OCB (16) |
+| 不支持且不打算 | 15 | `--expose-gc` (6)、V8 `%` 内建 (3)、`arrayBufferViewHasBuffer` (1)、`--noconcurrent_recompilation` (1)、FIPS (1)、启动快照 (1)、secure-heap (1)、`--trace-sync-io` (1) |
+| 测试宿主 | 14 | 宿主 Node 22 (V8 12.4) 不支持 `using` 声明语法：stream (4) + zlib (10) |
+| 测试不适用 | 2 | `process.versions.openssl = '0.0.0-h5box'` 走 OpenSSL 1.1.1 遗留断言：`test-crypto-rsa-dsa.js`、`test-crypto-stream.js` |
+| 内核缺口 | 0 | 无 |
+| **合计** | **157** | — |
+
+说明：基线里的 4 条超时（均为 `zlib`：`test-zlib-from-concatenated-gzip.js`、`test-zlib-from-gzip-with-trailing-garbage.js`、`test-zlib-reject-garbage-after-end.js`、`test-zlib-type-error.js`）均已确认为 `src/nodejs/bindings/zlib.ts` 多 member gzip `while` 循环未更新局部 `strm` 引用导致的死循环，而非机器负载问题。慢用例（`> 2000 ms`）将在机器空闲时与原生 Node 对照测量倍数。
 
 ## 工作站日志与结果
 
