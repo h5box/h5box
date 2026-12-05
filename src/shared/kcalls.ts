@@ -232,6 +232,12 @@ export type KCall = (typeof K)[keyof typeof K];
 // --- posix_spawn (begin) ---
 /** Most file actions one posix_spawn takes (spawn's `posix.actions`): ENOMEM past it. */
 export const SPAWN_MAX_ACTIONS = 4096;
+/** The kinds of file action (`posix.actions`), as musl numbers them (src/process/fdop.h). */
+export const FDOP_CLOSE = 1;
+export const FDOP_DUP2 = 2;
+export const FDOP_OPEN = 3;
+export const FDOP_CHDIR = 4;
+export const FDOP_FCHDIR = 5;
 // --- posix_spawn (end) ---
 
 const NAMES: Record<number, string> = {};

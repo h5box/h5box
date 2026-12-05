@@ -35,7 +35,7 @@ import * as A from '../../shared/abi.ts';
 import { CH_CANCEL } from '../../shared/channel.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { E, KError, step } from '../../shared/errno.ts';
-import { K, SPAWN_MAX_ACTIONS } from '../../shared/kcalls.ts';
+import { FDOP_CHDIR, FDOP_CLOSE, FDOP_DUP2, FDOP_FCHDIR, FDOP_OPEN, K, SPAWN_MAX_ACTIONS } from '../../shared/kcalls.ts';
 import { THREAD_CRASHED, THREAD_ENDED, THREAD_OUT_OF_MEMORY } from '../../shared/thread.ts';
 import { EpollFile } from '../epoll.ts';
 import { EventFile, u64Bytes } from '../eventfd.ts';
@@ -56,6 +56,7 @@ import { Process, Task, type Cred, type FdTable, type FsContext } from '../task.
 import type { Tty } from '../tty.ts';
 import { sleepOn, type Waiter } from '../wait.ts';
 import { chdir, fchdir } from './fs.ts';
+import { setIds } from './process.ts';
 
 const LIMIT_KEYS = ['maxOldGenerationSizeMb', 'maxYoungGenerationSizeMb', 'codeRangeSizeMb', 'stackSizeMb'] as const;
 
@@ -200,11 +201,6 @@ export interface PosixSpawn {
   search: string | null;
 }
 
-const FDOP_CLOSE = 1;
-const FDOP_DUP2 = 2;
-const FDOP_OPEN = 3;
-const FDOP_CHDIR = 4;
-const FDOP_FCHDIR = 5;
 const NAME_MAX = 255;
 
 function checkPosix(p: PosixSpawn): void {
@@ -223,17 +219,6 @@ function checkPosix(p: PosixSpawn): void {
   }
   if (p.actions.length > SPAWN_MAX_ACTIONS) throw new KError(E.NOMEM);
   if (!p.actions.every(action)) throw new KError(E.INVAL);
-}
-
-/** setgid(getgid()) and setuid(getuid()), as musl's posix_spawn does them in the child for POSIX_SPAWN_RESETIDS. */
-function resetIds(c: Cred): void {
-  if (c.euid === 0) {
-    c.egid = c.sgid = c.gid;
-    c.euid = c.suid = c.uid;
-  } else {
-    c.egid = c.gid;
-    c.euid = c.uid;
-  }
 }
 
 /**
@@ -372,7 +357,11 @@ export async function posixSpawnSetup(
   const parent = task.proc;
   // A session leader may not change its group (setpgid: EPERM), and musl's child does setsid first.
   if (req.setsid && req.pgid >= 0) throw new KError(E.PERM);
-  if (posix.resetids) resetIds(cred);
+  // POSIX_SPAWN_RESETIDS: setgid(getgid()) and setuid(getuid()), as musl's child does them.
+  if (posix.resetids) {
+    setIds(cred, 'setgid', cred.gid, -1, -1);
+    setIds(cred, 'setuid', cred.uid, -1, -1);
+  }
   const fds = parent.fds.clone();
   const t = actingChild(task, fds, fs, cred, parent.childGroup ?? parent.group, req.setsid);
   const tty = (): Tty | null => (req.setsid ? t.proc.ctty : null);

@@ -4,7 +4,7 @@
 
 import * as A from '../../shared/abi.ts';
 import { decodeOsBytes, encodeOsBytes, utf8Encode } from '../../shared/codec.ts';
-import { SPAWN_MAX_ACTIONS, type KDirent, type KStat } from '../../shared/kcalls.ts';
+import { FDOP_CHDIR, FDOP_DUP2, FDOP_OPEN, SPAWN_MAX_ACTIONS, type KDirent, type KStat } from '../../shared/kcalls.ts';
 import type { Mem } from '../mem.ts';
 
 export const SIZEOF_STAT = 144;
@@ -192,10 +192,6 @@ export interface SockAddr {
 // --- posix_spawn (begin) ---
 // musl's posix_spawn structures, as wali-musl's posix_spawn() hands them to SYS_h5box_spawn (musl's
 // src/process/fdop.h and include/spawn.h; tools/toolchain/patches/wali-musl-posix-spawn-fork.patch).
-
-const FDOP_DUP2 = 2;
-const FDOP_OPEN = 3;
-const FDOP_CHDIR = 4;
 
 /**
  * The file actions, the oldest first: musl's list of struct fdop (next@0 prev@4 cmd@8 fd@12 srcfd@16 oflag@20

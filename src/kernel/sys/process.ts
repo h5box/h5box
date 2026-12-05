@@ -7,7 +7,7 @@ import { E, KError } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
 import { NO_REPLY, type Kernel } from '../kernel.ts';
 import { memInfo } from '../meminfo.ts';
-import type { Process, Task } from '../task.ts';
+import type { Cred, Process, Task } from '../task.ts';
 import { sleepOn } from '../wait.ts';
 
 const NO_RUSAGE: KValue = { utime: 0, stime: 0, maxrss: 0 };
@@ -218,38 +218,8 @@ export function installProcessSyscalls(k: Kernel): void {
     }
   };
 
-  // setids: -1 leaves a field unchanged. `which` selects the syscall's rules.
   h[K.setids] = (task, kind: string, r: number, e: number, s: number) => {
-    const c = task.proc.cred;
-    const root = c.euid === 0;
-    const isUid = kind.endsWith('uid');
-    const cur = isUid ? [c.uid, c.euid, c.suid] : [c.gid, c.egid, c.sgid];
-    const allowed = (v: number): boolean => root || v === -1 || cur.includes(v);
-    let [nr, ne, ns] = cur;
-    if (kind === 'setuid' || kind === 'setgid') {
-      if (root) nr = ne = ns = r;
-      else if (cur.includes(r)) ne = r;
-      else throw new KError(E.PERM);
-    } else if (kind === 'setreuid' || kind === 'setregid') {
-      if (!allowed(r) || !allowed(e)) throw new KError(E.PERM);
-      if (r !== -1) nr = r;
-      if (e !== -1) ne = e;
-      if (r !== -1 || (e !== -1 && e !== cur[0])) ns = ne;
-    } else {
-      if (!allowed(r) || !allowed(e) || !allowed(s)) throw new KError(E.PERM);
-      if (r !== -1) nr = r;
-      if (e !== -1) ne = e;
-      if (s !== -1) ns = s;
-    }
-    if (isUid) {
-      c.uid = nr >>> 0;
-      c.euid = ne >>> 0;
-      c.suid = ns >>> 0;
-    } else {
-      c.gid = nr >>> 0;
-      c.egid = ne >>> 0;
-      c.sgid = ns >>> 0;
-    }
+    setIds(task.proc.cred, kind, r, e, s);
     return 0;
   };
 
@@ -260,4 +230,40 @@ export function installProcessSyscalls(k: Kernel): void {
     task.proc.cred.groups = groups.map((g) => g >>> 0);
     return 0;
   };
+}
+
+/**
+ * Sets the ids `kind` sets (setuid, setreuid, setresuid, setgid, setregid, setresgid; -1 leaves an id as it is), by
+ * the rules of that call, or fails with EPERM where they do not allow it.
+ */
+export function setIds(c: Cred, kind: string, r: number, e: number, s: number): void {
+  const root = c.euid === 0;
+  const isUid = kind.endsWith('uid');
+  const cur = isUid ? [c.uid, c.euid, c.suid] : [c.gid, c.egid, c.sgid];
+  const allowed = (v: number): boolean => root || v === -1 || cur.includes(v);
+  let [nr, ne, ns] = cur;
+  if (kind === 'setuid' || kind === 'setgid') {
+    if (root) nr = ne = ns = r;
+    else if (cur.includes(r)) ne = r;
+    else throw new KError(E.PERM);
+  } else if (kind === 'setreuid' || kind === 'setregid') {
+    if (!allowed(r) || !allowed(e)) throw new KError(E.PERM);
+    if (r !== -1) nr = r;
+    if (e !== -1) ne = e;
+    if (r !== -1 || (e !== -1 && e !== cur[0])) ns = ne;
+  } else {
+    if (!allowed(r) || !allowed(e) || !allowed(s)) throw new KError(E.PERM);
+    if (r !== -1) nr = r;
+    if (e !== -1) ne = e;
+    if (s !== -1) ns = s;
+  }
+  if (isUid) {
+    c.uid = nr >>> 0;
+    c.euid = ne >>> 0;
+    c.suid = ns >>> 0;
+  } else {
+    c.gid = nr >>> 0;
+    c.egid = ne >>> 0;
+    c.sgid = ns >>> 0;
+  }
 }
