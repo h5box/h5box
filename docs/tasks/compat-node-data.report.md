@@ -60,6 +60,7 @@
 | 批次 | 提交 | 修复内容 | 救回测试 | `h5box-dist`（改前 → 改后） | `node.jsexe`（改前 → 改后） |
 | --- | --- | --- | --: | --- | --- |
 | 1 | `579b925d` | `blob` (`revokeObjectURL`)、`buffer` (detached `isAscii`/`isUtf8`/`stringLengthUtf8`、`setDetachKey`/`transfer`、`fill` 负边界)、`string_decoder` (`utf16le` 高位代理+奇数字节)；新增 `nodejs-buffer.test.ts` | +7（blob +1、buffer +5、string-decoder +1） | `4,190,413` → `4,190,413` (+0 B) | `8,282,038` → `8,283,873` (+1,835 B) |
+| 2 | `b3094dab` | `zlib`（冻结 `constants` 与 `Z_MAX_CHUNK=Infinity`、修复多成员 gzip 死循环与跨块魔数/`rejectGarbageAfterEnd`、Bad dictionary、`params()`、写入中/未完成帧 `reset()`、真实槽边界校验）；补充 `nodejs-zlib.test.ts` | +12（zlib 65→77，可执行用例 100%） | `4,190,413` → `4,190,413` (+0 B) | `8,283,873` → `8,286,787` (+2,914 B) |
 
 ## 工作站日志与结果
 
