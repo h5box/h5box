@@ -6,7 +6,10 @@ posix_spawn starts the child in the kernel without fork
 
 - do_fork() is Unsupported, as std has it for tvOS and watchOS: fork is no
   longer linked. What only fork can do fails with ErrorKind::Unsupported:
-  uid(), gid(), groups(), chroot(), pre_exec() and create_pidfd().
+  uid(), gid(), groups(), chroot(), pre_exec() and create_pidfd(). spawn()
+  returns that error as soon as posix_spawn declines, before the fork path's
+  socket pair (SOCK_SEQPACKET, which h5box does not have: it failed first,
+  with ESOCKTNOSUPPORT).
 - A command that changed PATH (env("PATH", ..), env_remove("PATH"),
   env_clear()) and names its program without a slash no longer forks to have
   execvp look in the child's PATH: spawn_in_path() looks there as musl's
@@ -16,7 +19,7 @@ posix_spawn starts the child in the kernel without fork
 
 --- a/library/std/src/sys/process/unix/unix.rs
 +++ b/library/std/src/sys/process/unix/unix.rs
-@@ -47,6 +47,41 @@
+@@ -47,11 +47,47 @@
      _ => {}
  }
  
@@ -58,7 +61,26 @@ posix_spawn starts the child in the kernel without fork
  ////////////////////////////////////////////////////////////////////////////////
  // Command
  ////////////////////////////////////////////////////////////////////////////////
-@@ -187,12 +222,23 @@
+ 
+ impl Command {
++    #[cfg_attr(all(target_family = "wasm", target_os = "linux"), allow(unreachable_code))]
+     pub fn spawn(
+         &mut self,
+         default: Stdio,
+@@ -74,6 +110,12 @@
+             return Ok((ret, ours));
+         }
+ 
++        // h5box: what posix_spawn did not take needs fork (do_fork): fail now, before the fork path sets up its
++        // socket pair (SOCK_SEQPACKET, which h5box does not have) and the rest. The fork path below is unreachable
++        // on this target (the allow on this function).
++        #[cfg(all(target_family = "wasm", target_os = "linux"))]
++        return Err(Self::ERR_WALI_NO_FORK);
++
+         #[cfg(target_os = "linux")]
+         let (input, output) = sys::net::Socket::new_pair(libc::AF_UNIX, libc::SOCK_SEQPACKET)?;
+ 
+@@ -187,12 +229,26 @@
          target_os = "watchos",
          target_os = "tvos",
          target_os = "nto",
@@ -73,17 +95,20 @@ posix_spawn starts the child in the kernel without fork
 +    // h5box: wasm32-wali-linux-musl starts processes with posix_spawn alone, which the h5box kernel does
 +    // without fork; a program that forks goes through Asyncify as a whole (h5box's docs/toolchain-rust.md).
 +    #[cfg(all(target_family = "wasm", target_os = "linux"))]
++    const ERR_WALI_NO_FORK: Error = io::const_error!(
++        ErrorKind::Unsupported,
++        "processes start with posix_spawn on this target: uid, gid, groups, chroot, pre_exec and create_pidfd need fork",
++    );
++
++    #[cfg(all(target_family = "wasm", target_os = "linux"))]
 +    unsafe fn do_fork(&mut self) -> Result<pid_t, io::Error> {
-+        Err(io::const_error!(
-+            ErrorKind::Unsupported,
-+            "processes start with posix_spawn on this target: uid, gid, groups, chroot, pre_exec and create_pidfd need fork",
-+        ))
++        Err(Self::ERR_WALI_NO_FORK)
 +    }
 +
      // On QNX SDP, fork can fail with EBADF in case "another thread might have opened
      // or closed a file descriptor while the fork() was occurring".
      // Documentation says "... or try calling fork() again". This is what we do here.
-@@ -468,7 +514,7 @@
+@@ -468,7 +524,7 @@
  
          if self.get_gid().is_some()
              || self.get_uid().is_some()
@@ -92,7 +117,7 @@ posix_spawn starts the child in the kernel without fork
              || !self.get_closures().is_empty()
              || self.get_groups().is_some()
              || self.get_chroot().is_some()
-@@ -764,7 +810,7 @@
+@@ -764,7 +820,7 @@
  
              if self.get_setsid() {
                  cfg_select! {
@@ -101,7 +126,7 @@ posix_spawn starts the child in the kernel without fork
                          flags |= libc::POSIX_SPAWN_SETSID as i32;
                      }
                      _ => {
-@@ -779,10 +825,31 @@
+@@ -779,10 +835,31 @@
              let _env_lock = sys::env::env_read_lock();
              let envp = envp.map(|c| c.as_ptr()).unwrap_or_else(|| *sys::env::environ() as *const _);
  

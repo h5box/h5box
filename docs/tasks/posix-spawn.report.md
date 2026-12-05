@@ -196,6 +196,10 @@ e2e:chromium: 77-volumes.mjs   （sh: tar: command not found）
   有 `fork`。没链接、没在盒里跑（这里没有 WALI 的 libc.a 与 wasm-ld）。
 - 退回的情形回 `Unsupported`、不留编译期开关；因此不能用的 `Command` 用法：`uid()`、`gid()`、`groups()`、`chroot()`、`pre_exec()`、
   `create_pidfd()`（unstable）。原来也退回 fork、现在改走 posix_spawn 的：改了 PATH（含 `env_clear()`）又不带斜杠的程序名、`setsid(true)`。
+- 审查后（第 7 节 G）：第 2 段实测设了 `uid()` 等时 `spawn()` 回的是 `ESOCKTNOSUPPORT`（94），不是 `Unsupported`：fork 一路在
+  `do_fork()` 之前先建 `SOCK_SEQPACKET` 的 socketpair，盒里没有。改成 `posix_spawn` 不接手就直接回 `do_fork()` 那条错误（同一个常量）。
+  build-std 把 std 的 lint 压掉了（`--cap-lints allow`），所以“cargo check 无警告”说明不了什么；改用 cargo 给 std 的 rustc 命令、去掉
+  `--cap-lints` 单编 std：未打补丁的原文件、旧补丁、新补丁都只有同样 6 条（在 cargo 外跑才有的 cfg 值与 `panic_unwind`），补丁不加警告。
 
 ### `spawn.c`（第 5 条的 C 用例）
 
@@ -278,9 +282,10 @@ Node 那条路上：Node 的请求不带 `posix`，处理函数多一次判断�
 | C | `98c92ad` fix | 替身照调用者的 pid 构造，sid 等于 pid，总被当成会话首进程：没有 SETSID 时动作打开无主的 pts 就把它绑到调用者的 pid 上，带 SETSID 的子进程自己反而没有终端。改：只在 SETSID 时算首进程；取到的终端在建子进程时交给子进程的会话与前台组；动作失败、找不到程序、预留被拒、调用者已结束时放开（`abandonChild`，与关副本表一起） | “a terminal a file action opens …”：带不带 SETSID × 调用者有无控制终端四种，子进程以 `TIOCGSID`/`TIOCGPGRP` 对 `getsid`/`getpgid` 核对；`O_NOCTTY`；三种失败后终端回未绑定。四处变异各自转败：不交接、总是首进程、动作失败时不放开、只在一条失败路上放开 |
 | 竞态 | `007faeb` test | FIFO 一条的 SIGTERM 一支，写者原是盒里 sh 的 `echo > fifo`：子进程不读 FIFO，若先退出，写者吃 SIGPIPE（退出 141，6 次败 1 次）。改：写者由宿主侧 `O_WRONLY\|O_NONBLOCK` 打开、不写，等调用者结束后再关 | 单跑 12/12；整个文件连跑 3 次都过 |
 | SIGSTOP | `54bdccd` test | 报告第 1.7 节原说 SIGSTOP 会以 `EINTR` 打断 FIFO 上的等待，实测相反：调用者停住，等待照常，写者来后子进程起来，SIGCONT 后调用回 0，与 Linux 一致 | FIFO 一条改成 SIGTERM、SIGSTOP、SIGKILL 三种；那句已删 |
-| E1 | `a3db3da` fix | `posix_spawnp` 找不到时除见过 `EACCES` 外一律回 `ENOENT`；musl 的 `__execvpe` 与 glibc 回最后一次的 `ENOENT` 或 `ENOTDIR`。内核 `findProgram` 与 std 补丁的 `spawn_in_path` 同改 | posix_spawnp 一条补 `PATH` 末项是文件（`ENOTDIR`）与反过来（`ENOENT`）。本机 glibc 2.39 与 musl 1.2.5 编的同一程序都回 `ENOTDIR`。std 补丁在钉住的 nightly 源码上打上，清掉 `target` 后 `cargo check`（build-std）无错无警告（先故意放一个类型错，确认这样会重查 std） |
+| E1 | `a3db3da` fix | `posix_spawnp` 找不到时除见过 `EACCES` 外一律回 `ENOENT`；musl 的 `__execvpe` 与 glibc 回最后一次的 `ENOENT` 或 `ENOTDIR`。内核 `findProgram` 与 std 补丁的 `spawn_in_path` 同改 | posix_spawnp 一条补 `PATH` 末项是文件（`ENOTDIR`）与反过来（`ENOENT`）。本机 glibc 2.39 与 musl 1.2.5 编的同一程序都回 `ENOTDIR`。std 补丁在钉住的 nightly 源码上打上，清掉 `target` 后 `cargo check`（build-std）无错（先故意放一个类型错，确认这样会重查 std；“无警告”当时说多了：build-std 压掉 std 的 lint，警告见 G） |
 | E2 | `bf06b5f` test | 测试缺口：预留失败时副本表关不关、SETPGROUP 进别的会话的组 | “the child's copy of the descriptors goes however the call ends …”：父进程持一个管道写端，动作失败、找不到程序、任务数上限、内存上限、子进程跑完五种结局后写端都只剩父进程的一个引用（去掉预留失败时的关闭 → 败；去掉动作失败时的关闭 → 败）；SETPGROUP 一条补另一会话的组 `EPERM`（去掉会话检查 → 败）。让父进程等着的标准输入改成有写者持着的管道（原先没写者，读立刻得到文件尾），资源组授予那条同改 |
 | E3 | `d37d60e` perf | 盒里 Node 的 spawn 多走了一层 async（`spawnChild` 外壳再 `return` 内层 `startChild`）。改回 `spawnChild` 即原来的函数体，posix 的信号屏蔽放进 `Kernel.posixSpawn`，由处理函数按 `posix` 字段分流 | 2 万次 ENOENT 的 spawn 内核调用（处理函数到 `spawnChild`，Node 那条路），各 20 轮的每次中位数：基线 4.163 µs，修改前的分支 4.753 µs，现在 4.322 µs（最小值 3.976，低于基线的 4.060）；4 组交错跑 |
 | E4 | `8df67b4` refactor | RESETIDS 在 spawn.ts 里重写了一份 setgid、setuid 的规则；`FDOP_*` 运行时与内核各一份。改：抽出 `setIds`（`sys/process.ts`）共用；`FDOP_*` 只在 `shared/kcalls.ts` | RESETIDS 一条与跑 setuid 一类调用的 `gaps`、`limits`、`mount-grants` 集成测试照过 |
 | F | `0398e58` fix | 既有问题（不是本任务带来的）：execve、spawn、posix_spawn 起的程序都留着调用者保存的 id，调用者 ruid 1000、euid 2000、suid 0 时新程序 `setuid(0)` 成功，Linux 三种都 `EPERM`。改：在各种起程序共用的 `setImage` 里令 suid = euid、sgid = egid | “a program started (execve, posix_spawn with or without RESETIDS) has its saved ids …”：`setres[ug]id(1000, 2000, 0)` 后三种起探针，`setgid(0)`、`setuid(0)` 都被拒（退出 3）；改前三种都是 0。本机 glibc 的同一程序三种都是 3 |
+| G | 见下 | 第 2 段实测：设了 `uid()`（`gid`、`groups`、`chroot`、`pre_exec` 同）的 `spawn()` 回 `Os { code: 94, "Socket type not supported" }`，不是补丁头说的 `Unsupported`：`spawn()` 在 `posix_spawn` 给 `None` 之后、`do_fork()` 之前先 `Socket::new_pair(AF_UNIX, SOCK_SEQPACKET)`，盒里的内核对 SEQPACKET 回 `ESOCKTNOSUPPORT`（`sys/net.ts`）。改：WALI 上 `posix_spawn` 不接手就直接回 `ERR_WALI_NO_FORK`，与 `do_fork()` 共用这一个常量；其后的 fork 一路在这个目标上走不到，`spawn` 上只对这个目标 `allow(unreachable_code)`；补丁头照实补一句 | 未打补丁的 unix.rs（rust-src 原包里取）上 `git apply --check` 与 `patch --fuzz=0` 干净打上，结果与改的文件逐字相同；build-std 的 `cargo check`、`cargo build`（只出 rlib）过；去掉 `--cap-lints` 单编 std：警告与原文件相同（不加 allow 时多一条 unreachable statement）；std 的目标文件仍不导入 `fork`。没链接、没在盒里跑（这里没有 WALI 的 libc） |
 | D | 本节所在提交 | 第 1.3、1.6、1.7 节改正：删掉 SIGSTOP 那句；“身份只会降”加上 exec 的保存 id；补坏指针、调用者中途被杀不产生子进程、终端的窗口；architecture.md 的 posix_spawn、execve 两条同改 | — |
