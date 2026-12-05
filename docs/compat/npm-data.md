@@ -8,7 +8,7 @@
 - **结论**：主矩阵 **25/27 通过、2/27 部分**（修复前 **20/27 通过、2/27 部分、5/27 失败**；2 项“部分”分别为 `better-sqlite3` 全套自带测试 `303 → 305/361` 与 `sharp` 全套 59 文件单元测试 `56/59 (1823/1836) → 57/59 (1833/1836)`，其中 `sharp` 已与原生 Node 跑 `@img/sharp-wasm32` 的 `57/59` 齐平），另记 **3 条边界场景**（Prisma `migrate dev`/`db push`/`migrate diff` 依赖原生 `schema-engine` 二进制；`tsx` 在 ESM 项目运行加载 Prisma 7 客户端的 `.ts` 命中 `messaging.ts` 4 MiB 同步消息上限，大改不做，盒内直接 `node` 运行 `.ts` 即可；`sharp` `npm run test-unit` 的 V8 覆盖率依赖 `node:inspector`）。
 - **C 侧问题**：`better-sqlite3` 余下失败中有 15 项属 C 侧（`tools/toolchain/node-native/sqlite.c` 虚表 6 项、SQLite 编译选项 3 项、`open-fd` 自定义 VFS 34 项中的核心 VFS 实现与 WAL 架构限制），详见“C 侧问题、大改不做与已知限制”。本道不重编 C/原生库。
 - **共用文件**：本道修改了共用文件 `src/nodejs/standins.cjs`（已单独提交）；未改动 `src/kernel/` 与 `tests/integration/node-apps.ts`。其余代码改动在 `src/nodejs/bindings/fs.ts` 与 `src/nodejs/bindings/sqlite.ts`。
-- **体积与性能**：三处修复合计对浏览器发布包 `release/h5box-dist-0.8.0.tar.gz` 净增 **+9 字节**（`2,111,306 → 2,111,315` B，属 tar/gzip 抖动，所改文件均不进浏览器 `dist/`），`demo/apps/node.jsexe` 保持 `8,088 KiB`。热路径 `fs.readSync`（20,000 次 4 KiB，空载交替 5 轮中位数）`88.24 → 78.76 ms`（无回退）。主矩阵全部步骤盒内相对原生倍率 **0.95×–3.3×**（无超时或 >5× 的步骤）。
+- **体积与性能**：三处修复合计对浏览器发布包 `release/h5box-dist-0.8.0.tar.gz` 净增 **+9 字节**（`2,111,306 → 2,111,315` B，属 tar/gzip 抖动，所改文件均不进浏览器 `dist/`），`demo/apps/node.jsexe` `8,282,579 → 8,282,898` B（+319 B，相对 main `42db2d2`）。热路径 `fs.readSync`（20,000 次 4 KiB，空载交替 5 轮中位数）`88.24 → 78.76 ms`（无回退）。主矩阵全部步骤盒内相对原生倍率 **0.95×–3.3×**（无超时或 >5× 的步骤）。
 
 ## 兼容矩阵
 
@@ -53,13 +53,13 @@
 
 1. **Node `fs.read` / `fs.readSync` / `fs.readv` 对超过 `MAX_IO_BYTES` 的普通文件分段续读**（`src/nodejs/bindings/fs.ts`，`运行时缺口`）
    - **根因**：内核 `K.read` / `K.pread` 单次通道回复上限为 `MAX_IO_BYTES`（`1,044,416` 字节 ≈ 1 MiB）。同文件 `writeFrom()` 已按块循环写完，但 `readInto()` 仅调一次内核读。Linux 上对普通文件单次 `read(2)` 可返回远超 1 MiB 的全部字节，Emscripten `NODERAWFS` 等按 `stat.size` 一次 `fs.readSync` 读 >1 MiB 文件（如 `sharp` 的 `gain-map.jpg` 1,190,669 B）时得到被截断的短读。
-   - **修复**：`readInto()` 保持 `length <= MAX_IO_BYTES` 与普通短读的零开销快路径；仅当首次返回恰等于 `MAX_IO_BYTES` 且尚未读满请求长度时，用 `K.fstat` 确认描述符为普通文件（`S_IFREG`）并继续循环 `K.read` / `K.pread` 直至读满或 EOF（管道、套接字、终端绝不阻塞二次读）。
+   - **修复**：`readInto()` 保持 `length <= MAX_IO_BYTES` 与普通短读的零开销快路径；仅当首次返回恰等于 `MAX_IO_BYTES` 且尚未读满请求长度时，用 `K.fstat` 确认描述符为普通文件（`S_IFREG`）并继续循环 `K.read` / `K.pread` 直至读满（至多 Linux 的 `MAX_RW_COUNT`）、EOF 或出错（出错时照 `read(2)` 返回已读的字节数）；管道、套接字、终端不读第二次。
    - **救回**：`sharp@0.35.6` `gain-map.js` 全部 **10/10** 测试（`sharp` 盒内单元测试 56/59 → **57/59**，1823 → **1833** 通过）及盒内所有单次 `fs.read`/`fs.readSync`/`fs.readv` 读取 >1 MiB 普通文件的程序。
-   - **体积与性能**：浏览器 `dist` 包净增 **-2 B**（`2,111,306 → 2,111,304` B，`fs.ts` 不进浏览器 `dist/`），`node.jsexe` 保持 `8,088 KiB`。空载交替 5 轮 20,000 次 4 KiB `fs.readSync` 中位数：`88.24 → 78.76 ms`（区间 `[77.75–97.56]` vs `[77.60–93.19]` ms，无回退）。
+   - **体积与性能**：浏览器 `dist` 包净增 **-2 B**（`2,111,306 → 2,111,304` B，`fs.ts` 不进浏览器 `dist/`），`node.jsexe` 的增量见上文合计。空载交替 5 轮 20,000 次 4 KiB `fs.readSync` 中位数：`88.24 → 78.76 ms`（区间 `[77.75–97.56]` vs `[77.60–93.19]` ms，无回退）。
 
 2. **替身表支持 `better-sqlite3@12.x`（安装放行 + `bindings` 回落 + v12 接口）**（共用文件 `src/nodejs/standins.cjs` 单独提交，`缺替身`）
    - **根因**：`@prisma/adapter-better-sqlite3@7.10.1` 依赖 `better-sqlite3@^12`（`12.11.1`），与已支持的 v13 有四处差异：① v12 有 `install` 脚本 `prebuild-install || node-gyp rebuild --release`，被 `node-gyp` 替身以退出码 1 阻断；② v12 无 `lib/binding.js`，改由 `require('bindings')('better_sqlite3.node')` 加载；③ v12 调 `addon.setErrorConstructor(SqliteError)` 而非 `initialize(...)`；④ v12 调 3 参数 `db.prepare(sql, self, pragmaMode)`（省略 `explainMode`）。
-   - **修复**：`node-gyp/bin/node-gyp.js` 替身在 `npm_package_name === 'better-sqlite3'` 且 `node:sqlite` 可用时打印一行说明并退出 `0`；新增 `FILES['bindings/bindings.js']` 包装，仅在调用原 `bindings` 抛出且目标为 `better_sqlite3(.node)` 时回落到 `betterSqlite3` 替身（其余包原样抛出）；`betterSqlite3Addon` 补 `setErrorConstructor`、`explainMode = false` 默认值，并改为每次返回独立实例以支持 v12 与 v13 同进程共存各自持有 `SqliteError`。
+   - **修复**：`node-gyp/bin/node-gyp.js` 替身在 `better-sqlite3` 的 `install` 脚本里、且 `node:sqlite` 可用时打印一行说明并退出 `0`；新增 `FILES['bindings/bindings.js']` 包装，仅在调用原 `bindings` 抛出且目标为 `better_sqlite3(.node)` 时回落到 `betterSqlite3` 替身（其余包原样抛出；包装替调用者算好 `module_root`，免得 `bindings` 从调用栈上认成替身文件）；`betterSqlite3Addon` 补 `setErrorConstructor`、`explainMode = false` 默认值；替身插件每份 better-sqlite3 一个（同原生 `.node`），v12 与 v13 同进程各持各的 `SqliteError`。
    - **救回**：**Prisma 7（`@prisma/adapter-better-sqlite3@7.10.1`）** 无需任何 `overrides` 开箱 `npm install`、`prisma validate/format/generate` 与 `PrismaClient` 全流程，以及所有仍依赖 `better-sqlite3@12.x` 的 npm 包。
    - **体积**：浏览器 `dist` 包净增 **+0 B**（`standins.cjs` 仅进镜像，不进浏览器 `dist/`）。
 
@@ -67,7 +67,7 @@
    - **根因**：`node:sqlite` 的 `onVtFilter` 对省略的隐藏参数填 `null`，导致 `better-sqlite3` 替身无法区分省略参数（应传 `undefined` 触发 JS 默认参数）与显式 SQL `NULL`（按 `better-sqlite3` 语义应不调用生成器直接返空）。
    - **修复**：`sqlite.ts` 的 `createModule` 经既有内部符号 `Symbol.for('h5box.sqlite.internals')` 接收 `'omittedUndefined'` 标记（公开 API 行为不变），为该模块把省略隐藏参数填 `undefined`；`standins.cjs` 的 `Database#table` 传入该标记，并在 `args.includes(null)` 时直接 `return` 不调用 `rows()`。
    - **救回**：`better-sqlite3@13.2.0` 自带测试 `34.database.table.js` 2 项（`should correctly handle omitted arguments in any order`、`should not call the generator function if any arguments are NULL`，总通过数 `303 → 305/361`）。
-   - **体积**：`sqlite.ts` 净增 `+1` 行，浏览器 `dist` 包净增 `+11 B`（tar/gzip 抖动，实际 0 增），`node.jsexe` 保持 `8,088 KiB`。
+   - **体积**：`sqlite.ts` 净增 `+1` 行，浏览器 `dist` 包净增 `+11 B`（tar/gzip 抖动，实际 0 增），`node.jsexe` 的增量见上文合计。
 
 ## `better-sqlite3`（余下 56 败）与 `sharp`（余下 3 败）逐项归类
 
@@ -124,10 +124,10 @@
 
 ## 离线回归夹具与测试
 
-- **夹具**：`tests/fixtures/data/`（`prisma@7.10.1`、`@prisma/client@7.10.1`、`@prisma/adapter-better-sqlite3@7.10.1`，连同其依赖 `better-sqlite3@12.11.1` 与 `bindings@1.5.0`），仅入库 `package.json` 与 `package-lock.json`，由 `tools/nodejs/fetch-fixtures.mjs` 自动发现拉取；另复用既有 `addons`（`sharp`）与 `sqlite`（`better-sqlite3@13.2.0`）夹具。
-- **集成测试**：`tests/integration/nodejs-data.test.ts`（7 例，完全离线，约 9.6 s）：
-  - 原语 3 例（仅需 `node.jsexe` / 原生库）：`fs.readSync`/`fs.promises.read`/`fs.readvSync` 读取 1.5 MiB 普通文件（含 `pos=0`、非零偏移、顺序 `null` 偏移、超文件尾、且管道短读不阻塞）；`node:sqlite` 虚表默认与 `omittedUndefined` 内部标记行为；`node-gyp` 替身在 `node:sqlite` 可用时放行 `better-sqlite3` 安装包。
-  - 端到端 4 例（缺夹具时跳过并写明原因）：`sharp` 在磁盘写读并缩放 >1.2 MiB 无压缩 TIFF（覆盖 >1 MiB 文件读取）；`better-sqlite3@13.2.0` 虚表任意顺序省略参数与显式 `NULL` 跳过生成器；`better-sqlite3@12.11.1` 经 `bindings` 替身加载且不影响无关包的 `bindings` 报错；Prisma 7.10.1 离线 `validate`/`format`/`generate` + `node:sqlite` DDL 退路 + `PrismaClient` 经 `@prisma/adapter-better-sqlite3` CRUD/关联/事务/原生查询。
+- **夹具**：`tests/fixtures/data/`（`prisma@7.10.1`、`@prisma/client@7.10.1`、`@prisma/adapter-better-sqlite3@7.10.1`，连同其依赖 `better-sqlite3@12.11.1` 与 `bindings@1.5.0`），仅入库 `package.json` 与 `package-lock.json`，登记在 `tools/nodejs/fetch-fixtures.mjs` 文件头，`fetch-fixtures.mjs data` 拉取；另复用既有 `sqlite`（`better-sqlite3@13.2.0`）夹具。
+- **集成测试**：`tests/integration/nodejs-data.test.ts`（6 例，完全离线）：
+  - 原语 3 例（仅需 `node.jsexe` / 原生库）：`fs.readSync`/`fs.promises` 的 `read`/`fs.read` 回调/`fs.readvSync` 读取 1.5 MiB 普通文件（含 `pos=0`、非零偏移、顺序 `null` 偏移、超文件尾）；`node:sqlite` 虚表默认与 `omittedUndefined` 内部标记行为；`node-gyp` 替身在 `node:sqlite` 可用时放行 `better-sqlite3` 安装包。
+  - 端到端 3 例（缺夹具时跳过并写明原因）：`better-sqlite3@13.2.0` 虚表任意顺序省略参数与显式 `NULL` 跳过生成器、各 `Database` 共用一份替身插件；`better-sqlite3@12.11.1` 经 `bindings` 替身加载且不影响无关包的 `bindings` 报错；Prisma 7.10.1 离线 `validate`/`format`/`generate` + `node:sqlite` DDL 退路 + `PrismaClient` 经 `@prisma/adapter-better-sqlite3` CRUD/关联/事务/原生查询。
 
 ## 热路径性能对照
 

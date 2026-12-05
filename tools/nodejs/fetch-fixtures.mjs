@@ -51,6 +51,9 @@
 //         (mocha, chai, fs-extra); the suite itself, which the package does not
 //         publish, from the project's repository at the release's tag (git, the
 //         commit checked), in .upstream/better-sqlite3.
+//   data  Prisma 7 with @prisma/adapter-better-sqlite3, which depends on
+//         better-sqlite3 12: its install script runs node-gyp, and it loads
+//         its addon with `bindings` (both stood in for in a box).
 //   pm, pm-wasm
 //         What the package-manager tests serve from a registry in the box
 //         (tests/integration/nodejs-pm.test.ts): pnpm 11, Yarn 1 and 4,

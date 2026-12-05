@@ -3,14 +3,14 @@
 // (tools/toolchain/node-native/sqlite.c).
 //
 // This is a port of node_sqlite.cc, kept close to it: argument checks and
-// their order (options are read with getters that may run user code), erro
+// their order (options are read with getters that may run user code), error
 // codes and messages, the guards that keep callbacks from re-entering what
 // SQLite is running, and the objects as V8's templates make them (methods on
 // the prototype, accessors and the sqlite-type symbol on each instance). The
 // C side only turns SQLite's callbacks into calls of the runtime's imports
 // (sqcb_*) with the id of the registration; SQLite's API is called directly.
 //
-// Exceptions never unwind through the library: a callback catches what use
+// Exceptions never unwind through the library: a callback catches what user
 // code throws and leaves it pending, as V8 does with a C++ caller, and the
 // binding's entry point (entry()) throws it when it returns. SQLite then sees
 // an error, which Node ignores in favour of the pending exception

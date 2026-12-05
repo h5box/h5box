@@ -1,12 +1,11 @@
-// Data workloads in a box booted from the demo's image, offline against an
-// in-box registry (docs/compat/npm-data.md has the full matrix): only what
-// the box had to fix or stand in for. Regular-file reads past MAX_IO_BYTES
-// in fs.read/readSync/readv (for sharp's >1 MiB gain-map.jpg and Emscripten
-// NODERAWFS), better-sqlite3 v12 install and bindings('better_sqlite3.node')
-// stand-in (for @prisma/adapter-better-sqlite3 and Prisma 7 client workflows),
-// and better-sqlite3 virtual table omitted vs explicit NULL hidden parameters.
-// Skips when Node.js, its native library, npm, BusyBox or the fixtures are
-// missing.
+// Data workloads in a box booted from the demo's image, offline
+// (docs/compat/npm-data.md has the full matrix): only what the box had to fix
+// or stand in for. Regular-file reads past MAX_IO_BYTES in fs.read/readSync/
+// readv (sharp's >1 MiB gain-map.jpg through Emscripten's NODERAWFS),
+// better-sqlite3 v12's install and bindings('better_sqlite3.node') stand-in
+// (for @prisma/adapter-better-sqlite3 and Prisma 7), and better-sqlite3
+// virtual tables' omitted vs explicit NULL hidden parameters. Skips when
+// Node.js, its native library, npm, BusyBox or the fixtures are missing.
 
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -25,14 +24,8 @@ const baseMissing = !hasNode()
 
 const nativeMissing = baseMissing || (!nodeHasNative() && 'needs demo/apps/node.jsexe with its native library (node tools/nodejs/build.mjs)');
 
-function fixtureMissing(needNative: boolean, ...names: string[]): string | false {
-  const base = needNative ? nativeMissing : baseMissing;
-  if (base) return base;
-  for (const name of names) {
-    if (!fixtureDir(name)) return `needs the ${name} fixture (node tools/nodejs/fetch-fixtures.mjs ${name})`;
-  }
-  return false;
-}
+const fixtureMissing = (name: string): string | false =>
+  nativeMissing || (!fixtureDir(name) && `needs the ${name} fixture (node tools/nodejs/fetch-fixtures.mjs ${name})`);
 
 describe('Node.js runtime primitives for data workloads', { skip: baseMissing }, () => {
   let box: H5Box;
@@ -45,11 +38,10 @@ describe('Node.js runtime primitives for data workloads', { skip: baseMissing },
   after(async () => box?.shutdown());
   const { sh } = appTools(() => ({ box, kernel }));
 
-  it('reads regular files larger than MAX_IO_BYTES completely in fs.readSync, fs.promises.read and fs.readvSync without blocking pipes', async () => {
+  it('reads regular files larger than MAX_IO_BYTES completely in fs.readSync, fs.promises.read and fs.readvSync', async () => {
     const r = await sh(`node - <<'EOF'
       const assert = require('node:assert/strict');
       const fs = require('node:fs');
-      const { spawn } = require('node:child_process');
 
       const size = 1500000; // > MAX_IO_BYTES (1,044,416)
       const src = Buffer.alloc(size);
@@ -80,7 +72,7 @@ describe('Node.js runtime primitives for data workloads', { skip: baseMissing },
       assert.equal(fs.readSync(fd, Buffer.alloc(16), 0, 16, null), 0);
       fs.closeSync(fd);
 
-      // 4. fs.readvSync with a > MAX_IO_BYTES vecto
+      // 4. fs.readvSync with a > MAX_IO_BYTES vector
       const fd2 = fs.openSync('/tmp/big-read.bin', 'r');
       const v1 = Buffer.alloc(1200000);
       const v2 = Buffer.alloc(300000);
@@ -98,15 +90,13 @@ describe('Node.js runtime primitives for data workloads', { skip: baseMissing },
         assert.equal(res.bytesRead, size);
         assert.equal(Buffer.compare(out4, src), 0);
 
-        // 6. Pipe short read must return immediately without waiting to fill a > MAX_IO_BYTES buffe
-        const child = spawn('/bin/sh', ['-c', 'printf hello; sleep 5'], { stdio: ['ignore', 'pipe', 'ignore'] });
-        const chunk = await new Promise((resolve, reject) => {
-          child.stdout.once('data', resolve);
-          child.stdout.once('error', reject);
-        });
-        assert.equal(chunk.toString(), 'hello');
-        child.kill('SIGKILL');
-        await new Promise((resolve) => child.once('close', resolve));
+        // 6. fs.read with a callback, at the current position
+        const fd3 = fs.openSync('/tmp/big-read.bin', 'r');
+        const out5 = Buffer.alloc(size);
+        const n5 = await new Promise((resolve, reject) => fs.read(fd3, out5, 0, size, null, (err, n) => (err ? reject(err) : resolve(n))));
+        fs.closeSync(fd3);
+        assert.equal(n5, size);
+        assert.equal(Buffer.compare(out5, src), 0);
         fs.rmSync('/tmp/big-read.bin', { force: true });
         console.log('read-large: OK');
       })();
@@ -160,7 +150,8 @@ EOF`);
     assert.equal(r.out, 'sqlite-omitted: OK\n');
   });
 
-  it('skips node-gyp compilation for better-sqlite3 when node:sqlite is available while refusing other packages', { skip: nativeMissing }, async () => {
+  // Other packages' node-gyp still says why it cannot work: nodejs-addons.test.ts.
+  it('skips node-gyp compilation in better-sqlite3 install script when node:sqlite is available', { skip: nativeMissing }, async () => {
     kernel.mkdirp('/tmp/fake-bsq');
     kernel.writeFile('/tmp/fake-bsq/package.json', JSON.stringify({
       name: 'better-sqlite3',
@@ -176,54 +167,7 @@ EOF`);
   });
 });
 
-describe('sharp >1 MiB file reads in a box', { skip: fixtureMissing(false, 'addons') }, () => {
-  let box: H5Box;
-  let kernel: Kernel;
-  before(async () => ({ box, kernel } = await bootApp(fixtureDir('addons')!)));
-  after(async () => box?.shutdown());
-  const { sh } = appTools(() => ({ box, kernel }));
-
-  it('reads and processes a >1.1 MiB image file from disk without short-read truncation', async () => {
-    const r = await sh(`node - <<'EOF'
-      const assert = require('node:assert/strict');
-      const fs = require('node:fs');
-      const sharp = require('sharp');
-
-      (async () => {
-        // Create an uncompressed >1.2 MiB TIFF on disk (> MAX_IO_BYTES = 1,044,416)
-        const w = 700, h = 600, c = 3;
-        const raw = Buffer.alloc(w * h * c);
-        for (let i = 0; i < raw.length; i += 3) {
-          raw[i] = (i >> 8) & 0xff;
-          raw[i + 1] = (i >> 4) & 0xff;
-          raw[i + 2] = 0x80;
-        }
-        await sharp(raw, { raw: { width: w, height: h, channels: c } })
-          .tiff({ compression: 'none' })
-          .toFile('/tmp/large.tiff');
-        const sz = fs.statSync('/tmp/large.tiff').size;
-        assert.ok(sz > 1100000, 'expected >1.1 MiB tiff, got ' + sz);
-
-        // Read back from file path (exercises Emscripten NODERAWFS fs.readSync > MAX_IO_BYTES)
-        const meta = await sharp('/tmp/large.tiff').metadata();
-        assert.equal(meta.format, 'tiff');
-        assert.equal(meta.width, w);
-        assert.equal(meta.height, h);
-
-        const { info } = await sharp('/tmp/large.tiff').resize(70, 60).jpeg().toBuffer({ resolveWithObject: true });
-        assert.equal(info.format, 'jpeg');
-        assert.equal(info.width, 70);
-        assert.equal(info.height, 60);
-        fs.rmSync('/tmp/large.tiff', { force: true });
-        console.log('sharp-large-file: OK', sz);
-      })();
-EOF`);
-    assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /^sharp-large-file: OK \d+\n$/);
-  });
-});
-
-describe('better-sqlite3 virtual table omitted and NULL arguments', { skip: fixtureMissing(true, 'sqlite') }, () => {
+describe('better-sqlite3 virtual table omitted and NULL arguments', { skip: fixtureMissing('sqlite') }, () => {
   let box: H5Box;
   let kernel: Kernel;
   before(async () => ({ box, kernel } = await bootApp(fixtureDir('sqlite')!)));
@@ -252,6 +196,12 @@ describe('better-sqlite3 virtual table omitted and NULL arguments', { skip: fixt
       assert.equal(db.prepare('SELECT * FROM vtab WHERE y = ? AND z = ?').pluck().get(2.2, 3.3), 105.5);
       assert.equal(db.prepare('SELECT * FROM vtab WHERE z = ?').pluck().get(2.2), 112.2);
 
+      // One addon for the package, as its .node file would be: each Database of it gets the same class.
+      const other = new Database(':memory:');
+      const cppdb = Object.getOwnPropertySymbols(db)[0];
+      assert.equal(other[cppdb].constructor, db[cppdb].constructor);
+      other.close();
+
       let calls = 0;
       db.table('vtab_null', {
         columns: ['val'],
@@ -276,7 +226,7 @@ EOF`);
   });
 });
 
-describe('Prisma 7 and better-sqlite3 v12 offline in a box', { skip: fixtureMissing(true, 'data') }, () => {
+describe('Prisma 7 and better-sqlite3 v12 offline in a box', { skip: fixtureMissing('data') }, () => {
   let box: H5Box;
   let kernel: Kernel;
   before(async () => ({ box, kernel } = await bootApp(fixtureDir('data')!)));

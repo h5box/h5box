@@ -3,7 +3,7 @@
 // platform. A box is linux-wasm32 (process.arch is wasm32), so npm installs
 // the WebAssembly builds napi-rs packages publish (rolldown's), but some
 // packages need a native build that does not exist for wasm32 and fail,
-// although a WebAssembly build of the same code is published under anothe
+// although a WebAssembly build of the same code is published under another
 // name (lightningcss-wasm, esbuild-wasm, @rollup/wasm-node), or their command
 // has a JavaScript equivalent (TypeScript 7's compiler is a Go port of
 // TypeScript 6). They fail in one of three ways, one table each:
@@ -16,7 +16,7 @@
 //                as it loads: the runtime's CommonJS loader runs the file as
 //                usual and, if it throws, gives it the stand-in's exports
 //                instead (bindings/modules.ts).
-//   EXECUTABLES  the package runs a native executable for the platform, o
+//   EXECUTABLES  the package runs a native executable for the platform, or
 //                the one an environment variable names: every Node process in
 //                the box that does not set the variable itself gets it, naming
 //                a script in /usr/lib/h5box/bin that runs the stand-in.
@@ -37,7 +37,7 @@
 // `binding(dir)` (the native module's functions, taken from what binding()
 // returns for the installed package's directory), `commands` (name -> script
 // in that directory, run in place of the missing executable; an executable's
-// entry also has `env`, the variable, and may have `versionFrom(args)`) o
+// entry also has `env`, the variable, and may have `versionFrom(args)`) or
 // `file` (the module in that directory whose exports the failed file gets).
 // An entry with only `missing` explains why there is nothing to stand in; a
 // file's with `explain()` does not run at all: it prints why and exits with 1,
@@ -172,12 +172,14 @@ const FILES = {
   // npm runs node-gyp to compile a package's addon when the package has no prebuilt one for the platform (an install
   // script that runs it, node-gyp-build or prebuild-install falling back to it, a binding.gyp and no script). In a box
   // it would run Python's gyp and then fail for want of a compiler, in ways that say nothing useful. Whichever copy
-  // runs (npm's, the project's), its bin/node-gyp.js does not run: this says why and exits with 1.
+  // runs (npm's, the project's), its bin/node-gyp.js does not run: this says why and exits with 1. better-sqlite3 12
+  // and older build their addon in their install script when no prebuilt one downloads: that one ends with 0, for
+  // their stand-in (over node:sqlite) needs no addon.
   'node-gyp/bin/node-gyp.js': {
     for: 'node-gyp',
     explain() {
       const pkg = process.env.npm_package_name;
-      if (pkg === 'better-sqlite3') {
+      if (pkg === 'better-sqlite3' && process.env.npm_lifecycle_event === 'install') {
         try {
           require('node:sqlite');
           process.stderr.write('h5box: better-sqlite3 runs over node:sqlite in a box; skipping native addon build\n');
@@ -204,32 +206,38 @@ const FILES = {
   // getBinding finds none for a box and requires a .node file that is not there. The stand-in is a binding with
   // better-sqlite3's addon interface over node:sqlite (betterSqlite3), which better-sqlite3's own JavaScript uses
   // as it is. A nativeBinding the program passes is used as it is.
+  // getBinding runs for each Database opened: one addon for each copy of better-sqlite3, as a .node file would be.
   'better-sqlite3/lib/binding.js': {
     for: 'better-sqlite3',
-    wrap: (exports) => ({
-      ...exports,
-      getBinding(nativeBinding) {
-        try {
-          return exports.getBinding(nativeBinding);
-        } catch (error) {
-          if (nativeBinding != null) throw error;
-          return betterSqlite3(error);
-        }
-      },
-    }),
+    wrap: (exports) => {
+      let addon = null;
+      return {
+        ...exports,
+        getBinding(nativeBinding) {
+          try {
+            return exports.getBinding(nativeBinding);
+          } catch (error) {
+            if (nativeBinding != null) throw error;
+            return (addon ??= betterSqlite3(error));
+          }
+        },
+      };
+    },
   },
-  // better-sqlite3 12 (used by @prisma/adapter-better-sqlite3) loads its addon via bindings('better_sqlite3.node')
-  // rather than lib/binding.js; fall back to the node:sqlite stand-in only when that lookup fails.
+  // better-sqlite3 12 and older (@prisma/adapter-better-sqlite3 depends on 12) load the addon with
+  // bindings('better_sqlite3.node') and keep it: when that finds none, the stand-in. bindings() takes the package to
+  // look in from its caller's file on the stack, where this wrapper is now: it is given the caller's instead.
   'bindings/bindings.js': {
     for: 'bindings',
     wrap: (exports) =>
       typeof exports === 'function'
         ? Object.assign(function bindings(opts) {
+            const o = typeof opts === 'string' ? { bindings: opts } : opts || {};
             try {
-              return exports.apply(this, arguments);
+              if (!o.module_root) o.module_root = exports.getRoot(exports.getFileName(__filename));
+              return exports.call(this, o);
             } catch (error) {
-              const name = typeof opts === 'string' ? opts : opts && opts.bindings;
-              if (name !== 'better_sqlite3.node' && name !== 'better_sqlite3') throw error;
+              if (o.bindings !== 'better_sqlite3.node' && o.bindings !== 'better_sqlite3') throw error;
               return betterSqlite3(error);
             }
           }, exports)
@@ -283,10 +291,10 @@ function isPnpmNative(file) {
 }
 
 /**
- * better-sqlite3's addon (initialize(), Database, Statement and Backup) in a box, where its own failed to load with
- * `error`: one over node:sqlite's DatabaseSync, which better-sqlite3's JavaScript (lib/database.js, lib/methods) uses
- * as it would the native one. Without node:sqlite (a runtime built without its native library) this throws why,
- * with what to use. What is and is not covered: docs/node-sqlite.md.
+ * better-sqlite3's addon (initialize(), or setErrorConstructor() before 13, Database, Statement and Backup) in a box,
+ * where its own failed to load with `error`: a new one over node:sqlite's DatabaseSync, which better-sqlite3's
+ * JavaScript (lib/database.js, lib/methods) uses as it would the native one. Without node:sqlite (a runtime built
+ * without its native library) this throws why, with what to use. What is and is not covered: docs/node-sqlite.md.
  */
 function betterSqlite3(error) {
   let sqlite;
@@ -601,10 +609,11 @@ function betterSqlite3Addon(DatabaseSync) {
           columns,
           directOnly,
           useBigIntArguments: true,
+          // A parameter left out is undefined; one that is NULL means no rows, without a call (CustomTable::xFilter).
           [INTERNALS]: 'omittedUndefined',
           *rows(...args) {
             if (args.includes(null)) return;
-            for (const row of rows(...args.map((a) => (a === undefined ? undefined : value(a, safe))))) {
+            for (const row of rows(...args.map((a) => value(a, safe)))) {
               const values = row.slice(n);
               for (const v of values) result(name, v, 'Virtual table module "%s" yielded');
               yield values;

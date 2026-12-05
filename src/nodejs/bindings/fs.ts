@@ -35,6 +35,8 @@ const COPYFILE_FICLONE = 2;
 const COPYFILE_FICLONE_FORCE = 4;
 const ECANCELED = -125;
 const READ_CHUNK = 512 * 1024;
+/** The most one read(2) transfers on Linux (MAX_RW_COUNT). */
+const MAX_RW_COUNT = 0x7ffff000;
 
 type Outcome = { ok: true; value: unknown } | { ok: false; error: unknown };
 
@@ -179,7 +181,7 @@ export function createFsBinding(rt: Runtime): Binding {
   };
 
   /**
-   * An asynchronous read of a pipe, socket or terminal waits in the loop fo
+   * An asynchronous read of a pipe, socket or terminal waits in the loop for
    * data, then reads: libuv blocks a thread of its pool there, not the loop.
    * It watches a duplicate, which leaves any stream on the descriptor alone.
    */
@@ -219,14 +221,19 @@ export function createFsBinding(rt: Runtime): Binding {
     const data = check(r, 'read') as Uint8Array;
     buf.set(data, offset);
     let done = data.length;
+    // A call carries at most MAX_IO_BYTES. read(2) of a regular file goes on to fill the buffer, and returns what
+    // it has read when an error stops it there; a pipe, socket or terminal returns what it had.
     if (done === MAX_IO_BYTES && done < length) {
       const st = sys.call(K.fstat, fd) as KStat | number;
       if (typeof st === 'object' && (st.mode & A.S_IFMT) === A.S_IFREG) {
-        while (done < length) {
-          const next = check(pos < 0 ? sys.call(K.read, fd, length - done) : sys.call(K.pread, fd, length - done, pos + done), 'read') as Uint8Array;
-          if (next.length === 0) break;
+        const end = Math.min(length, MAX_RW_COUNT);
+        while (done < end) {
+          const want = Math.min(end - done, MAX_IO_BYTES);
+          const next = (pos < 0 ? sys.call(K.read, fd, want) : sys.call(K.pread, fd, want, pos + done)) as Uint8Array | number;
+          if (typeof next === 'number') break;
           buf.set(next, offset + done);
           done += next.length;
+          if (next.length < want) break;
         }
       }
     }
