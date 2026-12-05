@@ -625,6 +625,8 @@ const ENVELOPE_TAG = 0xfe;
  */
 export const NATIVE_TRANSFER = Symbol('native transfer');
 export const NATIVE_CLONE = Symbol('native clone');
+/** Cloneable native objects whose prototypes/own keys must stay invisible to JS reflection (KeyObject, CryptoKey, X509Certificate). */
+export const nativeCloners = new WeakMap<object, () => NativeTransfer>();
 export interface NativeTransfer {
   binding: string;
   ctor: string;
@@ -1460,7 +1462,7 @@ class Outgoing implements SerializeDelegate {
       return !(obj instanceof ArrayBuffer) && !isArrayBuffer(obj);
     }
     const o = obj as AnyObject;
-    return typeof o[NATIVE_TRANSFER] === 'function' || typeof o[NATIVE_CLONE] === 'function';
+    return nativeCloners.has(obj) || typeof o[NATIVE_TRANSFER] === 'function' || typeof o[NATIVE_CLONE] === 'function';
   }
 
   writeHostObject(ser: ValueSerializer, obj: object): void {
@@ -1476,10 +1478,11 @@ class Outgoing implements SerializeDelegate {
     const { symbols } = this.rt;
     const o = obj as AnyObject;
     const rawMode = this.rt.getTransferMode(obj);
-    if (typeof o[NATIVE_CLONE] === 'function') {
+    const cloner = nativeCloners.get(obj);
+    if (cloner || typeof o[NATIVE_CLONE] === 'function') {
       if (rawMode !== undefined && (rawMode & CLONEABLE) === 0) throw this.cloneError(CLONE_UNSUPPORTED);
       ser.writeUint32(KIND_NATIVE);
-      ser.writeValue(o[NATIVE_CLONE]());
+      ser.writeValue(cloner ? cloner() : o[NATIVE_CLONE]());
       return;
     }
     if (typeof o[NATIVE_TRANSFER] === 'function') {

@@ -218,4 +218,90 @@ describe('Node.js runtime: crypto and WebCrypto compatibility fixes', { skip }, 
       await assert.rejects(subtle.sign({ name: 'RSA-PSS', saltLength: 1000 }, wcPss.privateKey, msg), { name: 'OperationError' });
     `);
   });
+
+  it('structuredClone, MessageChannel and Worker preserve KeyObject, CryptoKey and X509Certificate brands without own keys', async () => {
+    await node(`
+      const assert = require('node:assert');
+      const crypto = require('node:crypto');
+      const { once } = require('node:events');
+      const { types: { isKeyObject } } = require('node:util');
+      const { MessageChannel, Worker, markAsUncloneable } = require('node:worker_threads');
+      const { subtle } = globalThis.crypto;
+
+      const viaPort = async (v) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.postMessage(v);
+        const [out] = await once(port2, 'message');
+        port1.close();
+        port2.close();
+        return out;
+      };
+
+      // KeyObject: secret, public, private across structuredClone, MessageChannel and Worker.
+      const secret = crypto.createSecretKey(Buffer.alloc(16, 7));
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 1024 });
+      for (const k of [secret, publicKey, privateKey]) {
+        for (const c of [structuredClone(k), await viaPort(k)]) {
+          assert.notStrictEqual(c, k);
+          assert.strictEqual(isKeyObject(c), true);
+          assert.strictEqual(c.equals(k), true);
+          assert.deepStrictEqual(Reflect.ownKeys(c), []);
+        }
+      }
+      const w = new Worker(\`
+        const { parentPort, workerData } = require('node:worker_threads');
+        const { types: { isKeyObject } } = require('node:util');
+        parentPort.postMessage({ ok: isKeyObject(workerData), key: workerData });
+      \`, { eval: true, workerData: secret });
+      const [wMsg] = await once(w, 'message');
+      await w.terminate();
+      assert.strictEqual(wMsg.ok, true);
+      assert.strictEqual(secret.equals(wMsg.key), true);
+
+      // CryptoKey: preserves hidden slots even after mutating public algorithm/usages caches and Object.prototype.
+      const { publicKey: ckPub, privateKey: ckPriv } = await subtle.generateKey(
+        { name: 'RSA-PSS', modulusLength: 1024, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+        false,
+        ['sign', 'verify'],
+      );
+      ckPub.algorithm.name = 'FORGED';
+      ckPub.usages.push('forged');
+      const ckClone = structuredClone(ckPub);
+      assert.strictEqual(Object.getPrototypeOf(ckClone), CryptoKey.prototype);
+      assert.strictEqual(ckClone.algorithm.name, 'RSA-PSS');
+      assert.deepStrictEqual(ckClone.usages, ['verify']);
+      assert.deepStrictEqual(Reflect.ownKeys(ckClone), []);
+      const ckPort = await viaPort(ckPriv);
+      assert.strictEqual(ckPort.extractable, false);
+      const sig = await subtle.sign({ name: 'RSA-PSS', saltLength: 32 }, ckPort, new Uint8Array([9, 8, 7]));
+      assert.strictEqual(await subtle.verify({ name: 'RSA-PSS', saltLength: 32 }, ckClone, sig, new Uint8Array([9, 8, 7])), true);
+
+      // X509Certificate: clones cleanly, respects markAsUncloneable, and skips non-string CN entries in legacy object.
+      const tlv = (tag, ...parts) => {
+        const body = Buffer.concat(parts);
+        const len = body.length < 128 ? Buffer.from([body.length]) : body.length < 256 ? Buffer.from([0x81, body.length]) : Buffer.from([0x82, body.length >> 8, body.length & 0xff]);
+        return Buffer.concat([Buffer.from([tag]), len, body]);
+      };
+      const oid = (bytes) => tlv(0x06, Buffer.from(bytes));
+      const algId = tlv(0x30, oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
+      const cnOid = oid([0x55, 0x04, 0x03]);
+      const name = tlv(0x30,
+        tlv(0x31, tlv(0x30, cnOid, tlv(0x03, Buffer.from([0x00, 0x41, 0x41])))),
+        tlv(0x31, tlv(0x30, cnOid, tlv(0x0c, Buffer.from('good.example')))),
+      );
+      const validity = tlv(0x30, tlv(0x17, Buffer.from('240101000000Z')), tlv(0x17, Buffer.from('340101000000Z')));
+      const spkiDer = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'der', type: 'spki' });
+      const tbs = tlv(0x30, tlv(0xa0, tlv(0x02, Buffer.from([2]))), tlv(0x02, Buffer.from([1])), algId, name, validity, name, spkiDer);
+      const derCert = tlv(0x30, tbs, algId, tlv(0x03, Buffer.from([0x00, 0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01])));
+      const cert = new crypto.X509Certificate(derCert);
+      assert.strictEqual(cert.toLegacyObject().subject.CN, 'good.example');
+      const certClone = await viaPort(structuredClone(cert));
+      assert(certClone instanceof crypto.X509Certificate);
+      assert.strictEqual(certClone.subject, cert.subject);
+      assert.deepStrictEqual(certClone.raw, cert.raw);
+      assert.deepStrictEqual(Reflect.ownKeys(certClone), []);
+      markAsUncloneable(cert);
+      assert.throws(() => structuredClone(cert), { name: 'DataCloneError' });
+    `);
+  });
 });

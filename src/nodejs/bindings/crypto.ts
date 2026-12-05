@@ -25,9 +25,12 @@ import {
   CURVES,
   KEY_ENCODING,
   KEY_FORMAT,
+  type PssParams,
   curveNamed,
   encryptLegacyPem,
   encryptPkcs8,
+  fromPkcs8,
+  fromSpki,
   jwk,
   normalizeEcPoint,
   osslError,
@@ -40,6 +43,7 @@ import {
   keyError,
 } from './keys.ts';
 import { PSA, mbedtls, shortTag } from './mbedtls.ts';
+import { nativeCloners } from './messaging.ts';
 import type { Lib } from './native.ts';
 import { withStandIns } from './standin.ts';
 import { createTlsCrypto } from './tls.ts';
@@ -590,17 +594,56 @@ export function createCryptoBinding(rt: Runtime): Binding {
     return parseKey(rt, input, format ?? KEY_FORMAT.PEM, encoding ?? null, pass, namedCurve ?? null, wantPrivate ? false : null);
   }
 
+  const serializeHandle = (h: KeyObjectHandle): [number, Uint8Array, PssParams | null] => {
+    if (h.type === kKeyTypeSecret) return [kKeyTypeSecret, copyBytes(h.secret!), null];
+    const k = h.key!;
+    return [h.type, h.type === kKeyTypePublic ? spki(k, rt) : pkcs8(k, rt), k.pss ? { ...k.pss } : null];
+  };
+
+  const restoreHandle = (type: number, data: Uint8Array, pss: PssParams | null): KeyObjectHandle => {
+    const h = new KeyObjectHandle();
+    if (type === kKeyTypeSecret) {
+      h.init(kKeyTypeSecret, data);
+      return h;
+    }
+    const key = type === kKeyTypePublic ? fromSpki(data) : fromPkcs8(data);
+    h.type = type;
+    h.key = pss && key.kind === 'rsa-pss' && !key.pss ? new AsymKey('rsa-pss', key.isPrivate, { rsa: key.rsa, pss }) : key;
+    return h;
+  };
+
+  const cloneAlg = (alg: AnyObject): AnyObject => {
+    const out: AnyObject = Object.create(null);
+    for (const k of Object.keys(alg)) out[k] = alg[k];
+    if (Object.hasOwn(out, 'hash') && out.hash) {
+      const h: AnyObject = Object.create(null);
+      for (const k of Object.keys(out.hash)) h[k] = out.hash[k];
+      out.hash = h;
+    }
+    if (Object.hasOwn(out, 'publicExponent') && out.publicExponent) {
+      out.publicExponent = copyBytes(out.publicExponent);
+    }
+    return out;
+  };
+
   const keySlots = new WeakMap<object, KeyObjectHandle>();
   class NativeKeyObject {
     constructor(handle: KeyObjectHandle) {
       keySlots.set(this, handle);
+      nativeCloners.set(this, () => ({ binding: 'crypto', ctor: 'CloneKeyObject', args: serializeHandle(handle) }));
     }
   }
 
   const cryptoKeySlots = new WeakMap<object, unknown[]>();
   class NativeCryptoKey {
     constructor(handle: KeyObjectHandle, algorithm: unknown, usages: number, extractable: boolean, secondary?: unknown, seed?: unknown) {
-      cryptoKeySlots.set(this, [handle.type, extractable, algorithm, usages, handle, secondary, seed]);
+      const alg = algorithm && typeof algorithm === 'object' ? cloneAlg(algorithm as AnyObject) : algorithm;
+      cryptoKeySlots.set(this, [handle.type, extractable, alg, usages, handle, secondary, seed]);
+      nativeCloners.set(this, () => ({
+        binding: 'crypto',
+        ctor: 'CloneCryptoKey',
+        args: [...serializeHandle(handle), alg && typeof alg === 'object' ? cloneAlg(alg as AnyObject) : alg, usages, extractable],
+      }));
     }
   }
   let InternalCryptoKey: new (h: KeyObjectHandle, alg: unknown, usages: number, extractable: boolean) => object;
@@ -1027,6 +1070,22 @@ export function createCryptoBinding(rt: Runtime): Binding {
     isCryptoKey: (k: unknown) => !!k && typeof k === 'object' && cryptoKeySlots.has(k),
     createX509CertificateClass: (make: (base: unknown) => unknown) => make(NativeX509Certificate),
     isX509Certificate: (x: unknown) => certOf(x) !== null,
+    CloneKeyObject: function (type: number, data: Uint8Array, pss: PssParams | null): object {
+      const { SecretKeyObject, PublicKeyObject, PrivateKeyObject } = rt.require('internal/crypto/keys');
+      const h = restoreHandle(type, data, pss);
+      if (type === kKeyTypeSecret) return new SecretKeyObject(h);
+      return type === kKeyTypePublic ? new PublicKeyObject(h) : new PrivateKeyObject(h);
+    },
+    CloneCryptoKey: function (type: number, data: Uint8Array, pss: PssParams | null, algorithm: unknown, usages: number, extractable: boolean): object {
+      rt.require('internal/crypto/keys');
+      const h = restoreHandle(type, data, pss);
+      const alg = algorithm && typeof algorithm === 'object' ? cloneAlg(algorithm as AnyObject) : algorithm;
+      return new InternalCryptoKey(h, alg, usages, extractable);
+    },
+    CloneX509Certificate: function (raw: Uint8Array): object {
+      const { X509Certificate } = rt.require('internal/crypto/x509');
+      return new X509Certificate(raw);
+    },
     publicEncrypt: rsaFunction('publicEncrypt'),
     privateDecrypt: rsaFunction('privateDecrypt'),
     privateEncrypt: rsaFunction('privateEncrypt'),

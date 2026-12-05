@@ -375,7 +375,7 @@ export function fromSpki(der: Uint8Array): AsymKey {
   throw unsupportedKey();
 }
 
-function fromPkcs8(der: Uint8Array): AsymKey {
+export function fromPkcs8(der: Uint8Array): AsymKey {
   const f = D.items(D.parse(der, D.TAG.SEQUENCE));
   const { oid, params } = algorithmId(f[1]);
   const priv = f[2].body;

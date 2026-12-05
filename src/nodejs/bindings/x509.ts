@@ -7,9 +7,10 @@ import { sha1 } from '@noble/hashes/legacy';
 import { sha224, sha256, sha384, sha512 } from '@noble/hashes/sha2';
 import type { AnyObject, Runtime } from '../runtime.ts';
 import { verify } from './asym.ts';
-import { decodeBytes } from './buffer.ts';
+import { copyBytes, decodeBytes } from './buffer.ts';
 import * as D from './der.ts';
 import { AsymKey, CURVES, HASH_OIDS, fromSpki, spki } from './keys.ts';
+import { nativeCloners } from './messaging.ts';
 
 const NAMES: Record<string, string> = {
   '2.5.4.3': 'CN', '2.5.4.6': 'C', '2.5.4.7': 'L', '2.5.4.8': 'ST', '2.5.4.10': 'O', '2.5.4.11': 'OU',
@@ -455,6 +456,7 @@ export function createX509Class(rt: Runtime, toBuffer: (b: Uint8Array) => Uint8A
         }
       }
       certs.set(this, c);
+      nativeCloners.set(this, () => ({ binding: 'crypto', ctor: 'CloneX509Certificate', args: [copyBytes(c.raw)] }));
     }
     subject(): string { return nameString(cert(this).subject, '\n'); }
     issuer(): string { return nameString(cert(this).issuer, '\n'); }
