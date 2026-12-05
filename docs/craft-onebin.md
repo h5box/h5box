@@ -14,10 +14,10 @@ WordCraft（界面名“文档”）与 GridCraft（界面名“表格”）在 
 
 - `argv[0]` 的基名是 `wordcraft-cli`（或 `gridcraft-cli`）：直接进入对应 CLI 入口，行为与上游独立 CLI 一致（`--version`、`--help`、全部子命令与退出码）。
 - `argv[1]` 是 `ctl`：进入本地 Unix 套接字控制客户端，见下节。
-- `argv[1]` 是上游 CLI 的子命令：
-  - WordCraft：`info`、`text`、`inspect`、`commands`、`run`、`convert`、`render`、`mcp`。
-  - GridCraft：`cat`、`eval`、`run`、`info`、`send`、`mcp`、`help`。
-  直接转入 CLI 入口，以对应无头子命令执行。
+- `argv[1]` 是上游 CLI 的位置子命令：
+  - WordCraft（11 个）：`convert`、`info`、`text`、`inspect`、`render`、`run`、`commands`、`parity`、`mcp`、`zotero`、`help`（`wordcraft --help` / `--version` 仍归桌面版，`wordcraft-cli --help` / `--version` 归 CLI）。
+  - GridCraft（13 个）：`info`、`convert`、`eval`、`cat`、`run`、`check`、`sandbox-check`、`commands`、`functions`、`mcp`、`send`、`version`、`help`（`gridcraft --help` / `--version` 仍归桌面版，`gridcraft-cli --help` / `--version` 归 CLI）。
+  直接转入 CLI 入口，以对应无头子命令执行。文件名与子命令同名时写成 `./info` 这样的路径即可走桌面打开文件，不会误判为子命令。
 - 其余情形（无参数、文件路径、`--control <端口>` 等桌面参数）：照常启动图形界面。
 
 CLI crate（`apps/wordcraft-cli`、`apps/gridcraft-cli`）改为同时提供库入口供桌面程序静态链入，不重排上游源文件，也不增删上游子命令。
@@ -26,12 +26,12 @@ CLI crate（`apps/wordcraft-cli`、`apps/gridcraft-cli`）改为同时提供库�
 
 两个桌面程序启动后**常驻开启**按进程号命名的 Unix 域套接字监听，无需传参或设环境变量：
 
-- **路径**：`$XDG_RUNTIME_DIR/<app>/control-<pid>.sock`（`<app>` 为 `wordcraft` 或 `gridcraft`）；未设置 `XDG_RUNTIME_DIR` 时退回到 `<settings_dir>/<app>/control-<pid>.sock`（如 `$HOME/.config/wordcraft/control-<pid>.sock` 或 `$HOME/.cache/gridcraft/control-<pid>.sock`）。在 h5box 中启用显示（`box.display.enable()`）后 `XDG_RUNTIME_DIR=/run/user/0`，路径固定为 `/run/user/0/{wordcraft,gridcraft}/control-<pid>.sock`。
+- **路径**：`$XDG_RUNTIME_DIR/<app>/control-<pid>.sock`（`<app>` 为 `wordcraft` 或 `gridcraft`）；未设置 `XDG_RUNTIME_DIR` 时退回到各程序自己的设置目录，即 `$XDG_CONFIG_HOME/wordcraft/control-<pid>.sock`（或 `~/.config/wordcraft/control-<pid>.sock`）与 `$XDG_CONFIG_HOME/gridcraft/control-<pid>.sock`（或 `~/.config/gridcraft/control-<pid>.sock`）。在 h5box 中启用显示（`box.display.enable()`）后 `XDG_RUNTIME_DIR=/run/user/0`，路径固定为 `/run/user/0/{wordcraft,gridcraft}/control-<pid>.sock`。
 - **权限与清理**：目录模式 `0700`，套接字文件模式 `0600`；进程正常退出（`on_exit` 或服务器对象 `Drop`）时删除套接字文件。
 - **不进端口表**：Unix 域套接字不监听任何 TCP 端口，不会触发 `box.onPortal`，也不会出现在 `/proc/net/tcp` 或 `/proc/net/tcp6` 中，避免了演示页 Portal 误报或 `stopPortal` 误杀应用。
 - **多窗口互不冲突**：每个窗口进程按自身 PID 独立命名套接字，可以同时运行任意多个文档或表格窗口。
-- **协议与认证**：沿用上游控制协议的 JSON-lines 帧格式（每行一个 `{"id":...,"method":...,"params":...}`，回复一行 `{"id":...,"ok":true,"result":...}` 或 `{"id":...,"ok":false,"error":...}`）。Unix 域套接字依托目录 `0700` 与套接字 `0600` 权限控制访问，不额外落盘 token 文件（避免 `SIGKILL` 后遗留孤立 token 文件，也省去握手往返）；若客户端在 Unix 套接字上主动发送 `{"method":"auth",...}`，服务端回 `{"id":...,"ok":true,"result":{"authenticated":true}}` 保持兼容。
-- **懒启用辅助树**：WordCraft 仅在首个 Unix 控制客户端连入时才调用 `keep_access_tree()`，正常打开文档不产生 AccessKit 额外开销；Start 屏幕仍按上游规则在未传 `--control <port>` 时照常显示。
+- **协议、超时与限制**：沿用上游控制协议的 JSON-lines 帧格式（每行一个 `{"id":...,"method":...,"params":...}`，回复一行 `{"id":...,"ok":true,"result":...}` 或 `{"id":...,"ok":false,"error":...}`）。Unix 域套接字依托目录 `0700` 与套接字 `0600` 权限控制访问，不额外落盘 token 文件（避免 `SIGKILL` 后遗留孤立 token 文件，也省去握手往返）；若客户端在 Unix 套接字上主动发送 `{"method":"auth",...}`，服务端回 `{"id":...,"ok":true,"result":{"authenticated":true}}` 保持兼容。服务端等待界面回复期限同上游（WordCraft 与 GridCraft 均为 60 秒）；空闲连接读超时（WordCraft 30 秒，同上游 `IO_TIMEOUT`；GridCraft 60 秒）后自动断开并释放连接名额（上限 16）；坏请求（非法 UTF-8、坏 JSON、非对象或缺少字符串 `method`、超长行）回复 `{"id":null,"ok":false,"error":"..."}` 后立即断开连接（单行长度上限分别沿用各自上游 TCP 服务的 1 MiB / 64 MiB）。
+- **懒启用辅助树**：WordCraft 仅在首个 Unix 控制客户端连入时（在连接线程中，不阻塞监听线程退出 `join`）调用 `keep_access_tree()`，正常打开文档不产生 AccessKit 额外开销；Start 屏幕仍按上游规则在未传 `--control <port>` 时照常显示。
 
 ## `ctl` 子命令用法
 
@@ -55,8 +55,8 @@ gridcraft ctl --pid 15 app.quit
 
 行为约定：
 
-- `--list` 扫描目录中的 `control-*.sock`，跳过无法连接的失效套接字并顺手 `unlink`，对存活窗口查询 `ui.inspect`，按从新到旧每行输出一个 JSON 对象：`{"pid":<pid>,"socket":"<path>","documents":[...]}`；没有运行窗口时 stdout 为空、stderr 给出提示、退出码 0。
-- 发送控制请求时，可选的 `[params-json]` 默认 `{}`；请求成功且服务端返回 `"ok":true` 时原样打印回复行到 stdout 并以 0 退出；连接失败、没有运行窗口、参数不是合法 JSON 或服务端返回 `"ok":false` 时，将错误写到 stderr 并以 1 退出。
+- `--list` 扫描目录中的 `control-*.sock`，仅在 `connect` 报 `ECONNREFUSED` 且 `/proc/<pid>` 不存在（属主进程确认已退出）时才删除失效套接字；进程仍在而遇 `ECONNREFUSED`（如并发冲满监听队列）时会短暂重试，仍失败或遇权限等其他错误时照实报错且不删套接字。对存活窗口查询 `ui.inspect`，按从新到旧每行输出一个 JSON 对象：`{"pid":<pid>,"socket":"<path>","documents":[...]}`；没有运行窗口时 stdout 为空、stderr 给出提示、退出码 0。
+- 发送控制请求时，客户端读回复超时为 70 秒（大于服务端 60 秒的回复期限，确保界面卡住时仍能收到服务端发出的超时与结果未知说明）。可选的 `[params-json]` 默认 `{}`；请求成功且服务端返回 `"ok":true` 时原样打印回复行到 stdout 并以 0 退出；连接失败、没有运行窗口、参数不是合法 JSON 或服务端返回 `"ok":false` 时，将错误写到 stderr 并以 1 退出。
 - 常用关闭命令：WordCraft 使用 `app.quit '{"force":true}'`（有未保存改动时必须显式 `force:true`），GridCraft 使用 `app.quit`。
 
 ## 与上游的兼容与差异
