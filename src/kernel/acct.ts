@@ -105,13 +105,28 @@ export class CpuAccounting {
   private enforce(): void {
     const k = this.k;
     for (const proc of k.procs.values()) {
+      if (proc.state !== 'running') continue;
       const lim = proc.rlimits.get(A.RLIMIT_CPU);
-      if (!lim || lim.cur === A.RLIM_INFINITY || proc.state !== 'running') continue;
-      const seconds = this.cpuMs(proc) / 1000;
-      if (lim.max !== A.RLIM_INFINITY && seconds >= Number(lim.max)) k.sendSignal(proc, A.SIG.KILL);
-      else if (seconds >= Number(lim.cur)) {
-        if (lim.cur < lim.max) proc.rlimits.set(A.RLIMIT_CPU, { cur: lim.cur + 1n, max: lim.max });
-        k.sendSignal(proc, A.SIG.XCPU);
+      if (lim && lim.cur !== A.RLIM_INFINITY) {
+        const seconds = this.cpuMs(proc) / 1000;
+        if (lim.max !== A.RLIM_INFINITY && seconds >= Number(lim.max)) k.sendSignal(proc, A.SIG.KILL);
+        else if (seconds >= Number(lim.cur)) {
+          if (lim.cur < lim.max) proc.rlimits.set(A.RLIMIT_CPU, { cur: lim.cur + 1n, max: lim.max });
+          k.sendSignal(proc, A.SIG.XCPU);
+        }
+      }
+      if (proc.state === 'running' && (proc.itimerVirtual.deadline > 0 || proc.itimerProf.deadline > 0)) {
+        const t = this.times(proc);
+        const vt = proc.itimerVirtual;
+        if (vt.deadline > 0 && t.user >= vt.deadline) {
+          vt.deadline = vt.intervalMs > 0 ? t.user + vt.intervalMs : 0;
+          k.sendSignal(proc, A.SIG.VTALRM);
+        }
+        const pt = proc.itimerProf;
+        if (proc.state === 'running' && pt.deadline > 0 && t.user + t.system >= pt.deadline) {
+          pt.deadline = pt.intervalMs > 0 ? t.user + t.system + pt.intervalMs : 0;
+          k.sendSignal(proc, A.SIG.PROF);
+        }
       }
     }
     for (const g of k.limits.groups.values()) {

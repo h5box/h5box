@@ -123,20 +123,42 @@ export function installSignalSyscalls(k: Kernel): void {
     stage();
   };
 
-  // Times are in milliseconds. Only ITIMER_REAL is backed by a real clock.
+  const cpuUsed = (proc: Process, which: number): number => {
+    const t = k.acct.times(proc);
+    return which === A.ITIMER_VIRTUAL ? t.user : t.user + t.system;
+  };
+
+  const cpuTimerState = (proc: Process, which: number): KValue => {
+    const t = which === A.ITIMER_VIRTUAL ? proc.itimerVirtual : proc.itimerProf;
+    const remaining = t.deadline > 0 ? Math.max(0.001, t.deadline - cpuUsed(proc, which)) : 0;
+    return { interval: t.intervalMs, value: remaining };
+  };
+
+  // Times are in milliseconds. ITIMER_REAL uses a host timer; VIRTUAL and PROF use CPU accounting ticks (acct.ts).
   h[K.setitimer] = (task, which: number, valueMs: number, intervalMs: number) => {
-    if (which !== A.ITIMER_REAL) {
-      if (which === A.ITIMER_VIRTUAL || which === A.ITIMER_PROF) return { interval: 0, value: 0 };
-      throw new KError(E.INVAL);
+    if (valueMs < 0 || intervalMs < 0) throw new KError(E.INVAL);
+    if (which === A.ITIMER_REAL) {
+      const old = timerState(task.proc);
+      armTimer(task.proc, valueMs, intervalMs);
+      return old;
     }
-    const old = timerState(task.proc);
-    armTimer(task.proc, valueMs, intervalMs);
+    if (which !== A.ITIMER_VIRTUAL && which !== A.ITIMER_PROF) throw new KError(E.INVAL);
+    const old = cpuTimerState(task.proc, which);
+    const t = which === A.ITIMER_VIRTUAL ? task.proc.itimerVirtual : task.proc.itimerProf;
+    t.intervalMs = intervalMs;
+    if (valueMs > 0) {
+      t.deadline = cpuUsed(task.proc, which) + valueMs;
+      k.acct.wake();
+    } else {
+      t.deadline = 0;
+    }
     return old;
   };
 
   h[K.getitimer] = (task, which: number) => {
-    if (which !== A.ITIMER_REAL) return { interval: 0, value: 0 };
-    return timerState(task.proc);
+    if (which === A.ITIMER_REAL) return timerState(task.proc);
+    if (which === A.ITIMER_VIRTUAL || which === A.ITIMER_PROF) return cpuTimerState(task.proc, which);
+    throw new KError(E.INVAL);
   };
 
   // --- signalfd, sigtimedwait (begin) ---

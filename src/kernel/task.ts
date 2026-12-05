@@ -202,6 +202,12 @@ export interface IntervalTimer {
   intervalMs: number;
 }
 
+export interface CpuTimer {
+  /** Process CPU time (ms) at next expiry, or 0 when disarmed. */
+  deadline: number;
+  intervalMs: number;
+}
+
 export class Process {
   readonly pid: number;
   parent: Process | null = null;
@@ -250,6 +256,8 @@ export class Process {
   rlimits = new Map<number, Rlimit>();
   readonly startTime = hostNow();
   itimerReal: IntervalTimer = { timer: null, deadline: 0, intervalMs: 0 };
+  itimerVirtual: CpuTimer = { deadline: 0, intervalMs: 0 };
+  itimerProf: CpuTimer = { deadline: 0, intervalMs: 0 };
   /** Set while a vfork()ed child borrows the parent (parent is suspended). */
   vforkDone: WaitQueue | null = null;
   // --- limits (begin) ---
