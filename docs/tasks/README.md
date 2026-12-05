@@ -69,7 +69,7 @@
 - **环境**（工作站上照 `HOST.md` 建克隆，目录与分支照上表；12-05 在工作站上照这几步走通过）：
   1. `export PATH=$HOME/h5box-toolchain/w11-regress/hnode/bin:$PATH`（Node v22 带 npm，也是“原生对照”用的 Node）；
      在 WSL 里直接跑的命令一律套 `taskset -c 0-15`（16–23 号线程是 Windows 与演示站的）。
-  2. `npm ci`；`mkdir -p demo/apps && tar -xzf ~/h5box-toolchain/w10/apps-sc3a-spawn.tgz -C demo/apps`（现在的默认程序包）；
+  2. `npm ci`；`mkdir -p demo/apps && tar -xzf ~/h5box-toolchain/w10/apps-sc3d-frame.tgz -C demo/apps`（现在的默认程序包）；
      `npm run build:node`（盒里的 Node v26.13.1）；`npm run build`（出 `dist/` 与 `demo/rootfs.h5img`）。一棵约 2 GB。
   3. 盒里：`node bin/h5box.mjs --rootfs demo/rootfs.h5img sh`；跑 Node 加 `--js-executables`；出网加 `--net direct --net-allow-private`
      （这台机器的 DNS 回 `198.18.0.0/15` 的替身地址，不加连不上；TLS 不被重签，不用另配证书）。

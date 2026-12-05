@@ -15,10 +15,11 @@
   （`git log --format='%h %s' -3 origin/main` 核对；开发分支随会话换名，这一个会话用 `claude/dreamy-fermat-l735gw`）。
   产品代码停在 `034b91a1`；版本号的提交是 `366d3dcc`，发版回归就是在它上面跑的整套（`rel080-366d3dcc-1201-164600`，六道拦截道第一遍全过）。
   这一版带了什么：release 说明与 `docs/status.md`“随 v0.8.0 发出的”。**手上没有在做的批，也没有没合入的改动。**
-- **程序包是 `w10/apps-sc3a-spawn.tgz`**（12-05 起：`apps-sc2d-onebin.tgz` 里那 11 个程序换成 sc3 重编的；sc2d 是 v0.8.0 的 `apps-sc2b.tgz`
-  换上合一的两个办公程序、去掉两个独立的 CLI；`third-party-programs.md` 两节“候选包”；v0.8.0 发出的是 `apps-sc2b.tgz` 加发版回归编出的
+- **程序包是 `w10/apps-sc3d-frame.tgz`**（12-06 起：`apps-sc3a-spawn.tgz` 只换了表格的程序与桌面条目；sc3a 是 `apps-sc2d-onebin.tgz` 里
+  那 11 个程序换成 sc3 重编的；sc2d 是 v0.8.0 的 `apps-sc2b.tgz`
+  换上合一的两个办公程序、去掉两个独立的 CLI；`third-party-programs.md` 三节“候选包”；v0.8.0 发出的是 `apps-sc2b.tgz` 加发版回归编出的
   `node.jsexe`、`node-amaro.js`）：仓库里终端、Python、盒里 Node 的密码学与两个办公程序的测试要配它；工作站回归与预览站默认的包就是它
-  （改前的脚本是 `regress.sh.bak-sc2d`、`preview.sh.bak-sc2d`），本机的 `demo/apps` 也要是这个包的。环境的停止检查要求未推的提交都推上去，所以没过门槛的提交也会先在开发分支上，`main` 只快进到过了门槛的那个提交。
+  （改前的脚本是 `regress.sh.bak-sc3a`、`preview.sh.bak-sc3a`），本机的 `demo/apps` 也要是这个包的。环境的停止检查要求未推的提交都推上去，所以没过门槛的提交也会先在开发分支上，`main` 只快进到过了门槛的那个提交。
 - **门槛的近况**：v0.7.0 之后每一批的门槛、败的归类与根因都在 `docs/testing.md`（门槛表 `46b1125` 起的各行、偶发清单 11-30 与 12-01 的条目、“失败的归类”），逐批的经过见 `10ce817f` 上本节的旧版。
   最近四轮都是整套（`full`），六道拦截道第一遍全过：`d005a88d`、`5f9bdc83`、`034b91a1` 与发版回归 `366d3dcc`；WebKit 记录道后两轮都是 429 过、3 败、23 跳过，败的三条登记在第 9 节。
   发版之后的 `875d9e33`（开发依赖）按改动跑了五道的全部文件，第一遍全过（`w56-875d9e33-1201-182816`）。
@@ -26,15 +27,15 @@
 - **演示站**：线上跑的是 `42d15db` 的构建（posix_spawn 三段合入后；程序包 `apps-sc3a-spawn.tgz`），12-05 18:39 换的：
   预览站自检、浏览器检查全过，替换后的验证两遍 `verify: ok`。预览站 current＝`site-42d15db`、previous＝`site-75edbdd`；
   回退位 `demo-src-prev` 是 `75edbdd` 的构建；`demo-src-v030` 任何时候都不动。
-  `preview.sh` 默认的程序包是 `apps-sc3a-spawn.tgz`（改前的脚本 `preview.sh.bak-sc2d`、`.bak-sc2b` 等）。此后每批改了代码的提交进主干，照第 6 节跟着换，
+  `preview.sh` 默认的程序包是 `apps-sc3d-frame.tgz`（改前的脚本 `preview.sh.bak-sc3a`、`.bak-sc2d` 等）。此后每批改了代码的提交进主干，照第 6 节跟着换，
   **12-05 05:24 用户定：预览站全过就直接换线上，不再先问**（换完在回话里说一声）。
 - **在外面的任务**：`23-deckcraft`（演示程序 DeckCraft 进盒子并做简体中文；任务书 [tasks/deckcraft.md](tasks/deckcraft.md)，工作站目录 `w68-deckcraft`，分支 `task/deckcraft`，
   新程序包 `w10/apps-sc3b-deck.tgz`）12-06 交工作站。交回后：审补丁与译文（抽查术语与占位），跑门槛，合入，换默认包与线上演示。
   `24-pdfcraft`（PDF 程序 PdfCraft；任务书 [tasks/pdfcraft.md](tasks/pdfcraft.md)，`w69-pdfcraft`，分支 `task/pdfcraft`，新包 `w10/apps-sc3c-pdf.tgz`）同时做；
   两边都改 `build-craft.sh`、`mkrootfs.mjs` 的表与几处测试和文档，后合入的那个跟上 main 再合；默认包最后由主会话拼成同时带两个程序的一个。
-  拼包时顺带重编 GridCraft：12-06 用户截图里 AI 从命令行起的“表格”自己画标题栏，与从图标起、由盒子画框的并存，
-  因为 `GRIDCRAFT_SYSTEM_TITLEBAR=1` 只写在桌面条目里（现默认包同样如此）。修法：盒里编译时默认用盒子画框，
-  桌面条目与测试去掉这个变量，e2e 断言不带变量起的窗口也由盒子画框；审“演示”“PDF”时查有没有同类写法。
+  拼包的底包换成 `apps-sc3d-frame.tgz`（两份任务书写的底包是 sc3a：交回后把各自的新程序与桌面条目加到 sc3d-frame 上）。
+  12-06 “表格”一律由盒子画框已单独合入（`560dd10`，门槛 `w70-560dd10`；用户截图里 AI 从命令行起的窗口自己画标题栏，
+  因为变量只写在桌面条目里）；单元测试禁止仓库里的桌面条目经 `env` 设变量，“演示”“PDF”有同类写法会被它拦下。
   `22-go-wasm-measure`（Go 路线图第一步，只量）12-06 02:03 交回，审过：倍数都由原始数复算过，几处讲原因的说法改成“没查实”或“推测”；
   结果在 [go-wasm.md](go-wasm.md)，脚本与 Go 基准在 `prototypes/go-wasm/`，原始数据在工作站 `w67-go-measure/out/`（带 `SHA256SUMS`），任务书已删。
   Go 多线程的只读摸底（读 Go 1.27.4 与上游主干的源码）12-06 交回，审过入库 [go-threads.md](go-threads.md)：出处抽查都对得上；

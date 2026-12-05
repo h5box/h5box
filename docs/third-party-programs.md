@@ -933,6 +933,23 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
   回 `ENOSYS`，这些程序起不了子进程（`make` 跑不了 recipe，`rg --pre`、`fd -x`、`sqlite3 .shell` 失败）。`components.tsv` 照文件头的说明
   给这 11 个程序的脚本补 `pin` 行（提交取合入 main 的那个），`stage.sh` 的 `PATCHES_COMMIT` 指到含 sc3 两份补丁（wali-musl 与 Rust std）的提交。
 
+### 候选包 `apps-sc3d-frame.tgz`：表格一律由盒子画框（未随版本发出）
+
+工作站 `w10/apps-sc3d-frame.tgz`（160,792,324 字节，sha256 `29644fecad5d185323bf36bc2846d98859ea2ad523ba1336ef48e255f510d35e`，`.files.txt` 与 `.sha256` 在旁边；
+12-06 起工作站回归与预览站默认用它）= `apps-sc3a-spawn.tgz` 换下两个文件，其余逐字节相同（先照原样重打旧包、核对 sha256 一致，再换文件重打，两次打包逐字节相同）。
+
+| 换下的文件 | 字节（之前 → 之后） | sha256（之前 → 之后） |
+| --- | ---: | --- |
+| `gridcraft.wasm` | 26,560,607 → 26,560,555 | `386bd571…` → `9ec614e2cdbe3e3211b7aaa08f2c5b907a01ff6b7cc0bf2fd6559504c5a72750` |
+| `gridcraft.desktop` | 705 → 673 | `40bd53f4…` → `afadcb7d5ba252e3b5fd44d598ca12934b4acb67f7ea3e432ab84f1012203b0a` |
+
+- **编法**：GridCraft 0.19.1（钉 `296a4bf`）照 `craft/gridcraft.env` 在镜像 `h5box-toolchain-rust:sc1` 上重编，补丁多一条 `gridcraft-box-frame.patch`（`560dd10`）：
+  WALI 上不自己画标题栏，窗口框一律由盒子画，不论从桌面条目还是命令行起（[toolchain-rust.md](toolchain-rust.md#gridcraft)）。`prepare-wasm.mjs` 照旧只加信号检查；
+  导入 168 个、导出 5 个，与旧的一个不差。桌面条目改成 `Exec=gridcraft %F`，不再经 `env GRIDCRAFT_SYSTEM_TITLEBAR=1`。
+- **工作站回归**（`regress.sh`，`H5BOX_APPS=../w10/apps-sc3d-frame.tgz`，按改动的计划另加桌面的集成与 `99-display-desktop`、`98-agent-desktop`；
+  结果 `w11-regress/results/w70-560dd10-1206-044116/`）：六道全过（[testing.md](testing.md) 门槛表 `560dd10` 一行）。
+- **发版时**：`components.tsv` 里 `cargo gridcraft` 一行的提交改成含 `gridcraft-box-frame.patch` 的（`560dd10` 或之后）。
+
 ## 出附件：`tools/release/`
 
 程序包以及要在盒内使用的桌面条目、图标、fontconfig 配置和脚本，都从 WSL 检出或提交归档生成。
