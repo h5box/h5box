@@ -1,7 +1,7 @@
 Merge gridcraft-cli into gridcraft desktop binary with per-PID Unix socket control channel and ctl subcommand.
 
 diff --git a/Cargo.lock b/Cargo.lock
-index aef034f..22bc14a 100644
+index c2f218d..3b7b471 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -2891,6 +2891,7 @@ dependencies = [
@@ -83,24 +83,30 @@ index 145f1bb..443443a 100644
  gridcraft-ui-egui = { workspace = true }
  gridcraft-sandbox = { workspace = true }
 diff --git a/apps/gridcraft/src/control_server.rs b/apps/gridcraft/src/control_server.rs
-index 7cba6db..c2662c9 100644
+index 7cba6db..a5c8114 100644
 --- a/apps/gridcraft/src/control_server.rs
 +++ b/apps/gridcraft/src/control_server.rs
-@@ -80,6 +80,230 @@ pub fn start(port: u16, chosen_token: Option<String>, ctx: egui::Context) -> std
+@@ -80,6 +80,248 @@ pub fn start(port: u16, chosen_token: Option<String>, ctx: egui::Context) -> std
      Ok(rx)
  }
  
++/// Per-request UI reply deadline shared by the TCP server, Unix server and `gridcraft ctl`.
++pub const REPLY_DEADLINE: Duration = Duration::from_secs(60);
 +#[cfg(unix)]
 +const MAX_UNIX_CONNECTIONS: usize = 16;
++#[cfg(unix)]
++const UNIX_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
++#[cfg(unix)]
++const UNIX_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 +
-+/// Directory for per-process Unix control sockets: `$XDG_RUNTIME_DIR/gridcraft`, else
-+/// `<settings>/gridcraft`.
++/// Directory for per-process Unix control sockets: `$XDG_RUNTIME_DIR/gridcraft`, else the app's
++/// config directory (`$XDG_CONFIG_HOME/gridcraft` or `~/.config/gridcraft`).
 +#[cfg(unix)]
 +pub fn unix_socket_dir() -> Option<std::path::PathBuf> {
 +    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
 +        return Some(std::path::PathBuf::from(dir).join("gridcraft"));
 +    }
-+    crate::app_dirs::config_dir().map(|d| d.join("gridcraft"))
++    crate::app_dirs::config_dir()
 +}
 +
 +/// Path to the Unix control socket for `pid`.
@@ -164,8 +170,10 @@ index 7cba6db..c2662c9 100644
 +
 +#[cfg(unix)]
 +fn serve_unix(stream: std::os::unix::net::UnixStream, tx: Sender<ControlRequest>, ctx: egui::Context, _place: Pending) {
-+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
++    let _ = stream.set_read_timeout(Some(UNIX_IDLE_TIMEOUT));
++    let _ = stream.set_write_timeout(Some(UNIX_WRITE_TIMEOUT));
 +    let Ok(read) = stream.try_clone() else { return };
++    let _ = read.set_read_timeout(Some(UNIX_IDLE_TIMEOUT));
 +    let mut out = stream;
 +    let mut reader = BufReader::new(read);
 +    let mut buf = Vec::new();
@@ -191,7 +199,7 @@ index 7cba6db..c2662c9 100644
 +                        break;
 +                    }
 +                    ctx.request_repaint();
-+                    let mut reply = rx.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|_| {
++                    let mut reply = rx.recv_timeout(REPLY_DEADLINE).unwrap_or_else(|_| {
 +                        if ControlRequest::abandon(&state) {
 +                            json!({"ok": false, "error": "timed out waiting for the UI (is the window minimised?)"})
 +                        } else {
@@ -208,7 +216,7 @@ index 7cba6db..c2662c9 100644
 +                }
 +            },
 +        };
-+        let _ = writeln!(out, "{}", json!({"ok": false, "error": reject}));
++        let _ = writeln!(out, "{}", json!({"id": null, "ok": false, "error": reject}));
 +        let _ = out.flush();
 +        break;
 +    }
@@ -256,6 +264,7 @@ index 7cba6db..c2662c9 100644
 +                break;
 +            }
 +            let Some(place) = Pending::claim(&active, MAX_UNIX_CONNECTIONS) else {
++                let _ = stream.set_write_timeout(Some(UNIX_WRITE_TIMEOUT));
 +                let _ = writeln!(stream, "{}", json!({"id": null, "ok": false, "error": "connection limit reached"}));
 +                continue;
 +            };
@@ -275,23 +284,32 @@ index 7cba6db..c2662c9 100644
 +    Some(UnixControl { path, stop, accept: Some(accept) })
 +}
 +
-+/// Start the always-on per-PID Unix socket control channel and, when `port` is given, also the
-+/// upstream TCP control channel.
-+pub fn start_default(port: Option<u16>, chosen_token: Option<String>, ctx: egui::Context) -> Option<(Receiver<ControlRequest>, DefaultControl)> {
++/// Start the always-on per-PID Unix socket control channel (when `enable_unix` is true) and, when
++/// `port` is given, also the upstream TCP control channel.
++pub fn start_default(
++    enable_unix: bool,
++    port: Option<u16>,
++    chosen_token: Option<String>,
++    ctx: egui::Context,
++) -> Option<(Receiver<ControlRequest>, DefaultControl)> {
 +    let (tx, rx) = channel::<ControlRequest>();
 +    #[cfg(unix)]
-+    let unix = start_unix(tx.clone(), ctx.clone());
++    let unix = if enable_unix { start_unix(tx.clone(), ctx.clone()) } else { None };
++    #[cfg(not(unix))]
++    let _ = enable_unix;
 +    let mut tcp_started = false;
 +    if let Some(p) = port {
-+        match start(p, chosen_token, ctx) {
++        match start(p, chosen_token, ctx.clone()) {
 +            Ok(tcp_rx) => {
 +                tcp_started = true;
 +                let tx = tx.clone();
++                let fwd_ctx = ctx;
 +                let _ = std::thread::Builder::new().name("control-tcp-fwd".into()).spawn(move || {
 +                    for req in tcp_rx {
 +                        if tx.send(req).is_err() {
 +                            break;
 +                        }
++                        fwd_ctx.request_repaint();
 +                    }
 +                });
 +            }
@@ -317,14 +335,23 @@ index 7cba6db..c2662c9 100644
  /// Accept connections on `listener`; requests arrive on the returned receiver.
  fn serve_listener(listener: TcpListener, token: Arc<str>, ctx: egui::Context) -> std::io::Result<Receiver<ControlRequest>> {
      serve_listener_with(listener, token, ctx, AUTH_LIMITS)
+@@ -247,7 +489,7 @@ fn serve(stream: TcpStream, token: &str, tx: Sender<ControlRequest>, ctx: egui::
+                     }
+                     // Wake the UI thread: egui only runs frames when something happens.
+                     ctx.request_repaint();
+-                    let mut reply = rx.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|_| {
++                    let mut reply = rx.recv_timeout(REPLY_DEADLINE).unwrap_or_else(|_| {
+                         // Give up on the request as well as on its reply. While it is still
+                         // queued this keeps it from running late -- the client was told it had
+                         // failed, and an agent that retried after the error ran it twice (#1914);
 diff --git a/apps/gridcraft/src/ctl.rs b/apps/gridcraft/src/ctl.rs
 new file mode 100644
-index 0000000..b958534
+index 0000000..fb4672b
 --- /dev/null
 +++ b/apps/gridcraft/src/ctl.rs
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,314 @@
 +//! `gridcraft ctl`: control a running GridCraft window over its per-PID Unix domain socket
-+//! (`$XDG_RUNTIME_DIR/gridcraft/control-<pid>.sock`, or `<settings>/gridcraft/control-<pid>.sock`).
++//! (`$XDG_RUNTIME_DIR/gridcraft/control-<pid>.sock`, or `<config_dir>/control-<pid>.sock`).
 +#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 +
 +use std::io::Write;
@@ -338,14 +365,15 @@ index 0000000..b958534
 +  gridcraft ctl [--pid PID] <method> [params-json]
 +
 +Connects to $XDG_RUNTIME_DIR/gridcraft/control-<pid>.sock (or
-+<settings>/gridcraft/control-<pid>.sock when XDG_RUNTIME_DIR is unset).
-+Without --pid, connects to the newest running window; stale sockets are
-+skipped and removed.
++$XDG_CONFIG_HOME/gridcraft/control-<pid>.sock /
++~/.config/gridcraft/control-<pid>.sock when XDG_RUNTIME_DIR is unset).
++Without --pid, connects to the newest running window; stale sockets whose
++owner process is gone are skipped and removed.
 +";
 +
 +#[cfg(unix)]
 +mod unix_impl {
-+    use std::io::{BufRead, BufReader, Write};
++    use std::io::{BufRead, BufReader, ErrorKind, Write};
 +    use std::os::unix::net::UnixStream;
 +    use std::path::{Path, PathBuf};
 +    use std::time::{Duration, SystemTime};
@@ -353,6 +381,60 @@ index 0000000..b958534
 +    use serde_json::{Value, json};
 +
 +    use super::USAGE;
++
++    /// Client read timeout: strictly longer than the server's `REPLY_DEADLINE` (60 s + 10 s
++    /// margin) so the server always delivers its own timeout / outcome-unknown error before the
++    /// client gives up.
++    const CTL_READ_TIMEOUT: Duration = Duration::from_secs(crate::control_server::REPLY_DEADLINE.as_secs() + 10);
++
++    /// Short retry backoff (ms) when `connect` returns `ECONNREFUSED` while the owner process is
++    /// still alive (e.g. concurrent bursts hitting a small listen backlog).
++    const CONNECT_RETRY_DELAYS_MS: &[u64] = &[20, 25, 30, 35, 40, 45, 50, 50, 50, 50, 50, 50];
++
++    enum ConnectOutcome {
++        Connected(UnixStream),
++        StaleRemoved(std::io::Error),
++        Failed(std::io::Error),
++    }
++
++    fn owner_process_gone(pid: u32) -> bool {
++        if !Path::new("/proc").is_dir() {
++            return false;
++        }
++        matches!(std::fs::metadata(format!("/proc/{pid}")), Err(e) if e.kind() == ErrorKind::NotFound)
++    }
++
++    fn connect_socket(pid: u32, path: &Path) -> ConnectOutcome {
++        let mut last_err = match UnixStream::connect(path) {
++            Ok(s) => return ConnectOutcome::Connected(s),
++            Err(e) => e,
++        };
++        if last_err.kind() == ErrorKind::ConnectionRefused && owner_process_gone(pid) {
++            let _ = std::fs::remove_file(path);
++            return ConnectOutcome::StaleRemoved(last_err);
++        }
++        if !matches!(last_err.kind(), ErrorKind::ConnectionRefused | ErrorKind::WouldBlock | ErrorKind::Interrupted) {
++            return ConnectOutcome::Failed(last_err);
++        }
++        let jitter = u64::from(std::process::id() % 15);
++        for &base_ms in CONNECT_RETRY_DELAYS_MS {
++            std::thread::sleep(Duration::from_millis(base_ms + jitter));
++            match UnixStream::connect(path) {
++                Ok(s) => return ConnectOutcome::Connected(s),
++                Err(e) => {
++                    last_err = e;
++                    if last_err.kind() == ErrorKind::ConnectionRefused && owner_process_gone(pid) {
++                        let _ = std::fs::remove_file(path);
++                        return ConnectOutcome::StaleRemoved(last_err);
++                    }
++                    if !matches!(last_err.kind(), ErrorKind::ConnectionRefused | ErrorKind::WouldBlock | ErrorKind::Interrupted) {
++                        break;
++                    }
++                }
++            }
++        }
++        ConnectOutcome::Failed(last_err)
++    }
 +
 +    fn parse_pid(s: &str) -> Result<u32, String> {
 +        let pid: u32 = s.trim().parse().map_err(|_| format!("--pid must be a positive process id, got {s:?}"))?;
@@ -367,9 +449,11 @@ index 0000000..b958534
 +            .ok_or_else(|| "cannot locate control socket directory (set XDG_RUNTIME_DIR or HOME)".to_string())
 +    }
 +
-+    fn list_socket_candidates(dir: &Path) -> Vec<(SystemTime, u32, PathBuf)> {
-+        let Ok(entries) = std::fs::read_dir(dir) else {
-+            return Vec::new();
++    fn list_socket_candidates(dir: &Path) -> Result<Vec<(SystemTime, u32, PathBuf)>, String> {
++        let entries = match std::fs::read_dir(dir) {
++            Ok(it) => it,
++            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
++            Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
 +        };
 +        let mut found = Vec::new();
 +        for entry in entries.flatten() {
@@ -385,13 +469,14 @@ index 0000000..b958534
 +            found.push((mtime, pid, entry.path()));
 +        }
 +        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-+        found
++        Ok(found)
 +    }
 +
 +    fn exchange(mut stream: UnixStream, method: &str, params: &Value, timeout: Duration) -> Result<String, String> {
 +        let _ = stream.set_read_timeout(Some(timeout));
-+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
++        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 +        let read_stream = stream.try_clone().map_err(|e| format!("clone socket failed: {e}"))?;
++        let _ = read_stream.set_read_timeout(Some(timeout));
 +        let mut reader = BufReader::new(read_stream);
 +        let req_line = json!({"id": 1, "method": method, "params": params}).to_string();
 +        writeln!(stream, "{req_line}").and_then(|()| stream.flush()).map_err(|e| format!("write request failed: {e}"))?;
@@ -403,19 +488,25 @@ index 0000000..b958534
 +        Ok(reply_line.trim_end_matches(['\r', '\n']).to_string())
 +    }
 +
-+    fn run_list() -> Result<Vec<String>, String> {
++    fn run_list() -> Result<(Vec<String>, Option<String>), String> {
 +        let dir = socket_dir()?;
-+        let candidates = list_socket_candidates(&dir);
++        let candidates = list_socket_candidates(&dir)?;
 +        let mut lines = Vec::new();
++        let mut first_err: Option<String> = None;
 +        for (_, pid, path) in candidates {
-+            let stream = match UnixStream::connect(&path) {
-+                Ok(s) => s,
-+                Err(_) => {
-+                    let _ = std::fs::remove_file(&path);
++            let stream = match connect_socket(pid, &path) {
++                ConnectOutcome::Connected(s) => s,
++                ConnectOutcome::StaleRemoved(_) => continue,
++                ConnectOutcome::Failed(e) => {
++                    let msg = format!("failed to connect to GridCraft window pid {pid} ({}): {e}", path.display());
++                    let _ = writeln!(std::io::stderr(), "gridcraft ctl: {msg}");
++                    if first_err.is_none() {
++                        first_err = Some(msg);
++                    }
 +                    continue;
 +                }
 +            };
-+            let Ok(reply) = exchange(stream, "ui.inspect", &json!({}), Duration::from_secs(10)) else {
++            let Ok(reply) = exchange(stream, "ui.inspect", &json!({}), CTL_READ_TIMEOUT) else {
 +                continue;
 +            };
 +            let Ok(parsed) = serde_json::from_str::<Value>(&reply) else {
@@ -427,40 +518,55 @@ index 0000000..b958534
 +            let docs = parsed.get("result").and_then(|r| r.get("documents")).cloned().unwrap_or_else(|| json!([]));
 +            lines.push(json!({"pid": pid, "socket": path.display().to_string(), "documents": docs}).to_string());
 +        }
-+        Ok(lines)
++        Ok((lines, first_err))
 +    }
 +
 +    fn connect_target(explicit_pid: Option<u32>) -> Result<(UnixStream, PathBuf), String> {
 +        let dir = socket_dir()?;
 +        if let Some(pid) = explicit_pid {
 +            let path = crate::control_server::unix_socket_path(&dir, pid);
-+            if !path.exists() {
-+                return Err(format!("no running GridCraft window with pid {pid} (no socket {})", path.display()));
-+            }
-+            return match UnixStream::connect(&path) {
-+                Ok(s) => Ok((s, path)),
++            match std::fs::symlink_metadata(&path) {
++                Ok(_) => {}
++                Err(e) if e.kind() == ErrorKind::NotFound => {
++                    return Err(format!("no running GridCraft window with pid {pid} (no socket {})", path.display()));
++                }
 +                Err(e) => {
-+                    let _ = std::fs::remove_file(&path);
++                    return Err(format!("cannot access GridCraft socket for pid {pid} ({}): {e}", path.display()));
++                }
++            }
++            return match connect_socket(pid, &path) {
++                ConnectOutcome::Connected(s) => Ok((s, path)),
++                ConnectOutcome::StaleRemoved(e) => {
 +                    Err(format!("no running GridCraft window with pid {pid} (removed stale socket {}: {e})", path.display()))
++                }
++                ConnectOutcome::Failed(e) => {
++                    Err(format!("failed to connect to GridCraft window pid {pid} ({}): {e}", path.display()))
 +                }
 +            };
 +        }
-+        let candidates = list_socket_candidates(&dir);
++        let candidates = list_socket_candidates(&dir)?;
 +        if candidates.is_empty() {
 +            return Err(format!("no running GridCraft window found (looked in {})", dir.display()));
 +        }
-+        for (_, _, path) in candidates {
-+            match UnixStream::connect(&path) {
-+                Ok(s) => return Ok((s, path)),
-+                Err(_) => {
-+                    let _ = std::fs::remove_file(&path);
++        let mut first_live_err: Option<(u32, PathBuf, std::io::Error)> = None;
++        for (_, pid, path) in candidates {
++            match connect_socket(pid, &path) {
++                ConnectOutcome::Connected(s) => return Ok((s, path)),
++                ConnectOutcome::StaleRemoved(_) => {}
++                ConnectOutcome::Failed(e) => {
++                    if first_live_err.is_none() {
++                        first_live_err = Some((pid, path, e));
++                    }
 +                }
 +            }
++        }
++        if let Some((pid, path, e)) = first_live_err {
++            return Err(format!("failed to connect to running GridCraft window pid {pid} ({}): {e}", path.display()));
 +        }
 +        Err(format!("no running GridCraft window found (looked in {})", dir.display()))
 +    }
 +
-+    pub fn run(args: &[String]) -> Result<Option<Vec<String>>, String> {
++    pub fn run(args: &[String]) -> Result<(Option<Vec<String>>, bool), String> {
 +        let mut pid: Option<u32> = None;
 +        let mut list = false;
 +        let mut positional: Vec<&str> = Vec::new();
@@ -471,7 +577,7 @@ index 0000000..b958534
 +                let mut out = std::io::stdout().lock();
 +                let _ = out.write_all(USAGE.as_bytes());
 +                let _ = out.flush();
-+                return Ok(None);
++                return Ok((None, false));
 +            } else if a == "--list" {
 +                list = true;
 +                i += 1;
@@ -493,11 +599,11 @@ index 0000000..b958534
 +            if pid.is_some() || !positional.is_empty() {
 +                return Err("--list takes no other arguments".to_string());
 +            }
-+            let lines = run_list()?;
-+            if lines.is_empty() {
++            let (lines, had_err) = run_list()?;
++            if lines.is_empty() && had_err.is_none() {
 +                let _ = writeln!(std::io::stderr(), "gridcraft ctl: no running GridCraft windows");
 +            }
-+            return Ok(Some(lines));
++            return Ok((Some(lines), had_err.is_some()));
 +        }
 +        let Some(&method) = positional.first() else {
 +            return Err(format!("missing method\n\n{USAGE}"));
@@ -510,11 +616,11 @@ index 0000000..b958534
 +            None => json!({}),
 +        };
 +        let (stream, path) = connect_target(pid)?;
-+        let reply = exchange(stream, method, &params, Duration::from_secs(30))
++        let reply = exchange(stream, method, &params, CTL_READ_TIMEOUT)
 +            .map_err(|e| format!("{} ({}): {e}", method, path.display()))?;
 +        let parsed: Value = serde_json::from_str(&reply).map_err(|e| format!("invalid reply JSON: {e}"))?;
 +        if parsed.get("ok") == Some(&Value::Bool(true)) {
-+            Ok(Some(vec![reply]))
++            Ok((Some(vec![reply]), false))
 +        } else {
 +            let msg = parsed.get("error").and_then(Value::as_str).unwrap_or(&reply);
 +            Err(msg.to_string())
@@ -536,22 +642,22 @@ index 0000000..b958534
 +    #[cfg(unix)]
 +    let outcome = unix_impl::run(&raw_args);
 +    #[cfg(not(unix))]
-+    let outcome: Result<Option<Vec<String>>, String> = {
++    let outcome: Result<(Option<Vec<String>>, bool), String> = {
 +        let _ = raw_args;
 +        Err("Unix socket control channel is only supported on Unix platforms".to_string())
 +    };
 +    match outcome {
-+        Ok(Some(lines)) => {
++        Ok((Some(lines), had_err)) => {
 +            let mut out = std::io::stdout().lock();
 +            for line in lines {
 +                if writeln!(out, "{line}").is_err() {
-+                    return ExitCode::SUCCESS;
++                    return if had_err { ExitCode::FAILURE } else { ExitCode::SUCCESS };
 +                }
 +            }
 +            let _ = out.flush();
-+            ExitCode::SUCCESS
++            if had_err { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 +        }
-+        Ok(None) => ExitCode::SUCCESS,
++        Ok((None, had_err)) => if had_err { ExitCode::FAILURE } else { ExitCode::SUCCESS },
 +        Err(e) => {
 +            let _ = writeln!(std::io::stderr(), "gridcraft ctl: {e}");
 +            ExitCode::FAILURE
@@ -559,7 +665,7 @@ index 0000000..b958534
 +    }
 +}
 diff --git a/apps/gridcraft/src/main.rs b/apps/gridcraft/src/main.rs
-index 791bfc4..fb7a1d3 100644
+index 791bfc4..cd83afc 100644
 --- a/apps/gridcraft/src/main.rs
 +++ b/apps/gridcraft/src/main.rs
 @@ -17,6 +17,7 @@ mod apple_events;
@@ -628,7 +734,7 @@ index 791bfc4..fb7a1d3 100644
      // A confined launcher run (`gridcraft_sandbox::launch_command`, which a Python cell starts from
      // this same executable) comes before everything else: it opens no window, writes no log, and
      // becomes the program it confines. It must stay ahead of the launch profile, or a nightly build
-@@ -639,11 +678,12 @@ fn main() -> eframe::Result<()> {
+@@ -639,11 +678,10 @@ fn main() -> eframe::Result<()> {
                  };
                  gridcraft_ui_egui::framework::install(&cc.egui_ctx)?;
                  SheetApp::setup_context_for_language(&cc.egui_ctx, app.ui.dark, app.ui.language);
@@ -638,15 +744,13 @@ index 791bfc4..fb7a1d3 100644
 -                        Err(e) => log::error!("control channel on port {port}: {e}"),
 -                    }
 +                let mut control_server = None;
-+                if !nightly
-+                    && let Some((rx, started)) = control_server::start_default(control_port, control_token.clone(), cc.egui_ctx.clone())
-+                {
++                if let Some((rx, started)) = control_server::start_default(!nightly, control_port, control_token.clone(), cc.egui_ctx.clone()) {
 +                    app.control_rx = Some(rx);
 +                    control_server = Some(started);
                  }
                  let ctx = cc.egui_ctx.clone();
                  let file_panels = builtin_chooser.then(|| {
-@@ -663,6 +703,7 @@ fn main() -> eframe::Result<()> {
+@@ -663,6 +701,7 @@ fn main() -> eframe::Result<()> {
                      apple_events: apple_events.connect(&cc.egui_ctx),
                      nightly: session_watch.clone(),
                      nightly_notice_shown,
