@@ -11,8 +11,9 @@
   （`git log --format='%h %s' -3 origin/main` 核对；开发分支随会话换名，这一个会话用 `claude/cool-maxwell-416xei`）。
   产品代码停在 `034b91a1`；版本号的提交是 `366d3dcc`，发版回归就是在它上面跑的整套（`rel080-366d3dcc-1201-164600`，六道拦截道第一遍全过）。
   这一版带了什么：release 说明与 `docs/status.md`“随 v0.8.0 发出的”。**手上没有在做的批，也没有没合入的改动。**
-- **程序包是 `w10/apps-sc2b.tgz`**（v0.8.0 的程序包就是它加发版回归编出的 `node.jsexe`、`node-amaro.js`；`third-party-programs.md`“v0.8.0 相对 v0.7.0 的改动”）：
-  仓库里终端、Python、盒里 Node 的密码学与两个办公程序的测试要配它；工作站回归与预览站默认的包就是它（改前的脚本是 `regress.sh.bak-sc2a`、`preview.sh.bak-sc2a`），
+- **程序包是 `w10/apps-sc2d-onebin.tgz`**（12-05 起：v0.8.0 的 `apps-sc2b.tgz` 换上合一的两个办公程序、去掉两个独立的 CLI，`third-party-programs.md`
+  “候选包 `apps-sc2d-onebin.tgz`”；v0.8.0 发出的是 `apps-sc2b.tgz` 加发版回归编出的 `node.jsexe`、`node-amaro.js`）：
+  仓库里终端、Python、盒里 Node 的密码学与两个办公程序的测试要配它；工作站回归与预览站默认的包就是它（改前的脚本是 `regress.sh.bak-sc2b`、`preview.sh.bak-sc2b`），
   本机的 `demo/apps` 也要是这个包的。环境的停止检查要求未推的提交都推上去，所以没过门槛的提交也会先在开发分支上，`main` 只快进到过了门槛的那个提交。
 - **门槛的近况**：v0.7.0 之后每一批的门槛、败的归类与根因都在 `docs/testing.md`（门槛表 `46b1125` 起的各行、偶发清单 11-30 与 12-01 的条目、“失败的归类”），逐批的经过见 `10ce817f` 上本节的旧版。
   最近四轮都是整套（`full`），六道拦截道第一遍全过：`d005a88d`、`5f9bdc83`、`034b91a1` 与发版回归 `366d3dcc`；WebKit 记录道后两轮都是 429 过、3 败、23 跳过，败的三条登记在第 9 节。
@@ -21,7 +22,7 @@
 - **演示站**：线上跑的是 `42db2d2` 的构建（盒里 Node 的同刻定时器之间排空微任务、内核监听队列照 Linux；程序包 `apps-sc2b.tgz`），
   12-05 08:54 换的：预览站自检、浏览器检查全过，替换后的验证两遍 `verify: ok`。预览站 current＝`site-42db2d2`、previous＝`site-29a180e`；
   回退位 `demo-src-prev` 是 `29a180e` 的构建；`demo-src-v030` 任何时候都不动。
-  `preview.sh` 默认的程序包是 `apps-sc2b.tgz`（改前的脚本 `preview.sh.bak-sc2a`、`.bak-sc1j`）。此后每批改了代码的提交进主干，照第 6 节跟着换，
+  `preview.sh` 默认的程序包是 `apps-sc2d-onebin.tgz`（改前的脚本 `preview.sh.bak-sc2b`、`.bak-sc2a`、`.bak-sc1j`）。此后每批改了代码的提交进主干，照第 6 节跟着换，
   **12-05 05:24 用户定：预览站全过就直接换线上，不再先问**（换完在回话里说一声）。
 - **授权**：工作站的 ssh 授权是按会话给的，接手的会话要请用户重新授权（经用户配的 SSH 连接器申请：给用户授权页的链接，
   批了才能用，一次一天；到期时间记在 `AGENTS.md`“项目记忆”的环境一条）；用户的 Windows 主机（发版用）每次单独授权。
@@ -86,8 +87,8 @@ v0.8.0 这一轮的备查：
 
 - **wali-musl 的 `posix_spawn` 接内核已有的 `spawn`**（12-05 用户转来的外部建议；主会话核过：方向对、不是轻改）。
   **12-05 07:00 用户定：做。** 任务书 [tasks/posix-spawn.md](tasks/posix-spawn.md)：第 1 段（内核、运行时、补丁源码）交新开的云端对话，第 2 段（编、测、量）在工作站，见第 11 节。
-  第 1 段 08:07 交回（分支 `task/posix-spawn`：导入 `wali.SYS_h5box_spawn`，dist +3.6 KB，起进程不变慢），在独立审；**先不进主干**：
-  没有程序用到它之前只是多带 3.6 KB，等第 2 段的数字（rg、fd 去掉 Asyncify 的体积与速度）定了出新镜像，再一起合。
+  第 1 段 08:07 交回（分支 `task/posix-spawn`：导入 `wali.SYS_h5box_spawn`，dist +3.6 KB，起进程不变慢），审过、在改；**先不进主干**：
+  没有程序用到它之前只是多带 3.6 KB。第 2 段的数字 09:27 到了（第 11 节）：**要用户定出不出新的 C/Rust 工具链镜像、重链那 9 个程序**，出就与两段一起合。
   现在 `posix_spawn` 走 fork（`wali-musl-posix-spawn-fork.patch`），程序导入 fork 就整个过 Asyncify；内核的 `spawn`（230）只给盒里的 Node 用。
   要做的：运行时给 Wasm 程序加入口；内核补 POSIX 的语义（继承没标 CLOEXEC 的描述符、信号屏蔽与被忽略的信号、按次序的文件动作）；
   Rust std 再打一个补丁（`Command` 退回 fork 的那条路也会链进来）；出新镜像、重链。现成的收益：rg、fd 不再过 Asyncify（现在因此大 25%），
@@ -243,22 +244,21 @@ v0.8.0 这一轮的备查：
   `.task.hold`：探针一退出，排着的会顶上来（12-05 第四条兼容道因此提前起跑过一次，撤回后换编号重排）。
   要编 C/Rust 的重活同时最多放 2 个（吃多核的构建本来就排队，磁盘只剩约 50 GB）；兼容道只跑测试、一棵约 2 GB，不算在内，总数由 `parallel` 管。
 - **云端对话**（主会话开的子会话，高档模型、思考强度次高一档；做完不一定回信，隔两小时左右看一次分支与会话状态）：
-  posix_spawn 第 1 段（12-05 07:10 开，标签 `posix-spawn`）08:07 做完，分支 `task/posix-spawn`，高档模型的子代理以最高一档在审；
-  第 2 段 08:12 以 `20-posix-spawn-measure` 排进工作站队列（分支 `task/posix-spawn-2`，目录 `w65-posix-spawn/`）。
-  内核监听队列照 Linux（07:30 开，标签 `listen-backlog`）08:05 做完，审过，与 npm web 一道一起过门槛进了主干（`00bbd30`、`81a5a38`）。
-- **返工中**：`13-craft-onebin-product`（12-05 下发，06:48 交回）：办公程序合一做成正式功能，任务书 [tasks/craft-onebin-product.md](tasks/craft-onebin-product.md)
-  （用户 12-05 05:38 定；控制通道按主会话的建议走按进程号的 Unix 套接字）。结果在分支 `task/craft-onebin-product` 与工作站 `w59-onebin/`；
-  主会话把它的四个提交重放到主干之上（只在本地，没推），带候选包跑了门槛 `w48-54ba56e-1205-071415`：`99-display-appwin` 败
-  （对方那一轮也败，两次败在不同小步，单跑过；返工单里要求分清机器忙还是新包变重），另有一条集成偶发（第 2 节）。高档模型的子代理读了两份补丁，
-  审出要返工的：`ctl` 连不上就删套接字（盒里监听队列满时 connect 立刻被拒，会删掉活窗口的套接字）、`--control` 的 TCP 请求转发后
-  不请求重绘、`ctl` 等回复的时间短于服务端的期限、服务端读请求没有超时、文档的子命令清单与回退路径对不上代码、端到端“画面变了”的
-  断言太弱。12-05 07:21 以 `13b-craft-onebin-fix` 退回同一个对话（带用户定的模型），要求见那份任务文件。回来之后：重放到主干之上、
-  带新包过门槛、进主干、换默认程序包（`regress.sh`、`preview.sh`）与演示站，删任务书与报告，开发分支对齐主干。
+  posix_spawn 第 1 段（12-05 07:10 开，标签 `posix-spawn`）08:07 做完，分支 `task/posix-spawn`；高档模型的子代理以最高一档审过，09:05 把必改的
+  （调用者在文件动作之间被 SIGKILL 留下杀不掉的等待、打开的终端归了调用者的会话、`posix_spawnp` 找不到时的 errno 等）发回同一对话，
+  它已推了 5 个修正；之后又补发一处：Rust std 补丁里 `uid()`、`pre_exec()` 先建 SEQPACKET 的 socketpair，报“套接字类型不支持”而不是 Unsupported。
+  第 2 段 `20-posix-spawn-measure` 09:27 交回（分支 `task/posix-spawn-2`，3 个提交，产物在工作站 `w65-posix-spawn/out/`）：libc 补丁对齐钉住的 wali-musl 重做好；
+  写脏 100 MB 后起 200 次 `/bin/true`，fork+exec 对 posix_spawn：Node 7.2 s 对 0.26 s，Chromium 4.5 s 对 0.13 s；`rg`、`fd` 不再导 fork（体积 -29%、-30%）；
+  程序包 73 个程序里 9 个只因 posix_spawn、system、popen 或 Rust 的 Command 导 fork，重链约省 5.1 MB（gzip 1.47 MB）。**出不出新的 C/Rust 工具链镜像等用户定**，
+  两段与新镜像一起进主干。内核监听队列照 Linux（07:30 开，标签 `listen-backlog`）08:05 做完，审过，与 npm web 一道一起过门槛进了主干（`00bbd30`、`81a5a38`）。
+- **12-05 合入**（三批一起过门槛，见 `docs/testing.md` 门槛表）：`13-craft-onebin-product` 办公程序合一做成正式功能（用户 12-05 05:38 定；控制通道走按进程号的
+  Unix 套接字，用法 [craft-onebin.md](craft-onebin.md)）：首轮审出 `ctl` 连不上就删套接字等几处，07:21 退回同一对话（`13b-craft-onebin-fix`），09:33 交回，
+  复审没有新问题；新程序包 `w10/apps-sc2d-onebin.tgz` 换成回归与预览站的默认。`14-compat-node-data`：子代理审出的三处必改（zlib 的 `params()` 离开 0 级后压坏、
+  多成员 gzip 吞掉尾随垃圾、`isUtf8` 小调用慢 64%）照 Node 26 改好，取舍与三列计时在 [compat/node-data.md](compat/node-data.md)（brotli 512 字节小块仍慢 2%～6%，
+  原因未定位）。`18-compat-python-rest`：主会话审出伪终端主端多挂一个等待队列、CPU 时钟两处与 Linux 不同，改后合入。三批的任务书与报告都已删。
 - **在跑与排队的兼容道**（12-05 下发；用户定大改不做、体积与性能优先，规矩、目录与分支见 [tasks/README.md](tasks/README.md)“兼容道”）：
   `15-compat-npm-web` 已进主干：子代理审出定时器的让出会从回调里漏出来（http2/TLS 走 JS 流时进程崩），改成只在 async id 栈为空时让出；
   大批同刻到期的定时器每个多约 5 µs，**12-05 08:05 用户定：照这样合（甲）**，要与真 Node 一致的次序。
-  `14-compat-node-data` 07:33 交回：子代理审出三处必改（zlib 的 `params()` 离开 0 级后静默压坏、多成员 gzip 吞掉尾随垃圾、`isUtf8`
-  小调用慢 64%），交它照原型改，改完审、过门槛。`16-compat-npm-data` 08:27 交回：对方的编辑工具把几行注释的末字截掉了，交子代理恢复并审。
-  `18-compat-python-rest` 在收尾、`19-compat-python-proc` 在跑，这两条带用户定的模型（17 是提前起跑后撤回的那一次，换成 19）。
+  `16-compat-npm-data` 08:27 交回：对方的编辑工具把几行注释的末字截掉了，交子代理恢复并审。`19-compat-python-proc` 在跑（带用户定的模型；17 是提前起跑后撤回的那一次）。
 - **12-05 交回的**：`07-craft-onebin`（03:56 起，04:58 退出 0，三段都做完、没有提问），审过、核过数字，原型合入 `a39e59d`，任务书与报告已删，分支 `task/craft-onebin` 留着备查。
   它是并行版脚本之前下发的（看 `inbox/`）；用户旧的终端窗口现在可以关了。并行版在用户另开的窗口里跑，此后的任务都放 `queue/`，编号接着 12 往下排。

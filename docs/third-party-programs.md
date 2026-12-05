@@ -890,7 +890,7 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 
 ### 候选包 `apps-sc2d-onebin.tgz`：办公程序合一与 Unix 套接字控制通道（未随版本发出）
 
-工作站产物 `w59-onebin/out/apps-sc2d-onebin.tgz`（162,337,207 字节，sha256 `718b221d9158264e8b40242b1c3cb8cf7f416dc4b2670707db95be2182ed9c28`，142 个文件，`.files.txt` 与 `.sha256` 在旁边；返工前版本 `apps-sc2c-onebin.tgz` 原样保留）= `w10/apps-sc2b.tgz`（176,409,829 字节，144 个文件）换下 `wordcraft.wasm`、`gridcraft.wasm` 并移除独立的 `wordcraft-cli.wasm`、`gridcraft-cli.wasm`，其余 140 个文件逐字节相同，整包减少 14,072,622 字节（-7.98%）。打法同前：先用 `tar -xzpf` 解开 `w10/apps-sc2b.tgz`，以 `tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n` 重打并逐字节复现原包（sha256 `020d34b024dc5f052548c24e41d951569cacbdf84463b2733b15f386513db3b7`），再替换两文件、删两 CLI 文件并连打两次 `cmp` 逐字节一致。
+工作站 `w10/apps-sc2d-onebin.tgz`（从 `w59-onebin/out/` 原样拷来，12-05 起工作站回归与预览站默认用它；162,337,207 字节，sha256 `718b221d9158264e8b40242b1c3cb8cf7f416dc4b2670707db95be2182ed9c28`，142 个文件，`.files.txt` 与 `.sha256` 在旁边；返工前版本 `apps-sc2c-onebin.tgz` 原样保留）= `w10/apps-sc2b.tgz`（176,409,829 字节，144 个文件）换下 `wordcraft.wasm`、`gridcraft.wasm` 并移除独立的 `wordcraft-cli.wasm`、`gridcraft-cli.wasm`，其余 140 个文件逐字节相同，整包减少 14,072,622 字节（-7.98%）。打法同前：先用 `tar -xzpf` 解开 `w10/apps-sc2b.tgz`，以 `tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n` 重打并逐字节复现原包（sha256 `020d34b024dc5f052548c24e41d951569cacbdf84463b2733b15f386513db3b7`），再替换两文件、删两 CLI 文件并连打两次 `cmp` 逐字节一致。
 
 | 文件 | 变更 | 字节（之前 → 之后） | `gzip -6`（之前 → 之后） | sha256（之前 → 之后） |
 | --- | --- | ---: | ---: | --- |
@@ -904,7 +904,7 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 - **导入表**（`WebAssembly.Module.imports`）：预处理后 `wordcraft.wasm` 172 个、`gridcraft.wasm` 167 个，与 `apps-sc2b.tgz` 的桌面版完全相同，均无 `wali.SYS_fork`。
 - **crate 清单**：`out/wordcraft/crates.txt`、`out/gridcraft/crates.txt` 与原型一致，无任何新增外部 crate（仅工作区内将 `wordcraft-cli` / `gridcraft-cli` 链为库）；上游钉定提交与全部第三方许可不变。
 - **行为与性能验证**：以 `apps-sc2b.tgz` 独立 CLI 为对照，`compare-cli.mjs`（14 项）与 `compare-gridcraft-cli.mjs`（10 项）全过；Chromium 153 交替对比 3 轮，首帧中位 WordCraft 1,268.9 → 1,282.3 ms、GridCraft 1,668.7 → 816.4 ms（快路径 642.9 → 699.1 ms），线程各 +1（静置 2s CPU 0 ms），线性内存各 +1.71 / +2.03 MiB；空闲窗口 `--control` TCP 连发 20 条中位 11.1 / 13.4 ms，8 并发 `ctl` 均 8/8 通过。
-- **工作站回归**（`regress.sh`，`H5BOX_APPS` 指候选包，计划按 `npm run regress -- --plan --json --since win/main`；结果 `w11-regress/results/w59-src-v2-3ce6680f-1205-083645/`）：`typecheck` 1/0、`unit` 71/0、`integration` 1,495/0/3、`e2e:firefox`（Firefox 155）469/0/57、`e2e-noapps:chromium` 3/0/28 全部通过，`99-display-appwin.mjs`（5/5）及 WordCraft 与 GridCraft 全部端到端步骤（含双窗口 `ctl`、8 并发与关闭按钮清理套接字）均一次通过；`e2e:chromium`（Chromium 153）530/1/2 唯一失败为与办公程序无关的既有问题 `99-display-pywebview.mjs`（`frame: window closed: timed out`，此前基线对照已证实 `apps-sc2b.tgz` 同错）。
+- **工作站回归**（`regress.sh`，`H5BOX_APPS` 指候选包，计划按主干以来的改动（`npm run regress -- --plan --json --since`）；结果 `w11-regress/results/w59-src-v2-3ce6680f-1205-083645/`）：`typecheck` 1/0、`unit` 71/0、`integration` 1,495/0/3、`e2e:firefox`（Firefox 155）469/0/57、`e2e-noapps:chromium` 3/0/28 全部通过，`99-display-appwin.mjs`（5/5）及 WordCraft 与 GridCraft 全部端到端步骤（含双窗口 `ctl`、8 并发与关闭按钮清理套接字）均一次通过；`e2e:chromium`（Chromium 153）530/1/2 唯一失败为与办公程序无关的既有问题 `99-display-pywebview.mjs`（`frame: window closed: timed out`，此前基线对照已证实 `apps-sc2b.tgz` 同错）。
 
 ## 出附件：`tools/release/`
 
