@@ -1,0 +1,656 @@
+Merge gridcraft-cli into gridcraft desktop binary with per-PID Unix socket control channel and ctl subcommand.
+
+diff --git a/Cargo.lock b/Cargo.lock
+index aef034f..22bc14a 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2891,6 +2891,7 @@ dependencies = [
+  "egui",
+  "fmv-macos-events",
+  "getrandom 0.4.3",
++ "gridcraft-cli",
+  "gridcraft-engine",
+  "gridcraft-mcp",
+  "gridcraft-sandbox",
+diff --git a/apps/gridcraft-cli/Cargo.toml b/apps/gridcraft-cli/Cargo.toml
+index 83c45d0..4ac9233 100644
+--- a/apps/gridcraft-cli/Cargo.toml
++++ b/apps/gridcraft-cli/Cargo.toml
+@@ -9,6 +9,10 @@ publish = false
+ [lints]
+ workspace = true
+ 
++[lib]
++name = "gridcraft_cli"
++path = "src/main.rs"
++
+ [[bin]]
+ name = "gridcraft-cli"
+ path = "src/main.rs"
+diff --git a/apps/gridcraft-cli/src/main.rs b/apps/gridcraft-cli/src/main.rs
+index d049757..7b29b4e 100644
+--- a/apps/gridcraft-cli/src/main.rs
++++ b/apps/gridcraft-cli/src/main.rs
+@@ -36,6 +36,24 @@ mod sandbox_check;
+ use gridcraft_engine::Session;
+ use serde_json::{Value, json};
+ 
++/// Subcommands that route `gridcraft <subcmd> ...` directly to the headless CLI.
++#[allow(dead_code)]
++pub const SUBCOMMANDS: &[&str] = &[
++    "info",
++    "convert",
++    "eval",
++    "cat",
++    "run",
++    "check",
++    "sandbox-check",
++    "commands",
++    "functions",
++    "mcp",
++    "send",
++    "version",
++    "help",
++];
++
+ const USAGE: &str = "usage:
+   gridcraft-cli info <file> [--json]                      sheets, used ranges, tables, charts, names
+   gridcraft-cli convert <in> <out> [--sheet NAME]         xlsx/csv/tsv/json/html/pdf by extension
+@@ -82,7 +100,13 @@ fn launch_profile_argument(args: &[std::ffi::OsString]) -> Option<String> {
+     None
+ }
+ 
++#[allow(dead_code)]
+ fn main() -> ExitCode {
++    cli_main()
++}
++
++/// Headless CLI entry point shared with the `gridcraft` desktop binary.
++pub fn cli_main() -> ExitCode {
+     // A confined launcher run (and its probes) comes first, before anything else starts.
+     let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+     if let Some(code) = gridcraft_sandbox::handle_args(&raw) {
+diff --git a/apps/gridcraft/Cargo.toml b/apps/gridcraft/Cargo.toml
+index 145f1bb..443443a 100644
+--- a/apps/gridcraft/Cargo.toml
++++ b/apps/gridcraft/Cargo.toml
+@@ -11,6 +11,7 @@ description = "GridCraft desktop app"
+ workspace = true
+ 
+ [dependencies]
++gridcraft-cli = { path = "../gridcraft-cli" }
+ gridcraft-engine = { workspace = true }
+ gridcraft-ui-egui = { workspace = true }
+ gridcraft-sandbox = { workspace = true }
+diff --git a/apps/gridcraft/src/control_server.rs b/apps/gridcraft/src/control_server.rs
+index 7cba6db..c2662c9 100644
+--- a/apps/gridcraft/src/control_server.rs
++++ b/apps/gridcraft/src/control_server.rs
+@@ -80,6 +80,230 @@ pub fn start(port: u16, chosen_token: Option<String>, ctx: egui::Context) -> std
+     Ok(rx)
+ }
+ 
++#[cfg(unix)]
++const MAX_UNIX_CONNECTIONS: usize = 16;
++
++/// Directory for per-process Unix control sockets: `$XDG_RUNTIME_DIR/gridcraft`, else
++/// `<settings>/gridcraft`.
++#[cfg(unix)]
++pub fn unix_socket_dir() -> Option<std::path::PathBuf> {
++    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
++        return Some(std::path::PathBuf::from(dir).join("gridcraft"));
++    }
++    crate::app_dirs::config_dir().map(|d| d.join("gridcraft"))
++}
++
++/// Path to the Unix control socket for `pid`.
++#[cfg(unix)]
++pub fn unix_socket_path(dir: &std::path::Path, pid: u32) -> std::path::PathBuf {
++    dir.join(format!("control-{pid}.sock"))
++}
++
++#[cfg(unix)]
++struct UnixControl {
++    path: std::path::PathBuf,
++    stop: Arc<std::sync::atomic::AtomicBool>,
++    accept: Option<std::thread::JoinHandle<()>>,
++}
++
++#[cfg(unix)]
++impl UnixControl {
++    fn shut_down_inner(&mut self) {
++        use std::os::unix::net::UnixStream;
++        if self.stop.swap(true, Ordering::AcqRel) {
++            return;
++        }
++        let woke = UnixStream::connect(&self.path).is_ok();
++        let _ = std::fs::remove_file(&self.path);
++        if woke && let Some(accept) = self.accept.take() {
++            let _ = accept.join();
++        }
++    }
++}
++
++#[cfg(unix)]
++impl Drop for UnixControl {
++    fn drop(&mut self) {
++        self.shut_down_inner();
++    }
++}
++
++/// Handle for the always-on per-PID Unix socket control channel; cleans up the socket on exit.
++pub struct DefaultControl {
++    #[cfg(unix)]
++    unix: Option<UnixControl>,
++}
++
++impl DefaultControl {
++    pub fn shut_down(mut self) {
++        #[cfg(unix)]
++        if let Some(mut u) = self.unix.take() {
++            u.shut_down_inner();
++        }
++    }
++}
++
++impl Drop for DefaultControl {
++    fn drop(&mut self) {
++        #[cfg(unix)]
++        if let Some(mut u) = self.unix.take() {
++            u.shut_down_inner();
++        }
++    }
++}
++
++#[cfg(unix)]
++fn serve_unix(stream: std::os::unix::net::UnixStream, tx: Sender<ControlRequest>, ctx: egui::Context, _place: Pending) {
++    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
++    let Ok(read) = stream.try_clone() else { return };
++    let mut out = stream;
++    let mut reader = BufReader::new(read);
++    let mut buf = Vec::new();
++    loop {
++        let reject = match read_bounded_line(&mut reader, &mut buf, MAX_LINE) {
++            Ok(false) => break,
++            Err(_) if buf.is_empty() => break,
++            Err(e) => e,
++            Ok(true) => match parse_line(&buf) {
++                Line::Blank => continue,
++                Line::Reject(e) => e,
++                Line::Request { id, method, params } => {
++                    if method == control_auth::AUTH_METHOD {
++                        let reply = json!({"id": id, "ok": true, "result": {"authenticated": true}});
++                        if writeln!(out, "{reply}").is_err() || out.flush().is_err() {
++                            break;
++                        }
++                        continue;
++                    }
++                    let (req, rx) = ControlRequest::new(method, params);
++                    let state = Arc::clone(&req.state);
++                    if tx.send(req).is_err() {
++                        break;
++                    }
++                    ctx.request_repaint();
++                    let mut reply = rx.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|_| {
++                        if ControlRequest::abandon(&state) {
++                            json!({"ok": false, "error": "timed out waiting for the UI (is the window minimised?)"})
++                        } else {
++                            json!({"ok": false, "error": "timed out waiting for the UI, which had already started the request, so it may still finish; its outcome is unknown"})
++                        }
++                    });
++                    if let Some(o) = reply.as_object_mut() {
++                        o.insert("id".into(), id);
++                    }
++                    if writeln!(out, "{reply}").is_err() || out.flush().is_err() {
++                        break;
++                    }
++                    continue;
++                }
++            },
++        };
++        let _ = writeln!(out, "{}", json!({"ok": false, "error": reject}));
++        let _ = out.flush();
++        break;
++    }
++}
++
++#[cfg(unix)]
++fn start_unix(tx: Sender<ControlRequest>, ctx: egui::Context) -> Option<UnixControl> {
++    use std::os::unix::fs::PermissionsExt;
++    use std::os::unix::net::UnixListener;
++    use std::sync::atomic::AtomicBool;
++
++    let dir = unix_socket_dir()?;
++    if let Err(e) = std::fs::create_dir_all(&dir) {
++        log::warn!("unix control channel off: cannot create {}: {e}", dir.display());
++        return None;
++    }
++    if let Err(e) = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)) {
++        log::warn!("unix control channel: chmod 0700 {} failed: {e}", dir.display());
++    }
++    let path = unix_socket_path(&dir, std::process::id());
++    let _ = std::fs::remove_file(&path);
++    let listener = match UnixListener::bind(&path) {
++        Ok(l) => l,
++        Err(e) => {
++            log::warn!("unix control channel failed to bind {}: {e}", path.display());
++            return None;
++        }
++    };
++    if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
++        log::warn!("unix control channel: chmod 0600 {} failed: {e}", path.display());
++    }
++    let stop = Arc::new(AtomicBool::new(false));
++    let stopped = Arc::clone(&stop);
++    let active = Arc::new(AtomicUsize::new(0));
++    let accept = match std::thread::Builder::new().name("control-unix".into()).spawn(move || {
++        for stream in listener.incoming() {
++            if stopped.load(Ordering::Acquire) {
++                break;
++            }
++            let Ok(mut stream) = stream else {
++                std::thread::sleep(Duration::from_millis(50));
++                continue;
++            };
++            if stopped.load(Ordering::Acquire) {
++                break;
++            }
++            let Some(place) = Pending::claim(&active, MAX_UNIX_CONNECTIONS) else {
++                let _ = writeln!(stream, "{}", json!({"id": null, "ok": false, "error": "connection limit reached"}));
++                continue;
++            };
++            let tx = tx.clone();
++            let ctx = ctx.clone();
++            let _ = std::thread::Builder::new().name("control-unix-conn".into()).spawn(move || serve_unix(stream, tx, ctx, place));
++        }
++    }) {
++        Ok(h) => h,
++        Err(e) => {
++            let _ = std::fs::remove_file(&path);
++            log::warn!("unix control channel off: cannot start accept thread ({e})");
++            return None;
++        }
++    };
++    log::info!("unix control channel listening on {}", path.display());
++    Some(UnixControl { path, stop, accept: Some(accept) })
++}
++
++/// Start the always-on per-PID Unix socket control channel and, when `port` is given, also the
++/// upstream TCP control channel.
++pub fn start_default(port: Option<u16>, chosen_token: Option<String>, ctx: egui::Context) -> Option<(Receiver<ControlRequest>, DefaultControl)> {
++    let (tx, rx) = channel::<ControlRequest>();
++    #[cfg(unix)]
++    let unix = start_unix(tx.clone(), ctx.clone());
++    let mut tcp_started = false;
++    if let Some(p) = port {
++        match start(p, chosen_token, ctx) {
++            Ok(tcp_rx) => {
++                tcp_started = true;
++                let tx = tx.clone();
++                let _ = std::thread::Builder::new().name("control-tcp-fwd".into()).spawn(move || {
++                    for req in tcp_rx {
++                        if tx.send(req).is_err() {
++                            break;
++                        }
++                    }
++                });
++            }
++            Err(e) => log::error!("control channel on port {p}: {e}"),
++        }
++    }
++    #[cfg(unix)]
++    let any = unix.is_some() || tcp_started;
++    #[cfg(not(unix))]
++    let any = tcp_started;
++    if !any {
++        return None;
++    }
++    Some((
++        rx,
++        DefaultControl {
++            #[cfg(unix)]
++            unix,
++        },
++    ))
++}
++
+ /// Accept connections on `listener`; requests arrive on the returned receiver.
+ fn serve_listener(listener: TcpListener, token: Arc<str>, ctx: egui::Context) -> std::io::Result<Receiver<ControlRequest>> {
+     serve_listener_with(listener, token, ctx, AUTH_LIMITS)
+diff --git a/apps/gridcraft/src/ctl.rs b/apps/gridcraft/src/ctl.rs
+new file mode 100644
+index 0000000..b958534
+--- /dev/null
++++ b/apps/gridcraft/src/ctl.rs
+@@ -0,0 +1,235 @@
++//! `gridcraft ctl`: control a running GridCraft window over its per-PID Unix domain socket
++//! (`$XDG_RUNTIME_DIR/gridcraft/control-<pid>.sock`, or `<settings>/gridcraft/control-<pid>.sock`).
++#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
++
++use std::io::Write;
++use std::process::ExitCode;
++
++const USAGE: &str = "\
++gridcraft ctl — control a running GridCraft window
++
++USAGE:
++  gridcraft ctl --list
++  gridcraft ctl [--pid PID] <method> [params-json]
++
++Connects to $XDG_RUNTIME_DIR/gridcraft/control-<pid>.sock (or
++<settings>/gridcraft/control-<pid>.sock when XDG_RUNTIME_DIR is unset).
++Without --pid, connects to the newest running window; stale sockets are
++skipped and removed.
++";
++
++#[cfg(unix)]
++mod unix_impl {
++    use std::io::{BufRead, BufReader, Write};
++    use std::os::unix::net::UnixStream;
++    use std::path::{Path, PathBuf};
++    use std::time::{Duration, SystemTime};
++
++    use serde_json::{Value, json};
++
++    use super::USAGE;
++
++    fn parse_pid(s: &str) -> Result<u32, String> {
++        let pid: u32 = s.trim().parse().map_err(|_| format!("--pid must be a positive process id, got {s:?}"))?;
++        if pid == 0 {
++            return Err("--pid must be a positive process id, got 0".to_string());
++        }
++        Ok(pid)
++    }
++
++    fn socket_dir() -> Result<PathBuf, String> {
++        crate::control_server::unix_socket_dir()
++            .ok_or_else(|| "cannot locate control socket directory (set XDG_RUNTIME_DIR or HOME)".to_string())
++    }
++
++    fn list_socket_candidates(dir: &Path) -> Vec<(SystemTime, u32, PathBuf)> {
++        let Ok(entries) = std::fs::read_dir(dir) else {
++            return Vec::new();
++        };
++        let mut found = Vec::new();
++        for entry in entries.flatten() {
++            let name = entry.file_name();
++            let Some(name_str) = name.to_str() else { continue };
++            let Some(rest) = name_str.strip_prefix("control-") else { continue };
++            let Some(pid_str) = rest.strip_suffix(".sock") else { continue };
++            let Ok(pid) = pid_str.parse::<u32>() else { continue };
++            if pid == 0 {
++                continue;
++            }
++            let mtime = entry.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
++            found.push((mtime, pid, entry.path()));
++        }
++        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
++        found
++    }
++
++    fn exchange(mut stream: UnixStream, method: &str, params: &Value, timeout: Duration) -> Result<String, String> {
++        let _ = stream.set_read_timeout(Some(timeout));
++        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
++        let read_stream = stream.try_clone().map_err(|e| format!("clone socket failed: {e}"))?;
++        let mut reader = BufReader::new(read_stream);
++        let req_line = json!({"id": 1, "method": method, "params": params}).to_string();
++        writeln!(stream, "{req_line}").and_then(|()| stream.flush()).map_err(|e| format!("write request failed: {e}"))?;
++        let mut reply_line = String::new();
++        let n = reader.read_line(&mut reply_line).map_err(|e| format!("read reply failed: {e}"))?;
++        if n == 0 {
++            return Err("connection closed before reply".to_string());
++        }
++        Ok(reply_line.trim_end_matches(['\r', '\n']).to_string())
++    }
++
++    fn run_list() -> Result<Vec<String>, String> {
++        let dir = socket_dir()?;
++        let candidates = list_socket_candidates(&dir);
++        let mut lines = Vec::new();
++        for (_, pid, path) in candidates {
++            let stream = match UnixStream::connect(&path) {
++                Ok(s) => s,
++                Err(_) => {
++                    let _ = std::fs::remove_file(&path);
++                    continue;
++                }
++            };
++            let Ok(reply) = exchange(stream, "ui.inspect", &json!({}), Duration::from_secs(10)) else {
++                continue;
++            };
++            let Ok(parsed) = serde_json::from_str::<Value>(&reply) else {
++                continue;
++            };
++            if parsed.get("ok") != Some(&Value::Bool(true)) {
++                continue;
++            }
++            let docs = parsed.get("result").and_then(|r| r.get("documents")).cloned().unwrap_or_else(|| json!([]));
++            lines.push(json!({"pid": pid, "socket": path.display().to_string(), "documents": docs}).to_string());
++        }
++        Ok(lines)
++    }
++
++    fn connect_target(explicit_pid: Option<u32>) -> Result<(UnixStream, PathBuf), String> {
++        let dir = socket_dir()?;
++        if let Some(pid) = explicit_pid {
++            let path = crate::control_server::unix_socket_path(&dir, pid);
++            if !path.exists() {
++                return Err(format!("no running GridCraft window with pid {pid} (no socket {})", path.display()));
++            }
++            return match UnixStream::connect(&path) {
++                Ok(s) => Ok((s, path)),
++                Err(e) => {
++                    let _ = std::fs::remove_file(&path);
++                    Err(format!("no running GridCraft window with pid {pid} (removed stale socket {}: {e})", path.display()))
++                }
++            };
++        }
++        let candidates = list_socket_candidates(&dir);
++        if candidates.is_empty() {
++            return Err(format!("no running GridCraft window found (looked in {})", dir.display()));
++        }
++        for (_, _, path) in candidates {
++            match UnixStream::connect(&path) {
++                Ok(s) => return Ok((s, path)),
++                Err(_) => {
++                    let _ = std::fs::remove_file(&path);
++                }
++            }
++        }
++        Err(format!("no running GridCraft window found (looked in {})", dir.display()))
++    }
++
++    pub fn run(args: &[String]) -> Result<Option<Vec<String>>, String> {
++        let mut pid: Option<u32> = None;
++        let mut list = false;
++        let mut positional: Vec<&str> = Vec::new();
++        let mut i = 0;
++        while i < args.len() {
++            let a = args[i].as_str();
++            if a == "-h" || a == "--help" {
++                let mut out = std::io::stdout().lock();
++                let _ = out.write_all(USAGE.as_bytes());
++                let _ = out.flush();
++                return Ok(None);
++            } else if a == "--list" {
++                list = true;
++                i += 1;
++            } else if a == "--pid" {
++                let val = args.get(i + 1).ok_or_else(|| "--pid requires a process id".to_string())?;
++                pid = Some(parse_pid(val)?);
++                i += 2;
++            } else if let Some(val) = a.strip_prefix("--pid=") {
++                pid = Some(parse_pid(val)?);
++                i += 1;
++            } else if a.starts_with('-') && positional.is_empty() {
++                return Err(format!("unknown option {a}"));
++            } else {
++                positional.push(a);
++                i += 1;
++            }
++        }
++        if list {
++            if pid.is_some() || !positional.is_empty() {
++                return Err("--list takes no other arguments".to_string());
++            }
++            let lines = run_list()?;
++            if lines.is_empty() {
++                let _ = writeln!(std::io::stderr(), "gridcraft ctl: no running GridCraft windows");
++            }
++            return Ok(Some(lines));
++        }
++        let Some(&method) = positional.first() else {
++            return Err(format!("missing method\n\n{USAGE}"));
++        };
++        if positional.len() > 2 {
++            return Err(format!("unexpected extra argument {:?}", positional[2]));
++        }
++        let params = match positional.get(1) {
++            Some(&raw) => serde_json::from_str::<Value>(raw).map_err(|e| format!("invalid JSON params: {e}"))?,
++            None => json!({}),
++        };
++        let (stream, path) = connect_target(pid)?;
++        let reply = exchange(stream, method, &params, Duration::from_secs(30))
++            .map_err(|e| format!("{} ({}): {e}", method, path.display()))?;
++        let parsed: Value = serde_json::from_str(&reply).map_err(|e| format!("invalid reply JSON: {e}"))?;
++        if parsed.get("ok") == Some(&Value::Bool(true)) {
++            Ok(Some(vec![reply]))
++        } else {
++            let msg = parsed.get("error").and_then(Value::as_str).unwrap_or(&reply);
++            Err(msg.to_string())
++        }
++    }
++}
++
++pub fn main_code() -> ExitCode {
++    let mut raw_args: Vec<String> = Vec::new();
++    for a in std::env::args_os().skip(2) {
++        match a.into_string() {
++            Ok(s) => raw_args.push(s),
++            Err(bad) => {
++                let _ = writeln!(std::io::stderr(), "gridcraft ctl: argument is not valid Unicode: {}", bad.to_string_lossy());
++                return ExitCode::FAILURE;
++            }
++        }
++    }
++    #[cfg(unix)]
++    let outcome = unix_impl::run(&raw_args);
++    #[cfg(not(unix))]
++    let outcome: Result<Option<Vec<String>>, String> = {
++        let _ = raw_args;
++        Err("Unix socket control channel is only supported on Unix platforms".to_string())
++    };
++    match outcome {
++        Ok(Some(lines)) => {
++            let mut out = std::io::stdout().lock();
++            for line in lines {
++                if writeln!(out, "{line}").is_err() {
++                    return ExitCode::SUCCESS;
++                }
++            }
++            let _ = out.flush();
++            ExitCode::SUCCESS
++        }
++        Ok(None) => ExitCode::SUCCESS,
++        Err(e) => {
++            let _ = writeln!(std::io::stderr(), "gridcraft ctl: {e}");
++            ExitCode::FAILURE
++        }
++    }
++}
+diff --git a/apps/gridcraft/src/main.rs b/apps/gridcraft/src/main.rs
+index 791bfc4..fb7a1d3 100644
+--- a/apps/gridcraft/src/main.rs
++++ b/apps/gridcraft/src/main.rs
+@@ -17,6 +17,7 @@ mod apple_events;
+ mod build_channel;
+ mod build_flavor;
+ mod control_server;
++mod ctl;
+ #[cfg(any(target_os = "windows", target_os = "macos", test))]
+ mod graphics;
+ mod launch_profile;
+@@ -53,10 +54,15 @@ struct App {
+     nightly: nightly_session::Shared,
+     /// Whether this window already told the user the previous session did not finish.
+     nightly_notice_shown: bool,
++    /// The per-PID Unix socket control channel; cleaned up on exit.
++    control: Option<control_server::DefaultControl>,
+ }
+ 
+ impl App {
+     fn finish_exit(&mut self) {
++        if let Some(control) = self.control.take() {
++            control.shut_down();
++        }
+         #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         print::finish_pending_jobs();
+         save_prefs(&self.app);
+@@ -437,7 +443,40 @@ fn nightly_control_refused(nightly: bool, args: &[String]) -> bool {
+     nightly && args[..options_end].iter().any(|a| a == "--control" || a == "--control-token")
+ }
+ 
+-fn main() -> eframe::Result<()> {
++/// Route `gridcraft-cli` (by argv[0] basename), `ctl`, or CLI subcommands before any desktop init.
++fn dispatch_cli_or_ctl() -> Option<std::process::ExitCode> {
++    let mut args = std::env::args_os();
++    let invoked_as_cli = args
++        .next()
++        .and_then(|a| std::path::Path::new(&a).file_name().map(|n| n.to_string_lossy().into_owned()))
++        .is_some_and(|n| n.eq_ignore_ascii_case("gridcraft-cli") || n.eq_ignore_ascii_case("gridcraft-cli.exe"));
++    if invoked_as_cli {
++        return Some(gridcraft_cli::cli_main());
++    }
++    let first = args.next()?.into_string().ok()?;
++    if first == "ctl" {
++        return Some(ctl::main_code());
++    }
++    if gridcraft_cli::SUBCOMMANDS.contains(&first.as_str()) {
++        return Some(gridcraft_cli::cli_main());
++    }
++    None
++}
++
++fn main() -> std::process::ExitCode {
++    if let Some(code) = dispatch_cli_or_ctl() {
++        return code;
++    }
++    match run_desktop() {
++        Ok(()) => std::process::ExitCode::SUCCESS,
++        Err(e) => {
++            eprintln!("Error: {e:?}");
++            std::process::ExitCode::FAILURE
++        }
++    }
++}
++
++fn run_desktop() -> eframe::Result<()> {
+     // A confined launcher run (`gridcraft_sandbox::launch_command`, which a Python cell starts from
+     // this same executable) comes before everything else: it opens no window, writes no log, and
+     // becomes the program it confines. It must stay ahead of the launch profile, or a nightly build
+@@ -639,11 +678,12 @@ fn main() -> eframe::Result<()> {
+                 };
+                 gridcraft_ui_egui::framework::install(&cc.egui_ctx)?;
+                 SheetApp::setup_context_for_language(&cc.egui_ctx, app.ui.dark, app.ui.language);
+-                if let Some(port) = control_port {
+-                    match control_server::start(port, control_token.clone(), cc.egui_ctx.clone()) {
+-                        Ok(rx) => app.control_rx = Some(rx),
+-                        Err(e) => log::error!("control channel on port {port}: {e}"),
+-                    }
++                let mut control_server = None;
++                if !nightly
++                    && let Some((rx, started)) = control_server::start_default(control_port, control_token.clone(), cc.egui_ctx.clone())
++                {
++                    app.control_rx = Some(rx);
++                    control_server = Some(started);
+                 }
+                 let ctx = cc.egui_ctx.clone();
+                 let file_panels = builtin_chooser.then(|| {
+@@ -663,6 +703,7 @@ fn main() -> eframe::Result<()> {
+                     apple_events: apple_events.connect(&cc.egui_ctx),
+                     nightly: session_watch.clone(),
+                     nightly_notice_shown,
++                    control: control_server,
+                 }))
+             }),
+         )

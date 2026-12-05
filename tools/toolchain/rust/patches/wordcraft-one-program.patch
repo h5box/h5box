@@ -1,0 +1,715 @@
+Merge wordcraft-cli into wordcraft desktop binary with per-PID Unix socket control channel and ctl subcommand.
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 81b98ad..d560508 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -8980,6 +8980,7 @@ dependencies = [
+  "winit",
+  "winresource",
+  "winsafe",
++ "wordcraft-cli",
+  "wordcraft-control-key",
+  "wordcraft-doc",
+  "wordcraft-engine",
+diff --git a/apps/wordcraft-cli/src/lib.rs b/apps/wordcraft-cli/src/lib.rs
+new file mode 100644
+index 0000000..2455ba4
+--- /dev/null
++++ b/apps/wordcraft-cli/src/lib.rs
+@@ -0,0 +1,6 @@
++#![allow(dead_code)]
++
++#[path = "main.rs"]
++mod cli;
++
++pub use cli::{SUBCOMMANDS, cli_main_code};
+diff --git a/apps/wordcraft-cli/src/main.rs b/apps/wordcraft-cli/src/main.rs
+index d9c60f3..ba49e36 100644
+--- a/apps/wordcraft-cli/src/main.rs
++++ b/apps/wordcraft-cli/src/main.rs
+@@ -81,7 +81,7 @@ same output on every machine.
+ ";
+ 
+ /// The subcommands, in `USAGE` order; `--help` or `-h` after any of them prints `USAGE` (#968).
+-const SUBCOMMANDS: &[&str] = &["convert", "info", "text", "inspect", "render", "run", "commands", "parity", "mcp", "zotero"];
++pub const SUBCOMMANDS: &[&str] = &["convert", "info", "text", "inspect", "render", "run", "commands", "parity", "mcp", "zotero"];
+ 
+ fn wants_help(cmd: &str, rest: &[String]) -> bool {
+     SUBCOMMANDS.contains(&cmd) && rest.iter().any(|a| a == "--help" || a == "-h")
+@@ -906,11 +906,11 @@ fn launcher_profile_flag(args: &[OsString]) -> bool {
+     })
+ }
+ 
+-fn main() -> ExitCode {
++pub fn cli_main_code() -> i32 {
+     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+     if launcher_profile_flag(&args) {
+         eprintln!("wordcraft-cli: --launch-profile and --profile-root are the desktop app's Nightly bootstrap, not a CLI option");
+-        return ExitCode::from(2);
++        return 2;
+     }
+     // Language packs installed in the suite's font store are used; `proof.installPack` installs
+     // only while the person has turned downloading on in the app.
+@@ -919,17 +919,21 @@ fn main() -> ExitCode {
+         eprintln!("wordcraft-cli: Language packs come from a test source: {source}");
+     }
+     match run(&args) {
+-        Ok(()) | Err(Failure::StdoutClosed) => ExitCode::SUCCESS,
++        Ok(()) | Err(Failure::StdoutClosed) => 0,
+         Err(Failure::Error(e)) => {
+             eprintln!("wordcraft-cli: {e}");
+-            ExitCode::FAILURE
++            1
+         }
+         Err(Failure::Strict(report)) => {
+             eprintln!("{report}");
+-            ExitCode::from(3)
++            3
+         }
+     }
+ }
+ 
++fn main() -> ExitCode {
++    ExitCode::from(cli_main_code() as u8)
++}
++
+ #[cfg(test)]
+ mod tests;
+diff --git a/apps/wordcraft/Cargo.toml b/apps/wordcraft/Cargo.toml
+index 6f4bd3b..79f414a 100644
+--- a/apps/wordcraft/Cargo.toml
++++ b/apps/wordcraft/Cargo.toml
+@@ -11,6 +11,7 @@ description = "WordCraft desktop app"
+ workspace = true
+ 
+ [dependencies]
++wordcraft-cli = { path = "../wordcraft-cli" }
+ wordcraft-doc = { workspace = true }
+ wordcraft-engine = { workspace = true }
+ wordcraft-proof = { workspace = true }
+diff --git a/apps/wordcraft/src/control_server.rs b/apps/wordcraft/src/control_server.rs
+index 232e442..939a79a 100644
+--- a/apps/wordcraft/src/control_server.rs
++++ b/apps/wordcraft/src/control_server.rs
+@@ -15,6 +15,313 @@ use craft::automation::control::ControlRequest;
+ use craft::automation::server::{Listening, serve};
+ use craft::ui::runtime::windows::WindowHost;
+ 
++#[cfg(unix)]
++const MAX_UNIX_CONNECTIONS: usize = 16;
++#[cfg(unix)]
++const MAX_UNIX_LINE: usize = 1024 * 1024;
++
++/// Directory for per-process Unix control sockets: `$XDG_RUNTIME_DIR/wordcraft`, else
++/// `<settings>/wordcraft`.
++#[cfg(unix)]
++pub fn unix_socket_dir() -> Option<PathBuf> {
++    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
++        return Some(PathBuf::from(dir).join("wordcraft"));
++    }
++    wordcraft_control_key::settings_dir().map(|d| d.join("wordcraft"))
++}
++
++/// Path to the Unix control socket for `pid`.
++#[cfg(unix)]
++pub fn unix_socket_path(dir: &Path, pid: u32) -> PathBuf {
++    dir.join(format!("control-{pid}.sock"))
++}
++
++#[cfg(unix)]
++struct UnixControl {
++    path: PathBuf,
++    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
++    accept: Option<std::thread::JoinHandle<()>>,
++}
++
++#[cfg(unix)]
++impl UnixControl {
++    fn shut_down_inner(&mut self) {
++        use std::os::unix::net::UnixStream;
++        use std::sync::atomic::Ordering;
++        if self.stop.swap(true, Ordering::AcqRel) {
++            return;
++        }
++        let woke = UnixStream::connect(&self.path).is_ok();
++        let _ = std::fs::remove_file(&self.path);
++        if woke && let Some(accept) = self.accept.take() {
++            let _ = accept.join();
++        }
++    }
++}
++
++#[cfg(unix)]
++impl Drop for UnixControl {
++    fn drop(&mut self) {
++        self.shut_down_inner();
++    }
++}
++
++/// Running default control channel (always-on per-PID Unix socket plus optional `--control` TCP).
++pub struct DefaultControl {
++    #[cfg(unix)]
++    unix: Option<UnixControl>,
++    tcp: Option<Control>,
++}
++
++impl DefaultControl {
++    pub fn shut_down(mut self) {
++        #[cfg(unix)]
++        if let Some(mut u) = self.unix.take() {
++            u.shut_down_inner();
++        }
++        if let Some(tcp) = self.tcp.take() {
++            tcp.shut_down();
++        }
++    }
++}
++
++impl Drop for DefaultControl {
++    fn drop(&mut self) {
++        #[cfg(unix)]
++        if let Some(mut u) = self.unix.take() {
++            u.shut_down_inner();
++        }
++        if let Some(tcp) = self.tcp.take() {
++            tcp.shut_down();
++        }
++    }
++}
++
++#[cfg(unix)]
++struct ActiveGuard {
++    active: std::sync::Arc<std::sync::atomic::AtomicUsize>,
++    host: WindowHost,
++}
++
++#[cfg(unix)]
++impl Drop for ActiveGuard {
++    fn drop(&mut self) {
++        use std::sync::atomic::Ordering;
++        if self.active.fetch_sub(1, Ordering::AcqRel) == 1 {
++            self.host.end_injection();
++        }
++    }
++}
++
++#[cfg(unix)]
++fn read_unix_line(reader: &mut impl std::io::BufRead, buf: &mut Vec<u8>) -> Result<Option<bool>, std::io::Error> {
++    use std::io::{BufRead, Read};
++    buf.clear();
++    let limit = (MAX_UNIX_LINE as u64).saturating_add(1);
++    let n = reader.take(limit).read_until(b'\n', buf)?;
++    if n == 0 {
++        return Ok(None);
++    }
++    if buf.last() == Some(&b'\n') {
++        buf.pop();
++        if buf.last() == Some(&b'\r') {
++            buf.pop();
++        }
++        return Ok(Some(true));
++    }
++    if buf.len() > MAX_UNIX_LINE {
++        return Ok(Some(false));
++    }
++    Ok(Some(true))
++}
++
++#[cfg(unix)]
++fn serve_unix_connection(
++    stream: std::os::unix::net::UnixStream,
++    tx: &std::sync::mpsc::Sender<ControlRequest>,
++    host: &WindowHost,
++) {
++    use std::io::{BufReader, Write};
++    use std::time::Duration;
++
++    use craft::automation::control::REPLY_DEADLINE;
++    use serde_json::{Value, json};
++
++    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
++    let Ok(read) = stream.try_clone() else { return };
++    let mut reader = BufReader::new(read);
++    let mut out = stream;
++    let mut buf = Vec::new();
++    loop {
++        match read_unix_line(&mut reader, &mut buf) {
++            Ok(None) | Err(_) => break,
++            Ok(Some(false)) => {
++                let reply = json!({
++                    "id": null,
++                    "ok": false,
++                    "error": format!("request exceeds {MAX_UNIX_LINE} bytes"),
++                });
++                let _ = writeln!(out, "{reply}");
++                let _ = out.flush();
++                break;
++            }
++            Ok(Some(true)) => {}
++        }
++        let Ok(line) = std::str::from_utf8(&buf) else {
++            let reply = json!({"id": null, "ok": false, "error": "bad JSON: invalid UTF-8"});
++            if writeln!(out, "{reply}").is_err() || out.flush().is_err() {
++                break;
++            }
++            continue;
++        };
++        if line.trim().is_empty() {
++            continue;
++        }
++        let reply = match serde_json::from_str::<Value>(line) {
++            Ok(msg) => {
++                let id = msg.get("id").cloned().unwrap_or(Value::Null);
++                let method = msg.get("method").and_then(Value::as_str).unwrap_or("").to_string();
++                if method == "auth" {
++                    json!({"id": id, "ok": true, "result": {"authenticated": true}})
++                } else {
++                    let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
++                    let (req, rrx) = ControlRequest::new(method, params);
++                    let req = req.with_deadline();
++                    let dispatch = req.dispatch.clone();
++                    if tx.send(req).is_err() {
++                        break;
++                    }
++                    host.repaint_in(egui::ViewportId::ROOT, -1.0);
++                    let mut r = rrx
++                        .recv_timeout(REPLY_DEADLINE)
++                        .unwrap_or_else(|_| json!({"ok": false, "error": dispatch.give_up()}));
++                    if let Some(o) = r.as_object_mut() {
++                        o.insert("id".into(), id);
++                    }
++                    r
++                }
++            }
++            Err(e) => json!({"id": null, "ok": false, "error": format!("bad JSON: {e}")}),
++        };
++        if writeln!(out, "{reply}").is_err() || out.flush().is_err() {
++            break;
++        }
++    }
++}
++
++#[cfg(unix)]
++fn start_unix(tx: std::sync::mpsc::Sender<ControlRequest>, host: WindowHost) -> Option<UnixControl> {
++    use std::io::Write;
++    use std::os::unix::fs::PermissionsExt;
++    use std::os::unix::net::UnixListener;
++    use std::sync::Arc;
++    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++    use std::time::Duration;
++
++    let dir = unix_socket_dir()?;
++    if let Err(e) = std::fs::create_dir_all(&dir) {
++        log::warn!("unix control server off: cannot create {}: {e}", dir.display());
++        return None;
++    }
++    if let Err(e) = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)) {
++        log::warn!("unix control server: chmod 0700 {} failed: {e}", dir.display());
++    }
++    let path = unix_socket_path(&dir, std::process::id());
++    let _ = std::fs::remove_file(&path);
++    let listener = match UnixListener::bind(&path) {
++        Ok(l) => l,
++        Err(e) => {
++            log::warn!("unix control server failed to bind {}: {e}", path.display());
++            return None;
++        }
++    };
++    if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
++        log::warn!("unix control server: chmod 0600 {} failed: {e}", path.display());
++    }
++    let stop = Arc::new(AtomicBool::new(false));
++    let stopped = Arc::clone(&stop);
++    let active = Arc::new(AtomicUsize::new(0));
++    let access_kept = Arc::new(AtomicBool::new(false));
++    let accept = match std::thread::Builder::new().name("control-unix".into()).spawn(move || {
++        for stream in listener.incoming() {
++            if stopped.load(Ordering::Acquire) {
++                break;
++            }
++            let Ok(mut stream) = stream else {
++                std::thread::sleep(Duration::from_millis(50));
++                continue;
++            };
++            if stopped.load(Ordering::Acquire) {
++                break;
++            }
++            if !access_kept.swap(true, Ordering::AcqRel) {
++                host.keep_access_tree();
++            }
++            let claimed = active.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_UNIX_CONNECTIONS).then_some(n + 1)).is_ok();
++            if !claimed {
++                let _ = writeln!(stream, "{}", serde_json::json!({"id": null, "ok": false, "error": "connection limit reached"}));
++                continue;
++            }
++            let guard = ActiveGuard { active: Arc::clone(&active), host: host.clone() };
++            let tx = tx.clone();
++            let host = host.clone();
++            let _ = std::thread::Builder::new().name("control-unix-conn".into()).spawn(move || {
++                let _guard = guard;
++                serve_unix_connection(stream, &tx, &host);
++            });
++        }
++    }) {
++        Ok(h) => h,
++        Err(e) => {
++            let _ = std::fs::remove_file(&path);
++            log::warn!("unix control server off: cannot start accept thread ({e})");
++            return None;
++        }
++    };
++    log::info!("unix control server listening on {}", path.display());
++    Some(UnixControl { path, stop, accept: Some(accept) })
++}
++
++/// Start the always-on per-PID Unix socket control server and, when `port` is given, also the
++/// upstream TCP control server.
++pub fn start_default(
++    options: &ControlOptions,
++    port: Option<u16>,
++    host: WindowHost,
++    settings: Option<&Path>,
++) -> Option<(Receiver<ControlRequest>, DefaultControl)> {
++    let (tx, rx) = std::sync::mpsc::channel::<ControlRequest>();
++    #[cfg(unix)]
++    let unix = start_unix(tx.clone(), host.clone());
++    let tcp = port.and_then(|p| {
++        let (tcp_rx, tcp_ctrl) = start(options, p, host, settings)?;
++        let tx = tx.clone();
++        let _ = std::thread::Builder::new().name("control-tcp-fwd".into()).spawn(move || {
++            for req in tcp_rx {
++                if tx.send(req).is_err() {
++                    break;
++                }
++            }
++        });
++        Some(tcp_ctrl)
++    });
++    #[cfg(unix)]
++    let any = unix.is_some() || tcp.is_some();
++    #[cfg(not(unix))]
++    let any = tcp.is_some();
++    if !any {
++        return None;
++    }
++    Some((
++        rx,
++        DefaultControl {
++            #[cfg(unix)]
++            unix,
++            tcp,
++        },
++    ))
++}
++
+ /// A running control server. [`Control::shut_down`] it when the window closes.
+ pub struct Control {
+     /// Dropping it stops accepting connections and frees the port.
+diff --git a/apps/wordcraft/src/ctl.rs b/apps/wordcraft/src/ctl.rs
+new file mode 100644
+index 0000000..7a34db2
+--- /dev/null
++++ b/apps/wordcraft/src/ctl.rs
+@@ -0,0 +1,234 @@
++//! `wordcraft ctl`: control a running WordCraft window over its per-PID Unix domain socket
++//! (`$XDG_RUNTIME_DIR/wordcraft/control-<pid>.sock`, or `<settings>/wordcraft/control-<pid>.sock`).
++#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
++
++use std::io::Write;
++
++const USAGE: &str = "\
++wordcraft ctl — control a running WordCraft window
++
++USAGE:
++  wordcraft ctl --list
++  wordcraft ctl [--pid PID] <method> [params-json]
++
++Connects to $XDG_RUNTIME_DIR/wordcraft/control-<pid>.sock (or
++<settings>/wordcraft/control-<pid>.sock when XDG_RUNTIME_DIR is unset).
++Without --pid, connects to the newest running window; stale sockets are
++skipped and removed.
++";
++
++#[cfg(unix)]
++mod unix_impl {
++    use std::io::{BufRead, BufReader, Write};
++    use std::os::unix::net::UnixStream;
++    use std::path::{Path, PathBuf};
++    use std::time::{Duration, SystemTime};
++
++    use serde_json::{Value, json};
++
++    use super::USAGE;
++
++    fn parse_pid(s: &str) -> Result<u32, String> {
++        let pid: u32 = s.trim().parse().map_err(|_| format!("--pid must be a positive process id, got {s:?}"))?;
++        if pid == 0 {
++            return Err("--pid must be a positive process id, got 0".to_string());
++        }
++        Ok(pid)
++    }
++
++    fn socket_dir() -> Result<PathBuf, String> {
++        crate::control_server::unix_socket_dir()
++            .ok_or_else(|| "cannot locate control socket directory (set XDG_RUNTIME_DIR or HOME)".to_string())
++    }
++
++    fn list_socket_candidates(dir: &Path) -> Vec<(SystemTime, u32, PathBuf)> {
++        let Ok(entries) = std::fs::read_dir(dir) else {
++            return Vec::new();
++        };
++        let mut found = Vec::new();
++        for entry in entries.flatten() {
++            let name = entry.file_name();
++            let Some(name_str) = name.to_str() else { continue };
++            let Some(rest) = name_str.strip_prefix("control-") else { continue };
++            let Some(pid_str) = rest.strip_suffix(".sock") else { continue };
++            let Ok(pid) = pid_str.parse::<u32>() else { continue };
++            if pid == 0 {
++                continue;
++            }
++            let mtime = entry.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
++            found.push((mtime, pid, entry.path()));
++        }
++        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
++        found
++    }
++
++    fn exchange(mut stream: UnixStream, method: &str, params: &Value, timeout: Duration) -> Result<String, String> {
++        let _ = stream.set_read_timeout(Some(timeout));
++        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
++        let read_stream = stream.try_clone().map_err(|e| format!("clone socket failed: {e}"))?;
++        let mut reader = BufReader::new(read_stream);
++        let req_line = json!({"id": 1, "method": method, "params": params}).to_string();
++        writeln!(stream, "{req_line}").and_then(|()| stream.flush()).map_err(|e| format!("write request failed: {e}"))?;
++        let mut reply_line = String::new();
++        let n = reader.read_line(&mut reply_line).map_err(|e| format!("read reply failed: {e}"))?;
++        if n == 0 {
++            return Err("connection closed before reply".to_string());
++        }
++        Ok(reply_line.trim_end_matches(['\r', '\n']).to_string())
++    }
++
++    fn run_list() -> Result<Vec<String>, String> {
++        let dir = socket_dir()?;
++        let candidates = list_socket_candidates(&dir);
++        let mut lines = Vec::new();
++        for (_, pid, path) in candidates {
++            let stream = match UnixStream::connect(&path) {
++                Ok(s) => s,
++                Err(_) => {
++                    let _ = std::fs::remove_file(&path);
++                    continue;
++                }
++            };
++            let Ok(reply) = exchange(stream, "ui.inspect", &json!({}), Duration::from_secs(10)) else {
++                continue;
++            };
++            let Ok(parsed) = serde_json::from_str::<Value>(&reply) else {
++                continue;
++            };
++            if parsed.get("ok") != Some(&Value::Bool(true)) {
++                continue;
++            }
++            let docs = parsed.get("result").and_then(|r| r.get("documents")).cloned().unwrap_or_else(|| json!([]));
++            lines.push(json!({"pid": pid, "socket": path.display().to_string(), "documents": docs}).to_string());
++        }
++        Ok(lines)
++    }
++
++    fn connect_target(explicit_pid: Option<u32>) -> Result<(UnixStream, PathBuf), String> {
++        let dir = socket_dir()?;
++        if let Some(pid) = explicit_pid {
++            let path = crate::control_server::unix_socket_path(&dir, pid);
++            if !path.exists() {
++                return Err(format!("no running WordCraft window with pid {pid} (no socket {})", path.display()));
++            }
++            return match UnixStream::connect(&path) {
++                Ok(s) => Ok((s, path)),
++                Err(e) => {
++                    let _ = std::fs::remove_file(&path);
++                    Err(format!("no running WordCraft window with pid {pid} (removed stale socket {}: {e})", path.display()))
++                }
++            };
++        }
++        let candidates = list_socket_candidates(&dir);
++        if candidates.is_empty() {
++            return Err(format!("no running WordCraft window found (looked in {})", dir.display()));
++        }
++        for (_, _, path) in candidates {
++            match UnixStream::connect(&path) {
++                Ok(s) => return Ok((s, path)),
++                Err(_) => {
++                    let _ = std::fs::remove_file(&path);
++                }
++            }
++        }
++        Err(format!("no running WordCraft window found (looked in {})", dir.display()))
++    }
++
++    pub fn run(args: &[String]) -> Result<Option<Vec<String>>, String> {
++        let mut pid: Option<u32> = None;
++        let mut list = false;
++        let mut positional: Vec<&str> = Vec::new();
++        let mut i = 0;
++        while i < args.len() {
++            let a = args[i].as_str();
++            if a == "-h" || a == "--help" {
++                let mut out = std::io::stdout().lock();
++                let _ = out.write_all(USAGE.as_bytes());
++                let _ = out.flush();
++                return Ok(None);
++            } else if a == "--list" {
++                list = true;
++                i += 1;
++            } else if a == "--pid" {
++                let val = args.get(i + 1).ok_or_else(|| "--pid requires a process id".to_string())?;
++                pid = Some(parse_pid(val)?);
++                i += 2;
++            } else if let Some(val) = a.strip_prefix("--pid=") {
++                pid = Some(parse_pid(val)?);
++                i += 1;
++            } else if a.starts_with('-') && positional.is_empty() {
++                return Err(format!("unknown option {a}"));
++            } else {
++                positional.push(a);
++                i += 1;
++            }
++        }
++        if list {
++            if pid.is_some() || !positional.is_empty() {
++                return Err("--list takes no other arguments".to_string());
++            }
++            let lines = run_list()?;
++            if lines.is_empty() {
++                let _ = writeln!(std::io::stderr(), "wordcraft ctl: no running WordCraft windows");
++            }
++            return Ok(Some(lines));
++        }
++        let Some(&method) = positional.first() else {
++            return Err(format!("missing method\n\n{USAGE}"));
++        };
++        if positional.len() > 2 {
++            return Err(format!("unexpected extra argument {:?}", positional[2]));
++        }
++        let params = match positional.get(1) {
++            Some(&raw) => serde_json::from_str::<Value>(raw).map_err(|e| format!("invalid JSON params: {e}"))?,
++            None => json!({}),
++        };
++        let (stream, path) = connect_target(pid)?;
++        let reply = exchange(stream, method, &params, Duration::from_secs(30))
++            .map_err(|e| format!("{} ({}): {e}", method, path.display()))?;
++        let parsed: Value = serde_json::from_str(&reply).map_err(|e| format!("invalid reply JSON: {e}"))?;
++        if parsed.get("ok") == Some(&Value::Bool(true)) {
++            Ok(Some(vec![reply]))
++        } else {
++            let msg = parsed.get("error").and_then(Value::as_str).unwrap_or(&reply);
++            Err(msg.to_string())
++        }
++    }
++}
++
++pub fn main_code() -> i32 {
++    let mut raw_args: Vec<String> = Vec::new();
++    for a in std::env::args_os().skip(2) {
++        match a.into_string() {
++            Ok(s) => raw_args.push(s),
++            Err(bad) => {
++                let _ = writeln!(std::io::stderr(), "wordcraft ctl: argument is not valid Unicode: {}", bad.to_string_lossy());
++                return 1;
++            }
++        }
++    }
++    #[cfg(unix)]
++    let outcome = unix_impl::run(&raw_args);
++    #[cfg(not(unix))]
++    let outcome: Result<Option<Vec<String>>, String> = {
++        let _ = raw_args;
++        Err("Unix socket control channel is only supported on Unix platforms".to_string())
++    };
++    match outcome {
++        Ok(Some(lines)) => {
++            let mut out = std::io::stdout().lock();
++            for line in lines {
++                if writeln!(out, "{line}").is_err() {
++                    return 0;
++                }
++            }
++            let _ = out.flush();
++            0
++        }
++        Ok(None) => 0,
++        Err(e) => {
++            let _ = writeln!(std::io::stderr(), "wordcraft ctl: {e}");
++            1
++        }
++    }
++}
+diff --git a/apps/wordcraft/src/main.rs b/apps/wordcraft/src/main.rs
+index 1247eca..832a332 100644
+--- a/apps/wordcraft/src/main.rs
++++ b/apps/wordcraft/src/main.rs
+@@ -18,6 +18,7 @@ mod appimage_env;
+ mod build_channel;
+ mod build_flavor;
+ mod control_server;
++mod ctl;
+ mod default_apps;
+ mod launch_profile;
+ mod nightly_session;
+@@ -63,8 +64,8 @@ struct App {
+     settings: SharedSettings<Prefs>,
+     /// The print spool, a handle on the one in the app's services: jobs being sent finish first.
+     spool: Spool,
+-    /// The control server, when `--control` started one; it removes the token file it made.
+-    control: Option<control_server::Control>,
++    /// The control server (per-PID Unix socket and optional `--control` TCP); cleaned up on exit.
++    control: Option<control_server::DefaultControl>,
+     /// The app binary's last step as the app leaves, run once at the end of `finish` (a Nightly
+     /// quit ends the process inside AppKit's terminate, after eframe's `on_exit`).
+     exit: Option<Box<dyn FnOnce()>>,
+@@ -417,10 +418,32 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
+     Some(early.args)
+ }
+ 
++/// Whether this invocation should dispatch to the embedded CLI or `ctl` entry point before any GUI setup.
++fn dispatch_cli_or_ctl() -> Option<i32> {
++    let mut args = std::env::args_os();
++    if let Some(arg0) = args.next()
++        && let Some(name) = std::path::Path::new(&arg0).file_name().and_then(|n| n.to_str())
++        && matches!(name, "wordcraft-cli" | "wordcraft-cli.exe")
++    {
++        return Some(wordcraft_cli::cli_main_code());
++    }
++    let first = args.next()?.into_string().ok()?;
++    if first == "ctl" {
++        return Some(ctl::main_code());
++    }
++    if wordcraft_cli::SUBCOMMANDS.contains(&first.as_str()) {
++        return Some(wordcraft_cli::cli_main_code());
++    }
++    None
++}
++
+ /// Parses the command line, installs logging and the panic hook, restores preferences and window
+ /// geometry, opens requested documents or the Start screen, starts the control server when
+ /// asked, and runs the eframe event loop.
+ fn main() -> eframe::Result {
++    if let Some(code) = dispatch_cli_or_ctl() {
++        std::process::exit(code);
++    }
+     // Windows: the print helper is a copy of this program that runs one job in its own process.
+     // It reads only its own job folder, so it runs before the launch profile is parsed: a Nightly
+     // wants a profile on every start, and the helper must print without one.
+@@ -740,9 +763,8 @@ fn main() -> eframe::Result {
+             }
+             let mut control_server = None;
+             if !nightly
+-                && let Some(port) = control.port
+                 && let Some((rx, started)) =
+-                    control_server::start(&control, port, WindowHost::of(&ctx), wordcraft_control_key::settings_dir().as_deref())
++                    control_server::start_default(&control, control.port, WindowHost::of(&ctx), wordcraft_control_key::settings_dir().as_deref())
+             {
+                 app = app.with_control(ControlChannel::new(rx));
+                 control_server = Some(started);
