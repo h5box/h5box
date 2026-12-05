@@ -82,7 +82,7 @@ import { installPidfdSyscalls } from './sys/pidfd.ts';
 import { assignPollWord, growthSeen, setPollWord } from './sigpoll.ts';
 // --- signal poll (end) ---
 // --- nodejs (begin) ---
-import { installSpawnSyscalls, posixSpawnSetup, type SpawnRequest } from './sys/spawn.ts';
+import { abandonChild, installSpawnSyscalls, posixSpawnSetup, type PosixChild, type SpawnRequest } from './sys/spawn.ts';
 // --- nodejs (end) ---
 // --- kernel gaps (begin) ---
 import { DEFAULT_MEMORY } from './meminfo.ts';
@@ -1366,10 +1366,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       pgid = req.pgid;
     }
     const files = req.fds.map((fd) => (fd < 0 ? null : parent.fds.get(fd)));
-    // posix_spawn: the child's own copy of the descriptors, made and changed before anything is reserved.
-    let fds: FdTable | null = null;
+    // posix_spawn: the child's own copy of the descriptors (and terminal), made and changed before anything is reserved.
+    let made: PosixChild | null = null;
     let loaded: LoadedExecutable;
-    if (req.posix) ({ fs, fds, loaded } = await posixSpawnSetup(this, task, req, fs, cred));
+    if (req.posix) ({ fs, loaded } = made = await posixSpawnSetup(this, task, req, fs, cred));
     else loaded = await this.loader.load(fs, cred, fs.cwd, req.path, req.argv, task);
     const group = parent.childGroup ?? parent.group;
     let release = (): void => {};
@@ -1379,7 +1379,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       memory = await this.allocMemory(loaded.image, this.limits.rlimit(parent, A.RLIMIT_AS).max);
     } catch (err) {
       release();
-      fds?.closeAll();
+      if (made) abandonChild(made);
       throw err;
     }
     const giveBack = (): void => {
@@ -1388,7 +1388,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     };
     if (task.exited) {
       giveBack();
-      fds?.closeAll();
+      if (made) abandonChild(made);
       return NO_REPLY;
     }
     // Past the caller's RLIMIT_NOFILE as it is now, after the awaits (prlimit may have lowered it meanwhile), as
@@ -1409,7 +1409,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       child.ctty = null;
     }
     child.rlimits = new Map(parent.rlimits);
-    if (fds) child.fds = fds;
+    if (made) child.fds = made.fds;
     child.fds.limit = fdLimit;
     files.forEach((file, fd) => file && child.fds.install(fd, file));
     // --- posix_spawn (begin) ---
@@ -1421,6 +1421,13 @@ export class Kernel implements FsHost, TtyHost, NetHost {
         const act = parent.sigactions[sig];
         if (act.handler === A.SIG_IGN && !(posix.sigdef & sigbit(sig))) child.sigactions[sig] = { ...act };
       }
+    }
+    // The terminal a file action took with POSIX_SPAWN_SETSID is the child's session's.
+    const tty = made?.tty;
+    if (tty) {
+      child.ctty = tty;
+      tty.session = child.sid;
+      tty.fgPgid = child.pgid;
     }
     // --- posix_spawn (end) ---
     this.procs.set(child.pid, child);

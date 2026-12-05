@@ -239,15 +239,21 @@ function resetIds(c: Cred): void {
  * The thread that does posix_spawn's file actions and looks its program up: the child's, before it runs. Its process
  * stands in for the child: the caller's pid (the child is a copy of the caller until its exec: /proc/self/exe), the
  * child's descriptors, directory, ids and terminal, and the group it joins, by which it may change a mount or not
- * (SuperBlock.ungranted: the caller's own group and its command's together may hold more). It sleeps as the caller
- * does: the caller's signals end its sleep (an open of a FIFO), its death above all, which may come while it awaits
- * something else (storage): a sleep begun after it ends at once.
+ * (SuperBlock.ungranted: the caller's own group and its command's together may hold more). It leads a session with
+ * POSIX_SPAWN_SETSID only, and so takes the first terminal it opens then (Kernel.maybeAcquireCtty) for the child's
+ * session. It sleeps as the caller does: the caller's signals end its sleep (an open of a FIFO), its death above
+ * all, which may come while it awaits something else (storage): a sleep begun after it ends at once.
  */
-function actingChild(task: Task, fds: FdTable, fs: FsContext, cred: Cred, group: ResourceGroup | null, ctty: Tty | null): Task {
+function actingChild(task: Task, fds: FdTable, fs: FsContext, cred: Cred, group: ResourceGroup | null, setsid: boolean): Task {
   const proc = new Process(task.proc.pid, fs, cred);
   proc.fds = fds;
   proc.group = group;
-  proc.ctty = ctty;
+  // /dev/tty is the child's terminal: none after setsid, which musl's child does first.
+  if (setsid) proc.ctty = null;
+  else {
+    proc.ctty = task.proc.ctty;
+    proc.sid = 0;
+  }
   const t = new Task(task.tid, proc);
   Object.defineProperty(t, 'waiter', {
     get: () => task.waiter,
@@ -329,6 +335,20 @@ async function findProgram(
   throw new KError(denied ? E.ACCES : E.NOENT);
 }
 
+/** What posixSpawnSetup made for the child: its directory, descriptors and program, and the terminal it took (SETSID). */
+export interface PosixChild {
+  fs: FsContext;
+  fds: FdTable;
+  loaded: LoadedExecutable;
+  tty: Tty | null;
+}
+
+/** Undoes posixSpawnSetup when the child is not started after all: its descriptors close, its terminal is no session's. */
+export function abandonChild(c: Pick<PosixChild, 'fds' | 'tty'>): void {
+  c.fds.closeAll();
+  if (c.tty) c.tty.session = c.tty.fgPgid = 0;
+}
+
 /**
  * What posix_spawn does in the child before its program runs (musl's child()), with `cred` the child's: setsid and
  * setpgid (checked here, done when the child is made), POSIX_SPAWN_RESETIDS, then the file actions in the order
@@ -343,15 +363,15 @@ export async function posixSpawnSetup(
   req: SpawnRequest,
   fs: FsContext,
   cred: Cred,
-): Promise<{ fs: FsContext; fds: FdTable; loaded: LoadedExecutable }> {
+): Promise<PosixChild> {
   const posix = req.posix!;
   const parent = task.proc;
   // A session leader may not change its group (setpgid: EPERM), and musl's child does setsid first.
   if (req.setsid && req.pgid >= 0) throw new KError(E.PERM);
   if (posix.resetids) resetIds(cred);
   const fds = parent.fds.clone();
-  // /dev/tty is the child's terminal: none after setsid, which musl's child does first.
-  const t = actingChild(task, fds, fs, cred, parent.childGroup ?? parent.group, req.setsid ? null : parent.ctty);
+  const t = actingChild(task, fds, fs, cred, parent.childGroup ?? parent.group, req.setsid);
+  const tty = (): Tty | null => (req.setsid ? t.proc.ctty : null);
   const run = <T>(fn: () => T | Promise<T>): Promise<T> =>
     step(() => {
       if (task.exited) throw new KError(E.INTR);
@@ -361,9 +381,9 @@ export async function posixSpawnSetup(
     for (const action of posix.actions) await run(() => fileAction(k, t, action));
     fds.closeOnExec();
     const loaded = await findProgram(k, t, req.path, req.argv, posix.search, run);
-    return { fs: t.proc.fs, fds, loaded };
+    return { fs: t.proc.fs, fds, loaded, tty: tty() };
   } catch (err) {
-    fds.closeAll();
+    abandonChild({ fds, tty: tty() });
     throw err;
   }
 }

@@ -320,6 +320,26 @@ function fields(out: string): Record<string, string> {
   return Object.fromEntries(line.split(' ').map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]));
 }
 
+/** A child that opens /dev/tty and exits with 100 + errno if it has no terminal, 1 or 2 if the terminal's session or
+ * foreground group is not its own (TIOCGSID, TIOCGPGRP), else 0. */
+function ttyProbe(): Uint8Array {
+  const sys: [string, number][] = [['SYS_openat', 4], ['SYS_ioctl', 3], ['SYS_getsid', 1], ['SYS_getpgid', 1], ['SYS_exit_group', 1]];
+  const imports = sys.map(([name, n]) => `(import "wali" "${name}" (func $${name} (param${' i32'.repeat(n)}) (result i64)))`);
+  const exit = (code: string): string => `(drop (call $SYS_exit_group ${code}))`;
+  return wat(`(module
+    ${imports.join('\n')}
+    (import "env" "memory" (memory 1 32768 shared))
+    (data (i32.const 0x100) "/dev/tty\\00")
+    (func (export "_start") (local $fd i64)
+      (local.set $fd (call $SYS_openat (i32.const ${A.AT_FDCWD}) (i32.const 0x100) (i32.const ${A.O_RDWR}) (i32.const 0)))
+      (if (i64.lt_s (local.get $fd) (i64.const 0)) (then ${exit('(i32.add (i32.const 100) (i32.wrap_i64 (i64.sub (i64.const 0) (local.get $fd))))')}))
+      (drop (call $SYS_ioctl (i32.wrap_i64 (local.get $fd)) (i32.const ${A.TIOCGSID}) (i32.const 0x200)))
+      (if (i64.ne (i64.extend_i32_s (i32.load (i32.const 0x200))) (call $SYS_getsid (i32.const 0))) (then ${exit('(i32.const 1)')}))
+      (drop (call $SYS_ioctl (i32.wrap_i64 (local.get $fd)) (i32.const ${A.TIOCGPGRP}) (i32.const 0x200)))
+      (if (i64.ne (i64.extend_i32_s (i32.load (i32.const 0x200))) (call $SYS_getpgid (i32.const 0))) (then ${exit('(i32.const 2)')}))
+      ${exit('(i32.const 0)')}))`);
+}
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
@@ -329,6 +349,7 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
     t = boot();
     const k = t.kernel;
     k.writeFile('/tmp/probe', probe(), 0o755);
+    k.writeFile('/tmp/ttyprobe', ttyProbe(), 0o755);
     for (const dir of ['p1', 'p2', 'p3']) k.mkdirp(`/tmp/ps/${dir}`);
     k.writeFile('/tmp/ps/p1/prog', probe(), 0o644);
     k.writeFile('/tmp/ps/p2/prog', probe(), 0o755);
@@ -523,6 +544,35 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
       assert.equal((await k.waitExit(proc)) >> 8, setsid ? 200 + E.NXIO : 0, out);
       if (!setsid) assert.equal(fields(out.replace(/\r/g, '')).fds, '0,1,2,3');
     }
+  });
+
+  it('a terminal a file action opens is the controlling terminal of a child with POSIX_SPAWN_SETSID only, never the caller\'s', async () => {
+    // As on Linux, where the child does setsid before the actions: a session leader without a terminal takes the
+    // first one it opens (without O_NOCTTY) that no session has; any other process takes none.
+    const k = t.kernel;
+    for (const [setsid, callerTty] of [[false, false], [false, true], [true, false], [true, true]]) {
+      const free = k.createTty();
+      const own = callerTty ? k.createTty() : undefined;
+      const actions: Action[] = [['open', 3, `/dev/pts/${free.index}`, A.O_RDWR, 0]];
+      const path = install(new Parent(), { path: '/tmp/ttyprobe', actions, attr: setsid ? { flags: SETSID } : undefined });
+      const proc = await k.spawn({ path, argv: ['parent'], env: [], tty: own });
+      const what = `setsid ${setsid}, the caller has a terminal: ${callerTty}`;
+      // Without SETSID the child has the caller's terminal, or none.
+      assert.equal((await k.waitExit(proc)) >> 8, setsid || callerTty ? 0 : 100 + E.NXIO, what);
+      assert.deepEqual([free.session, free.fgPgid], [0, 0], `${what}: no session has the terminal now`);
+    }
+    // With O_NOCTTY it takes none.
+    const free = k.createTty();
+    const nocttyPath = install(new Parent(), { path: '/tmp/ttyprobe', actions: [['open', 3, `/dev/pts/${free.index}`, A.O_RDWR | A.O_NOCTTY, 0]], attr: { flags: SETSID } });
+    assert.equal((await k.waitExit(await k.spawn({ path: nocttyPath, argv: ['parent'], env: [] }))) >> 8, 100 + E.NXIO, 'O_NOCTTY');
+    // When the child is not started after all, the terminal it took is no session's again.
+    const take: Action = ['open', 3, `/dev/pts/${free.index}`, A.O_RDWR, 0];
+    failed(await spawn(new Parent(), { path: '/tmp/ttyprobe', actions: [take, ['open', 4, '/tmp/ps/missing', A.O_RDONLY, 0]], attr: { flags: SETSID } }), E.NOENT, 'a later action');
+    assert.equal(free.session, 0, 'after a failing action');
+    failed(await spawn(new Parent(), { path: '/tmp/ps/none', actions: [take], attr: { flags: SETSID } }), E.NOENT, 'no program');
+    assert.equal(free.session, 0, 'after a missing program');
+    failed(await spawn(new Parent(), { path: '/tmp/ttyprobe', actions: [take], attr: { flags: SETSID } }, { limits: { tasks: 1 } }), E.AGAIN, 'no task left');
+    assert.equal(free.session, 0, 'after a refused reservation');
   });
 
   it("the child keeps the caller's nice value", async () => {
