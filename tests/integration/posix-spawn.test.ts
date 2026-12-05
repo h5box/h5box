@@ -347,6 +347,19 @@ function ttyProbe(): Uint8Array {
       ${exit('(i32.const 0)')}))`);
 }
 
+/** A child that tries setgid(0) and setuid(0): exits with 1 if the first was refused, plus 2 if the second was. */
+function setidProbe(): Uint8Array {
+  return wat(`(module
+    (import "wali" "SYS_setgid" (func $setgid (param i32) (result i64)))
+    (import "wali" "SYS_setuid" (func $setuid (param i32) (result i64)))
+    (import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))
+    (import "env" "memory" (memory 1 32768 shared))
+    (func (export "_start")
+      (drop (call $exit (i32.or
+        (i64.lt_s (call $setgid (i32.const 0)) (i64.const 0))
+        (i32.shl (i64.lt_s (call $setuid (i32.const 0)) (i64.const 0)) (i32.const 1)))))))`);
+}
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A standard input that a read waits on (a writer holds it) until `go` puts a byte in and lets it go. */
@@ -374,6 +387,7 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
     const k = t.kernel;
     k.writeFile('/tmp/probe', probe(), 0o755);
     k.writeFile('/tmp/ttyprobe', ttyProbe(), 0o755);
+    k.writeFile('/tmp/setidprobe', setidProbe(), 0o755);
     for (const dir of ['p1', 'p2', 'p3']) k.mkdirp(`/tmp/ps/${dir}`);
     k.writeFile('/tmp/ps/p1/prog', probe(), 0o644);
     k.writeFile('/tmp/ps/p2/prog', probe(), 0o755);
@@ -573,6 +587,35 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
     const user = (): Parent => new Parent().ok('SYS_setresgid', 1000, 1000, 1000).ok('SYS_setresuid', 1000, 2000, 0);
     assert.equal(ran(await spawn(user(), { path: '/tmp/probe' })).ids, '1000,2000,1000,1000');
     assert.equal(ran(await spawn(user(), { path: '/tmp/probe', attr: { flags: RESETIDS } })).ids, '1000,1000,1000,1000');
+  });
+
+  it('a program started (execve, posix_spawn with or without RESETIDS) has its saved ids set to the effective ones', async () => {
+    // Real 1000, effective 2000, saved 0 (and so the group ids): Linux's execve copies the effective ids to the saved
+    // ones, after which neither setgid(0) nor setuid(0) is allowed.
+    const ids = (p: Parent): Parent => p.ok('SYS_setresgid', 1000, 2000, 0).ok('SYS_setresuid', 1000, 2000, 0);
+    assert.equal(ran(await spawn(ids(new Parent()), { path: '/tmp/probe' })).ids, '1000,2000,1000,2000', 'the ids as set');
+    const both = 3;
+    assert.equal((await spawn(ids(new Parent()), { path: '/tmp/setidprobe' })).code, both, 'posix_spawn');
+    assert.equal((await spawn(ids(new Parent()), { path: '/tmp/setidprobe', attr: { flags: RESETIDS } })).code, both, 'with RESETIDS');
+    const d = new Data(0x1000);
+    const path = d.str('/tmp/setidprobe');
+    const argv = d.strv(['setidprobe']);
+    const envp = d.strv([]);
+    const exec = wat(`(module
+      (import "wali" "SYS_setresgid" (func $setresgid (param i32 i32 i32) (result i64)))
+      (import "wali" "SYS_setresuid" (func $setresuid (param i32 i32 i32) (result i64)))
+      (import "wali" "SYS_execve" (func $execve (param i32 i32 i32) (result i64)))
+      (import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))
+      (import "env" "memory" (memory 1 32768 shared))
+      ${d.wat()}
+      (func (export "_start")
+        (drop (call $setresgid (i32.const 1000) (i32.const 2000) (i32.const 0)))
+        (drop (call $setresuid (i32.const 1000) (i32.const 2000) (i32.const 0)))
+        (drop (call $execve (i32.const ${path}) (i32.const ${argv}) (i32.const ${envp})))
+        (drop (call $exit (i32.const 99)))))`);
+    t.kernel.writeFile('/tmp/ps-exec-setid', exec, 0o755);
+    const r = await run(t.kernel, { path: '/tmp/ps-exec-setid', argv: ['exec'], env: [], uid: 0, gid: 0, timeoutMs: 20000 });
+    assert.equal(r.code, both, `execve: ${JSON.stringify(r)}`);
   });
 
   it("/dev/tty in a file action is the caller's terminal; there is none with POSIX_SPAWN_SETSID (setsid comes first)", async () => {

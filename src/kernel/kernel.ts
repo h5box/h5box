@@ -1023,6 +1023,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     proc.exe = image.path;
     proc.argv = argv;
     proc.env = env;
+    // execve(2): the saved set-user-ID and set-group-ID become the effective ones (no program here is set-ID).
+    proc.cred.suid = proc.cred.euid;
+    proc.cred.sgid = proc.cred.egid;
     // --- dynamic loading (begin) ---
     this.libraries.release(proc);
     // --- dynamic loading (end) ---
