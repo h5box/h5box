@@ -3,9 +3,10 @@
 //
 // spawn(req): posix_spawn. Starts a program as a child of the caller
 //   (Kernel.spawnChild) and returns its pid. With `posix` (the WALI runtime's
-//   SYS_h5box_spawn, which wali-musl's posix_spawn() calls), what POSIX says
-//   the child inherits and does before the program starts (posixSpawnSetup):
-//   WebAssembly programs start children without fork, and so without Asyncify.
+//   SYS_h5box_spawn, which wali-musl's posix_spawn() calls; Kernel.posixSpawn),
+//   what POSIX says the child inherits and does before the program starts
+//   (posixSpawnSetup): WebAssembly programs start children without fork, and
+//   so without Asyncify.
 //
 // wait_events(epfd, max, timeoutMs): epoll_wait that the caller can cancel
 //   while it is in progress. A JavaScript process waits for events
@@ -427,6 +428,9 @@ export function installSpawnSyscalls(k: Kernel): void {
 
   h[K.spawn] = (task, req: SpawnRequest) => {
     checkRequest(req);
+    // --- posix_spawn (begin) ---
+    if (req.posix) return k.posixSpawn(task, req, req.posix);
+    // --- posix_spawn (end) ---
     return k.spawnChild(task, req);
   };
 

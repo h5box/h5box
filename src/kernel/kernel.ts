@@ -82,7 +82,7 @@ import { installPidfdSyscalls } from './sys/pidfd.ts';
 import { assignPollWord, growthSeen, setPollWord } from './sigpoll.ts';
 // --- signal poll (end) ---
 // --- nodejs (begin) ---
-import { abandonChild, installSpawnSyscalls, posixSpawnSetup, type PosixChild, type SpawnRequest } from './sys/spawn.ts';
+import { abandonChild, installSpawnSyscalls, posixSpawnSetup, type PosixChild, type PosixSpawn, type SpawnRequest } from './sys/spawn.ts';
 // --- nodejs (end) ---
 // --- kernel gaps (begin) ---
 import { DEFAULT_MEMORY } from './meminfo.ts';
@@ -1315,32 +1315,32 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   }
 
   // --- nodejs (begin) ---
+  // --- posix_spawn (begin) ---
+  /**
+   * spawnChild() for a WebAssembly program's posix_spawn (`req.posix`): the
+   * child starts as after fork and exec (posixSpawnSetup), and the caller's
+   * signals wait until it has, as musl holds them: SIGKILL alone ends the
+   * call while a file action waits.
+   */
+  async posixSpawn(task: Task, req: SpawnRequest, posix: PosixSpawn): Promise<KValue> {
+    const mask = task.sigmask;
+    this.setSigmask(task, ALL_SIGNALS);
+    try {
+      return await this.spawnChild(task, { ...req, posix: { ...posix, sigmask: posix.sigmask ?? mask } });
+    } finally {
+      this.setSigmask(task, mask);
+    }
+  }
+  // --- posix_spawn (end) ---
+
   /**
    * posix_spawn(): starts a program as a new child of the calling process,
    * for processes that cannot fork (sys/spawn.ts). The child's descriptors
    * are exactly `req.fds` (the parent's descriptor for each child descriptor,
    * or -1), and it starts with every signal at its default action and none
-   * blocked, as libuv's children do. With `req.posix` (a WebAssembly
-   * program's posix_spawn), it starts as after fork and exec instead
-   * (posixSpawnSetup), and the caller's signals wait until it has, as musl
-   * holds them: SIGKILL alone ends the call while a file action waits.
+   * blocked, as libuv's children do; with `req.posix`, as posixSpawn() has it.
    */
   async spawnChild(task: Task, req: SpawnRequest): Promise<KValue> {
-    // --- posix_spawn (begin) ---
-    if (req.posix) {
-      const mask = task.sigmask;
-      this.setSigmask(task, ALL_SIGNALS);
-      try {
-        return await this.startChild(task, { ...req, posix: { ...req.posix, sigmask: req.posix.sigmask ?? mask } });
-      } finally {
-        this.setSigmask(task, mask);
-      }
-    }
-    // --- posix_spawn (end) ---
-    return this.startChild(task, req);
-  }
-
-  private async startChild(task: Task, req: SpawnRequest): Promise<KValue> {
     const parent = task.proc;
     let fs: FsContext = { ...parent.fs };
     if (req.cwd !== null) {
