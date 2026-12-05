@@ -156,3 +156,101 @@
 5. **`tools/release/README-src.md.in`**：
    - 第 84–85 行：移除 `wordcraft-cli.wasm`、`gridcraft-cli.wasm` 及 `@WORDCRAFT_CLI_COMMIT@`、`@GRIDCRAFT_CLI_COMMIT@`。
    - 第 120、122 行：重编说明改为单二进制构建与预处理，删除独立 `*-cli.wasm` 说明。
+
+## 返工
+
+### 1. 九项返工改动明细
+
+1. **修正 `ctl` 残留套接字清理条件（两份补丁一致，`5182f0b7`）**：
+   - 统一收口为 `owner_process_gone(pid)` + `connect_socket(pid, path)`，覆盖 `run_list`、`--pid` 与默认挑最新窗口三处：
+     - 仅当 `UnixStream::connect` 返回 `ErrorKind::ConnectionRefused` **且** `/proc` 存在但 `/proc/<pid>` 为 `NotFound` 时才 `remove_file` 清理残留套接字（进程仍在时不删）。
+     - 若属主进程仍在而 `connect` 返回 `ConnectionRefused` / `WouldBlock` / `Interrupted`，带按客户端 PID 抖动（`0–14 ms`）的退避序列 `[20, 25, 30, 35, 40, 45, 50, 50, 50, 50, 50, 50]` ms 重试（最坏覆盖监听 backlog=1 下的 8 路并发峰值，不依赖内核 backlog 修复）；重试仍失败则照实报错、非零退出且不删套接字。
+     - `EACCES` 等其它错误（包括目录 `read_dir`、显式 `--pid` 的 `symlink_metadata` 以及 `connect` 阶段）一律不删套接字，照实报错并返回非零退出码（`--list` 遇到活套接字连接失败时也会向 stderr 报错并返回退出码 1）。
+   - 同时修正了 `unix_socket_dir()` 在缺少 `XDG_RUNTIME_DIR` 时回退路径重复拼接应用名的问题（`wordcraft_control_key::settings_dir()` 与 `gridcraft::app_dirs::config_dir()` 均已包含 `/wordcraft`、`/gridcraft`，改直接返回，不再二次 `.join("<app>")`）。
+2. **`--control <port>` TCP 转发补重绘与空闲窗口 20 连续往返实测（`5182f0b7`）**：
+   - WordCraft `control-tcp-fwd` 转发每条请求后立即调用 `fwd_host.repaint_in(egui::ViewportId::ROOT, -1.0)`；GridCraft `control-tcp-fwd` 转发后立即调用 `fwd_ctx.request_repaint()`，与 Unix 通道保持一致。
+   - 空闲窗口实测（Chromium 153 盒内，窗口打开并完全静置 1.5 s、全程无其它输入，经 TCP 认证后每条请求前再静置 150 ms，连发 20 条，日志 `log/bench-rework.json`）：
+     - **WordCraft**（`--control 7981`，`document.inspect {"text":true}`）：20/20 成功，最小 **9.3 ms**、中位 **11.1 ms**、最大 **30.0 ms**（20 条样本：`[14.9, 13.2, 14.1, 11.3, 11.0, 11.1, 11.1, 9.6, 10.2, 14.6, 30.0, 15.8, 10.7, 14.2, 11.3, 10.7, 10.3, 10.3, 9.3, 9.7]`）。
+     - **GridCraft**（`--control 7979`，`cell.get {"cell":"A1"}`）：20/20 成功，最小 **9.8 ms**、中位 **13.4 ms**、最大 **19.3 ms**（20 条样本：`[19.3, 14.4, 13.8, 13.7, 14.0, 14.4, 17.7, 11.7, 9.8, 14.3, 13.8, 12.3, 11.7, 10.9, 12.9, 13.1, 13.7, 10.1, 10.9, 9.8]`）。
+3. **服务端与 `ctl` 超时对齐（`5182f0b7`）**：
+   - 两边服务端回复期限均取自单一共享常量 **60 s**：WordCraft 复用上游 `craft::automation::control::REPLY_DEADLINE`（`60 s`，经 `UNIX_REPLY_DEADLINE` 导出）；GridCraft 在 `apps/gridcraft/src/control_server.rs` 定义共享 `pub const REPLY_DEADLINE: Duration = Duration::from_secs(60)`，TCP 服务端、Unix 服务端与 `ctl` 共用。
+   - 两边 `ctl` 读回复超时均定义为 `REPLY_DEADLINE + 10 s` = **70 s**（严格长于服务端期限，确保界面卡住时服务端先返回超时 / 结果未知错误，不会让 `ctl` 提前退出）。
+4. **Unix 服务端读空闲超时（`5182f0b7`）**：
+   - WordCraft：复用上游 TCP 服务的 `craft::automation::security::IO_TIMEOUT` = **30 s**（同时设于读/写超时，读克隆句柄同样设置）。
+   - GridCraft：上游 TCP 服务仅对首帧认证设了限时、认证后无读空闲超时，故 Unix 服务端取 **60 s**（`UNIX_IDLE_TIMEOUT = 60 s`，写超时 `UNIX_WRITE_TIMEOUT = 30 s`）。
+   - 盒内实测静默客户端只连不发：WordCraft 在 **30.02 s** 收到服务端 EOF 断连，GridCraft 在 **60.0 s** 收到服务端 EOF 断连，随后新的 `ctl` 调用均正常成功，名额正确释放。
+5. **两份补丁 Unix 协议行为对齐（`5182f0b7`）**：
+   - **坏请求处理**：两边对齐为对坏 JSON、非法 UTF-8、非 JSON 对象、缺少字符串 `method`、超长行均返回 `{"id":null,"ok":false,"error":"...; closing the connection"}` 并立即断开连接。实测两程序在 `bad_json`、`bad_utf8`、`non_object`、`missing_method` 四种输入下的错误回复与 `closedAfter: true` 完全一致。
+   - **单行长度上限**：各自沿用上游 TCP 通道的常量——WordCraft 为 `craft::automation::security::MAX_REQUEST_BYTES`（**1 MiB**），GridCraft 为 `control_server::MAX_LINE`（**64 MiB**）。差异原因：两者各自继承上游引擎与协议的请求载荷规模（GridCraft 批量写入大表单元格/公式载荷上限更大，WordCraft 按上游 `craft-automation` 安全常量收紧至 1 MiB），保持与各自上游 `--control` TCP 协议一致。
+6. **端到端画面断言加固（`3ce6680f`）**：
+   - `tests/e2e/steps/99-display-wordcraft.mjs` 与 `99-display-gridcraft.mjs` 新增 `settledShot()`（间隔 200 ms 连续两帧 PNG 字节完全一致才取编辑前基线），在 `ctl` 编辑后先断言 `document.inspect` / `cell.get` 含写入内容，再与稳定基线比对像素变化。
+7. **8 并发 `ctl` 用例与返工前失败复现（`3ce6680f`）**：
+   - **返工前复现**（旧候选包 `apps-sc2c-onebin.tgz`，盒内对同一窗口并发 8 路 `ctl --pid <pid>`，日志 `log/repro-item7-old.json`）：
+     - WordCraft（pid 2）：**1 成功 / 7 失败**，窗口进程仍在（`procStillAlive: true`）但套接字被删（`sockBefore: true → sockAfter: false`），首条错误为 `wordcraft ctl: no running WordCraft window with pid 2 (removed stale socket /run/user/0/wordcraft/control-2.sock: Connection refused (os error 111))`，其余 6 条报 `no socket`，`ctl --list` 输出为空。
+     - GridCraft（pid 2）：**3 成功 / 5 失败**，窗口进程仍在但套接字被删，首条错误为 `gridcraft ctl: no running GridCraft window with pid 2 (removed stale socket /run/user/0/gridcraft/control-2.sock: Connection refused (os error 111))`，`ctl --list` 输出为空。
+   - **返工后**（`apps-sc2d-onebin.tgz`）：两程序 8 并发均 **8/8 成功**、套接字保留、`ctl --list` 仍列出该窗口；已作为正式断言加入两个端到端步骤文件（page 与 frame 模式）。
+8. **点窗口关闭按钮退出并删套接字用例（`3ce6680f`）**：
+   - 在两个端到端步骤文件中，对第 2 个窗口先经 `ctl` 保存（WordCraft 调 `engine.execute file.save`、GridCraft 调 `app.save`，消除未保存弹窗），聚焦后定位外壳标题栏 `.frame[data-window="<id>"] .bar button.close` 并用真实鼠标点击关闭，断言进程退出且 `control-<pid>.sock` 被删除（仅在 Firefox 跨源 frame 无法查 iframe DOM 时回退到 `app.quit`）。已在 Chromium 与 Firefox 回归全部通过。
+9. **文档对齐（`9f922d56`）**：
+   - `docs/craft-onebin.md` 补齐两程序与上游完全一致的全部子命令清单（WordCraft 11 个含 `parity`、`zotero`、`help`；GridCraft 13 个含 `convert`、`check`、`sandbox-check`、`commands`、`functions`、`version`、`help`），将回退路径示例更正为 `$XDG_CONFIG_HOME/<app>/control-<pid>.sock` / `~/.config/<app>/control-<pid>.sock`，并补充“文件名与子命令同名时写成 `./info` 这样的路径”。
+
+### 2. 上游源码五项核实结论
+
+1. **WordCraft 的 Unix 服务是否绕过了 `ControlOptions` 的只读/根目录限制？**
+   - **没有绕过**。上游 `craft-automation-0.1.0/src/args.rs:58` 中 `ControlOptions` 仅包含 `port: Option<u16>`、`token: Option<String>`、`token_file: Option<PathBuf>`、`sources: Sources` 四个 TCP 监听/令牌配置字段，不含任何只读模式或读写根目录字段；`apps/wordcraft/src/control_server.rs:354` 也仅用它做 TCP 令牌加载。
+   - 文件访问边界（`AutomationRoots` / `wordcraft_engine::file_access`）位于 CLI/MCP 入口层（`apps/wordcraft-cli/src/main.rs` 的 `--automation-read-root` / `--automation-write-root`）以及引擎/控制处理层（`crates/ui-egui/src/control/mod.rs` 的 `write_automation_file` 强制 PNG 校验、拒跟符号链接并走 `file_access`）。桌面 TCP 与 Unix 通道将 `ControlRequest` 投递进同一个 `ControlChannel`，经过同一套控制处理逻辑，无任何权限绕过。
+2. **WordCraft Unix 通道里 `begin_injection` / `end_injection` 是否成对；连接常开对界面有何影响？**
+   - 上游 WordCraft 及 `craft-ui-contract` **没有 `begin_injection` 函数**：单次输入注入直接通过 `WindowHost::inject_*`（`craft-ui-contract-0.1.0/src/runtime/egui/injected.rs`）向事件队列压步；仅在最后一条控制连接断开时调用一次 `host.end_injection()`（上游 `craft-automation-0.1.0/src/server.rs:101` 的 `if permit.release() { host.end_injection(); }`），用于取消未跑完的注入步骤、松开注入按住的键/鼠标按钮并恢复 Caps Lock。Unix 通道的 `ActiveGuard::drop` 在 `active.fetch_sub(1) == 1` 时调 `end_injection()`，与上游完全一致。
+   - 连接一直开着时（`ActiveGuard` 未释放）：普通查询/编辑命令（`document.inspect`、`engine.execute` 等）不会留下按住状态，`Injected.lanes` / `held` 为空，对界面零影响；只有客户端显式发了 `hold: true` 的 `ui.click` / `ui.key` 且不发 `ui.release` 时，该按键/鼠标键会保持按下，直到发送 `ui.release`、窗口失焦（`input_hook` 在 `WindowFocused(false)` 清理）或 30 s 读空闲超时断开触发 `end_injection()`。
+3. **`keep_access_tree()` 在监听线程调用，关窗时是否会与界面线程 `accept.join()` 互等死锁？**
+   - 经查上游源码：`host.keep_access_tree()` 调用 `egui::Context::enable_accesskit()`（`egui-0.37.0/src/context.rs:4408`），需要拿 `egui::Context` 内部 `RwLock` 写锁；而在 `eframe-0.37.0/src/native/glow_integration.rs:513-525` 的 `save_and_destroy` 中，界面线程先完成 `egui_ctx.on_exit()` 与 `integration.save()`（不持有 `Context` 锁），之后才调用 `app.on_exit()` → `App::finish()` → `control.shut_down()` → `accept.join()`，因此不会与正常退出路径互锁。
+   - 为彻底隔离风险，返工已把 `host.keep_access_tree()` 从监听 `accept` 线程移至单连接处理线程 `serve_unix_connection`（用 `Arc<AtomicBool>` 保证仅首次调用），`accept` 线程不再接触 `egui::Context`，`accept.join()` 完全不依赖 UI 状态。
+4. **GridCraft 为何加 `!nightly` 条件；`GRIDCRAFT_CONTROL_PORT` 行为是否变化？**
+   - 上游 `apps/gridcraft/src/main.rs:540-547` 已明确规定控制通道仅限 stable 构建（Nightly 遇到 `--control`/`--control-token` 直接退出码 2，且 `control_port` 解析本身就带 `(!nightly).then(...)`，绝不继承 stable 的 `GRIDCRAFT_CONTROL_PORT`/`GRIDCRAFT_CONTROL_TOKEN`）。因此上游 TCP 与 `GRIDCRAFT_CONTROL_PORT` 行为在 stable 和 nightly 上都未改变。
+   - 为使代码语义更直观，返工将 `control_server::start_default(enable_unix: bool, port: Option<u16>, ...)` 改为仅用 `enable_unix`（`!nightly`）控制 Unix 监听开关，`if let Some(p) = port` 无条件沿用上游 TCP 逻辑。
+5. **`main()` 最前端子命令分发名单是否与上游一一对应（含 `help`、`version`）？**
+   - **WordCraft**：核对 `apps/wordcraft-cli/src/main.rs:572-801`，`SUBCOMMANDS` 含 10 项（`convert`, `info`, `text`, `inspect`, `render`, `run`, `commands`, `parity`, `mcp`, `zotero`），另 `match cmd` 接受位置参数 `"help"`（第 800 行；不接受位置参数 `"version"`）。返工在 `dispatch_cli_or_ctl()` 补上 `first == "help"`，至此全部 11 个位置子命令与上游 1-to-1 对应（已实测 `wordcraft help` 与 `wordcraft-cli help` 退出 0）。
+   - **GridCraft**：核对 `apps/gridcraft-cli/src/main.rs:123-145`，`SUBCOMMANDS` 包含全部 13 个位置子命令（`info`, `convert`, `eval`, `cat`, `run`, `check`, `sandbox-check`, `commands`, `functions`, `mcp`, `send`, `version`, `help`），与上游 `match` 完全 1-to-1 对应（已实测 `gridcraft help`、`gridcraft version`、`gridcraft-cli version` 均退出 0）。
+
+### 3. 新候选包 `apps-sc2d-onebin.tgz` 与重测数字
+
+- **路径**：`/home/admin/h5box-toolchain/w59-onebin/out/apps-sc2d-onebin.tgz`（原 `out/apps-sc2c-onebin.tgz` 未覆盖，sha256 仍为 `d8f6e86a…`）
+- **大小**：`162,337,207` B（142 个文件，连打两次 `cmp` 逐字节一致；较 `apps-sc2b.tgz` 减少 `14,072,622` B / `-7.98%`，较 `apps-sc2c-onebin.tgz` 仅增 `+366` B）
+- **sha256**：`718b221d9158264e8b40242b1c3cb8cf7f416dc4b2670707db95be2182ed9c28`
+- **体积与导入（预处理后，不加 `-O`）**：
+  - `wordcraft.wasm`：`60,037,826` B（`gzip -6` `23,785,098` B，`code` `45,201,952`，`data` `14,618,651`，imports `172`，`SYS_fork` **否**，sha256 `5927153d6e188666…`，76,100 循环，17.9 s；较 `apps-sc2c` `+4,015` B）
+  - `gridcraft.wasm`：`26,560,607` B（`gzip -6` `9,932,984` B，`code` `20,998,649`，`data` `5,466,350`，imports `167`，`SYS_fork` **否**，sha256 `386bd571e482075a…`，39,298 循环，7.1 s；较 `apps-sc2c` `+2,987` B）
+- **CLI 一致性**：`compare-cli.mjs` 14/14 PASS，`compare-gridcraft-cli.mjs` 10/10 PASS。
+- **Chromium 153 对称交替 3 轮首帧与资源**（`log/bench-ff-v2.json`，两包 rootfs 均不含 `python3`）：
+  - WordCraft：`apps-sc2b` 中位 1,268.9 ms（1,206.9–1,299.1）→ `apps-sc2d-onebin` 中位 **1,282.3 ms**（1,218.2–1,413.5），线程 10 → 11，线性内存 64.49 → 66.20 MiB（+1.71 MiB），静置 2s CPU 0 ms。
+  - GridCraft：`apps-sc2b` 中位 1,668.7 ms（642.9–1,695.7）→ `apps-sc2d-onebin` 中位 **816.4 ms**（699.1–1,660.4；快路径均约 643–699 ms，两包偶发同一 ~1 s 首帧边界），线程 1 → 2，线性内存 27.21 → 29.24 MiB（+2.03 MiB），静置 2s CPU 0 ms。
+- **连续 5 次 `ctl` 耗时**（`log/bench-rework.json`）：WordCraft 读中位 **80.8 ms** / 写中位 **54.4 ms**；GridCraft 读中位 **30.7 ms** / 写中位 **15.3 ms**。
+- **补丁洁净度**：`wordcraft-one-program.patch`（809 行）与 `gridcraft-one-program.patch`（760 行）均通过洁净 `git apply --check`。
+
+### 4. 返工后工作站回归与 `99-display-appwin.mjs` 核查
+
+- **回归结果目录**：`w11-regress/results/w59-src-v2-3ce6680f-1205-083645`（直接调 `regress.sh`，`H5BOX_APPS=.../out/apps-sc2d-onebin.tgz`，计划与上次相同，总耗时 638 s，`w11-regress/upload/w59-*` 已清空）：
+
+| 道 | 通过 | 失败 | 跳过 | 耗时 | 结果 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `typecheck` | 1 | 0 | 0 | 1.3 s | ok |
+| `unit` | 71 | 0 | 0 | 7.1 s | ok |
+| `integration` | 1,495 | 0 | 3 | 522 s | ok |
+| `e2e:chromium`（Chromium 153.0.8010.12） | 530 | 1 | 2 | 580 s | FAILED（仅 1 项既有 `99-display-pywebview.mjs`） |
+| `e2e:firefox`（Firefox 155.0） | 469 | 0 | 57 | 378 s | ok |
+| `e2e-noapps:chromium` | 3 | 0 | 28 | 1.3 s | ok |
+
+- **强化后的 4 条 `ctl` 端到端步骤**（含稳定画面基线、8 并发与点击关闭按钮清理套接字）全部一次通过：
+
+```text
+[e2e:chromium 1/2] ok   GridCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on the page (6161 ms)
+[e2e:chromium 1/2] ok   GridCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on a frame (6287 ms)
+[e2e:chromium 2/2] ok   WordCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on the page (6421 ms)
+[e2e:chromium 2/2] ok   WordCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on a frame (5986 ms)
+[e2e:firefox 2/3] ok   GridCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on the page (5897 ms)
+[e2e:firefox 2/3] ok   GridCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on a frame (4483 ms)
+[e2e:firefox 3/3] ok   WordCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on the page (6660 ms)
+[e2e:firefox 3/3] ok   WordCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on a frame (5835 ms)
+```
+
+- **`99-display-appwin.mjs` 核查结果**：本轮带 `apps-sc2d-onebin.tgz` 的全 6 道并行回归中，`99-display-appwin.mjs` **全部 5/5 项一次通过**（总耗时 9,063 ms，无超时）；`99-display-wordcraft.mjs` 与 `99-display-gridcraft.mjs` 的每个步骤均使用独立浏览器上下文并在 `finally` 中等待办公进程全部退出、套接字移除后调用 `box.shutdown()` 与 `context.close()`，无残留窗口、线程或内存。唯一失败项 `99-display-pywebview.mjs`（`frame: window closed: timed out`）与此前在 `apps-sc2b.tgz` 基线上复现的错误完全相同。

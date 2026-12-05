@@ -68,19 +68,19 @@ gridcraft ctl --pid 15 app.quit
 
 ## 实测数据
 
-以下数据取自 `h5box-toolchain-rust:sc1` 正式配方编出的候选包 `apps-sc2c-onebin.tgz` 与发版基线 `apps-sc2b.tgz` 的对照。
+以下数据取自 `h5box-toolchain-rust:sc1` 正式配方编出的候选包 `apps-sc2d-onebin.tgz` 与发版基线 `apps-sc2b.tgz` 的对照。
 
 ### 体积（预处理后，不加 `-O`）
 
 | 文件 | 方案 | 字节数 | `gzip -6`（字节） | `code` 段 | `data` 段 | imports | `SYS_fork` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | :---: |
 | `wordcraft.wasm` + `wordcraft-cli.wasm` | 旧包 `apps-sc2b`（2 文件合计） | 87,908,509 | 34,295,281 | 65,335,683 | 22,285,890 | 172 / 165 | 否 |
-| `wordcraft.wasm` | 合一 `apps-sc2c-onebin`（1 文件） | 60,033,811 | 23,783,713 | 45,198,583 | 14,618,011 | 172 | 否 |
+| `wordcraft.wasm` | 合一 `apps-sc2d-onebin`（1 文件） | 60,037,826 | 23,785,098 | 45,201,952 | 14,618,651 | 172 | 否 |
 | `gridcraft.wasm` + `gridcraft-cli.wasm` | 旧包 `apps-sc2b`（2 文件合计） | 36,350,310 | 13,499,630 | 29,185,819 | 7,040,165 | 167 / 151 | 否 |
-| `gridcraft.wasm` | 合一 `apps-sc2c-onebin`（1 文件） | 26,557,620 | 9,932,032 | 20,996,049 | 5,465,966 | 167 | 否 |
-| 整包 `.tgz`（144 → 142 文件） | `apps-sc2b` → `apps-sc2c-onebin` | 176,409,829 → 162,336,841 | — | — | — | — | — |
+| `gridcraft.wasm` | 合一 `apps-sc2d-onebin`（1 文件） | 26,560,607 | 9,932,984 | 20,998,649 | 5,466,350 | 167 | 否 |
+| 整包 `.tgz`（144 → 142 文件） | `apps-sc2b` → `apps-sc2d-onebin` | 176,409,829 → 162,337,207 | — | — | — | — | — |
 
-相比独立桌面版，合并 CLI 与常驻 Unix 控制通道仅增加 159 KB（WordCraft，gzip -6 多 56 KB）与 328 KB（GridCraft，gzip -6 多 117 KB）；两个程序合计省去 37.7 MB 原始体积（gzip -6 省 14.1 MB），整包压缩后减少 14.07 MB（-7.98%）。
+相比独立桌面版，合并 CLI 与常驻 Unix 控制通道仅增加 163 KB（WordCraft，gzip -6 多 58 KB）与 331 KB（GridCraft，gzip -6 多 118 KB）；两个程序合计省去 37.7 MB 原始体积（gzip -6 省 14.1 MB），整包压缩后减少 14.07 MB（-7.98%）。
 
 ### 行为一致
 
@@ -88,16 +88,16 @@ gridcraft ctl --pid 15 app.quit
 
 ### 启动、常驻资源开销与 `ctl` 耗时（Chromium 153）
 
-在工作站 `h5box-playwright:1.63-all`（Chromium 153.0.8010.12）中，旧包 `apps-sc2b` 与候选包 `apps-sc2c-onebin` 交替各跑 3 轮（打开同一份小文档/小工作簿至首帧，静置 1 秒后采内存与线程，再量 2 秒空闲 CPU 差值）：
+在工作站 `h5box-playwright:1.63-all`（Chromium 153.0.8010.12）中，旧包 `apps-sc2b` 与候选包 `apps-sc2d-onebin` 交替各跑 3 轮（打开同一份小文档/小工作簿至首帧，静置 1 秒后采内存与线程，再量 2 秒空闲 CPU 差值）：
 
 | 应用 | 版本 | 首帧中位（最小–最大，ms） | 进程线程数 | 线性内存（`box.usage()`） | 静置 2s CPU |
 | --- | --- | ---: | ---: | ---: | ---: |
-| WordCraft | 旧包 `apps-sc2b` | 1,408.7（1,302.9–1,563.8） | 10 | 64.49 MiB | 0 ms |
-| WordCraft | 合一 `apps-sc2c-onebin` | 1,457.8（1,344.8–1,469.9） | 11 | 66.20 MiB（+1.71 MiB） | 0 ms |
-| GridCraft | 旧包 `apps-sc2b` | 768.5（760.8–796.7） | 1 | 27.21 MiB | 0 ms |
-| GridCraft | 合一 `apps-sc2c-onebin` | 775.3（683.4–843.9） | 2 | 29.24 MiB（+2.03 MiB） | 0 ms |
+| WordCraft | 旧包 `apps-sc2b` | 1,268.9（1,206.9–1,299.1） | 10 | 64.49 MiB | 0 ms |
+| WordCraft | 合一 `apps-sc2d-onebin` | 1,282.3（1,218.2–1,413.5） | 11 | 66.20 MiB（+1.71 MiB） | 0 ms |
+| GridCraft | 旧包 `apps-sc2b` | 1,668.7（642.9–1,695.7） | 1 | 27.21 MiB | 0 ms |
+| GridCraft | 合一 `apps-sc2d-onebin` | 816.4（699.1–1,660.4） | 2 | 29.24 MiB（+2.03 MiB） | 0 ms |
 
 常驻 Unix 监听线程阻塞在 `accept()` 上，静置 CPU 增量为 0；线性内存多 1.7–2.0 MiB（1 条线程栈及合并进来的 CLI 代码与数据段）。同环境中通过 `box.exec` 连续执行 5 次 `ctl`（预热 1 次后）：
 
-- `wordcraft ctl document.inspect`：中位 **57.9 ms**（36.5–120.8 ms）；`wordcraft ctl engine.execute`（`text.insert`）：中位 **59.9 ms**（52.4–79.0 ms）。
-- `gridcraft ctl cell.get`：中位 **28.6 ms**（17.7–35.0 ms）；`gridcraft ctl engine.execute`（`cell.set`）：中位 **15.0 ms**（12.5–23.4 ms）。
+- `wordcraft ctl document.inspect`：中位 **80.8 ms**（41.6–92.5 ms）；`wordcraft ctl engine.execute`（`text.insert`）：中位 **54.4 ms**（35.4–65.5 ms）。
+- `gridcraft ctl cell.get`：中位 **30.7 ms**（18.3–37.4 ms）；`gridcraft ctl engine.execute`（`cell.set`）：中位 **15.3 ms**（14.4–17.2 ms）。
