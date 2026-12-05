@@ -172,7 +172,7 @@ npm run test:e2e
 
 ## 参考与说明
 
-- BrowserPod：[发布说明](https://labs.leaningtech.com/blog/browserpod-annoucement)、[1.0](https://labs.leaningtech.com/blog/browserpod-10)、[2.0](https://labs.leaningtech.com/blog/browserpod-20)、[架构深入](https://labs.leaningtech.com/blog/browserpod-deep-dive)、[Rust 支持](https://labs.leaningtech.com/blog/browserpod-rust)、[文档](https://browserpod.io/docs/overview)
+- BrowserPod：[发布说明](https://labs.leaningtech.com/blog/browserpod-annoucement)、[1.0](https://labs.leaningtech.com/blog/browserpod-10)、[2.0](https://labs.leaningtech.com/blog/browserpod-20)、[架构深入](https://labs.leaningtech.com/blog/browserpod-deep-dive)、[Rust 支持](https://labs.leaningtech.com/blog/browserpod-rust)、[4.0](https://browserpod.io/blog/browserpod-40/)、[文档](https://browserpod.io/docs/overview)
 - WALI：[仓库](https://github.com/arjunr2/WALI)、[规范](https://wasm-thin-kernel-interfaces.github.io/WALI/specification/)
 - 本仓库以 Apache-2.0 许可发布（见 `LICENSE` 和 `NOTICE`）。构建工具依赖 Binaryen、esbuild、TypeScript；演示页面使用 xterm.js。
 - 本仓库的其他文档：现状与路线图 [status.md](status.md)；给外部 agent 的执行沙箱 [agent.md](agent.md)、跨连接与 MCP [agent-remote.md](agent-remote.md)；免网关的出站网络 [fetch-network.md](fetch-network.md)；本地目录 [local-dir.md](local-dir.md)；资源上限 [limits.md](limits.md)；宿主命令 [host-commands.md](host-commands.md)；快照 [snapshots.md](snapshots.md)；审计记录 [audit.md](audit.md)；进程启动与 Worker 复用 [process-start.md](process-start.md)；GNU 用户态与按需程序 [userland.md](userland.md)；按清单打镜像 [images.md](images.md)；命令兼容与系统调用画像 [compat.md](compat.md)；工具链 [toolchain.md](toolchain.md)、[toolchain-rust.md](toolchain-rust.md)；Node.js 的原生插件与调试 [node-addons.md](node-addons.md)、异步上下文 [node-async-context.md](node-async-context.md)、`node:sqlite` [node-sqlite.md](node-sqlite.md)。

@@ -214,7 +214,7 @@ v0.4.0 发版用的一轮整套（2026-11-21；工作站，WSL 里的 Docker，`
 
 ## 与 BrowserPod 的对照
 
-BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，运行时由其托管。下表按它公开的博客和文档整理（2.0 的发布说明 2026-04、深入介绍 2026-05、Rust 支持 2026-08、文档的概览页；截至 2026-11，可能已过时，链接在 [architecture.md](architecture.md) 的“参考与说明”）；本项目是独立实现，没有使用它的任何代码。
+BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，运行时由其托管。下表按它公开的博客和文档整理（2.0 的发布说明 2026-04、深入介绍 2026-05、Rust 支持 2026-08、4.0 的发布说明 2026-11-16、文档的概览页；截至 2026-12，可能已过时，链接在 [architecture.md](architecture.md) 的“参考与说明”）；本项目是独立实现，没有使用它的任何代码。
 
 | | BrowserPod | h5box（本仓库） |
 | --- | --- | --- |
@@ -226,10 +226,11 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 | 出站网络 | 经浏览器（HTTP、HTTPS、WebSocket，受 CORS 限制）；或经它的 Edge 网络服务（不受 CORS 限制，任意 TCP，按用量计、有免费额度） | fetch 网络（受 CORS 限制；密钥由页面注入、出站白名单、请求记录；不许跨域的站点可配跨域代理）/ Wisp 网关（开放协议，自己部署，支持 TCP，UDP 按端口放行） |
 | Portal | 自动生成的公网随机域名，入站经 Cloudflare Workers | 同源 Service Worker，加可自托管的中继（每个分享一个子域名）；没有托管服务 |
 | Node.js | 有：JS 跑在浏览器自己的引擎上 | 实验性：Node 自己的 JS 库跑在浏览器引擎上，绑定实现在本内核之上；npm、https、worker_threads、Vite 8 与 create-vite 的模板、Next.js 16、http2（含 gRPC）、`node:sqlite` 可用，原生插件用 Wasm 版；与页面的隔离靠把 box 放进专用源的 iframe |
-| Shell 与工具 | bash、git、BusyBox、curl 等 | BusyBox、bash、git、curl、sqlite3、GNU 用户态（coreutils、grep、sed、findutils、gawk、tar、make 等）、jq、rsync、ssh、ripgrep、fd 自己编译并验证；另有 Lua / Vim |
+| Shell 与工具 | bash、git、BusyBox、curl 等；4.0 加了 ripgrep、fd、OpenSSH | BusyBox、bash、git、curl、sqlite3、GNU 用户态（coreutils、grep、sed、findutils、gawk、tar、make 等）、jq、rsync、ssh、ripgrep、fd 自己编译并验证；另有 Lua / Vim |
+| 包管理器 | npm；4.0 起每个 Pod 内置 Rust 版 pnpm 12（发布说明称比 npm 快得多，没有锁文件时尤其明显；没给数字，也没说怎么编进去的） | npm、npx、pnpm 10/11/12、Yarn 1/4、Corepack，23 个主流程场景全过（[npm-pm.md](compat/npm-pm.md)）；pnpm 12 经 `@pnpm/wasm` 替身跑，比原生慢（workspace 一组 39.5 s，盒外原生 1.4 s）；编成盒里的原生程序在路线图上 |
 | Python / Rust / Go | Rust 已支持、Python 初步支持（2026-08）；Go 在 2026-04 的路线图上 | Python 已跑通（CPython 3.14）；Rust 程序在盒外用上游目标编（ripgrep、fd），盒内没有编译器；Go 未做 |
 | 给 AI agent 用 | （未对照） | `box.exec`、`h5box/agent` 的会话与文件工具，接 Claude、OpenAI、通用函数工具；页面发起的远程通道与 MCP；资源上限；快照与回滚；审计记录；嵌入方注册的宿主命令 |
-| 许可与源码 | 按其文档：Community Licence 可免费使用（含商用），自托管需 Enterprise Licence | Apache-2.0，源码全部在本仓库 |
+| 许可与源码 | 按其文档：Community Licence 可免费使用（含商用与生产；4.0 起不要账号与 API 密钥、不计量、不收遥测），自托管与再分发需 Enterprise Licence | Apache-2.0，源码全部在本仓库 |
 
 ## 性能与已知限制
 
@@ -557,6 +558,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 | Firefox / Safari 验证、打包发布 | Firefox 全部通过，与 Node、Chromium 一起是合并的依据（负载高时内容进程的偶发崩溃已缓解）；WebKit（Playwright 的构建）只作记录、不拦合并（项目所有者 2026-11-18 定的）：速度、npm 的 HTTPS、rg/fd 连跑的卡死已解决，剩共享内存增长时的崩溃与一页的内存额度（[architecture.md](architecture.md) 的缺口 2、3）；真正的 Safari、移动端没测；发布：只发 GitHub release，v0.1.0 附预编译的程序包与对应源码，v0.2.0 附 `pack:dist` 打的 `dist` 发布件与 `SHA256SUMS`（程序包沿用 v0.1.0 的附件），v0.3.0 两样都带；发布到 npm 按项目所有者的决定以后再说 | — |
 | 媒体：WebCodecs、ffmpeg、大文件 | `/dev/webcodecs`、外部存储的挂载（本地文件、OPFS）、FFmpeg 的移植和它里面由 WebCodecs 支撑的编解码器都已完成 | 约 0.5 份 |
 | 动态装载（`dlopen`）与 Python 的第三方原生模块 | 进行中（[dynamic-loading.md](dynamic-loading.md)）：方案与原型已做（numpy 在原型里 import 并算对）；第 1 步工具链已合入（`w12` 镜像：libc 的 `dlopen`、`wali-cc -shared` 编共享库、检查脚本）；第 2 步运行时装载器、第 3 步带动态装载的 Python 已合入（v0.3.0 之后，`w13` 镜像）；第 4 步（编好的 wheel、按清单预装进镜像）已有 numpy、pandas（带 python-dateutil、six）、PyYAML、regex、MarkupSafe、Pillow、lxml；第 5 步 C++ 异常（`d6x` 镜像）已合入，带 kiwisolver、contourpy；第 6 步 Rust 扩展已合入，带 jiter、pydantic-core、rpds-py 与 pydantic 一族；第 7 步把一个进程能装的库放宽到 255 个（`d7l` 镜像）；matplotlib（第 5 步其二）已合入。没有 Fortran 编译器，scipy 不在计划里 | 七步已做，余下按包推进 |
+| 原生 pnpm 12：用 Rust 的 WALI 工具链把 pnpm 12 编成盒里的原生程序，不再经 `@pnpm/wasm` | 未开始（12-05 用户定入路线图）。起因：BrowserPod 4.0（2026-11-16）每个 Pod 内置 Rust 版 pnpm 12。我们的 pnpm 12 现在经 `@pnpm/wasm` 替身跑通（[npm-pm.md](compat/npm-pm.md)），但慢：workspace 一组 39.5 s、`pnpx` 加 `create vite` 加构建 95.8 s（盒外原生 1.4 s、3.8 s）；12.0–12.9 没有 Wasm 构建，跑不了；`@pnpm/wasm` 不认 `NODE_EXTRA_CA_CERTS`。先在工作站用 `-rust:sc3` 编原型，对照 `@pnpm/wasm` 量时间与体积再定；要先试 Rust 的 TLS 依赖能不能编到 WALI，起生命周期脚本走 12-05 合入的 posix_spawn | 未估 |
 
 - 盒内不做 C、Rust 编译器：程序在盒外编好放进 box（[toolchain.md](toolchain.md)、[toolchain-rust.md](toolchain-rust.md)）。C 编译器的探索做完了（[inbox-cc.md](inbox-cc.md)）：npm 的 `@yowasp/clang`（LLVM 22）在盒里的 node 上能跑，无 libc 的一路已在盒里编出、过 prepare-wasm 并跑通；要 libc 与 C++ 得工作站导出 WALI sysroot。首次下载约 29.5 MiB（gzip，不含 sysroot）、解开约 119 MiB，编译时进程峰值内存 0.8–1 GiB，热编一个小程序约 0.2 秒。项目所有者 11-27 定：最小可用版先不做，以后再说。
 - 依赖网关的（经网关的密钥注入、HTTP/3、更多 UDP）往后放：项目所有者定了优先考虑不部署网关的场景。
