@@ -29,6 +29,56 @@ for (let i = 0; i < 64; i++) {
   B64_VALUE[B64URL.charCodeAt(i)] = i;
 }
 
+const TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
+const taBuffer = Object.getOwnPropertyDescriptor(TypedArrayProto, 'buffer')!.get!;
+const taByteOffset = Object.getOwnPropertyDescriptor(TypedArrayProto, 'byteOffset')!.get!;
+const taByteLength = Object.getOwnPropertyDescriptor(TypedArrayProto, 'byteLength')!.get!;
+const dvBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get!;
+const dvByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get!;
+const dvByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get!;
+const abDetached = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached')?.get;
+const nonDetachable = new WeakSet<ArrayBuffer>();
+let detachHooked = false;
+
+function hookDetach(): void {
+  if (detachHooked) return;
+  detachHooked = true;
+  const proto = ArrayBuffer.prototype as unknown as Record<string, unknown>;
+  for (const name of ['transfer', 'transferToFixedLength']) {
+    const orig = proto[name];
+    if (typeof orig !== 'function') continue;
+    const fn = function (this: ArrayBuffer, ...a: unknown[]) {
+      if (nonDetachable.has(this)) throw new TypeError('Cannot transfer a non-detachable ArrayBuffer');
+      return orig.apply(this, a);
+    };
+    Object.defineProperty(fn, 'name', { value: name, configurable: true });
+    Object.defineProperty(proto, name, { value: fn, writable: true, configurable: true });
+  }
+}
+
+export function markNonDetachable(obj: unknown, key: unknown = true): void {
+  if (!(obj instanceof ArrayBuffer)) return;
+  hookDetach();
+  if (key === undefined) nonDetachable.delete(obj);
+  else nonDetachable.add(obj);
+}
+
+export function isDetached(ab: ArrayBufferLike): boolean {
+  return ab instanceof ArrayBuffer && !!abDetached?.call(ab);
+}
+
+/** Internal-slot view extraction: ignores shadowed own getters on TypedArray/DataView/Buffer. */
+export function safeBytes(v: ArrayBufferView | ArrayBuffer | SharedArrayBuffer): Uint8Array {
+  if (ArrayBuffer.isView(v)) {
+    const dv = v instanceof DataView;
+    const ab: ArrayBufferLike = (dv ? dvBuffer : taBuffer).call(v);
+    if (isDetached(ab)) return new Uint8Array(0);
+    return new Uint8Array(ab, (dv ? dvByteOffset : taByteOffset).call(v), (dv ? dvByteLength : taByteLength).call(v));
+  }
+  if (isDetached(v)) return new Uint8Array(0);
+  return new Uint8Array(v);
+}
+
 /** The bytes a view of any type covers: Node's bindings count offsets and lengths in bytes. */
 export function bytes(view: ArrayBufferView): Uint8Array {
   return view instanceof Uint8Array ? view : new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
@@ -242,7 +292,6 @@ export function createBufferBinding(): Binding {
     b.set(bytes.subarray(0, n), offset);
     return n;
   };
-  let detachKey: unknown;
   return {
     kMaxLength: 2 ** 53 - 1,
     kStringMaxLength: (1 << 29) - 24,
@@ -291,14 +340,16 @@ export function createBufferBinding(): Binding {
       return base64(latin1Encode(input), B64, true);
     },
     setBufferPrototype() {},
-    setDetachKey(_obj: unknown, key: unknown) {
-      detachKey = key;
-      void detachKey;
+    setDetachKey(obj: unknown, key: unknown) {
+      markNonDetachable(obj, key);
     },
     createUnsafeArrayBuffer: (size: number) => new ArrayBuffer(size),
     arrayBufferAlignedOffset: (_ab: ArrayBuffer, _alignment: number) => 0,
     byteLengthUtf8,
-    stringLengthUtf8: byteLengthUtf8,
+    stringLengthUtf8(v: ArrayBufferView | ArrayBuffer | SharedArrayBuffer): number {
+      const b = safeBytes(v);
+      return utf8.decode(b.buffer instanceof SharedArrayBuffer ? new Uint8Array(b) : b).length;
+    },
     asciiSlice: slice(ASCII),
     base64Slice: slice(BASE64),
     base64urlSlice: slice(BASE64URL),
@@ -329,6 +380,9 @@ export function createBufferBinding(): Binding {
     },
     fill(buf: ArrayBufferView, value: unknown, offset: number, end: number, encoding?: string) {
       const b = view(buf);
+      if (offset < 0 || end < 0) {
+        throw Object.assign(new RangeError('The value of "end" is out of range.'), { code: 'ERR_OUT_OF_RANGE' });
+      }
       if (offset > end || end > b.length) return -2;
       let bytes: Uint8Array;
       if (typeof value === 'string') bytes = encodeString(value, encodingNumber(encoding));
@@ -354,16 +408,18 @@ export function createBufferBinding(): Binding {
     swap32: (buf: ArrayBufferView) => swap(view(buf), 4),
     swap64: (buf: ArrayBufferView) => swap(view(buf), 8),
     isUtf8(v: ArrayBufferView | ArrayBuffer) {
+      const b = safeBytes(v);
       try {
-        utf8Fatal.decode(ArrayBuffer.isView(v) ? view(v) : new Uint8Array(v));
+        utf8Fatal.decode(b.buffer instanceof SharedArrayBuffer ? new Uint8Array(b) : b);
         return true;
       } catch {
         return false;
       }
     },
     isAscii(v: ArrayBufferView | ArrayBuffer) {
-      const b = ArrayBuffer.isView(v) ? view(v) : new Uint8Array(v);
-      return b.every((x) => x < 0x80);
+      const b = safeBytes(v);
+      for (let i = 0; i < b.length; i++) if (b[i] >= 0x80) return false;
+      return true;
     },
     isLatin1: (s: string) => !/[^\u0000-ÿ]/.test(s),
   };
@@ -411,13 +467,12 @@ export function createStringDecoderBinding(): Binding {
       return 0;
     }
     if (enc === UCS2) {
-      let tail = bytes.length & 1;
-      const end = bytes.length - tail;
-      if (end >= 2) {
-        const unit = bytes[end - 2] | (bytes[end - 1] << 8);
-        if (unit >= 0xd800 && unit <= 0xdbff) tail += 2;
+      if (bytes.length & 1) return 1;
+      if (bytes.length >= 2) {
+        const unit = bytes[bytes.length - 2] | (bytes[bytes.length - 1] << 8);
+        if (unit >= 0xd800 && unit <= 0xdbff) return 2;
       }
-      return tail;
+      return 0;
     }
     if (enc === BASE64 || enc === BASE64URL) return bytes.length % 3;
     return 0;
@@ -438,6 +493,12 @@ export function createStringDecoderBinding(): Binding {
         return decodeComplete(bytes, enc);
       }
       const buffered = state[kBufferedBytes];
+      if (enc === UCS2 && buffered > 0 && bytes.length < state[kMissingBytes]) {
+        state.set(bytes, kIncompleteCharactersStart + buffered);
+        state[kBufferedBytes] = buffered + bytes.length;
+        state[kMissingBytes] -= bytes.length;
+        return '';
+      }
       if (buffered > 0) {
         const joined = new Uint8Array(buffered + bytes.length);
         joined.set(state.subarray(kIncompleteCharactersStart, kIncompleteCharactersStart + buffered));
@@ -448,7 +509,7 @@ export function createStringDecoderBinding(): Binding {
       const keep = bytes.subarray(bytes.length - tail);
       state.set(keep, kIncompleteCharactersStart);
       state[kBufferedBytes] = tail;
-      state[kMissingBytes] = tail > 0 ? charLength(keep[0], enc === BUFFER ? UTF8 : enc) - tail : 0;
+      state[kMissingBytes] = tail > 0 ? (enc === UCS2 ? (tail === 2 ? 2 : 1) : charLength(keep[0], enc === BUFFER ? UTF8 : enc) - tail) : 0;
       return decodeComplete(bytes.subarray(0, bytes.length - tail), enc);
     },
     flush(state: Uint8Array): string {

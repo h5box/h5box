@@ -29,6 +29,8 @@ type BlobPart = Uint8Array | FilePart;
 
 const partLength = (p: BlobPart): number => (p instanceof Uint8Array ? p.byteLength : p.end - p.start);
 
+const HostURL = URL;
+
 export function createBlobBinding(rt: Runtime): Binding {
   const { sys } = rt;
 
@@ -151,8 +153,11 @@ export function createBlobBinding(rt: Runtime): Binding {
       urls.set(id, [handle, length, type]);
     },
     getDataObject: (id: string) => urls.get(id),
-    revokeObjectURL(id: string) {
-      urls.delete(id);
+    revokeObjectURL(url: string) {
+      try {
+        const u = new HostURL(url);
+        if (u.protocol === 'blob:' && u.pathname.startsWith('nodedata:')) urls.delete(u.pathname.slice(9));
+      } catch {}
     },
     concat(buffers: (ArrayBuffer | ArrayBufferView)[]): ArrayBuffer {
       const views = buffers.map((b) => (ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : new Uint8Array(b)));

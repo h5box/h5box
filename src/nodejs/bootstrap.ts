@@ -9,6 +9,7 @@ import { hostSkew } from '../shared/channel.ts';
 import { K } from '../shared/kcalls.ts';
 import { utf8Decode, utf8Encode } from './bindings/buffer.ts';
 import { createVersions, installIntrospection, sourceLineAt, untrackUserPromises } from './bindings/core.ts';
+import { markNonDetachable } from './bindings/buffer.ts';
 import { createBindings } from './bindings/index.ts';
 import { loadingWasmAddon } from './bindings/addons.ts';
 import { imageStandins, runtimeDataDir } from './bindings/modules.ts';
@@ -276,6 +277,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     },
     markUntransferable(obj) {
       untransferables.add(obj);
+      markNonDetachable(obj);
     },
     exit(code) {
       if (!thread) {
