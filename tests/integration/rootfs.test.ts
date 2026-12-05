@@ -392,6 +392,60 @@ describe('an image of some programs (docs/images.md)', () => {
     assert.doesNotMatch(warn, /foot-data\.tar\.gz/);
   });
 
+  it('combined office packages link *-cli to the desktop binary and alias *-cli in programs; legacy packages keep standalone *-cli', async () => {
+    const shared = {
+      'bash.wasm': 'b',
+      'foot-data.tar.gz': { 'etc/fonts/fonts.conf': 'base' },
+      'fonts-noto-sans-sc.tar.gz': { 'usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf': 'sc' },
+      'fonts-office.tar.gz': { 'etc/fonts/conf.d/65-office-fonts.conf': 'aliases' },
+      'wordcraft.wasm': 'w',
+      'wordcraft.desktop': '[Desktop Entry]\nType=Application\nName=Documents\nExec=wordcraft %F\n',
+      'gridcraft.wasm': 'g',
+      'gridcraft.desktop': '[Desktop Entry]\nType=Application\nName=Spreadsheets\nExec=gridcraft %F\n',
+    };
+    const combined = dir(shared);
+    const legacy = dir({ ...shared, 'wordcraft-cli.wasm': 'wc', 'gridcraft-cli.wasm': 'gc' });
+    const inspect = async (appsDir: string, programs?: string[]) => {
+      const warnings: string[] = [];
+      const entries = await rootfsEntries({ appsDir, programs, onWarning: (w) => warnings.push(w) });
+      return { byPath: new Map(entries.map((e) => [e.path, e])), warnings };
+    };
+
+    // Combined package: still NAMED_ONLY by default.
+    const def = await inspect(combined);
+    for (const p of ['/usr/bin/wordcraft', '/usr/bin/wordcraft-cli', '/usr/bin/gridcraft', '/usr/bin/gridcraft-cli']) {
+      assert.equal(def.byPath.has(p), false, p);
+    }
+
+    // Naming either desktop or *-cli installs the desktop binary + symlink + desktop entry + fonts.
+    for (const [app, cli] of [['wordcraft', 'wordcraft-cli'], ['gridcraft', 'gridcraft-cli']]) {
+      for (const req of [[app], [cli], [app, cli]]) {
+        const res = await inspect(combined, ['bash', ...req]);
+        assert.deepEqual(res.warnings, []);
+        const bin = res.byPath.get(`/usr/bin/${app}`);
+        assert.ok(bin && bin.type !== 'symlink', `${app} for ${req.join(',')}`);
+        assert.deepEqual(res.byPath.get(`/usr/bin/${cli}`), { path: `/usr/bin/${cli}`, type: 'symlink', target: app });
+        assert.ok(res.byPath.has(`/usr/share/applications/${app}.desktop`));
+        assert.ok(res.byPath.has('/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf'));
+        assert.ok(res.byPath.has('/etc/fonts/conf.d/65-office-fonts.conf'));
+      }
+    }
+
+    // Legacy package (has standalone *-cli.wasm): desktop alone does NOT add a broken *-cli symlink; *-cli installs the standalone file.
+    for (const [app, cli] of [['wordcraft', 'wordcraft-cli'], ['gridcraft', 'gridcraft-cli']]) {
+      const desktopOnly = await inspect(legacy, ['bash', app]);
+      assert.ok(desktopOnly.byPath.has(`/usr/bin/${app}`));
+      assert.equal(desktopOnly.byPath.has(`/usr/bin/${cli}`), false, `legacy ${app} must not symlink ${cli}`);
+      const cliOnly = await inspect(legacy, ['bash', cli]);
+      const cliEntry = cliOnly.byPath.get(`/usr/bin/${cli}`);
+      assert.ok(cliEntry && cliEntry.type !== 'symlink', `legacy ${cli} must be a regular file`);
+      assert.equal(cliOnly.byPath.has(`/usr/bin/${app}`), false);
+    }
+
+    // Missing both desktop and *-cli still fails cleanly.
+    await assert.rejects(rootfsEntries({ appsDir: dir({ 'bash.wasm': 'b' }), programs: ['bash', 'wordcraft-cli'] }), /no wordcraft-cli/);
+  });
+
   it('display demos and clipboard commands: only when named (NAMED_ONLY)', async () => {
     const programs = [
       'lvgl-demo', 'gles2-demo', 'gles3-check', 'es2gears', 'sdl3-gl-demo', 'raylib-demo', 'imgui-demo', 'wgpu-triangle',

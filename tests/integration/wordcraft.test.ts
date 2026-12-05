@@ -7,7 +7,7 @@ import {
   DOCUMENT_PATH, LATEX_HEADER, LATEX_PATH, NO_WORDCRAFT_GPU, SOURCE_PATH, SOURCE_TEXT, WORDCRAFT, WORDCRAFT_CLI, WORDCRAFT_ENV,
 } from './wordcraft-cases.ts';
 
-it('wordcraft-cli converts UTF-8 text to DOCX and reads back both lines, and exports LaTeX naming Documents', { skip: !hasApp(WORDCRAFT_CLI) && 'demo/apps has no wordcraft-cli.wasm' }, async () => {
+it('wordcraft-cli converts UTF-8 text to DOCX and reads back both lines, and exports LaTeX naming Documents', { skip: !hasApp(WORDCRAFT) && !hasApp(WORDCRAFT_CLI) && 'demo/apps has no wordcraft.wasm' }, async () => {
   const { box } = bootH5Box();
   try {
     await box.mountImage(await cachedRootfsImage({ label: WORDCRAFT_CLI, appsDir: APPS_DIR, programs: [WORDCRAFT_CLI], fontCache: false }));

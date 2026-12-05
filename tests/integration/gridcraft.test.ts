@@ -19,7 +19,7 @@ import {
 
 it(
   'gridcraft-cli generates a sample workbook, exports CSV and PDF, checks formulas and round-trips UTF-8 XLSX',
-  { skip: !hasApp(GRIDCRAFT_CLI) && 'demo/apps has no gridcraft-cli.wasm' },
+  { skip: !hasApp(GRIDCRAFT) && !hasApp(GRIDCRAFT_CLI) && 'demo/apps has no gridcraft.wasm' },
   async () => {
     const { box } = bootH5Box();
     try {

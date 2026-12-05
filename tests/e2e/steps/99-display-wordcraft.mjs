@@ -357,7 +357,7 @@ async function checkEguiInterop(p, assert, wordWindow, expected) {
 export default async function ({ page, step, skip, assert, root, browserName }) {
   const appsDir = path.join(root, 'demo/apps');
   const have = (file) => fs.existsSync(path.join(appsDir, file));
-  if (!have('wordcraft.wasm') || !have('wordcraft-cli.wasm')) return skip('WordCraft', 'demo/apps needs wordcraft and wordcraft-cli');
+  if (!have('wordcraft.wasm')) return skip('WordCraft', 'demo/apps needs wordcraft.wasm');
   const programs = [WORDCRAFT, WORDCRAFT_CLI, EGUI, ...CLIPBOARD_TOOLS];
   const missing = ['wordcraft.desktop', ...[EGUI, ...CLIPBOARD_TOOLS].map((app) => app + '.wasm')].filter((file) => !have(file));
   assert.deepEqual(missing, [], 'the WordCraft program package includes its desktop entry and the clipboard clients');
@@ -455,6 +455,155 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           await context.close();
         }
       });
+
+      for (const frame of [false, true]) {
+        await step('WordCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on ' + (frame ? 'a frame' : 'the page'), async () => {
+          const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, deviceScaleFactor: 1, locale: 'zh-CN' });
+          try {
+            const p = await context.newPage();
+            await p.goto(pages.pageAt());
+            await p.evaluate(async ({ image, frameUrl }) => {
+              const { boot } = await import('/dist/h5box.js');
+              const container = document.createElement('div');
+              container.style.cssText = 'position:fixed; inset:0';
+              document.body.append(container);
+              window.box = await boot({
+                rootfs: new URL('/' + image, frameUrl ?? location.href).href,
+                ...(frameUrl && { frame: { url: frameUrl, parent: container } }),
+              });
+              window.ctlPortals = [];
+              window.box.onPortal((info) => window.ctlPortals.push(info));
+              await window.box.enablePortals(frameUrl ? {} : { serviceWorkerUrl: '/dist/portal.sw.js' });
+              await window.box.display.enable({ width: innerWidth, height: innerHeight });
+              await window.box.display.attach(container, { desktop: { lang: 'zh-CN' } });
+            }, { image, frameUrl: frame ? frameUrl : null });
+            try {
+              const doc1 = '/tmp/ctl-one.docx';
+              const doc2 = '/tmp/ctl-two.docx';
+              for (const [doc, text] of [[doc1, 'First doc line.'], [doc2, 'Second doc line.']]) {
+                const mk = await runCli(p, [
+                  'run',
+                  '--cmd', 'format.font=' + JSON.stringify({ name: DOCUMENT_FONT }),
+                  '--cmd', 'text.insert=' + JSON.stringify({ text }),
+                  '--save', doc,
+                ]);
+                assert.equal(mk.exitCode, 0, JSON.stringify(mk));
+              }
+
+              const launchDoc = (file) => p.evaluate(
+                ([file, env]) => window.box.display.launch('wordcraft.desktop', { files: [file], env: { LANG: env.LANG } }),
+                [file, WORDCRAFT_ENV],
+              );
+              const waitPainted = (pid, expectedTitle) => waitFor(() => p.evaluate(async ([pid, expectedTitle]) => {
+                const wins = await window.box.display.windows();
+                const w = wins.find((x) => x.pid === pid && x.title === expectedTitle);
+                if (!w) return { titles: wins.map((x) => [x.pid, x.title]), colors: 0 };
+                const sock = `/run/user/0/wordcraft/control-${pid}.sock`;
+                if (!(await window.box.exists(sock))) return { window: w, sock: false, colors: 0 };
+                const png = await window.box.display.screenshot({ window: w.id });
+                if (!png?.length) return { window: w, sock: true, colors: 0 };
+                const bitmap = await createImageBitmap(new Blob([png], { type: 'image/png' }));
+                const canvas = new OffscreenCanvas(100, 100);
+                const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                ctx.drawImage(bitmap, 0, 0, 100, 100);
+                bitmap.close();
+                const { data } = ctx.getImageData(0, 0, 100, 100);
+                const colors = new Set();
+                for (let i = 0; i < data.length; i += 4) if (data[i + 3] === 255) colors.add((data[i] << 16) | (data[i + 1] << 8) | data[i + 2]);
+                return { window: w, sock: true, colors: colors.size };
+              }, [pid, expectedTitle]), (r) => r.sock && r.colors > 8, `WordCraft ${expectedTitle} ready`, 60000, 150).then((r) => r.window);
+
+              const ctl = (args) => p.evaluate(
+                ([args, env]) => window.box.exec(['/usr/bin/wordcraft', 'ctl', ...args], { env, timeoutMs: 30000 }),
+                [args, WORDCRAFT_ENV],
+              );
+
+              const pid1 = await launchDoc(doc1);
+              const w1 = await waitPainted(pid1, 'ctl-one - 文档');
+              const beforePng = await p.evaluate(async (id) => Array.from(await window.box.display.screenshot({ window: id })), w1.id);
+
+              const rEnd = await ctl(['engine.execute', JSON.stringify({ command: 'caret.docEnd', params: {} })]);
+              assert.equal(rEnd.exitCode, 0, JSON.stringify(rEnd));
+              assert.equal(JSON.parse(rEnd.stdout).ok, true, rEnd.stdout);
+              const marker = 'Ctl edit one 中文';
+              const rIns = await ctl(['engine.execute', JSON.stringify({ command: 'text.insert', params: { text: `\n${marker}`, paragraphs: true } })]);
+              assert.equal(rIns.exitCode, 0, JSON.stringify(rIns));
+              assert.equal(JSON.parse(rIns.stdout).ok, true, rIns.stdout);
+
+              const rInspect1 = await ctl(['document.inspect', '{"text":true}']);
+              assert.equal(rInspect1.exitCode, 0, JSON.stringify(rInspect1));
+              assert.ok(rInspect1.stdout.includes(marker), rInspect1.stdout);
+
+              await waitFor(() => p.evaluate(async ([id, before]) => {
+                const after = await window.box.display.screenshot({ window: id });
+                if (!after?.length) return 0;
+                const decode = async (bytes) => {
+                  const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+                  const c = new OffscreenCanvas(bmp.width, bmp.height);
+                  const ctx = c.getContext('2d');
+                  ctx.drawImage(bmp, 0, 0);
+                  bmp.close();
+                  return ctx.getImageData(0, 0, c.width, c.height).data;
+                };
+                const a = await decode(new Uint8Array(before));
+                const b = await decode(after);
+                let diff = 0;
+                const n = Math.min(a.length, b.length);
+                for (let i = 0; i < n; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) diff++;
+                return diff;
+              }, [w1.id, beforePng]), (diff) => diff > 0, 'WordCraft window pixels change after ctl edit', 15000, 150);
+
+              // Launch a second Documents window and verify --list and --pid targeting.
+              const pid2 = await launchDoc(doc2);
+              await waitPainted(pid2, 'ctl-two - 文档');
+              const listed = await ctl(['--list']);
+              assert.equal(listed.exitCode, 0, JSON.stringify(listed));
+              const items = listed.stdout.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+              const entry1 = items.find((x) => x.pid === pid1);
+              const entry2 = items.find((x) => x.pid === pid2);
+              assert.ok(entry1 && JSON.stringify(entry1.documents).includes('ctl-one'), listed.stdout);
+              assert.ok(entry2 && JSON.stringify(entry2.documents).includes('ctl-two'), listed.stdout);
+
+              for (const [pid, tag] of [[pid1, 'ONLY_IN_DOC_ONE'], [pid2, 'ONLY_IN_DOC_TWO']]) {
+                const r1 = await ctl(['--pid', String(pid), 'engine.execute', JSON.stringify({ command: 'caret.docEnd', params: {} })]);
+                assert.equal(r1.exitCode, 0, JSON.stringify(r1));
+                const r2 = await ctl(['--pid', String(pid), 'engine.execute', JSON.stringify({ command: 'text.insert', params: { text: ` ${tag}` } })]);
+                assert.equal(r2.exitCode, 0, JSON.stringify(r2));
+              }
+              const check1 = await ctl(['--pid', String(pid1), 'document.inspect', '{"text":true}']);
+              const check2 = await ctl(['--pid', String(pid2), 'document.inspect', '{"text":true}']);
+              assert.equal(check1.exitCode, 0, JSON.stringify(check1));
+              assert.equal(check2.exitCode, 0, JSON.stringify(check2));
+              assert.ok(check1.stdout.includes('ONLY_IN_DOC_ONE') && !check1.stdout.includes('ONLY_IN_DOC_TWO'), check1.stdout);
+              assert.ok(check2.stdout.includes('ONLY_IN_DOC_TWO') && !check2.stdout.includes('ONLY_IN_DOC_ONE'), check2.stdout);
+
+              // No TCP ports opened, and onPortal never fired.
+              const net = await p.evaluate(async () => {
+                const read = async (f) => (await window.box.exists(f)) ? new TextDecoder().decode(await window.box.readFile(f)).trim().split('\n').slice(1).filter(Boolean) : [];
+                return { portals: window.ctlPortals, tcp: await read('/proc/net/tcp'), tcp6: await read('/proc/net/tcp6') };
+              });
+              assert.deepEqual(net.portals, [], 'onPortal must not fire for Unix control sockets');
+              assert.deepEqual(net.tcp, [], '/proc/net/tcp must stay empty');
+              assert.deepEqual(net.tcp6, [], '/proc/net/tcp6 must stay empty');
+
+              for (const pid of [pid1, pid2]) {
+                const quit = await ctl(['--pid', String(pid), 'app.quit', '{"force":true}']);
+                assert.equal(quit.exitCode, 0, JSON.stringify(quit));
+              }
+              await waitFor(() => p.evaluate(async ([p1, p2]) => {
+                const procs = await window.box.processes();
+                const s1 = await window.box.exists(`/run/user/0/wordcraft/control-${p1}.sock`);
+                const s2 = await window.box.exists(`/run/user/0/wordcraft/control-${p2}.sock`);
+                return { alive: procs.some((x) => x.pid === p1 || x.pid === p2), s1, s2 };
+              }, [pid1, pid2]), (s) => !s.alive && !s.s1 && !s.s2, 'both WordCraft instances exit and remove sockets', 30000, 150);
+            } finally {
+              await p.evaluate(() => window.box.shutdown());
+            }
+          } finally {
+            await context.close();
+          }
+        });
+      }
     }
   } finally {
     await extraFirefox?.close();

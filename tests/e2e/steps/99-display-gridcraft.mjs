@@ -290,7 +290,7 @@ async function checkBuiltInFileDialog(p, w, assert) {
 export default async function ({ page, step, skip, assert, root, browserName }) {
   const appsDir = path.join(root, 'demo/apps');
   const have = (file) => fs.existsSync(path.join(appsDir, file));
-  if (!have('gridcraft.wasm') || !have('gridcraft-cli.wasm')) return skip('GridCraft', 'demo/apps needs gridcraft and gridcraft-cli');
+  if (!have('gridcraft.wasm')) return skip('GridCraft', 'demo/apps needs gridcraft.wasm');
   const programs = [GRIDCRAFT, GRIDCRAFT_CLI, ...CLIPBOARD_TOOLS];
   const missing = ['gridcraft.desktop', ...CLIPBOARD_TOOLS.map((app) => `${app}.wasm`)].filter((file) => !have(file));
   assert.deepEqual(missing, [], 'the GridCraft program package includes its desktop entry and the clipboard clients');
@@ -378,6 +378,145 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           await context.close();
         }
       });
+
+      for (const frame of [false, true]) {
+        await step('GridCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on ' + (frame ? 'a frame' : 'the page'), async () => {
+          const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, deviceScaleFactor: 1, locale: 'zh-CN' });
+          try {
+            const p = await context.newPage();
+            await p.goto(pages.pageAt());
+            await p.evaluate(async ({ image, frameUrl }) => {
+              const { boot } = await import('/dist/h5box.js');
+              const container = document.createElement('div');
+              container.style.cssText = 'position:fixed; inset:0';
+              document.body.append(container);
+              window.box = await boot({
+                rootfs: new URL('/' + image, frameUrl ?? location.href).href,
+                ...(frameUrl && { frame: { url: frameUrl, parent: container } }),
+              });
+              window.ctlPortals = [];
+              window.box.onPortal((info) => window.ctlPortals.push(info));
+              await window.box.enablePortals(frameUrl ? {} : { serviceWorkerUrl: '/dist/portal.sw.js' });
+              await window.box.display.enable({ width: innerWidth, height: innerHeight });
+              await window.box.display.attach(container, { desktop: { lang: 'zh-CN' } });
+            }, { image, frameUrl: frame ? frameUrl : null });
+            try {
+              const wb1 = '/tmp/ctl-one.xlsx';
+              const wb2 = '/tmp/ctl-two.xlsx';
+              for (const [wb, text] of [[wb1, 'SheetOne'], [wb2, 'SheetTwo']]) {
+                const mk = await runCli(p, ['run', '--cmd', `cell.set=${JSON.stringify({ cell: 'A1', input: text })}`, '--out', wb]);
+                assert.equal(mk.exitCode, 0, JSON.stringify(mk));
+              }
+
+              const launchWb = (file) => p.evaluate(
+                ([file, env]) => window.box.display.launch('gridcraft.desktop', { files: [file], env: { LANG: env.LANG } }),
+                [file, GRIDCRAFT_ENV],
+              );
+              const waitPainted = (pid, expectedTitle) => waitFor(() => p.evaluate(async ([pid, expectedTitle]) => {
+                const wins = await window.box.display.windows();
+                const w = wins.find((x) => x.pid === pid && x.title === expectedTitle);
+                if (!w) return { titles: wins.map((x) => [x.pid, x.title]), colors: 0 };
+                const sock = `/run/user/0/gridcraft/control-${pid}.sock`;
+                if (!(await window.box.exists(sock))) return { window: w, sock: false, colors: 0 };
+                const png = await window.box.display.screenshot({ window: w.id });
+                if (!png?.length) return { window: w, sock: true, colors: 0 };
+                const bitmap = await createImageBitmap(new Blob([png], { type: 'image/png' }));
+                const canvas = new OffscreenCanvas(100, 100);
+                const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                ctx.drawImage(bitmap, 0, 0, 100, 100);
+                bitmap.close();
+                const { data } = ctx.getImageData(0, 0, 100, 100);
+                const colors = new Set();
+                for (let i = 0; i < data.length; i += 4) if (data[i + 3] === 255) colors.add((data[i] << 16) | (data[i + 1] << 8) | data[i + 2]);
+                return { window: w, sock: true, colors: colors.size };
+              }, [pid, expectedTitle]), (r) => r.sock && r.colors > 8, `GridCraft ${expectedTitle} ready`, 60000, 150).then((r) => r.window);
+
+              const ctl = (args) => p.evaluate(
+                ([args, env]) => window.box.exec(['/usr/bin/gridcraft', 'ctl', ...args], { env, timeoutMs: 30000 }),
+                [args, GRIDCRAFT_ENV],
+              );
+
+              const pid1 = await launchWb(wb1);
+              const w1 = await waitPainted(pid1, 'ctl-one.xlsx');
+              const beforePng = await p.evaluate(async (id) => Array.from(await window.box.display.screenshot({ window: id })), w1.id);
+
+              const marker = 'CtlCellOne 中文';
+              const rSet = await ctl(['engine.execute', JSON.stringify({ command: 'cell.set', params: { cell: 'C2', input: marker } })]);
+              assert.equal(rSet.exitCode, 0, JSON.stringify(rSet));
+              assert.equal(JSON.parse(rSet.stdout).ok, true, rSet.stdout);
+
+              const rGet = await ctl(['cell.get', '{"cell":"C2"}']);
+              assert.equal(rGet.exitCode, 0, JSON.stringify(rGet));
+              assert.ok(rGet.stdout.includes(marker), rGet.stdout);
+
+              await waitFor(() => p.evaluate(async ([id, before]) => {
+                const after = await window.box.display.screenshot({ window: id });
+                if (!after?.length) return 0;
+                const decode = async (bytes) => {
+                  const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+                  const c = new OffscreenCanvas(bmp.width, bmp.height);
+                  const ctx = c.getContext('2d');
+                  ctx.drawImage(bmp, 0, 0);
+                  bmp.close();
+                  return ctx.getImageData(0, 0, c.width, c.height).data;
+                };
+                const a = await decode(new Uint8Array(before));
+                const b = await decode(after);
+                let diff = 0;
+                const n = Math.min(a.length, b.length);
+                for (let i = 0; i < n; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) diff++;
+                return diff;
+              }, [w1.id, beforePng]), (diff) => diff > 0, 'GridCraft window pixels change after ctl edit', 15000, 150);
+
+              // Launch a second Spreadsheets window and verify --list and --pid targeting.
+              const pid2 = await launchWb(wb2);
+              await waitPainted(pid2, 'ctl-two.xlsx');
+              const listed = await ctl(['--list']);
+              assert.equal(listed.exitCode, 0, JSON.stringify(listed));
+              const items = listed.stdout.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+              const entry1 = items.find((x) => x.pid === pid1);
+              const entry2 = items.find((x) => x.pid === pid2);
+              assert.ok(entry1 && JSON.stringify(entry1.documents).includes('ctl-one'), listed.stdout);
+              assert.ok(entry2 && JSON.stringify(entry2.documents).includes('ctl-two'), listed.stdout);
+
+              for (const [pid, tag] of [[pid1, 'ONLY_SHEET_ONE'], [pid2, 'ONLY_SHEET_TWO']]) {
+                const r = await ctl(['--pid', String(pid), 'engine.execute', JSON.stringify({ command: 'cell.set', params: { cell: 'D1', input: tag } })]);
+                assert.equal(r.exitCode, 0, JSON.stringify(r));
+              }
+              const check1 = await ctl(['--pid', String(pid1), 'cell.get', '{"cell":"D1"}']);
+              const check2 = await ctl(['--pid', String(pid2), 'cell.get', '{"cell":"D1"}']);
+              assert.equal(check1.exitCode, 0, JSON.stringify(check1));
+              assert.equal(check2.exitCode, 0, JSON.stringify(check2));
+              assert.ok(check1.stdout.includes('ONLY_SHEET_ONE') && !check1.stdout.includes('ONLY_SHEET_TWO'), check1.stdout);
+              assert.ok(check2.stdout.includes('ONLY_SHEET_TWO') && !check2.stdout.includes('ONLY_SHEET_ONE'), check2.stdout);
+
+              // No TCP ports opened, and onPortal never fired.
+              const net = await p.evaluate(async () => {
+                const read = async (f) => (await window.box.exists(f)) ? new TextDecoder().decode(await window.box.readFile(f)).trim().split('\n').slice(1).filter(Boolean) : [];
+                return { portals: window.ctlPortals, tcp: await read('/proc/net/tcp'), tcp6: await read('/proc/net/tcp6') };
+              });
+              assert.deepEqual(net.portals, [], 'onPortal must not fire for Unix control sockets');
+              assert.deepEqual(net.tcp, [], '/proc/net/tcp must stay empty');
+              assert.deepEqual(net.tcp6, [], '/proc/net/tcp6 must stay empty');
+
+              for (const pid of [pid1, pid2]) {
+                const quit = await ctl(['--pid', String(pid), 'app.quit']);
+                assert.equal(quit.exitCode, 0, JSON.stringify(quit));
+              }
+              await waitFor(() => p.evaluate(async ([p1, p2]) => {
+                const procs = await window.box.processes();
+                const s1 = await window.box.exists(`/run/user/0/gridcraft/control-${p1}.sock`);
+                const s2 = await window.box.exists(`/run/user/0/gridcraft/control-${p2}.sock`);
+                return { alive: procs.some((x) => x.pid === p1 || x.pid === p2), s1, s2 };
+              }, [pid1, pid2]), (s) => !s.alive && !s.s1 && !s.s2, 'both GridCraft instances exit and remove sockets', 30000, 150);
+            } finally {
+              await p.evaluate(() => window.box.shutdown());
+            }
+          } finally {
+            await context.close();
+          }
+        });
+      }
     }
   } finally {
     await extraFirefox?.close();

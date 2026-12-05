@@ -80,9 +80,20 @@ export const NAMED_ONLY = new Set([
   'wgpu-rs-triangle-webgpu.wasm', 'wgpu-rs-triangle-both.wasm', 'wgpu-rs-compute.wasm',
   'egui-glow-demo.wasm', 'egui-wgpu-demo.wasm', 'egui-webgpu-demo.wasm', 'egui-webgpu-gl-demo.wasm',
   'fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz', 'wl-copy.wasm', 'wl-paste.wasm',
+  // Standalone *-cli.wasm entries remain for older program packages that ship them separately.
   'wordcraft.wasm', 'wordcraft-cli.wasm',
   'gridcraft.wasm', 'gridcraft-cli.wasm',
 ]);
+
+/**
+ * Combined desktop binaries that also serve their `*-cli` name by argv[0] (docs/craft-onebin.md).
+ * When an apps directory has `<app>.wasm` without `<cli>.wasm`, `--programs <cli>` selects `<app>.wasm`
+ * and the image installs `/usr/bin/<cli>` as a symlink to `<app>`.
+ */
+export const CLI_ALIASES = {
+  'wordcraft-cli': 'wordcraft',
+  'gridcraft-cli': 'gridcraft',
+};
 
 /** Files without which a part of a program does not work: the image has the program all the same. */
 export const WANTS = {
@@ -122,6 +133,9 @@ export function appFiles(appsDir, programs) {
   let files = new Map([...all].filter(([f]) => !NAMED_ONLY.has(f)));
   if (programs) {
     const byName = new Map([...all.keys()].map((f) => [programName(f), f]));
+    for (const [cli, app] of Object.entries(CLI_ALIASES)) {
+      if (!byName.has(cli) && byName.has(app)) byName.set(cli, byName.get(app));
+    }
     const unknown = programs.filter((name) => !byName.has(name));
     if (unknown.length) {
       throw new Error(`no ${unknown.join(', ')} in ${appsDir ?? '(no apps directory)'}; it has: ${[...byName.keys()].sort().join(' ') || 'nothing'}`);
@@ -378,6 +392,11 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
     if (name === 'busybox') addLink('/usr/bin/busybox', '/bin/busybox');
     else addHostFile(`/usr/bin/${name}`, host, 0o755);
     entries.push(...desktopEntries(appsDir, name));
+  }
+  for (const [cli, app] of Object.entries(CLI_ALIASES)) {
+    if (apps.has(app) && !apps.has(cli) && !(appsDir && fs.existsSync(path.join(appsDir, `${cli}.wasm`)))) {
+      addLink(`/usr/bin/${cli}`, app);
+    }
   }
   if (bash) {
     addLink('/bin/bash', '/usr/bin/bash');
