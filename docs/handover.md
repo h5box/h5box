@@ -170,6 +170,9 @@ v0.8.0 这一轮的备查：
   两个都 `docker start <名>`，再 `./replace.sh --verify`、`./preview.sh --check`。Windows 上给手机的 8080 转发指向本机回环，不用动。
   要主动重启：先 `docker stop` 在跑的容器（那次连别人在跑的两个也先停后起、照原样恢复），Windows 主机上 `wsl --shutdown` 再
   `wsl -d ubuntu -- true`（要 Windows 主机的授权；连接器经另一台中继机，不经过 WSL）。用户自己从 Windows 起的任务要用户重开。
+- **Windows 本身重启之后**（12-05 19:43 那次）：WSL 登录后自己起来，但 IP Helper（`iphlpsvc`，管 portproxy）比 ZeroTier 网卡先起，
+  ZeroTier 地址上的转发（连工作站的 2222 也在内）都没绑上，工作站连不上；用户同意后在主机上 `Restart-Service iphlpsvc` 一次才恢复
+  （用户定不改成延迟启动，下次重启照样要先问再重启这个服务）。以太网地址由 DHCP 换了一个，以太网上的两条转发随之失效，用户定先不管手机访问。
 - **演示站的令牌在容器的环境变量里**：不读、不打印、不看 `docker logs`；看容器只用同目录的 `redact.mjs` 打码；日志里的 `ws://` 地址一律打码。
 
 ## 7. 发版
