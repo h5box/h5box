@@ -36,6 +36,8 @@ const taByteLength = Object.getOwnPropertyDescriptor(TypedArrayProto, 'byteLengt
 const dvBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get!;
 const dvByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get!;
 const dvByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get!;
+const abByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')!.get!;
+const sabByteLength = typeof SharedArrayBuffer === 'function' ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get : undefined;
 const abDetached = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached')?.get;
 const nonDetachable = new WeakSet<ArrayBuffer>();
 let detachHooked = false;
@@ -77,6 +79,28 @@ export function safeBytes(v: ArrayBufferView | ArrayBuffer | SharedArrayBuffer):
   }
   if (isDetached(v)) return new Uint8Array(0);
   return new Uint8Array(v);
+}
+
+/** Species- and getter-safe copy of `u` into a fresh Uint8Array. */
+export function copyBytes(u: Uint8Array): Uint8Array {
+  const out = new Uint8Array(taByteLength.call(u));
+  out.set(u);
+  return out;
+}
+
+/** Species- and getter-safe subarray of `u` sharing its backing buffer. */
+export function subBytes(u: Uint8Array, start: number, len: number): Uint8Array {
+  return new Uint8Array(taBuffer.call(u), taByteOffset.call(u) + start, len);
+}
+
+/** An ArrayBuffer covering exactly `u` (zero-copy when `u` already owns the whole ArrayBuffer). */
+export function ownArrayBuffer(u: Uint8Array): ArrayBuffer {
+  const buf: ArrayBufferLike = taBuffer.call(u);
+  const len: number = taByteLength.call(u);
+  const off: number = taByteOffset.call(u);
+  const bufLen: number = buf instanceof ArrayBuffer ? abByteLength.call(buf) : sabByteLength ? sabByteLength.call(buf) : buf.byteLength;
+  if (off === 0 && len === bufLen && buf instanceof ArrayBuffer) return buf;
+  return taBuffer.call(copyBytes(u)) as ArrayBuffer;
 }
 
 /** The bytes a view of any type covers: Node's bindings count offsets and lengths in bytes. */

@@ -811,12 +811,13 @@ export function createAsyncWrapBinding(rt: Runtime): Binding {
   const collected = new FinalizationRegistry<{ asyncId: number; destroyed?: { destroyed: boolean } }>(({ asyncId, destroyed }) => {
     if (!destroyed?.destroyed) binding.queueDestroyAsyncId(asyncId);
   });
+  let stackCap = 32;
   const binding: Binding = {
     constants,
     Providers: PROVIDER,
     async_hook_fields: asyncHookFields,
     async_id_fields: asyncIdFields,
-    async_ids_stack: new Float64Array(32),
+    async_ids_stack: new Float64Array(stackCap),
     execution_async_resources: [],
     setupHooks(h: AnyObject) {
       hooks = h;
@@ -845,8 +846,9 @@ export function createAsyncWrapBinding(rt: Runtime): Binding {
     },
     pushAsyncContext(asyncId: number, triggerAsyncId: number, resource: unknown) {
       const offset = asyncHookFields[constants.kStackLength];
-      if (offset * 2 >= binding.async_ids_stack.length) {
-        const grown = new Float64Array(binding.async_ids_stack.length * 2);
+      if (offset * 2 >= stackCap) {
+        stackCap *= 2;
+        const grown = new Float64Array(stackCap);
         grown.set(binding.async_ids_stack);
         binding.async_ids_stack = grown;
       }
