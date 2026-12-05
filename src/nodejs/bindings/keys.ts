@@ -9,6 +9,7 @@ import { md5, sha1 } from '@noble/hashes/legacy';
 import { pbkdf2 } from '@noble/hashes/pbkdf2';
 import { sha256, sha384, sha512 } from '@noble/hashes/sha2';
 import type { Runtime } from '../runtime.ts';
+import { haveNative } from '../lib.ts';
 import { decodeBytes, encodeString } from './buffer.ts';
 import * as D from './der.ts';
 import { PSA, mbedtls, strerror } from './mbedtls.ts';
@@ -519,7 +520,7 @@ export function fromJwk(jwk: Record<string, unknown>, isPublic: boolean | null, 
       if (rawD.length === 0 || dStripped.length > curve.size || dVal === 0n || dVal >= curve.n) throw jwkError();
       const d = pad(dStripped, curve.size);
       const key = new AsymKey('ec', true, { curve, d });
-      if (rt) {
+      if (rt && haveNative()) {
         const derived = key.point(rt);
         if (derived.length !== pub.length || !derived.every((v, i) => v === pub[i])) throw jwkError();
       }
