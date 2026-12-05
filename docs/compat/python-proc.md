@@ -79,12 +79,12 @@ python3 -m test -j2 --timeout 600 --junit-xml /out/mp_<m>.xml test_multiprocessi
 
 每类修复单独提交，均附带回归测试（[tests/integration/python-proc.test.ts](../../tests/integration/python-proc.test.ts)）并与原生 Linux 核对语义：
 
-| 序号 | 提交说明 | 涉及文件 | 救回测试 | `pack-dist` 字节变化 |
+| 序号 | 提交说明 | 涉及文件 | 救回测试 | `pack-dist` 字节变化（相对 `8e319470`） |
 | ---: | --- | --- | --- | ---: |
-| 1 | `feat:支持 ITIMER_VIRTUAL 与 ITIMER_PROF 间隔定时器` | `src/kernel/task.ts`、`src/kernel/sys/signal.ts`、`src/kernel/acct.ts`、`tests/integration/python-proc.test.ts` | **+2**（`test_signal.ItimerTest.{test_itimer_virtual,test_itimer_prof}`，`test_signal` 全过） | `+645 B` |
-| 2 | `feat:/proc/<pid>/status 输出 SigPnd/ShdPnd/SigBlk/SigIgn/SigCgt 信号掩码` | `src/kernel/fs/procfs.ts`、`tests/integration/python-proc.test.ts` | **+1**（`test_subprocess.POSIXProcessTestCase.test_restore_signals`，跳过 → 通过） | `+406 B` |
+| 1 | `feat:支持 ITIMER_VIRTUAL 与 ITIMER_PROF 间隔定时器` | `src/kernel/task.ts`、`src/kernel/sys/signal.ts`、`src/kernel/acct.ts`、`tests/integration/python-proc.test.ts` | **+2**（`test_signal.ItimerTest.{test_itimer_virtual,test_itimer_prof}`，`test_signal` 全过） | `+685 B`（`2,111,994 → 2,112,679`） |
+| 2 | `feat:/proc/<pid>/status 输出 SigPnd/ShdPnd/SigBlk/SigIgn/SigCgt 信号掩码` | `src/kernel/fs/procfs.ts`、`tests/integration/python-proc.test.ts` | **+1**（`test_subprocess.POSIXProcessTestCase.test_restore_signals`，跳过 → 通过） | `+352 B`（`2,112,679 → 2,113,031`） |
 
-> **共享内核文件变动提示**：未新增 `kcalls.ts` 编号；仅触及 `src/kernel/task.ts`、`src/kernel/sys/signal.ts`、`src/kernel/acct.ts`、`src/kernel/fs/procfs.ts`，均为局部增量改动，未修改系统调用热路径。两项合计压缩发布包体积仅增 **+1,051 B**（`dist/h5box.js`、`dist/agent.js`、`dist/process.worker.js`、`dist/lite.worker.js` 均为 0 字节变化）。
+> **共享内核文件变动提示**：未新增 `kcalls.ts` 编号；仅触及 `src/kernel/task.ts`、`src/kernel/sys/signal.ts`、`src/kernel/acct.ts`、`src/kernel/fs/procfs.ts`，均为局部增量改动，未修改系统调用热路径。两项合计压缩发布包体积仅增 **+1,037 B**（`dist/h5box.js`、`dist/agent.js`、`dist/process.worker.js`、`dist/lite.worker.js` 均为 0 字节变化）。
 
 ---
 
