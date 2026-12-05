@@ -22,9 +22,9 @@
 
 | 提交 / 改动 | 改动路径 | 救回项 | `h5box-dist` 字节（前 → 后，差值） | `node.jsexe` |
 |---|---|---|---|---|
-| 1. 大普通文件分段续读 | `src/nodejs/bindings/fs.ts` | `sharp` `gain-map.js` 10/10 及所有 >1 MiB 单次 `fs.read`/`readSync`/`readv` | `2,111,306 → 2,111,304`（`-2` B） | `8,088 KiB`（+0） |
-| 2. 虚表省略隐藏参数内部标记 | `src/nodejs/bindings/sqlite.ts` | 配合 #3 救回 `better-sqlite3` 虚表 2 项 | `2,111,304 → 2,111,315`（`+11` B） | `8,088 KiB`（+0） |
-| 3. `better-sqlite3` v12 与虚表替身（共用文件单独提交） | `src/nodejs/standins.cjs` | `@prisma/adapter-better-sqlite3` 开箱安装与运行、`better-sqlite3@12.x`、`better-sqlite3` 测试 303 → 305 | `2,111,315 → 2,111,315`（`+0` B） | `8,088 KiB`（+0） |
+| 1. `385d822f` 大普通文件分段续读 | `src/nodejs/bindings/fs.ts` | `sharp` `gain-map.js` 10/10 及所有 >1 MiB 单次 `fs.read`/`readSync`/`readv` | `2,111,306 → 2,111,304`（`-2` B） | `8,088 KiB`（+0） |
+| 2. `3b564429` 虚表省略隐藏参数内部标记 | `src/nodejs/bindings/sqlite.ts` | 配合 #3 救回 `better-sqlite3` 虚表 2 项 | `2,111,304 → 2,111,315`（`+11` B） | `8,088 KiB`（+0） |
+| 3. `6f5f5dfa` `better-sqlite3` v12 与虚表替身（共用文件单独提交） | `src/nodejs/standins.cjs` | `@prisma/adapter-better-sqlite3` 开箱安装与运行、`better-sqlite3@12.x`、`better-sqlite3` 测试 303 → 305 | `2,111,315 → 2,111,315`（`+0` B） | `8,088 KiB`（+0） |
 
 注：上述三文件均不进浏览器 `dist/`，字节微小差异属 tar/gzip 抖动。
 
@@ -46,7 +46,15 @@
 - `node --test --test-concurrency=1 tests/integration/nodejs-sqlite.test.ts tests/integration/nodejs-addons.test.ts`：**17/17 通过，0 失败**（`vite-tailwind` 组因未拉该夹具跳过）
 - 盒内 `sharp@0.35.6` 全套 59 文件（空载复测）：`files 57/59, tests pass=1833 fail=3 skip=7, time=116.1s`（原生 wasm `92.7s`，1.25×；原生 x64 `41.8s`，2.78×）
 - 盒内 `better-sqlite3@13.2.0` 全套测试：`tests=358 passes=305 failures=56 pending=0`（4.97 s；原生 5.49 s，0.91×）
-- `w11-regress/regress.sh` 容器回归：待 rebase 到最新 `main` 后执行并补记结果。
+- `w11-regress/regress.sh` 容器回归（基于 `win/main` `4ea2e6d8`、提交 `52a52c05`，按改动计划 `typecheck,unit,integration,e2e:chromium,e2e:firefox`）：
+  - 主跑 `results/w62-npm-data-src-52a52c05-1205-073845`（655 s）：
+    - `typecheck`：**1/1 通过**（1.6 s）
+    - `unit`：**94/94 通过**（7.5 s）
+    - `integration`（102 文件，含新增 `tests/integration/nodejs-data.test.ts` 全部 7 项 27 s）：**1501/1501 通过、0 失败、3 跳过**（580 s）
+    - `e2e:firefox`：**465/465 通过、0 失败、57 跳过**（394 s）
+    - `e2e:chromium`：**526 通过、1 失败、2 跳过**（598 s）—— 唯一失败为 `99-display-pywebview.mjs: pywebview desktop app end-to-end (cross-site frame mode)`（`Error: frame: window closed: timed out (last=false)`）
+  - 单文件复跑 `results/w62-npm-data-src-52a52c05-1205-075334`（`e2e:chromium`，仅 `99-display-pywebview.mjs`，50 s）：**仍败**（6 过 1 败 33 跳，报错堆栈完全一致）。核对同日未改动 `main` 基线跑批（`results/w58-main-714cafa-1205-043035`、`results/w48-defbff3-1205-061253`），均在同一用例与完全相同的堆栈失败，确认为 `main` 既有问题、与本分支改动无关。
+- 工作站留存日志：`~/h5box-toolchain/w62-npm-data/logs/`（基线与复测原始日志 `01-bsq-all.log`、`bsq-box.json`、`base-{pglite,drizzle,prisma,prisma7,pglite-prisma}.log`、`sharp-{box,box-postfix,native,native-wasm}.log`、`verify-fix2-3.log`、`run-postfix-verify.log`），其余临时目录、`node_modules`、构建产物与 `w11-regress/upload/w62-npm-data-*` 已在收尾时清理。
 
 ## 交回的 C 侧与大改不做清单（摘要，详表见 `docs/compat/npm-data.md`）
 
