@@ -2,7 +2,7 @@
 
 > 分支：`task/compat-node-data`，基线提交：`f3c4712c`
 > 范围：`stream`、`zlib`、`crypto`、`webcrypto`、`buffer`、`string-decoder`、`blob`（`test/parallel`，默认参数 2 路、30 s、1 GiB，宿主 Node v22.23.5）
-> 阶段状态：按模块小修中（已完成批次 1–4；接下来做 crypto 密钥格式/EC 点压缩/X.509 与结构化克隆评估）
+> 阶段状态：按模块小修中（已完成批次 1–5；接下来评估 KeyObject/CryptoKey/X509 结构化克隆与跨线程传递）
 
 ## 初始产物大小（基线 `f3c4712c`）
 
@@ -63,6 +63,7 @@
 | 2 | `b3094dab` | `zlib`（冻结 `constants` 与 `Z_MAX_CHUNK=Infinity`、修复多成员 gzip 死循环与跨块魔数/`rejectGarbageAfterEnd`、Bad dictionary、`params()`、写入中/未完成帧 `reset()`、真实槽边界校验）；补充 `nodejs-zlib.test.ts` | +12（zlib 65→77，可执行用例 100%） | `4,190,413` → `4,190,413` (+0 B) | `8,283,873` → `8,286,787` (+2,914 B) |
 | 3 | `5a821da0` | `crypto` 哈希/XOF/HMAC/cSHAKE（`Hash.copy` 终结后报 `ERR_OSSL_EVP_FINAL_ERROR`、XOF 无 `outputLength` 复制回落默认长度、非 XOF 拒绝不匹配 `outputLength`、`dss1` 别名、WebCrypto `HashJob` cSHAKE 位长折算）；新增 `nodejs-crypto.test.ts` | +5（crypto +3、webcrypto +2） | `4,190,413` → `4,190,315` (-98 B，gzip 抖动，dist 源码无改动) | `8,286,787` → `8,287,486` (+699 B) |
 | 4 | `f493ee32` | `crypto` 作业与边界（PBKDF2/HKDF/Scrypt/EC/Named/AES 构造同步校验、异步 `ondone` 首参 `undefined`、`ctsMode`/`xtsStandard` 与短 GCM 标签拒绝、`SecretKeyGenJob` 位长、`KeyObject`/`CryptoKey` 品牌校验、`Mac` 不支持报错、`safeBytes`/`copyBytes`/`ownArrayBuffer`/`subBytes` 规避 detached/属性遮蔽/`Symbol.species`、WebCrypto 结果遮蔽继承 `then`、`async_wrap` 栈容量防原型污染、异步 `CryptoJob` 接 `async_hooks`/`domain`）；补充 `nodejs-crypto.test.ts` | +20（crypto +14、webcrypto +6；另 1 条 `cipheriv-cbc-cts` 由 fail 转为 skip） | `4,190,315` → `4,190,417` (+102 B，gzip 抖动，dist 源码无改动) | `8,287,486` → `8,289,930` (+2,444 B) |
+| 5 | `83c60584` | `crypto` 密钥格式与 RSA-PSS（补导 `RSA_PKCS1_PSS_PADDING`/`OPENSSL_EC_*` 修复 WebCrypto RSA-PSS 静默回落 PKCS#1 v1.5、RSA-PSS 默认 `saltLength`/上下限/禁加密与 PKCS1、EC 压缩/混合点解压与 `ECDH('secp256k1')`、SEC1 私钥范围、EC/RSA/OKP JWK 与 raw 类型校验、PKCS#1 公钥不定长 BER 与尾数据、X.509 跳过非字符串名称）；补充 `nodejs-crypto.test.ts` | +10（crypto +8、webcrypto +2） | `4,190,417` → `4,190,401` (-16 B，gzip 抖动，dist 源码无改动) | `8,289,930` → `8,294,943` (+5,013 B) |
 
 注：`stream` 剩余 2 条候选（`test-stream-compose.js`、`test-stream-pipeline.js`）经核查分别涉及 `host.ts` 微任务/未处理拒绝转发时序与 HTTP/回环客户端请求头冲刷时序（跨 `net` 层），均归入“大改/跨层不做”。
 
