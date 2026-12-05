@@ -681,11 +681,16 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
         assert.equal(out, '');
       } else {
         assert.equal(proc.state, 'running', 'SIGTERM waits until the call is over');
-        const w = await t.exec(['sh', '-c', `echo > ${fifo}`]);
-        assert.equal(w.code, 0, w.stderr);
-        assert.equal(await k.waitExit(proc), sig, 'then it takes the caller');
-        for (let i = 0; i < 400 && !out.includes('fds='); i++) await sleep(10);
-        assert.equal(fields(out).fds, '0,1,2,3,4,5', 'and the child was started');
+        // A writer comes, and writes nothing: the child, which reads nothing, may have exited before it would.
+        const writer = await k.openFifo(k.vfs.resolveInode(k.hostCtx, k.vfs.root, fifo, true, null), A.O_WRONLY | A.O_NONBLOCK, null);
+        try {
+          assert.equal(await k.waitExit(proc), sig, 'then it takes the caller');
+          for (let i = 0; i < 400 && !out.includes('fds='); i++) await sleep(10);
+          assert.equal(fields(out).fds, '0,1,2,3,4,5', 'and the child was started');
+        } finally {
+          writer.ref();
+          writer.unref();
+        }
         await heldAsBefore(before);
       }
     }
