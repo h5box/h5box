@@ -15,7 +15,7 @@ import binaryen from 'binaryen';
 import { injectRestarts } from '../../src/kernel/fs/extfs.ts';
 import { mount, run, unmount, type RunResult } from '../../src/node/index.ts';
 import type { Process } from '../../src/kernel/task.ts';
-import { Pipe, type PipeEnd } from '../../src/kernel/pipe.ts';
+import { Pipe, PipeEnd } from '../../src/kernel/pipe.ts';
 import * as A from '../../src/shared/abi.ts';
 import { E } from '../../src/shared/errno.ts';
 import { K } from '../../src/shared/kcalls.ts';
@@ -152,6 +152,7 @@ class Parent {
   ]);
   private readonly steps: string[] = [];
   private readonly later: string[] = [];
+  private readonly last: string[] = [];
 
   /** A call of `name` (an import of module wali, every argument an i32: a number or an expression). */
   call(name: string, ...args: (number | string)[]): string {
@@ -178,6 +179,12 @@ class Parent {
     return this;
   }
 
+  /** Code run as the program exits, whether the call failed or not. */
+  atExit(code: string): this {
+    this.last.push(code);
+    return this;
+  }
+
   build(s: Spawn): Uint8Array {
     const d = this.d;
     const path = d.str(s.path);
@@ -187,7 +194,7 @@ class Parent {
     const attr = typeof s.attr === 'number' ? s.attr : s.attr ? spawnattr(d, s.attr) : 0;
     const search = s.search === undefined ? 0 : d.str(s.search);
     const imports = [...this.imports].map(([name, n]) => `(import "wali" "${name}" (func $${name}${n ? ` (param${' i32'.repeat(n)})` : ''} (result i64)))`);
-    const exit = (code: string): string => `(drop (call $SYS_exit_group ${code}))`;
+    const exit = (code: string): string => `${this.last.join('\n')} (drop (call $SYS_exit_group ${code}))`;
     return wat(`(module
       ${imports.join('\n')}
       (import "env" "memory" (memory ${PARENT_PAGES} 32768 shared))
@@ -342,6 +349,23 @@ function ttyProbe(): Uint8Array {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** A standard input that a read waits on (a writer holds it) until `go` puts a byte in and lets it go. */
+function waitingStdin(): { pipe: Pipe; go: () => void } {
+  const pipe = new Pipe(4096);
+  const writer = new PipeEnd(pipe, A.O_WRONLY, () => {});
+  let gone = false;
+  return {
+    pipe,
+    go: () => {
+      if (gone) return;
+      gone = true;
+      pipe.put(new Uint8Array([1]));
+      writer.ref();
+      writer.unref();
+    },
+  };
+}
+
 describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
   let t: TestKernel;
   let n = 0;
@@ -375,6 +399,14 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
   const heldAsBefore = async (before: number[]): Promise<void> => {
     for (let i = 0; i < 200 && held().join() !== before.join(); i++) await sleep(10);
     assert.deepEqual(held(), before, 'tasks, processes and reservations as before');
+  };
+  /** Until the process waits in a read (of its standard input). */
+  const reading = async (proc: Process): Promise<void> => {
+    const task = t.kernel.tasks.get(proc.pid)!;
+    for (let i = 0; task.call !== K.read || task.waiter === null; i++) {
+      assert.ok(i < 2000 && proc.state === 'running', 'it never waited in a read');
+      await sleep(5);
+    }
   };
   const install = (p: Parent, s: Spawn): string => {
     const path = `/tmp/ps-parent-${n++}`;
@@ -515,6 +547,16 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
     const f = ran(await spawn(p, { path: '/tmp/probe', attr }));
     assert.equal(`${f.grp} ${f.sess}`, 'parent parent');
     failed(await spawn(new Parent(), { path: '/tmp/probe', attr: { flags: SETPGROUP, pgrp: 99999 } }), E.PERM, 'a group that is not there');
+    // A group of another session (a process the test starts leads one of its own).
+    const stdin = waitingStdin();
+    const other = await t.kernel.spawn({ path: install(new Parent().ok('SYS_read', 0, 0x800, 1), { path: '/tmp/probe' }), argv: ['other'], env: [], stdinPipe: stdin.pipe });
+    try {
+      await reading(other);
+      failed(await spawn(new Parent(), { path: '/tmp/probe', attr: { flags: SETPGROUP, pgrp: other.pgid } }), E.PERM, "another session's group");
+    } finally {
+      stdin.go();
+      await t.kernel.waitExit(other);
+    }
     failed(await spawn(new Parent(), { path: '/tmp/probe', attr: { flags: SETPGROUP, pgrp: -5 } }), E.INVAL, 'a negative group');
     failed(await spawn(new Parent(), { path: '/tmp/probe', attr: { flags: SETSID | SETPGROUP, pgrp: 0 } }), E.PERM, 'setpgid of a session leader');
   });
@@ -595,6 +637,33 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
     failed(await spawn(rlimit(new Parent(), A.RLIMIT_NOFILE, 8n), { path: '/tmp/probe', actions: [['dup2', 1, 8]] }), E.BADF, 'dup2 at RLIMIT_NOFILE');
   });
 
+  it("the child's copy of the descriptors goes however the call ends: an action, the program, a limit, or the child's exit", async () => {
+    // The parent holds a pipe's write end (4), copied for the child; once the call is over and the parent waits on
+    // its standard input, its own descriptor is the only one that holds the end.
+    const k = t.kernel;
+    const parentBytes = PARENT_PAGES * 65536;
+    const cases: [string, Spawn, { tasks?: number; memoryBytes?: number } | undefined, number][] = [
+      ['an action fails', { path: '/tmp/probe', actions: [['open', 5, '/tmp/ps/missing', A.O_RDONLY, 0]] }, undefined, 200 + E.NOENT],
+      ['no program', { path: '/tmp/ps/none' }, undefined, 200 + E.NOENT],
+      ["the command's tasks", { path: '/tmp/probe' }, { tasks: 1 }, 200 + E.AGAIN],
+      ["the command's memory", { path: '/tmp/probe' }, { memoryBytes: parentBytes + 65536 }, 200 + E.NOMEM],
+      ['the child ran', { path: '/tmp/probe' }, undefined, 0],
+    ];
+    for (const [what, s, limits, code] of cases) {
+      const p = new Parent().ok('SYS_pipe2', 0x900, 0);
+      p.atExit(`(drop ${p.call('SYS_read', 0, 0x908, 1)})`);
+      const stdin = waitingStdin();
+      const proc = await k.spawn({ path: install(p, s), argv: ['parent'], env: [], stdinPipe: stdin.pipe, limits });
+      try {
+        await reading(proc);
+        assert.equal(proc.fds.get(4).refs, 1, what);
+      } finally {
+        stdin.go();
+      }
+      assert.equal((await k.waitExit(proc)) >> 8, code, what);
+    }
+  });
+
   it('more file actions than the kernel takes are ENOMEM before any is done', async () => {
     const actions: Action[] = [['open', 3, '/tmp/ps/many', A.O_WRONLY | A.O_CREAT, 0o644], ...Array.from({ length: 4096 }, (): Action => ['close', 40])];
     failed(await spawn(new Parent(), { path: '/tmp/probe', actions }), E.NOMEM);
@@ -641,12 +710,13 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
     for (const command of [false, true]) {
       const p = new Parent().ok('SYS_read', 0, 0x800, 1); // until the test has set things up
       const path = install(p, { path: '/tmp/probe', actions: [['open', 3, `/tmp/ps/granted-${command}`, A.O_WRONLY | A.O_CREAT, 0o644]] });
-      const stdin = new Pipe(4096);
-      const proc = await k.spawn({ path, argv: ['parent'], env: [], stdinPipe: stdin, limits: {} });
+      const stdin = waitingStdin();
+      const proc = await k.spawn({ path, argv: ['parent'], env: [], stdinPipe: stdin.pipe, limits: {} });
+      await reading(proc);
       if (command) k.limits.startCommand(proc, {}, []);
       sb.grants = new Set([proc.group!]);
       try {
-        stdin.put(new Uint8Array([1]));
+        stdin.go();
         assert.equal((await k.waitExit(proc)) >> 8, command ? 200 + E.ROFS : 0, `a command running: ${command}`);
       } finally {
         sb.grants = null;
