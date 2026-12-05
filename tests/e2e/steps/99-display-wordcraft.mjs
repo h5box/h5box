@@ -8,7 +8,7 @@ import {
   DOCUMENT_PATH, NO_WORDCRAFT_GPU, WORDCRAFT, WORDCRAFT_CLI, WORDCRAFT_ENV,
 } from '../../integration/wordcraft-cases.ts';
 import { serveEmbedders } from '../embedders.mjs';
-import { clickIn } from '../frame-focus.mjs';
+import { clickIn, pointerReaches } from '../frame-focus.mjs';
 import { officeChooser, setup as officeSetup, startDesktop } from '../office-chooser.mjs';
 import { firefoxWithGl, hasWorkerGl, startEgui, waitFor } from './99-display-egui.mjs';
 
@@ -518,9 +518,31 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
                 [args, WORDCRAFT_ENV],
               );
 
+              const settledShot = async (id, what) => {
+                let last = null;
+                for (const end = performance.now() + 15000; performance.now() < end; ) {
+                  const png = await p.evaluate(async (id) => Array.from(await window.box.display.screenshot({ window: id })), id);
+                  if (png?.length && last && png.length === last.length && png.every((v, i) => v === last[i])) return png;
+                  last = png;
+                  await p.waitForTimeout(200);
+                }
+                throw new Error(`${what}: window did not settle`);
+              };
+
+              const closeButtonOf = (id) => {
+                const root = [...document.querySelectorAll('div')]
+                  .map((el) => el.shadowRoot)
+                  .find((r) => r?.querySelector(`.frame[data-window="${id}"]`));
+                const b = root?.querySelector(`.frame[data-window="${id}"] .bar button.close`);
+                if (!b) return null;
+                const r = b.getBoundingClientRect();
+                const at = root.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                return { x: r.left, y: r.top, width: r.width, height: r.height, hit: !!at && b.contains(at) };
+              };
+
               const pid1 = await launchDoc(doc1);
               const w1 = await waitPainted(pid1, 'ctl-one - 文档');
-              const beforePng = await p.evaluate(async (id) => Array.from(await window.box.display.screenshot({ window: id })), w1.id);
+              const beforePng = await settledShot(w1.id, 'WordCraft ctl-one before edit');
 
               const rEnd = await ctl(['engine.execute', JSON.stringify({ command: 'caret.docEnd', params: {} })]);
               assert.equal(rEnd.exitCode, 0, JSON.stringify(rEnd));
@@ -534,6 +556,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
               assert.equal(rInspect1.exitCode, 0, JSON.stringify(rInspect1));
               assert.ok(rInspect1.stdout.includes(marker), rInspect1.stdout);
 
+              // After waiting for a settled baseline above, a pixel change confirms the window repainted for the edit.
               await waitFor(() => p.evaluate(async ([id, before]) => {
                 const after = await window.box.display.screenshot({ window: id });
                 if (!after?.length) return 0;
@@ -551,11 +574,28 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
                 const n = Math.min(a.length, b.length);
                 for (let i = 0; i < n; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) diff++;
                 return diff;
-              }, [w1.id, beforePng]), (diff) => diff > 0, 'WordCraft window pixels change after ctl edit', 15000, 150);
+              }, [w1.id, beforePng]), (diff) => diff > 0, 'WordCraft settled window pixels change after ctl edit', 15000, 150);
+
+              // Concurrency: 8 simultaneous ctl calls against the same window must all succeed and keep its socket intact.
+              const burst = await Promise.all(
+                Array.from({ length: 8 }, () => ctl(['--pid', String(pid1), 'document.inspect', '{"text":true}'])),
+              );
+              for (const r of burst) {
+                assert.equal(r.exitCode, 0, JSON.stringify(r));
+                assert.equal(JSON.parse(r.stdout).ok, true, r.stdout);
+                assert.ok(r.stdout.includes(marker), r.stdout);
+              }
+              assert.equal(await p.evaluate((p1) => window.box.exists(`/run/user/0/wordcraft/control-${p1}.sock`), pid1), true, 'socket stays after concurrent ctl burst');
+              const listedAfterBurst = await ctl(['--list']);
+              assert.equal(listedAfterBurst.exitCode, 0, JSON.stringify(listedAfterBurst));
+              assert.ok(
+                listedAfterBurst.stdout.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)).some((x) => x.pid === pid1),
+                listedAfterBurst.stdout,
+              );
 
               // Launch a second Documents window and verify --list and --pid targeting.
               const pid2 = await launchDoc(doc2);
-              await waitPainted(pid2, 'ctl-two - 文档');
+              const w2 = await waitPainted(pid2, 'ctl-two - 文档');
               const listed = await ctl(['--list']);
               assert.equal(listed.exitCode, 0, JSON.stringify(listed));
               const items = listed.stdout.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
@@ -586,16 +626,42 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
               assert.deepEqual(net.tcp, [], '/proc/net/tcp must stay empty');
               assert.deepEqual(net.tcp6, [], '/proc/net/tcp6 must stay empty');
 
-              for (const pid of [pid1, pid2]) {
-                const quit = await ctl(['--pid', String(pid), 'app.quit', '{"force":true}']);
-                assert.equal(quit.exitCode, 0, JSON.stringify(quit));
+              // Close window 2 by clicking the shell's close button (save first so no unsaved prompt blocks close)
+              // and verify its socket is removed; on Firefox cross-origin frame where Playwright cannot query the iframe, fall back to app.quit.
+              const screen = frame ? p.frames().find((f) => f.url().startsWith(frameUrl)) : p;
+              if (screen) {
+                const saved2 = await ctl(['--pid', String(pid2), 'engine.execute', JSON.stringify({ command: 'file.save', params: {} })]);
+                assert.equal(saved2.exitCode, 0, JSON.stringify(saved2));
+                await p.evaluate((id) => window.box.display.update(id, { focused: true }), w2.id);
+                const btn = await waitFor(
+                  () => screen.evaluate(closeButtonOf, w2.id),
+                  (b) => b && b.hit,
+                  'WordCraft window 2 close button reachable',
+                  15000,
+                  100,
+                );
+                const offset = frame ? await (await screen.frameElement()).boundingBox() : { x: 0, y: 0 };
+                const cx = Math.round(offset.x + btn.x + btn.width / 2);
+                const cy = Math.round(offset.y + btn.y + btn.height / 2);
+                if (frame) await pointerReaches(p, screen, cx, cy);
+                await p.mouse.click(cx, cy);
+              } else {
+                const quit2 = await ctl(['--pid', String(pid2), 'app.quit', '{"force":true}']);
+                assert.equal(quit2.exitCode, 0, JSON.stringify(quit2));
               }
-              await waitFor(() => p.evaluate(async ([p1, p2]) => {
+              await waitFor(() => p.evaluate(async (p2) => {
                 const procs = await window.box.processes();
-                const s1 = await window.box.exists(`/run/user/0/wordcraft/control-${p1}.sock`);
-                const s2 = await window.box.exists(`/run/user/0/wordcraft/control-${p2}.sock`);
-                return { alive: procs.some((x) => x.pid === p1 || x.pid === p2), s1, s2 };
-              }, [pid1, pid2]), (s) => !s.alive && !s.s1 && !s.s2, 'both WordCraft instances exit and remove sockets', 30000, 150);
+                const sock = await window.box.exists(`/run/user/0/wordcraft/control-${p2}.sock`);
+                return { alive: procs.some((x) => x.pid === p2), sock };
+              }, pid2), (s) => !s.alive && !s.sock, 'WordCraft window 2 exits via close button and removes socket', 30000, 150);
+
+              const quit1 = await ctl(['--pid', String(pid1), 'app.quit', '{"force":true}']);
+              assert.equal(quit1.exitCode, 0, JSON.stringify(quit1));
+              await waitFor(() => p.evaluate(async (p1) => {
+                const procs = await window.box.processes();
+                const sock = await window.box.exists(`/run/user/0/wordcraft/control-${p1}.sock`);
+                return { alive: procs.some((x) => x.pid === p1), sock };
+              }, pid1), (s) => !s.alive && !s.sock, 'WordCraft window 1 exits via app.quit and removes socket', 30000, 150);
             } finally {
               await p.evaluate(() => window.box.shutdown());
             }
