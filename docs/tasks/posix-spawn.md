@@ -1,12 +1,15 @@
 # 任务书：`posix_spawn` 不经 fork（接内核已有的 `spawn`）
 
-> 2026-12-05 写。分两段：第 1 段在云端做（内核、运行时与补丁的源码），第 2 段在工作站做（编 libc、重链、量数）。
+> 2026-12-05 写。分三段：第 1 段在云端做（内核、运行时与补丁的源码），第 2 段在工作站做（编 libc、重链、量数），
+> 第 3 段在工作站出镜像、重链、出包。
 > 共用的规矩见 [README.md](README.md)；这份任务要改内核与运行时，README“不许做”里内核那一条对它不适用。
 
 ## 用户定的（12-05）
 
 - 做，分两步：先原型量数，数字好再出新镜像、重链程序。这份任务书是“原型量数”这一步，**不出新的工具链镜像、不换程序包**。
 - 体积与性能优先；盒里盒外的边界不能松。
+- 第 2 段的数字出来后定“甲”：出新的 C 与 Rust 工具链镜像，重链只因起子进程才导入 fork 的程序，出新程序包，
+  三段一起合入（第 3 段）。
 
 ## 背景（主会话核过的）
 
@@ -58,6 +61,41 @@
 3. 起子进程本身：同一个程序里 fork+exec 与 `posix_spawn` 各起 200 次 `/bin/true` 的中位数，父进程写过 1 MB 与 100 MB 两种。
 4. 给出“值不值得出新镜像、重链哪些程序”的数字表。
 
+## 第 3 段（工作站）：出镜像、重链、出包
+
+分支 `task/posix-spawn-3`，从主会话推上的合成提交开（第 1、2 段已合成一条、变基到 main；提交号在下发的话里）；工作站目录
+`~/h5box-toolchain/w66-posix-spawn-3/`。磁盘约剩 43 GB：每次大的构建前看 `df -h ~`，低于 15 GB 就停下提问；交付前清到只剩产物与日志。
+
+1. **C 镜像 `h5box-toolchain:sc3`**：用分支上的 `tools/toolchain/`，`H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:sc3
+   tools/toolchain/build-image.sh --cpuset-cpus 0-15`。核对：与 `sc2` 比 `/opt` 下逐个文件的 sha256，只应有 `libc.a` 不同（多出的逐个
+   写原因）；`llvm-nm` 看 `libc.a`，引用 `__syscall_SYS_fork` 的只剩 `_Fork.o`、`vfork.o`，`posix_spawn.o` 引用 `__h5box_spawn`；在 sc3
+   上照第 2 段的编法编 `tests/programs/musl/spawn.c`，与分支上的 `musl-spawn.wasm` 比（不同就照实写、换上新编的）。写下镜像 id 与大小。
+2. **Rust 镜像 `h5box-toolchain-rust:sc3`**：`docker build --cpuset-cpus 0-15 --build-arg BASE=h5box-toolchain:sc3
+   -t h5box-toolchain-rust:sc3 tools/toolchain/rust`。核对：与 `-rust:sc1` 比 `/opt` 下只应有 `libc.a`（及指向它的链接）与打了
+   `rust-std-wali-spawn.patch` 的 std 源文件不同，多出的逐个写原因。
+3. **重链 11 个程序**：分支上的 `tools/toolchain/build-*.sh`（Rust 的在 `rust/` 下）在新镜像上编，照脚本头上写的
+   `prepare-wasm.mjs … -O` 处理：`rg`、`fd`、`wl-paste`（`build-wl-clipboard.sh`）、`sqlite3`、`make`、`zip`（`build-infozip.sh`）、`sed`、
+   `patch`、`tput`（`build-ncurses.sh`）、`xz`、`pgrep`（`build-procps.sh`）。同一脚本带出的别的文件（`wl-copy`、`unzip`、`terminfo.tar.gz`、
+   `ps`、`free`、`uptime`）不换，只在报告里写与包里的相不相同。每个程序写下：
+   - 上游版本与包里那份相同（盒里 `--version` 一类的输出对得上；对不上就停下提问）；
+   - 导入表（`WebAssembly.Module.imports`）改前改后的差：没有 `wali.SYS_fork`，`prepare-wasm` 说 `no fork/setjmp imports`；其余增减逐条写；
+   - 链接产物、预处理后、`gzip -n -9` 的字节数与 sha256，预处理耗时，改前（包里的）与改后；
+   - 盒里走一遍起子进程的那条路，输出与改前的程序相同：`rg --pre`、`rg -z`、`fd -x`、`fd -X`、`sqlite3` 的 `.shell` 与 `.system`、
+     `make` 跑 recipe 与 `$(shell …)`、`zip -T`、`sed` 的 `e` 命令与 `s///e`、`patch` 打一份补丁、`tput init`、`tput reset`；
+     `xz` 压缩解压一回、`pgrep -l` 一回；`wl-paste` 在有显示的步骤里（回归的浏览器道）。
+   - 脚本头上“它 fork，所以过 Asyncify”一类的注释照新情况改。
+4. **新程序包 `w10/apps-sc3a-spawn.tgz`**：`apps-sc2d-onebin.tgz` 换上这 11 个文件，别的逐字节相同。打法照
+   `docs/third-party-programs.md`“候选包 `apps-sc2d-onebin.tgz`”：先同法重打底包、逐字节复现，再换文件、连打两次 `cmp` 相同；
+   旁边放 `.files.txt` 与 `.sha256`。不覆盖、不删 `w10/` 里已有的文件。
+5. **用新包的回归**：`w11-regress/regress.sh`，`H5BOX_APPS` 指新包，计划 `npm run regress -- --plan --json --since origin/main`
+   （含第 1、2 段的改动）。败的逐条拿 `apps-sc2d-onebin.tgz` 在同一棵树上重跑，分清是不是新包带来的。结果目录写进报告。
+6. **文档**（分支上改）：`docs/toolchain.md`“现在的镜像”换成 sc3（照 sc2 那段写：比上一版多什么、核对了什么，sc2 退为下一节）；
+   `docs/toolchain-rust.md` 里现在的镜像与“出镜像之后”“数字待量”几处照实改；`docs/third-party-programs.md` 加一节
+   “候选包 `apps-sc3a-spawn.tgz`”（照 `apps-sc2d-onebin` 那节：换下的文件表、编法、导入表、验证、回归）。`AGENTS.md`、`docs/handover.md`、
+   `docs/status.md`、`docs/testing.md` 不改（主会话合入时改）。
+
+第 3 段不做：不改 `src/`；补丁打不上、编不过就停下提问，不改两份补丁；不覆盖已有镜像与程序包；不换回归与预览站默认的包。
+
 ## 先读
 
 - `AGENTS.md`；`docs/architecture.md` 的 fork、信号、`spawn`（230）几节；`docs/process-start.md`。
@@ -68,7 +106,7 @@
 
 ## 不做
 
-- 不出新的工具链镜像，不重编程序包里的程序，不改 `tools/release/`、`.github/`。
+- 第 1、2 段：不出新的工具链镜像，不重编程序包里的程序。各段都不改 `tools/release/`、`.github/`。
 - 不改 fork、`vfork` 的行为；不动盒里 Node 的 `spawn` 语义。
 - 不为这件事加对外的接口与选项。
 
