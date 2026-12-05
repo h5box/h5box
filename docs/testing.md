@@ -541,6 +541,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 8cc291b（盒里浏览器的首个空白页在路上时不再另赋地址：只改 `src/browser/host.ts`；按 `affected` 的计划；工作站，`w58-8cc291b-1205-050207`，程序包 `apps-sc2b.tgz`，Chromium 153、Firefox 155） | 1.6 | 7.2：71/0 | 4.4：1/0 | 397：388/1 | 235：328/0 | — | — | 439 | 只有 `99-display-pywebview` 跨站 frame 一步关窗口超时（已知，同上一行）；上一行首跑偶发的 `playwright-cli` 一步过了 |
 | defbff3（发布件的 source map 不再内嵌源码：`scripts/build.mjs` 加 `sourcesContent: false`，`pack-dist.test.ts` 的上限收到 2.5 MiB；按 `affected` 的计划，两个浏览器全部步骤；工作站，`w48-defbff3-1205-061253`，程序包 `apps-sc2b.tgz`，Chromium 153、Firefox 155） | 1.8 | 8.7：71/0 | 4.4：1/0 | 560：526/1 | 363：465/0 | — | — | 617 | 只有 `99-display-pywebview` 跨站 frame 一步关窗口超时（已知，同上两行） |
 | eee39d9（浏览器图标换成三色环加蓝色圆心：只改 `src/display/desktop.ts` 里的一张 SVG；按 `affected` 的计划：单元 6 个文件、集成 1 个、两个浏览器各 25 个步骤文件；工作站，`w48-eee39d9-1205-064549`，程序包 `apps-sc2b.tgz`，Chromium 153、Firefox 155） | 1.5 | 7.2：166/0 | 4.2：1/0 | 226：165/1 | 126：144/0 | — | — | 262 | 只有 `99-display-pywebview` 跨站 frame 一步关窗口超时（已知，同上） |
+| 42db2d2（合入 npm web 一道与内核监听队列：前者 5 个提交、后者 6 个统一身份后重放到 main 的 4ea2e6d 上，门槛跑在只差一行文档的 f354686；按 `affected` 的计划：单元 14 个文件、集成 103 个、两个浏览器全部步骤；工作站，`w48-f354686-1205-081738`，程序包 `apps-sc2b.tgz`，Chromium 153、Firefox 155） | 1.5 | 16：363/0 | 539：1516/0 | 582：526/1 | 385：466/0 | — | — | 628 | 只有 `99-display-pywebview` 跨站 frame 一步关窗口超时（已知，同上） |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，

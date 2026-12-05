@@ -86,13 +86,12 @@ v0.8.0 这一轮的备查：
 
 - **wali-musl 的 `posix_spawn` 接内核已有的 `spawn`**（12-05 用户转来的外部建议；主会话核过：方向对、不是轻改）。
   **12-05 07:00 用户定：做。** 任务书 [tasks/posix-spawn.md](tasks/posix-spawn.md)：第 1 段（内核、运行时、补丁源码）交新开的云端对话，第 2 段（编、测、量）在工作站，见第 11 节。
+  第 1 段 08:07 交回（分支 `task/posix-spawn`：导入 `wali.SYS_h5box_spawn`，dist +3.6 KB，起进程不变慢），在独立审；**先不进主干**：
+  没有程序用到它之前只是多带 3.6 KB，等第 2 段的数字（rg、fd 去掉 Asyncify 的体积与速度）定了出新镜像，再一起合。
   现在 `posix_spawn` 走 fork（`wali-musl-posix-spawn-fork.patch`），程序导入 fork 就整个过 Asyncify；内核的 `spawn`（230）只给盒里的 Node 用。
   要做的：运行时给 Wasm 程序加入口；内核补 POSIX 的语义（继承没标 CLOEXEC 的描述符、信号屏蔽与被忽略的信号、按次序的文件动作）；
   Rust std 再打一个补丁（`Command` 退回 fork 的那条路也会链进来）；出新镜像、重链。现成的收益：rg、fd 不再过 Asyncify（现在因此大 25%），
   `system()`、`popen()` 快一点；直接调 `fork()` 的（bash、BusyBox、git、Python）不变。建议分两步：先原型量数，数字好再出镜像；
-- **内核的监听队列有两处与 Linux 不同**（12-05 审办公程序的补丁时发现；07:30 交新开的云端对话，分支 `task/listen-backlog`）：`listen()` 的 backlog 是负数时
-  被夹成 1（Linux 取上限；Rust std 的 `UnixListener::bind` 传的就是 -1）；队列满时 connect 立刻回 `ECONNREFUSED`
-  （Linux 上阻塞的连接是等，Unix 域非阻塞的回 `EAGAIN`）。`src/kernel/net/socket.ts` 的 `listen()` 与 `enqueue()`。
 - **下一批做什么**（v0.8.0 之后的方向）：用户 12-01 18:51 说不着急，没有定；能自己推的在第 2 节（当时在查的那一批 12-01 晚上做完了，之后没有另开新的批）。
 - **WebKit 里内核会停在建共享内存里，怎么办**（12-01 晚上报给用户，等答复，不急；第 2 节第 1 项）。可选的：
   甲、产品不动，只把 `99-display-shell-tasks` 这一步在 WebKit 里改成它起得来的规模、一个个起（记录道不再白等 300 秒），限制已写进已知限制；
@@ -243,9 +242,10 @@ v0.8.0 这一轮的备查：
   核对名字：放一个只答一句话的任务（名字不对时 `err.log` 列出可用的）。临时调大 `parallel` 放探针之前，先把排着的任务改名成
   `.task.hold`：探针一退出，排着的会顶上来（12-05 第四条兼容道因此提前起跑过一次，撤回后换编号重排）。
   要编 C/Rust 的重活同时最多放 2 个（吃多核的构建本来就排队，磁盘只剩约 50 GB）；兼容道只跑测试、一棵约 2 GB，不算在内，总数由 `parallel` 管。
-- **云端对话**（12-05 07:10 开，高档模型、思考强度次高一档）：[tasks/posix-spawn.md](tasks/posix-spawn.md) 的第 1 段，分支 `task/posix-spawn`，
-  报告与提问照 README 放在分支上。它是主会话开的子会话（标签 `posix-spawn`），做完不一定回信：隔两小时左右看一次分支与会话状态。
-  另一个（12-05 07:30 开，同档）：内核监听队列照 Linux（第 3 节那条），分支 `task/listen-backlog`，标签 `listen-backlog`。
+- **云端对话**（主会话开的子会话，高档模型、思考强度次高一档；做完不一定回信，隔两小时左右看一次分支与会话状态）：
+  posix_spawn 第 1 段（12-05 07:10 开，标签 `posix-spawn`）08:07 做完，分支 `task/posix-spawn`，高档模型的子代理以最高一档在审；
+  第 2 段 08:12 以 `20-posix-spawn-measure` 排进工作站队列（分支 `task/posix-spawn-2`，目录 `w65-posix-spawn/`）。
+  内核监听队列照 Linux（07:30 开，标签 `listen-backlog`）08:05 做完，审过，与 npm web 一道一起过门槛进了主干（`00bbd30`、`81a5a38`）。
 - **返工中**：`13-craft-onebin-product`（12-05 下发，06:48 交回）：办公程序合一做成正式功能，任务书 [tasks/craft-onebin-product.md](tasks/craft-onebin-product.md)
   （用户 12-05 05:38 定；控制通道按主会话的建议走按进程号的 Unix 套接字）。结果在分支 `task/craft-onebin-product` 与工作站 `w59-onebin/`；
   主会话把它的四个提交重放到主干之上（只在本地，没推），带候选包跑了门槛 `w48-54ba56e-1205-071415`：`99-display-appwin` 败
@@ -255,7 +255,10 @@ v0.8.0 这一轮的备查：
   断言太弱。12-05 07:21 以 `13b-craft-onebin-fix` 退回同一个对话（带用户定的模型），要求见那份任务文件。回来之后：重放到主干之上、
   带新包过门槛、进主干、换默认程序包（`regress.sh`、`preview.sh`）与演示站，删任务书与报告，开发分支对齐主干。
 - **在跑与排队的兼容道**（12-05 下发；用户定大改不做、体积与性能优先，规矩、目录与分支见 [tasks/README.md](tasks/README.md)“兼容道”）：
-  `15-compat-npm-web` 07:06 退出 0，交回在审：它改了盒里 Node 的定时器（`src/nodejs/loop.ts`），高档模型的子代理在独立审并实测；`14-compat-node-data`、`16-compat-npm-data` 在跑（默认模型）；
-  `18-compat-python-rest` 07:06 起、`19-compat-python-proc` 排着，这两条带用户定的模型（17 是提前起跑后撤回的那一次，换成 19）。
+  `15-compat-npm-web` 已进主干：子代理审出定时器的让出会从回调里漏出来（http2/TLS 走 JS 流时进程崩），改成只在 async id 栈为空时让出；
+  大批同刻到期的定时器每个多约 5 µs，**12-05 08:05 用户定：照这样合（甲）**，要与真 Node 一致的次序。
+  `14-compat-node-data` 07:33 交回：子代理审出三处必改（zlib 的 `params()` 离开 0 级后静默压坏、多成员 gzip 吞掉尾随垃圾、`isUtf8`
+  小调用慢 64%），交它照原型改，改完审、过门槛。`16-compat-npm-data` 08:27 交回：对方的编辑工具把几行注释的末字截掉了，交子代理恢复并审。
+  `18-compat-python-rest` 在收尾、`19-compat-python-proc` 在跑，这两条带用户定的模型（17 是提前起跑后撤回的那一次，换成 19）。
 - **12-05 交回的**：`07-craft-onebin`（03:56 起，04:58 退出 0，三段都做完、没有提问），审过、核过数字，原型合入 `a39e59d`，任务书与报告已删，分支 `task/craft-onebin` 留着备查。
   它是并行版脚本之前下发的（看 `inbox/`）；用户旧的终端窗口现在可以关了。并行版在用户另开的窗口里跑，此后的任务都放 `queue/`，编号接着 12 往下排。
