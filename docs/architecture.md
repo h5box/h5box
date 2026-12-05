@@ -1681,7 +1681,7 @@ Node 自己的测试（`run-node-tests.mjs --areas crypto,tls,https`，v26.13.1 
 |---|---|---|---|
 | rolldown、oxc、Tailwind 4 的 oxide | 有 napi-rs 的 `*-wasm32-wasi` 包，npm 自动选中，可用（Tailwind 4.3 的命令行与 `@tailwindcss/vite`） | 不用做 | — |
 | lightningcss | 没有 wasm32 平台包，有 lightningcss-wasm | 替身（已做） | — |
-| TypeScript 7 | Go 的原生二进制，没有 Wasm 版 | 替身跑 TypeScript 6.0（已做） | — |
+| TypeScript 7 | Go 的原生二进制；7.0 没有 Wasm 版，7.1（候选版 `7.1.1-rc`，2026-12-04）起另发实验性的官方 `wasip1` 构建 `@typescript/typescript-wasip1-wasm`（tarball 14.1 MB；`lib/tsc.wasm` 53.6 MB，gzip 后 13.4 MB；12-06 只看了包，没在 box 里跑） | 替身跑 TypeScript 6.0（已做）；改跑官方 Wasm 版（经 `node:wasi`）没试 | 未估 |
 | esbuild（Vite 5–7、tsx、tsup） | 没有 wasm32 的包，安装脚本与 JS API 识别平台时就抛错 | 替身（已做）：`npm install` 照常，命令行、JS API、tsx、tsup、Vite 5、6、7 的开发服务器与构建都可用 | — |
 | Rollup 4 的原生绑定（Vite 5–7、tsup） | `dist/native.js` 对不认识的平台直接抛错并建议 `@rollup/wasm-node` | 替身（已做） | — |
 | SWC（`@swc/core`）、sass-embedded，以及 oxc、`@node-rs/*`、`@napi-rs/image`、`@parcel/watcher` 等带原生插件的包 | 第十一波起由替身接管（SWC 接到同版本的 `@swc/wasm`，sass-embedded 换成 `sass`），见 [node-addons.md](node-addons.md) 的调研表与各包状态 | 替身（已做） | — |

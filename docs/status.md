@@ -228,7 +228,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 | Node.js | 有：JS 跑在浏览器自己的引擎上 | 实验性：Node 自己的 JS 库跑在浏览器引擎上，绑定实现在本内核之上；npm、https、worker_threads、Vite 8 与 create-vite 的模板、Next.js 16、http2（含 gRPC）、`node:sqlite` 可用，原生插件用 Wasm 版；与页面的隔离靠把 box 放进专用源的 iframe |
 | Shell 与工具 | bash、git、BusyBox、curl 等；4.0 加了 ripgrep、fd、OpenSSH | BusyBox、bash、git、curl、sqlite3、GNU 用户态（coreutils、grep、sed、findutils、gawk、tar、make 等）、jq、rsync、ssh、ripgrep、fd 自己编译并验证；另有 Lua / Vim |
 | 包管理器 | npm；4.0 起每个 Pod 内置 Rust 版 pnpm 12（发布说明称比 npm 快得多，没有锁文件时尤其明显；没给数字，也没说怎么编进去的） | npm、npx、pnpm 10/11/12、Yarn 1/4、Corepack，23 个主流程场景全过（[npm-pm.md](compat/npm-pm.md)）；pnpm 12 经 `@pnpm/wasm` 替身跑，比原生慢（workspace 一组 39.5 s，盒外原生 1.4 s）；编成盒里的原生程序在路线图上 |
-| Python / Rust / Go | Rust 已支持、Python 初步支持（2026-08）；Go 在 2026-04 的路线图上 | Python 已跑通（CPython 3.14）；Rust 程序在盒外用上游目标编（ripgrep、fd），盒内没有编译器；Go 未做 |
+| Python / Rust / Go | Rust 已支持、Python 初步支持（2026-08）；Go 未上线：2026-04 的路线图排在 2026-07，2026-08 改说年底前，4.0 的发布说明称在做 `GOARCH=wasm32` / `GOOS=linux` 的编译目标（不改源码的 Go 程序，带真多线程），没给日期 | Python 已跑通（CPython 3.14）；Rust 程序在盒外用上游目标编（ripgrep、fd），盒内没有编译器；Go 未做（Go 写的 esbuild 经它自己的 Wasm 版替身可用，TypeScript 7 由 TypeScript 6.0 的替身代跑） |
 | 给 AI agent 用 | （未对照） | `box.exec`、`h5box/agent` 的会话与文件工具，接 Claude、OpenAI、通用函数工具；页面发起的远程通道与 MCP；资源上限；快照与回滚；审计记录；嵌入方注册的宿主命令 |
 | 许可与源码 | 按其文档：Community Licence 可免费使用（含商用与生产；4.0 起不要账号与 API 密钥、不计量、不收遥测），自托管与再分发需 Enterprise Licence | Apache-2.0，源码全部在本仓库 |
 
