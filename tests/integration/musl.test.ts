@@ -44,21 +44,11 @@ describe('a program linked against wali-musl', () => {
   });
   // --- ffmpeg (end) ---
 
-  it('children of fork, vfork and posix_spawn that abort die of SIGABRT and leave the parent alone (as on Linux)', async () => {
+  it('fork, vfork and posix_spawn (file actions, signals, groups, errors, system, popen) print what Linux prints', async () => {
     // posix_spawnp finds the program itself on PATH by argv[0].
-    const r = await t.exec(['musl-spawn'], { env: { PATH: '/bin:/usr/bin' } });
-    assert.equal(r.code, 0, r.stderr);
-    assert.equal(
-      r.stdout,
-      [
-        'fork: killed by SIGABRT',
-        'vfork: killed by SIGABRT',
-        'posix_spawn: killed by SIGABRT',
-        'posix_spawn of a missing program: No such file or directory',
-        'the parent was signalled 0 times',
-        '',
-      ].join('\n'),
-    );
+    const r = await t.exec(['musl-spawn'], { env: { PATH: '/bin:/usr/bin' }, timeoutMs: 30000 });
+    assert.equal(r.code, 0, r.stderr + t.logs.join('\n'));
+    assert.equal(r.stdout, readFileSync(join(PROGRAMS_DIR, '..', 'musl', 'spawn.expected'), 'utf8'));
   });
 
   // --- dynamic loading (begin) ---
