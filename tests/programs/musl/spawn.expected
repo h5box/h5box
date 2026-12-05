@@ -1,0 +1,33 @@
+fork: killed by SIGABRT
+vfork: killed by SIGABRT
+posix_spawn: killed by SIGABRT
+posix_spawn of a missing program: No such file or directory
+the parent was signalled 0 times
+file actions:
+  fds: 3 6 7 cwd: /tmp blocked: ignored: group: parent's session: parent's
+  then: exited with 5
+an open that fails:
+  No such file or directory, no child
+a dup2 of a closed descriptor:
+  Bad file descriptor, no child
+the caller's signals:
+  fds: cwd: / blocked: USR2 ignored: INT TERM group: parent's session: parent's
+  then: exited with 5
+SETSIGMASK and SETSIGDEF:
+  fds: cwd: / blocked: QUIT ignored: INT group: parent's session: parent's
+  then: exited with 5
+SETPGROUP 0:
+  fds: cwd: / blocked: ignored: group: own session: parent's
+  then: exited with 5
+SETSID:
+  fds: cwd: / blocked: ignored: group: own session: own
+  then: exited with 5
+SETSID and SETPGROUP:
+  Operation not permitted, no child
+posix_spawn of a directory: Permission denied
+posix_spawn of text without #!: Exec format error
+posix_spawn of a file without x: Permission denied
+posix_spawnp of a name not on PATH: No such file or directory
+system: exited with 3
+popen: from popen
+pclose: 0
