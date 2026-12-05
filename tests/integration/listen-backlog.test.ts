@@ -11,7 +11,7 @@ import binaryen from 'binaryen';
 import type { Process } from '../../src/kernel/task.ts';
 import type { WaitQueue } from '../../src/kernel/wait.ts';
 import { CH_STATE, ST_REQUEST } from '../../src/shared/channel.ts';
-import { boot, type TestKernel } from './helpers.ts';
+import { boot, hasNode, type TestKernel } from './helpers.ts';
 
 const AF_UNIX = 1;
 const AF_INET = 2;
@@ -173,7 +173,7 @@ describe('the queue of a listening stream socket, as Linux', () => {
   /** What a test started: a test that failed leaves none of it to the next. */
   const started = new Set<Running>();
   before(() => {
-    t = boot();
+    t = boot({ kernel: { jsExecutables: true } });
   });
   afterEach(async () => {
     for (const p of started) {
@@ -184,10 +184,10 @@ describe('the queue of a listening stream socket, as Linux', () => {
   });
   after(() => t.stop());
 
-  /** Starts `wasm` on a terminal of its own. */
-  async function start(wasm: Uint8Array): Promise<Running> {
-    const argv = [`/tmp/backlog-${++n}`];
-    t.kernel.writeFile(argv[0], wasm, 0o755);
+  /** Starts `wasm` (or the program `argv` names) on a terminal of its own. */
+  async function start(wasm: Uint8Array | string[]): Promise<Running> {
+    const argv = Array.isArray(wasm) ? wasm : [`/tmp/backlog-${++n}`];
+    if (!Array.isArray(wasm)) t.kernel.writeFile(argv[0], wasm, 0o755);
     const tty = t.kernel.createTty();
     let raw = '';
     const decoder = new TextDecoder();
@@ -381,5 +381,37 @@ describe('the queue of a listening stream socket, as Linux', () => {
     for (const conn of conns) conn!.closeFromHost();
     await finish(sockets, s);
     assert.equal(t.kernel.net.connectFromHost(7304), null, 'nothing listens there now');
+  });
+
+  const skipNode = !hasNode() && 'needs demo/apps/node.jsexe';
+  it('Node.js: to a full queue, UNIX domain: EAGAIN in the callback, as libuv reports it; TCP: waits', { skip: skipNode }, async () => {
+    const sockets = t.kernel.net.sockets.size;
+    const path = '/tmp/backlog-node.sock';
+    const unix: Addr = { domain: AF_UNIX, bytes: `${hex(AF_UNIX)}${hex(0)}${path}${hex(0)}`, len: 3 + path.length };
+    const us = await start(server(unix, 0, 1));
+    const ts = await start(server(tcpAddr(7305), 0, 1));
+    await us.waitFor(/ready\n/);
+    await ts.waitFor(/ready\n/);
+    t.kernel.writeFile(
+      '/tmp/backlog-node.cjs',
+      `const net = require('net');
+      const u = net.connect(${JSON.stringify(path)});
+      console.log('unix: destroyed at once:', u.destroyed);
+      u.on('error', (e) => {
+        console.log('unix:', e.code, e.syscall);
+        const c = net.connect(7305, '127.0.0.1', () => (console.log('tcp: connected'), c.destroy()));
+        c.on('error', (e) => console.log('tcp:', e.code));
+        setTimeout(() => console.log('tcp: waiting'), 100);
+      });`,
+      0o644,
+    );
+    const node = await start(['/usr/bin/node', '/tmp/backlog-node.cjs']);
+    await node.waitFor(/tcp: waiting\n/);
+    assert.equal(node.output(), 'unix: destroyed at once: false\nunix: EAGAIN connect\ntcp: waiting\n');
+    ts.send('a\r');
+    await node.waitFor(/tcp: connected\n/);
+    assert.equal(await node.exit, 0, node.output());
+    us.send('q\r');
+    await finish(sockets, ts, us);
   });
 });

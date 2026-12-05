@@ -500,8 +500,8 @@ class SocketWrap extends StreamWrap {
   }
 
   private static readonly ASYNC_CONNECT_ERRORS = new Set([
-    -2 /* ENOENT */, -13 /* EACCES */, -99 /* EADDRNOTAVAIL */, -101 /* ENETUNREACH */,
-    -104 /* ECONNRESET */, -110 /* ETIMEDOUT */, -111 /* ECONNREFUSED */, -113 /* EHOSTUNREACH */,
+    -2 /* ENOENT */, -11 /* EAGAIN: a UNIX-domain listener's queue is full */, -13 /* EACCES */, -99 /* EADDRNOTAVAIL */,
+    -101 /* ENETUNREACH */, -104 /* ECONNRESET */, -110 /* ETIMEDOUT */, -111 /* ECONNREFUSED */, -113 /* EHOSTUNREACH */,
   ]);
 
   protected startConnect(req: AnyObject, addr: AnyObject): number {
