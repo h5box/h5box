@@ -123,6 +123,10 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     constants: () => {
       const c = nullProto(NODE_CONSTANTS);
       if (!('internal' in c)) c.internal = Object.create(null);
+      if (c.zlib) {
+        c.zlib.Z_MAX_CHUNK = Infinity;
+        Object.freeze(c.zlib);
+      }
       return c;
     },
     credentials: () => createCredentialsBinding(rt),

@@ -441,3 +441,109 @@ describe('Node.js runtime: Zstandard against native Node', { skip: zstdSkip }, (
     console.log(`  Zstandard, 16 MiB: decompressed box ${rate(res.ms)}, native Node ${rate(native)}; compressed (level 3) box ${rate(res.msC)}, native Node ${rate(nativeC)}`);
   });
 });
+
+describe('Node.js runtime: zlib compatibility fixes', { skip: !hasNode() && 'needs demo/apps/node.jsexe (node tools/nodejs/build.mjs)' }, () => {
+  let t: TestKernel;
+  before(() => {
+    t = boot({ kernel: { jsExecutables: true } });
+    t.kernel.mkdirp('/tmp/zl');
+  });
+  after(() => t.stop());
+
+  const node = async (script: string): Promise<string> => {
+    t.kernel.writeFile('/tmp/zl/case.js', `'use strict';\n(async () => {\n${script}\n})().catch((e) => { console.error(e); process.exit(1); });\n`, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/zl/case.js'], { cwd: '/tmp/zl' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    return r.stdout;
+  };
+
+  it('freezes zlib.constants with Z_MAX_CHUNK = Infinity and rejects spoofed buffer lengths', async () => {
+    await node(`
+      const assert = require('node:assert');
+      const zlib = require('node:zlib');
+      assert.strictEqual(zlib.constants.Z_MAX_CHUNK, Infinity);
+      assert.throws(() => { zlib.constants.Z_OK = 1; }, TypeError);
+
+      const spoofed = new Uint8Array(1).fill(0x41);
+      Object.defineProperty(spoofed, 'length', { get: () => 5000 });
+      Object.defineProperty(spoofed, 'byteLength', { get: () => 5000 });
+      for (const fn of [zlib.deflateSync, zlib.gzipSync, zlib.inflateSync, zlib.gunzipSync]) {
+        assert.throws(() => fn(spoofed), { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' });
+      }
+    `);
+  });
+
+  it('handles multi-member gzip across chunk splits, trailing garbage, and rejectGarbageAfterEnd', async () => {
+    await node(`
+      const assert = require('node:assert');
+      const zlib = require('node:zlib');
+      const { DecompressionStream } = require('node:stream/web');
+
+      const a = zlib.gzipSync('abc');
+      const b = zlib.gzipSync('def');
+      const both = Buffer.concat([a, b]);
+      assert.strictEqual(zlib.gunzipSync(both).toString(), 'abcdef');
+      assert.strictEqual(zlib.gunzipSync(Buffer.concat([both, Buffer.alloc(8)])).toString(), 'abcdef');
+      assert.throws(() => zlib.gunzipSync(both, { rejectGarbageAfterEnd: true }), { code: 'ERR_TRAILING_JUNK_AFTER_STREAM_END' });
+
+      // Split right between the two gzip magic bytes (0x1f | 0x8b).
+      const gunzip = zlib.createGunzip();
+      const chunks = [];
+      gunzip.on('data', (c) => chunks.push(c));
+      const done = new Promise((res, rej) => { gunzip.on('end', res); gunzip.on('error', rej); });
+      gunzip.write(Buffer.concat([a, b.subarray(0, 1)]));
+      gunzip.end(b.subarray(1));
+      await done;
+      assert.strictEqual(Buffer.concat(chunks).toString(), 'abcdef');
+
+      // Unzip stops after a non-gzip deflate member.
+      assert.strictEqual(zlib.unzipSync(Buffer.concat([zlib.deflateSync('abc'), zlib.deflateSync('def')])).toString(), 'abc');
+
+      // DecompressionStream rejects trailing data for gzip.
+      await assert.rejects(
+        Array.fromAsync(new Blob([both]).stream().pipeThrough(new DecompressionStream('gzip'))),
+        { name: 'TypeError' },
+      );
+    `);
+  });
+
+  it('reports Bad dictionary, supports params() before/during write, and guards reset()', async () => {
+    await node(`
+      const assert = require('node:assert');
+      const zlib = require('node:zlib');
+      const { finished } = require('node:stream/promises');
+
+      // Bad dictionary message.
+      const input = Buffer.from([0x78, 0xbb, 0x04, 0x09, 0x01, 0xa5]);
+      await new Promise((resolve) => {
+        const s = zlib.createInflate({ dictionary: Buffer.from('fail') });
+        s.on('error', (err) => { assert.match(err.message, /Bad dictionary/); resolve(); });
+        s.write(input);
+      });
+
+      // params() before write and mid-stream.
+      const d = zlib.createDeflate({ level: 9 });
+      const out = [];
+      d.on('data', (c) => out.push(c));
+      await new Promise((r) => d.params(0, zlib.constants.Z_DEFAULT_STRATEGY, r));
+      d.write(Buffer.from('hello '));
+      await new Promise((r) => d.params(6, zlib.constants.Z_DEFAULT_STRATEGY, r));
+      d.end(Buffer.from('world'));
+      await finished(d);
+      assert.strictEqual(zlib.inflateSync(Buffer.concat(out)).toString(), 'hello world');
+
+      // reset() during an active write throws; reset() after gzip emits incomplete output errors with ERR_ZLIB_INCOMPLETE_FRAME.
+      const g1 = zlib.createGzip();
+      g1.write('hello');
+      assert.throws(() => g1.reset(), { message: 'Cannot reset zlib stream while a write is in progress' });
+      g1.destroy();
+
+      const g2 = zlib.createGzip();
+      g2.resume();
+      await new Promise((r) => g2.write('hello', r));
+      g2.reset();
+      g2.end('world');
+      await assert.rejects(finished(g2), { code: 'ERR_ZLIB_INCOMPLETE_FRAME' });
+    `);
+  });
+});

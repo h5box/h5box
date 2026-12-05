@@ -9,7 +9,7 @@
 // ERR_FEATURE_UNAVAILABLE_ON_PLATFORM.
 
 import type { Runtime } from '../runtime.ts';
-import { bytes } from './buffer.ts';
+import { safeBytes } from './buffer.ts';
 import { native, type Lib } from './native.ts';
 
 /**
@@ -130,14 +130,25 @@ export abstract class NativeStream {
     if (err) this.onerror?.call(this, ...err);
   }
 
+  private checked(input: ArrayBufferView | null, inOff: number, inLen: number, out: Uint8Array, outOff: number, outLen: number): [Uint8Array | null, Uint8Array] {
+    const inBuf = input ? safeBytes(input) : null;
+    const outBuf = safeBytes(out);
+    if ((inBuf && (inOff < 0 || inLen < 0 || inOff + inLen > inBuf.byteLength)) || outOff < 0 || outLen < 0 || outOff + outLen > outBuf.byteLength) {
+      throw Object.assign(new RangeError('Out of range'), { code: 'ERR_OUT_OF_RANGE' });
+    }
+    return [inBuf, outBuf];
+  }
+
   // The input is any ArrayBufferView (a Uint16Array, a DataView), its offset and length in bytes.
   writeSync(flush: number, input: ArrayBufferView | null, inOff: number, inLen: number, out: Uint8Array, outOff: number, outLen: number): void {
-    this.report(this.run(flush, input && bytes(input), input ? inOff : 0, input ? inLen : 0, out, outOff, outLen));
+    const [inBuf, outBuf] = this.checked(input, inOff, inLen, out, outOff, outLen);
+    this.report(this.run(flush, inBuf, inBuf ? inOff : 0, inBuf ? inLen : 0, outBuf, outOff, outLen));
   }
 
   write(flush: number, input: ArrayBufferView | null, inOff: number, inLen: number, out: Uint8Array, outOff: number, outLen: number): void {
+    const [inBuf, outBuf] = this.checked(input, inOff, inLen, out, outOff, outLen);
     // Like the thread pool: the work now, its outcome in the loop's next pending phase.
-    const err = this.run(flush, input && bytes(input), input ? inOff : 0, input ? inLen : 0, out, outOff, outLen);
+    const err = this.run(flush, inBuf, inBuf ? inOff : 0, inBuf ? inLen : 0, outBuf, outOff, outLen);
     this.writing = true;
     this.rt.loop.defer(() => {
       this.writing = false;
