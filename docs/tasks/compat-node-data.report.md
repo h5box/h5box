@@ -55,6 +55,12 @@
 
 说明：基线里的 4 条超时（均为 `zlib`：`test-zlib-from-concatenated-gzip.js`、`test-zlib-from-gzip-with-trailing-garbage.js`、`test-zlib-reject-garbage-after-end.js`、`test-zlib-type-error.js`）均已确认为 `src/nodejs/bindings/zlib.ts` 多 member gzip `while` 循环未更新局部 `strm` 引用导致的死循环，而非机器负载问题。慢用例（`> 2000 ms`）将在机器空闲时与原生 Node 对照测量倍数。
 
+## 修复进展与体积记录
+
+| 批次 | 提交 | 修复内容 | 救回测试 | `h5box-dist`（改前 → 改后） | `node.jsexe`（改前 → 改后） |
+| --- | --- | --- | --: | --- | --- |
+| 1 | `579b925d` | `blob` (`revokeObjectURL`)、`buffer` (detached `isAscii`/`isUtf8`/`stringLengthUtf8`、`setDetachKey`/`transfer`、`fill` 负边界)、`string_decoder` (`utf16le` 高位代理+奇数字节)；新增 `nodejs-buffer.test.ts` | +7（blob +1、buffer +5、string-decoder +1） | `4,190,413` → `4,190,413` (+0 B) | `8,282,038` → `8,283,873` (+1,835 B) |
+
 ## 工作站日志与结果
 
 - `~/h5box-toolchain/w60-node-data/baseline.json`
