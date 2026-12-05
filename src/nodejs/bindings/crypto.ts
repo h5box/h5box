@@ -48,11 +48,12 @@ interface Hasher {
   update(data: Uint8Array): Hasher;
   digest(): Uint8Array;
   clone(): Hasher;
+  xof?(bytes: number): Uint8Array;
 }
 type HashFactory = { (data: Uint8Array): Uint8Array; create(): Hasher; outputLen: number; blockLen: number };
 
 const HASHES: Record<string, HashFactory> = {
-  md5, sha1, ripemd160, ripemd: ripemd160, rmd160: ripemd160,
+  md5, sha1, dss1: sha1, ripemd160, ripemd: ripemd160, rmd160: ripemd160,
   sha224, sha256, sha384, sha512, 'sha512-224': sha512_224, 'sha512-256': sha512_256,
   'sha3-224': sha3_224, 'sha3-256': sha3_256, 'sha3-384': sha3_384, 'sha3-512': sha3_512,
 } as unknown as Record<string, HashFactory>;
@@ -338,24 +339,39 @@ export function createCryptoBinding(rt: Runtime): Binding {
   const aliases: Record<string, number> = Object.fromEntries(Object.keys(HASHES).map((n, i) => [n, i]));
   const lib = (): Lib => mbedtls(rt);
 
+  const evpErr = (reason: string, code: string): Error => Object.assign(osslError(reason, 'digital envelope routines'), { code });
+
   class Hash {
     private readonly h: Hasher;
+    private readonly xofDefault: number | undefined;
+    private readonly fixedLen: number | undefined;
     private readonly xofLen: number | undefined;
     private finalized: Uint8Array | null = null;
     constructor(algorithm: string | Hash, xofLen?: number) {
       if (algorithm instanceof Hash) {
+        if (algorithm.finalized) throw evpErr('final error', 'ERR_OSSL_EVP_FINAL_ERROR');
+        if (algorithm.xofDefault === undefined && xofLen !== undefined && xofLen !== algorithm.fixedLen) {
+          throw evpErr('not XOF or invalid length', 'ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH');
+        }
         this.h = algorithm.h.clone();
-        this.xofLen = xofLen ?? algorithm.xofLen;
+        this.xofDefault = algorithm.xofDefault;
+        this.fixedLen = algorithm.fixedLen;
+        this.xofLen = this.xofDefault !== undefined ? (xofLen ?? this.xofDefault) : xofLen;
         return;
       }
       const xof = XOFS[String(algorithm).toLowerCase()];
       if (xof) {
+        this.xofDefault = xof[1];
         this.xofLen = xofLen ?? xof[1];
-        this.h = xof[0].create({ dkLen: this.xofLen }) as unknown as Hasher;
+        this.h = xof[0].create({ dkLen: Math.max(1, this.xofLen) }) as unknown as Hasher;
         return;
       }
       const f = hashOf(algorithm);
       if (!f) throw new Error('Digest method not supported');
+      if (xofLen !== undefined && xofLen !== f.outputLen) {
+        throw evpErr('not XOF or invalid length', 'ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH');
+      }
+      this.fixedLen = f.outputLen;
       this.h = f.create();
       this.xofLen = xofLen;
     }
@@ -368,23 +384,26 @@ export function createCryptoBinding(rt: Runtime): Binding {
       // Hash._flush() and Hash.digest() can both call the handle's digest() (Node's Hash::HashDigest caches it).
       if (!this.finalized) {
         if (this.xofLen === 0) this.finalized = new Uint8Array(0);
-        else {
-          const d = this.h.digest();
-          this.finalized = this.xofLen !== undefined ? d.subarray(0, this.xofLen) : d;
-        }
+        else if (this.xofDefault !== undefined) this.finalized = this.h.xof!(this.xofLen!);
+        else this.finalized = this.h.digest();
       }
       return output(this.finalized, encoding);
     }
   }
 
-  /** A one-shot digest; XOFs take their output length. */
+  /** A one-shot digest; XOFs take their output length in bytes. */
   const digestBytes = (algorithm: unknown, data: Uint8Array, length?: number): Uint8Array => {
     const xof = XOFS[String(algorithm).toLowerCase()];
-    if (xof) return xof[0](data, { dkLen: length ?? xof[1] });
+    if (xof) {
+      const dkLen = length ?? xof[1];
+      return dkLen === 0 ? new Uint8Array(0) : xof[0](data, { dkLen });
+    }
     const f = hashOf(algorithm);
     if (!f) throw new Error('Digest method not supported');
-    const d = f(data);
-    return length !== undefined ? d.subarray(0, length) : d;
+    if (length !== undefined && length !== f.outputLen) {
+      throw new Error(`Output length ${length} is invalid for ${algorithm}, which does not support XOF`);
+    }
+    return f(data);
   };
 
   class Hmac {
@@ -955,7 +974,8 @@ export function createCryptoBinding(rt: Runtime): Binding {
       if (!f) throw err(TypeError, `Invalid digest: ${digest}`, 'ERR_CRYPTO_INVALID_DIGEST');
       return toArrayBuffer(pbkdf2(f as never, secretBytes(password), bytesOf(salt), { c: iterations, dkLen: keylen }));
     }),
-    HashJob: job(([algorithm, data, length]) => toArrayBuffer(digestBytes(algorithm, bytesOf(data), length))),
+    HashJob: job(([algorithm, data, lengthBits]) =>
+      toArrayBuffer(digestBytes(algorithm, bytesOf(data), lengthBits !== undefined ? lengthBits / 8 : undefined))),
     TurboShakeJob: job(([name, domain, length, data]) => toArrayBuffer((name === 'TurboSHAKE128' ? turboshake128 : turboshake256)(bytesOf(data), { D: domain, dkLen: length }))),
     KangarooTwelveJob: job(([name, customization, length, data]) =>
       toArrayBuffer(kangarooTwelve(name === 'KT128' ? 128 : 256, bytesOf(data), customization ? bytesOf(customization) : new Uint8Array(0), length))),
