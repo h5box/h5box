@@ -45,9 +45,11 @@ export class PtyMaster extends File implements TtyPeer {
   private readonly k: Kernel;
   private readonly slavePath: Path;
   private readonly readWait = new WaitQueue();
+  private readonly writeWait = new WaitQueue();
   /** Slave output not read yet. */
   private readonly out: Uint8Array[] = [];
   private outBytes = 0;
+  private outputStopped = false;
   /** TIOCSPTLCK: the slave cannot be opened while locked, which is how a pair starts. */
   private locked = true;
   /** Every slave file has been closed since one was last opened: reads fail with EIO. */
@@ -123,7 +125,20 @@ export class PtyMaster extends File implements TtyPeer {
     return result;
   }
 
-  write(_task: Task | null, data: Uint8Array): number {
+  write(task: Task | null, data: Uint8Array): number | Promise<number> {
+    if (task && data.byteLength > 0 && this.outputStopped) {
+      if (this.nonblock) throw new KError(E.AGAIN);
+      return this.writeWhenResumed(task, data.slice());
+    }
+    this.tty.input(data);
+    return data.byteLength;
+  }
+
+  private async writeWhenResumed(task: Task, data: Uint8Array): Promise<number> {
+    while (this.outputStopped) {
+      await sleepOn(task, this.writeWait);
+      if (!this.masterOpen) throw new KError(E.IO);
+    }
     this.tty.input(data);
     return data.byteLength;
   }
@@ -149,6 +164,32 @@ export class PtyMaster extends File implements TtyPeer {
       case A.TIOCGSID:
         // Asked through the master, these work without being the controlling terminal.
         return this.tty.ioctl(null, request, arg);
+      case A.TCFLSH: {
+        // On Linux a pty master's input queue holds unread slave output.
+        const q = Number(arg);
+        if (q !== 0 && q !== 1 && q !== 2) throw new KError(E.INVAL);
+        if (q !== 1 && this.outBytes > 0) {
+          this.out.length = 0;
+          this.outBytes = 0;
+          this.tty.writeWait.wake();
+        }
+        return 0;
+      }
+      case A.TCXONC: {
+        const action = Number(arg);
+        if (action === 0) {
+          this.outputStopped = true;
+        } else if (action === 1) {
+          this.outputStopped = false;
+          this.writeWait.wake();
+        } else if (action === 2 || action === 3) {
+          const ch = this.tty.termios.cc[action === 2 ? A.VSTOP : A.VSTART];
+          if (ch !== 0) this.tty.input(Uint8Array.of(ch));
+        } else {
+          throw new KError(E.INVAL);
+        }
+        return 0;
+      }
       default:
         // Settings, window size (and SIGWINCH), foreground group: as Linux
         // does, the master's terminal ioctls act on the slave.
@@ -173,14 +214,14 @@ export class PtyMaster extends File implements TtyPeer {
   }
 
   poll(): number {
-    let mask = A.POLLOUT;
+    let mask = this.outputStopped ? 0 : A.POLLOUT;
     if (this.outBytes > 0) mask |= A.POLLIN;
     if (this.slaveClosed) mask |= A.POLLHUP;
     return mask;
   }
 
   pollQueues(): WaitQueue[] {
-    return [this.readWait];
+    return [this.readWait, this.writeWait];
   }
 
   /** Closing the master removes /dev/pts/<n> and hangs up the slave. */
@@ -188,8 +229,10 @@ export class PtyMaster extends File implements TtyPeer {
     const k = this.k;
     const tty = this.tty;
     this.masterOpen = false;
+    this.outputStopped = false;
     this.out.length = 0;
     this.outBytes = 0;
+    this.writeWait.wake();
     const pts = ptsDir(k);
     const node = pts.lookup(String(tty.index), null);
     if (node && node.rdev === makedev(PTS_MAJOR, tty.index)) pts.unlink(String(tty.index));

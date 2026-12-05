@@ -86,4 +86,30 @@ describe('tty line discipline', () => {
     tty.write(null, new TextEncoder().encode('\nc'));
     assert.equal(out(), 'a\r\nb\nc');
   });
+
+  it('validates TCFLSH/TCXONC arguments and controls output flow', async () => {
+    const { tty, out } = makeTty();
+    assert.throws(() => tty.ioctl(null, A.TCFLSH, -1), /EINVAL/);
+    assert.throws(() => tty.ioctl(null, A.TCFLSH, 3), /EINVAL/);
+    assert.throws(() => tty.ioctl(null, A.TCXONC, -1), /EINVAL/);
+    assert.throws(() => tty.ioctl(null, A.TCXONC, 4), /EINVAL/);
+
+    type(tty, 'hello\r');
+    tty.ioctl(null, A.TCFLSH, 1); // TCOFLUSH keeps input
+    assert.equal(await read(tty), 'hello\n');
+    type(tty, 'drop\r');
+    tty.ioctl(null, A.TCFLSH, 0); // TCIFLUSH drops input
+    await assert.rejects(() => read(tty), /EAGAIN/);
+
+    assert.ok((tty.poll() & A.POLLOUT) !== 0);
+    tty.ioctl(null, A.TCXONC, 0); // TCOOFF
+    assert.equal(tty.poll() & A.POLLOUT, 0);
+    tty.ioctl(null, A.TCXONC, 1); // TCOON
+    assert.ok((tty.poll() & A.POLLOUT) !== 0);
+
+    const before = out().length;
+    tty.ioctl(null, A.TCXONC, 2); // TCIOFF -> VSTOP (^S)
+    tty.ioctl(null, A.TCXONC, 3); // TCION -> VSTART (^Q)
+    assert.equal(out().slice(before), '\x13\x11');
+  });
 });

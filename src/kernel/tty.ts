@@ -98,6 +98,7 @@ export class Tty {
   // Non-canonical mode: raw bytes.
   private raw: number[] = [];
   private literalNext = false;
+  private outputStopped = false;
 
   readonly readWait = new WaitQueue();
   readonly writeWait = new WaitQueue();
@@ -151,7 +152,7 @@ export class Tty {
     if (this.hungUp) throw new KError(E.IO);
     if (task && this.termios.lflag & A.TOSTOP) this.checkBackground(task, A.SIG.TTOU);
     // Kernel messages (no task) never wait for a pty master to drain.
-    if (task && this.peer && this.peer.outputFull()) {
+    if (task && data.byteLength > 0 && (this.outputStopped || (this.peer && this.peer.outputFull()))) {
       if (nonblock) throw new KError(E.AGAIN);
       // The source view may be reused once we go to sleep: keep our own copy.
       return this.writeWhenDrained(task, data.slice());
@@ -164,7 +165,7 @@ export class Tty {
     do {
       await sleepOn(task, this.writeWait);
       if (this.hungUp) throw new KError(E.IO);
-    } while (this.peer && this.peer.outputFull());
+    } while (this.outputStopped || (this.peer && this.peer.outputFull()));
     this.emit(this.postProcess(data));
     return data.byteLength;
   }
@@ -427,6 +428,7 @@ export class Tty {
    */
   hangup(): void {
     this.hungUp = true;
+    this.outputStopped = false;
     this.flushInput();
     this.session = 0;
     this.fgPgid = 0;
@@ -497,12 +499,31 @@ export class Tty {
         return this.inputAvailable;
       case A.TIOCOUTQ:
         return 0;
-      case A.TCFLSH:
-        if (Number(arg) === 0 || Number(arg) === 2) this.flushInput();
+      case A.TCFLSH: {
+        // TCIFLUSH=0, TCOFLUSH=1, TCIOFLUSH=2
+        const q = Number(arg);
+        if (q !== 0 && q !== 1 && q !== 2) throw new KError(E.INVAL);
+        if (q !== 1) this.flushInput();
         return 0;
+      }
       case A.TCSBRK:
-      case A.TCXONC:
         return 0;
+      case A.TCXONC: {
+        // TCOOFF=0, TCOON=1, TCIOFF=2, TCION=3
+        const action = Number(arg);
+        if (action === 0) {
+          this.outputStopped = true;
+        } else if (action === 1) {
+          this.outputStopped = false;
+          this.writeWait.wake();
+        } else if (action === 2 || action === 3) {
+          const ch = this.termios.cc[action === 2 ? A.VSTOP : A.VSTART];
+          if (ch !== 0) this.emit([ch]);
+        } else {
+          throw new KError(E.INVAL);
+        }
+        return 0;
+      }
       default:
         throw new KError(E.NOTTY);
     }
@@ -510,7 +531,7 @@ export class Tty {
 
   poll(): number {
     if (this.hungUp) return A.POLLIN | A.POLLOUT | A.POLLERR | A.POLLHUP;
-    let mask = this.peer && this.peer.outputFull() ? 0 : A.POLLOUT;
+    let mask = this.outputStopped || (this.peer && this.peer.outputFull()) ? 0 : A.POLLOUT;
     if (this.readable) mask |= A.POLLIN;
     return mask;
   }
