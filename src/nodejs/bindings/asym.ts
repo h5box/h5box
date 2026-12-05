@@ -74,9 +74,11 @@ function pss(rt: Runtime, key: AsymKey, hash: Hashed, opts: SignOptions, signatu
   let salt = opts.saltLength ?? key.pss?.salt ?? (signature ? RSA_PSS_SALTLEN_AUTO : RSA_PSS_SALTLEN_MAX_SIGN);
   const h = hash.digest;
   return withRsa(rt, key, signature === null, (lib, ctx, len) => {
+    const maxSalt = Math.ceil((key.modulusBits() - 1) / 8) - h.length - 2;
     if (salt === RSA_PSS_SALTLEN_DIGEST) salt = h.length;
     if (signature) {
       if (salt === RSA_PSS_SALTLEN_AUTO) salt = SALT_LEN_ANY;
+      else if (salt < 0 || salt > maxSalt) return false;
       if (signature.length !== len) return false;
       const hp = lib.put(h);
       const sp = lib.put(signature);
@@ -84,7 +86,8 @@ function pss(rt: Runtime, key: AsymKey, hash: Hashed, opts: SignOptions, signatu
       lib.free(hp, sp);
       return r === 0;
     }
-    if (salt === RSA_PSS_SALTLEN_MAX_SIGN) salt = Math.ceil((key.modulusBits() - 1) / 8) - h.length - 2;
+    if (salt === RSA_PSS_SALTLEN_MAX_SIGN) salt = maxSalt;
+    if (salt < 0 || salt > maxSalt) throw osslError('data too large for key size', 'rsa routines');
     const r = lib.run([h], len, ([hp], out) => lib.x.nt_rsa_pss_sign(ctx, md, mgf1, hp, h.length, salt, out) || len);
     if (typeof r === 'number') throw keyError(lib, r);
     return r;
@@ -124,6 +127,12 @@ export function sign(rt: Runtime, key: AsymKey, hash: Hashed | null, data: Uint8
   if (key.kind === 'ed25519') return ed25519.sign(data, key.d!);
   if (key.kind === 'x25519') throw osslError('operation not supported for this keytype', 'Provider routines');
   if (!hash) throw invalidDigest();
+  if (key.kind === 'rsa-pss' && opts.padding !== undefined && opts.padding !== RSA_PKCS1_PSS_PADDING) {
+    throw osslError('illegal or unsupported padding mode', 'rsa routines');
+  }
+  if (key.kind === 'rsa' && opts.padding !== undefined && opts.padding !== RSA_PKCS1_PADDING && opts.padding !== RSA_PKCS1_PSS_PADDING) {
+    throw osslError('illegal or unsupported padding mode', 'rsa routines');
+  }
   if (isPss(key, opts)) return pss(rt, key, hash, opts, null) as Uint8Array;
   const h = hash.digest;
   const alg = signAlgorithm(key, hash.name);
@@ -148,6 +157,12 @@ export function verify(rt: Runtime, key: AsymKey, hash: Hashed | null, data: Uin
   }
   if (key.kind === 'x25519') throw osslError('operation not supported for this keytype', 'Provider routines');
   if (!hash) throw invalidDigest();
+  if (key.kind === 'rsa-pss' && opts.padding !== undefined && opts.padding !== RSA_PKCS1_PSS_PADDING) {
+    throw osslError('illegal or unsupported padding mode', 'rsa routines');
+  }
+  if (key.kind === 'rsa' && opts.padding !== undefined && opts.padding !== RSA_PKCS1_PADDING && opts.padding !== RSA_PKCS1_PSS_PADDING) {
+    throw osslError('illegal or unsupported padding mode', 'rsa routines');
+  }
   if (isPss(key, opts)) return pss(rt, key, hash, opts, signature) as boolean;
   const h = hash.digest;
   let sig: Uint8Array | null = signature;
@@ -190,7 +205,7 @@ export function rsaCrypt(
   oaepHash: string,
   label: Uint8Array | null,
 ): Uint8Array {
-  if (!key.rsa) throw osslError('operation not supported for this keytype', 'Provider routines');
+  if (!key.rsa || key.kind === 'rsa-pss') throw osslError('operation not supported for this keytype', 'Provider routines');
   const lib = mbedtls(rt);
   const size = key.rsa.n.length + 1;
   if (padding === RSA_NO_PADDING) return rsaRaw(rt, key, mode.startsWith('private'), input);

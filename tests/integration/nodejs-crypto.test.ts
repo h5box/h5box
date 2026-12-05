@@ -153,4 +153,69 @@ describe('Node.js runtime: crypto and WebCrypto compatibility fixes', { skip }, 
       assert.strictEqual(caught, 'domain-pbkdf2');
     `);
   });
+
+  it('key formats: EC compressed/hybrid points, JWK/SEC1/raw validation, PKCS#1 BER, RSA-PSS WebCrypto & constraints, X.509 non-string names', async () => {
+    await node(`
+      const assert = require('node:assert');
+      const crypto = require('node:crypto');
+      const { subtle } = globalThis.crypto;
+
+      // EC compressed/hybrid conversion and secp256k1 ECDH.
+      const comp = '03672a31bfc59d3f04548ec9b7daeeba2f61814e8ccc40448045007f5479f693a3';
+      const uncomp = '04672a31bfc59d3f04548ec9b7daeeba2f61814e8ccc40448045007f5479f693a32e02c7f93d13dc2732b760ca377a5897b9dd41a1c1b29dc0442fdce6d0a04d1d';
+      assert.strictEqual(crypto.ECDH.convertKey(comp, 'secp256k1', 'hex', 'hex', 'uncompressed'), uncomp);
+      assert.strictEqual(crypto.ECDH.convertKey(comp, 'secp256k1', 'hex', 'hex', 'compressed'), comp);
+      const hybrid = crypto.ECDH.convertKey(comp, 'secp256k1', 'hex', 'buffer', 'hybrid');
+      assert(hybrid[0] === 6 || hybrid[0] === 7);
+      const ecdh = crypto.createECDH('secp256k1');
+      ecdh.setPrivateKey('cafebabe'.repeat(8), 'hex');
+      assert.strictEqual(ecdh.getPublicKey('hex', 'uncompressed'), uncomp);
+      assert.strictEqual(ecdh.getPublicKey('hex', 'compressed'), comp);
+      assert.deepStrictEqual(ecdh.getPublicKey(null, 'hybrid'), hybrid);
+
+      // Compressed P-256 SPKI import in WebCrypto.
+      const spkiComp = Buffer.from([48, 57, 48, 19, 6, 7, 42, 134, 72, 206, 61, 2, 1, 6, 8, 42, 134, 72, 206, 61, 3, 1, 7, 3, 34, 0, 2, 210, 16, 176, 166, 249, 217, 240, 18, 134, 128, 88, 180, 63, 164, 244, 113, 1, 133, 67, 187, 160, 12, 146, 80, 223, 146, 87, 194, 172, 174, 93, 209]);
+      const ecPub = await subtle.importKey('spki', spkiComp, { name: 'ECDSA', namedCurve: 'P-256' }, true, []);
+      assert.strictEqual((await subtle.exportKey('spki', ecPub)).byteLength, 91);
+
+      // EC JWK leading-zero coordinates, oversized rejection, and private scalar consistency.
+      const p256Jwk = { kty: 'EC', crv: 'P-256', x: Buffer.alloc(33).toString('base64url'), y: 'ZkhceA4vg9ckM71dhKBrtlQcKvMdrocXKL-FahdPk_Q' };
+      assert.strictEqual(crypto.createPublicKey({ key: p256Jwk, format: 'jwk' }).export({ format: 'jwk' }).x, Buffer.alloc(32).toString('base64url'));
+      assert.throws(() => crypto.createPublicKey({ key: { ...p256Jwk, x: Buffer.alloc(33, 1).toString('base64url') }, format: 'jwk' }), { code: 'ERR_CRYPTO_INVALID_JWK' });
+      const ecPair = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+      const ecPrivJwk = ecPair.privateKey.export({ format: 'jwk' });
+      assert.throws(() => crypto.createPrivateKey({ format: 'jwk', key: { ...ecPrivJwk, d: Buffer.alloc(32).toString('base64url') } }), { code: 'ERR_CRYPTO_INVALID_JWK' });
+      assert.throws(() => crypto.createPrivateKey({ format: 'jwk', key: { ...ecPrivJwk, x: p256Jwk.x, y: p256Jwk.y } }), { code: 'ERR_CRYPTO_INVALID_JWK' });
+
+      // OKP JWK exact curve case & message, and raw key type validation.
+      const edJwk = crypto.generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
+      assert.throws(() => crypto.createPrivateKey({ format: 'jwk', key: { ...edJwk, crv: 'ed25519' } }), { code: 'ERR_CRYPTO_INVALID_JWK', message: 'Invalid JWK OKP key' });
+      assert.throws(() => crypto.createPublicKey({ key: Buffer.alloc(32), format: 'raw-public', asymmetricKeyType: 'rsa' }), { code: 'ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS' });
+      assert.throws(() => crypto.createPublicKey({ key: Buffer.alloc(32), format: 'raw-public', asymmetricKeyType: 'Ed25519' }), { code: 'ERR_INVALID_ARG_VALUE', message: 'Invalid asymmetricKeyType: Ed25519' });
+      assert.throws(() => crypto.createPublicKey({ key: Buffer.alloc(32), format: 'raw-public', asymmetricKeyType: 'ml-dsa-44' }), { code: 'ERR_INVALID_ARG_VALUE', message: 'Unsupported key type' });
+
+      // PKCS#1 RSA public key BER & trailing data, plus RSA JWK n === p*q check.
+      assert.strictEqual(crypto.createPublicKey({ key: Buffer.from('30800201110201030000ffff', 'hex'), format: 'der', type: 'pkcs1' }).asymmetricKeyType, 'rsa');
+      assert.throws(() => crypto.createPublicKey({ key: Buffer.from('3009020111020103020101', 'hex'), format: 'der', type: 'pkcs1' }));
+      const rsaPair = crypto.generateKeyPairSync('rsa', { modulusLength: 1024 });
+      const rsaJwk = rsaPair.privateKey.export({ format: 'jwk' });
+      assert.throws(() => crypto.createPrivateKey({ format: 'jwk', key: { ...rsaJwk, n: 'A' + rsaJwk.n.slice(1) } }), { code: 'ERR_CRYPTO_INVALID_JWK' });
+      const derPub = rsaPair.publicKey.export({ format: 'der', type: 'pkcs1' });
+      assert.deepStrictEqual(crypto.createPublicKey({ key: Buffer.concat([derPub, Buffer.from('extra')]), format: 'der', type: 'pkcs1' }).export({ format: 'der', type: 'pkcs1' }), derPub);
+
+      // RSA-PSS default saltLength, encryption/PKCS1 rejection, and WebCrypto RSA-PSS true PSS verification (saltLength sensitive).
+      const pssPair = crypto.generateKeyPairSync('rsa-pss', { modulusLength: 512, hashAlgorithm: 'sha256' });
+      assert.strictEqual(pssPair.publicKey.asymmetricKeyDetails.saltLength, 32);
+      assert.throws(() => crypto.publicEncrypt(pssPair.publicKey, Buffer.from('hi')), /operation not supported for this keytype/);
+      assert.throws(() => crypto.sign('sha256', Buffer.from('hi'), { key: pssPair.privateKey, padding: crypto.constants.RSA_PKCS1_PADDING }), /illegal or unsupported padding mode/);
+
+      const wcPss = await subtle.generateKey({ name: 'RSA-PSS', modulusLength: 1024, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, false, ['sign', 'verify']);
+      const msg = new Uint8Array([1, 2, 3, 4]);
+      const pssSig0 = await subtle.sign({ name: 'RSA-PSS', saltLength: 0 }, wcPss.privateKey, msg);
+      assert.strictEqual(await subtle.verify({ name: 'RSA-PSS', saltLength: 0 }, wcPss.publicKey, pssSig0, msg), true);
+      assert.strictEqual(await subtle.verify({ name: 'RSA-PSS', saltLength: 32 }, wcPss.publicKey, pssSig0, msg), false);
+      assert.strictEqual(await subtle.verify({ name: 'RSA-PSS', saltLength: 1000 }, wcPss.publicKey, pssSig0, msg), false);
+      await assert.rejects(subtle.sign({ name: 'RSA-PSS', saltLength: 1000 }, wcPss.privateKey, msg), { name: 'OperationError' });
+    `);
+  });
 });

@@ -29,6 +29,7 @@ import {
   encryptLegacyPem,
   encryptPkcs8,
   jwk,
+  normalizeEcPoint,
   osslError,
   pad,
   parseKey,
@@ -94,6 +95,7 @@ const kKeyVariantRSA_OAEP = 2;
 /** AES variants of WebCrypto's jobs: mode and key size. */
 const AES_VARIANTS = ['CTR', 'CBC', 'GCM', 'KW'].flatMap((mode) => [128, 192, 256].map((bits) => ({ mode, bits })));
 const POINT_CONVERSION_COMPRESSED = 2;
+const POINT_CONVERSION_HYBRID = 6;
 
 function bytesOf(data: unknown, encoding?: string): Uint8Array {
   if (typeof data === 'string') return encodeString(data, encodingNumber(encoding ?? 'utf8'));
@@ -524,6 +526,11 @@ export function createCryptoBinding(rt: Runtime): Binding {
 
     exportECPublicRaw(form: number): Uint8Array {
       const q = this.key!.point(rt);
+      if (form === POINT_CONVERSION_HYBRID) {
+        const out = copyBytes(q);
+        out[0] = 6 + (q[2 * this.key!.curve!.size] & 1);
+        return toBuffer(out);
+      }
       if (form !== POINT_CONVERSION_COMPRESSED) return toBuffer(q);
       const size = this.key!.curve!.size;
       const out = new Uint8Array(1 + size);
@@ -899,6 +906,8 @@ export function createCryptoBinding(rt: Runtime): Binding {
     const encode = (h: KeyObjectHandle, format: number | undefined, type: number | undefined, c?: string, p?: unknown): unknown => {
       if (format === undefined) return h;
       if (format === KEY_FORMAT.JWK) return h.exportJwk({}, true);
+      if (format === KEY_FORMAT.RAW_PUBLIC) return h.rawPublicKey();
+      if (format === KEY_FORMAT.RAW_PRIVATE) return h.rawPrivateKey();
       return h.export(format, type, c ?? null, (p as Uint8Array) ?? null);
     };
     return [encode(pub, pubFormat, pubType), encode(priv, privFormat, privType, cipher, passphrase)];
@@ -945,9 +954,14 @@ export function createCryptoBinding(rt: Runtime): Binding {
     kKeyVariantRSA_SSA_PKCS1_v1_5,
     kKeyVariantRSA_PSS,
     kKeyVariantRSA_OAEP,
+    RSA_PKCS1_PSS_PADDING: asym.RSA_PKCS1_PSS_PADDING,
+    OPENSSL_EC_EXPLICIT_CURVE: 0,
+    OPENSSL_EC_NAMED_CURVE: 1,
     ...Object.fromEntries(AES_VARIANTS.map((v, i) => [`kKeyVariantAES_${v.mode}_${v.bits}`, i])),
     // Not implemented: WebCrypto leaves these algorithms out when the names are undefined.
     kKeyVariantAES_OCB_128: undefined,
+    kKeyVariantAES_OCB_192: undefined,
+    kKeyVariantAES_OCB_256: undefined,
     KmacJob: undefined,
     Argon2Job: undefined,
     X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT,
@@ -1092,7 +1106,11 @@ export function createCryptoBinding(rt: Runtime): Binding {
         if (self.mode === kCryptoJobWebCrypto) return cryptoKeyPair(key, args[3], args[4], args[5], args[6]);
         if (variant !== kKeyVariantRSA_PSS) return encodePair(key, args.slice(3));
         const [hash, mgf1, salt] = args.slice(3, 6);
-        const pss = hash || mgf1 || salt !== undefined ? { hash: hashName(hash ?? 'sha1'), mgf1: hashName(mgf1 ?? hash ?? 'sha1'), salt } : null;
+        const hName = hash ? hashName(hash) : undefined;
+        const mName = mgf1 ? hashName(mgf1) : hName;
+        const pss = hash || mgf1 || salt !== undefined
+          ? { hash: hName ?? 'sha1', mgf1: mName ?? 'sha1', salt: salt !== undefined ? salt : (hName && HASHES[hName] ? HASHES[hName].outputLen : undefined) }
+          : null;
         return encodePair(new AsymKey('rsa-pss', true, { rsa: key.rsa, pss: pss as never }), args.slice(6));
       };
       // Asynchronous generation is the host's WebCrypto's, when it can make this key; otherwise Mbed TLS's.
@@ -1159,7 +1177,7 @@ export function createCryptoBinding(rt: Runtime): Binding {
       private key: AsymKey | null = null;
       constructor(curve: string) {
         const c = curveNamed(curve);
-        if (!c || c.jwk === curve) throw err(TypeError, 'Invalid EC curve name', 'ERR_CRYPTO_INVALID_CURVE');
+        if (!c || (c.jwk === curve && c.name !== curve)) throw err(TypeError, 'Invalid EC curve name', 'ERR_CRYPTO_INVALID_CURVE');
         this.curve = c;
       }
       generateKeys(): void {
@@ -1193,8 +1211,8 @@ export function createCryptoBinding(rt: Runtime): Binding {
     ECDHConvertKey(key: unknown, curve: string, form: number): Uint8Array {
       const c = curveNamed(curve);
       if (!c) throw err(TypeError, 'Invalid EC curve name', 'ERR_CRYPTO_INVALID_CURVE');
-      const q = bytesOf(key);
-      if (q[0] !== 4 || q.length !== 1 + 2 * c.size) throw err(Error, 'Failed to convert Buffer to EC_POINT', 'ERR_CRYPTO_OPERATION_FAILED');
+      const q = normalizeEcPoint(c, bytesOf(key));
+      if (!q) throw err(Error, 'Failed to convert Buffer to EC_POINT', 'ERR_CRYPTO_OPERATION_FAILED');
       return handleOf(new AsymKey('ec', false, { curve: c, pub: q })).exportECPublicRaw(form);
     },
     ...createTlsCrypto(rt, { keyArg: (data, passphrase) => keyArg(data, KEY_FORMAT.PEM, null, passphrase, null, true), toBuffer }),

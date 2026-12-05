@@ -216,11 +216,14 @@ export function same(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
+const ASN1_STRING_TAGS = new Set([0x0c, 0x12, 0x13, 0x14, 0x15, 0x16, 0x19, 0x1a, 0x1b, 0x1c, 0x1e]);
+
 function names(d: D.Der): Rdn {
   const out: Rdn = [];
   for (const rdn of D.items(d)) {
     for (const atv of D.items(rdn)) {
       const [type, value] = D.items(atv);
+      if (!ASN1_STRING_TAGS.has(value.tag)) continue;
       const oid = D.oidString(type);
       out.push([NAMES[oid] ?? oid, D.text(value)]);
     }

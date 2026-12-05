@@ -35,14 +35,100 @@ export interface Curve {
   size: number;
   bits: number;
   family: number;
+  /** Short Weierstrass curve y^2 = x^3 + a*x + b (mod p) of order n (all four have p ≡ 3 mod 4). */
+  p: bigint;
+  a: bigint;
+  b: bigint;
+  n: bigint;
 }
 
 export const CURVES: Curve[] = [
-  { name: 'prime256v1', oid: '1.2.840.10045.3.1.7', jwk: 'P-256', size: 32, bits: 256, family: PSA.ECC_FAMILY_SECP_R1 },
-  { name: 'secp384r1', oid: '1.3.132.0.34', jwk: 'P-384', size: 48, bits: 384, family: PSA.ECC_FAMILY_SECP_R1 },
-  { name: 'secp521r1', oid: '1.3.132.0.35', jwk: 'P-521', size: 66, bits: 521, family: PSA.ECC_FAMILY_SECP_R1 },
-  { name: 'secp256k1', oid: '1.3.132.0.10', jwk: 'secp256k1', size: 32, bits: 256, family: PSA.ECC_FAMILY_SECP_K1 },
+  {
+    name: 'prime256v1', oid: '1.2.840.10045.3.1.7', jwk: 'P-256', size: 32, bits: 256, family: PSA.ECC_FAMILY_SECP_R1,
+    p: 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn,
+    a: 0xffffffff00000001000000000000000000000000fffffffffffffffffffffffcn,
+    b: 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn,
+    n: 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n,
+  },
+  {
+    name: 'secp384r1', oid: '1.3.132.0.34', jwk: 'P-384', size: 48, bits: 384, family: PSA.ECC_FAMILY_SECP_R1,
+    p: 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffffn,
+    a: 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000fffffffcn,
+    b: 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aefn,
+    n: 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973n,
+  },
+  {
+    name: 'secp521r1', oid: '1.3.132.0.35', jwk: 'P-521', size: 66, bits: 521, family: PSA.ECC_FAMILY_SECP_R1,
+    p: 0x01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffn,
+    a: 0x01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffcn,
+    b: 0x0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00n,
+    n: 0x01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409n,
+  },
+  {
+    name: 'secp256k1', oid: '1.3.132.0.10', jwk: 'secp256k1', size: 32, bits: 256, family: PSA.ECC_FAMILY_SECP_K1,
+    p: 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn,
+    a: 0n,
+    b: 7n,
+    n: 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n,
+  },
 ];
+
+function bytesToBigInt(b: Uint8Array): bigint {
+  let v = 0n;
+  for (let i = 0; i < b.length; i++) v = (v << 8n) | BigInt(b[i]);
+  return v;
+}
+
+function bigIntToBytes(v: bigint, size: number): Uint8Array {
+  const out = new Uint8Array(size);
+  for (let i = size - 1; i >= 0; i--, v >>= 8n) out[i] = Number(v & 0xffn);
+  return out;
+}
+
+function modPow(base: bigint, exp: bigint, mod: bigint): bigint {
+  let r = 1n;
+  let b = base % mod;
+  for (let e = exp; e > 0n; e >>= 1n) {
+    if (e & 1n) r = (r * b) % mod;
+    b = (b * b) % mod;
+  }
+  return r;
+}
+
+/** Validates and normalizes an uncompressed (04), compressed (02/03), or hybrid (06/07) EC point to 04||x||y. */
+export function normalizeEcPoint(c: Curve, data: Uint8Array): Uint8Array | null {
+  if (data.length === 0) return null;
+  const tag = data[0];
+  const { p, a, b, size } = c;
+  if ((tag === 4 || tag === 6 || tag === 7) && data.length === 1 + 2 * size) {
+    const x = bytesToBigInt(data.subarray(1, 1 + size));
+    const y = bytesToBigInt(data.subarray(1 + size));
+    if (x >= p || y >= p) return null;
+    if (tag !== 4 && (y & 1n) !== BigInt(tag & 1)) return null;
+    const lhs = (y * y) % p;
+    const rhs = ((((x * x) % p + a) % p) * x + b) % p;
+    if (lhs !== rhs) return null;
+    if (tag === 4) return data;
+    const out = new Uint8Array(data.length);
+    out.set(data);
+    out[0] = 4;
+    return out;
+  }
+  if ((tag === 2 || tag === 3) && data.length === 1 + size) {
+    const x = bytesToBigInt(data.subarray(1));
+    if (x >= p) return null;
+    const rhs = ((((x * x) % p + a) % p) * x + b) % p;
+    let y = modPow(rhs, (p + 1n) >> 2n, p);
+    if ((y * y) % p !== rhs) return null;
+    if ((y & 1n) !== BigInt(tag & 1)) y = p - y;
+    const out = new Uint8Array(1 + 2 * size);
+    out[0] = 4;
+    out.set(data.subarray(1), 1);
+    out.set(bigIntToBytes(y, size), 1 + size);
+    return out;
+  }
+  return null;
+}
 
 export function curveNamed(name: string): Curve | undefined {
   const n = name === 'secp256r1' ? 'prime256v1' : name;
@@ -203,9 +289,20 @@ function algorithmId(d: D.Der): { oid: string; params: D.Der | null } {
   return { oid: D.oidString(o), params: params ?? null };
 }
 
-function rsaPublic(der: Uint8Array): Rsa {
-  const [n, e] = D.items(D.parse(der, D.TAG.SEQUENCE));
-  return { n: D.uint(n), e: D.uint(e) };
+function rsaPublic(der: Uint8Array, lenient = false): Rsa {
+  if (lenient && der.length >= 2 && der[0] === D.TAG.SEQUENCE && der[1] === 0x80) {
+    // Indefinite-length BER SEQUENCE: two INTEGERs followed by EOC (00 00).
+    const n = D.read(der, 2);
+    const e = D.read(der, 2 + n.raw.length);
+    const end = 2 + n.raw.length + e.raw.length;
+    if (end + 2 > der.length || der[end] !== 0 || der[end + 1] !== 0) throw new D.DerError('bad BER RSA public key');
+    return { n: D.uint(n), e: D.uint(e) };
+  }
+  const top = lenient ? D.read(der) : D.parse(der, D.TAG.SEQUENCE);
+  if (top.tag !== D.TAG.SEQUENCE) throw new D.DerError('unexpected DER tag');
+  const f = D.items(top);
+  if (f.length !== 2) throw new D.DerError('expected 2 RSA public key integers');
+  return { n: D.uint(f[0]), e: D.uint(f[1]) };
 }
 
 function rsaPrivate(der: Uint8Array): Rsa {
@@ -245,7 +342,14 @@ function sec1(der: Uint8Array, curve?: Curve): AsymKey {
     else if (x.tag === 0xa1) pub = D.bits(D.items(x)[0]);
   }
   if (!curve) throw unsupportedKey();
-  return new AsymKey('ec', true, { curve, d: pad(d, curve.size), pub });
+  const dVal = bytesToBigInt(d);
+  if (d.length === 0 || dVal === 0n || dVal >= curve.n) throw unsupportedKey();
+  let normPub: Uint8Array | undefined;
+  if (pub) {
+    normPub = normalizeEcPoint(curve, pub) ?? undefined;
+    if (!normPub) throw unsupportedKey();
+  }
+  return new AsymKey('ec', true, { curve, d: pad(d, curve.size), pub: normPub });
 }
 
 export function fromSpki(der: Uint8Array): AsymKey {
@@ -257,8 +361,12 @@ export function fromSpki(der: Uint8Array): AsymKey {
       return new AsymKey('rsa', false, { rsa: rsaPublic(bytes) });
     case OID.rsaPss:
       return new AsymKey('rsa-pss', false, { rsa: rsaPublic(bytes), pss: pssParams(params) });
-    case OID.ec:
-      return new AsymKey('ec', false, { curve: curveOf(params), pub: bytes });
+    case OID.ec: {
+      const curve = curveOf(params);
+      const norm = normalizeEcPoint(curve, bytes);
+      if (!norm) throw unsupportedKey();
+      return new AsymKey('ec', false, { curve, pub: norm });
+    }
     case OID.ed25519:
       return new AsymKey('ed25519', false, { pub: bytes });
     case OID.x25519:
@@ -294,11 +402,11 @@ function fromDer(der: Uint8Array, encoding: number | null, isPublic: boolean | n
   else if (encoding === KEY_ENCODING.PKCS8) attempts.push(() => fromPkcs8OrEncrypted(der, passphrase, rt));
   else if (encoding === KEY_ENCODING.SEC1) attempts.push(() => sec1(der));
   else if (encoding === KEY_ENCODING.PKCS1) {
-    if (isPublic !== false) attempts.push(() => new AsymKey('rsa', false, { rsa: rsaPublic(der) }));
+    if (isPublic !== false) attempts.push(() => new AsymKey('rsa', false, { rsa: rsaPublic(der, true) }));
     if (isPublic !== true) attempts.push(() => new AsymKey('rsa', true, { rsa: rsaPrivate(der) }));
   } else {
     if (isPublic !== true) attempts.push(() => fromPkcs8OrEncrypted(der, passphrase, rt), () => new AsymKey('rsa', true, { rsa: rsaPrivate(der) }), () => sec1(der));
-    if (isPublic !== false) attempts.push(() => fromSpki(der), () => new AsymKey('rsa', false, { rsa: rsaPublic(der) }));
+    if (isPublic !== false) attempts.push(() => fromSpki(der), () => new AsymKey('rsa', false, { rsa: rsaPublic(der, true) }));
   }
   for (const a of attempts) {
     try {
@@ -354,7 +462,7 @@ function fromPem(text: string, isPublic: boolean | null, passphrase: Uint8Array 
     }
     if (isPublic !== false) {
       if (label === 'PUBLIC KEY') return fromSpki(der);
-      if (label === 'RSA PUBLIC KEY') return new AsymKey('rsa', false, { rsa: rsaPublic(der) });
+      if (label === 'RSA PUBLIC KEY') return new AsymKey('rsa', false, { rsa: rsaPublic(der, true) });
       if (label === 'CERTIFICATE' || label === 'X509 CERTIFICATE' || label === 'TRUSTED CERTIFICATE') return fromSpki(certificateSpki(der));
     }
   }
@@ -372,48 +480,101 @@ function jwkBytes(v: unknown): Uint8Array {
   return encodeString(v, 7);
 }
 
-const jwkError = (): Error => Object.assign(new TypeError('Invalid JWK data'), { code: 'ERR_CRYPTO_INVALID_JWK' });
+const jwkError = (msg = 'Invalid JWK data'): Error => Object.assign(new TypeError(msg), { code: 'ERR_CRYPTO_INVALID_JWK' });
 
-export function fromJwk(jwk: Record<string, unknown>, isPublic: boolean | null): AsymKey {
+function stripLeadingZeros(b: Uint8Array): Uint8Array {
+  let i = 0;
+  while (i < b.length && b[i] === 0) i++;
+  return b.subarray(i);
+}
+
+export function fromJwk(jwk: Record<string, unknown>, isPublic: boolean | null, rt?: Runtime): AsymKey {
   const priv = isPublic === true ? false : jwk.d !== undefined;
   switch (jwk.kty) {
     case 'RSA': {
+      if (isPublic === false && !priv) throw jwkError();
       const rsa: Rsa = { n: jwkBytes(jwk.n), e: jwkBytes(jwk.e) };
-      if (priv) rsa.priv = ['d', 'p', 'q', 'dp', 'dq', 'qi'].map((k) => jwkBytes(jwk[k]));
+      if (priv) {
+        rsa.priv = ['d', 'p', 'q', 'dp', 'dq', 'qi'].map((k) => jwkBytes(jwk[k]));
+        if (bytesToBigInt(rsa.priv[1]) * bytesToBigInt(rsa.priv[2]) !== bytesToBigInt(rsa.n)) throw jwkError();
+      }
       return new AsymKey('rsa', priv, { rsa });
     }
     case 'EC': {
       const curve = curveNamed(String(jwk.crv));
-      if (!curve) throw Object.assign(new TypeError('Unsupported JWK EC curve: ' + String(jwk.crv) + '.'), { code: 'ERR_CRYPTO_INVALID_JWK' });
-      const x = jwkBytes(jwk.x);
-      const y = jwkBytes(jwk.y);
+      if (!curve) throw jwkError('Unsupported JWK EC curve: ' + String(jwk.crv) + '.');
+      if (isPublic === false && !priv) throw jwkError();
+      const x = stripLeadingZeros(jwkBytes(jwk.x));
+      const y = stripLeadingZeros(jwkBytes(jwk.y));
       if (x.length > curve.size || y.length > curve.size) throw jwkError();
       const pub = new Uint8Array(1 + 2 * curve.size);
       pub[0] = 4;
       pub.set(pad(x, curve.size), 1);
       pub.set(pad(y, curve.size), 1 + curve.size);
-      return new AsymKey('ec', priv, { curve, pub, d: priv ? pad(jwkBytes(jwk.d), curve.size) : undefined });
+      if (!normalizeEcPoint(curve, pub)) throw jwkError();
+      if (!priv) return new AsymKey('ec', false, { curve, pub });
+      const rawD = jwkBytes(jwk.d);
+      const dStripped = stripLeadingZeros(rawD);
+      const dVal = bytesToBigInt(dStripped);
+      if (rawD.length === 0 || dStripped.length > curve.size || dVal === 0n || dVal >= curve.n) throw jwkError();
+      const d = pad(dStripped, curve.size);
+      const key = new AsymKey('ec', true, { curve, d });
+      if (rt) {
+        const derived = key.point(rt);
+        if (derived.length !== pub.length || !derived.every((v, i) => v === pub[i])) throw jwkError();
+      }
+      return new AsymKey('ec', true, { curve, pub, d });
     }
     case 'OKP': {
-      const kind = String(jwk.crv).toLowerCase();
-      if (kind !== 'ed25519' && kind !== 'x25519') throw Object.assign(new TypeError('Unsupported JWK OKP curve: ' + String(jwk.crv) + '.'), { code: 'ERR_CRYPTO_INVALID_JWK' });
-      const pub = jwkBytes(jwk.x);
-      return new AsymKey(kind, priv, { pub, d: priv ? jwkBytes(jwk.d) : undefined });
+      const crv = jwk.crv;
+      if (crv !== 'Ed25519' && crv !== 'X25519') throw jwkError('Invalid JWK OKP key');
+      const kind = crv === 'Ed25519' ? 'ed25519' : 'x25519';
+      const xVal = jwk.x;
+      if (typeof xVal !== 'string') throw jwkError('Invalid JWK OKP key');
+      const pub = encodeString(xVal, 7);
+      if (pub.length !== 32) throw jwkError('Invalid JWK OKP key');
+      const dVal = jwk.d;
+      if (isPublic === false || (isPublic !== true && dVal !== undefined)) {
+        if (typeof dVal !== 'string') throw jwkError('Invalid JWK OKP key');
+        const d = encodeString(dVal, 7);
+        if (d.length !== 32) throw jwkError('Invalid JWK OKP key');
+        return new AsymKey(kind, true, { pub, d });
+      }
+      return new AsymKey(kind, false, { pub });
     }
   }
-  throw Object.assign(new TypeError('Invalid JWK "kty" Parameter'), { code: 'ERR_CRYPTO_INVALID_JWK' });
+  throw jwkError('Invalid JWK "kty" Parameter');
 }
 
-/** Raw keys (Node 24's raw-public and raw-private formats; WebCrypto's raw). */
-export function fromRaw(data: Uint8Array, kind: string, curveName: string | null, isPrivate: boolean, rt: Runtime): AsymKey {
+const RAW_INCOMPATIBLE = new Set(['rsa', 'rsa-pss', 'dsa', 'dh']);
+const RAW_UNSUPPORTED = new Set([
+  'ed448', 'x448', 'ml-dsa-44', 'ml-dsa-65', 'ml-dsa-87', 'ml-kem-512', 'ml-kem-768', 'ml-kem-1024',
+]);
+
+/** Raw keys (Node 24's raw-public, raw-private, raw-seed formats; WebCrypto's raw). */
+export function fromRaw(data: Uint8Array, kind: string, curveName: string | null, format: number, rt: Runtime): AsymKey {
+  if (RAW_INCOMPATIBLE.has(kind)) {
+    throw Object.assign(new Error('Incompatible key options'), { code: 'ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS' });
+  }
+  if (RAW_UNSUPPORTED.has(kind) || kind.startsWith('slh-dsa-')) {
+    throw Object.assign(new TypeError('Unsupported key type'), { code: 'ERR_INVALID_ARG_VALUE' });
+  }
+  if (kind !== 'ec' && kind !== 'ed25519' && kind !== 'x25519') {
+    throw Object.assign(new TypeError(`Invalid asymmetricKeyType: ${kind.split('\0')[0]}`), { code: 'ERR_INVALID_ARG_VALUE' });
+  }
+  if (format === KEY_FORMAT.RAW_SEED) {
+    throw Object.assign(new Error('Incompatible key options'), { code: 'ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS' });
+  }
+  const isPrivate = format === KEY_FORMAT.RAW_PRIVATE;
   if (kind === 'ec') {
     const curve = curveName ? curveNamed(curveName) : undefined;
     if (!curve) throw Object.assign(new TypeError('Invalid EC curve name'), { code: 'ERR_CRYPTO_INVALID_CURVE' });
     if (isPrivate) return new AsymKey('ec', true, { curve, d: pad(data, curve.size) });
-    if (data[0] !== 4 || data.length !== 1 + 2 * curve.size) throw unsupportedKey();
-    return new AsymKey('ec', false, { curve, pub: data });
+    const norm = normalizeEcPoint(curve, data);
+    if (!norm) throw unsupportedKey();
+    return new AsymKey('ec', false, { curve, pub: norm });
   }
-  if ((kind === 'ed25519' || kind === 'x25519') && data.length === 32) {
+  if (data.length === 32) {
     return new AsymKey(kind, isPrivate, isPrivate ? { d: data } : { pub: data });
   }
   void rt;
@@ -433,10 +594,10 @@ export function parseKey(
   namedCurve: string | null,
   isPublic: boolean | null,
 ): AsymKey {
-  if (format === KEY_FORMAT.JWK) return fromJwk(data as Record<string, unknown>, isPublic);
+  if (format === KEY_FORMAT.JWK) return fromJwk(data as Record<string, unknown>, isPublic, rt);
   const bytes = data as Uint8Array;
-  if (format === KEY_FORMAT.RAW_PUBLIC || format === KEY_FORMAT.RAW_PRIVATE) {
-    return fromRaw(bytes, String(encoding), namedCurve, format === KEY_FORMAT.RAW_PRIVATE, rt);
+  if (format === KEY_FORMAT.RAW_PUBLIC || format === KEY_FORMAT.RAW_PRIVATE || format === KEY_FORMAT.RAW_SEED) {
+    return fromRaw(bytes, String(encoding), namedCurve, format, rt);
   }
   if (format === KEY_FORMAT.DER) return fromDer(bytes, encoding as number | null, isPublic, passphrase, rt);
   if (format === KEY_FORMAT.STORE) throw unsupportedKey();
