@@ -37,7 +37,7 @@ import { MemFile, MemFs, MemNode, type FsHost, type LazyContent } from './fs/mem
 import { ProcFs } from './fs/procfs.ts';
 import { Vfs } from './fs/vfs.ts';
 import { reapClosed, revokeLeases } from './lease.ts';
-import { Loader, type ExecImage } from './loader.ts';
+import { Loader, type ExecImage, type LoadedExecutable } from './loader.ts';
 import { MemoryPool, POOL_MAX_MEMORY_BYTES, type Pooled } from './mempool.ts';
 import { Mm } from './mm.ts';
 import { NetStack, Socket, type NetHost } from './net/socket.ts';
@@ -82,7 +82,7 @@ import { installPidfdSyscalls } from './sys/pidfd.ts';
 import { assignPollWord, growthSeen, setPollWord } from './sigpoll.ts';
 // --- signal poll (end) ---
 // --- nodejs (begin) ---
-import { installSpawnSyscalls, type SpawnRequest } from './sys/spawn.ts';
+import { installSpawnSyscalls, posixSpawnSetup, type SpawnRequest } from './sys/spawn.ts';
 // --- nodejs (end) ---
 // --- kernel gaps (begin) ---
 import { DEFAULT_MEMORY } from './meminfo.ts';
@@ -218,6 +218,8 @@ const capPages = (image: ExecImage, as: bigint): number =>
     ? image.maxPages
     : Math.max(image.initialPages, Math.min(image.maxPages, Number(as / BigInt(A.WASM_PAGE_SIZE))));
 const UNBLOCKABLE = sigbit(A.SIG.KILL) | sigbit(A.SIG.STOP);
+/** Every signal a thread can block. */
+const ALL_SIGNALS = ~UNBLOCKABLE & 0xffffffffffffffffn;
 const STOP_SIGNALS = sigbit(A.SIG.STOP) | sigbit(A.SIG.TSTP) | sigbit(A.SIG.TTIN) | sigbit(A.SIG.TTOU);
 
 /** 'core' ends a process as 'term' does: no core is dumped, so its wait status never says so (docs/limits.md). */
@@ -1318,11 +1320,29 @@ export class Kernel implements FsHost, TtyHost, NetHost {
    * for processes that cannot fork (sys/spawn.ts). The child's descriptors
    * are exactly `req.fds` (the parent's descriptor for each child descriptor,
    * or -1), and it starts with every signal at its default action and none
-   * blocked, as libuv's children do.
+   * blocked, as libuv's children do. With `req.posix` (a WebAssembly
+   * program's posix_spawn), it starts as after fork and exec instead
+   * (posixSpawnSetup), and the caller's signals wait until it has, as musl
+   * holds them: SIGKILL alone ends the call while a file action waits.
    */
   async spawnChild(task: Task, req: SpawnRequest): Promise<KValue> {
+    // --- posix_spawn (begin) ---
+    if (req.posix) {
+      const mask = task.sigmask;
+      this.setSigmask(task, ALL_SIGNALS);
+      try {
+        return await this.startChild(task, { ...req, posix: { ...req.posix, sigmask: req.posix.sigmask ?? mask } });
+      } finally {
+        this.setSigmask(task, mask);
+      }
+    }
+    // --- posix_spawn (end) ---
+    return this.startChild(task, req);
+  }
+
+  private async startChild(task: Task, req: SpawnRequest): Promise<KValue> {
     const parent = task.proc;
-    const fs: FsContext = { ...parent.fs };
+    let fs: FsContext = { ...parent.fs };
     if (req.cwd !== null) {
       const cwd = this.vfs.walk(parent.fs, parent.fs.cwd, req.cwd, true, task).path;
       if (!cwd[cwd.length - 1].inode.isDir) throw new KError(E.NOTDIR);
@@ -1346,14 +1366,20 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       pgid = req.pgid;
     }
     const files = req.fds.map((fd) => (fd < 0 ? null : parent.fds.get(fd)));
-    const loaded = await this.loader.load(fs, cred, fs.cwd, req.path, req.argv, task);
+    // posix_spawn: the child's own copy of the descriptors, made and changed before anything is reserved.
+    let fds: FdTable | null = null;
+    let loaded: LoadedExecutable;
+    if (req.posix) ({ fs, fds, loaded } = await posixSpawnSetup(this, task, req, fs, cred));
+    else loaded = await this.loader.load(fs, cred, fs.cwd, req.path, req.argv, task);
     const group = parent.childGroup ?? parent.group;
-    const release = this.limits.startTask(parent, cred, group, imageBytes(loaded.image));
+    let release = (): void => {};
     let memory: Pooled | null;
     try {
+      release = this.limits.startTask(parent, cred, group, imageBytes(loaded.image));
       memory = await this.allocMemory(loaded.image, this.limits.rlimit(parent, A.RLIMIT_AS).max);
     } catch (err) {
       release();
+      fds?.closeAll();
       throw err;
     }
     const giveBack = (): void => {
@@ -1362,6 +1388,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     };
     if (task.exited) {
       giveBack();
+      fds?.closeAll();
       return NO_REPLY;
     }
     // Past the caller's RLIMIT_NOFILE as it is now, after the awaits (prlimit may have lowered it meanwhile), as
@@ -1382,12 +1409,25 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       child.ctty = null;
     }
     child.rlimits = new Map(parent.rlimits);
+    if (fds) child.fds = fds;
     child.fds.limit = fdLimit;
     files.forEach((file, fd) => file && child.fds.install(fd, file));
+    // --- posix_spawn (begin) ---
+    // As after fork and exec: the caller's nice value and mask, what it ignores (but POSIX_SPAWN_SETSIGDEF's).
+    const posix = req.posix;
+    if (posix) {
+      child.nice = parent.nice;
+      for (let sig = 1; sig < A.NSIG; sig++) {
+        const act = parent.sigactions[sig];
+        if (act.handler === A.SIG_IGN && !(posix.sigdef & sigbit(sig))) child.sigactions[sig] = { ...act };
+      }
+    }
+    // --- posix_spawn (end) ---
     this.procs.set(child.pid, child);
     parent.children.add(child);
     this.limits.join(child, group);
     const ctask = new Task(child.pid, child);
+    if (posix) ctask.sigmask = posix.sigmask! & ~UNBLOCKABLE;
     this.addTask(ctask);
     release();
     this.setImage(child, loaded.image, memory, loaded.argv, req.env);
@@ -1406,7 +1446,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
    */
   spawnScriptThread(task: Task, makeWorker: (() => WorkerLike) | null): Task {
     const t = this.tasks.get(this.spawnThread(task, 0, 0, makeWorker))!;
-    this.setSigmask(t, ~UNBLOCKABLE & 0xffffffffffffffffn);
+    this.setSigmask(t, ALL_SIGNALS);
     return t;
   }
   // --- node workers (end) ---

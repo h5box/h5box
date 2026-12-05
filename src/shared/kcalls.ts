@@ -208,7 +208,8 @@ export const K = {
   // --- nodejs (begin) ---
   // For processes that cannot fork or block their worker (JavaScript
   // programs, src/nodejs): start a child, and wait for events in a way the
-  // caller can cancel (sys/spawn.ts).
+  // caller can cancel (sys/spawn.ts). spawn is also posix_spawn() of
+  // WebAssembly programs (the WALI runtime's SYS_h5box_spawn), without fork.
   spawn: 230,
   wait_events: 231,
   // --- nodejs (end) ---
@@ -227,6 +228,11 @@ export const K = {
 } as const;
 
 export type KCall = (typeof K)[keyof typeof K];
+
+// --- posix_spawn (begin) ---
+/** Most file actions one posix_spawn takes (spawn's `posix.actions`): ENOMEM past it. */
+export const SPAWN_MAX_ACTIONS = 4096;
+// --- posix_spawn (end) ---
 
 const NAMES: Record<number, string> = {};
 for (const [k, v] of Object.entries(K)) NAMES[v] = k;

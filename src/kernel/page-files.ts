@@ -9,7 +9,7 @@
 // page that goes away leaves nothing open.
 
 import * as A from '../shared/abi.ts';
-import { E, errnoName, KError, Restart, restarting } from '../shared/errno.ts';
+import { E, errnoName, KError, Restart, step } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
 import { ExtFile, storageWorkOf } from './fs/extfs.ts';
 import type { File, Path } from './fs/file.ts';
@@ -128,15 +128,6 @@ function flag(o: Record<string, unknown>, name: string): boolean {
   const v = o[name];
   if (v !== undefined && typeof v !== 'boolean') throw new KError(E.INVAL, `${name}: not true or false`);
   return v === true;
-}
-
-/**
- * One step of a call that makes several changes (copy): run again alone when it throws a Restart (shared/errno.ts),
- * which a step throws before it changes anything. Left to the call's own restarting(), the whole call would run again
- * from the start, over what its earlier steps made (EEXIST, and half a copy left).
- */
-function step<T>(fn: () => T | Promise<T>): Promise<T> {
-  return Promise.resolve(restarting(fn));
 }
 
 /** The page's files of kernel `k`. */

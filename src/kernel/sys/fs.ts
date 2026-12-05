@@ -10,6 +10,7 @@ import { flock, recordLocks } from '../fs/locks.ts';
 import { addSeals, createMemfd, getSeals } from '../fs/memfd.ts';
 import type { File, Path } from '../fs/file.ts';
 import type { Inode } from '../fs/inode.ts';
+import type { Vfs } from '../fs/vfs.ts';
 import type { Kernel } from '../kernel.ts';
 import { breakLeases, grantLease } from '../lease.ts';
 import { Socket } from '../net/socket.ts';
@@ -24,6 +25,26 @@ const CREATION_FLAGS = A.O_CREAT | A.O_EXCL | A.O_NOCTTY | A.O_TRUNC | A.O_CLOEX
 /** Flags F_SETFL may change. */
 const SETTABLE_FLAGS = A.O_APPEND | A.O_NONBLOCK | A.O_ASYNC | A.O_DIRECT | A.O_NOATIME;
 const NO_BYTES = new Uint8Array(0);
+
+/** chdir(2) of `task`'s process (also posix_spawn's file action: sys/spawn.ts). */
+export function chdir(vfs: Vfs, task: Task, path: string): number {
+  const proc = task.proc;
+  const r = vfs.walk(proc.fs, proc.fs.cwd, path, true, task);
+  const inode = r.path[r.path.length - 1].inode;
+  if (!inode.isDir) throw new KError(E.NOTDIR);
+  vfs.mayAccess(inode, proc.cred, A.X_OK);
+  proc.fs = { ...proc.fs, cwd: r.path };
+  return 0;
+}
+
+/** fchdir(2) of `task`'s process (also posix_spawn's file action). */
+export function fchdir(task: Task, fd: number): number {
+  const proc = task.proc;
+  const file = proc.fds.get(fd);
+  if (!file.path || !file.inode || !file.inode.isDir) throw new KError(E.NOTDIR);
+  proc.fs = { ...proc.fs, cwd: file.path };
+  return 0;
+}
 
 export function installFsSyscalls(k: Kernel): void {
   const h = k.handlers;
@@ -343,23 +364,9 @@ export function installFsSyscalls(k: Kernel): void {
     return 0;
   };
 
-  h[K.chdir] = (task, path: string) => {
-    const proc = task.proc;
-    const r = vfs.walk(proc.fs, proc.fs.cwd, path, true, task);
-    const inode = r.path[r.path.length - 1].inode;
-    if (!inode.isDir) throw new KError(E.NOTDIR);
-    vfs.mayAccess(inode, proc.cred, A.X_OK);
-    proc.fs = { ...proc.fs, cwd: r.path };
-    return 0;
-  };
+  h[K.chdir] = (task, path: string) => chdir(vfs, task, path);
 
-  h[K.fchdir] = (task, fd: number) => {
-    const proc = task.proc;
-    const file = proc.fds.get(fd);
-    if (!file.path || !file.inode || !file.inode.isDir) throw new KError(E.NOTDIR);
-    proc.fs = { ...proc.fs, cwd: file.path };
-    return 0;
-  };
+  h[K.fchdir] = (task, fd: number) => fchdir(task, fd);
 
   h[K.chroot] = (task, path: string) => {
     const proc = task.proc;

@@ -147,3 +147,12 @@ export function restarting<T>(fn: () => T | Promise<T>, tries = 0): T | Promise<
     runningCall = outer;
   }
 }
+
+/**
+ * One step of a call that makes several changes (a copy of the page's, posix_spawn's file actions): run again alone
+ * when it throws a Restart, which a step throws before it changes anything. Left to the call's own restarting(), the
+ * whole call would run again from the start, over what its earlier steps made (EEXIST, and half a copy left).
+ */
+export function step<T>(fn: () => T | Promise<T>): Promise<T> {
+  return Promise.resolve(restarting(fn));
+}

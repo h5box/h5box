@@ -4,7 +4,7 @@
 
 import * as A from '../../shared/abi.ts';
 import { decodeOsBytes, encodeOsBytes, utf8Encode } from '../../shared/codec.ts';
-import type { KDirent, KStat } from '../../shared/kcalls.ts';
+import { SPAWN_MAX_ACTIONS, type KDirent, type KStat } from '../../shared/kcalls.ts';
 import type { Mem } from '../mem.ts';
 
 export const SIZEOF_STAT = 144;
@@ -188,6 +188,55 @@ export interface SockAddr {
   pid?: number;
   groups?: number;
 }
+
+// --- posix_spawn (begin) ---
+// musl's posix_spawn structures, as wali-musl's posix_spawn() hands them to SYS_h5box_spawn (musl's
+// src/process/fdop.h and include/spawn.h; tools/toolchain/patches/wali-musl-posix-spawn-fork.patch).
+
+const FDOP_DUP2 = 2;
+const FDOP_OPEN = 3;
+const FDOP_CHDIR = 4;
+
+/**
+ * The file actions, the oldest first: musl's list of struct fdop (next@0 prev@4 cmd@8 fd@12 srcfd@16 oflag@20
+ * mode@24 path@28), `head` the newest, `next` the one added before. As the kernel takes them (sys/spawn.ts
+ * SpawnAction); null past SPAWN_MAX_ACTIONS (a list that goes round, too).
+ */
+export function readFileActions(mem: Mem, head: number): [number, number, number, number, string][] | null {
+  const out: [number, number, number, number, string][] = [];
+  for (let p = head; p !== 0; p = mem.u32(p)) {
+    if (out.length === SPAWN_MAX_ACTIONS) return null;
+    const cmd = mem.i32at(p + 8);
+    const path = cmd === FDOP_OPEN || cmd === FDOP_CHDIR ? mem.cstr(p + 28) : '';
+    out.push([cmd, mem.i32at(p + 12), mem.i32at(p + (cmd === FDOP_DUP2 ? 16 : 20)), mem.u32(p + 24), path]);
+  }
+  return out.reverse();
+}
+
+const SPAWN_RESETIDS = 1;
+const SPAWN_SETPGROUP = 2;
+const SPAWN_SETSIGDEF = 4;
+const SPAWN_SETSIGMASK = 8;
+const SPAWN_SETSID = 128;
+
+/**
+ * What the kernel's spawn takes of a posix_spawnattr_t at `ptr` (0: none): __flags@0, __pgrp@4 and the signals 1-64
+ * of the 128-byte sigset_ts __def@8 and __mask@136. The scheduling flags and POSIX_SPAWN_USEVFORK do nothing, as in
+ * musl. Null for a negative group (EINVAL).
+ */
+export function readSpawnattr(mem: Mem, ptr: number): { pgid: number; setsid: boolean; sigmask: bigint | null; sigdef: bigint; resetids: boolean } | null {
+  const flags = ptr ? mem.i32at(ptr) : 0;
+  const pgid = flags & SPAWN_SETPGROUP ? mem.i32at(ptr + 4) : -1;
+  if (flags & SPAWN_SETPGROUP && pgid < 0) return null;
+  return {
+    pgid,
+    setsid: (flags & SPAWN_SETSID) !== 0,
+    sigmask: flags & SPAWN_SETSIGMASK ? mem.u64(ptr + 136) : null,
+    sigdef: flags & SPAWN_SETSIGDEF ? mem.u64(ptr + 8) : 0n,
+    resetids: (flags & SPAWN_RESETIDS) !== 0,
+  };
+}
+// --- posix_spawn (end) ---
 
 export function readSockaddr(mem: Mem, ptr: number, len: number): SockAddr | null {
   if (ptr === 0 || len < 2) return null;

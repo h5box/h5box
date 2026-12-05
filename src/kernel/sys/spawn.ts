@@ -2,7 +2,10 @@
 // JavaScript programs (src/nodejs), which run without a linear memory.
 //
 // spawn(req): posix_spawn. Starts a program as a child of the caller
-//   (Kernel.spawnChild) and returns its pid.
+//   (Kernel.spawnChild) and returns its pid. With `posix` (the WALI runtime's
+//   SYS_h5box_spawn, which wali-musl's posix_spawn() calls), what POSIX says
+//   the child inherits and does before the program starts (posixSpawnSetup):
+//   WebAssembly programs start children without fork, and so without Asyncify.
 //
 // wait_events(epfd, max, timeoutMs): epoll_wait that the caller can cancel
 //   while it is in progress. A JavaScript process waits for events
@@ -30,8 +33,8 @@
 import * as A from '../../shared/abi.ts';
 import { CH_CANCEL } from '../../shared/channel.ts';
 import type { KValue } from '../../shared/codec.ts';
-import { E, KError } from '../../shared/errno.ts';
-import { K } from '../../shared/kcalls.ts';
+import { E, KError, step } from '../../shared/errno.ts';
+import { K, SPAWN_MAX_ACTIONS } from '../../shared/kcalls.ts';
 import { THREAD_CRASHED, THREAD_ENDED, THREAD_OUT_OF_MEMORY } from '../../shared/thread.ts';
 import { EpollFile } from '../epoll.ts';
 import { EventFile, u64Bytes } from '../eventfd.ts';
@@ -45,8 +48,13 @@ import {
   type WorkerLike,
   type WorkerLimits,
 } from '../platform.ts';
-import type { Task } from '../task.ts';
-import { sleepOn } from '../wait.ts';
+import type { File } from '../fs/file.ts';
+import type { ResourceGroup } from '../limits.ts';
+import type { LoadedExecutable } from '../loader.ts';
+import { Process, Task, type Cred, type FdTable, type FsContext } from '../task.ts';
+import type { Tty } from '../tty.ts';
+import { sleepOn, type Waiter } from '../wait.ts';
+import { chdir, fchdir } from './fs.ts';
 
 const LIMIT_KEYS = ['maxOldGenerationSizeMb', 'maxYoungGenerationSizeMb', 'codeRangeSizeMb', 'stackSizeMb'] as const;
 
@@ -165,7 +173,187 @@ export interface SpawnRequest {
   /** Credentials for the child (the caller must be root), or -1. */
   uid: number;
   gid: number;
+  // --- posix_spawn (begin) ---
+  /**
+   * posix_spawn of a WebAssembly program: the child gets a copy of the caller's descriptors, its directory, mask
+   * and ignored signals, as after fork and exec (`fds` and `cwd` are then [] and null, `uid` and `gid` -1).
+   */
+  posix?: PosixSpawn;
+  // --- posix_spawn (end) ---
 }
+
+// --- posix_spawn (begin) ---
+/** One file action: musl's FDOP_* (src/process/fdop.h), the descriptor, srcfd (dup2) or the flags (open), the mode, the path. */
+export type SpawnAction = [cmd: number, fd: number, arg: number, mode: number, path: string];
+
+export interface PosixSpawn {
+  /** The file actions, in the order they were added. */
+  actions: SpawnAction[];
+  /** POSIX_SPAWN_SETSIGMASK's mask; null: the calling thread's. */
+  sigmask: bigint | null;
+  /** POSIX_SPAWN_SETSIGDEF's signals, which the child takes at their default action even where the caller ignores them. */
+  sigdef: bigint;
+  /** POSIX_SPAWN_RESETIDS: the child's effective ids are the caller's real ones. */
+  resetids: boolean;
+  /** posix_spawnp: the caller's PATH, in which a name without a slash is looked up; null: posix_spawn. */
+  search: string | null;
+}
+
+const FDOP_CLOSE = 1;
+const FDOP_DUP2 = 2;
+const FDOP_OPEN = 3;
+const FDOP_CHDIR = 4;
+const FDOP_FCHDIR = 5;
+const NAME_MAX = 255;
+
+function checkPosix(p: PosixSpawn): void {
+  const action = (a: unknown): boolean =>
+    Array.isArray(a) && a.length === 5 && a[0] >= FDOP_CLOSE && a[0] <= FDOP_FCHDIR && a.slice(0, 4).every(Number.isInteger) && typeof a[4] === 'string';
+  if (
+    typeof p !== 'object' ||
+    p === null ||
+    !Array.isArray(p.actions) ||
+    !(p.sigmask === null || typeof p.sigmask === 'bigint') ||
+    typeof p.sigdef !== 'bigint' ||
+    typeof p.resetids !== 'boolean' ||
+    !(p.search === null || typeof p.search === 'string')
+  ) {
+    throw new KError(E.INVAL);
+  }
+  if (p.actions.length > SPAWN_MAX_ACTIONS) throw new KError(E.NOMEM);
+  if (!p.actions.every(action)) throw new KError(E.INVAL);
+}
+
+/** setgid(getgid()) and setuid(getuid()), as musl's posix_spawn does them in the child for POSIX_SPAWN_RESETIDS. */
+function resetIds(c: Cred): void {
+  if (c.euid === 0) {
+    c.egid = c.sgid = c.gid;
+    c.euid = c.suid = c.uid;
+  } else {
+    c.egid = c.gid;
+    c.euid = c.uid;
+  }
+}
+
+/**
+ * The thread that does posix_spawn's file actions and looks its program up: the child's, before it runs. Its process
+ * stands in for the child: the caller's pid (the child is a copy of the caller until its exec: /proc/self/exe), the
+ * child's descriptors, directory, ids and terminal, and the group it joins, by which it may change a mount or not
+ * (SuperBlock.ungranted: the caller's own group and its command's together may hold more). It sleeps as the caller
+ * does: the caller's signals end its sleep (an open of a FIFO), its death above all.
+ */
+function actingChild(task: Task, fds: FdTable, fs: FsContext, cred: Cred, group: ResourceGroup | null, ctty: Tty | null): Task {
+  const proc = new Process(task.proc.pid, fs, cred);
+  proc.fds = fds;
+  proc.group = group;
+  proc.ctty = ctty;
+  const t = new Task(task.tid, proc);
+  Object.defineProperty(t, 'waiter', {
+    get: () => task.waiter,
+    set: (w: Waiter | null) => void (task.waiter = w),
+  });
+  t.interruptCheck = () => task.hasInterruptingSignal();
+  return t;
+}
+
+/** An opened file at the lowest free descriptor, then moved to `fd` as dup2 moves it (musl). */
+function placeOpened(fds: FdTable, file: File, flags: number, fd: number): void {
+  let at: number;
+  try {
+    at = fds.alloc(file, (flags & A.O_CLOEXEC) !== 0);
+  } catch (err) {
+    // Balance the reference so the file goes.
+    file.ref();
+    file.unref();
+    throw err;
+  }
+  if (at === fd) return;
+  fds.install(fd, file);
+  fds.close(at);
+}
+
+/** One file action, as musl's posix_spawn child did it, by `t` (actingChild). */
+function fileAction(k: Kernel, t: Task, [cmd, fd, arg, mode, path]: SpawnAction): unknown {
+  const proc = t.proc;
+  const fds = proc.fds;
+  switch (cmd) {
+    case FDOP_CLOSE:
+      // musl leaves close's error alone.
+      if (fds.has(fd)) fds.close(fd);
+      return;
+    case FDOP_DUP2:
+      // Onto itself: only FD_CLOEXEC goes (Linux and musl).
+      if (arg === fd) fds.entry(fd).cloexec = false;
+      else fds.install(fd, fds.get(arg));
+      return;
+    case FDOP_OPEN: {
+      const file = k.vfs.openSoon(proc.fs, proc.cred, proc.fs.cwd, path, arg, mode, t);
+      return file instanceof Promise ? file.then((f) => placeOpened(fds, f, arg, fd)) : placeOpened(fds, file, arg, fd);
+    }
+    case FDOP_CHDIR:
+      return chdir(k.vfs, t, path);
+    default:
+      return fchdir(t, fd);
+  }
+}
+
+/**
+ * The program posix_spawn starts: `path`, or for posix_spawnp (`search`) the first of the directories that has it,
+ * as musl's __execvpe looks: EACCES is kept and the search goes on, as after ENOENT and ENOTDIR; any other error
+ * ends it (ENOEXEC too: no /bin/sh). Each try runs again alone when storage asks it to (Restart).
+ */
+async function findProgram(k: Kernel, t: Task, path: string, argv: string[], search: string | null): Promise<LoadedExecutable> {
+  const { fs, cred } = t.proc;
+  const load = (p: string): Promise<LoadedExecutable> => step(() => k.loader.load(fs, cred, fs.cwd, p, argv, t));
+  if (search === null || path.includes('/')) return load(path);
+  if (path === '') throw new KError(E.NOENT);
+  if (path.length > NAME_MAX) throw new KError(E.NAMETOOLONG);
+  let denied = false;
+  for (const dir of search.split(':')) {
+    try {
+      return await load(dir ? `${dir}/${path}` : path);
+    } catch (err) {
+      const errno = err instanceof KError ? err.errno : 0;
+      if (errno === E.ACCES) denied = true;
+      else if (errno !== E.NOENT && errno !== E.NOTDIR) throw err;
+    }
+  }
+  throw new KError(denied ? E.ACCES : E.NOENT);
+}
+
+/**
+ * What posix_spawn does in the child before its program runs (musl's child()), with `cred` the child's: setsid and
+ * setpgid (checked here, done when the child is made), POSIX_SPAWN_RESETIDS, then the file actions in the order
+ * they were added on a copy of the caller's descriptors and in its directory, then the program, looked up once
+ * the actions are done (posix_spawnp). Each action runs again alone when storage asks it to (Restart): those
+ * before it are not done twice. A failure leaves nothing but what the actions made, as on Linux.
+ */
+export async function posixSpawnSetup(
+  k: Kernel,
+  task: Task,
+  req: SpawnRequest,
+  fs: FsContext,
+  cred: Cred,
+): Promise<{ fs: FsContext; fds: FdTable; loaded: LoadedExecutable }> {
+  const posix = req.posix!;
+  const parent = task.proc;
+  // A session leader may not change its group (setpgid: EPERM), and musl's child does setsid first.
+  if (req.setsid && req.pgid >= 0) throw new KError(E.PERM);
+  if (posix.resetids) resetIds(cred);
+  const fds = parent.fds.clone();
+  // /dev/tty is the child's terminal: none after setsid, which musl's child does first.
+  const t = actingChild(task, fds, fs, cred, parent.childGroup ?? parent.group, req.setsid ? null : parent.ctty);
+  try {
+    for (const action of posix.actions) await step(() => fileAction(k, t, action));
+    fds.closeOnExec();
+    const loaded = await findProgram(k, t, req.path, req.argv, posix.search);
+    return { fs: t.proc.fs, fds, loaded };
+  } catch (err) {
+    fds.closeAll();
+    throw err;
+  }
+}
+// --- posix_spawn (end) ---
 
 /** Most events one wait_events call returns. */
 const MAX_EVENTS = 1024;
@@ -189,6 +377,9 @@ function checkRequest(req: SpawnRequest): void {
   ) {
     throw new KError(E.INVAL);
   }
+  // --- posix_spawn (begin) ---
+  if (req.posix !== undefined) checkPosix(req.posix);
+  // --- posix_spawn (end) ---
 }
 
 export function installSpawnSyscalls(k: Kernel): void {

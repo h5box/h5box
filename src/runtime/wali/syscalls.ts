@@ -1432,6 +1432,32 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   impl.SYS_h5box_sem_post = (sem) => n(K.psem_post, sem >>> 0, semInit(sem));
   impl.SYS_h5box_sem_getvalue = (sem) => n(K.psem_getvalue, sem >>> 0, semInit(sem));
   // --- kernel gaps (end) ---
+  // --- posix_spawn (begin) ---
+  // posix_spawn() and posix_spawnp() of the patched wali-musl (tools/toolchain/patches/wali-musl-posix-spawn-fork.patch)
+  // start the child in one kernel call, without fork: h5box_spawn(path, actions, attr, argv, envp, search), with musl's
+  // file actions (the newest struct fdop, or 0) and attributes (or 0) as they are, and posix_spawnp's PATH (or 0).
+  // The child's pid, or -errno; the kernel does what musl's child did (sys/spawn.ts). Not restarted: the file
+  // actions may have made something.
+  impl.SYS_h5box_spawn = (path, actions, attr, argv, envp, search) => {
+    const fa = S.readFileActions(mem, actions >>> 0);
+    if (fa === null) return -E.NOMEM;
+    const a = S.readSpawnattr(mem, attr >>> 0);
+    if (a === null) return -E.INVAL;
+    const { pgid, setsid, ...posix } = a;
+    return n(K.spawn, {
+      path: str(path),
+      argv: mem.cstrArray(argv >>> 0),
+      env: mem.cstrArray(envp >>> 0),
+      cwd: null,
+      fds: [],
+      pgid,
+      setsid,
+      uid: -1,
+      gid: -1,
+      posix: { actions: fa, ...posix, search: search >>> 0 ? str(search) : null },
+    });
+  };
+  // --- posix_spawn (end) ---
   // --- dynamic loading (begin) ---
   // dlopen() and its family (tools/toolchain/patches/wali-musl-dlopen.patch)
   // ask the runtime through these four: the loader (runtime/dl.ts) in a program
