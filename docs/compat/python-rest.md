@@ -195,7 +195,7 @@ WALI 目标三元组 `wasm32-unknown-linux-muslwali` 指针与 `size_t` 为 32 �
      ```sh
      node bin/h5box.mjs --rootfs demo/rootfs.h5img python3 -c 'import struct; print(struct.calcsize("@L")); struct.pack("@L", -1)'
      # 8
-     # struct.error: '''L''' format requires 0 <= number <= 4294967295
+     # struct.error: 'L' format requires 0 <= number <= 4294967295
      ```
    - 建议改法：将 `ulargest` / `largest` 改为 `unsigned long long` / `long long`（`sizeof(unsigned long long) >= f->size`），按 `%llu` / `%lld` 格式化。
 
@@ -204,7 +204,7 @@ WALI 目标三元组 `wasm32-unknown-linux-muslwali` 指针与 `size_t` 为 32 �
    - 根因：`mpdecimal.h:182-183` 在 `CONFIG_32` 下 `typedef int32_t mpd_ssize_t; #define _mpd_strtossize strtol`。在 WALI 上 `strtol` 返回 64 位 `long`，`-12345678903` 不触发 `ERANGE`，赋给 32 位 `mpd_ssize_t` 截断为 `+539222985`。
    - 最小复现：
      ```sh
-     node bin/h5box.mjs --rootfs demo/rootfs.h5img --copy <Lib/test>:/usr/lib/python3.14/test        python3 -m test -u decimal -v test_decimal -m '*test_quantize*'
+     node bin/h5box.mjs --rootfs demo/rootfs.h5img --copy <Lib/test>:/usr/lib/python3.14/test python3 -m test -u decimal -v test_decimal -m '*test_quantize*'
      # AssertionError: Raised [<class 'decimal.Inexact'>, <class 'decimal.Rounded'>] in quax531 ...
      ```
    - 建议改法：在 `Modules/_decimal/libmpdec/io.c` 的 `strtoexp()`（或 `mpd_strtossize` 包装）中增加 `val < MPD_SSIZE_MIN || val > MPD_SSIZE_MAX` 判定并置 `errno = ERANGE`。
@@ -481,7 +481,7 @@ WALI 目标三元组 `wasm32-unknown-linux-muslwali` 指针与 `size_t` 为 32 �
 | `test_dis` | 145 / 123 / 0 / 0 / 22 | 145 / 123 / 0 / 0 / 22 | +0 |
 | `test_doctest` | 73 / 73 / 0 / 0 / 0 | 73 / 73 / 0 / 0 / 0 | +0 |
 | `test_docxmlrpc` | 9 / 9 / 0 / 0 / 0 | 9 / 9 / 0 / 0 / 0 | +0 |
-| `test_dtrace` | 整模块跳过（CPython must be configured with the --with-dtrace optio） | 整模块跳过（CPython must be configured with the --with-dtrace optio） | — |
+| `test_dtrace` | 整模块跳过（CPython must be configured with the --with-dtrace option） | 整模块跳过（CPython must be configured with the --with-dtrace option） | — |
 | `test_dynamic` | 11 / 11 / 0 / 0 / 0 | 11 / 11 / 0 / 0 / 0 | +0 |
 | `test_dynamicclassattribute` | 12 / 11 / 0 / 0 / 1 | 12 / 11 / 0 / 0 / 1 | +0 |
 | `test_eintr` | 1 / 0 / 0 / 0 / 1 | 1 / 0 / 0 / 0 / 1 | +0 |
@@ -667,7 +667,7 @@ WALI 目标三元组 `wasm32-unknown-linux-muslwali` 指针与 `size_t` 为 32 �
 | `test_source_encoding` | 94 / 93 / 0 / 0 / 1 | 94 / 93 / 0 / 0 / 1 | +0 |
 | `test_sqlite3` | 514 / 506 / 0 / 0 / 8 | 514 / 506 / 0 / 0 / 8 | +0 |
 | `test_stable_abi_ctypes` | 整模块跳过（requires _testcapi） | 整模块跳过（requires _testcapi） | — |
-| `test_startfile` | 整模块跳过（object <module 'os' (frozen)> has no attribute 'startfi） | 整模块跳过（object <module 'os' (frozen)> has no attribute 'startfi） | — |
+| `test_startfile` | 整模块跳过（object <module 'os' (frozen)> has no attribute 'startfile'） | 整模块跳过（object <module 'os' (frozen)> has no attribute 'startfile'） | — |
 | `test_statistics` | 400 / 395 / 0 / 0 / 5 | 400 / 395 / 0 / 0 / 5 | +0 |
 | `test_str` | 139 / 134 / 0 / 0 / 5 | 139 / 134 / 0 / 0 / 5 | +0 |
 | `test_strftime` | 4 / 4 / 0 / 0 / 0 | 4 / 4 / 0 / 0 / 0 | +0 |
@@ -771,7 +771,7 @@ WALI 目标三元组 `wasm32-unknown-linux-muslwali` 指针与 `size_t` 为 32 �
 | `test_xxtestfuzz` | 整模块跳过（No module named '_xxtestfuzz'） | 整模块跳过（No module named '_xxtestfuzz'） | — |
 | `test_yield_from` | 43 / 43 / 0 / 0 / 0 | 43 / 43 / 0 / 0 / 0 | +0 |
 | `test_zipapp` | 36 / 36 / 0 / 0 / 0 | 36 / 36 / 0 / 0 / 0 | +0 |
-| `test_zipfile64` | 整模块跳过（test requires loads of disk-space bytes and a long time） | 整模块跳过（test requires loads of disk-space bytes and a long time） | — |
+| `test_zipfile64` | 整模块跳过（test requires loads of disk-space bytes and a long time to run） | 整模块跳过（test requires loads of disk-space bytes and a long time to run） | — |
 | `test_zipimport` | 92 / 82 / 0 / 0 / 10 | 92 / 82 / 0 / 0 / 10 | +0 |
 | `test_zipimport_support` | 4 / 4 / 0 / 0 / 0 | 4 / 4 / 0 / 0 / 0 | +0 |
 | `test_zlib` | 79 / 73 / 0 / 0 / 6 | 79 / 73 / 0 / 0 / 6 | +0 |

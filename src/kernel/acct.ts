@@ -200,8 +200,7 @@ export class CpuAccounting {
       return which === 1 ? utime : utime + target.stime;
     }
     const target = id === 0 ? task.proc : this.k.procs.get(id);
-    if (!target || target.state === 'zombie') return null;
-    if (target !== task.proc && task.proc.cred.euid !== 0 && target.cred.uid !== task.proc.cred.uid) return null;
+    if (!target) return null;
     const t = this.times(target);
     const utime = target === task.proc ? (target.cpuRead = Math.max(target.cpuRead, t.user + since)) : t.user;
     return which === 1 ? utime : utime + t.system;

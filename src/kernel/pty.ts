@@ -45,7 +45,6 @@ export class PtyMaster extends File implements TtyPeer {
   private readonly k: Kernel;
   private readonly slavePath: Path;
   private readonly readWait = new WaitQueue();
-  private readonly writeWait = new WaitQueue();
   /** Slave output not read yet. */
   private readonly out: Uint8Array[] = [];
   private outBytes = 0;
@@ -136,7 +135,7 @@ export class PtyMaster extends File implements TtyPeer {
 
   private async writeWhenResumed(task: Task, data: Uint8Array): Promise<number> {
     while (this.outputStopped) {
-      await sleepOn(task, this.writeWait);
+      await sleepOn(task, this.readWait);
       if (!this.masterOpen) throw new KError(E.IO);
     }
     this.tty.input(data);
@@ -181,7 +180,7 @@ export class PtyMaster extends File implements TtyPeer {
           this.outputStopped = true;
         } else if (action === 1) {
           this.outputStopped = false;
-          this.writeWait.wake();
+          this.readWait.wake();
         } else if (action === 2 || action === 3) {
           const ch = this.tty.termios.cc[action === 2 ? A.VSTOP : A.VSTART];
           if (ch !== 0) this.tty.input(Uint8Array.of(ch));
@@ -221,7 +220,7 @@ export class PtyMaster extends File implements TtyPeer {
   }
 
   pollQueues(): WaitQueue[] {
-    return [this.readWait, this.writeWait];
+    return [this.readWait];
   }
 
   /** Closing the master removes /dev/pts/<n> and hangs up the slave. */
@@ -232,7 +231,7 @@ export class PtyMaster extends File implements TtyPeer {
     this.outputStopped = false;
     this.out.length = 0;
     this.outBytes = 0;
-    this.writeWait.wake();
+    this.readWait.wake();
     const pts = ptsDir(k);
     const node = pts.lookup(String(tty.index), null);
     if (node && node.rdev === makedev(PTS_MAJOR, tty.index)) pts.unlink(String(tty.index));
