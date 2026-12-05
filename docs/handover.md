@@ -32,6 +32,8 @@
 - **在外面的任务**：`23-deckcraft`（演示程序 DeckCraft 进盒子并做简体中文；任务书 [tasks/deckcraft.md](tasks/deckcraft.md)，工作站目录 `w68-deckcraft`，分支 `task/deckcraft`，
   新程序包 `w10/apps-sc3b-deck.tgz`）12-06 交工作站。交回后：审补丁与译文（抽查术语与占位），跑门槛，合入，换默认包与线上演示。
   `24-pdfcraft`（PDF 程序 PdfCraft；任务书 [tasks/pdfcraft.md](tasks/pdfcraft.md)，`w69-pdfcraft`，分支 `task/pdfcraft`，新包 `w10/apps-sc3c-pdf.tgz`）同时做；
+  **12-06 用户定表单脚本不留**：这一轮没法中途插话，工作站 `w71-pdf-noform/watch.sh` 等它这轮结束，自动排 `25-pdfcraft-noform`
+  续同一对话（默认不编表单脚本、重编、新包 `apps-sc3c2-pdf.tgz`、重量体积与回归）；`watch.out` 记它排上没有。
   两边都改 `build-craft.sh`、`mkrootfs.mjs` 的表与几处测试和文档，后合入的那个跟上 main 再合；默认包最后由主会话拼成同时带两个程序的一个。
   拼包的底包换成 `apps-sc3d-frame.tgz`（两份任务书写的底包是 sc3a：交回后把各自的新程序与桌面条目加到 sc3d-frame 上）。
   12-06 “表格”一律由盒子画框已单独合入（`560dd10`，门槛 `w70-560dd10`；用户截图里 AI 从命令行起的窗口自己画标题栏，
