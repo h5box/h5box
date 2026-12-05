@@ -150,6 +150,8 @@ async function paintedWindow(p, expectedTitle) {
     }
     return { window: w, colors: colors.size };
   }, expectedTitle), (picture) => picture.colors > 8, 'GridCraft paints the workbook', 60000, 150);
+  // Started from a shell (as an agent does) or from its desktop entry, the box draws the frame: one set of window buttons.
+  if (!windowInfo.window.decorated) throw new Error(`GridCraft drew its own title bar: ${JSON.stringify(windowInfo.window)}`);
   // Also take a full-screen screenshot through the agent tool so subsequent desktop_input coordinates are anchored.
   await tool(p, 'desktop_look', { action: 'screenshot' });
   return windowInfo.window;

@@ -554,7 +554,7 @@ node tools/prepare-wasm.mjs out/gridcraft/gridcraft.wasm out/gridcraft/prepared/
 3. **`CRAFT_FONTCONFIG`（默认 1）**：为 0 时跳过 `build-font-libs.sh`，`static_dl` / `static_dl_link` 只保留 EGL、GLESv2、Wayland 与 xkbcommon（不链 fontconfig/FreeType/Expat），并按 `libEGL.a` 是否存在及是否残留 `libfontconfig.a` 判定静态前缀是否重建。
 4. **`CRAFT_STAGE_FILES`**：在工作区补丁后把仓库里的自绘窗口图标 PNG（`wordcraft-256.png`、`gridcraft-256.png`）覆盖到上游嵌入路径（256 px 与 128 px），确保产物不含上游图标字节；发版时 `tools/release/check.sh` 用同目录的 `check-upstream-icons.py` 对两个 wasm 核对。两张 PNG 由同名 SVG 渲染：`cargo install resvg --version 0.45.1 --locked` 后 `resvg -w 256 -h 256 tools/toolchain/desktop/<名>.svg tools/toolchain/desktop/<名>-256.png`，同一版本重渲逐字节相同。
 
-补丁清单（前 6 条仅针对 `all(target_arch = "wasm32", target_os = "linux")` 生效，末尾两条不分平台，除接入 `craft-dialogs` 的取依赖前补丁外不动锁文件）：
+补丁清单（标“不分平台”的对所有平台生效，其余只对 `all(target_arch = "wasm32", target_os = "linux")` 生效；除接入 `craft-dialogs` 的取依赖前补丁外不动锁文件）：
 
 - **`gridcraft-craft-dialogs-dep.patch`**（取依赖前）：从已钉住的 `craft-libs@8fa4db64` 接入 `craft-dialogs[ui]`，锁文件仅新增 `craft-browse` 与 `craft-dialogs` 两个同仓库 crate（均为 `MIT OR Apache-2.0`，0 个新增 crates.io 依赖）。
 - **`gridcraft-renderer.patch`**：WALI 上 `eframe` 改为 `glow` + `wayland`（去 `wgpu`、`accesskit`、`x11`），`winit` 去 `x11` 与 `wayland-csd-adwaita-notitle`（一并剥离 `sctk-adwaita`）；补 Glow 版 `on_exit`。
@@ -564,6 +564,7 @@ node tools/prepare-wasm.mjs out/gridcraft/gridcraft.wasm out/gridcraft/prepared/
 - **`gridcraft-file-chooser.patch`**：新增 `crates/ui-egui/src/app/file_chooser.rs` 并把 `craft-dialogs` 的 `FileService` / `FilePanels` 接到打开、另存为、导出（CSV/HTML/PDF）、保存副本与插入图片；WALI 上始终启用（11-30 起请求先问系统的框，即桌面经 portal 给的；框开不出来才画内置的，`GRIDCRAFT_FILE_DIALOG=builtin` 时只画内置的；原生版同样可用这个变量选内置的），同时为模态框补齐快捷键与焦点保护。
 - **`gridcraft-language.patch`**（独立补丁，不分平台）：默认跟随系统语言（`Language::system()`），不再在退出时把未手动选过的语言写入 `ui.json`；只有用户在“视图”功能区、“文件 › 选项”或 `app.language.set` 明确选过才持久化 `"language"`，并提供“系统 / System”选项切回跟随系统（旧家目录里已存过的 `ui.json` 不迁移）。
 - **`gridcraft-brand.patch`**（不分平台）：可见名称与初始标题改为简中“表格”/其余 18 种语言 `Spreadsheets`（稳定版打开文件后的窗口标题仍仅显示文件名），去掉 macOS 菜单及翻译里的 Discord 与官网项，重写“关于”首屏（保留上游版本与版权行、说明基于开源项目 GridCraft）并新增程序内“许可”页（纯文本上游源码地址与 `NOTICE`/`LICENSE-MIT`/`LICENSE-APACHE` 原文）。
+- **`gridcraft-box-frame.patch`**：WALI 上不论怎么起都用系统标题栏（等于一直设着 `GRIDCRAFT_SYSTEM_TITLEBAR=1`），由盒子画框，只有一套窗口按钮。12-06 前这个变量只写在桌面条目里，从命令行起的（例如 agent 起的）自己画标题行与按钮，与从图标起的并存。
 - **`gridcraft-one-program.patch`**（不分平台）：将 `gridcraft-cli` 以库方式链入桌面二进制，在 `main()` 最开头按 `argv[0]` 与子命令分流；桌面模式常驻每进程 Unix 域套接字控制通道（`$XDG_RUNTIME_DIR/gridcraft/control-<pid>.sock`，目录 `0700`、套接字 `0600`），新增纯标准库 `ctl` 子命令并保留上游 `--control <port>`、`send` 与 `mcp`（WordCraft 对应补丁为 `wordcraft-one-program.patch`，细节与实测见 [craft-onebin.md](craft-onebin.md)）。
 - **复用的 6 条 WordCraft vendor 补丁**：`wordcraft-craft-dialogs.patch`（11-30 起只剩消息框与探测两处，见下“选择框经 portal”）、`wordcraft-craft-ui-shell.patch`、`wordcraft-craft-print.patch`、`wordcraft-craft-ui-contract.patch`、`wordcraft-craft-dialog-focus.patch`（`src/runtime/overlay.rs` 偏移 +76）、`wordcraft-craft-window.patch`，加上共用基础补丁（`patch-craft-platform.sh`、`patch-rustix.sh --vendor`、`dirs-sys-0.5-no-option-ext.patch`、`libc-0.2-wali-cmsg.patch`）。
 
@@ -572,7 +573,7 @@ node tools/prepare-wasm.mjs out/gridcraft/gridcraft.wasm out/gridcraft/prepared/
 - **无 C 字体栈、无内嵌简中字面**：GridCraft 用纯 Rust 的 `skrifa` 直接扫描 `/usr/share/fonts`，`CRAFT_FONTCONFIG=0`；盒内通过镜像 `WANTS` 点名携带 `fonts-noto-sans-sc.tar.gz` 与 `fonts-office.tar.gz`（`gridcraft-cli` 不需要字体层）。
 - **内置翻译与语言切换**：19 种语言（含简体中文 `zh.rs`）已编进 `crates/ui-egui`，启动时读 `LANG` / `LC_ALL`；经 `gridcraft-language.patch` 后默认跟随系统语言而不写死 `ui.json`。注意不要设 `GRIDCRAFT_NO_PREFS=1`，该开关会跳过 `Language::system()` 导致退回英文。
 - **无空闲重绘循环**：静止时不闪烁光标，不需要 `wordcraft-idle.patch`。
-- **桌面条目与标题栏**：`tools/toolchain/desktop/gridcraft.desktop`（`Name=Spreadsheets`、`Name[zh_CN]=表格`）设置 `GRIDCRAFT_SYSTEM_TITLEBAR=1`（11-30 起不再设 `GRIDCRAFT_FILE_DIALOG=builtin`），配合 h5box 服务端画框避免双标题栏控制按钮；桌面图标用本项目的 `tools/toolchain/desktop/gridcraft.svg`，内嵌窗口图标由 `CRAFT_STAGE_FILES` 换为 `tools/toolchain/desktop/gridcraft-256.png`（Apache-2.0）。
+- **桌面条目与标题栏**：`tools/toolchain/desktop/gridcraft.desktop`（`Name=Spreadsheets`、`Name[zh_CN]=表格`）不设环境变量（11-30 起不再设 `GRIDCRAFT_FILE_DIALOG=builtin`，12-06 起不再设 `GRIDCRAFT_SYSTEM_TITLEBAR=1`，见 `gridcraft-box-frame.patch`）；桌面图标用本项目的 `tools/toolchain/desktop/gridcraft.svg`，内嵌窗口图标由 `CRAFT_STAGE_FILES` 换为 `tools/toolchain/desktop/gridcraft-256.png`（Apache-2.0）。
 
 不连工作站的验证：`CRAFT_ACTION=prepare` 按真实顺序把全部补丁以 `--fuzz=0` 打上；用假的 `git`、`cargo` 等对照，`wordcraft.env`
 展开的 55 条命令与 `prepare.log` 前后一致；钉住的 nightly 对 `wasm32-wali-linux-musl` 离线 `cargo check` 通过；打了补丁的原生
@@ -607,8 +608,8 @@ WordCraft 1 分 23 秒、GridCraft 34 秒；cargo 编译 WordCraft 12 分 24 秒
 
 盒里的行为（`99-display-gridcraft.mjs` 测选择框、剪贴板与“打开”另开的窗口，标题栏看截图）：
 
-- 桌面条目带 `GRIDCRAFT_SYSTEM_TITLEBAR=1`：合成器画框与标题，GridCraft 只画自己的工具行，没有第二套窗口按钮；不设时它自绘
-  标题行与最小化、最大化、关闭，合成器不画框。与 WordCraft 一样用系统标题栏（桌面模式截图
+- 标题栏：合成器画框与标题，GridCraft 只画自己的工具行，没有第二套窗口按钮，不论从桌面条目还是命令行起（`gridcraft-box-frame.patch`；
+  `99-display-gridcraft.mjs` 断言窗口由盒子画框）。与 WordCraft 一样用系统标题栏（桌面模式截图
   [gridcraft-box-desktop-zh.png](gridcraft-box-desktop-zh.png)）。
 - 内置选择框：另存为与打开在 1200×900 的窗口里居中，“File name”框在窗口的 (468–659, 452)；字段名仍是英文（与 WordCraft 相同）。
 - 剪贴板：复制单元格给出纯文本与 HTML；外部写入后 Ctrl+V 要等 Wayland 的 offer 读完，标题出现“— Edited”后再保存。

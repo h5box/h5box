@@ -24,6 +24,16 @@ describe('desktop entries', () => {
     assert.deepEqual([...k], [['Type', 'Application'], ['Name', 'B'], ['Name[zh_CN]', '甲']]);
   });
 
+  it("h5box's own entries set no environment: a program started from a shell (an agent's) runs as from its icon", () => {
+    const dir = new URL('../../tools/toolchain/desktop/', import.meta.url);
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.desktop'));
+    assert.ok(files.length >= 18, files.join());
+    for (const f of files) {
+      const exec = parseEntry(fs.readFileSync(new URL(f, dir), 'utf8')).get('Exec') ?? '';
+      assert.notEqual(path.posix.basename(splitExec(exec)[0]), 'env', `${f}: Exec=${exec}`);
+    }
+  });
+
   it('refuses what is no desktop entry', () => {
     assert.throws(() => parseEntry('Name=A\n'), /a key before any group/);
     assert.throws(() => parseEntry('[KDE Desktop Entry]\nName=A\n'), /not \[Desktop Entry\]/);

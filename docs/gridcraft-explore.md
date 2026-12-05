@@ -178,7 +178,7 @@ at your option.
 | **翻译（含简体中文）** | 19 种语言直接编在 `crates/ui-egui/src/i18n/` 中（含简体中文 `zh.rs`，645 条译文），启动时读 `sys-locale`（POSIX `LC_ALL`/`LANG`），支持菜单与命令 `app.language.set {"language":"zh"}` 切换。**没有外部 `craft-i18n.rev` 仓库。** | 直接可用（`LANG=zh_CN.UTF-8` 即自动切简中）。**第一段实测发现**：设置 `GRIDCRAFT_NO_PREFS=1` 会让 `load_prefs()` 提前返回、跳过 `Language::system()` 导致界面退回英文，因此盒内与测试启动中文界面时不设 `GRIDCRAFT_NO_PREFS`。`build-craft.sh` 已将 `craft-i18n.rev` 改为可选。 |
 | **桌面服务与后台线程** | ① `main.rs:250` `open_with_system` 调 `Command::new("xdg-open")`；② `crates/ui-egui/src/desktop_theme.rs` 用 `zbus 5.19.0` 起常驻线程 `gridcraft-desktop-theme` 每 4 秒轮询 D-Bus 浅/深色；③ `craft-update` 起后台线程做 HTTPS 更新检查与自更新（拉入 `ureq`/`rustls`/`ring`）；④ `craft-window` 调 `gsettings` 查按钮布局；⑤ `craft-ui-contract` 调 `fc-match`；⑥ `crates/sandbox` 用 Landlock + seccomp + `Command::new` 做 Python 单元格沙箱；⑦ `backstage.rs:499` 短线程 `gridcraft-recent-files` 查最近文件是否存在；⑧ `control_server.rs` 仅在传 `--control <port>` 时起线程监听 `127.0.0.1`。 | ① `open_url: None`；② WALI 上停用 `desktop_theme` 并从 `ui-egui/Cargo.toml` 去掉 `zbus`；③ WALI 上停用 `craft-update`（同时把 `ureq`/`rustls`/`ring` 整条依赖链剥出 WALI 产物）；④⑤ 直接复用 `wordcraft-craft-window.patch` 与 `wordcraft-craft-ui-contract.patch`；⑥ WALI 上将 `crates/sandbox` 切为 `unsupported`（连同 `landlock`/`seccompiler`/`libc`/`nix` 剥离）；⑦⑧ 纯标准库文件系统/回环 TCP，WALI 原生支持。 |
 | **自动保存与空闲重绘** | AutoSave 默认关闭（`ui.autosave = false`），开启后在工作簿有 `.xlsx` 路径且非编辑态时距上次 2 秒空闲保存（`request_repaint_after(2s)` 仅在开启且脏时触发）。**静止时无闪烁光标重绘循环**（不像 WordCraft 需要 `wordcraft-idle.patch`）：全仓 `request_repaint_after` 仅在剪贴板蚁行线选区（60 ms）、2.5 s 提示条（200 ms）、按住表单微调按钮（30 ms）或截图捕获（16 ms）期间触发。 | 不需要 `wordcraft-idle.patch` 类补丁（空闲 CPU 已在 §4 原生实测复核，并需在工作站盒内复验）。配置写 `$XDG_CONFIG_HOME/gridcraft/{ui.json,prefs.json}`。 |
-| **多窗口与标题栏装饰** | `DocWindows`（`viewports.rs`）支持多工作簿独立窗口（首个在 `ViewportId::ROOT`，额外窗口经 `ctx.show_viewport_immediate` 开子原生窗口）。Linux 默认 `with_decorations(false)` 由 GridCraft 自绘标题栏与最小化/最大化/关闭按钮；设 `GRIDCRAFT_SYSTEM_TITLEBAR=1` 可退回系统标题栏。 | 单工作簿只走 ROOT 窗口，且 `GRIDCRAFT_SYSTEM_TITLEBAR=1` 已写入 `gridcraft.desktop` 以配合 h5box 服务端画框（原生 `sway` 实测确认设置后不再出现双组窗口控制按钮）。多工作簿 immediate viewport 在 h5box Wayland/EGL 下的表现列为工作站必验项。 |
+| **多窗口与标题栏装饰** | `DocWindows`（`viewports.rs`）支持多工作簿独立窗口（首个在 `ViewportId::ROOT`，额外窗口经 `ctx.show_viewport_immediate` 开子原生窗口）。Linux 默认 `with_decorations(false)` 由 GridCraft 自绘标题栏与最小化/最大化/关闭按钮；设 `GRIDCRAFT_SYSTEM_TITLEBAR=1` 可退回系统标题栏。 | 单工作簿只走 ROOT 窗口，h5box 服务端画框：起初把 `GRIDCRAFT_SYSTEM_TITLEBAR=1` 写在 `gridcraft.desktop` 里（原生 `sway` 实测确认设置后不再出现双组窗口控制按钮），从命令行起的漏掉了；12-06 起改由 `gridcraft-box-frame.patch` 在 WALI 上一律用系统标题栏。多工作簿 immediate viewport 在 h5box Wayland/EGL 下的表现列为工作站必验项。 |
 
 ### 2.2 消除 `wali.SYS_fork`（sc1 免 Asyncify）的全量排查
 
@@ -395,6 +395,6 @@ at your option.
    桌面版约 2 分 18 秒、CLI 约 1 分钟，整次构建峰值 RSS 6.8 GiB。
 4. **剪贴板**：复制单元格得纯文本与 HTML，`wl-paste` 读到同样内容；嵌入方写入的文字 Ctrl+V 进单元格、保存后 CLI 读到。图片粘入没测。
 5. **多窗口**：Ctrl+N 与“打开”都新开一个 Wayland 窗口（每个工作簿一个），第二个窗口能画、能关，进程不退；不用限制为单窗口。
-6. **标题栏**：`GRIDCRAFT_SYSTEM_TITLEBAR=1` 时合成器画框，GridCraft 不再画窗口按钮，只一套；桌面条目照此设置，与 WordCraft 一致。
+6. **标题栏**：`GRIDCRAFT_SYSTEM_TITLEBAR=1` 时合成器画框，GridCraft 不再画窗口按钮，只一套，与 WordCraft 一致；12-06 起盒里一律如此（`gridcraft-box-frame.patch`），不靠桌面条目设变量。
 7. **中文字体与首帧**：启动时同步读 8.3 MB 的 Noto Sans SC，首帧仍只要 0.76–0.97 s，菜单与单元格的中文无方框；首帧后空闲 4 秒进程 CPU 为 0、不换帧。
 8. **交付体积与首帧**：桌面版 25,088,914 字节（gzip 9,394,894），CLI 10,121,063（gzip 3,666,871）；线性内存 27–29 MiB，1 个线程。
