@@ -131,11 +131,11 @@ Node 的绑定（`src/nodejs/bindings/process.ts`）不改，请求里没有 `po
 
 | 验收 | 结果 |
 | --- | --- |
-| `npm run typecheck` | 过（`tsc --noEmit` 退出 0；回归的 typecheck 道：`1 passed, 0 failed`；审查后重跑同样） |
-| `npm run regress -- --plan` 里云端能跑的道 | 计划：typecheck、unit（50 个文件）、integration（102 个）、e2e:chromium、e2e:firefox。跑了前四道（`npm run regress -- --lane typecheck,unit,integration,e2e:chromium`）：unit `904 passed, 0 failed`；integration `572 passed, 2 failed, 54 skipped`；e2e:chromium `173 passed, 3 failed, 11 skipped`。5 条失败在改前的树（`origin/main` 的工作树）上单跑同样失败，都是这台机器没有 `demo/apps` 程序包所致（见下）。审查后重跑同样四道：unit `911 passed, 0 failed`；integration `576 passed, 2 failed, 54 skipped`（多的 4 条是新用例）；e2e:chromium `173 passed, 3 failed, 11 skipped`；失败的还是那 5 条、原因相同。e2e:firefox 没跑（工作站） |
-| 新集成测试覆盖第 2 条每一小条，改前败、改后过 | 首版 17 条放到改前的树上：`# tests 17 # pass 0 # fail 17`（15 条 `actual: 238` 即 200 + ENOSYS：导入没实现）；改后 `# pass 17 # fail 0`。审查后加到 21 条：改前的树上 `# tests 21 # pass 0 # fail 21`（18 条 `actual: 238`，1 条 `actual: 60928` 即退出码 238 的等待状态）；现在 `# pass 21 # fail 0`（单跑与回归里都过）；审查后各条对修改的变异检查见第 7 节 |
+| `npm run typecheck` | 过（`tsc --noEmit` 退出 0；回归的 typecheck 道：`1 passed, 0 failed`；审查后、二审后重跑同样） |
+| `npm run regress -- --plan` 里云端能跑的道 | 计划：typecheck、unit（50 个文件）、integration（102 个）、e2e:chromium、e2e:firefox。跑了前四道（`npm run regress -- --lane typecheck,unit,integration,e2e:chromium`）：unit `904 passed, 0 failed`；integration `572 passed, 2 failed, 54 skipped`；e2e:chromium `173 passed, 3 failed, 11 skipped`。5 条失败在改前的树（`origin/main` 的工作树）上单跑同样失败，都是这台机器没有 `demo/apps` 程序包所致（见下）。审查后重跑同样四道：unit `911 passed, 0 failed`；integration `576 passed, 2 failed, 54 skipped`（多的 4 条是新用例）；e2e:chromium `173 passed, 3 failed, 11 skipped`；失败的还是那 5 条、原因相同。二审后再跑：unit `911 passed, 0 failed`；integration `578 passed, 2 failed, 54 skipped`（多的 2 条是二审的新用例）；e2e:chromium `173 passed, 3 failed, 11 skipped`；还是那 5 条。e2e:firefox 没跑（工作站） |
+| 新集成测试覆盖第 2 条每一小条，改前败、改后过 | 首版 17 条放到改前的树上：`# tests 17 # pass 0 # fail 17`（15 条 `actual: 238` 即 200 + ENOSYS：导入没实现）；改后 `# pass 17 # fail 0`。审查后加到 21 条：改前的树上 `# tests 21 # pass 0 # fail 21`（18 条 `actual: 238`，1 条 `actual: 60928` 即退出码 238 的等待状态）；审查后 `# pass 21 # fail 0`。二审加到 23 条：新的 2 条在二审修改前的分支上败（终端那条 ^C 的 `actual: 2`，即调用者被 SIGINT 杀了；EINVAL 那条 `Missing expected rejection`），现在 `# tests 23 # pass 23 # fail 0`（单跑与回归里都过）；各条对修改的变异检查见第 7 节 |
 | 盒里 Node 起子进程的现有测试不变 | `jsexe.test.ts` 4/4（直接发 `K.spawn` 的探针）、`syscalls.test.ts` 30/30（含两条 K32）、`nodejs-child-process.test.ts` 4 过 1 败、`nodejs-process.test.ts` 5/5；那 1 条改前同样败。审查后重跑（`node --test --test-concurrency=1` 这几份加 `musl`、`gaps`、`limits`、`mount-grants`）：jsexe 4/4、syscalls 30/30、musl 6/6、nodejs-child-process 4 过 1 败（同一条，`1 !== 0`）、nodejs-process 5/5、gaps 4/4、limits 15 过 8 跳过、一组整个跳过（要 BusyBox、Python、Node 运行时）、mount-grants 跳过（要 `demo/apps`） |
-| `npm run build && node scripts/pack-dist.mjs` 字节数 | 2,111,463 → 2,115,381（+3,918，上限 2.5 MiB；审查前 2,115,049），见第 4 节 |
+| `npm run build && node scripts/pack-dist.mjs` 字节数 | 2,111,463 → 2,115,445（+3,982，上限 2.5 MiB；审查前 2,115,049，二审前 2,115,381），见第 4 节 |
 | 起进程的热路径不变慢 | fork+exec、exec、盒里 Node 的 spawn 改前改后各 8 次的中位数都在噪声内、没变慢，见第 4 节 |
 
 失败的 5 条（改前改后一样）：
@@ -213,16 +213,16 @@ e2e:chromium: 77-volumes.mjs   （sh: tar: command not found）
 
 **体积**（`npm run build && node scripts/pack-dist.mjs`；改前是 `origin/main` 的工作树）：
 
-| | 改前 | 审查前 | 现在 | 差（现在 − 改前） |
-| --- | ---: | ---: | ---: | ---: |
-| `h5box-dist-0.8.0.tar.gz` | 2,111,463 | 2,115,049 | 2,115,381 | +3,918 |
-| `kernel.worker.js` | 526,058 | 528,726 | 529,007 | +2,949 |
-| `kernel.worker.js`（gzip -9） | 179,105 | 180,211 | 180,337 | +1,232 |
-| `process.worker.js` | 101,940 | 102,731 | 102,735 | +795 |
-| `process.worker.js`（gzip -9） | 36,737 | 37,091 | 37,083 | +346 |
+| | 改前 | 审查前 | 二审前 | 现在 | 差（现在 − 改前） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `h5box-dist-0.8.0.tar.gz` | 2,111,463 | 2,115,049 | 2,115,381 | 2,115,445 | +3,982 |
+| `kernel.worker.js` | 526,058 | 528,726 | 529,007 | 529,133 | +3,075 |
+| `kernel.worker.js`（gzip -9） | 179,105 | 180,211 | 180,337 | 180,384 | +1,279 |
+| `process.worker.js` | 101,940 | 102,731 | 102,735 | 102,735 | +795 |
+| `process.worker.js`（gzip -9） | 36,737 | 37,091 | 37,083 | 37,083 | +346 |
 
 其余产物字节不变。审查后的 +281 字节（kernel.worker.js）是终端的交接与放开、调用者已死的检查、`ENOTDIR`、exec 的保存 id，
-减去 RESETIDS 与 `FDOP_*` 去重省下的。增量就是这个功能本身（请求校验、文件动作、代行线程、PATH 查找、两个结构的读法）；压缩后的代码看过，没有
+减去 RESETIDS 与 `FDOP_*` 去重省下的；二审的 +126 字节是 SETSID 时不记进程组、挂断只发给真持有终端的首进程、挂断过的终端不交给子进程、posix 请求的四个字段的校验。增量就是这个功能本身（请求校验、文件动作、代行线程、PATH 查找、两个结构的读法）；压缩后的代码看过，没有
 可去的重复。没能做到“字节不增”：要不增只能把这段放进按需载入的模块，2.7 KB 不到值得的程度，第一次 spawn 还要多等一次载入。
 
 **起进程**（Node 宿主，`helpers.boot()` 的内核，每次一个新内核、先预热一轮再量一轮；N=200；改前、现在按 ABBA 次序各跑 8 次取中位数；
@@ -242,7 +242,7 @@ e2e:chromium: 77-volumes.mjs   （sh: tar: command not found）
 
 单次的离散约 ±15%（N=50 时两种次序各跑 5 次，fork+exec 的中位数一次改后高、一次改前高，都在这个范围里）。改动不在 fork、exec、
 Node 那条路上：Node 的请求不带 `posix`，处理函数多一次判断（审查后去掉了多的一层 async，见第 7 节 E3）；各条路共用的
-`setImage` 多两次赋值（F）。最后一行不能直接与 fork+exec 比（父进程不同：
+`setImage` 多两次赋值（F）。二审的修改都不在这几条路上（替身、挂断、posix 请求的校验；`spawnChild` 里只多一次 `hungUp` 的判断，且只在 posix 取了终端时），没重量。最后一行不能直接与 fork+exec 比（父进程不同：
 那边是 toolbox 的 sh），真正的对比在第 2 段（同一个程序里 fork+exec 与 posix_spawn，父进程写过 1 MB 与 100 MB）。
 
 ## 5. 没做成的、没核对的
