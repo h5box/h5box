@@ -408,7 +408,11 @@ function checkRequest(req: SpawnRequest): void {
     throw new KError(E.INVAL);
   }
   // --- posix_spawn (begin) ---
-  if (req.posix !== undefined) checkPosix(req.posix);
+  if (req.posix !== undefined) {
+    // posix_spawn's child has the caller's descriptors, directory and ids, changed only as its attributes say.
+    if (req.fds.length > 0 || req.cwd !== null || req.uid !== -1 || req.gid !== -1) throw new KError(E.INVAL);
+    checkPosix(req.posix);
+  }
   // --- posix_spawn (end) ---
 }
 

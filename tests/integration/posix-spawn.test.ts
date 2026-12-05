@@ -755,6 +755,24 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
     }
   });
 
+  it("a request with posix and any of Node's own fields (descriptors, directory, ids) is EINVAL, and holds nothing", async () => {
+    const k = t.kernel;
+    const sleeper = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '1000'], env: [], uid: 0, gid: 0 });
+    try {
+      const task = k.tasks.get(sleeper.pid)!;
+      const posix = { actions: [], sigmask: null, sigdef: 0n, resetids: false, search: null };
+      const req = { path: '/tmp/probe', argv: ['probe'], env: [], cwd: null, fds: [], pgid: -1, setsid: false, uid: -1, gid: -1, posix };
+      const before = held();
+      for (const extra of [{ fds: [0, 1, 2] }, { cwd: '/tmp' }, { uid: 0 }, { gid: 0 }]) {
+        await assert.rejects(Promise.resolve().then(() => k.handlers[K.spawn](task, { ...req, ...extra })), (e: { errno?: number }) => e.errno === E.INVAL, JSON.stringify(extra));
+      }
+      assert.deepEqual(held(), before, 'nothing held');
+    } finally {
+      k.sendSignal(sleeper, A.SIG.KILL);
+      await k.waitExit(sleeper);
+    }
+  });
+
   it('more file actions than the kernel takes are ENOMEM before any is done', async () => {
     const actions: Action[] = [['open', 3, '/tmp/ps/many', A.O_WRONLY | A.O_CREAT, 0o644], ...Array.from({ length: 4096 }, (): Action => ['close', 40])];
     failed(await spawn(new Parent(), { path: '/tmp/probe', actions }), E.NOMEM);
