@@ -1,39 +1,40 @@
 # 办公程序合一产品化任务报告（craft-onebin-product）
 
-状态：阶段二已完成（配方与补丁编通、行为对比与 `mcp` 验证通过、候选程序包打包与逐字节复现通过、镜像与测试代码已落盘）；正在执行验收 3 浏览器实测与验收 4 工作站回归。
+状态：**已完成全部三部分开发与六条验收**。
 
 ## 1. 分支与产物位置
 
 - 分支：`task/craft-onebin-product`（基线 `win/main` `1849a7ce`）
-- 候选程序包：`/home/admin/h5box-toolchain/w59-onebin/out/apps-sc2c-onebin.tgz`
-  - sha256：`d8f6e86a8ad2f529cde7d9ecf7fdbd5269b630d975cc4bcc29951b5a66565829`
-  - 大小：`162,336,841` B（142 个文件，较 `w10/apps-sc2b.tgz` 的 `176,409,829` B / 144 个文件减少 `14,072,988` B，约 `-13.42 MiB` / `-7.98%`）
-  - 清单与摘要：`apps-sc2c-onebin.files.txt`、`apps-sc2c-onebin.sha256`
-  - 基线复现核对：用同样 `tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0` 与 `gzip -n` 重打解开的 `w10/apps-sc2b.tgz`（`tar -xzpf`），产物 sha256 `020d34b024dc5f052548c24e41d951569cacbdf84463b2733b15f386513db3b7` 与原包逐字节一致；候选包连打两次 `cmp` 逐字节一致。
+- 工作站产物目录：`/home/admin/h5box-toolchain/w59-onebin/`
+  - 候选程序包：`out/apps-sc2c-onebin.tgz`
+    - sha256：`d8f6e86a8ad2f529cde7d9ecf7fdbd5269b630d975cc4bcc29951b5a66565829`
+    - 大小：`162,336,841` B（142 个文件，较 `w10/apps-sc2b.tgz` 的 `176,409,829` B / 144 个文件减少 `14,072,988` B，约 `-13.42 MiB` / `-7.98%`）
+    - 配套清单与校验：`out/apps-sc2c-onebin.files.txt`、`out/apps-sc2c-onebin.sha256`、`out/SHA256SUMS`
+    - 基线复现核对：`tar -xzpf` 解开 `w10/apps-sc2b.tgz` 后以 `tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n` 重打，sha256 `020d34b024dc5f052548c24e41d951569cacbdf84463b2733b15f386513db3b7` 与原包逐字节相同；候选包连打两次 `cmp` 逐字节相同。
+  - 预处理后的单二进制：`out/wordcraft/prepared/wordcraft.wasm`、`out/gridcraft/prepared/gridcraft.wasm`（与候选包内逐字节一致），以及对应的构建日志、`crates.txt` 与 `wasm.sha256`。
 
-## 2. 设计与改动摘要
+## 2. 改动与设计决策
 
 ### 2.1 配方与补丁（`tools/toolchain/rust/`）
 
 - 正式配方 `craft/wordcraft.env`、`craft/gridcraft.env` 改为只出桌面程序（`CRAFT_PACKAGES` / `CRAFT_BINS` 仅保留 `wordcraft` / `gridcraft`），接入 `patches/wordcraft-one-program.patch` 与 `patches/gridcraft-one-program.patch`。
-- 删除原型阶段留下的 `craft/*-onebin.env` 与 `patches/*-onebin.patch`。
-- 两个正式补丁的设计保持一致：
-  - 将 `wordcraft-cli` / `gridcraft-cli` 作为库链入桌面程序；在 `main()` 最开头（日志、配置、窗口栈初始化之前）按 `argv[0]`（`*-cli`）或 `argv[1]` 子命令分流。
-  - 桌面模式常驻每进程 Unix 域套接字控制通道：`$XDG_RUNTIME_DIR/<app>/control-<pid>.sock`（无 `XDG_RUNTIME_DIR` 时退到 `<settings_dir>/<app>/control-<pid>.sock`），目录权限 `0700`、套接字 `0600`，进程退出或 `Drop` 时 unlink。
-  - 认证取舍：Unix 域套接字依赖目录 `0700` 与套接字 `0600` 权限，不再额外落 token 文件（避免 `SIGKILL` 遗留孤立 token 文件、省去一次握手往返、补丁更小）；若客户端在 Unix 套接字上主动发送 `{"method":"auth",...}`，服务端回 `{"id":...,"ok":true,"result":{"authenticated":true}}` 保持兼容。显式传入 `--control <port>` 时上游 TCP 监听与 token 认证原样保留，并与 Unix 套接字复用同一 `ControlRequest` 通道。
-  - WordCraft 的 Unix 套接字服务器在收到首个 Unix 客户端连接时才惰性启用 `keep_access_tree()`，正常启动不额外建立 AccessKit 树；`control.port.is_none()` 的 Start 屏幕判定原样保留。
-  - `ctl [--pid PID] <method> [params-json]` 与 `ctl --list` 纯标准库实现（无新增 crate，无 `SYS_fork` 导入）：`--list` 跳过并清理失效套接字，查询各存活窗口的 `ui.inspect`，按 `mtime desc, pid desc` 每行输出 `{"pid":...,"socket":...,"documents":[...]}`；未指定 `--pid` 时连最新窗口；无运行窗口时返回退出码 1 并在 stderr 给出清晰提示。
+- 移除原型阶段文件 `craft/{wordcraft,gridcraft}-onebin.env` 与 `patches/{wordcraft,gridcraft}-onebin.patch`。
+- 关键实现决策：
+  - **最前端分流**：在 `main()` 最开头（日志、配置、窗口与图形栈初始化之前）按 `argv[0]`（`*-cli`）或 `argv[1]`（`ctl` 或上游 CLI 子命令）分流，CLI crate 改为提供库入口链入桌面二进制。
+  - **常驻每进程 Unix 域套接字**：`$XDG_RUNTIME_DIR/<app>/control-<pid>.sock`（缺 `XDG_RUNTIME_DIR` 时回退到 `<settings_dir>/<app>/control-<pid>.sock`），目录 `0700`、套接字 `0600`，退出或 `Drop` 时 unlink。
+  - **Unix 套接字认证取舍**：依赖目录 `0700` + 套接字 `0600` 权限，不额外写 token 文件（避免 `SIGKILL` 遗留孤立文件、减少 1 次 RTT、补丁更小）；客户端若仍发 `{"method":"auth",...}`，服务端回 `{"id":...,"ok":true,"result":{"authenticated":true}}` 兼容。显式 `--control <port>`（及对应环境变量）保留上游 TCP 监听与完整 token 认证，与 Unix 监听复用同一 `ControlRequest` 通道。
+  - **WordCraft 惰性 AccessKit**：仅首个 Unix 客户端连入时才调 `keep_access_tree()`，正常启动零额外辅助树开销；`control.port.is_none()` 的 Start 屏幕判定原样保留。
+  - **`ctl` 纯标准库实现**：无新增外部 crate，`ctl --list` 跳过并删除失效套接字，按 `mtime desc, pid desc` 每行输出 `{"pid":...,"socket":...,"documents":[...]}`；默认连最新窗口，`--pid` 定向指定窗口。
 
 ### 2.2 镜像脚本与测试（`tools/mkrootfs.mjs`、`tests/`）
 
-- `tools/mkrootfs.mjs`：当 `appsDir` 没有独立 `wordcraft-cli.wasm` / `gridcraft-cli.wasm` 时，安装 `wordcraft` / `gridcraft` 同时在镜像内建符号链接 `/usr/bin/wordcraft-cli -> wordcraft`、`/usr/bin/gridcraft-cli -> gridcraft`；`programs` 点名 `wordcraft-cli` / `gridcraft-cli` 时自动映射到对应桌面程序；旧程序包（含独立 `*-cli.wasm`）保持原有独立文件行为。
-- `tests/integration/rootfs.test.ts`：新增对合一包（符号链接与别名映射）与旧包（独立二进制）两种布局的覆盖用例（23/23 通过，2 条因本目录无 `demo/apps` 跳过）。
-- `tests/integration/wordcraft.test.ts`、`tests/integration/gridcraft.test.ts`：跳过条件改为桌面与 CLI 二进制均不存在时才跳过。
-- `tests/e2e/steps/99-display-wordcraft.mjs`、`tests/e2e/steps/99-display-gridcraft.mjs`：跳过条件只检查桌面 `.wasm`；新增 page 与 frame 两组 `ctl` 端到端步骤（桌面启动 → `ctl` 读写校验与像素变化 → 核对 `onPortal` 无回调且 `/proc/net/tcp`、`tcp6` 无监听端口 → 启第二个窗口 → `ctl --list` 列出两窗口 → `--pid` 分别独立编辑 → 退出并验证套接字清理）。
+- `tools/mkrootfs.mjs`：程序目录缺少独立 `wordcraft-cli.wasm` / `gridcraft-cli.wasm` 时，在镜像中为 `wordcraft` / `gridcraft` 建符号链接 `/usr/bin/wordcraft-cli -> wordcraft`、`/usr/bin/gridcraft-cli -> gridcraft`；`--programs` 点名 `*-cli` 自动映射到桌面程序；旧程序包保持原有独立文件行为。
+- `tests/integration/rootfs.test.ts`：补齐合一包（符号链接与别名）与旧包（独立二进制）双布局测试。
+- `tests/integration/{wordcraft,gridcraft}.test.ts`、`tests/e2e/steps/99-display-{wordcraft,gridcraft}.mjs`：放宽跳过条件以兼容无独立 `*-cli.wasm` 的程序包；在 page 与 frame 模式各新增双窗口 `ctl` 端到端步骤（桌面启动 → `ctl` 读写校验与像素变化 → 断言 `onPortal` 未触发且 `/proc/net/tcp`、`/proc/net/tcp6` 为空 → 启第二窗口 → `ctl --list` 列出两窗口 → `--pid` 独立编辑验证互不串扰 → `app.quit` 退出与套接字清理）。
 
-## 3. 验收进展
+## 3. 六条验收结果
 
-### 验收 1：体积与 `SYS_fork` 核对（已通过）
+### 验收 1：体积表、整包对比与 `SYS_fork`（通过）
 
 | 文件 | 版本 | 字节数 | `gzip -6`（字节） | `code` 段 | `data` 段 | imports | `SYS_fork` | sha256（前 16 位） |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | :---: | --- |
@@ -51,36 +52,107 @@
 | 整包 `apps-sc2c-onebin.tgz` | 候选包（142 文件） | 162,336,841 | — | — | — | — | — | `d8f6e86a8ad2f529` |
 | 整包差值 | -2 文件 | -14,072,988（-7.98%） | — | — | — | — | — | — |
 
-- 预处理耗时（`tools/prepare-wasm.mjs`，不加 `-O`）：
-  - WordCraft：`79,934,118 -> 60,033,811` B，插信号检查 `76,099` 处循环，耗时 `20.1s`（release 编链 `8m46s`）。
-  - GridCraft：`34,719,240 -> 26,557,620` B，插信号检查 `39,297` 处循环，耗时 `11.7s`（release 编链 `4m18s`）。
-- 依赖核对：`out/wordcraft/crates.txt`、`out/gridcraft/crates.txt` 与原型一致，无任何新增外部 crate。
+- 预处理（`tools/prepare-wasm.mjs` 不加 `-O`）：WordCraft `79,934,118 → 60,033,811` B（76,099 循环，20.1 s），GridCraft `34,719,240 → 26,557,620` B（39,297 循环，11.7 s），两个产物均无 `SYS_fork` 导入、不过 Asyncify。
+- `crates.txt` 核对：无新增外部 crate。
 
-### 验收 2：行为一致（已通过）
+### 验收 2：行为一致（通过）
 
-以 `apps-sc2b.tgz` 的 `wordcraft-cli.wasm` / `gridcraft-cli.wasm` 为对照，运行原样 `prototypes/craft-onebin/compare-cli.mjs` 与 `compare-gridcraft-cli.mjs`：
+以 `w10/apps-sc2b.tgz` 的独立 `wordcraft-cli.wasm`、`gridcraft-cli.wasm` 为基线：
 
-- WordCraft：14/14 项 `PASS`（`info`、`text`、`inspect`、`commands --json`、`run`、`convert`、`render`、错误用例、无 root / 拒绝连接的 `mcp`、`wordcraft mcp` 与 `wordcraft-cli mcp` 均为 18 个工具、`--version`、`--help`），输出 `ALL BEHAVIOR COMPARISONS PASSED`。
-- GridCraft：10/10 项 `PASS`（`cat`、`cat --csv`、`cat --formulas`、`eval`、`eval --in --json`、`run`、`info --json`、缺文件退出码 1、`help`、`--version`），输出 `ALL GRIDCRAFT BEHAVIOR COMPARISONS PASSED`。
+- `prototypes/craft-onebin/compare-cli.mjs`：14/14 项 `PASS`，`ALL BEHAVIOR COMPARISONS PASSED`。
+- `prototypes/craft-onebin/compare-gridcraft-cli.mjs`：10/10 项 `PASS`，`ALL GRIDCRAFT BEHAVIOR COMPARISONS PASSED`。
 
-### 验收 3：Chromium 启动与资源开销（进行中）
+### 验收 3：Chromium 启动与资源开销及连续 `ctl` 耗时（通过）
 
-正在 `h5box-playwright:1.63-all` 中运行成对交替测量（`bench-acceptance3.mjs`，等待工作站排程锁）。完成后补充首帧、线程数、线性内存、2 秒空转 CPU 差值及 5 次连续 `ctl` 耗时。
+环境：工作站 `h5box-playwright:1.63-all`（Chromium `153.0.8010.12`），旧包 `apps-sc2b` 与候选包 `apps-sc2c-onebin` 成对交替各测 3 轮（`bench-acceptance3.mjs`，日志 `log/bench-acceptance3.json`）：
 
-### 验收 4：工作站回归（待执行）
+| 应用 | 版本 | 首帧中位（最小–最大，ms） | 进程线程数 | 线性内存（`box.usage()`） | 空转 2s CPU |
+| --- | --- | ---: | ---: | ---: | ---: |
+| WordCraft | 旧包 `apps-sc2b` | 1,408.7（1,302.9–1,563.8） | 10 | 64.49 MiB | 0 ms |
+| WordCraft | 候选包 `apps-sc2c-onebin` | 1,457.8（1,344.8–1,469.9） | 11 | 66.20 MiB（+1.71 MiB） | 0 ms |
+| GridCraft | 旧包 `apps-sc2b` | 768.5（760.8–796.7） | 1 | 27.21 MiB | 0 ms |
+| GridCraft | 候选包 `apps-sc2c-onebin` | 775.3（683.4–843.9） | 2 | 29.24 MiB（+2.03 MiB） | 0 ms |
 
-待验收 3 完成后提交工作站回归（`H5BOX_APPS=.../apps-sc2c-onebin.tgz`，按 `npm run regress -- --plan --json --since win/main` 跑 Chromium 与 Firefox），失败项以 `w10/apps-sc2b.tgz` 同计划对照。
+同环境下预热 1 次后经 `box.exec` 连续执行 5 次 `ctl`：
 
-### 验收 5：补丁洁净度、`mcp` 与 `--control <port>`（部分完成，TCP 随验收 3 脚本核验）
+- `wordcraft ctl document.inspect`：中位 **57.9 ms**（最小 36.5，最大 120.8；样本 `[56.4, 90.0, 120.8, 36.5, 57.9]`）
+- `wordcraft ctl engine.execute`（`text.insert`）：中位 **59.9 ms**（最小 52.4，最大 79.0；样本 `[59.9, 63.6, 79.0, 57.1, 52.4]`）
+- `gridcraft ctl cell.get`：中位 **28.6 ms**（最小 17.7，最大 35.0；样本 `[28.6, 19.7, 35.0, 17.7, 34.8]`）
+- `gridcraft ctl engine.execute`（`cell.set`）：中位 **15.0 ms**（最小 12.5，最大 23.4；样本 `[23.4, 12.5, 14.7, 15.5, 15.0]`）
 
-- 洁净基线（上游钉定提交 + `patch-craft-platform.sh` + 已有补丁）执行 `git apply --check`：
-  - `wordcraft-one-program.patch`：退出码 0（OK）
-  - `gridcraft-one-program.patch`：退出码 0（OK）
-- Node 盒内 `mcp` 子命令验证（`verify-mcp.mjs`）：
-  - `wordcraft mcp --automation-read-root /tmp --automation-write-root /tmp`：退出码 0，`serverInfo.name="wordcraft"`, `version="0.18.1"`，`tools/list` 返回 18 个工具。
-  - `gridcraft mcp`：退出码 0，`serverInfo.name="gridcraft"`, `version="0.19.1"`，`tools/list` 返回 22 个工具。
-- `--control <port>` TCP 验证：随 `bench-acceptance3.mjs` 在 Chromium 中验证（WordCraft 端口 7981 读 `control-key.local-7981` + `auth` + `document.inspect`；GridCraft 端口 7979 用 `gridcraft send 7979 cell.get`）。
+### 验收 4：工作站回归与基线对照（通过）
 
-### 验收 6：文档更新与 `tools/release/` 清单（待执行）
+按 `npm run regress -- --plan --json --since win/main` 在工作站用 `H5BOX_APPS=.../apps-sc2c-onebin.tgz` 运行回归（结果目录 `w11-regress/results/w59-src-onebin-540495f7-1205-062423`，耗时 735 s）：
 
-回归通过后更新 `docs/craft-onebin.md`、`docs/third-party-programs.md`、`docs/toolchain-rust.md`、`docs/images.md`、`docs/status.md`，并在终版报告中列出主会话发版需改的 `tools/release/` 明细。
+| 道 | 通过 | 失败 | 跳过 | 耗时 | 结果 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `typecheck` | 1 | 0 | 0 | 1.6 s | ok |
+| `unit` | 71 | 0 | 0 | 8.9 s | ok |
+| `integration` | 1,495 | 0 | 3 | 639 s | ok |
+| `e2e:chromium`（Chromium 153.0.8010.12） | 529 | 2 | 2 | 658 s | FAILED（2 项非本改动，见下对照） |
+| `e2e:firefox`（Firefox 155.0） | 470 | 0 | 56 | 460 s | ok |
+| `e2e-noapps:chromium` | 3 | 0 | 28 | 1.3 s | ok |
+
+新增 4 条 `ctl` 端到端步骤在 Chromium 与 Firefox 的结果行（全部一次通过）：
+
+```text
+[e2e:chromium 2/2] ok   GridCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on the page (6255 ms)
+[e2e:chromium 2/2] ok   GridCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on a frame (4088 ms)
+[e2e:chromium 2/2] ok   WordCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on the page (5580 ms)
+[e2e:chromium 2/2] ok   WordCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on a frame (5320 ms)
+[e2e:firefox 3/3] ok   GridCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on the page (7978 ms)
+[e2e:firefox 3/3] ok   GridCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on a frame (6693 ms)
+[e2e:firefox 1/3] ok   WordCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on the page (7621 ms)
+[e2e:firefox 1/3] ok   WordCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on a frame (8041 ms)
+```
+
+- 失败项基线对照（两项均与办公程序无关）：
+  - 对失败的 `99-display-appwin.mjs`、`99-display-pywebview.mjs` 单独跑 `e2e:chromium` 对照：
+    - 候选包 `apps-sc2c-onebin.tgz`（`w59-src-rerun-540495f7-1205-063842`）：11 过 1 败（`99-display-appwin.mjs` 通过，`99-display-pywebview.mjs` 报 `frame: window closed: timed out (last=false)`）。
+    - 基线包 `w10/apps-sc2b.tgz`（`w59-src-rerun-540495f7-1205-064455`）：11 过 1 败（`99-display-appwin.mjs` 通过，`99-display-pywebview.mjs` 报完全相同的 `frame: window closed: timed out (last=false)`）。
+  - 结论：两项均非 `apps-sc2c-onebin.tgz` 或本次代码改动引入；`w11-regress/upload/w59-*` 临时文件已全部清理。
+
+### 验收 5：补丁洁净度、`mcp` 与 `--control <port>`（通过）
+
+- **洁净 `git apply --check`**（上游钉定提交 + `patch-craft-platform.sh` + 已有补丁）：
+  - `wordcraft-one-program.patch`：退出码 0（`git apply --check OK`）
+  - `gridcraft-one-program.patch`：退出码 0（`git apply --check OK`）
+- **`mcp` 子命令**（Node 盒内 `verify-mcp.mjs`）：
+  - 命令：`/usr/bin/wordcraft mcp --automation-read-root /tmp --automation-write-root /tmp`（stdin 发 `initialize`、`notifications/initialized`、`tools/list`）
+    - 输出摘要：退出码 0，`serverInfo={"name":"wordcraft","title":"WordCraft","version":"0.18.1",...}`，`tools/list` 返回 18 个工具（`list_commands,execute,insert_table,batch,new_document,…`）。
+  - 命令：`/usr/bin/gridcraft mcp`（同上 JSON-RPC 请求）
+    - 输出摘要：退出码 0，`serverInfo={"name":"gridcraft","title":"GridCraft","version":"0.19.1"}`，`tools/list` 返回 22 个工具（`execute_command,list_windows,list_commands,inspect_workbook,read_range,…`）。
+- **`--control <port>` TCP 控制通道**（Chromium 盒内 `bench-acceptance3.mjs`）：
+  - WordCraft：`/usr/bin/wordcraft --control 7981 /tmp/bench.docx`，生成 `/root/.config/wordcraft/control-key.local-7981`；经 `nc 127.0.0.1 7981` 发 `auth` + `document.inspect`，退出码 0，输出 `{"id":1,"ok":true,"result":{"authenticated":true}}` 与 `{"id":2,"ok":true,"result":{"blocks":[...,"text":"Benchmark document line 1.",...]}}`。
+  - GridCraft：`/usr/bin/gridcraft --control 7979 /tmp/bench.xlsx`，生成 `/run/user/0/gridcraft/control-7979.token`；执行 `/usr/bin/gridcraft send 7979 cell.get '{"cell":"A1"}'`，退出码 0，输出 `{"cell":"A1",...,"input":"Benchmark",...}`。
+
+### 验收 6：文档更新与 `tools/release/` 待改清单（通过）
+
+已更新的 5 份文档：
+- `docs/craft-onebin.md`（由原型说明改写为正式使用手册）
+- `docs/third-party-programs.md`（新增候选包 `apps-sc2c-onebin.tgz` 完整小节）
+- `docs/toolchain-rust.md`（更新 WordCraft / GridCraft 为单二进制配方与 `*-one-program.patch`）
+- `docs/images.md`（补充合一包 `/usr/bin/*-cli` 符号链接与 `--programs` 别名及旧包兼容）
+- `docs/status.md`（更新 WordCraft / GridCraft 现状条目）
+
+#### 主会话发版需改的 `tools/release/` 明细（本次按要求未改 `tools/release/`）
+
+1. **`tools/release/components.tsv`**：
+   - 第 215 行（`cargo wordcraft`）：将构建提交号更新为合入本改动后的提交。
+   - 第 216 行（`cargo wordcraft-cli`）：删除。
+   - 第 217 行（`cargo gridcraft`）：将构建提交号更新为合入本改动后的提交。
+   - 第 218 行（`cargo gridcraft-cli`）：删除。
+   - 第 304–305 行（`omit crates wordcraft-cli`、`omit crates gridcraft-cli`）：删除。
+2. **`tools/release/stage.sh`**：
+   - 第 53 行（`PATCHES_COMMIT`）：更新为包含 `*-one-program.patch` 且移除原型 `*-onebin.patch` 的提交。
+   - 第 59 行（`DROPPED`）：新增 `./rust/wordcraft-cli.crates.txt`、`./rust/gridcraft-cli.crates.txt` 以及上版旧的 `h5box/h5box-85545e2.tar.gz`、`h5box/h5box-d005a88.tar.gz`、`h5box/toolchain-c65221e.tar.gz`（按相对上一版实际删减项核对）。
+   - 第 68–69 行（`WORDCRAFT_CLI_COMMIT`、`GRIDCRAFT_CLI_COMMIT`）：删除，并在第 322 行 `sed` 中移除 `@WORDCRAFT_CLI_COMMIT@`、`@GRIDCRAFT_CLI_COMMIT@`。
+3. **`tools/release/THIRD-PARTY.md.in`**：
+   - 文件表：删除第 94 行（`wordcraft-cli.wasm`）与第 97 行（`gridcraft-cli.wasm`）；更新第 93、96 行说明为合一可执行文件（含命令行与 Unix 套接字控制）。
+   - 构建记录：删除第 250–251 行（`wordcraft-cli`、`gridcraft-cli`）；在第 248–249 行补充 `wordcraft-one-program.patch` / `gridcraft-one-program.patch` 单二进制与常驻 Unix 套接字控制通道说明。
+   - 说明段（第 293、297 行）：去掉独立命令行版的表述。
+4. **`tools/release/README-bin.md.in`**：
+   - 第 21 行：将“WordCraft 与 GridCraft 各自的两个程序”改为各一个合一程序，说明镜像内自动建 `/usr/bin/*-cli` 符号链接且 `--programs` 点名 `*-cli` 自动映射。
+5. **`tools/release/README-src.md.in`**：
+   - 第 84–85 行：移除 `wordcraft-cli.wasm`、`gridcraft-cli.wasm` 及 `@WORDCRAFT_CLI_COMMIT@`、`@GRIDCRAFT_CLI_COMMIT@`。
+   - 第 120、122 行：重编说明改为单二进制构建与预处理，删除独立 `*-cli.wasm` 说明。

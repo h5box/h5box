@@ -354,7 +354,7 @@ done
 ## ArtCraft 应用
 
 `tools/toolchain/rust/build-craft.sh` 接收应用配方和输出目录。`craft/wordcraft.env` 钉住 WordCraft 0.18.1
-的提交 `77a530b1796b7d19cfac3242502bf294751606b9`，同时编桌面版和 CLI。craft-libs、egui 与 winit 分叉
+的提交 `77a530b1796b7d19cfac3242502bf294751606b9`，经 `wordcraft-one-program.patch` 将命令行入口、常驻每进程 Unix 域套接字控制通道与 `ctl` 子命令合入单个 `wordcraft.wasm`（不再单出 `wordcraft-cli.wasm`，镜像内以符号链接 `/usr/bin/wordcraft-cli -> wordcraft` 提供，详见 [craft-onebin.md](craft-onebin.md)）。craft-libs、egui 与 winit 分叉
 由应用的 `Cargo.lock` 钉住。应用和资源用 `git archive` 展开，保留 LF。同系列的表格程序 GridCraft 见下文
 [GridCraft](#gridcraft)（配方 `tools/toolchain/rust/craft/gridcraft.env`，探索报告见 [gridcraft-explore.md](gridcraft-explore.md)）。
 
@@ -365,11 +365,9 @@ done
 ```sh
 # 在具备 Wayland/GLES 静态前缀和宿主编译器的 sc1 容器内
 tools/toolchain/rust/build-craft.sh tools/toolchain/rust/craft/wordcraft.env out/wordcraft
-# 在盒外预处理链接产物
+# 在盒外预处理链接产物（不加 -O）
 mkdir -p out/wordcraft/prepared
-for app in wordcraft wordcraft-cli; do
-  node tools/prepare-wasm.mjs "out/wordcraft/$app.wasm" "out/wordcraft/prepared/$app.wasm"
-done
+node tools/prepare-wasm.mjs out/wordcraft/wordcraft.wasm out/wordcraft/prepared/wordcraft.wasm
 ```
 
 默认先按锁文件取齐各平台源包，再以 `cargo vendor` 统一放置 Git 和 registry 依赖。Cargo 在副本中
@@ -524,16 +522,13 @@ EffectCraft、DeckCraft（仓库 slidecraft）、GridCraft（仓库 sheetcraft�
 
 ### GridCraft
 
-`craft/gridcraft.env` 钉住 GridCraft 0.19.1 的提交 `296a4bf9a64a738c255877b546548a8594264092`（同步编 `gridcraft`
-与 `gridcraft-cli`），以 `opt-level=z`、`lto=fat`、`codegen-units=1` 控体积。应用自身的 `Cargo.lock` 钉住
+`craft/gridcraft.env` 钉住 GridCraft 0.19.1 的提交 `296a4bf9a64a738c255877b546548a8594264092`，经 `gridcraft-one-program.patch` 将命令行入口、常驻每进程 Unix 域套接字控制通道与 `ctl` 子命令合入单个 `gridcraft.wasm`（不再单出 `gridcraft-cli.wasm`，镜像内以符号链接 `/usr/bin/gridcraft-cli -> gridcraft` 提供，详见 [craft-onebin.md](craft-onebin.md)），以 `opt-level=z`、`lto=fat`、`codegen-units=1` 控体积。应用自身的 `Cargo.lock` 钉住
 `storytold/craft-libs@8fa4db64`、`storytold/egui@b9770908` 与 `storytold/winit@a517b384`。工作站实编命令与 WordCraft 同形：
 
 ```sh
 tools/toolchain/rust/build-craft.sh tools/toolchain/rust/craft/gridcraft.env out/gridcraft
 mkdir -p out/gridcraft/prepared
-for app in gridcraft gridcraft-cli; do
-  node tools/prepare-wasm.mjs "out/gridcraft/$app.wasm" "out/gridcraft/prepared/$app.wasm"
-done
+node tools/prepare-wasm.mjs out/gridcraft/gridcraft.wasm out/gridcraft/prepared/gridcraft.wasm
 ```
 
 为不破坏 `wordcraft.env` 的前提下支持 GridCraft，`build-craft.sh` 做了几处泛化：
@@ -553,6 +548,7 @@ done
 - **`gridcraft-file-chooser.patch`**：新增 `crates/ui-egui/src/app/file_chooser.rs` 并把 `craft-dialogs` 的 `FileService` / `FilePanels` 接到打开、另存为、导出（CSV/HTML/PDF）、保存副本与插入图片；WALI 上始终启用（11-30 起请求先问系统的框，即桌面经 portal 给的；框开不出来才画内置的，`GRIDCRAFT_FILE_DIALOG=builtin` 时只画内置的；原生版同样可用这个变量选内置的），同时为模态框补齐快捷键与焦点保护。
 - **`gridcraft-language.patch`**（独立补丁，不分平台）：默认跟随系统语言（`Language::system()`），不再在退出时把未手动选过的语言写入 `ui.json`；只有用户在“视图”功能区、“文件 › 选项”或 `app.language.set` 明确选过才持久化 `"language"`，并提供“系统 / System”选项切回跟随系统（旧家目录里已存过的 `ui.json` 不迁移）。
 - **`gridcraft-brand.patch`**（不分平台）：可见名称与初始标题改为简中“表格”/其余 18 种语言 `Spreadsheets`（稳定版打开文件后的窗口标题仍仅显示文件名），去掉 macOS 菜单及翻译里的 Discord 与官网项，重写“关于”首屏（保留上游版本与版权行、说明基于开源项目 GridCraft）并新增程序内“许可”页（纯文本上游源码地址与 `NOTICE`/`LICENSE-MIT`/`LICENSE-APACHE` 原文）。
+- **`gridcraft-one-program.patch`**（不分平台）：将 `gridcraft-cli` 以库方式链入桌面二进制，在 `main()` 最开头按 `argv[0]` 与子命令分流；桌面模式常驻每进程 Unix 域套接字控制通道（`$XDG_RUNTIME_DIR/gridcraft/control-<pid>.sock`，目录 `0700`、套接字 `0600`），新增纯标准库 `ctl` 子命令并保留上游 `--control <port>`、`send` 与 `mcp`（WordCraft 对应补丁为 `wordcraft-one-program.patch`，细节与实测见 [craft-onebin.md](craft-onebin.md)）。
 - **复用的 6 条 WordCraft vendor 补丁**：`wordcraft-craft-dialogs.patch`（11-30 起只剩消息框与探测两处，见下“选择框经 portal”）、`wordcraft-craft-ui-shell.patch`、`wordcraft-craft-print.patch`、`wordcraft-craft-ui-contract.patch`、`wordcraft-craft-dialog-focus.patch`（`src/runtime/overlay.rs` 偏移 +76）、`wordcraft-craft-window.patch`，加上共用基础补丁（`patch-craft-platform.sh`、`patch-rustix.sh --vendor`、`dirs-sys-0.5-no-option-ext.patch`、`libc-0.2-wali-cmsg.patch`）。
 
 与 WordCraft 的主要差别：

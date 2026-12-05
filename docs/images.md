@@ -94,8 +94,8 @@ Portal 预览页）写得到，改了它们，以后起的 box 就会跑被改�
 不自动带上的，要用就自己写上：
 
 - `wl-copy`、`wl-paste` 用于盒内剪贴板，只有 `--programs` 点名才安装。用前要启用显示，参见 [剪贴板](display.md#剪贴板)。
-- `wordcraft`、`wordcraft-cli` 按名字安装，并带上上表的字体数据。可用 `box.display.launch('wordcraft.desktop')` 启动桌面版。
-- `gridcraft`、`gridcraft-cli` 同样按名字安装；桌面版直接读字体文件、不用 fontconfig，CLI 不要字体。办公字体层仍“需要”
+- `wordcraft`、`wordcraft-cli` 按名字安装，并带上上表的字体数据。可用 `box.display.launch('wordcraft.desktop')` 启动桌面版。合一程序包（不含独立的 `wordcraft-cli.wasm`）里，点名 `wordcraft` 或 `wordcraft-cli` 都会安装 `wordcraft.wasm`，并在镜像内建立符号链接 `/usr/bin/wordcraft-cli -> wordcraft`；旧程序包（含独立 `wordcraft-cli.wasm`）照旧按两个文件安装（详见 [craft-onebin.md](craft-onebin.md)）。
+- `gridcraft`、`gridcraft-cli` 同样按名字安装，合一程序包里点名任一名字都安装 `gridcraft.wasm` 并建立 `/usr/bin/gridcraft-cli -> gridcraft`（旧程序包照旧按独立文件安装）；桌面版直接读字体文件、不用 fontconfig，旧独立 CLI 不要字体。办公字体层仍“需要”
   `foot-data`：层里的 `conf.d` 与缓存只有在它的 `fonts.conf` 下才有用；把这条依赖挪到 WordCraft 上会让缺 `foot-data` 的
   程序目录里 WordCraft 的镜像多出这层（原先连同警告略去），所以不挪，GridCraft 的镜像因此多 410 KB 的 `foot-data`。
 - `busybox` 或 `bash`：没有它们 `/bin/sh` 是 toolbox 的小 shell，agent 的 shell 会话起不来（`ShellSession` 要 bash 或 BusyBox），

@@ -1,53 +1,103 @@
-# 办公程序合成一个可执行文件（原型）
+# 办公程序合一与命令行控制
 
-> 12-05 交来、主会话核过（产物的 sha256、字节数、`gzip -6`、有没有导入 `fork` 逐项重量，与下文一致）。**原型，不进产品、不进程序包**；
-> 12-05 用户定做成正式功能（控制走按进程号的 Unix 套接字），在做，任务书 [tasks/craft-onebin-product.md](tasks/craft-onebin-product.md)。原型脚本在 [`prototypes/craft-onebin/`](../prototypes/craft-onebin/)，
-> 配方与补丁是 `tools/toolchain/rust/craft/{wordcraft,gridcraft}-onebin.env` 与 `tools/toolchain/rust/patches/*-onebin.patch`。
+WordCraft（界面名“文档”）与 GridCraft（界面名“表格”）在 h5box 中各编译为**单个可执行文件**（`wordcraft.wasm`、`gridcraft.wasm`），同时承担三种角色：
 
-## 用户要的与做法
+1. **桌面应用**：直接启动或双击桌面图标打开图形界面。
+2. **无头命令行**：经 `/usr/bin/wordcraft-cli`（指向 `wordcraft` 的符号链接）或 `wordcraft <子命令>`、`/usr/bin/gridcraft-cli`（指向 `gridcraft` 的符号链接）或 `gridcraft <子命令>` 处理文件，不初始化窗口或 GPU。
+3. **控制已打开窗口**：经 `wordcraft ctl`、`gridcraft ctl` 通过每进程 Unix 域套接字直接驱动正在运行的桌面窗口，不经过 MCP，也不占用 TCP 端口。
 
-一个程序：双击开界面；命令行无头处理文件；命令行控制开着的界面；不靠 MCP。
+配方与补丁位于 `tools/toolchain/rust/craft/{wordcraft,gridcraft}.env` 与 `tools/toolchain/rust/patches/{wordcraft,gridcraft}-one-program.patch`，候选程序包记录见 [third-party-programs.md](third-party-programs.md)。
 
-- 配方引入发版用的 `wordcraft.env`（`gridcraft.env`），只追加一条工作区补丁；发版的配方与已有补丁不动，`*-cli` 照编、当对照。
-- 补丁在桌面版 `main()` 最前面分发，早于日志、设置目录、窗口的任何初始化：`argv[0]` 的文件名是 `wordcraft-cli`（`gridcraft-cli`），
-  或第一个参数是 CLI 的子命令，就走 CLI 的入口；`wordcraft ctl …` 走控制；其余照旧开界面。CLI 的 crate 改成可被引用（`lib.rs` 用
-  `#[path]` 引进 `main.rs`，或 `[lib]` 指向它），仍能单独编；不重排上游的文件，`mcp` 子命令照旧。
-- 补丁在钉住的提交加已有补丁上 `git apply --check` 与 `patch --fuzz=0` 都过。两个合成产物都没有导入 `fork`（不过 Asyncify）。
-- 发版脚本把 `rust/patches/` 下的补丁都收进源码附件，这两份原型补丁也会在里面（没用上，不影响检查）。
+## 分流规则
 
-## 体积（过完发版的预处理之后；字节）
+桌面版 `main()` 在最开头（早于日志、配置目录、窗口与图形栈初始化）检查命令行：
 
-| | 桌面版 | CLI | 合计 | `gzip -6` 合计 |
-| --- | ---: | ---: | ---: | ---: |
-| WordCraft 发版 | 59,874,884 | 28,033,625 | 87,908,509 | 34,295,281 |
-| WordCraft 合成（含 `ctl`） | 60,032,013 | — | 60,032,013 | 23,777,780 |
-| GridCraft 发版 | 26,229,183 | 10,121,127 | 36,350,310 | 13,499,630 |
-| GridCraft 合成 | 26,534,672 | — | 26,534,672 | 9,919,603 |
+- `argv[0]` 的基名是 `wordcraft-cli`（或 `gridcraft-cli`）：直接进入对应 CLI 入口，行为与上游独立 CLI 一致（`--version`、`--help`、全部子命令与退出码）。
+- `argv[1]` 是 `ctl`：进入本地 Unix 套接字控制客户端，见下节。
+- `argv[1]` 是上游 CLI 的子命令：
+  - WordCraft：`info`、`text`、`inspect`、`commands`、`run`、`convert`、`render`、`mcp`。
+  - GridCraft：`cat`、`eval`、`run`、`info`、`send`、`mcp`、`help`。
+  直接转入 CLI 入口，以对应无头子命令执行。
+- 其余情形（无参数、文件路径、`--control <端口>` 等桌面参数）：照常启动图形界面。
 
-桌面版只多 157 KB（WordCraft，其中 `ctl` 18 KB）与 305 KB（GridCraft）；两个程序合计省 37.7 MB，`gzip -6` 省 14.1 MB
-（程序包现在 176.4 MB）。对照编的 `*-cli` 与发版的代码段相同或只差几百字节，口径一致。
+CLI crate（`apps/wordcraft-cli`、`apps/gridcraft-cli`）改为同时提供库入口供桌面程序静态链入，不重排上游源文件，也不增删上游子命令。
 
-## 行为与启动
+## Unix 域套接字控制通道
 
-- 三处（对照的 `*-cli`、`wordcraft <子命令>`、指向桌面版的 `*-cli` 链接）标准输出与退出码逐字节相同（`compare-cli.mjs` 14 项、
-  `compare-gridcraft-cli.mjs` 10 项；只有 `info` 里的排版耗时字段和 `--version`、帮助里的程序名不同）。
-- 换了合成 `wordcraft.wasm` 的包上，Chromium `99-display-wordcraft.mjs` 7 过 0 败（第 1 段的产物，还没有 `ctl`）。
-- WordCraft `info <小文档>`（`bench-startup.mjs`，毫秒，热为 5 次中位）：
+两个桌面程序启动后**常驻开启**按进程号命名的 Unix 域套接字监听，无需传参或设环境变量：
 
-| | Node 冷 | Node 热 | Chromium 冷 | Chromium 热 | 界面开着时首次／热 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 对照 `wordcraft-cli` | 266 | 89 | 477 | 59 | — |
-| 合成 `wordcraft` | 357 | 112 | 702 | 54 | 62 ／ 52 |
+- **路径**：`$XDG_RUNTIME_DIR/<app>/control-<pid>.sock`（`<app>` 为 `wordcraft` 或 `gridcraft`）；未设置 `XDG_RUNTIME_DIR` 时退回到 `<settings_dir>/<app>/control-<pid>.sock`（如 `$HOME/.config/wordcraft/control-<pid>.sock` 或 `$HOME/.cache/gridcraft/control-<pid>.sock`）。在 h5box 中启用显示（`box.display.enable()`）后 `XDG_RUNTIME_DIR=/run/user/0`，路径固定为 `/run/user/0/{wordcraft,gridcraft}/control-<pid>.sock`。
+- **权限与清理**：目录模式 `0700`，套接字文件模式 `0600`；进程正常退出（`on_exit` 或服务器对象 `Drop`）时删除套接字文件。
+- **不进端口表**：Unix 域套接字不监听任何 TCP 端口，不会触发 `box.onPortal`，也不会出现在 `/proc/net/tcp` 或 `/proc/net/tcp6` 中，避免了演示页 Portal 误报或 `stopPortal` 误杀应用。
+- **多窗口互不冲突**：每个窗口进程按自身 PID 独立命名套接字，可以同时运行任意多个文档或表格窗口。
+- **协议与认证**：沿用上游控制协议的 JSON-lines 帧格式（每行一个 `{"id":...,"method":...,"params":...}`，回复一行 `{"id":...,"ok":true,"result":...}` 或 `{"id":...,"ok":false,"error":...}`）。Unix 域套接字依托目录 `0700` 与套接字 `0600` 权限控制访问，不额外落盘 token 文件（避免 `SIGKILL` 后遗留孤立 token 文件，也省去握手往返）；若客户端在 Unix 套接字上主动发送 `{"method":"auth",...}`，服务端回 `{"id":...,"ok":true,"result":{"authenticated":true}}` 保持兼容。
+- **懒启用辅助树**：WordCraft 仅在首个 Unix 控制客户端连入时才调用 `keep_access_tree()`，正常打开文档不产生 AccessKit 额外开销；Start 屏幕仍按上游规则在未传 `--control <port>` 时照常显示。
 
-  冷启动多出的是编译大一倍的模块；界面开着时复用它已编译好的模块。每个无头进程的线性内存多 6.6 MiB（桌面版的数据段大）。
+## `ctl` 子命令用法
 
-## 命令行控制开着的窗口（`wordcraft ctl`）
+`ctl` 仅用 Rust 标准库 `std::os::unix::net::UnixStream` 实现，不引入额外依赖：
 
-- 不改程序就通：带 `WORDCRAFT_CONTROL_PORT` 开界面，盒里用 `nc` 照上游的控制协议发 `auth`、`engine.execute`、`document.inspect`，文档改了、窗口重画。
-- `wordcraft ctl [--port P] <方法> [参数 JSON]`：只用标准库的 TCP；没给端口时在设置目录里找 `control-key.local-<端口>`，按新旧逐个连，
-  认证、发一条、原样打印回复；成功 0，失败 1（错误到标准错误；没有开着的实例时照直说）。Chromium 里经 `box.exec` 调 5 次：
-  `document.inspect` 中位 50 ms，插入文字 65 ms（`demo-ctl.mjs`，前后截图里看得到插入的字）。
-- 副作用（`prove-control.mjs`）：盒里的端口不分回环，控制端口一监听就触发 `onPortal`；演示页会列出它、预览得 502、有“分享”按钮，
-  `stopPortal` 会结束整个“文档”。两个窗口用同一个端口时，第二个记一行 `Address in use`，照常开文档但没有控制通道，第一个不受影响。
-- 交来的人建议控制通道改成按进程号命名的 Unix 套接字（不进端口表，多窗口不冲突）。主会话补一条：不能改成“只绑回环的端口不触发
-  `onPortal`”，Vite 等开发服务器默认就只绑 `localhost`，那样它们就预览不了了。GridCraft 上游的 CLI 已有 `send <端口>`，这次没做 `ctl`。
+```sh
+# 列出当前所有存活窗口（PID、套接字路径与打开的文档/工作簿）
+wordcraft ctl --list
+gridcraft ctl --list
+
+# 向最新打开的窗口发送一条控制请求（默认按套接字 mtime 降序、PID 降序选最新）
+wordcraft ctl document.inspect '{"text":true}'
+wordcraft ctl engine.execute '{"command":"text.insert","params":{"text":"你好"}}'
+gridcraft ctl cell.get '{"cell":"A1"}'
+gridcraft ctl engine.execute '{"command":"cell.set","params":{"cell":"B2","input":"=SUM(A1:A5)"}}'
+
+# 指定目标窗口 PID
+wordcraft ctl --pid 12 document.inspect '{"text":true}'
+gridcraft ctl --pid 15 app.quit
+```
+
+行为约定：
+
+- `--list` 扫描目录中的 `control-*.sock`，跳过无法连接的失效套接字并顺手 `unlink`，对存活窗口查询 `ui.inspect`，按从新到旧每行输出一个 JSON 对象：`{"pid":<pid>,"socket":"<path>","documents":[...]}`；没有运行窗口时 stdout 为空、stderr 给出提示、退出码 0。
+- 发送控制请求时，可选的 `[params-json]` 默认 `{}`；请求成功且服务端返回 `"ok":true` 时原样打印回复行到 stdout 并以 0 退出；连接失败、没有运行窗口、参数不是合法 JSON 或服务端返回 `"ok":false` 时，将错误写到 stderr 并以 1 退出。
+- 常用关闭命令：WordCraft 使用 `app.quit '{"force":true}'`（有未保存改动时必须显式 `force:true`），GridCraft 使用 `app.quit`。
+
+## 与上游的兼容与差异
+
+- **上游 TCP `--control <port>` 原样保留**：显式传入 `--control <port>`（或上游环境变量 `WORDCRAFT_CONTROL_PORT` / `GRIDCRAFT_CONTROL_PORT`）时，上游 TCP 监听与 token 文件认证照常工作，并与常驻 Unix 域套接字复用同一条 `ControlRequest` 通道。
+- **上游 CLI 子命令原样保留**：`wordcraft mcp`、`gridcraft mcp`、`gridcraft send <port>` 行为不变。
+- **镜像与链接**：`tools/mkrootfs.mjs` 在程序目录缺少独立 `wordcraft-cli.wasm` / `gridcraft-cli.wasm` 时，安装桌面版并自动在镜像内建立 `/usr/bin/wordcraft-cli -> wordcraft`、`/usr/bin/gridcraft-cli -> gridcraft`；`--programs` 点名 `wordcraft-cli` / `gridcraft-cli` 时自动映射到对应桌面程序（旧程序包仍按独立文件安装，见 [images.md](images.md)）。
+- **无 `SYS_fork` 导入**：两个合并二进制均不导入 `wali.SYS_fork`，`tools/prepare-wasm.mjs` 只插信号检查、不过 Asyncify。
+
+## 实测数据
+
+以下数据取自 `h5box-toolchain-rust:sc1` 正式配方编出的候选包 `apps-sc2c-onebin.tgz` 与发版基线 `apps-sc2b.tgz` 的对照。
+
+### 体积（预处理后，不加 `-O`）
+
+| 文件 | 方案 | 字节数 | `gzip -6`（字节） | `code` 段 | `data` 段 | imports | `SYS_fork` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | :---: |
+| `wordcraft.wasm` + `wordcraft-cli.wasm` | 旧包 `apps-sc2b`（2 文件合计） | 87,908,509 | 34,295,281 | 65,335,683 | 22,285,890 | 172 / 165 | 否 |
+| `wordcraft.wasm` | 合一 `apps-sc2c-onebin`（1 文件） | 60,033,811 | 23,783,713 | 45,198,583 | 14,618,011 | 172 | 否 |
+| `gridcraft.wasm` + `gridcraft-cli.wasm` | 旧包 `apps-sc2b`（2 文件合计） | 36,350,310 | 13,499,630 | 29,185,819 | 7,040,165 | 167 / 151 | 否 |
+| `gridcraft.wasm` | 合一 `apps-sc2c-onebin`（1 文件） | 26,557,620 | 9,932,032 | 20,996,049 | 5,465,966 | 167 | 否 |
+| 整包 `.tgz`（144 → 142 文件） | `apps-sc2b` → `apps-sc2c-onebin` | 176,409,829 → 162,336,841 | — | — | — | — | — |
+
+相比独立桌面版，合并 CLI 与常驻 Unix 控制通道仅增加 159 KB（WordCraft，gzip -6 多 56 KB）与 328 KB（GridCraft，gzip -6 多 117 KB）；两个程序合计省去 37.7 MB 原始体积（gzip -6 省 14.1 MB），整包压缩后减少 14.07 MB（-7.98%）。
+
+### 行为一致
+
+以 `apps-sc2b.tgz` 中的独立 `wordcraft-cli.wasm`、`gridcraft-cli.wasm` 为基线，运行 `prototypes/craft-onebin/compare-cli.mjs`（14 项）与 `compare-gridcraft-cli.mjs`（10 项），`*-cli` 符号链接与 `<app> <子命令>` 两种入口的标准输出与退出码全部通过（`info` 排版耗时与 `--version`/`--help` 程序名按预期区分）。
+
+### 启动、常驻资源开销与 `ctl` 耗时（Chromium 153）
+
+在工作站 `h5box-playwright:1.63-all`（Chromium 153.0.8010.12）中，旧包 `apps-sc2b` 与候选包 `apps-sc2c-onebin` 交替各跑 3 轮（打开同一份小文档/小工作簿至首帧，静置 1 秒后采内存与线程，再量 2 秒空闲 CPU 差值）：
+
+| 应用 | 版本 | 首帧中位（最小–最大，ms） | 进程线程数 | 线性内存（`box.usage()`） | 静置 2s CPU |
+| --- | --- | ---: | ---: | ---: | ---: |
+| WordCraft | 旧包 `apps-sc2b` | 1,408.7（1,302.9–1,563.8） | 10 | 64.49 MiB | 0 ms |
+| WordCraft | 合一 `apps-sc2c-onebin` | 1,457.8（1,344.8–1,469.9） | 11 | 66.20 MiB（+1.71 MiB） | 0 ms |
+| GridCraft | 旧包 `apps-sc2b` | 768.5（760.8–796.7） | 1 | 27.21 MiB | 0 ms |
+| GridCraft | 合一 `apps-sc2c-onebin` | 775.3（683.4–843.9） | 2 | 29.24 MiB（+2.03 MiB） | 0 ms |
+
+常驻 Unix 监听线程阻塞在 `accept()` 上，静置 CPU 增量为 0；线性内存多 1.7–2.0 MiB（1 条线程栈及合并进来的 CLI 代码与数据段）。同环境中通过 `box.exec` 连续执行 5 次 `ctl`（预热 1 次后）：
+
+- `wordcraft ctl document.inspect`：中位 **57.9 ms**（36.5–120.8 ms）；`wordcraft ctl engine.execute`（`text.insert`）：中位 **59.9 ms**（52.4–79.0 ms）。
+- `gridcraft ctl cell.get`：中位 **28.6 ms**（17.7–35.0 ms）；`gridcraft ctl engine.execute`（`cell.set`）：中位 **15.0 ms**（12.5–23.4 ms）。
