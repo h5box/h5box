@@ -6,12 +6,12 @@
 ## 1. 现在停在哪
 
 <!-- 状态：接手后先核对这一节，再往下做（写于 12-01 20:23） -->
-- **在做：posix_spawn 三段一起合入**（12-05 用户定“甲”：出新的 C/Rust 工具链镜像、重链、出新包）。第 1、2 段已合成一条、变基到 main，
-  再加任务书第 3 段，在开发分支的 `09dedad`（**还没进 main**）。第 3 段（镜像 `h5box-toolchain:sc3`、`-rust:sc3`，重链 11 个程序，
-  新包 `w10/apps-sc3a-spawn.tgz`）是工作站的 `21-posix-spawn-3`（12-05 17:16 起跑）；主会话同时在 `09dedad` 上用旧包跑门槛
-  （`w48-09dedad`），先看内核改动。交回后照第 5 节审、换新包过门槛、合入，再换回归与预览站默认的包、换演示站、改文档、删任务书与报告。
+- **12-05 合入 posix_spawn 三段**（用户定“甲”）：Wasm 程序的 `posix_spawn`（`system()`、`popen()`、Rust 的 `Command` 都经它）
+  经内核一次起子进程、不 fork（architecture.md“posix_spawn”）；工具链镜像换成 `h5box-toolchain:sc3`、`-rust:sc3`，程序包里只因起子进程
+  才导入 fork 的 11 个程序在上面重编，新包 `w10/apps-sc3a-spawn.tgz`（11 个程序预处理后合计 -30%，整包小 1.5 MB；第三方清单同名一节，
+  起子进程的数字在 process-start.md“posix_spawn”）。门槛：旧包 `w48-09dedad`、新包 `w66-sc3a` 都只败已知的 pywebview（testing.md 门槛表）。
 - **v0.8.0 已发布**（12-01 18:05；[release](https://github.com/h5box/h5box/releases/tag/v0.8.0)，标签在 `10ce817f`）：`dist` 发布件、程序包、`SHA256SUMS` 三个附件，
-  源码附件照旧不上传，留在工作站 `w55-rel080/out-1`。主干 `main` 与开发分支原是同一个头（12-05 起开发分支领先，见上一条），标签之后只有文档提交与开发依赖的一处修正（`875d9e33`，不动产物，第 2 节第 2 项）
+  源码附件照旧不上传，留在工作站 `w55-rel080/out-1`。**主干 `main` 与开发分支是同一个头**，标签之后只有文档提交与开发依赖的一处修正（`875d9e33`，不动产物，第 2 节第 2 项）
   （`git log --format='%h %s' -3 origin/main` 核对；开发分支随会话换名，这一个会话用 `claude/cool-maxwell-416xei`）。
   产品代码停在 `034b91a1`；版本号的提交是 `366d3dcc`，发版回归就是在它上面跑的整套（`rel080-366d3dcc-1201-164600`，六道拦截道第一遍全过）。
   这一版带了什么：release 说明与 `docs/status.md`“随 v0.8.0 发出的”。**手上没有在做的批，也没有没合入的改动。**
@@ -34,7 +34,7 @@
 - 12-05 合入浏览器的标签页移进窗口标题栏（`520c2fa`；门槛在工作站，`docs/testing.md` 门槛表 520c2fa 一行与偶发清单 12-05 的两条）。
   同日修了它首跑露出的偶发：盒里浏览器的首个空白页在路上时不再另赋地址（`8cc291b`，门槛表同名一行）；办公程序合一的原型合入（`a39e59d`，结论 [craft-onebin.md](craft-onebin.md)，等用户定，第 3 节）。
 - 12-04 合入盒里浏览器第 1、2 段（[browser.md](browser.md)）；12-04 又合入命令提速与第 3 段（应用窗口的底层能力），任务书的四段都做完了（任务书 [tasks/browser.md](tasks/browser.md)），交来照第 5 节审、过门槛、合入。
-- **下次发版说明要写的不兼容改动**（盒里浏览器第 1 段）：页面模式与同站 frame 下 Portal 的文档带 `Document-Isolation-Policy: isolate-and-credentialless`（跨站 frame 不加）；Chromium 里嵌入方脚本读 Portal `<iframe>` 的 `contentDocument` 会抛 `SecurityError`，盒里的页面也碰不到嵌入页的 DOM；`postMessage`、`box.fetch()`、`box.capturePortal()` 不受影响。直接操作 Portal iframe DOM 的集成改用 `postMessage`，或把 frame 部署到独立的跨站源。
+- **下次发版说明要写的不兼容改动**：新程序包里 9 个程序导入 `wali.SYS_h5box_spawn`，放在旧 dist 上回 `ENOSYS`、起不了子进程（`make` 跑不了 recipe；第三方清单“候选包 `apps-sc3a-spawn.tgz`”的“发版时”）。盒里浏览器第 1 段：页面模式与同站 frame 下 Portal 的文档带 `Document-Isolation-Policy: isolate-and-credentialless`（跨站 frame 不加）；Chromium 里嵌入方脚本读 Portal `<iframe>` 的 `contentDocument` 会抛 `SecurityError`，盒里的页面也碰不到嵌入页的 DOM；`postMessage`、`box.fetch()`、`box.capturePortal()` 不受影响。直接操作 Portal iframe DOM 的集成改用 `postMessage`，或把 frame 部署到独立的跨站源。
 
 ## 2. 接下来
 
@@ -53,7 +53,10 @@ v0.8.0 发完之后，用户说下一批不着急（12-01 18:51；往下怎么�
    （满载下单跑这一条 40 遍、仿它的探针 60 轮、整份文件与三个集成文件同跑 10 遍都过）。读代码排除了两种说法：撞上启动阶段的短调用
    （通道只在内核回话后才离开“在调用里”，等到与杀之间只跑微任务）；拿到超过 64 MiB、回池时不计数的内存（Node 上没有线程预留，池里没有那么大的）。
    断言已带上杀之前进程的状态、通道状态、退出状态、内存大小与池的各项计数（`cef1057`），再见时照这些查。
-6. 第 9 节其余没排期的。
+6. **prepare-wasm 不过 Asyncify 时不做优化**（12-05 第 3 段查出）：`mod.optimize()` 只在做 Asyncify 时跑，不过的程序只加信号检查，
+   全零的数据段留在文件里（sc3 上的 `pgrep` 因 dlopen 的 95 KB 全零登记表大了 55 KB，gzip 后反而小）。可以试着也给它们跑
+   memory-packing：先确认新映像拿到的内存是零（内存池空闲时只清写过的），再量所有不过 Asyncify 的程序的体积。
+7. 第 9 节其余没排期的。
 
 用户定了往后放、等他说了再做的（余下的五条兼容道 12-05 交出去了，见第 11 节）：
 终端里的粘贴（Windows 式的 Ctrl+V 与右键，或在“欢迎.txt”里加一句；12-05 07:00 定后面再说）；
@@ -249,7 +252,8 @@ v0.8.0 这一轮的备查：
   第 2 段 `20-posix-spawn-measure` 09:27 交回（分支 `task/posix-spawn-2`，3 个提交，产物在工作站 `w65-posix-spawn/out/`）：libc 补丁对齐钉住的 wali-musl 重做好；
   写脏 100 MB 后起 200 次 `/bin/true`，fork+exec 对 posix_spawn：Node 7.2 s 对 0.26 s，Chromium 4.5 s 对 0.13 s；`rg`、`fd` 不再导 fork（体积 -29%、-30%）；
   程序包 73 个程序里 9 个只因 posix_spawn、system、popen 或 Rust 的 Command 导 fork，重链约省 5.1 MB（gzip 1.47 MB）。用户随后定“甲”：出镜像、重链、出包，
-  三段一起进主干（第 1 节第一条）。内核监听队列照 Linux（07:30 开，标签 `listen-backlog`）08:05 做完，审过，与 npm web 一道一起过门槛进了主干（`00bbd30`、`81a5a38`）。
+  三段一起进主干（第 1 节第一条）。第 3 段 `21-posix-spawn-3`（12-05 17:16 起）18:10 交回、没有提问；主会话核过新包的摘要、
+  与底包只差那 11 个文件、导入表里没有 fork，合入 main。内核监听队列照 Linux（07:30 开，标签 `listen-backlog`）08:05 做完，审过，与 npm web 一道一起过门槛进了主干（`00bbd30`、`81a5a38`）。
 - **12-05 合入**（三批一起过门槛，见 `docs/testing.md` 门槛表）：`13-craft-onebin-product` 办公程序合一做成正式功能（用户 12-05 05:38 定；控制通道走按进程号的
   Unix 套接字，用法 [craft-onebin.md](craft-onebin.md)）：首轮审出 `ctl` 连不上就删套接字等几处，07:21 退回同一对话（`13b-craft-onebin-fix`），09:33 交回，
   复审没有新问题；新程序包 `w10/apps-sc2d-onebin.tgz` 换成回归与预览站的默认。`14-compat-node-data`：子代理审出的三处必改（zlib 的 `params()` 离开 0 级后压坏、

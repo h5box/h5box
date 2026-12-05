@@ -908,7 +908,7 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 
 ### 候选包 `apps-sc3a-spawn.tgz`：`posix_spawn` 不经 fork，11 个程序去 Asyncify（未随版本发出）
 
-工作站 `w10/apps-sc3a-spawn.tgz`（160,791,464 字节，sha256 `dc95a5e21dc09d8505c45d5e8290cb1315c9aabbb7b4a3a97144716fedced6b9`，142 个文件，`.files.txt` 与 `.sha256` 在旁边；未更换工作站回归与预览站默认包）= `w10/apps-sc2d-onebin.tgz`（162,337,207 字节，142 个文件）替换下表 11 个 `.wasm` 程序，其余 131 个文件逐字节相同，整包减少 1,545,743 字节（-0.95%）。打法同前：先用 `tar -xzpf` 解开 `w10/apps-sc2d-onebin.tgz`，以 `tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n` 重打并逐字节复现底包（sha256 `718b221d9158264e8b40242b1c3cb8cf7f416dc4b2670707db95be2182ed9c28`），再以 `0644` 替换这 11 个文件并连打两次 `cmp` 逐字节一致；外层文本文件扫描 0 个 CR。这 11 个程序依赖新运行时导入 `wali.SYS_h5box_spawn`（`xz`、`pgrep` 除外），须与包含 `posix_spawn` 内核/运行时改动的 `dist` 同版使用。
+工作站 `w10/apps-sc3a-spawn.tgz`（160,791,464 字节，sha256 `dc95a5e21dc09d8505c45d5e8290cb1315c9aabbb7b4a3a97144716fedced6b9`，142 个文件，`.files.txt` 与 `.sha256` 在旁边；12-05 起工作站回归与预览站默认用它）= `w10/apps-sc2d-onebin.tgz`（162,337,207 字节，142 个文件）替换下表 11 个 `.wasm` 程序，其余 131 个文件逐字节相同，整包减少 1,545,743 字节（-0.95%）。打法同前：先用 `tar -xzpf` 解开 `w10/apps-sc2d-onebin.tgz`，以 `tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n` 重打并逐字节复现底包（sha256 `718b221d9158264e8b40242b1c3cb8cf7f416dc4b2670707db95be2182ed9c28`），再以 `0644` 替换这 11 个文件并连打两次 `cmp` 逐字节一致；外层文本文件扫描 0 个 CR。这 11 个程序依赖新运行时导入 `wali.SYS_h5box_spawn`（`xz`、`pgrep` 除外），须与包含 `posix_spawn` 内核/运行时改动的 `dist` 同版使用。
 
 | 换下的文件 | 字节（之前 → 之后） | `gzip -n -9`（之前 → 之后） | sha256（之前 → 之后） |
 | --- | ---: | ---: | --- |
@@ -929,6 +929,9 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 - **导入表**（`WebAssembly.Module.imports`）：全部 11 个程序均已移除 `wali.SYS_fork` 与 Asyncify 导出，`prepare-wasm --no-signal-poll` 均输出 `no fork/setjmp imports`；前 9 个（`rg`、`fd`、`wl-paste`、`sqlite3`、`make`、`zip`、`sed`、`patch`、`tput`）新增 `wali.SYS_h5box_spawn`，`xz` 与 `pgrep` 不使用 `posix_spawn`（旧版仅因 `w10` 的 `syscall()` 间接导入 `SYS_fork`）。`pgrep` 未压缩增大 55 KB（但 `CODE` 段缩小 36.8 KB、`gzip -n -9` 缩小 13.4 KB）是因 `sc3`（自 `w12`）提供 `dlopen` 后 `procps-ng` 的 `numa_init` 链入 `h5box_dl.o`（含 95,264 字节全零 `__h5box_dl_registry`），且不再过 Asyncify 时 `prepare-wasm -O` 不跑 `memory-packing` 所致。
 - **验证**：盒内逐项对比 11 个程序的版本输出与 12 项功能/子进程冒烟（`rg --pre`、`rg -z`、`fd -x`、`fd -X`、`sqlite3` `.shell`/`.system`、`make` recipe 与 `$(shell …)`、`zip -T`、`sed` `e` 与 `s///e`、`patch`、`tput init`/`reset`、`xz` 压缩解压、`pgrep -l`），输出与底包逐字节一致、内核零日志；`wl-paste` 在集成 `display-data-control.test.ts` 与浏览器 `99-display-data-control.mjs` 验证通过。
 - **工作站回归**（`regress.sh`，`H5BOX_APPS=../w10/apps-sc3a-spawn.tgz`，计划 `npm run regress -- --plan --json --since origin/main` 含第 1、2 段改动；结果 `w11-regress/results/w66-sc3a-1205-174549/`）：`typecheck` 1/0、`unit` 925/0、`integration` 1,566/0/3（1 组跳过；含 `rust` 17/0、`userland` 41/0、`display-data-control` 3/0、`musl` 6/0、`posix-spawn` 23/0、`nodejs-sqlite` 8/0）、`e2e:firefox`（Firefox 155.0）469/0/57 全部通过；`e2e:chromium`（Chromium 153.0.8010.12）530/1/2（`46-userland`、`77-rust`、`99-display-data-control`、`61-node-sqlite` 等全过），唯一失败为既有问题 `99-display-pywebview.mjs`（cross-site frame mode: `window closed: timed out`）。同树单跑该步骤对照：`apps-sc2d-onebin.tgz`（`w11-regress/results/w66-pyw-1205-175816/`）与 `apps-sc3a-spawn.tgz`（`w11-regress/results/w66-pyw-1205-175909/`）均为 6/1/33 同错，确认非新包引入。
+- **发版时**：新包里除 `xz`、`pgrep` 外的 9 个程序导入 `wali.SYS_h5box_spawn`，要与含它的 dist 一起发：旧 dist 不认识这个导入，
+  回 `ENOSYS`，这些程序起不了子进程（`make` 跑不了 recipe，`rg --pre`、`fd -x`、`sqlite3 .shell` 失败）。`components.tsv` 照文件头的说明
+  给这 11 个程序的脚本补 `pin` 行（提交取合入 main 的那个），`stage.sh` 的 `PATCHES_COMMIT` 指到含 sc3 两份补丁（wali-musl 与 Rust std）的提交。
 
 ## 出附件：`tools/release/`
 

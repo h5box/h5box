@@ -64,6 +64,9 @@ Rust 镜像同步出 `h5box-toolchain-rust:sc3`（以它为底并打 `rust-std-w
 与 sc2 比 `/opt` 下全部 3,332 项（普通文件与符号链接）的 sha256，**只有 `wali/sysroot/lib/libc.a` 不同**（1,613,274 → 1,610,906 字节，sha256 `ad7463d0…` → `6747f8cb…`）；四份 libc++/libc++abi/libunwind 均逐字节相同。宿主 `dpkg` 清单只有 `libexpat1` / `libexpat1-dev` 随 Ubuntu 安全更新从 `2.6.1-2ubuntu0.7` 升至 `2.6.1-2ubuntu0.8`。
 `llvm-nm libc.a` 核对：引用 `__syscall_SYS_fork` 的目标文件只剩 `_Fork.o`、`vfork.o`，`posix_spawn.o` 引用 `__h5box_spawn`。
 新旧镜像以同名输出各编一遍 `tests/programs/musl/hello.c`，产物逐字节相同（54,866 字节，sha256 `e619b494…`）；在 sc3 上编 `tests/programs/musl/spawn.c` 并经 `prepare-wasm -O`，与分支上的 `tests/programs/bin/musl-spawn.wasm` 逐字节相同（59,280 字节，sha256 `d2d479fe…`）；在 `h5box-toolchain-rust:sc3` 上跑 `tools/toolchain/check-dl.py` 全项通过（13 项 `ok`、7 项 `default ... unchanged`）。
+程序包里只因起子进程才导入 fork 的 11 个程序在 sc3 上重编（候选包 `apps-sc3a-spawn.tgz`，[第三方清单](third-party-programs.md)）；仍导入 fork 的
+27 个不因换镜像去 Asyncify：直接调 `fork()`/`vfork()` 的 24 个（python3、git、vim、bash、BusyBox、coreutils、ssh、wl-copy 等）、另有
+`sigsetjmp` 的 `less`、留着 `vfork` 退路的 SDL3 两个示例。
 
 ### `h5box-toolchain:sc2`
 

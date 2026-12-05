@@ -280,6 +280,31 @@ Worker 不回池子（[architecture.md](architecture.md)“启动与代码缓存
 - Chromium 里每个 Node 进程或线程省约 40 ms（原来按引擎冷编译估的是 13 ms），远超任务书定的合入条件（两种宿主每个线程都
   省不到 3 ms 才不合），已合入。
 
+## posix_spawn：不经 fork 起子进程（12-05）
+
+wali-musl 的 `posix_spawn`（`system()`、`popen()`、Rust 的 `Command` 都经它）自镜像 sc3 起是一次内核调用
+（`wali.SYS_h5box_spawn`，[architecture.md](architecture.md)“posix_spawn”）：不拷贝父进程的内存，只经它起子进程的程序也不再过
+Asyncify。同一个 C 程序先写脏内存、再起 200 次 `/bin/true`，每次的毫秒数（工作站，两种起法交替各 5 轮取中位数；posix_spawn 一栏是
+不导入 fork、不过 Asyncify 的编法；`coreutils` 的 `true` 是 2.35 MB 的多合一程序，`toolbox` 的是 56 KB）：
+
+| 宿主 | `/bin/true` | 父进程写脏 | fork+exec | posix_spawn |
+| --- | --- | ---: | ---: | ---: |
+| Node | coreutils | 1 MB | 9.59 | 9.27 |
+| Node | coreutils | 100 MB | 41.7 | 10.2 |
+| Node | toolbox | 1 MB | 1.79 | 1.21 |
+| Node | toolbox | 100 MB | 36.0 | 1.02 |
+| Chromium 153 | coreutils | 1 MB | 4.21 | 2.48 |
+| Chromium 153 | coreutils | 100 MB | 22.5 | 1.42 |
+| Chromium 153 | toolbox | 1 MB | 1.74 | 1.19 |
+| Chromium 153 | toolbox | 100 MB | 22.7 | 0.61 |
+
+- posix_spawn 的用时与父进程写过多少内存无关；fork 每次整块拷贝父进程的线性内存（写脏 100 MB 时约 101 MB）。
+- 程序本身不过 Asyncify 的好处在大程序的非叶调用上：`rg -P` 快 25–30%，`fd -x`（每个文件起一个子进程）快 37–43%，Node 与
+  Chromium 都量过；字面量的 `rg` 持平（热路径在叶函数里）。体积与预处理耗时见 [third-party-programs.md](third-party-programs.md)
+  “候选包 `apps-sc3a-spawn.tgz`”。dist 因此多约 3.6 KB。
+- 盒里 Node 的 `child_process` 走的仍是原来的 `spawn`（230），字节与行为不变（Node 宿主上 2 万次
+  找不到程序的 spawn 调用，每次的中位数 4.16 → 4.32 µs、最小值 4.06 → 3.98 µs）。
+
 ## 设计
 
 ### 线程怎样把 Worker 交回来
