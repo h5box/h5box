@@ -887,7 +887,7 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'h5box-posix-spawn-'));
     mkdirSync(join(dir, 'slow'));
     let reached!: () => void;
-    const reading = new Promise<void>((resolve) => (reached = resolve));
+    const storageWaits = new Promise<void>((resolve) => (reached = resolve));
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
     // Reading the directory takes until the test lets it: the action awaits the storage, no waiter is set.
@@ -911,7 +911,7 @@ describe('posix_spawn without fork (wali.SYS_h5box_spawn)', () => {
       const before = held();
       const proc: Process = await k.spawn({ path, argv: ['parent'], env: [] });
       const exited = k.waitExit(proc);
-      assert.equal(await Promise.race([reading.then(() => 'waiting'), exited]), 'waiting', 'the first action waits for the storage');
+      assert.equal(await Promise.race([storageWaits.then(() => 'waiting'), exited]), 'waiting', 'the first action waits for the storage');
       const end = proc.fds.get(4) as PipeEnd;
       k.sendSignal(proc, A.SIG.KILL);
       assert.equal(await exited, A.SIG.KILL, 'killed at once');
