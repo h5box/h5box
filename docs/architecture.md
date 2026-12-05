@@ -29,11 +29,12 @@
   调用线程的（或 SETSIGMASK 的），被忽略的处置留着（SETSIGDEF 的除外），其余回默认；SETPGROUP、SETSID、RESETIDS、nice 同 fork+exec；
   `posix_spawnp` 在动作之后照 `__execvpe` 查 PATH（EACCES 记着接着找，都没有时回最后一个 ENOENT 或 ENOTDIR，`ENOEXEC` 不退回 `/bin/sh`）。
   文件动作与查找由“代行线程”做：它的进程是替身（父进程的 pid，子进程的描述符、目录、身份、终端与将进的资源组；只在 SETSID 时是会话
-  首进程，这时打开的第一个无主终端归子进程的会话），权限与“写要授予”按子进程算，睡眠与打断转给调用线程；调用期间调用线程的信号全屏蔽
+  首进程，这时打开的第一个无主终端归子进程的会话，在子进程建好前不属于任何进程组），权限与“写要授予”按子进程算，睡眠与打断转给调用线程；调用期间调用线程的信号全屏蔽
   （SIGKILL、SIGSTOP 除外），同 musl：SIGSTOP 停住调用者、不打断动作的等待。能失败的都在建进程之前：失败时副本表关掉、取到的终端放开、
   预留还回，不留子进程；调用者被杀后不再做后面的动作；外部存储的 Restart 只重跑那一步（`step()`）。一次最多 4096 个文件动作
   （`SPAWN_MAX_ACTIONS`，多了 `ENOMEM`）。与 Linux 的小差别：文件动作里的 `/proc/self` 是父进程；子进程不继承调度策略与 CPU 集合；装了
-  处理函数的 32–34 号信号回默认（musl 设成忽略）；调用者在调用中被杀就没有子进程（Linux 的子进程照样 exec）。
+  处理函数的 32–34 号信号回默认（musl 设成忽略）；调用者在调用中被杀就没有子进程（Linux 的子进程照样 exec）；SETSID 取到终端后、子进程建好前，终端上的 ^C
+  与挂断不发给谁（Linux 发给已建好的子进程）。
 - **setjmp/longjmp**。`setjmp` 保存一份展开后的栈快照；`longjmp` 用 JS 异常把栈展开到顶，再用快照倒带回 `setjmp` 处。Lua 的 `pcall`/`error` 就是靠它工作的。
 - **execve**。展开当前程序，在同一个 Worker 里实例化新镜像，pid 不变；保存的 uid、gid 取有效的（`setImage`，各种起程序的路共用；盒里没有 set-ID 程序）。
 - **动态装载**（`src/runtime/dl.ts`、`src/kernel/dl.ts`；方案与证据见 [dynamic-loading.md](dynamic-loading.md)）。`wali-cc -rdynamic` 链的程序能

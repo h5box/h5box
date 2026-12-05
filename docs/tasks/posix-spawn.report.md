@@ -55,7 +55,7 @@ posix?: {
 | --- | --- | --- |
 | 继承描述符 | 内核 | 子进程的表是调用者整张表的副本（含 `FD_CLOEXEC` 的：dup2 的来源常是带 CLOEXEC 的管道），文件动作做完再 `closeOnExec()`，同 fork+exec |
 | 文件动作 | 内核 | 照添加的次序：`close` 的错误不管（同 musl）；`dup2` 到别的号清 CLOEXEC，到自己时也清（同 Linux 与 musl）；`open` 先占最低的空号、不是目标号再 dup2 过去并关掉（同 musl，所以 `O_CLOEXEC` 只在恰好落在目标号时留着）；`chdir`、`fchdir` 改子进程的目录。任何一步失败，整个调用回那一步的 errno |
-| 以谁的身份做 | 内核 | 文件动作与程序查找由一个“代行线程”做：它的进程是替身（父进程的 pid；子进程的描述符表、目录、身份、终端（做时补：`/dev/tty` 是调用者的终端，SETSID 时没有；审查后：只在 SETSID 时是会话首进程，这时打开的第一个无主终端在子进程建好后归它的会话）、将进的资源组 `childGroup ?? group`），睡眠与打断转给调用线程。于是路径的搜索权限、`open` 的权限按子进程的身份（RESETIDS 之后），外部挂载的“写要授予”按子进程的组（`SuperBlock.ungranted`：父进程的 `group ∪ childGroup` 可能更宽，不能拿它放行）。`/proc/self` 是父进程（exec 之前的子进程本是父进程的副本：`/proc/self/exe` 相同） |
+| 以谁的身份做 | 内核 | 文件动作与程序查找由一个“代行线程”做：它的进程是替身（父进程的 pid；子进程的描述符表、目录、身份、终端（做时补：`/dev/tty` 是调用者的终端，SETSID 时没有；审查后：只在 SETSID 时是会话首进程，这时打开的第一个无主终端在子进程建好后归它的会话，之前不属于任何进程组）、将进的资源组 `childGroup ?? group`），睡眠与打断转给调用线程。于是路径的搜索权限、`open` 的权限按子进程的身份（RESETIDS 之后），外部挂载的“写要授予”按子进程的组（`SuperBlock.ungranted`：父进程的 `group ∪ childGroup` 可能更宽，不能拿它放行）。`/proc/self` 是父进程（exec 之前的子进程本是父进程的副本：`/proc/self/exe` 相同） |
 | 调用期间调用线程的信号 | 内核 | 像 musl 一样全屏蔽（SIGKILL、SIGSTOP 除外），从进入调用一直到子进程建好（做时补：不只是文件动作期间，载入与预留期间同样），回来时恢复，挂着的那时送达。所以打开 FIFO 等对端时只有 SIGKILL 打断（父进程被杀，整个作废、收拾干净；审查后：后面的动作也不再做）；SIGSTOP 停住调用者，等待照旧，SIGCONT 后接着做 |
 | 子进程的屏蔽字 | 内核 | SETSIGMASK 用 `attr` 的，否则调用线程调用时的 |
 | 子进程的处置 | 内核 | 被忽略的仍忽略（除非在 SETSIGDEF 里），其余回默认，同 exec；SETSIGDEF 的回默认 |
@@ -104,8 +104,10 @@ Node 的绑定（`src/nodejs/bindings/process.ts`）不改，请求里没有 `po
 - 文件动作里的 `/proc/self` 指父进程（Linux 是子进程：`/proc/self/fd/N`、`/proc/self/cwd` 看的是父进程的表与目录）。
 - 子进程不继承调度策略与 CPU 集合（见上表 nice 一行）。
 - 调用者在调用中被杀就没有子进程，后面的动作也不做（Linux 的子进程 clone 之后自成一体，照样做完动作、exec）。
-- SETSID 的文件动作取到无主终端之后、子进程建好之前，终端的会话与前台组记的是调用者的 pid（替身用它的 pid）；别的进程这时
-  `TIOCGSID` 看到的是它，Linux 上已是子进程的。子进程建好时改成子进程的，失败时放开。
+- SETSID 的文件动作取到无主终端之后、子进程建好之前（后面的动作等 FIFO 或存储、内存重试都会拉长）：终端的会话记的是调用者的
+  pid（替身用它的 pid），前台组为 0（二审后）。这段时间 `TIOCGSID` 看到调用者的 pid、`TIOCGPGRP` 看到 0；终端上的 ^C、^\、^Z 与
+  SIGWINCH 不发给任何组，主端关闭（挂断）也不发 SIGHUP 给谁，挂断了的终端不再交给子进程。Linux 上子进程已经建好，这些都落到
+  子进程身上（^C 杀掉它、挂断时它收到 SIGHUP）；这里是丢掉。子进程建好时终端改成它的会话与进程组，失败时放开。
 - 坏指针（审查后补）：动作链、`attr`、`argv`、`envp` 越界时调用者收到 SIGSEGV（运行时读结构时越界，同别的系统调用读坏指针，
   还没进内核）；`path` 越界当空串，回 `ENOENT`；`search` 越界当空的 PATH，只查当前目录；动作链成环回 `ENOMEM`（数到 4096 个为止）。
   各情形内核不抛、不卡，任务、进程与预留都回原值。
@@ -250,6 +252,8 @@ Node 那条路上：Node 的请求不带 `posix`，处理函数多一次判断�
   新二进制出来之前败）——两样留给第 2 段一起换（`musl.test.ts` 可照 pidfd 那条改成读 `spawn.expected`）。
 - std 补丁没链接、没跑：只在真实目标上做了类型检查与 std 的代码生成。
 - e2e:firefox 与要 `demo/apps` 程序包的步骤没跑。
+- 调用者被杀时，若某一步正在等的外部存储一直不返回，副本表与 SETSID 取到的终端要等那次 await 结束才放（二审提出，这次不改：
+  要放得更早，得让存储的请求可以中途作废）。
 - 没改 `AGENTS.md`、`docs/handover.md`（照分工留给主会话）。建议：handover 第 87 行“posix_spawn 走 fork …… spawn（230）只给盒里的
   Node 用”改为现状；AGENTS.md 的系统调用链一条可提一句“WALI 的 `SYS_h5box_spawn` 是 `K.spawn` 的 posix 形式”。
 
@@ -288,4 +292,7 @@ Node 那条路上：Node 的请求不带 `posix`，处理函数多一次判断�
 | E4 | `8df67b4` refactor | RESETIDS 在 spawn.ts 里重写了一份 setgid、setuid 的规则；`FDOP_*` 运行时与内核各一份。改：抽出 `setIds`（`sys/process.ts`）共用；`FDOP_*` 只在 `shared/kcalls.ts` | RESETIDS 一条与跑 setuid 一类调用的 `gaps`、`limits`、`mount-grants` 集成测试照过 |
 | F | `0398e58` fix | 既有问题（不是本任务带来的）：execve、spawn、posix_spawn 起的程序都留着调用者保存的 id，调用者 ruid 1000、euid 2000、suid 0 时新程序 `setuid(0)` 成功，Linux 三种都 `EPERM`。改：在各种起程序共用的 `setImage` 里令 suid = euid、sgid = egid | “a program started (execve, posix_spawn with or without RESETIDS) has its saved ids …”：`setres[ug]id(1000, 2000, 0)` 后三种起探针，`setgid(0)`、`setuid(0)` 都被拒（退出 3）；改前三种都是 0。本机 glibc 的同一程序三种都是 3 |
 | G | `664f6d9` fix | 第 2 段实测：设了 `uid()`（`gid`、`groups`、`chroot`、`pre_exec` 同）的 `spawn()` 回 `Os { code: 94, "Socket type not supported" }`，不是补丁头说的 `Unsupported`：`spawn()` 在 `posix_spawn` 给 `None` 之后、`do_fork()` 之前先 `Socket::new_pair(AF_UNIX, SOCK_SEQPACKET)`，盒里的内核对 SEQPACKET 回 `ESOCKTNOSUPPORT`（`sys/net.ts`）。改：WALI 上 `posix_spawn` 不接手就直接回 `ERR_WALI_NO_FORK`，与 `do_fork()` 共用这一个常量；其后的 fork 一路在这个目标上走不到，`spawn` 上只对这个目标 `allow(unreachable_code)`；补丁头照实补一句 | 未打补丁的 unix.rs（rust-src 原包里取）上 `git apply --check` 与 `patch --fuzz=0` 干净打上，结果与改的文件逐字相同；build-std 的 `cargo check`、`cargo build`（只出 rlib）过；去掉 `--cap-lints` 单编 std：警告与原文件相同（不加 allow 时多一条 unreachable statement）；std 的目标文件仍不导入 `fork`。没链接、没在盒里跑（这里没有 WALI 的 libc） |
+| H（二审） | `2742890` fix | SETSID 时替身的 pid、sid、pgid 都是调用者的 pid：取到的终端前台组记成调用者的 pid，窗口里 ^C 等发给调用者的组（调用者全屏蔽，回来后被默认动作杀掉，同组的进程当场挨信号）；窗口里主端关闭，SIGHUP、SIGCONT 发给会话号即调用者，交接时又把已挂断的终端记成子进程的会话。改：替身在 SETSID 时进程组为 0（取终端时前台组 0，键盘信号与 SIGWINCH 不发给任何组，交接时照旧写子进程的）；pty 挂断只给 `ctty` 正是这个终端的会话首进程发 SIGHUP（在清 `ctty` 之前判断，正常情形与原来相同）；已挂断的终端不交给子进程 | “a terminal taken for a POSIX_SPAWN_SETSID child is no group's until the child is made …”：SETSID 先打开 pts、再打开要等的 FIFO，窗口里 `tty.input([3])` 与关主端。改前调用者分别以 SIGINT（2）、SIGHUP（1）结束；三处各自去掉都败（第三处去掉时子进程拿到挂断的终端，`/dev/tty` 回 EIO）。syscalls 的 ptmx 挂断一条、display 的“关窗口时 shell 收到 SIGHUP”照过 |
+| I（二审） | `3a34fe2` fix | posix 形式的请求没强制 `fds`、`cwd`、`uid`、`gid` 取运行时写死的值，JS 可执行文件能发别的，而 RLIMIT_NOFILE 的 EBADF 一路不放副本表。改：带了就 `EINVAL` | “a request with posix and any of Node's own fields … is EINVAL”：四种各回 EINVAL、内核不占着什么；改前第一种就起了子进程 |
+| 改名（二审） | `b51e13f` test | 存储那条里局部的 `reading` 遮住外层的 `reading()` 辅助函数 | 改名为 `storageWaits` |
 | D | `bb2887e` docs（标题与正文之间少一个空行，同 `1f2f99f`，不能强推就留着）、`2faaad2`、`bf23970` docs（重跑的数字与验收） | 第 1.3、1.6、1.7 节改正：删掉 SIGSTOP 那句；“身份只会降”加上 exec 的保存 id；补坏指针、调用者中途被杀不产生子进程、终端的窗口；architecture.md 的 posix_spawn、execve 两条同改 | — |
