@@ -40,7 +40,8 @@ export default async function ({ page, step, assert, capture, type, expectOutput
 
   await step('a box with a memory limit starts 200 WASI programs one after another, none refused memory', async () => {
     // Each program's maximum is held below what it would have (kernel.ts allocMemory): the next one reuses the
-    // last one's memory, rather than one more until the page has no room for another (ENOMEM).
+    // last one's memory, rather than one more until the page has no room for another (ENOMEM); so the workers
+    // that ran them are reused too, none ended for holding a memory that had to go.
     const seen = requested.length;
     try {
       const r = await page.evaluate(async (bytes) => {
@@ -65,6 +66,7 @@ export default async function ({ page, step, assert, capture, type, expectOutput
       }, [...HELLO()]);
       console.log(`  ${r.ms.toFixed(2)} ms a program; workers made ${r.workers.made}, ended ${r.workers.ended}, reused ${r.workers.reused}`);
       assert.deepEqual(r.failed, []);
+      assert.ok(r.workers.ended === 0 && r.workers.made <= 5, `workers made ${r.workers.made}, ended ${r.workers.ended}`);
     } finally {
       // The runner checks one worker-script download per page load: this box's is not one of those.
       for (let i = requested.length - 1; i >= seen; i--) {
