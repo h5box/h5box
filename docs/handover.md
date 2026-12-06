@@ -25,10 +25,10 @@
   最近四轮都是整套（`full`），六道拦截道第一遍全过：`d005a88d`、`5f9bdc83`、`034b91a1` 与发版回归 `366d3dcc`；WebKit 记录道后两轮都是 429 过、3 败、23 跳过，败的三条登记在第 9 节。
   发版之后的 `875d9e33`（开发依赖）按改动跑了五道的全部文件，第一遍全过（`w56-875d9e33-1201-182816`）。
   11-30 18:07 重启过 WSL（第 6 节），机器快了约四分之一：此后各轮的用时不要和 11-21 到 11-30 之间的直接比。
-- **演示站**：线上跑的是 `4d2196e` 的构建（“PDF”合入后，桌面多了“PDF”图标；程序包 `apps-sc3f2-pdf.tgz`），
-  12-06 23:09 换的：预览站自检、浏览器检查全过，替换后的验证两遍 `verify: ok`。预览站 current＝`site-4d2196e`、previous＝`site-e38dda2`；
-  回退位 `demo-src-prev` 是 `e38dda2` 的构建；`demo-src-v030` 任何时候都不动。
-  `preview.sh` 默认的程序包是 `apps-sc3f2-pdf.tgz`（改前的脚本 `preview.sh.bak-sc3e2`、`.bak-sc3d` 等）。此后每批改了代码的提交进主干，照第 6 节跟着换，
+- **演示站**：线上跑的是 `71ce5cc` 的构建（“演示”卡顿与放映的返工合入后；程序包 `apps-sc3g-deck-pdf.tgz`），
+  12-06 23:29 换的：预览站自检、浏览器检查全过，替换后的验证两遍 `verify: ok`。预览站 current＝`site-71ce5cc`、previous＝`site-4d2196e`；
+  回退位 `demo-src-prev` 是 `4d2196e` 的构建；`demo-src-v030` 任何时候都不动。
+  `preview.sh` 默认的程序包是 `apps-sc3g-deck-pdf.tgz`（改前的脚本 `preview.sh.bak-sc3f2`、`.bak-sc3e2` 等）。此后每批改了代码的提交进主干，照第 6 节跟着换，
   **12-05 05:24 用户定：预览站全过就直接换线上，不再先问**（换完在回话里说一声）。
 - **在外面的任务**：“演示”（DeckCraft 做成盒里的“演示”并做简体中文）12-06 合入主干：工作站分支 `task/deckcraft` 的 3 个提交统一身份并成一个，
   门槛 `deck-64b1748-1206-094341` 只败已知的 pywebview；任务书与报告已删，结论在 toolchain-rust.md、第三方清单候选包 `apps-sc3e2-deck.tgz` 一节与 status.md。
@@ -36,7 +36,7 @@
   三轮复审后补一条测试加强与文档照实，与主干门户的一处竞态修正同过门槛 `pdf-db65e15-1206-225037`（[testing.md](testing.md)）；
   默认包换成 `apps-sc3f2-pdf.tgz`（`apps-sc3e2-deck.tgz` 加 PDF 的三个文件）；任务书与报告已删，结论在 toolchain-rust.md、第三方清单与 status.md。
   “演示”卡顿与放映的返工 12-06 合入主干：工作站分支 `task/deck-perf-2` 的 10 个提交统一身份重放，加复审后的修正一个（frame 模式下屏幕失了键盘就不当场要全屏与指针锁、GLES 测试程序写明重编），
-  门槛 `office-1c3c3ae`（[testing.md](testing.md)）；同一量法新旧对照 20 页 `.pptx` 热打开一样、冷打开更快（文档里旧的 157 ms 是另一套脚本量的）；
+  门槛 `office-1c3c3ae`（[testing.md](testing.md)）；同一量法新旧对照 20 页 `.pptx` 冷打开快两到三成，热打开按 10 ms 时间线快约四分之一（现表的脚本每 120 ms 查一次换帧，热打开只分得出两档）；
   默认包换成 `apps-sc3g-deck-pdf.tgz`（“PDF”的包换上返工后的“演示”程序）；报告已删，结论在 toolchain-rust.md、gui.md、display.md 与第三方清单。
   12-06 “表格”一律由盒子画框已单独合入（`560dd10`，门槛 `w70-560dd10`；用户截图里 AI 从命令行起的窗口自己画标题栏，
   因为变量只写在桌面条目里）；单元测试禁止仓库里的桌面条目经 `env` 设变量，“PDF”有同类写法会被它拦下。
