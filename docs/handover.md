@@ -5,12 +5,14 @@
 
 ## 1. 现在停在哪
 
-<!-- 状态：接手后先核对这一节，再往下做（写于 12-07 01:44） -->
+<!-- 状态：接手后先核对这一节，再往下做（写于 12-07 03:03） -->
 - **v0.9.0 已发布**（12-07 01:42；[release](https://github.com/h5box/h5box/releases/tag/v0.9.0)，标签在 `c0868128`）：`dist` 发布件、程序包、`SHA256SUMS` 三个附件，
   源码附件照旧不上传，留在工作站 `w85-rel090/out-1`（经过在 `w85-rel090/record/release.txt`）。**主干 `main` 与开发分支是同一个头**，标签之后只有发布后的文档
   （`git log --format='%h %s' -3 origin/main` 核对；开发分支随会话换名，这一个会话用 `claude/dreamy-fermat-l735gw`）。
   产品代码停在 `389b60b`；版本号的提交是 `517c89a3`，发版回归就是在它上面跑的整套（`rel090-517c89a3-1207-005827`，六道拦截道第一遍全过）。
   这一版带了什么：release 说明与 `docs/status.md`“随 v0.9.0 发出的”。v0.8.0（12-01，标签在 `10ce817f`）及更早的见各标签与 status.md。
+- **开发分支上有一个没过门槛的修复**：`2281ac8` /proc 的线程目录不再套 `task`（嵌入方 12-07 报：`find /` 在 `/proc/1/task/1/task/…` 里走不完）。
+  门槛按改动（`--plan`：类型检查、单元 9 个文件、集成 114 个、Chromium 与 Firefox 全道），等显卡摸底交回、工作站空了再跑，过了 `main` 再快进。
 - **程序包是 `w10/apps-sc3g-deck-pdf.tgz`**（12-06 “演示”返工合入起：`apps-sc3f2-pdf.tgz` 只换了“演示”的程序；sc3f2 是 `apps-sc3e2-deck.tgz` 加“PDF”的三个文件；
   sc3e2 是 `apps-sc3d-frame.tgz` 加“演示”的程序与桌面条目；sc3d 是 `apps-sc3a-spawn.tgz` 只换了表格的程序与桌面条目；sc3a 是 `apps-sc2d-onebin.tgz` 里
   那 11 个程序换成 sc3 重编的；sc2d 是 v0.8.0 的 `apps-sc2b.tgz`
@@ -246,7 +248,10 @@ v0.8.0 这一轮的备查：
 - **手机端**：只移动选区的光标操作到不了程序、没有附加键栏（用户 11-30 定暂不考虑）；程序没启用 text-input 时不弹软键盘。
 - **下次重编程序包时**（复审里不挡合入的建议）：PdfCraft——私钥分量的清零避开不清零的中间副本、`ui.inspect` 回视口 id、验签用例核 SignerInfo 的 sid
   与签名算法、Firefox 量一轮 RSA 建密钥；DeckCraft——`retain_source` 的单测要走到 `put_picture` 分支、“放映”按钮改用 `ui.inspect` 的矩形定位、
-  放映的新断言在旧代码上证明会败、缩略图松手刷新写进 e2e。
+  放映的新断言在旧代码上证明会败、缩略图松手刷新写进 e2e。办公程序的 `ctl` 好不好找（嵌入方 12-07 反馈，AI 摸不到用法）：`--help` 指向镜像里没有的
+  `docs/control-protocol.md`（把上游的协议文档放进镜像如 `/usr/share/doc/<程序>/`，或改掉这句）；`<程序> ctl --help` 补一句命令清单怎么查
+  （`wordcraft-cli commands --json`、`gridcraft-cli commands`、`deckcraft-cli commands`、`pdfcraft ctl ui.commands`）；“演示”的 `ctl` 只认 `engine.execute`，
+  另两个能把命令直接当方法，最好统一。
 - **其余**：显示缩放（估 1–2 天）；记事本最小宽 360 在窄屏上超出；任务栏按钮右键没有“关闭”；启动占位不认子进程的载入；
   README 的 `boot({ frame })` 一句只写了核实过的做法；
   `docs/compat/node-proc.md` 把 4 个 JSStream 测试列为不支持而 `js_stream.ts` 已有；`docs/architecture.md` 的 Node 表里几行过时；
