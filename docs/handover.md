@@ -34,7 +34,7 @@
   Craft 共用补丁改名 12-07 合入主干（分支 `task/craft-shared-patches` 的 5 个提交统一身份重放；四个程序准备出的源码与“演示”全量构建都与改名前逐字节相同；
   `tools/release/` 照旧写旧名，四个办公程序都从改名后的树重编了再一起改，toolchain-rust.md“给新程序要做的补丁”）；报告 `docs/tasks/craft-shared-patches.report.md`
   第 4 节是 PhotoCraft、CADCraft 的钉定、补丁适用表与多出的依赖，正式做时并进 toolchain-rust.md 再删报告。三个程序的显卡摸底 12-07 03:54 交回、审过入库
-  （[craft-gpu.md](craft-gpu.md)）：都没有只能在 Chromium 里用的功能，WebGL 2 上只少一些显卡加速（各有退路），WebKit 都起不来；PhotoCraft 的正式移植 12-07 04:20 交给执行器 42（`w86-photocraft`，分支 `task/photocraft`，新包 `apps-sc3h-photo.tgz`，分两段推）；SolidCraft（“三维建模”）12-07 04:49 交给执行器 43（`w87-modeling`，分支 `task/modeling`，新包 `apps-sc3i-modeling.tgz`，同样两段），重画界面图标并删掉盒里用不上的部分；CADCraft 等 PhotoCraft 交回再开（两个执行器同跑时盘只剩约 30 GB）。**串口真设备请用户照 [serial.md](serial.md)“真设备清单”测**（ESP32-S3 已接在用户电脑上）。
+  （[craft-gpu.md](craft-gpu.md)）：都没有只能在 Chromium 里用的功能，WebGL 2 上只少一些显卡加速（各有退路），WebKit 都起不来；PhotoCraft 的正式移植 12-07 04:20 交给执行器 42（`w86-photocraft`，分支 `task/photocraft`，新包 `apps-sc3h-photo.tgz`，分两段推）；SolidCraft（“三维建模”）12-07 04:49 交给执行器 43（`w87-modeling`，分支 `task/modeling`，新包 `apps-sc3i-modeling.tgz`，同样两段），重画界面图标并删掉盒里用不上的部分；CADCraft（“CAD”）12-07 用户定并行开工，04:57 交给执行器 44（`w88-cad`，分支 `task/cad`，新包 `apps-sc3j-cad.tgz`，同样两段，也删盒里用不上的）。**串口真设备请用户照 [serial.md](serial.md)“真设备清单”测**（ESP32-S3 已接在用户电脑上）。
 - **授权**：工作站的 ssh 授权是按会话给的，接手的会话要请用户重新授权（经用户配的 SSH 连接器申请：给用户授权页的链接，
   批了才能用，一次一天；到期时间记在 `AGENTS.md`“项目记忆”的环境一条）；用户的 Windows 主机（发版用）每次单独授权。
   发 v0.9.0 用的那次主机授权到 12-12 03:27，主机上的临时文件发完就删了。
@@ -92,6 +92,10 @@ v0.8.0 这一轮的备查：
   上游有一条单元测试断言旧的头一行，没有改（盒里的构建不跑上游的测试）。
 - 盒里 Node 的异步 RSA 生成交给宿主页面的 WebCrypto（私钥在盒外生成再交给盒：这一处取舍报给用户之后定的“甲”），限 1024–4096 位
   （更大的原生库用不了，`docs/compat/node-misc.md`）；页面不是安全上下文时没有这条路。
+- **工作站 12-07 04:56 清过一次**（用户让删老工作区）：删了已合入各批的构建与任务目录（`w6`–`w11` 的老目录、`w48-brand`、`w57`–`w80` 的 Craft 与兼容道目录、
+  `w72-rel-prep` 的 `out-1`/`inputs`、`reopen-input`、`d0`/`d1`/`d3`/`d4`），剩余从 29 GB 到 75 GB。留着：各版发版目录与源码附件（`release-0.1.0`、`release-next`、
+  `d7rel`、`rl1`、`rl2`、`w48-main/rel040`、`w48-main/rel050`、`w48-rel060`、`w50-rel070`、`w55-rel080`、`w85-rel090`）、`w48-gridcraft/release-inputs`、`d6r`、
+  `w10`、`w11-regress`、`w48-preview`、下面这几批与 `w65`/`w83`/`w84`、在跑的 `w86`–`w88`；`wordcraft-*`、`wsy-work`、`demo-*` 不是这边的，没动。
 - 工作站上这一轮各批的目录还留着：`w52-b-chooser/`、`w52-c-toolchain/`、`w52-d-crypto/`、`w53-pack/`、`w53-r-release/`、`w54-e-webcrypto/`、`w54-f-latex/`
   （合计约 0.9 GB；`third-party-programs.md` 引着里面的产物与记录）；发版目录 `w55-rel080/` 只留 `dist/`、`inputs/`、`out-1/`、`record/`（3.3 GB）。
 - 此后每批改了代码的提交进主干，演示站照第 6 节跟着换（12-05 起预览站全过就直接换，不再先问用户）。
@@ -130,7 +134,7 @@ v0.8.0 这一轮的备查：
   12-07 00:38 用户加上 SolidCraft（tangency-labs 家的参数化三维 CAD）：排在 CADCraft 之后，显卡摸底三个一起做。
   12-07 04:17 用户定盒里叫“三维建模”（`3D Modeling`），图标用自绘的 `tools/toolchain/desktop/modeling.svg`（正式做时按程序名改文件名）；
   品牌许可里的 497 个界面图标（[craft-gpu.md](craft-gpu.md) 3.4）12-07 用户定自己重画、不向上游要许可，并把盒里用不上的都删掉；
-  于是 SolidCraft 提到 CADCraft 之前做（第 1 节）。
+  于是 SolidCraft 提到 CADCraft 之前做；12-07 用户又定 CADCraft 也并行开工（第 1 节）。
 - **12-06 定了的：Go 进路线图，目标含真多线程**（用户看到 BrowserPod 4.0 的路线图里有 Go 后问合不合适；主会话的建议是分三步、每步看数再定，
   用户选了这个并说“还是希望支持多线程的”；status.md“路线图”的 Go 一行）。第一步 12-06 量完（第 1 节）；12-06 用户选了先只读摸底多线程，已做完（[go-threads.md](go-threads.md)）：
   不必先改编译器和链接器；路线 A（`wasip1` 加线程，5–8 人周，要内核直接执行 WASI 程序）先做，B（`linux/wasm32`，等 Go 1.28）后做；
