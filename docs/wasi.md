@@ -324,7 +324,7 @@ gc 后的已用堆）；代价是第一次起 WASI 程序多取一次脚本，�
 
 - `wasi_unstable` 不支持（三处布局不同：`fd_seek` 的 whence、filestat 的 nlink 宽度、时钟订阅多一个字段）；reactor 不能当程序跑。
 - 同时导入 `wali` 与 WASI 的模块照旧按 WALI 跑，WASI 的导入是 `ENOSYS` 的桩（[go-threads.md](go-threads.md) 路线 A 要的混合导入没做）。
-- wasi-libc 程序的当前目录靠上面的规则近似，界限见那张表（改动只落在当前目录之内）；`chdir` 不改内核里的当前目录。
+- wasi-libc 程序的当前目录靠上面的规则近似，界限见那张表（从根算的改动只落在当前目录之内）；`chdir` 不改内核里的当前目录。
 - 没有只读文件的租约，读小文件多的程序每次读都进内核。
 - ^Z 停不住一直在算的 WASI 程序（见“其余”）。
 - 时间戳的分辨率（约 244 ns）是内核的，不只是 WASI 的。
