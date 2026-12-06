@@ -1036,8 +1036,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     }
     // With thread reserves (WebKit), a memory larger than the pool keeps when written all over is an earlier
     // image's (spawnThread): this image holds the rest as one too, and gives it back written only as far as it went.
+    // Not a WASI image: it writes all of its memory without the kernel, which then cannot tell how far it went.
     const large = (proc.mm?.memory.buffer.byteLength ?? 0) > POOL_MAX_MEMORY_BYTES;
-    if (proc.mm && large && this.threadReserveBytes) proc.mm.reserve(0);
+    if (proc.mm && large && this.threadReserveBytes && image.descriptor.abi !== 'wasi') proc.mm.reserve(0);
     proc.image = image;
     proc.wasiShared = image.descriptor.abi === 'wasi' ? new SharedArrayBuffer(WASI_SHARED_BYTES) : null;
     proc.exe = image.path;
