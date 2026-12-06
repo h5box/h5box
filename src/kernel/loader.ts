@@ -123,25 +123,21 @@ async function compileImage(bytes: Uint8Array): Promise<ExecImage> {
     throw new KError(E.NOEXEC, String((err as Error).message ?? err));
   }
   const info = prepared.info;
-  let abi: 'wali' | 'wasi' | null = null;
-  for (const imp of info.imports) {
-    if (imp.module === 'wali') {
-      abi = 'wali';
-      break;
-    }
-    // A program may take nothing from preview1 but a thread (wasi-threads): it is a WASI program all the same.
-    if (WASI_MODULES.includes(imp.module) || imp.module === WASI_THREADS_MODULE) abi = 'wasi';
+  const modules = new Set(info.imports.map((imp) => imp.module));
+  // Anything from wali makes a WALI program, whatever else it imports.
+  let abi: 'wali' | 'wasi' = 'wali';
+  if (!modules.has('wali')) {
     // The interface before preview1, with other layouts under the same names: not run as what it is not.
-    else if (imp.module === 'wasi_unstable') throw new KError(E.NOEXEC, 'a program for wasi_unstable, the interface before WASI preview1: not supported');
-  }
-  if (!abi) {
-    // A module with no system imports at all: run it as a WALI program.
-    abi = 'wali';
+    if (modules.has('wasi_unstable')) throw new KError(E.NOEXEC, 'a program for wasi_unstable, the interface before WASI preview1: not supported');
+    // A program may take nothing from preview1 but a thread (wasi-threads): it is a WASI program all the same. A module with
+    // no system imports at all runs as a WALI program.
+    if (WASI_MODULES.some((m) => modules.has(m)) || modules.has(WASI_THREADS_MODULE)) abi = 'wasi';
   }
   const exported = (name: string): boolean => info.exports.some((e) => e.kind === 'func' && e.name === name);
   if (!exported('_start')) {
     // A WASI reactor is a library for an embedder to call into: there is nothing in it to run.
-    throw new KError(E.NOEXEC, exported('_initialize') ? 'a WASI reactor (it exports _initialize, not _start): a library, not a program' : 'no _start export');
+    const reactor = abi === 'wasi' && exported('_initialize');
+    throw new KError(E.NOEXEC, reactor ? 'a WASI reactor (it exports _initialize, not _start): a library, not a program' : 'no _start export');
   }
   let module: WebAssembly.Module;
   try {

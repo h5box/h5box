@@ -873,6 +873,18 @@ describe('WASI programs run by the kernel', () => {
       const r = await sh(`${name}; echo "status $?"`);
       assert.doesNotMatch(r.stdout, /status 0\n/, r.stdout + r.stderr);
     }
+    // Anything from wali makes a WALI program, whatever else it imports and in whatever order; a WALI library is no WASI reactor.
+    const mixed = (first: string, second: string, start = '_start'): Uint8Array =>
+      wat(`(module ${first} ${second}
+        (memory (export "memory") 1)
+        (func (export "${start}") (drop (call $exit (i32.const 5)))))`);
+    const fromWali = '(import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))';
+    const fromUnstable = '(import "wasi_unstable" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))';
+    install('wali-first', mixed(fromWali, fromUnstable));
+    install('unstable-first', mixed(fromUnstable, fromWali));
+    install('wali-library', mixed(fromWali, '', '_initialize'));
+    for (const name of ['wali-first', 'unstable-first']) assert.equal((await t.exec([`/bin/${name}`])).code, 5, name);
+    await assert.rejects(t.exec(['/bin/wali-library']), (err: Error & { errno?: number }) => err.errno === E.NOEXEC && /: no _start export$/.test(err.message));
     // A function preview1 has not, and one declared with other parameters than it has: both link, and say ENOSYS.
     install(
       'missing.wasm',
