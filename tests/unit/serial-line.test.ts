@@ -183,7 +183,7 @@ describe('WALI adapter for a serial line\'s ioctls', () => {
   });
 
   it('writes a struct serial_icounter_struct: 11 counts, 9 reserved', () => {
-    const { mem, ioctl } = adapter(() => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    const { mem, ioctl } = adapter(() => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     mem.u8.fill(0xee, P, P + 96);
     assert.equal(ioctl(3, A.TIOCGICOUNT, P), 0);
     assert.deepEqual(

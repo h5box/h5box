@@ -508,10 +508,9 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       case A.TCSETSF2:
         return n(K.ioctl, fd, req, { ...S.readTermios(mem, argp), ospeed: mem.u32(argp + S.TERMIOS2_OSPEED) } as unknown as KValue);
       case A.TIOCGICOUNT: {
-        // struct serial_icounter_struct: the counts the kernel gives in its order (11 ints), then 9 reserved.
+        // struct serial_icounter_struct is ints all through: the kernel gives them in its order.
         const r = call(K.ioctl, fd, req, null);
         if (typeof r === 'number') return r;
-        mem.u8.fill(0, argp, argp + 80);
         (r as number[]).forEach((count, i) => mem.setI32(argp + 4 * i, count));
         return 0;
       }

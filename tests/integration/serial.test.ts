@@ -530,7 +530,8 @@ describe('serial ports: modem lines and break', () => {
       await readN(f, 7);
       const after = (await f.ioctl(null, A.TIOCGICOUNT, 0)) as number[];
       // cts, dsr, rng, dcd, rx, tx, frame, overrun, parity, brk, buf_overrun
-      assert.deepEqual(after.map((n, i) => n - before[i]), [1, 1, 0, 1, 7, 7, 0, 0, 0, 0, 0]);
+      assert.equal(after.length, 20, 'the 11 counts and the 9 reserved ints of struct serial_icounter_struct');
+      assert.deepEqual(after.slice(0, 11).map((n, i) => n - before[i]), [1, 1, 0, 1, 7, 7, 0, 0, 0, 0, 0]);
       f.unref();
     } finally {
       r.stop();

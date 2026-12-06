@@ -633,9 +633,9 @@ export function install(kit: SerialKit, host: SerialHost): SerialDriver {
           this.exclusive = req === A.TIOCEXCL;
           return 0;
         case A.TIOCGICOUNT: {
-          // In struct serial_icounter_struct's order.
+          // The ints of struct serial_icounter_struct, in its order: 11 counts, 9 reserved.
           const c = this.count;
-          return [c.cts, c.dsr, c.rng, c.dcd, c.rx, c.tx, c.frame, c.overrun, c.parity, c.brk, c.bufOverrun];
+          return [c.cts, c.dsr, c.rng, c.dcd, c.rx, c.tx, c.frame, c.overrun, c.parity, c.brk, c.bufOverrun, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         }
         case A.TIOCMIWAIT:
           return this.linesChange(task, n);
