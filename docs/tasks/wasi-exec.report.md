@@ -1416,6 +1416,15 @@ chromium 158.0.8127.88: 7 passed, 0 failed, 33 skipped
 1622 过、1 败、3 跳过：败的是 `desktop.test.ts:356` 的 `gridcraft`，与第三节“逐条归类”里 integration 那 1 条是同一条（装着的 v0.8.0 程序包里是旧的
 `gridcraft.desktop`，`b835dbf` 上同样败）；跳过的 3 条要这台机器没有的文件（`H5BOX_BIGFILE_GIB`、pip 的 wheels、`portal-demo.wasm`）。
 `node scripts/build.mjs && STEP_FILES=51-wasi.mjs node tests/e2e/run.mjs`：Chromium 7 过 0 败（33 条跳过的是别的步骤文件的）。
+全量 e2e（`node tests/e2e/run.mjs`；这台机器现在是 Chromium 158，第三节那次是 153）：510 过、24 败、3 跳过（原始输出 `r4/e2e-final.log`）。
+逐条对过：
+- 16 条是画 WebGPU 的步骤（egui 8、Dear ImGui 2、一个进程两个窗口 2、WebGPU 三角形 2、wgpu-rs 2），画面没画出来（如
+  `6,6: 32,32,32,255 is not 0,64,128`）。`b835dbf` 上 `npm run build` 后单跑这 7 个步骤文件也败这 16 条（`r4/e2e-base7.log`），
+  第三节在 153 上没败过，是这台机器换了浏览器，不是这条分支。
+- 6 条是第三节那 6 条（gridcraft 3、wordcraft 2、pywebview 1），报错相同；gridcraft 与 pywebview 这次在 `b835dbf` 上也败。
+- 2 条是 `99-display-browser.mjs` 的 browser tabs（frame，等键盘回地址栏超时）与 browser app（page，截图还是占位）。
+  这个文件改后、改前交替各单跑两次：改后两次 13 过 0 败；改前一次全过，一次 browser app（frame）败（`r4/e2e-browser-ab.log`），
+  是时序上的偶发。
 
 **文档。** wasi.md“WALI 程序：改前改后”把“还在查”换成落点、改法、云端两回的数与管道的判断，详细的指到这一节。
 
