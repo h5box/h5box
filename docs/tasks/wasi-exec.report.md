@@ -202,10 +202,11 @@ e2e-noapps:chromium: passed
 | `bench`：fork+exit+wait，µs | 880 | 945 | +7.4% |
 
 区间互相盖住，这台机器分不出几个百分点。把两棵树的先后换一下再跑一遍，结果是 +14.0%、+2.1%、+0.2%、+5.7%、+11.2%、−4.1%、−12.5%、−5.7%（同样的次序）。
-所以又换了个量法：两个内核放进同一个 Node 进程，同一项负载两边轮流跑 15 轮（表在 wasi.md“WALI 程序没有变慢”）：起停 −1.9%、−3.1%，
+所以又换了个量法：两个内核放进同一个 Node 进程，同一项负载两边轮流跑 15 轮（当时的表在 wasi.md，后来换成了第九节第 8 小节第三条量的）：起停 −1.9%、−3.1%，
 读写几项在 −3.0% 到 +4.8% 之间有正有负；把两个内核启动的先后对调再跑 20 轮，读写几项的符号跟着反过来。
 **结论：没有量到变慢，也没有能力在这台机器上证明差别小于百分之几。** 从代码看不该有差别（WALI 的调用路径没动，`buildImports` 多一次判断，
-进程 Worker 的脚本大 22 KB）。建议主会话在工作站空闲时照 README 的量法复核一次。
+进程 Worker 的脚本大 22 KB）。建议主会话在工作站空闲时照 README 的量法复核一次。（后来主会话在工作站上量到宿主起进程慢 4.88%，
+这里逐次交替量到慢约 1%，见第九节第 8 小节第三条。）
 
 ## 五、没做成的、要主会话补的
 
@@ -898,6 +899,206 @@ $ node --test --test-concurrency=1 --test-name-pattern='current directory opened
         +     76,   （删那一步，期望 0）
 # tests 1  # pass 0  # fail 1
 ```
+
+**三、宿主直接起 WALI 程序：这里慢约 1%，是真的；每次 exec 不判断 WASI，落不到哪处代码上，没修，写进 wasi.md。管道重量：调用一样，
+4 次都偏低（均值 2.7%）、区间含 0，原因也没找到。**
+
+- 起进程这条路上改了什么（`b835dbf..2f9f74b`）：
+  - 每次 exec 都不判断是不是 WASI：ABI 在编模块时定（`compileImage`），编好的映像按 inode 缓存（`src/kernel/loader.ts:51` 的 `cache`，
+    `:103` mtime 与大小不变就直接用），“按 inode 记住”已经是这样。
+  - 内核每次 exec 新加的：`Limits.memoryLeft` 一次（`5011999`，把盒里各进程的用量加一遍，`memoryOf` 里每个进程多一次 `abi` 判断）、
+    `allocMemory` 里一次 `abi === 'wasi'` 比较、内存池 `release` 一次 `WeakSet.has`（`5011999`；`76cf9b2` 起换成 `acquire` 一次
+    `WeakMap.delete`、`release` 一次 `WeakMap.get`）、`proc.wasiShared` 置 `null`。仓库外单量：
+    `memoryLeft` 一次 11.3、16.6、10.4 ns（三遍，盒里 1 个进程），`WeakMap` 那两下连 `buffer.byteLength` 34.8、30.5、19.1 ns。合计不到 0.1 µs。
+  - 进程 Worker：`buildImports` 一次 `image.abi === 'wasi'`，每个导入多两次对 `null` 的短路判断；`read`、`readv` 改过（`f5afb8f`、
+    `33c7f15`），`/bin/true` 一次起停只 `read` 1 次。
+  - 每次起停的内核调用改前改后都是 6 个，都不新建 Worker（下面分段那次的输出）。
+- 量法（仓库外的 `hostab2.mts`，正文在本条末尾）：两棵树的内核放在同一个 Node 进程里，一次起这边的 `/bin/true`、一次起那边的；热身 300 对，
+  再 40 块 × 100 对（块里谁先交替），取 10% 截尾均值之比，整块重抽样给区间。单次的区间偏窄（只动共用核心的 `03b5e92` 有一次 −2.64%、
+  区间不含 0），所以谁当 A、谁先启动（`swap`）四种组合都跑，每次换成“改后对改前”，对各次求均值与 t 区间。一次的样子：
+
+  ```
+  $ node hostab2.mts $PWD/wt-b835dbf $PWD/wt-2f9f74b
+  A wt-b835dbf  B wt-2f9f74b  40 blocks x 100 pairs  boot A first
+  one start, us: A median 983.4 trimmed 998.1   B median 993.6 trimmed 1010.8
+  B/A trimmed 1.27%  95% [-0.58% .. 3.23%]  median 1.04%  blocks B slower 20/40
+  ```
+
+  合起来（正数是那个提交比 `b835dbf` 慢；`b835dbf-2` 是 `b835dbf` 的另一份工作树，那两行是 B 对 A）：
+
+  ```
+  $ node pool.mjs r3/hostab2-1.log r3/batch2.log r3/bisect.log
+  2f9f74b: n 11  1.27 1.58 1.13 0.44 0.05 1.64 1.45 1.31 0.75 3.01 -0.30  mean 1.12%  95% [0.52 .. 1.72]
+  b835dbf vs b835dbf-2: n 2  0.15 0.50  mean 0.33%  95% [-1.90 .. 2.55]
+  b835dbf-2 vs b835dbf: n 1  -0.01  mean -0.01%  95% [NaN .. NaN]
+  03b5e92: n 4  -0.07 -2.64 0.64 -0.19  mean -0.56%  95% [-2.84 .. 1.71]
+  9e040cb: n 4  1.03 0.35 -0.16 0.86  mean 0.52%  95% [-0.33 .. 1.37]
+  5011999: n 4  0.98 1.04 1.69 1.27  mean 1.24%  95% [0.73 .. 1.76]
+  e54bb8e: n 4  2.11 0.18 0.20 1.09  mean 0.90%  95% [-0.56 .. 2.35]
+  6fbf0b8: n 4  0.40 0.38 1.51 1.15  mean 0.86%  95% [-0.03 .. 1.76]
+  ```
+
+- 结论：这里改后慢 1.12%（0.52%–1.72%）；一次起停约 1 ms，即每次多约 11 µs；同一棵树的两份互比约 0.2%。是真的，不是噪声。
+  工作站上主会话合并 30 轮的 +4.88%（约 34 µs）与这里的不是同一个量：那是逐轮（一轮 200 次）交替、含刚起来的几轮，两种先后差得多
+  （+7.03%、+1.99%），后半稳态 1%–5%；这里是热身后的稳态。两处都是改后慢。
+- 往回找（同样的量法，各 4 次，上面那几行）：只动共用核心、不在起停路径上的 `03b5e92` −0.56%；内核直接运行 WASI 的 `9e040cb` +0.52%
+  （区间含 0）；`5011999`（WASI 程序受内存上限约束，加了每次 exec 的 `memoryLeft`）+1.24%（0.73%–1.76%）；之后到 `2f9f74b` 持平。
+  `9e040cb` 与 `5011999` 的区间重叠，分不开。
+- 归因：
+  - 进程 Worker 里的 WASI 实现：在 `2f9f74b` 的另一份工作树里把 `src/runtime/process.ts` 的
+    `import { createWasiImports } from './wasi.ts';` 换成
+    `const createWasiImports = (..._: unknown[]): any => { throw new Error('no WASI in this experiment'); };`。Node 上进程 Worker 的模块
+    按导入关系收集（`src/node/platform.ts` 的 `processWorkerModules`），`src/runtime/wasi.ts`、`src/shared/wasi.ts` 就不进 Worker。
+    先查了两个内核在同一个进程里各用各自树的 Worker 代码（`nowasicheck.mts`，各起两次 WASI hello 与一次 `/bin/true`）：
+
+    ```
+    wt-nowasi (booted first) run 1: code null stdout "" stderr ""
+    wt-nowasi (booted first) run 2: code null stdout "" stderr ""
+       /bin/true: code 0
+    wt-2f9f74b (booted second) run 1: code 0 stdout "hello\n" stderr ""
+    wt-2f9f74b (booted second) run 2: code 0 stdout "hello\n" stderr ""
+       /bin/true: code 0
+    ```
+
+    改后对它，四种组合共 10 次（依次是 `r3/nowasi2.log` 的 8 次与 `r3/hostab2-nowasi.log` 的头两次，每次换成改后对它）：
+
+    ```
+    after vs nowasi (positive: after slower): -1.46 1.70 0.81 0.22 0.45 0.25 0.07 -1.00 0.20 -0.15 mean 0.11 95% -0.52 .. 0.74
+    ```
+
+    至多约 0.7% 在它身上，量不出它有份。
+  - 内核这边新加的几步直接计时不到 0.1 µs（上面），与 11 µs 差两个数量级以上。
+  - 分段（stats 打开，`hostphases.mts`，同样逐次交替，各 3000 次，跑了一次）：`start.first` 是从发出启动消息到第一次进内核，
+    含 `start.wait`（Worker 接手前）与 `start.instantiate`：
+
+    ```
+    wt-b835dbf: whole 1244.0 us (trimmed mean); workers made 0; start.first 526.9 (n 3000), start.wait 221.9 (n 3000), start.instantiate 209.6 (n 3000)
+       calls per start: openat 1.00 close 1.00 read 1.00 exit_group 1.00 mmap 1.00 fstat_fixed 1.00
+    wt-2f9f74b: whole 1254.6 us (trimmed mean); workers made 0; start.first 541.9 (n 3000), start.wait 228.5 (n 3000), start.instantiate 215.3 (n 3000)
+       calls per start: openat 1.00 close 1.00 read 1.00 exit_group 1.00 mmap 1.00 fstat_fixed 1.00
+    ```
+
+    多的在发出启动消息之后（`start.first` +15 µs，其余 −4 µs），内核 exec 时做的那些在发出之前；`start.wait`、`start.instantiate`
+    各多约 3%，不集中在哪一段。只一次，当线索。
+  - CPU 时间（`hostcpu.mts`，各 4000 次交替；`process.threadCpuUsage()` 是内核所在的主线程，`process.cpuUsage()` 是整个进程）：改后对改前
+    4 次主线程 +2.20%、+0.30%、+0.28%、+0.35%，整个进程 +2.24%、−0.71%、+0.24%、+0.44%；同一棵树两份互比两次主线程 +1.05%、+0.68%，
+    墙上时间 +1.70%、+1.24%（两次都是后启动的那份慢）。这种量法的抖动有 1% 上下，分不出慢在内核还是 Worker。
+  - 所以这 1% 左右量得出，落不到哪处代码上（±0.6% 内）。没有能指着改的地方，就没改，照来信写进 wasi.md：“数字”加一节“WALI 程序：
+    改前改后”，原来“WALI 程序没有变慢”那段与 −1.9% 的表删了，放进工作站的那张表，云端的写这里的数与查过的几条，“量法”那句跟着改；
+    本报告第四节引它的那句加了指向。README“性能”一条说进程起停“慢了的不交”；这次照来信“真的就改掉或写进 wasi.md”，写进了 wasi.md。
+- 管道（主会话的数在 `7529d26`，“读满一块看 `poll`”的 `f5afb8f` 在它之后；`2f9f74b` 含它与 `33c7f15`）：`bench` 每次读 64 KiB，到不了
+  读满一块（`MAX_IO_BYTES` 1,044,416 字节）那一步。一次跑下来的内核调用两棵树逐项相同（`callcount.mts`，stats 打开，各先跑一遍不计）：
+
+  ```
+  $ node callcount.mts $PWD/wt-b835dbf $PWD/wt-2f9f74b
+  bench: calls 101651 (wt-b835dbf) vs 101651 (wt-2f9f74b); differing: none
+     close 4 exit_group 32 fork 31 fstat_fixed 1 getids 50000 lseek 1 mmap 2 openat 3 pipe2 1 read 771 unlinkat 1 wait4 31 write 50773
+  io: calls 73914 (wt-b835dbf) vs 73910 (wt-2f9f74b); differing: sig_done 4/3, sig_take 8/6, wait4 11/10
+  ```
+
+  `io` 是 `dd | cat | cat`、`cmp` 那条，只差收信号与 `wait4` 一两次。`bench` 逐轮交替各 100 轮、两种角色（`benchab.mts <A> <B> bench 100`）：
+
+  ```
+  A wt-b835dbf  B wt-2f9f74b  bench  rounds 100
+  syscall round trip, ns/call: A 2047 B 2061 (medians 0.68%); per round B/A 1.46% 95% [-1.82% .. 5.19%]; B larger 52/100
+  write(1 byte), ns/call: A 984 B 929 (medians -5.59%); per round B/A -0.56% 95% [-4.06% .. 3.44%]; B larger 47/100
+  file write+read, MiB/s: A 612 B 620 (medians 1.31%); per round B/A -1.20% 95% [-3.33% .. 0.95%]; B larger 47/100
+  pipe, MiB/s: A 536 B 543 (medians 1.31%); per round B/A -0.26% 95% [-4.50% .. 4.86%]; B larger 50/100
+  fork+exit+wait, us: A 1032 B 1070 (medians 3.68%); per round B/A 2.41% 95% [-0.92% .. 5.97%]; B larger 60/100
+  A wt-2f9f74b  B wt-b835dbf  bench  rounds 100
+  syscall round trip, ns/call: A 2180 B 2138 (medians -1.93%); per round B/A -0.74% 95% [-3.48% .. 2.03%]; B larger 56/100
+  write(1 byte), ns/call: A 1103 B 1033 (medians -6.35%); per round B/A -2.98% 95% [-6.22% .. 0.28%]; B larger 40/100
+  file write+read, MiB/s: A 589 B 606 (medians 2.89%); per round B/A 3.06% 95% [1.13% .. 5.70%]; B larger 60/100
+  pipe, MiB/s: A 476 B 502 (medians 5.46%); per round B/A 4.62% 95% [-0.24% .. 9.93%]; B larger 62/100
+  fork+exit+wait, us: A 1119 B 1093 (medians -2.32%); per round B/A -0.05% 95% [-4.56% .. 4.01%]; B larger 46/100
+  ```
+
+  与先前 30 轮的两次（`r3/batch2.log` 里的，抽成 `r3/bench30.log`）合起来，每项 4 次、两种角色各两次（`benchpool.mjs`，正数是改后差：
+  耗时的长、吞吐的低）：
+
+  ```
+  $ node benchpool.mjs 2f9f74b r3/pipe.log r3/bench30.log
+  syscall round trip: after worse by 1.46 0.75 -4.17 5.81  mean 0.96%  95% [-5.54 .. 7.46]
+  write(1 byte): after worse by -0.56 3.07 -8.53 1.68  mean -1.09%  95% [-9.33 .. 7.16]
+  file write+read: after worse by 1.20 2.97 -3.48 2.87  mean 0.89%  95% [-3.92 .. 5.70]
+  pipe: after worse by 0.26 4.42 0.83 5.21  mean 2.68%  95% [-1.29 .. 6.65]
+  fork+exit+wait: after worse by 2.41 0.05 2.81 -1.12  mean 1.04%  95% [-1.96 .. 4.04]
+  ```
+
+  管道 4 次都是改后低（0.26%–5.21%，均值 2.68%），区间含 0；工作站上 `7529d26` 低 3.14%、区间重叠，同一个方向。调用逐项相同；`read`
+  改成 `readChunks` 后一次 64 KiB 的读多一个闭包与几次比较，管道那段约 260 次读，按每次几十 ns 估合计十几 µs，对约 32 ms 的一段不到
+  0.1%，解释不了。这种量法在这里分不出 3% 上下，没找到原因，没改，wasi.md 照这样写。其余几项 4 次有正有负，区间都含 0。
+- 验收：这一条只改文档，代码与 `9738bc8` 起一样；照旧跑了类型检查、单元测试与 WASI 的集成测试：
+
+  ```
+  $ npm run typecheck
+  > tsc --noEmit
+  （退出 0）
+  $ npm run test:unit
+  # tests 1372  # pass 1371  # fail 0  # skipped 1
+  （跳过的是 input() over a web window has a result of its own，原来就跳过）
+  $ node --test --test-concurrency=1 tests/integration/wasi-exec.test.ts
+  # tests 47  # pass 47  # fail 0  # skipped 0
+  ```
+- **要主会话在工作站上做的**（那里差约 34 µs，比这里好找）：
+  1. 两份工作树：改前 `b835dbf`、改后现在的，各自 `npm ci`（或链到同一个 `node_modules`）。
+  2. `taskset -c 0-15 node hostab2.mts <改前树> <改后树>`，再加 `swap`、再把两棵树对调，四种组合各 2 次以上；每次的 `B/A trimmed` 换成
+     改后对改前（改后当 B 取原值 x，当 A 取 1/(1+x)−1），求均值与 t 区间。
+  3. 差得明显的话，在 `9e040cb` 到 `5011999` 之间逐个提交找；再各做一棵上面那行桩（Worker 不载入 WASI 实现）与把 `allocMemory`、
+     `memoryLeft` 换回改前写法的，分别对改后比。
+  4. 管道：照主会话原来的量法在现在的树上多跑几次、两种先后都跑，看两处都有的低约 3% 稳不稳。
+
+  `hostab2.mts`（放在仓库外，参数是两棵树的绝对路径）：
+
+  ```ts
+  // Host starts of /bin/true: kernels of two trees in one Node process, alternating start by start.
+  //   node hostab2.mts <treeA> <treeB> [blocks=40] [pairs=100] [swap]
+  const [treeA, treeB, blocksArg, pairsArg, swap] = process.argv.slice(2);
+  const blocks = Number(blocksArg ?? 40);
+  const pairs = Number(pairsArg ?? 100);
+  const trees = [treeA, treeB];
+  const boots: any[] = [null, null];
+  for (const k of swap === 'swap' ? [1, 0] : [0, 1]) boots[k] = (await import(`${trees[k]}/tests/integration/helpers.ts`)).boot();
+  async function once(t: any): Promise<number> {
+    const t0 = performance.now();
+    const r = await t.exec(['/bin/true']);
+    const dt = performance.now() - t0;
+    if (r.code !== 0) throw new Error(`exit ${r.code}`);
+    return dt * 1000;
+  }
+  for (let i = 0; i < 300; i++) for (const t of boots) await once(t);
+  const got: number[][][] = [[], []];
+  for (let b = 0; b < blocks; b++) {
+    const block: number[][] = [[], []];
+    for (let i = 0; i < pairs; i++) for (const k of (b + i) % 2 ? [1, 0] : [0, 1]) block[k].push(await once(boots[k]));
+    got[0].push(block[0]);
+    got[1].push(block[1]);
+  }
+  const sorted = (xs: number[]) => [...xs].sort((a, b) => a - b);
+  const med = (xs: number[]) => sorted(xs)[xs.length >> 1];
+  const trim = (xs: number[]) => {
+    const s = sorted(xs);
+    const cut = Math.floor(s.length / 10);
+    const kept = s.slice(cut, s.length - cut);
+    return kept.reduce((a, x) => a + x, 0) / kept.length;
+  };
+  const all = (k: number) => got[k].flat();
+  let seed = 12345;
+  const rand = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  const ratios: number[] = [];
+  for (let r = 0; r < 2000; r++) {
+    const pick = got[0].map(() => Math.floor(rand() * blocks));
+    ratios.push(trim(pick.flatMap((i) => got[1][i])) / trim(pick.flatMap((i) => got[0][i])));
+  }
+  ratios.sort((x, y) => x - y);
+  const pct = (x: number) => `${(100 * (x - 1)).toFixed(2)}%`;
+  const perBlock = got[0].map((a, i) => trim(got[1][i]) / trim(a));
+  console.log(`A ${treeA.split('/').pop()}  B ${treeB.split('/').pop()}  ${blocks} blocks x ${pairs} pairs  boot ${swap === 'swap' ? 'B first' : 'A first'}`);
+  console.log(`one start, us: A median ${med(all(0)).toFixed(1)} trimmed ${trim(all(0)).toFixed(1)}   B median ${med(all(1)).toFixed(1)} trimmed ${trim(all(1)).toFixed(1)}`);
+  console.log(`B/A trimmed ${pct(trim(all(1)) / trim(all(0)))}  95% [${pct(ratios[50])} .. ${pct(ratios[1949])}]  median ${pct(med(all(1)) / med(all(0)))}  blocks B slower ${perBlock.filter((x) => x > 1).length}/${blocks}`);
+  for (const t of boots) t.stop();
+  process.exit(0);
+  ```
 
 **四、工作站的数字：与云端的并列，不替换；提问 4 写上后续。**
 
