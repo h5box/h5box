@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { run } from '../../src/node/index.ts';
 import type { Process } from '../../src/kernel/task.ts';
+import { RLIMIT_NOFILE } from '../../src/shared/abi.ts';
 import { E } from '../../src/shared/errno.ts';
 import { R, W } from '../../src/shared/wasi.ts';
 import { boot, hasApp, type TestKernel } from './helpers.ts';
@@ -46,6 +47,22 @@ const CAT_PATH = `
         (i32.store8 (i32.add (i32.const ${BUF}) (i32.load (i32.const 20))) (i32.const 10))
         (call $out (i32.const ${BUF}) (i32.add (i32.load (i32.const 20)) (i32.const 1)))
         (call $ok (call $fd_close (i32.load (i32.const 16)))))))`;
+
+/** A WALI program that opens /work/note.txt `opens` times (descriptors 3 and up) and then becomes `program`. */
+const handover = (opens: number, program: string): Uint8Array => {
+  const data = (at: number, text: string): string => `(data (i32.const ${at}) "${text}\\00")`;
+  return wat(`(module
+    (import "wali" "SYS_open" (func $open (param i32 i32 i32) (result i64)))
+    (import "wali" "SYS_execve" (func $execve (param i32 i32 i32) (result i64)))
+    (import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))
+    (memory (export "memory") 1)
+    ${data(64, '/work/note.txt')} ${data(128, program)}
+    (data (i32.const 192) "\\80\\00\\00\\00\\00\\00\\00\\00")
+    (func (export "_start")
+      ${'(drop (call $open (i32.const 64) (i32.const 0) (i32.const 0)))'.repeat(opens)}
+      (drop (call $execve (i32.const 128) (i32.const 192) (i32.const 196)))
+      (drop (call $exit (i32.const 99)))))`);
+};
 
 /** A subscription of poll_oneoff at `at`: a relative monotonic clock of `ms`, or (no `ms`) descriptor `fd` readable (type 1) or writable (2). */
 const subscription = (at: number, userdata: number, what: { ms: number } | { fd: number; type: 1 | 2 }): string =>
@@ -503,27 +520,48 @@ describe('WASI programs run by the kernel', () => {
         (call $out (i32.const ${BUF}) (i32.load (i32.const 20)))`,
       ),
     );
-    // A WALI program that opens /work/note.txt as descriptor 3 (and again as 4) and then becomes the WASI program.
-    const data = (at: number, text: string): string => `(data (i32.const ${at}) "${text}\\00")`;
-    install(
-      'handover',
-      wat(`(module
-        (import "wali" "SYS_open" (func $open (param i32 i32 i32) (result i64)))
-        (import "wali" "SYS_execve" (func $execve (param i32 i32 i32) (result i64)))
-        (import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))
-        (memory (export "memory") 1)
-        ${data(64, '/work/note.txt')} ${data(128, '/bin/inherit.wasm')}
-        (data (i32.const 192) "\\80\\00\\00\\00\\00\\00\\00\\00")
-        (func (export "_start")
-          (drop (call $open (i32.const 64) (i32.const 0) (i32.const 0)))
-          (drop (call $open (i32.const 64) (i32.const 0) (i32.const 0)))
-          (drop (call $execve (i32.const 128) (i32.const 192) (i32.const 196)))
-          (drop (call $exit (i32.const 99)))))`),
-    );
+    install('handover', handover(2, '/bin/inherit.wasm'));
     const r = await t.exec(['/bin/handover'], { cwd: '/work' });
     assert.deepEqual([r.code, r.stdout], [0, `6\n${W.BADF}\n0\nin the current directory`], r.stderr);
     // Without anything inherited there, 6 is not open.
     assert.equal((await t.exec(['/bin/inherit.wasm'])).stdout, `6\n${W.BADF}\n${W.BADF}\n`);
+  });
+
+  it('leaves what it inherited at 3 there when there is no room to move it, and names no directory it could not open', async () => {
+    // fd_prestat_get of 3 to 6, then what 3 reads.
+    install(
+      'prestat.wasm',
+      wasi(
+        () => `(local $i i32)
+        (local.set $i (i32.const 3))
+        (loop $next
+          (call $num (call $fd_prestat_get (local.get $i) (i32.const ${BUF})))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br_if $next (i32.le_u (local.get $i) (i32.const 6))))
+        (i32.store (i32.const 24) (i32.const ${BUF}))
+        (i32.store (i32.const 28) (i32.const 64))
+        (call $num (call $fd_read (i32.const 3) (i32.const 24) (i32.const 1) (i32.const 20)))
+        (call $out (i32.const ${BUF}) (i32.load (i32.const 20)))`,
+      ),
+    );
+    install('handover-one', handover(1, '/bin/prestat.wasm'));
+    // Room for descriptors 0 to 4 only: the file at 3 has nowhere from 6 up to go, so it stays and 3 is no directory;
+    // 4 is "/"; and 5, which could not be opened at all, is nothing.
+    const r = await run(t.kernel, { path: '/bin/handover-one', argv: ['handover-one'], cwd: '/work', rlimits: { [RLIMIT_NOFILE]: { cur: 5n, max: 5n } } });
+    assert.deepEqual([r.code, r.stdout], [0, `${W.BADF}\n0\n${W.BADF}\n${W.BADF}\n0\nin the current directory`], r.stderr);
+  });
+
+  it('finds files in a current directory it may pass through but not read; listing it is EACCES', async () => {
+    t.kernel.mkdirp('/work/passage');
+    t.kernel.writeFile('/work/passage/note.txt', 'passed through');
+    t.kernel.chmodPath('/work/passage', 0o711);
+    install(
+      'passage.wasm',
+      wasi((h) => `(call $cat (i32.const 5) ${h.s('note.txt')}) (call $cat (i32.const 3) ${h.s('note.txt')})
+        (call $num (call $fd_readdir (i32.const 3) (i32.const ${BUF}) (i32.const 256) (i64.const 0) (i32.const 16)))`, { more: CAT_PATH }),
+    );
+    const r = await run(t.kernel, { path: '/bin/passage.wasm', argv: ['passage.wasm'], cwd: '/work/passage', uid: 1000, gid: 1000 });
+    assert.deepEqual([r.code, r.stdout], [0, `passed through\npassed through\n${W.ACCES}\n`], r.stderr);
   });
 
   it('is ended by signals while it reads, sleeps or computes, and stops and continues', async () => {

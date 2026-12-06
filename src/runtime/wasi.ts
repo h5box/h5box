@@ -119,19 +119,22 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
     return true;
   };
 
-  const dirFlags = A.O_RDONLY | A.O_DIRECTORY | A.O_CLOEXEC;
   if (start) {
     for (let i = 0; i < PREOPENS.length; i++) {
       const want = FIRST + i;
-      let fd = n(K.openat, A.AT_FDCWD, PREOPENS[i], dirFlags, 0);
-      // A current directory that is gone, or not the process's to read: the root in its place.
-      if (fd < 0) fd = n(K.openat, A.AT_FDCWD, '/', dirFlags, 0);
+      let fd = n(K.openat, A.AT_FDCWD, PREOPENS[i], A.O_RDONLY | A.O_DIRECTORY | A.O_CLOEXEC, 0);
+      // One the process may pass through but not read: paths lead from it all the same, and listing it is EACCES.
+      if (fd < 0) fd = n(K.openat, A.AT_FDCWD, PREOPENS[i], A.O_PATH | A.O_DIRECTORY | A.O_CLOEXEC, 0);
+      if (fd < 0) continue;
+      if (fd !== want) {
+        // What the process inherited at this number moves out of the way (the program looks for directories from 3
+        // up); what has nowhere to go stays, and the directory is not put there.
+        const moved = n(K.fcntl, want, A.F_DUPFD, FIRST + PREOPENS.length);
+        const r = moved >= 0 || moved === -E.BADF ? n(K.dup3, fd, want, A.O_CLOEXEC) : moved;
+        call(K.close, fd);
+        if (r < 0) continue;
+      }
       setPreopen(want, i + 1);
-      if (fd < 0 || fd === want) continue;
-      // What the process inherited at this number moves out of the way: the program looks for directories from 3 up.
-      call(K.fcntl, want, A.F_DUPFD, FIRST + PREOPENS.length);
-      call(K.dup3, fd, want, A.O_CLOEXEC);
-      call(K.close, fd);
     }
   }
   const got = call(K.getcwd);
