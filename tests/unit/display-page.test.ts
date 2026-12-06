@@ -649,6 +649,21 @@ describe('display on a page: frame keyboard handoff by the user\'s order (Screen
     kb.stop();
   });
 
+  it("the same click's word late after the serial bar took the keyboard from the screen: not where the user went, the bar gives it back to the screen", () => {
+    const { kb, state, sent, word, settle } = setup();
+    settle();
+    // The click at 150 (embedder clock: 90 here), the press at 120 (screen clock): the screen takes it, then the bar.
+    state.now = 130;
+    kb.pressed(120);
+    kb.take(() => {});
+    kb.outside(true);
+    // The word of the click, from before the press, comes now (the screen is answering 'away' for it, pagePending).
+    word('page', 2, 150, 151);
+    assert.deepEqual(sent.splice(0), [['away', 2]]);
+    assert.equal(kb.back(), 'screen');
+    kb.stop();
+  });
+
   it('words that were late are no later than they were sent: the clocks come from the least delay', () => {
     const { kb, state, sent, word, settle } = setup();
     settle();
