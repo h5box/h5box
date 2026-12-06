@@ -617,53 +617,6 @@ WordCraft 1 分 23 秒、GridCraft 34 秒；cargo 编译 WordCraft 12 分 24 秒
 - GridCraft 静止时不出帧；截图读 GL 窗口最后交换的那一帧（[display.md](display.md)“OpenGL ES 的窗口”），静止时也截得到。
 - `xkbcommon` 报找不到 `zh_CN.UTF-8` 的 Compose 文件，只影响死键组合，与 WordCraft 相同。
 
-
-### PdfCraft
-
-`craft/pdfcraft.env` 钉住 PdfCraft `v0.23.2` 的提交 `1955e5635f37405e001a086eb00f06762d3296a7`（`MIT OR Apache-2.0`），外部翻译仓库 `craft-i18n` 由源码中的 `craft-i18n.rev` 钉住 `866aff71dd63d8369eb100b9c432b5af1400c22a`，应用自身的 `Cargo.lock` 钉住 `storytold/craft-libs@9888a585`、`storytold/egui@115091ef` 与 `storytold/winit@0dfcec0e`。与 GridCraft 同形，经 `pdfcraft-one-program.patch` 将 `pdfcraft-cli`、常驻每进程 Unix 域套接字控制通道（`$XDG_RUNTIME_DIR/pdfcraft/control-<pid>.sock`）与 `ctl` 子命令合入单个 `pdfcraft.wasm`（镜像内建 `/usr/bin/pdfcraft-cli -> pdfcraft` 符号链接），盒里禁用 TCP `--control`，以 `opt-level=z`、`lto=fat`、`codegen-units=1` 控体积。
-
-因 PdfCraft 钉住的 `winit@0dfcec0e` 较 WordCraft/GridCraft 的 `a517b384` 多出 `pointer_gestures`，`patch-craft-platform.sh` 增加 `CRAFT_WINIT_PATCH` 环境变量（默认沿用 `wordcraft-winit-no-kwin-blur.patch`，`pdfcraft.env` 设为 `pdfcraft-winit-no-kwin-blur.patch`）。工作站实编命令（在 `h5box-toolchain-rust:sc3` 镜像里跑）：
-
-```sh
-tools/toolchain/rust/build-craft.sh tools/toolchain/rust/craft/pdfcraft.env out/pdfcraft
-mkdir -p out/pdfcraft/prepared
-node tools/prepare-wasm.mjs out/pdfcraft/pdfcraft.wasm out/pdfcraft/prepared/pdfcraft.wasm
-```
-
-补丁清单（均通过 `--fuzz=0` 验证；除取依赖前去重 `winprint` 外不改 `Cargo.lock`）：
-
-- **`pdfcraft-winprint-dedup.patch`**（取依赖前）：合并 `Cargo.lock` 里 Windows 专用 `winprint` 的两个重复版本，让 `cargo vendor --versioned-dirs` 通过。
-- **`pdfcraft-renderer.patch`**：WALI 上 `eframe` 改为 `glow` + `wayland`（去 `wgpu`、`accesskit`、`x11`），去 `winit` 的 `x11`、`wayland-csd-adwaita-notitle` 与 `wayland-dlopen`，保留 Glow 渲染器。
-- **`pdfcraft-desktop-services.patch`**：WALI 上关闭 `craft-update`、联网检查更新、外链打开、打印与 `xdg-open`；保留 `rfd` + `zbus` 经 portal 的文件选择框与 `arboard` 剪贴板。`CRAFT_SKIP_BROWSER_CFG` 保持 `crates/sign` 走纯 Rust RustCrypto（不选 `aws-lc-rs`）及 `updates.rs` 走禁用分支。
-- **`pdfcraft-fonts-h5box.patch`**：`CRAFT_FONTCONFIG=0`，直接从 `/usr/share/fonts/noto-sans-sc` 与 `/usr/share/fonts/office` 发现字体；无内嵌字体的中文 CID PDF 可直接用 `NotoSansSC-Regular.otf` 渲染与导出 PNG。
-- **`pdfcraft-no-ocr.patch`**：默认关闭文字识别（`ocrs`/`rten` 及 `pdfcraft-ocr-worker`），移除 OCR 依赖，避免联网下载模型与体积开销（约省 1.76 MB 预处理体积）。
-- **`pdfcraft-no-boa.patch`**：表单只能静态填写，自动计算与校验不做（12-06 用户定）；`crates/js` 的 `boa_engine` 改为默认关闭的可选特性 `boa`（无默认开启开关），链接产物零 `boa_*` crate（`pdfcraft_js` 仅剩 3,960 B 无依赖占位类型）。打开含 `/OpenAction` 与 `/AA /C` 计算脚本的 PDF 不崩溃、不弹窗报错，脚本静默不执行，静态字段照常填写、保存并可被其他阅读器（独立 ISO 32000 解析器与 Firefox 内置 PDF.js）正常打开读回。
-- **`pdfcraft-brand.patch`**：界面与窗口标题中英文统一叫 `PDF`，去上游商标、Discord 与外链，重写“关于”并内置纯文本开源许可；窗口图标由 `CRAFT_STAGE_FILES` 换为自绘 `tools/toolchain/desktop/pdfcraft-256.png`（由 `pdfcraft.svg` 经 `resvg` 渲染），桌面条目 `tools/toolchain/desktop/pdfcraft.desktop` 带 `MimeType=application/pdf;` 且 `Exec=pdfcraft %F`（不设环境变量）。
-- **`pdfcraft-one-program.patch`**：合入 `pdfcraft-cli` 与每进程 Unix 套接字控制口 + `ctl` 子命令（`--list`、`--pid`、`--socket`）；WALI 上拒绝 TCP `--control` 并提示改用 `pdfcraft ctl`。
-- **`pdfcraft-box-frame.patch`**：WALI 上 `requires_native_frame` 恒返回 `true`，无论从桌面条目还是命令行启动都由盒子画窗框，避免 `app.ron` 关掉系统标题栏。
-- **`pdfcraft-i18n-zh-hans.patch`**（`CRAFT_I18N_PATCHES`）：补齐 `v0.23.2` 简体中文缺失与框架词条（`translation_gaps_report`：5,109 条英文里 0 条缺失、0 行跳过、18 条专有缩写/格式词保留英文），原生 Linux 无头环境 9 个界面视图截图验收。
-- **vendor 补丁**：复用 8 条 WordCraft/通用 vendor 补丁（`wordcraft-craft-dialogs`、`rfd-0.17-no-zenity`、`zbus-5.19-no-spawn`、`craft-theme-default-name`、`wordcraft-craft-ui-shell`、`wordcraft-craft-print`、`wordcraft-craft-ui-contract`、`wordcraft-craft-dialog-focus`、`wordcraft-craft-window`），新增 `pdfcraft-craft-ui-contract-cjk.patch`、`pdfcraft-craft-pkcs7.patch`、`pdfcraft-craft-font-{store,manager,catalog}.patch`、`pdfcraft-rustix-1.1-statx.patch`、`pdfcraft-boa-no-cdylib.patch`（`boa` 特性关闭时不编译 `boa_engine`）。
-
-工作站 `h5box-toolchain-rust:sc3`（16 核）实编（`cargo tree` 普通依赖 523 个，链接入二进制 353 个 crate，零 `boa_*`、`aws-lc-sys`、`ring`、`pipewire-sys`、`libspa-sys`、`clang-sys`、`drm-sys`、`gbm-sys`、`fontconfig`、`renderdoc`、`wgpu`、`ocrs`、`rten`、`ureq`、`rustls`、`accesskit_winit`、`atspi`；不导入 `wali.SYS_fork`，`prepare-wasm.mjs` 只在 83,462 处循环插信号检查、不走 Asyncify，耗时 15.1 秒）：
-
-| 产物 | 字节 | gzip -9 | brotli -11 | 函数 / 导入 |
-| --- | ---: | ---: | ---: | --- |
-| 带表单脚本对照（链接 / 预处理） | 82,331,465 / 62,620,452 | 26,291,944 / 23,779,430 | 17,231,022 / 15,824,981 | 105,582 / 172→173（379 crate） |
-| **当前默认无表单脚本** `pdfcraft.raw.wasm` | 77,998,674（78.00 MB） | 25,180,634（25.18 MB） | 16,493,331（16.49 MB） | 99,059 / 172（353 crate） |
-| **当前默认无表单脚本** `pdfcraft.wasm` | **59,330,311（59.33 MB）** | **22,801,841（22.80 MB）** | **15,149,242（15.15 MB）** | **99,059 / 173** |
-
-链接产物前十大 crate（代码体字节）：`craft_ui_contract` 12.35 MB、`core` 5.33 MB、`pdfcraft_ui_egui` 2.09 MB、`craft_image_codecs` 2.00 MB、`fearless_simd` 1.28 MB、`pdfcraft_automation` 1.26 MB、`alloc` 1.24 MB、`vello_cpu` 1.06 MB、`pdfcraft_engine` 0.70 MB、`hashbrown` 0.69 MB。大块对照实测（预处理后）：关 OCR 省 1,759,497 B（gzip -9 省 551,407 B，brotli -11 省 370,674 B）；关表单脚本（`boa_engine` 一族 6 个 crate 1.85 MB 及 `pdfcraft_js` 277 KB → 3.96 KB 占位）再省 3,290,141 B（gzip -9 省 977,589 B，brotli -11 省 675,739 B）。
-
-盒内桌面实测（`demo/desktop.h5img`，`lang: 'zh-CN'`，无头 Chromium 153 与 Firefox 155）：
-
-| 浏览器 | 点图标到首帧 | 静置 10 秒换帧 | 打开 100 页中文 PDF | 翻至第 100 页 | 线性内存（启动 → 100 页后 / 线程） |
-| --- | ---: | ---: | ---: | ---: | --- |
-| Chromium 153 | 1,081 ms | 0 | 244 ms | 33 ms | 36.3 MiB（3） → 94.3 MiB（11） |
-| Firefox 155 | 395 ms | 0 | 247 ms | 41 ms | 39.3 MiB（3） → 96.9 MiB（13） |
-
-盒内简体中文界面、中文无内嵌字体 PDF 与批注、静态 AcroForm 表单填写及桌面门户另存为截图见 [pdfcraft-reader.png](pdfcraft-reader.png)、[pdfcraft-form.png](pdfcraft-form.png)、[pdfcraft-portal-save.png](pdfcraft-portal-save.png)。端到端测试 `tests/e2e/steps/99-display-pdfcraft.mjs` 覆盖页内与隔离 frame 启动、中文界面校验、翻页与中文批注保存读回、静止零换帧、桌面 portal 选择框与三类无总线回退（另存为仅提供 PDF 单格式，见 `office-chooser.mjs`）、以及双窗口 `ctl` 与零 TCP 端口监听。
-
-
 ### 选择框经 portal
 
 11-30 起两个程序的打开、保存、另存为经桌面的选择框回答（[portal-chooser.md](portal-chooser.md)第 7 节第 3 步），程序回到上游的路径：rfd 0.17.2 在运行时
@@ -761,6 +714,59 @@ node tools/toolchain/desktop.mjs demo/apps
 | Firefox 155.0 | 1,812（749–1,907） | 0 / 0 ms | 158 / 520 | 46.16 / 37.99 / 70.73 | 2 |
 
 盒内中文桌面实机截图：[deckcraft-box-desktop-zh.png](deckcraft-box-desktop-zh.png)、[deckcraft-box-design-zh.png](deckcraft-box-design-zh.png)、[deckcraft-box-chooser-zh.png](deckcraft-box-chooser-zh.png)。程序包、许可说明与回归记录见 [第三方清单](third-party-programs.md)。
+
+### PdfCraft
+
+`craft/pdfcraft.env` 钉住 PdfCraft `v0.23.2` 的提交 `1955e5635f37405e001a086eb00f06762d3296a7`（`MIT OR Apache-2.0`），外部翻译仓库 `craft-i18n` 由源码中的 `craft-i18n.rev` 钉住 `866aff71dd63d8369eb100b9c432b5af1400c22a`，应用自身的 `Cargo.lock` 钉住 `storytold/craft-libs@9888a585`（及 `vectorcraft` 传递钉定的 `8945bdb0`）、`storytold/egui@f5025284`、`storytold/winit@0dfcec0e`、`storytold/vectorcraft@6b3a6b87` 与 `storytold/winprint.rs@64e7afd4`。与 GridCraft、DeckCraft 同形，经 `pdfcraft-one-program.patch` 将 `pdfcraft-cli`、常驻每进程 Unix 域套接字控制通道（`$XDG_RUNTIME_DIR/pdfcraft/control-<pid>.sock`）与 `ctl` 子命令合入单个 `pdfcraft.wasm`（镜像内建 `/usr/bin/pdfcraft-cli -> pdfcraft` 符号链接），盒里禁用 TCP `--control`，以 `opt-level=z`、`lto=fat`、`codegen-units=1` 控体积。
+
+主干的 `patch-craft-platform.sh` 已按 `Cargo.lock` 中 `winit` 的提交号自动选择补丁，PdfCraft 钉住的 `winit@0dfcec0e` 自动命中主干的 `winit-0.30-no-kwin-blur-0dfcec0e.patch`（无需独立 winit 补丁或环境变量）。工作站实编命令（在 `h5box-toolchain-rust:sc3` 镜像里跑，`HOST_CC=/opt/llvm/bin/clang HOST_CXX=/opt/llvm/bin/clang++`）：
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:sc3 tools/toolchain/run.sh sh -ec '
+  tools/toolchain/build-wayland.sh out/wayland
+  tools/toolchain/build-gles.sh out/gles
+  HOST_CC=/opt/llvm/bin/clang HOST_CXX=/opt/llvm/bin/clang++ \
+    tools/toolchain/rust/build-craft.sh tools/toolchain/rust/craft/pdfcraft.env out/pdfcraft
+'
+node tools/prepare-wasm.mjs out/pdfcraft/pdfcraft.wasm demo/apps/pdfcraft.wasm
+node tools/toolchain/desktop.mjs demo/apps
+```
+
+补丁清单（共 19 份 PdfCraft 专用补丁 + 复用 9 份通用 vendor 补丁 + 自动选用的 `winit-0.30-no-kwin-blur-0dfcec0e.patch`，均通过 `--fuzz=0` 验证；除取依赖前去重 `winprint` 外不改 `Cargo.lock`）：
+
+- **`pdfcraft-winprint-dedup.patch`**（取依赖前）：合并 `Cargo.lock` 里 Windows 专用 `winprint` 的两个重复版本，让 `cargo vendor --versioned-dirs` 通过。
+- **`pdfcraft-renderer.patch`**：WALI 上将 `apps/pdfcraft` 与 `crates/ui-egui` 的 `eframe` 改为 `glow` + `wayland`（去掉 `wgpu`、`accesskit`、`x11`、`links`），移去 `apps/pdfcraft` 的 `wayland-client` 与 `compositor_gpu`，固定选用 Glow 渲染器（不改动 `winit` 的 `wayland-dlopen` 或 `csd-adwaita-notitle`）。
+- **`pdfcraft-desktop-services.patch`**：WALI 上关闭 `craft-update`、联网检查更新、外链打开、打印与 `xdg-open`；保留 `rfd` + `zbus` 经 portal 的文件选择框与 `arboard` 剪贴板。`CRAFT_SKIP_BROWSER_CFG` 保持 `crates/sign` 走纯 Rust RustCrypto（不选 `aws-lc-rs`）及 `updates.rs` 走禁用分支。
+- **`pdfcraft-fonts-h5box.patch`**：`CRAFT_FONTCONFIG=0`，直接从 `/usr/share/fonts/noto-sans-sc` 与 `/usr/share/fonts/office` 发现字体；无内嵌字体的中文 CID PDF 可直接用 `NotoSansSC-Regular.otf` 渲染与导出 PNG。
+- **`pdfcraft-no-ocr.patch`**：默认关闭文字识别（`ocrs`/`rten` 及 `pdfcraft-ocr-worker`），移除 OCR 依赖，避免联网下载模型与体积开销（约省 1.76 MB 预处理体积）。
+- **`pdfcraft-no-boa.patch`**：表单只能静态填写，自动计算与校验不做（12-06 用户定）；`crates/js` 的 `boa_engine` 改为默认关闭的可选特性 `boa`（链接产物零 `boa_*` crate），导出 `pdfcraft_js::ENGINE = cfg!(feature = "boa")` 与 `pdfcraft_engine::JS_ENGINE`。无 `boa` 时引擎直接走上游“关闭 JavaScript”路径（`Session::default()` 将 `js_off` 置为 `!ENGINE`，`set_javascript` / `javascript` 始终受 `ENGINE` 约束，首选项对话框隐藏 JavaScript 页），占位执行函数兜底也返回 `rc: true`、`value = event.value`、`realm_untouched: true`。打开含 `/OpenAction`、`/AA /C`（计算）、`/AA /K`（自定义 Keystroke）与 `/AA /F`（自定义 Format）脚本的表单 PDF 不崩溃、不报错，静态填写后 `/V` 与 `/AP /N` 外观流均正确保留填入文本（计算脚本静默不执行）。
+- **`pdfcraft-rsa-sign.patch`**（配合更新后的 **`pdfcraft-craft-pkcs7.patch`**）：在 WALI 上复用依赖图里已有的纯 Rust `rsa`（`0.10.0-rc.18`，`std` + `hazmat`）与 `getrandom`，接通 RSA 2048/3072/4096 密钥生成、PKCS#8/PKCS#12 载入与 PKCS#1 v1.5 签名（不引入 `aws-lc-rs`、不新增 crate）。对照无 RSA 构建的体积代价：预处理后原始 **+113,548 B**（≤ +150 KB）、GNU `gzip -n -9` **+48,657 B**（≤ +50 KB）、`brotli -q 11` **+38,397 B**；盒内支持 `sign_id_create`（`rsa2048`）、`sign_document` 签名与 `sign_trust`/`sign_list` 读回验签。
+- **`pdfcraft-brand.patch`**：界面与窗口标题中英文统一叫 `PDF`，去上游商标、Discord 与外链，重写“关于”并内置纯文本开源许可；窗口图标由 `CRAFT_STAGE_FILES` 换为自绘 `tools/toolchain/desktop/pdfcraft-256.png`（由 `pdfcraft.svg` 经 `resvg` 渲染），桌面条目 `tools/toolchain/desktop/pdfcraft.desktop` 带 `MimeType=application/pdf;` 且 `Exec=pdfcraft %F`（不设环境变量）。
+- **`pdfcraft-one-program.patch`**：合入 `pdfcraft-cli` 与每进程 Unix 套接字控制口 + `ctl` 子命令（`--list`、`--pid`、`--out`；详见 [craft-onebin.md](craft-onebin.md)）；WALI 上拒绝 TCP `--control` 并提示改用 `pdfcraft ctl`。
+- **`pdfcraft-box-frame.patch`**：WALI 上 `requires_native_frame` 恒返回 `true`，无论从桌面条目还是命令行启动都由盒子画窗框，避免 `app.ron` 关掉系统标题栏。
+- **`pdfcraft-i18n-zh-hans.patch`**（`CRAFT_I18N_PATCHES`）：补齐 `v0.23.2` 简体中文缺失与框架词条（`translation_gaps_report`：5,109 条英文里 0 条缺失、0 行跳过、18 条专有缩写/格式词保留英文），原生 Linux 无头环境 9 个界面视图截图验收。
+- **vendor 补丁**：复用 **9** 条 WordCraft/通用 vendor 补丁（`wordcraft-craft-dialogs`、`rfd-0.17-no-zenity`、`zbus-5.19-no-spawn`、`craft-theme-default-name`、`wordcraft-craft-ui-shell`、`wordcraft-craft-print`、`wordcraft-craft-ui-contract`、`wordcraft-craft-dialog-focus`、`wordcraft-craft-window`），新增 8 条 PdfCraft 专用 vendor 补丁：`pdfcraft-rfd-wali.patch` 与 `pdfcraft-craft-dialogs-wali.patch`（WALI 上跳过无用的 `WaylandWindowIdentifier` `zxdg_exporter_v2` 线程/往返，并直接经 `rfd::portal_unavailable_seq()` 区分 D-Bus `ServiceUnknown`/无总线及 `OpenFile` 回复后 300 ms 内的 `Response(2)` 与用户取消，彻底消除满载下 `TOO_QUICK = 300 ms` 误判导致内置回退选择框不弹出的超时）、`pdfcraft-craft-ui-contract-cjk.patch`、`pdfcraft-craft-pkcs7.patch`、`pdfcraft-craft-font-{store,manager,catalog}.patch`、`pdfcraft-rustix-1.1-statx.patch`；以及 `patch-craft-platform.sh` 自动选用的 `winit-0.30-no-kwin-blur-0dfcec0e.patch`。
+
+工作站 `h5box-toolchain-rust:sc3`（16 核）实编（`cargo tree` 普通依赖 **523** 个，与无 RSA 版逐行一致；零 `boa_*`、`aws-lc-sys`、`ring`、`pipewire-sys`、`libspa-sys`、`clang-sys`、`drm-sys`、`gbm-sys`、`fontconfig`、`renderdoc`、`wgpu`、`ocrs`、`rten`、`ureq`、`rustls`、`accesskit_winit`、`atspi`；**0 个 `wali.SYS_fork`/`SYS_vfork`/`SYS_clone` 导入**，`prepare-wasm.mjs` 只在 83,598 处循环插信号检查、不走 Asyncify，耗时 15.2 秒）：
+
+| 产物 | 字节 | GNU `gzip -6` | GNU `gzip -9` | `brotli -11` | 函数 / 导入 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 带表单脚本对照（链接 / 预处理） | 82,331,465 / 62,620,452 | — | 26,291,944 / 23,779,430 | 17,231,022 / 15,824,981 | 105,582 / 172→174 |
+| M1+M2 无 RSA 对照（预处理 `buildA`） | 59,329,000 | 22,883,309 | 22,803,245 | 15,154,277 | 99,059 / 174 |
+| M1+M2+M3 含 RSA 对照（预处理 `buildB`） | 59,442,548 | 22,932,170 | 22,851,902 | 15,192,674 | 99,196 / 174 |
+| **当前默认（含 M1–M3 + 选择框修复）** `pdfcraft.raw.wasm` | 78,095,139（78.10 MB） | 25,335,282 | 25,222,036 | 16,537,239 | 99,117 / 172 |
+| **当前默认（含 M1–M3 + 选择框修复）** `pdfcraft.wasm` | **59,427,451（59.43 MB）** | **22,927,284** | **22,849,663（22.85 MB）** | **15,189,355（15.19 MB）** | **99,117 / 174** |
+
+注：导入数按 `WebAssembly.Module.imports` 全部导入计（链接后 172 个 `wali.*`；预处理后 174 个 = 172 个 `wali.*` + `h5box.signal_word` 与 `h5box.signal_poll`）。其中进程/线程/信号类导入为 `wali.__proc_exit`、`SYS_exit`、`SYS_exit_group`、`SYS_execve`、`SYS_wait4`、`SYS_waitid`、`SYS_h5box_spawn`、`SYS_kill`、`SYS_tkill`、`SYS_pidfd_open`、`SYS_pidfd_send_signal`、`SYS_getpid`、`SYS_getppid`、`SYS_gettid`、`SYS_setpgid`、`SYS_getpgid`、`SYS_setsid`、`SYS_getsid`、`__wasm_thread_spawn`（零 `SYS_fork`/`SYS_vfork`/`SYS_clone`，不触发 Asyncify）。裁剪与增项实测（预处理后）：关 OCR 省 1,759,497 B；关表单脚本省 3,290,141 B；接通纯 Rust RSA 增 +113,548 B（gzip -9 +48,657 B）；`rfd` 跳过 `WaylandWindowIdentifier` 后再省 15,097 B（净较初版无脚本产物 +97,140 B、gzip -9 +47,822 B）。
+
+盒内桌面实测（`demo/desktop.h5img`，`lang: 'zh-CN'`，无头 Chromium 153 与 Firefox 155）：
+
+| 浏览器 | 点图标到首帧 | 静置 10 秒换帧 | 打开 100 页中文 PDF | 翻至第 100 页 | 线性内存（启动 → 100 页后 / 线程） |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Chromium 153 | 1,081 ms | 0 | 244 ms | 33 ms | 36.3 MiB（3） → 94.3 MiB（11） |
+| Firefox 155 | 395 ms | 0 | 247 ms | 41 ms | 39.3 MiB（3） → 96.9 MiB（13） |
+
+盒内简体中文界面、中文无内嵌字体 PDF 与批注、静态 AcroForm 表单填写及桌面门户另存为截图见 [pdfcraft-reader.png](pdfcraft-reader.png)、[pdfcraft-form.png](pdfcraft-form.png)、[pdfcraft-portal-save.png](pdfcraft-portal-save.png)。端到端测试 `tests/e2e/steps/99-display-pdfcraft.mjs` 覆盖页内与隔离 frame 启动、中文界面校验、翻页与中文批注保存读回、静止零换帧（连续 1 秒无换帧稳定后再测 3 秒 0 换帧）、带 `/OpenAction`、`/AA /C`、`/AA /K` 与 `/AA /F` 脚本的表单静态填写（校验 `/V` 与 `/AP /N` 外观流及首选项隐藏 JS）、桌面 portal 选择框与三类无总线回退（另存为仅提供 PDF 单格式，见 `office-chooser.mjs`）、以及双窗口 `ctl` 与零 TCP 端口监听；集成测试 `tests/integration/pdfcraft.test.ts` 另覆盖盒内 RSA 2048 位证书创建、签名与读回验签。程序包（`w10/apps-sc3f-pdf.tgz`）、许可核查与回归记录见 [第三方清单](third-party-programs.md)。
 
 ## 第三方 crate
 

@@ -123,7 +123,7 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
 - **foot 里的 bash 与 ash**（提示符、报错）、**`ls -l`**、**`date`**、**`git status`**、**`sort`**：输出与退出码均与 `C.UTF-8` 相同（镜像不带 gettext 译文目录，wali-musl 接受任意 `*.UTF-8` 名称且按 UTF-8 处理字符类，`strerror`、日期格式与字节序排序均保持 C 行为；`git status` 对中文文件名默认仍转义，与 `LANG` 无关）。
 - **`python3`**：`locale.setlocale(locale.LC_ALL, "")` 与 `locale.getlocale()` 从 `C.UTF-8;C;C;C;C;C` / `('C', 'UTF-8')` 变为 `zh_CN.UTF-8` / `('zh_CN', 'UTF-8')`（不抛 `locale.Error`），`time.strftime("%c")` 仍为英文日期格式。
 - **`node`**（`--js-executables`）：`process.env.LANG` 随盒内环境变为 `zh_CN.UTF-8`；`Intl.DateTimeFormat().resolvedOptions().locale` 与 `toLocaleString()` 走宿主 JS 引擎（浏览器区域或 Node 宿主），不受盒内 `LANG` 影响。
-- **WordCraft、GridCraft、DeckCraft、PdfCraft**：在 `lang: 'zh-CN'` 桌面下启动都显示简中界面；在 `lang: 'zh-TW'`（`LANG=zh_TW.UTF-8`）下，GridCraft、DeckCraft 按主语言子标签显示简体中文，WordCraft 盒里只带简中目录、退回英文界面（PdfCraft 待复核实测）。
+- **WordCraft、GridCraft、DeckCraft、PdfCraft**：在 `lang: 'zh-CN'` 桌面下启动都显示简中界面；在 `lang: 'zh-TW'`（`LANG=zh_TW.UTF-8`）下，GridCraft、DeckCraft 按主语言子标签显示简体中文，WordCraft 与 PdfCraft 盒里都只带 `zh-hans` 译文目录（不将 `zh-TW`/`zh-Hant` 回退到简中）、均退回英文界面（已实测）。
 
 **图标**（`icon()`）：
 - 绝对路径：就是那个文件。名字：去掉 `.png`/`.svg`/`.xpm` 的扩展名（不少条目这样写），在 `~/.icons`、`~/.local/share/icons`、
