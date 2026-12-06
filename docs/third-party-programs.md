@@ -901,7 +901,7 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 
 - **补丁与配方**：`tools/toolchain/rust/craft/wordcraft.env`、`gridcraft.env` 改为只出桌面二进制，各追加正式补丁 `tools/toolchain/rust/patches/wordcraft-one-program.patch`、`gridcraft-one-program.patch`（移除原型的 `*-onebin.env` 与 `*-onebin.patch`）。在 `main()` 最开头按 `argv[0]`（`*-cli`）与子命令分流，桌面模式常驻每进程 Unix 域套接字控制通道（`$XDG_RUNTIME_DIR/<app>/control-<pid>.sock`，缺省回退 `$XDG_CONFIG_HOME/<app>/control-<pid>.sock` 或 `~/.config/<app>/control-<pid>.sock`，目录 `0700`、套接字 `0600`），新增纯标准库 `ctl` 子命令并保留上游 `--control <port>`、`mcp` 与 GridCraft `send`（详见 [craft-onebin.md](craft-onebin.md)）。返工（`apps-sc2c-onebin` → `apps-sc2d-onebin`）修正了 `ctl` 残留套接字清理条件（仅确认 `/proc/<pid>` 不存在时删，活进程 `ECONNREFUSED` 重试后非零退出且不删）、`--control` TCP 转发补重绘、服务端/客户端超时对齐（60 s / 70 s）与读空闲超时（WordCraft 30 s、GridCraft 60 s）、坏请求统一回复后断连、回退目录去重及 WordCraft `help` 分流。
 - **编法**：`h5box-toolchain-rust:sc1`，工作站 `w59-onebin/`，`rust/build-craft.sh rust/craft/{wordcraft,gridcraft}.env`（16 个任务、0–15 号核，经 `with-lock.mjs` 排队；Wayland 与 GLES 静态库前缀同树重出），release 编链耗时共 12 分 26 秒；`prepare-wasm.mjs` 不加 `-O`：WordCraft 17.9 秒（79,939,055 → 60,037,826 B，插信号检查 76,100 处循环）、GridCraft 7.1 秒（34,722,861 → 26,560,607 B，插信号检查 39,298 处循环），**均不过 Asyncify**。
-- **导入表**（`WebAssembly.Module.imports`）：预处理后 `wordcraft.wasm` 172 个、`gridcraft.wasm` 167 个，与 `apps-sc2b.tgz` 的桌面版完全相同，均无 `wali.SYS_fork`。
+- **导入表**（`WebAssembly.Module.imports` 全部导入，含函数与全局量，线性内存为导出不计入）：预处理后 `wordcraft.wasm` 173 个（函数 172、全局量 `h5box.signal_word` 1）、`gridcraft.wasm` 168 个（函数 167、全局量 `h5box.signal_word` 1），与 `apps-sc2b.tgz` 的桌面版完全相同，均无 `wali.SYS_fork`（旧文误记为 172、167，即仅计函数导入）。
 - **crate 清单**：`out/wordcraft/crates.txt`、`out/gridcraft/crates.txt` 与原型一致，无任何新增外部 crate（仅工作区内将 `wordcraft-cli` / `gridcraft-cli` 链为库）；上游钉定提交与全部第三方许可不变。
 - **行为与性能验证**：以 `apps-sc2b.tgz` 独立 CLI 为对照，`compare-cli.mjs`（14 项）与 `compare-gridcraft-cli.mjs`（10 项）全过；Chromium 153 交替对比 3 轮，首帧中位 WordCraft 1,268.9 → 1,282.3 ms、GridCraft 1,668.7 → 816.4 ms（快路径 642.9 → 699.1 ms），线程各 +1（静置 2s CPU 0 ms），线性内存各 +1.71 / +2.03 MiB；空闲窗口 `--control` TCP 连发 20 条中位 11.1 / 13.4 ms，8 并发 `ctl` 均 8/8 通过。
 - **工作站回归**（`regress.sh`，`H5BOX_APPS` 指候选包，计划按主干以来的改动（`npm run regress -- --plan --json --since`）；结果 `w11-regress/results/w59-src-v2-3ce6680f-1205-083645/`）：`typecheck` 1/0、`unit` 71/0、`integration` 1,495/0/3、`e2e:firefox`（Firefox 155）469/0/57、`e2e-noapps:chromium` 3/0/28 全部通过，`99-display-appwin.mjs`（5/5）及 WordCraft 与 GridCraft 全部端到端步骤（含双窗口 `ctl`、8 并发与关闭按钮清理套接字）均一次通过；`e2e:chromium`（Chromium 153）530/1/2 唯一失败为与办公程序无关的既有问题 `99-display-pywebview.mjs`（`frame: window closed: timed out`，此前基线对照已证实 `apps-sc2b.tgz` 同错）。
@@ -945,7 +945,7 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 
 - **编法**：GridCraft 0.19.1（钉 `296a4bf`）照 `craft/gridcraft.env` 在镜像 `h5box-toolchain-rust:sc1` 上重编，补丁多一条 `gridcraft-box-frame.patch`（`560dd10`）：
   WALI 上不自己画标题栏，窗口框一律由盒子画，不论从桌面条目还是命令行起（[toolchain-rust.md](toolchain-rust.md#gridcraft)）。`prepare-wasm.mjs` 照旧只加信号检查；
-  导入 168 个、导出 5 个，与旧的一个不差。桌面条目改成 `Exec=gridcraft %F`，不再经 `env GRIDCRAFT_SYSTEM_TITLEBAR=1`。
+  导入 168 个（同上节按 `WebAssembly.Module.imports` 全部导入计：函数 167、全局量 `h5box.signal_word` 1）、导出 5 个，与旧的一个不差。桌面条目改成 `Exec=gridcraft %F`，不再经 `env GRIDCRAFT_SYSTEM_TITLEBAR=1`。
 - **工作站回归**（`regress.sh`，`H5BOX_APPS=../w10/apps-sc3d-frame.tgz`，按改动的计划另加桌面的集成与 `99-display-desktop`、`98-agent-desktop`；
   结果 `w11-regress/results/w70-560dd10-1206-044116/`）：六道全过（[testing.md](testing.md) 门槛表 `560dd10` 一行）。
 - **发版时**：`components.tsv` 里 `cargo gridcraft` 一行的提交改成含 `gridcraft-box-frame.patch` 的（`560dd10` 或之后）。
@@ -966,46 +966,46 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   程序包里与上一版不同的文件、回归生成的 `node.jsexe`、`components.tsv` 列的 wheel 的源码包与许可文件、Rust 扩展链接的 crate、构建它们的
   `tools/toolchain/`、文档）、`finalize.sh`（各附件的 `SHA256SUMS`，打包：属主 0、日期作每个成员的时间、硬链接存成文件，再写两个附件的
   `SHA256SUMS`）、`check.sh`（照下载者那样解开、`sha256sum -c`、核对清单与 `apps/`；再核对：`apps/wheels/SHA256SUMS` 与 wheel 对得上，`apps/`
-  的每个文件在 `THIRD-PARTY.md` 的“文件”里有行，“组件”的每一行指得到不空的 `LICENSES/`，wheel 的各组件的许可文件与源码包里的逐字节相同，
+  与 `THIRD-PARTY.md` 的“文件”表双向一致（不含缺漏或已移除文件的旧行），“组件”的每一行指得到不空的 `LICENSES/` 且补丁列提到的每个 `.patch`
+  名字或通配在 `patches/` 里找得到文件，wheel 的各组件的许可文件与源码包里的逐字节相同，
   重编的程序的脚本与 wheel 的配方钉的源码包在 `upstream/` 里、sha256 对，配方打的补丁与 `patches/` 里的相同，纯 Python 的 wheel 是发布的那份
-  或它加 `.pyc`，Rust 扩展链接的每个 crate 在 `rust/crates/` 里、sha256 是 `Cargo.lock` 的、两份 `crates.tsv` 有行、许可文件在；有问题逐条打印
+  或它加 `.pyc`，Rust 扩展与 `cargo` 程序链接的每个 crate 在 `rust/crates/` 里、sha256 是 `Cargo.lock` 的、两份 `crates.tsv` 有行、许可文件在，
+  两份 `crates.tsv`／`omit crates`／`rust/*.crates.txt` 不残留已移除的 Rust 程序，且每个 `rust/crates/*.crate` 与 `LICENSES/rust-crates/*/`
+  都在 `crates.tsv` 里有行；有问题逐条打印
   `FAIL` 并失败）。不上传；要 GNU tar、gzip、xz、sha256sum、unzip、patch，`check.sh` 另要 python3 与 node。
 - `RELEASE_INPUTS`：`node/`（这一版回归生成并用过的 `node.jsexe`、`node-amaro.js`、`npm.tar.gz`，在 `regress:docker` 的缓存里）、`h5box-src/`（`components.tsv`
   与 `stage.sh` 提到的每个提交的 `git archive --format=tar.gz --prefix=toolchain-<提交>/ <提交> tools/toolchain`，与 `node.jsexe` 那棵树的
   `git archive --format=tar.gz --prefix=h5box-<提交>/ <提交>`）、`dl/`（上一个源码附件里没有的上游文件，用原来的文件名：源码包、配方钉的 wheel、
   crate；按钉的 sha256 下载即可）、`wheels/`（Rust 扩展的 `<包>.crates.txt`，`build.sh` 写在 wheel 旁边的）。
-- 每次发版手改的：`components.tsv`（wheel 与构建它的提交；配方钉的每个源码是什么组件、许可、许可文件；重编的程序的脚本钉了哪些源码）、`stage.sh`
-  （`node.jsexe` 的提交与 sha256、`patches/` 取哪个提交、去掉上一版的哪些文件、别的按名字加的文件）与三个文档 `THIRD-PARTY.md.in`、`README-bin.md.in`、
-  `README-src.md.in`（`@VERSION@`、`@NFILES@`、`@NWHEELS@` 与 wheel 的“文件”“组件”、源码对应、构建工具几张表的行由 `stage.sh` 填）。再加一个 wheel：
-  `components.tsv` 加一行 `wheel`、它新的源码各一行 `src`（构建工具写 `-`）；是新的提交编的就在 `THIRD-PARTY.md.in` 的构建记录加一行
-  “wheels <提交>”、`h5box-src/` 加那个提交的 toolchain；`dl/` 放新的源码包（Rust 的另放 `wheels/<包>.crates.txt` 与新的 crate）。再加一个程序：
-  它的脚本钉的源码一行 `pin`（提交、脚本、变量；`.mjs` 的 `x: '<sha256>'` 与文件清单的 `<路径> <sha256>` 也认），上一版附件里没有的源码各一行
-  `up`（组件、文件名、许可文件：`stage.sh` 放进 `upstream/<组件>/` 与 `LICENSES/<组件>/`，`check.sh` 逐字节核对），Rust 程序一行 `cargo`
-  （名字、提交、`Cargo.lock` 的路径；`wheels/<名字>.crates.txt` 是构建输出的链接清单），包里没有许可文件的 crate 要有 `crate-licence` 行（从它仓库里
-  `.cargo_vcs_info.json` 所记的那个提交取的许可文件与 sha256，放在 `dl/<crate>-<版本>/`；没点名的照旧让 `stage.sh` 失败）；`THIRD-PARTY.md.in` 加“文件”“组件”“构建记录”的行
-  （`check.sh` 也核对“组件”里写的每个 `upstream/` 路径与 sha256 在源码附件里）。
-- 现在的内容是 v0.8.0 的（版本号是 `release.sh` 的参数，脚本与模板里不写）：在 v0.7.0 的 `stage/` 与它旁边的 `archive/` 上（`RELEASE_PREV_VERSION` 默认 0.7.0；上一版
-  omit 行略去的源码在它的 `archive/`，`stage.sh` 同样硬链接进来再按 omit 行移进这一版的 `archive/`），程序包 `w10/apps-sc2b.tgz`（相对 `apps-sc1j.tgz` 换了 12 个文件，见“候选包”各节）；
-  `components.tsv` 与三个模板已改到 fb83b04（重编的 Python、`gles2-demo`、三个数据包：`pin`、`THIRD-PARTY.md.in` 的构建记录与 `README-src.md.in` 的对应表）、d005a88
-  （“文档”“表格”与 libdbus：`cargo` 行、`pin` 行加 `build-dbus.sh`；两个命令行版与 egui 当时仍是 c65221e、cfe29cd 的）、85545e2（“文档”导出 LaTeX 的头一行：`cargo wordcraft`、
-  `cargo wordcraft-cli` 两行都指 85545e2，命令行版与桌面版从此是同一个提交、同一次构建，两个模板里“命令行版没有换进包”的话对 WordCraft 去掉；新补丁 `craft-latex-written-by.patch` 写进
-  `THIRD-PARTY.md.in` 与 `README-src.md.in` 的 WordCraft 一段；`gridcraft` 两行不动，GridCraft 的命令行版仍是 c65221e 的）与 5f9bdc8（盒里 Node 的原生库：`pin 5f9bdc8 build-node-native.sh`，变量
-  `mbedtls_sha256`、`brotli_sha256`、`zstd_sha256`、`nghttp2_sha256`、`sqlite_sha256`，五个源码包 v0.7.0 的附件（或它的 `archive/`）里本来就有，不用加 `up` 行与 `dl/`；`THIRD-PARTY.md.in` 的 `native` 构建记录
-  改到 5f9bdc8 并写明新补丁与窗口 6，Mbed TLS 一行的补丁列与“h5box 自己的部分”多了 `mbedtls-small-factors-trial-division.patch`；`README-src.md.in` 的 `node-native.wasmlib` 一行指 `toolchain-5f9bdc8`），
-  `PATCHES_COMMIT=5f9bdc8`（两个新补丁都在里面）。`DROPPED` 不变：v0.7.0 的 node（d40ff8a）、WordCraft 与 GridCraft（cfe29cd）两棵树，加换了清单的 `rust/wordcraft.crates.txt`、
-  `rust/gridcraft.crates.txt`（各多 `rfd`、`pollster`）；不加 `rust/wordcraft-cli.crates.txt`：命令行版新的 crate 清单与 v0.7.0 附件里的逐字节相同（构建只写两个程序合起来的一份，所以在
-  `w54-f-latex` 的构建树上另跑了 `build-craft.sh` 的取源码一步，配方只选 `wordcraft-cli`，`cargo tree -p wordcraft-cli` 得 312 行，`Cargo.lock` 与构建用的相同；留在 `w53-r-release/cli-list-out/`）。
-  `node.jsexe` 取主干头 034b91a（frame 模式的键盘交接）那一轮整套回归（工作站 `w11-regress/results/w54-034b91a1-1201-061340`，程序包 `apps-sc2b.tgz`，六道拦截道全过）用的那一份：
-  034b91a 没动 `src/nodejs/`、`package-lock.json`、`tools/`，那一轮的 `node.jsexe` 是缓存里与 5f9bdc83 那一轮（`results/w54-5f9bdc83-1201-054705`）同一个键的文件
-  （`w11-regress/cache/programs/9477702dbc17fb68-086bc4c08eb75c34/`），同一个文件。`NODE_COMMIT` 是发版回归的树 034b91a，`NODE_SHA256` 是它的 sha256（`21d276cd…`，8,278,504 字节），
-  `node-amaro.js`、`npm.tar.gz` 与 0.7.0 的逐字节相同（`npm.tar.gz` 也与 `apps-sc2b.tgz` 里的相同）。**其后若主干上又有改到 Node 的提交**（`src/nodejs/`、`package-lock.json`、`tools/nodejs/`），
-  才要在那棵树上重跑回归，把这两个值与 `h5box-src/` 里的 `h5box-<提交>.tar.gz`、`node/` 三件重钉；程序包若还要再换文件，照上一条“每次发版手改的”再加那几个文件对应的行。 `tools/toolchain` 在 `PATCHES_COMMIT` 之后又改过补丁的话，`PATCHES_COMMIT` 也要改成最后编进程序包的那个提交。
-  12-01 定了版本号之后就走了这一步：版本号的提交 366d3dc 改了 `package-lock.json`，在它上面跑的整套就是 v0.8.0 的发版回归（`results/rel080-366d3dcc-1201-164600`），`node.jsexe` 的缓存键随之变了、重编了一份
-  （`cache/programs/9477702dbc17fb68-7467f51e8ed09021/`），与上面那一份逐字节相同；`NODE_COMMIT` 重钉到 366d3dc，`NODE_SHA256` 不变，输入里换成 `h5box-366d3dc.tar.gz`。
-  v0.7.0 的两个附件由定版的树（标签在 c59c531）的这几个脚本出，在工作站 `w50-rel070/out-1`（日期 2026-11-29，出两遍逐字节相同）。
-  v0.6.0 的两个附件由 099a60e 的这几个脚本出（在 v0.5.0 的 `stage/` 上，程序包 `w10/apps-sc1g.tgz`，`node.jsexe` 取 b349dd4 的发版回归生成的那份），
-  在工作站 `w48-rel060/out-1`（日期 2026-11-27，出两遍逐字节相同）。v0.5.0 的两个附件由 ab224a2 的这几个脚本出（在 v0.4.0 的 `stage/` 上，
-  程序包 `apps-dk1b.tgz`），v0.4.0 的由 0b24a77 的，v0.3.0 的由 ebf2525 的（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
+- 每次发版手改的：
+  - 叠到新的上一版时：`stage.sh`、`check.sh` 里 `RELEASE_PREV_VERSION` 的默认值与 `release.sh` 头上的说明改成上一版本号，`RELEASE_PREV` 给上一版的 `stage/`（与它旁边的 `archive/` 一起用，都只读、同一个文件系统）；输入从上一版的 `inputs/` 复制后照 `RELEASE_INPUTS` 增减；`stage.sh` 的 `DROPPED` 重列（上一版附件里被替换或不再用的整树归档与旧 crate 清单，至少含上一版的 `h5box-<旧 NODE_COMMIT>.tar.gz`）。
+  - 随本版变更改的：`components.tsv`（wheel 与构建它的提交；配方钉的每个源码是什么组件、许可、许可文件；重编的程序的脚本钉了哪些源码）、`stage.sh`
+    （`node.jsexe` 的提交与 sha256、`patches/` 取哪个提交、`DROPPED`、别的按名字加的文件）与三个文档 `THIRD-PARTY.md.in`、`README-bin.md.in`、
+    `README-src.md.in`（`@VERSION@`、`@NFILES@`、`@NWHEELS@` 与 wheel 的“文件”“组件”、源码对应、构建工具几张表的行由 `stage.sh` 填）。再加一个 wheel：
+    `components.tsv` 加一行 `wheel`、它新的源码各一行 `src`（构建工具写 `-`）；是新的提交编的就在 `THIRD-PARTY.md.in` 的构建记录加一行
+    “wheels <提交>”、`h5box-src/` 加那个提交的 toolchain；`dl/` 放新的源码包（Rust 的另放 `wheels/<包>.crates.txt` 与新的 crate）。再加一个程序：
+    它的脚本钉的源码一行 `pin`（提交、脚本、变量；`.mjs` 的 `x: '<sha256>'` 与文件清单的 `<路径> <sha256>` 也认），上一版附件里没有的源码各一行
+    `up`（组件、文件名、许可文件：`stage.sh` 放进 `upstream/<组件>/` 与 `LICENSES/<组件>/`，`check.sh` 逐字节核对）或 `git-src`（Git 快照），Rust 程序一行 `cargo`
+    （名字、提交、`Cargo.lock` 的路径；`wheels/<名字>.crates.txt` 是构建输出的链接清单），包里没有许可文件的 crate 要有 `crate-licence` 行（从它仓库里
+    `.cargo_vcs_info.json` 所记的那个提交取的许可文件与 sha256，放在 `dl/<crate>-<版本>/`；没点名的照旧让 `stage.sh` 失败）；`THIRD-PARTY.md.in` 加“文件”“组件”“构建记录”的行
+    （`check.sh` 也核对“组件”里写的每个 `upstream/` 路径与 sha256 在源码附件里）。
+- 现在的内容是叠在 v0.8.0 上、对准当前默认程序包 `w10/apps-sc3d-frame.tgz` 的第一段预演状态（版本号是 `release.sh` 的参数，脚本与模板里不写）：在 v0.8.0 的 `stage/` 与它旁边的 `archive/` 上
+  （`RELEASE_PREV_VERSION` 默认 0.8.0，`RELEASE_PREV` 给 `w55-rel080/out-1/stage`；上一版 `omit` 行略去的源码仍在它的 `archive/`，`stage.sh` 硬链接进来再按 `omit` 行移进这一版的 `archive/`）。
+  相对 `apps-sc2b.tgz`（144 个文件），`apps-sc3d-frame.tgz`（142 个文件）移除独立的 `wordcraft-cli.wasm`、`gridcraft-cli.wasm`，换下 14 个文件（`apps-sc2d-onebin` 的 `wordcraft.wasm`、`apps-sc3a-spawn`
+  在 `sc3` 上去 Asyncify 重编的 11 个程序、`apps-sc3d-frame` 的 `gridcraft.wasm` 与 `gridcraft.desktop`），加上回归生成的 `node.jsexe`、`node-amaro.js` 合计 144 个文件。
+  `components.tsv` 与三个模板已改到：`05a16fb`（合一的 `wordcraft.wasm` 与 `build-dbus.sh` 的 `pin` 行）、`98f684d`（`sc3` 上重编的 11 个程序的 13 条 `pin` 行与 `cargo wl-paste`）、
+  `560dd10`（合一且一律由盒子画框的 `gridcraft.wasm` 与 `build-dbus.sh` 的 `pin` 行）；去掉 `wordcraft-cli`、`gridcraft-cli` 的 `cargo` 与 `omit crates` 行。
+  `stage.sh` 去掉 `@WORDCRAFT_CLI_COMMIT@`、`@GRIDCRAFT_CLI_COMMIT@` 与已过时的 0.6.0→0.7.0 图标清理，`PATCHES_COMMIT=560dd10`（含 4 个新补丁与改过的 `wali-musl-posix-spawn-fork.patch`，共 94 个），
+  `DROPPED` 去掉 v0.8.0 的三棵整树归档（`h5box-366d3dc`、`h5box-85545e2`、`h5box-d005a88`）与四份旧的办公程序 crate 清单；`lib.sh` 新增 `rustprogs` 统一算出当前 Rust 程序集合，
+  `stage.sh` 经 `keep_progs` 剔除不在集合中的旧程序列值，并自动清掉因此孤立的 `rust/crates/*.crate`（记入 `skip.list`）与 `LICENSES/rust-crates/*/`。
+  `NODE_COMMIT=560dd10`、`NODE_SHA256=4ac07f1c…`（8,298,004 字节）：v0.8.0（`366d3dc`）之后主干尚未跑过 `full` 回归，最近改到 `NODE_INPUTS`（`scripts/regress-node.ts`）的是
+  `84a48602`，`560dd10`（[testing.md](testing.md) 门槛表 `560dd10` 一行，用 `apps-sc3d-frame.tgz`，六道全过）之后的提交均未改 `NODE_INPUTS`，缓存键同为 `103b9acff33a0d0f`，
+  `node-amaro.js`、`npm.tar.gz` 与 v0.8.0 逐字节相同；发版回归后再按“发版当天要人工做的”重钉。`check.sh` 共用 `lib.sh` 的 `rustprogs` 并补了四类通用检查：
+  （1）反向核对 `THIRD-PARTY.md` 的“文件”表不含已从 `apps/` 移除的文件；（2）核对两份 `crates.tsv`、`components.tsv` 的 `omit crates` 与 `rust/*.crates.txt` 不残留已移除的 Rust 程序；
+  （3）反向核对两份 `crates.tsv` 的 crate 集合一致，且每个 `rust/crates/*.crate` 与 `LICENSES/rust-crates/*/` 都在 `crates.tsv` 里有行；
+  （4）核对 `THIRD-PARTY.md` 的“组件”表补丁列提到的每个 `.patch` 名字或通配都在 `patches/` 里找得到文件。
+  已发版本所用脚本与目录：v0.8.0 由 `918ea52`（`w55-rel080/out-1`，2026-12-01，两遍逐字节相同），v0.7.0 由 `c59c531`（`w50-rel070/out-1`，2026-11-29，两遍逐字节相同），
+  v0.6.0 由 `099a60e`（`w48-rel060/out-1`，2026-11-27，两遍逐字节相同），v0.5.0 由 `ab224a2`、v0.4.0 由 `0b24a77`（两遍逐字节相同）、v0.3.0 由 `ebf2525`（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
 - **v0.8.0 的两个附件**由 918ea52 的这几个脚本出（标签打在它之后只动文档的提交上），在工作站 `w55-rel080/out-1`（日期 2026-12-01，UTC；`run.sh` 照 0.7.0 的：`RELEASE_PREV` 是 `w50-rel070/out-1/stage`，
   程序包 `w10/apps-sc2b.tgz`，输入 `w55-rel080/inputs`——从预演的那一份来，`h5box-034b91a` 换成 `h5box-366d3dc`，`node/` 三件与发版回归缓存里的逐字节相同）：出两遍，189 与 182 秒，`check.sh` 没有 `FAIL`
   （126 行 `ok`），两个附件、`SHA256SUMS` 与 `archive/SHA256SUMS` 逐字节相同，第二遍的输出删了。程序包附件 180,800,744 字节（sha256 `8d04219e62e1fed549b75504b7acde1c59b86b8122fd74c8c2cbb34b54b35979`，
@@ -1016,69 +1016,33 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   发布：12-01 18:05（东八），标签 v0.8.0 在 10ce817（918ea52 之后只多一个文档提交，程序包没有再出）；GitHub 上三个附件（dist 发布件 3,993,187 字节、程序包、`SHA256SUMS` 5,836 字节）的字节数与摘要同本机的一致，
   正文与 `record/release-notes-0.8.0.md` 逐字节相同（经过写在 `record/release.txt` 末尾）。发布后 `w55-rel080/` 只留 `dist/`、`inputs/`、`out-1/`、`record/`（`run.sh` 与 release 的 `SHA256SUMS` 收进了 `record/`；
   照 README 核对用的树、脚本那棵树的归档与上传用的副本删了）。
-- **下一个版本开始准备时先改**（脚本现在停在出 v0.8.0 的状态）：`stage.sh`、`check.sh` 里 `RELEASE_PREV_VERSION` 的默认值与 `release.sh` 头上的说明改成 0.8.0，`RELEASE_PREV` 给 `w55-rel080/out-1/stage`
-  （它旁边的 `archive/` 一起用，都只读，同一个文件系统）；`stage.sh` 的 `DROPPED` 重列：现在列的四个是 v0.7.0 附件里的，下一版要去掉的至少是 v0.8.0 的 node 那棵树 `./h5box/h5box-366d3dc.tar.gz`
-  （发版回归重编 `node.jsexe` 后由 `NODE_COMMIT` 加新的），再重编办公程序时加它们旧的那棵树与换了的 crate 清单；输入从 `w55-rel080/inputs` 起，照上面 `RELEASE_INPUTS` 一条增减。
-  这一条是照 `stage.sh` 里各变量上面的说明与这一版的做法写的，叠在 0.8.0 上还没有预演过：改完先照下面几条预演一遍。
-- 预演 0.8.0（定版之前；输出 `w53-r-release/out-3` 发版后删了，脚本、日志与统计还在那个目录），程序包换成 `apps-sc2b.tgz` 之后（工作站 `w53-r-release/` 接着上一条做，12-01 东八上午，日期参数仍取 UTC 日期 2026-11-30，版本号 0.8.0 只作标记；`RELEASE_PREV` 是 `w50-rel070/out-1/stage`，
-  程序包 `w10/apps-sc2b.tgz`，sha256 `020d34b0…`）：输入在上一轮的 `inputs/` 上补：`h5box-src/` 加 `toolchain-85545e2`、`toolchain-5f9bdc8`、`h5box-85545e2`、`h5box-034b91a`（都是 `git archive`；
-  `h5box-5f9bdc8` 不再有人读），`node/` 三件换成 034b91a 那一轮回归用的缓存里的（`node.jsexe` 的 sha256 对 `21d276cd…`，`npm.tar.gz` 与 0.7.0 的及 `apps-sc2b.tgz` 里的逐字节相同，`node-amaro.js` 与 0.7.0 的相同），
-  `wheels/wordcraft.crates.txt` 就是 `w54-f-latex/out/wordcraft/crates.txt`（与上一轮用的逐字节相同），`wheels/wordcraft-cli.crates.txt` 不换（见上）。先按 `NODE_COMMIT=5f9bdc8` 出过两遍，三步过、
-  两遍逐字节相同；034b91a 的回归过后改成 034b91a 再出两遍（下面的数字是这两遍的）：三步一次过（stage 36、finalize 24、check 118 s），没有 `FAIL`，两个附件、`SHA256SUMS` 与 `archive/` 的每个文件两遍逐字节相同。
-  `apps/` 146 个文件：`apps-sc2b.tgz` 的 144 个逐字节相同，加回归的 `node.jsexe` 与 `node-amaro.js`。程序包附件 180,799,244 字节（sha256 `2a4f4373…`，1,678 个文件成员），
-  源码附件 1,219,348,480 字节（sha256 `6777e160…`，778 个文件成员），`archive/` 175 个文件加 `SHA256SUMS`，`SHA256SUMS` 与 0.7.0 的逐字节相同。
-  相对上一轮预演（`apps-sc2a.tgz`，已删）：程序包附件没有新增、去掉的文件，变了 6 个（`apps/` 4 个：`node-native.wasmlib`、`node.jsexe`、`wordcraft.wasm`、`wordcraft-cli.wasm`；`README.md`、`THIRD-PARTY.md`）；
-  源码附件新增 6 个（`h5box/` 4 个：`h5box-034b91a`、`h5box-85545e2`、`toolchain-5f9bdc8`、`toolchain-85545e2`；`patches/` 2 个：`craft-latex-written-by`、`mbedtls-small-factors-trial-division`），变了 1 个（`README.md`）。
-  相对 0.7.0 的附件：程序包新增 2 个（`LICENSES/`），变了 17 个（`apps/` 13、`LICENSES/` 2、`README.md`、`THIRD-PARTY.md`）；源码附件新增 15 个（`h5box/` 7、`patches/` 6、`rust/` 1、`upstream/` 1），去掉 2 个（`h5box/` 两棵树），变了 8 个
-  （`README.md`、`patches/` 3、`rust/` 4）。预演前后 `w50-rel070/` 的文件名与大小（2,746 个）的摘要与 `out-1` 两个附件的 sha256 都没有变。`check.sh` 没有新加检查：这一版的新情形（原生库钉的五个源码包、
-  WordCraft 命令行版与桌面版同一个提交）已被现有的 `pin`、`cargo` 检查覆盖；预演中没有要改检查才能过的 `FAIL`。
-- 预演 0.8.0（定版之前，头一轮；工作站 `w53-r-release/`，12-01 02:06–02:25 东八（日期参数取当时的 UTC 日期 2026-11-30），版本号 0.8.0 只作标记；
-  `RELEASE_PREV` 是 `w50-rel070/out-1/stage`，程序包 `w10/apps-sc2a.tgz`）：输入新备的只有 `toolchain-fb83b04`、`toolchain-d005a88`、`h5box-d005a88`（`git archive` 的 d005a88d 整棵树）、
-  `dl/dbus-1.14.10.tar.xz`、`dl/rfd-0.17.2.crate`（sha256 对 `Cargo.lock`）、办公程序构建里写的两份 `wordcraft.crates.txt`、`gridcraft.crates.txt` 与回归缓存里的 `node/` 三件，其余从 `w50-rel070/inputs` 复制
-  （`pollster-0.4.0.crate` 上一版已有，用不着）。第一遍 `check.sh` 报 3 条 `FAIL`：fb83b04 的 `build-foot.sh` 不再自己钉 freetype、expat、fontconfig 的 sha256（挪进了 `font-libs.sh`），
-  `components.tsv` 里那一行拆成 `build-foot.sh` 与 `font-libs.sh` 两行，之后一次过：stage 35、finalize 24、check 116 s，`release.sh` 整个跑 176 s；同样的输入与日期出两遍，两个附件逐字节相同。
-  审查时改了两个模板里几处说法（预处理工具那一条、构建记录里的几行），02:32–02:38 用定稿的脚本又出两遍：都过（各 178 s，没有 `FAIL`）、两个附件与 `SHA256SUMS` 逐字节相同；
-  下面的字节数与摘要是定稿这两遍的（输出当时留在 `w53-r-release/out-2`，下一轮预演之后删了）。
-  `apps/` 146 个文件（`apps-sc2a.tgz` 的 144 个逐字节相同，加回归构建的 `node.jsexe` 与 `node-amaro.js`；后者与 0.7.0 的是同一份），程序包附件 180,701,539 字节（sha256 `65169e02…`，1,678 个文件成员），
-  源码附件 1,199,534,080 字节（sha256 `d3021830…`，772 个文件成员），`archive/` 175 个文件加 `SHA256SUMS`，与 0.7.0 的 `archive/SHA256SUMS` 逐字节相同。
-  相对 0.7.0 的附件：程序包新增 2 个文件（`LICENSES/dbus/COPYING`、`LICENSES/rust-crates/rfd-0.17.2/LICENSE`），没有去掉的，变了 15 个（`apps/` 11 个：`node.jsexe` 与换了的 10 个；`LICENSES/` 2 个清单；
-  `README.md`、`THIRD-PARTY.md`）；源码附件新增 9 个（`h5box/` 3 个：`h5box-d005a88`、`toolchain-fb83b04`、`toolchain-d005a88`；`patches/` 4 个：`craft-theme-default-name`、`rfd-0.17-no-zenity`、
-  `wali-musl-pidfd-preadv2`、`zbus-5.19-no-spawn`；`rust/crates/rfd-0.17.2.crate`；`upstream/dbus/dbus-1.14.10.tar.xz`），去掉 2 个（`h5box-d40ff8a`、`h5box-cfe29cd`），变了 8 个
-  （`README.md`；`patches/` 3 个；`rust/` 4 个：两份 `crates.tsv`/`git-crates.tsv` 的清单与两个办公程序的 `crates.txt`）。预演前后 `w50-rel070/` 的文件名与大小（2,746 个）的摘要与 `out-1` 两个附件的 sha256 都没有变
-  （出的东西与它硬链接，链接数会多，内容不变）。`check.sh` 没有新加检查：这一版的新情形（libdbus 的许可文件与源码、`rfd` 的许可、`font-libs.sh` 的钉）已被现有的 `up`、`pin`、`crate` 检查拦住，
-  第一遍的 3 条 `FAIL` 就是 `pin` 检查拦下的。
-- 预演 0.7.0（工作站 `w50-rel070/`，2026-11-29，21e859c 的脚本，只在工作站那份上把 `NODE_*` 临时指向 1d723b2 那轮回归缓存的 `node.jsexe`；
-  `RELEASE_PREV` 是 `w48-rel060/out-1/stage`，程序包 `apps-sc1j.tgz`）：输入只需新的 `toolchain-c65221e`、`toolchain-cfe29cd`、`h5box-cfe29cd`、
-  node 那棵树与 `node/` 三件，其余照 v0.6.0 的输入（`dl/` 只要 llvm 源码包与 `crate-licence` 的许可文件；新编的 WordCraft、GridCraft 清单与
-  v0.6.0 的两份合起来是同一组 crate）。三步一次过：stage 51、finalize 28、check 148 s；`apps/` 146 个文件（`apps-sc1j.tgz` 的 144 个逐字节相同），
-  程序包附件 179,895,574 字节，源码附件 1,205,022,720 字节，`archive/` 175 个文件，出两遍逐字节相同；`w48-rel060/` 的附件与 `stage/` 预演后照旧。
-- 预演（工作站 `w48-rel-dry-1/`，2026-11-28，版本号 0.6.0 只作标记；`RELEASE_PREV` 是 v0.5.0 的 `stage/`，程序包 `apps-sc1g.tgz`，`node/` 取
-  9a55f01 那轮回归缓存的三个文件）：按 v0.5.0 时的脚本，`stage.sh` 先停在上一版 `archive/` 里的源码（numpy 等）、再停在 GridCraft 的
-  `Cargo.lock`（取依赖前的补丁加的 craft-browse、craft-dialogs），`check.sh` 查出源码附件 `README.md` 仍指 8cf1947、5a0deae、6ea9ca7 的工具链，
-  另有 bash 4ea7cdc 重编与 `node-amaro.js` 没写进文档：都已改。改后三步 67、24、124 s；程序包附件 179,844,985 字节、`apps/` 146 个文件
-  （= `apps-sc1g.tgz` 的 144 个逐字节相同，加回归构建的 `node.jsexe`、`node-amaro.js`），源码附件 1,244,733,440 字节，`archive/` 165 个文件。
-  输入里缺 7 份 crate 清单（`wgpu-rs-triangle-webgpu`、`-both`、`wgpu-rs-compute`、`wl-copy`、`wl-paste`、`wordcraft`、`wordcraft-cli`，在 WordCraft
-  与 wgpu、剪贴板那几批的构建输出里）与上面四个原来的 Git 归档：预演去掉了这 7 行 `cargo`，`check.sh` 余下 16 条 FAIL 都出在这两件上。
-- 试做（工作站，2026-11-24，按当时 `tools/release` 的脚本与文档；`RELEASE_PREV` 是 v0.4.0 的 `stage/`，程序包 `apps-dk1b.tgz`，`node.jsexe` 仍取
-  v0.4.0 用的那份，版本号只作标记）：三步都过（59 s），只出了一遍。程序包附件 114,578,993 字节，889 个文件（`apps/` 115 个）：680 个是 v0.4.0 那份的
-  硬链接，209 个是新的（`apps/` 40 个、`LICENSES/` 166 个、三个文档）；源码附件 1,102,172,160 字节，515 个文件：389 个硬链接，126 个新的（`upstream/`
-  25 个：图形界面的程序的源码包、Khronos 的九个头文件、`webgpu.h` 与它的 `LICENSE`、Noto 的发布附件；78 个 crate；13 个 `toolchain-<提交>.tar.gz`；
-  新的 6 个补丁；`wgpu-rs-triangle.crates.txt` 与 `crates.tsv`；`README.md`、`SHA256SUMS`），去掉 `toolchain-3582087.tar.gz`。新的源码按脚本钉的地址取、
-  sha256 都对上（Wayland 与 mesa-demos 从工作站下载太慢，换一台机器从同样的地址取）；profiling 的两个许可文件从它的仓库在 `.cargo_vcs_info.json`
-  所记的提交上取。新加的几项检查各用一个故意弄坏的输入看它失败过：`up` 行的许可文件、`cargo` 行的 crate、“组件”写的 sha256（`check.sh`），
-  一个没点名又没有许可文件的 crate（`stage.sh` 停在“bit-set-0.10.0.crate has no licence file”）。
-- 试做（工作站，2026-11-21；`RELEASE_PREV` 是 v0.3.0 的 `stage/`，程序包 `apps-d7.tgz`（76 个文件，23 个 wheel），`node.jsexe` 取 1491cc7 那轮整套
-  回归生成的）：三步都过（56–59 s）。程序包附件 98,992,937 字节，686 个文件（`apps/` 77 个）：420 个是 v0.3.0 那份的硬链接，266 个是新的（`apps/`
-  30 个、`LICENSES/` 233 个、三个文档）；源码附件 833,515,520 字节，393 个文件：253 个硬链接，140 个新的（`upstream/` 38 个：37 个 wheel 的源码包与发布的
-  wheel、bzip2；75 个 crate；五个 `toolchain-<提交>.tar.gz` 与 `h5box-1491cc7.tar.gz`；变了的 15 个补丁；三份 crate 清单与 `crates.tsv`；`README.md`、
-  `SHA256SUMS`），去掉两个。同样的输入与日期做两遍，两个附件逐字节相同。`check.sh` 的每项检查先用一个故意弄坏的输入看它失败：删掉一个 wheel 的行
-  （numpy 的、matplotlib 的）；删掉一个组件的 `LICENSES/`、改一个许可文件；删掉、换掉钉的源码包（freetype、bzip2、qhull），删掉一个 crate；
-  `wheels/SHA256SUMS` 改一位、多放一个 wheel；纯 Python 的 wheel 换成别的包。换成加了 `.pyc` 的那份时通过（matplotlib 的行与 qhull 两种在 apps-d7 的试做上，别的在之前 apps-d7l 的上）。
-- 发版（2026-11-21，0b24a77 的脚本，`node.jsexe` 取 6aa95a0 那轮发版回归生成的，与试做的那份逐字节相同）：程序包附件 98,993,277 字节
-  （sha256 `54fc4457…e9eeb57b`，686 个文件），源码附件 833,576,960 字节（sha256 `a8977ea9…22b0681b`，393 个文件），做两遍逐字节相同。头两次出的
-  没用：三个文档里 `node.jsexe` 那棵树的提交是手写的，还停在试做与上一版的（`h5box-1491cc7`、构建记录的 1eb313c），源码附件里却是
-  `h5box-6aa95a0`，原来的 `check.sh` 拦不住。现在这个提交由 `stage.sh` 按 `NODE_COMMIT` 填（`@NODE_COMMIT@`），`check.sh` 核对文档提到的
-  `h5box/` 源码包与构建记录每行打头的提交在源码附件里都有（两条检查各用上一次出的附件看它失败过）。
+- **第二段（演示、PDF 合入后）要做的**（第一段已在 0.8.0 上完成预演；以下为“演示”DeckCraft 与“PDF”PdfCraft 合入主干、合并后的程序包定下来之后要做的事）：
+  1. `components.tsv` 加这两个程序的 `cargo`、`git-src`（storytold 分叉的 Git 快照走 `git-src`，不走 `up`）、`pin`、`crate-licence` 行与必要的 `omit` 行；注意“演示”带的 Symphonia 为 **MPL-2.0**，不能略去，必须留进源码附件并在 `LICENSES/` 附上其许可原文。
+  2. `stage.sh` 照 WordCraft、GridCraft 的做法为每个新办公程序加一套：`*_COMMIT` 变量、整树归档 `h5box-$c.tar.gz` 循环与模板 `@*_COMMIT@` 占位符替换，更新 `PATCHES_COMMIT` 到含最新补丁的提交，若有旧树或旧清单被替换同步更新 `DROPPED`。
+  3. `check.sh` 照 WordCraft、GridCraft 的专项检查补齐新程序的核对：桌面条目、h5box SVG 图标、补丁、`check-upstream-icons.py` 窗口图标检查，以及 `desktop.mjs` 名单。
+  4. `THIRD-PARTY.md.in`、`README-src.md.in`、`README-bin.md.in` 补上“演示”“PDF”的文件、组件、许可、构建记录与重编说明。
+  5. `w72-rel-prep/inputs/` 补入新的 `h5box-src/` 归档、`wheels/<程序>.crates.txt` 与 `dl/` 中新增的上游 Git 快照和 crate；`RELEASE_APPS` 换成合并后的程序包，再照同一日期预演两遍，确认两遍逐字节相同、`check.sh` 零 `FAIL`、`w55-rel080/` 不变。
+  6. 在 `w72-rel-prep/record/release-notes-draft.md` 补上 WASI 直接运行、串口、“演示”、“PDF”四件及最终程序包变更；定版跑完 `full` 回归后再按“发版当天要人工做的”重钉 `NODE_COMMIT`、`NODE_SHA256` 与 `inputs/{node,h5box-src}`。
+- **预演 0.9.0（第一段，叠在 0.8.0 上，程序包 `apps-sc3d-frame.tgz`）**：工作站 `w72-rel-prep/`，2026-12-06 08:23–08:30 东八复审修正后重出（日期参数取当时的 UTC 日期 `2026-12-06`，版本号 `0.9.0`；
+  `RELEASE_PREV` 是 `w55-rel080/out-1/stage`，程序包 `w10/apps-sc3d-frame.tgz`，sha256 `29644fec…510d35e`）。输入由 `w55-rel080/inputs` 整份复制后增减：`node/` 换为回归缓存 `7cbb94c58c9656e9-103b9acff33a0d0f`
+  的三件（`node.jsexe` `4ac07f1c…`，`node-amaro.js` 与 `npm.tar.gz` 同 0.8.0），`h5box-src/` 去掉 `h5box-{366d3dc,85545e2,d005a88}.tar.gz` 并新增 `git archive` 的 `toolchain-{05a16fb,98f684d,560dd10}.tar.gz`
+  与 `h5box-{05a16fb,560dd10}.tar.gz`，`wheels/` 去掉 `{wordcraft,gridcraft}-cli.crates.txt` 并换成 `w59-onebin`/`w70-gridcraft-frame` 构建输出的 `wordcraft.crates.txt`（476 行）、`gridcraft.crates.txt`（385 行）。
+  出两遍：第一遍 173 s（stage 35、finalize 20、check 118 s）、第二遍 166 s（stage 34、finalize 18、check 114 s），`check.sh` 均 0 条 `FAIL`（146 行 `ok`），两个附件、`SHA256SUMS`、`archive/SHA256SUMS` 与
+  `archive/` 全部 175 个文件两遍逐字节相同（`archive/SHA256SUMS` 与 0.8.0 的也逐字节相同）；第二遍的输出与首轮旧输出已删，留 `out-1/` 与 `record/`。
+  程序包附件 `h5box-apps-0.9.0.tar.gz` 165,255,190 字节（sha256 `6ed1cc781167ba34bdd37cbbe4f2397e0c5a488894afaa832790a7cca890952a`，1,676 个文件成员；`apps/` 144 个文件：`apps-sc3d-frame.tgz` 的 142 个逐字节相同，
+  加回归的 `node.jsexe` 与 `node-amaro.js`，`npm.tar.gz` 三处相同）；源码附件 `h5box-apps-0.9.0-source.tar` 1,212,928,000 字节（sha256 `9187f6dbf6125973b018360a09d2fcba2eeef84726e421ad7af04ace89a05e6a`，
+  782 个文件成员）；`archive/` 175 个文件加 `SHA256SUMS`。相对第一段首轮（UTC `2026-12-05`，170 / 217 s）的成员清单，程序包 1,676 个成员中仅 `THIRD-PARTY.md` 与随其更新的 `SHA256SUMS` 变化，源码附件全部 782 个成员与 `archive/` 175 个文件均零变化。
+  相对 0.8.0 的附件：程序包新增 0 个、去掉 2 个（`apps/wordcraft-cli.wasm`、`apps/gridcraft-cli.wasm`）、变了 19 个（`apps/` 15 个：`node.jsexe` 与换下的 14 个；`LICENSES/rust-crates/{crates,git-crates}.tsv` 2 个；
+  `README.md`、`THIRD-PARTY.md`）；源码附件新增 9 个（`h5box/` 5 个：`h5box-{05a16fb,560dd10}`、`toolchain-{05a16fb,98f684d,560dd10}`；`patches/` 4 个：`gridcraft-box-frame`、`gridcraft-one-program`、`rust-std-wali-spawn`、
+  `wordcraft-one-program`）、去掉 5 个（`h5box/` 3 棵旧树、`rust/{wordcraft,gridcraft}-cli.crates.txt` 2 个）、变了 6 个（`README.md`、`patches/wali-musl-posix-spawn-fork.patch`、`rust/crates/crates.tsv`、`rust/git-crates.tsv`、
+  `rust/{wordcraft,gridcraft}.crates.txt`）。预演前后 `w55-rel080/` 的 2,763 个文件名与大小摘要（`c99e5413…`）及两个 0.8.0 附件的 sha256 均未变。
+  `check.sh` 新增的各项检查（含反向 crate 检查）在改坏的临时副本上均触发对应 `FAIL` 并退出非零（细节见 `docs/tasks/release-prep.report.md`）。
+- 预演 0.8.0（已发，工作站 `w53-r-release/`，2026-12-01，叠在 0.7.0 上）：先后用 `apps-sc2a.tgz` 与 `apps-sc2b.tgz` 各预演两遍（176–178 s），第一轮 `pin` 检查拦下 `build-foot.sh` 拆出 `font-libs.sh` 后的 3 处缺漏，
+  补齐后两轮均零 `FAIL`、两遍逐字节相同（`apps-sc2b` 预演程序包 180,799,244 B、源码 1,219,348,480 B，`w50-rel070/` 不变）。
+- 预演 0.7.0（已发，工作站 `w50-rel070/`，2026-11-29，叠在 0.6.0 上，程序包 `apps-sc1j.tgz`）：三步一次过（227 s），程序包 179,895,574 B、源码 1,205,022,720 B、`archive/` 175 个文件，两遍逐字节相同。
+- 预演 0.6.0（已发，工作站 `w48-rel-dry-1/`，2026-11-28，叠在 0.5.0 上，程序包 `apps-sc1g.tgz`）：补齐 `archive/` 沿用、GridCraft `Cargo.lock` 与文档提交引用后三步 215 s 过，程序包 179,844,985 B、源码 1,244,733,440 B。
+- 试做 0.5.0（已发，工作站，2026-11-24，叠在 0.4.0 上，程序包 `apps-dk1b.tgz`）：三步 59 s 过（只出了一遍），程序包 114,578,993 B（`apps/` 115 个）、源码 1,102,172,160 B，新加的 `up`/`cargo`/sha256 检查均经负例验证。
+- 试做与发版 0.4.0（已发，工作站，2026-11-21，叠在 0.3.0 上，程序包 `apps-d7.tgz`）：试做 56–59 s、两遍逐字节相同（程序包 98,992,937 B、源码 833,515,520 B）；发版后新增 `@NODE_COMMIT@` 替换与文档 `h5box/`／构建记录提交核对。
 - **源码附件只略去只进宽松许可程序的组件的源码**（项目所有者 2026-11-21 定、2026-11-24 定范围；v0.4.0 及以前的附件不动）——
   `tools/release` 做了，下一个带程序包的版本起用。
   - 做法：`components.tsv` 的 `omit upstream <组件>`（`upstream/<组件>/` 整个目录，上一版沿用的也算）与 `omit crates <程序>`（只被这些程序链接的
@@ -1132,7 +1096,7 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
 - 发版当天要人工做的：
   1. 发版的树跑完整套回归（`npm run regress -- full`，程序包就是 `RELEASE_APPS` 那份）之后，把它生成的 `node.jsexe`、`node-amaro.js`、`npm.tar.gz`（`regress:docker`
      缓存的 `programs/<键>/`）放进 `node/`；`stage.sh` 的 `NODE_COMMIT` 改成那棵树的提交、`NODE_SHA256` 改成那份 `node.jsexe` 的 sha256，
-     `h5box-src/` 放那棵树的 `h5box-<提交>.tar.gz`；`tools/toolchain` 在 `PATCHES_COMMIT`（现在 5f9bdc8）之后又改过补丁的话，改成最后编进程序包的那个提交。
+     `h5box-src/` 放那棵树的 `h5box-<提交>.tar.gz`；`tools/toolchain` 在 `PATCHES_COMMIT`（现在 560dd10）之后又改过补丁的话，改成最后编进程序包的那个提交。
   2. `RELEASE_APPS` 换成发版回归所用的程序包；它与试做的那份比多了、换了 wheel 或程序时，照上一条改 `components.tsv`、三个文档与输入。
   3. 定日期：`release.sh` 的第二个参数给发版当天（UTC），它是两个附件里每个成员的时间；同样的输入与日期再出一遍，两个附件逐字节相同。
   4. `check.sh` 打出 `CHECK-DONE`（它要 `RELEASE_PREV`：上一版源码附件的每个文件不在这一版里就要在 `archive/`）；release 的 `SHA256SUMS`
