@@ -210,15 +210,16 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
   st.memory = memory;
   st.argv = argv.map(encodeOsBytes);
   // PWD is where a Go program takes its current directory from, without looking (a Linux program checks it):
-  // the program always has one, and one that names another directory than the kernel has is put right.
-  const same = (a: string, b: string): boolean => {
-    const [x, y] = [call(K.fstatat, A.AT_FDCWD, a, 0), call(K.fstatat, A.AT_FDCWD, b, 0)] as unknown as (KStat | number)[];
+  // the program always has one, and one that is not a path from the root to the directory the kernel has is put right.
+  const here = (path: string): boolean => {
+    if (!path.startsWith('/')) return false;
+    const [x, y] = [call(K.fstatat, A.AT_FDCWD, path, 0), call(K.fstatat, A.AT_FDCWD, '.', 0)] as unknown as (KStat | number)[];
     return typeof x !== 'number' && typeof y !== 'number' && x.dev === y.dev && x.ino === y.ino;
   };
   const given = environ.findIndex((e) => e.startsWith('PWD='));
   const env = [...environ];
   if (given < 0) env.push(`PWD=${cwd}`);
-  else if (env[given] !== `PWD=${cwd}` && !same(env[given].slice(4), '.')) env[given] = `PWD=${cwd}`;
+  else if (env[given] !== `PWD=${cwd}` && !here(env[given].slice(4))) env[given] = `PWD=${cwd}`;
   st.env = env.map(encodeOsBytes);
 
   return (name, params, results) => {

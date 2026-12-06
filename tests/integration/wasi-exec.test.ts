@@ -158,10 +158,13 @@ describe('WASI programs run by the kernel', () => {
       return [args.split('\n').slice(0, -1), vars.split('\n').slice(0, -1)];
     };
     // argv[0] is what the caller says, not the file. The environment is the process's, with PWD: Go trusts it for
-    // the current directory, so it is there, and one that names another directory is put right (another way to the same one stays).
+    // the current directory, so it is there, and one that names another directory, or is not a path from the root, is put right
+    // (another way from the root to the same one stays).
     assert.deepEqual(await show(['zero', 'a b', 'é', ''], { A: '1', EMPTY: '' }, '/work'), [['zero', 'a b', 'é', ''], ['A=1', 'EMPTY=', 'PWD=/work']]);
     assert.deepEqual((await show(['x'], { PWD: '/nowhere', B: '2' }, '/work'))[1], ['PWD=/work', 'B=2']);
     assert.deepEqual((await show(['x'], { PWD: '/link' }, '/work'))[1], ['PWD=/link']);
+    assert.deepEqual((await show(['x'], { PWD: '.' }, '/work'))[1], ['PWD=/work']);
+    assert.deepEqual((await show(['x'], { PWD: '../work/' }, '/work'))[1], ['PWD=/work']);
     assert.deepEqual((await sh('cd /work; show.wasm one "two words"')).stdout.split('--\n')[0], 'show.wasm\none\ntwo words\n');
   });
 
