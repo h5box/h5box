@@ -9,7 +9,7 @@
 import { O_RDONLY, X_OK } from '../shared/abi.ts';
 import { utf8Decode } from '../shared/codec.ts';
 import { E, KError } from '../shared/errno.ts';
-import { WASI_MODULES, isWasm, prepareModule, type WasmInfo } from '../wasm/module.ts';
+import { WASI_MODULES, WASI_THREADS_MODULE, isWasm, prepareModule, type WasmInfo } from '../wasm/module.ts';
 // --- signal poll (begin) ---
 import { SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../wasm/module.ts';
 // --- signal poll (end) ---
@@ -129,7 +129,8 @@ async function compileImage(bytes: Uint8Array): Promise<ExecImage> {
       abi = 'wali';
       break;
     }
-    if (WASI_MODULES.includes(imp.module)) abi = 'wasi';
+    // A program may take nothing from preview1 but a thread (wasi-threads): it is a WASI program all the same.
+    if (WASI_MODULES.includes(imp.module) || imp.module === WASI_THREADS_MODULE) abi = 'wasi';
     // The interface before preview1, with other layouts under the same names: not run as what it is not.
     else if (imp.module === 'wasi_unstable') throw new KError(E.NOEXEC, 'a program for wasi_unstable, the interface before WASI preview1: not supported');
   }

@@ -158,6 +158,13 @@ export function installProcessSyscalls(k: Kernel): void {
   };
 
   h[K.thread_spawn] = (task, fn: number, arg: number) => {
+    // A WASI program's thread is a new instance of its module, which writes the module's active data segments
+    // over what the program has made of them since (a toolchain for wasi-threads makes them passive).
+    const image = task.proc.image;
+    if (image?.descriptor.abi === 'wasi' && image.info.hasActiveData) {
+      k.platform.log('warn', `${task.proc.comm}[${task.proc.pid}]: no threads for a WASI module with active data segments`);
+      return -E.OPNOTSUPP;
+    }
     return k.spawnThread(task, fn, arg);
   };
 

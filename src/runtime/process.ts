@@ -19,7 +19,7 @@ import { SIGNAL_POLL_IMPORT, SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../w
 import { Mem } from './mem.ts';
 import { RESTARTABLE, createWaliSyscalls, type WaliHost, type WaliImpl } from './wali/syscalls.ts';
 import { W } from '../shared/wasi.ts';
-import { WASI_MODULES } from '../wasm/module.ts';
+import { WASI_MODULES, WASI_THREADS_MODULE, WASI_THREAD_SPAWN, WASI_THREAD_START } from '../wasm/module.ts';
 import { createWasiImports } from './wasi.ts';
 // --- dynamic loading (begin) ---
 import { DynamicLinker, receiveModules, type DlHost, type ForkDl } from './dl.ts';
@@ -318,6 +318,14 @@ export class ProcessRuntime implements WaliHost {
     for (const imp of image.funcImports) {
       const mod = slot(imp.module);
       let impl: WaliImpl | undefined;
+      // wasi-threads: the new thread is this module again, on this memory, running wasi_thread_start(tid, arg).
+      if (wasi && imp.module === WASI_THREADS_MODULE && imp.name === WASI_THREAD_SPAWN) {
+        impl = (arg) => {
+          if (typeof this.exports[WASI_THREAD_START] === 'function') return this.sys.call(K.thread_spawn, 0, arg >>> 0) as number;
+          this.warnOnce(WASI_THREAD_SPAWN, `${WASI_THREAD_SPAWN} needs the module to export ${WASI_THREAD_START}`);
+          return -E.NOSYS;
+        };
+      }
       if (wasi && WASI_MODULES.includes(imp.module)) {
         const f = wasi(imp.name, imp.params, imp.results);
         if (f) {
@@ -454,6 +462,8 @@ export class ProcessRuntime implements WaliHost {
     const entry = this.entry;
     if (entry.kind === 'start') {
       this.exports._start();
+    } else if (this.image.abi === 'wasi') {
+      this.exports[WASI_THREAD_START](this.tid, entry.arg);
     } else {
       const fn = this.table ? this.table.get(entry.fn) : null;
       if (!fn) fault(`thread entry ${entry.fn} is not a function`);

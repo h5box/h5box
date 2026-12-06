@@ -11,6 +11,7 @@ import { BoxRealtime, CH_NR, Channel, SyscallServer, createDoorbell, hostNow, wa
 import { CodecOverflow, type KValue } from '../shared/codec.ts';
 import { E, KError, errnoName, restarting } from '../shared/errno.ts';
 import { kcallName } from '../shared/kcalls.ts';
+import { WASI_THREADS_MODULE, WASI_THREAD_SPAWN } from '../wasm/module.ts';
 import {
   DEV_CONSOLE,
   DEV_FULL,
@@ -1002,7 +1003,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   /** Whether the image's threads would get a reserve (spawnThread): it imports the call that starts them. */
   private mayReserve(image: ExecImage): boolean {
-    return this.threadReserveBytes > 0 && image.info.imports.some((i) => i.name === THREAD_SPAWN_IMPORT);
+    return this.threadReserveBytes > 0 && image.info.imports.some((i) => i.name === THREAD_SPAWN_IMPORT || (i.module === WASI_THREADS_MODULE && i.name === WASI_THREAD_SPAWN));
   }
 
   /** Hands the memory of an image nobody runs any more back for reuse (not, if asked so, while a worker heap holds it). */

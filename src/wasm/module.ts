@@ -410,6 +410,14 @@ export const SIGNAL_POLL_IMPORT = 'signal_poll';
 // --- signal poll (end) ---
 /** The import modules of WASI preview1: a program that imports from one, and nothing from `wali`, is a WASI program. */
 export const WASI_MODULES = ['wasi_snapshot_preview1'];
+/**
+ * wasi-threads: a WASI program starts a thread with the import `wasi`.`thread-spawn` (its argument; the thread's
+ * id comes back, or a negative number), and each thread is an instance of the module on the same memory that
+ * runs the export wasi_thread_start(tid, argument).
+ */
+export const WASI_THREADS_MODULE = 'wasi';
+export const WASI_THREAD_SPAWN = 'thread-spawn';
+export const WASI_THREAD_START = 'wasi_thread_start';
 const DEFAULT_MAX_PAGES = 32768; // 2 GiB
 
 export interface PreparedModule {
