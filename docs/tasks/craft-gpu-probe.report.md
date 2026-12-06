@@ -1,6 +1,6 @@
 # PhotoCraft / CADCraft / SolidCraft 显卡摸底报告
 
-- 分支：`task/craft-gpu-probe`（基于 `win/main` `009918ab1c28d6491751e6144bf1662aaa05c7fb`）
+- 分支：`task/craft-gpu-probe`（基于 `main` 的 `009918ab1c28d6491751e6144bf1662aaa05c7fb`）
 - 当前进度：**全部完成**（PhotoCraft 0.23.1、CADCraft 0.21.0、SolidCraft 0.57.0 均完成只读清单、盒内编译与四浏览器实测，含 SolidCraft 品牌许可清点与三程序对照建议）。
 - 未改动禁止路径：`src/`、`tests/`、`tools/release/`、`.github/`、`tools/toolchain/rust/craft/`、`tools/toolchain/rust/patches/`、`w10/` 均未改动。
 

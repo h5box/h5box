@@ -33,8 +33,8 @@
   Chrome 里试过“演示”的编辑与放映，没发现问题。Go 的两份只读摸底在 [go-wasm.md](go-wasm.md)、[go-threads.md](go-threads.md)。
   Craft 共用补丁改名 12-07 合入主干（分支 `task/craft-shared-patches` 的 5 个提交统一身份重放；四个程序准备出的源码与“演示”全量构建都与改名前逐字节相同；
   `tools/release/` 照旧写旧名，四个办公程序都从改名后的树重编了再一起改，toolchain-rust.md“给新程序要做的补丁”）；报告 `docs/tasks/craft-shared-patches.report.md`
-  第 4 节是 PhotoCraft、CADCraft 的钉定、补丁适用表与多出的依赖，正式做时并进 toolchain-rust.md 再删报告。还在外面的：PhotoCraft、CADCraft、SolidCraft 的显卡摸底
-  （分支 `task/craft-gpu-probe`，第 2 节“12-06 定了的”）。**串口真设备请用户照 [serial.md](serial.md)“真设备清单”测**（ESP32-S3 已接在用户电脑上）。
+  第 4 节是 PhotoCraft、CADCraft 的钉定、补丁适用表与多出的依赖，正式做时并进 toolchain-rust.md 再删报告。三个程序的显卡摸底 12-07 03:54 交回、审过入库
+  （[craft-gpu.md](craft-gpu.md)）：都没有只能在 Chromium 里用的功能，WebGL 2 上只少一些显卡加速（各有退路），WebKit 都起不来；照第 2 节“12-06 定了的”接着正式做 PhotoCraft。**串口真设备请用户照 [serial.md](serial.md)“真设备清单”测**（ESP32-S3 已接在用户电脑上）。
 - **授权**：工作站的 ssh 授权是按会话给的，接手的会话要请用户重新授权（经用户配的 SSH 连接器申请：给用户授权页的链接，
   批了才能用，一次一天；到期时间记在 `AGENTS.md`“项目记忆”的环境一条）；用户的 Windows 主机（发版用）每次单独授权。
   发 v0.9.0 用的那次主机授权到 12-12 03:27，主机上的临时文件发完就删了。
