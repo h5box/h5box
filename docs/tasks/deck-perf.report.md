@@ -419,7 +419,20 @@
 
 ### 5. 第二轮回归结果
 
-（待本轮 `regress.sh --since win/main` 配合 `apps-sc3e4-deck.tgz` 跑完后补录结果目录与各道数据。）
+- **命令**：`H5BOX_APPS=.../w10/apps-sc3e4-deck.tgz ./regress.sh upload/src-w80-deck-perf2.tar.gz <sha256> --plan-file upload/w80-deck-perf2-plan.json`（基于 `task/deck-perf-2` 提交 `c2aa3cf7` 与 `--since win/main` 计划，经 `with-lock.mjs` 排队，0–15 号核）
+- **结果目录**：`w11-regress/results/w80-deck-perf2-1206-221237/`（总耗时 ~417 s）
+
+| 道 | passed | failed | skipped | 耗时 | 结果 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `typecheck` | 1 | 0 | 0 | 1.3 s | **ok** |
+| `unit`（6 个文件，含 `display-page`、`gpu`、`wasm`、`regress`、`wall-clock`） | 122 | 0 | 0 | 7.3 s | **ok** |
+| `integration`（2 个文件，含新增 `gles-ring.test.ts`） | 6 | 0 | 0 | 3.8 s | **ok** |
+| `e2e:firefox`（46 个步骤文件，含扩展后的 `99-display-deckcraft.mjs`） | 242 | 0 | 92 | 204 s | **ok** |
+| `e2e-noapps:chromium` | 3 | 0 | 27 | 1.2 s | **ok** |
+| `e2e:chromium`（46 个步骤文件，含扩展后的 `99-display-deckcraft.mjs`） | 300 | 1 | 35 | 352 s | FAILED（仅 1 条已知既有失败，见下） |
+| WebKit 26.6（仅记录，`99-display-deckcraft.mjs`） | 4 | 0 | 33 | — | **ok**（无 Worker WebGL 2 分支） |
+
+- **`e2e:chromium` 唯一失败核查**：`99-display-pywebview.mjs`（`pywebview desktop app end-to-end (cross-site frame mode)`: `frame: window closed: timed out`），属 `docs/testing.md` 与 `docs/third-party-programs.md` 记录的已知既有失败（本轮零改动 pywebview 或 frame 逻辑）；其余全部 300 个 Chromium 步骤（含 `99-display-deckcraft.mjs`、`99-display-browser.mjs`、`99-display-webgpu.mjs`）均一次通过。
 
 ### 6. 后续
 

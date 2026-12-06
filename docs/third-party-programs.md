@@ -1044,8 +1044,9 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 | `deckcraft.wasm` | 42,788,803 → 40,670,936 | 16,629,775 → 16,173,930 | 10,950,687 → 10,742,665 | `ccf9afda…` → `361231f3be3fee6a4cb0685f52721cd01e8c2abc0972e674673cd8ade4537de1` |
 
 - **补丁与编法**：同一上游钉定提交（slidecraft `078493b2`），在 `h5box-toolchain-rust:sc3`（16 核，0–15 号核，经 `with-lock.mjs` 排队）上重编，共应用 **7 份工作区补丁**（在 `sc3e2` 的 6 份之上新增 `deckcraft-perf.patch`）、**10 份 vendor 补丁**（`CRAFT_VENDOR_PATCHES` 9 份，新增 `deckcraft-craft-host-pool.patch`，另加 `patch-craft-platform.sh` 应用的 `winit-0.30-no-kwin-blur-0dfcec0e.patch`）与 1 份简中翻译补丁（`deckcraft-i18n-zh-hans.patch`）；均以 `patch --fuzz=0` 验证干净应用。启用 `-C target-feature=+simd128`（需 Chrome 91、Firefox 89、Safari 16.4）、`CRAFT_SKIP_BROWSER_CFG` 关闭 `vello_cpu/multithreading`、`vello_cpu`/`vello_common`/`fearless_simd` `opt-level=3`，并链接修复后的 `tools/toolchain/gles/{ring.c,egl.c}` 换帧背压。全量构建 414 秒；普通目标依赖降至 **454** 个 crate（剥离 `rayon`/`rayon-core`，静态链接的 GPL / LGPL / AGPL 单一许可 crate 仍为 0 个）；`prepare-wasm.mjs`（不加 `-O`）耗时 13.86 秒、峰值 RSS 1,032,924 KB（56,456,967 → 40,670,936 字节，插信号检查 55,132 处循环，**未触发 Asyncify**），171 个导入（169 `wali.*` + 2 `h5box.signal_*`），**0 个 `wali.SYS_fork`**；`check-upstream-icons.py` 核对 18 个上游图标 0 命中并在偏移 `0x200b2a9` 检出 `deckcraft-256.png`（5,250 字节）。
-- **工作站回归**：待本轮 `regress.sh` 完成后补录结果目录与统计。
-- **发版时**：`components.tsv` 里 `deckcraft` 一行的提交指向合入本分支后的提交；既有其他 GL 程序（WordCraft、GridCraft、PdfCraft 等）待后续重编以带上 GLES 换帧背压修复。## 出附件：`tools/release/`
+- **工作站回归**（`regress.sh`，`H5BOX_APPS=../w10/apps-sc3e4-deck.tgz`，基于 `c2aa3cf7` 与 `--since win/main` 计划：`typecheck`、`unit` 6 文件、`integration` 2 文件含 `gles-ring.test.ts`、`e2e:chromium` 46 步文件、`e2e:firefox` 46 步文件、`e2e-noapps:chromium`；结果 `w11-regress/results/w80-deck-perf2-1206-221237/`）：`typecheck` 1/0、`unit` 122/0、`integration` 6/0、`e2e:firefox` 242/0/92、`e2e-noapps:chromium` 3/0/27 全过；`e2e:chromium` 300/1/35，仅败已知的 `99-display-pywebview.mjs`（`cross-site frame mode`，见 [testing.md](testing.md)）；WebKit 26.6 仅记录跑 `99-display-deckcraft.mjs`（4/0/33 通过）。
+- **发版时**：`components.tsv` 里 `deckcraft` 一行的提交指向合入本分支后的提交；既有其他 GL 程序（WordCraft、GridCraft、PdfCraft 等）待后续重编以带上 GLES 换帧背压修复。
+## 出附件：`tools/release/`
 
 程序包以及要在盒内使用的桌面条目、图标、fontconfig 配置和脚本，都从 WSL 检出或提交归档生成。
 在 Windows 上导出时用 `git -c core.autocrlf=false archive`，核对的是提交中的 LF 字节。
