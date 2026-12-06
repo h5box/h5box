@@ -75,7 +75,7 @@ h5box/
 │   ├── frame/        frame 页面（专用源上）：启动内核、加 CSP、注册并回答 Portal 的 SW
 │   ├── display/      显示：合成、仲裁、登记、画师；screen、shell、desktop、webwin、tasks、notepad、files/。内核只经 host.ts
 │   ├── gpu/          GPU Worker：命令环，GLES、EGL→WebGL 2，webgpu.h→WebGPU；C 侧 toolchain/gles/、webgpu/
-│   ├── audio/        声音的页面一侧（→ audio.js、audio.worklet.js）：每条流一个 AudioContext，Worklet 读共享内存里的环
+│   ├── audio/        声音的页面一侧（→ audio.js、audio.worklet.js）；serial/ 串口的驱动与页面入口（→ serial*.js）
 │   ├── lite/         精简 box：LiteBox（→ lite.js）、Worker 的服务（→ lite.worker.js）、目录挂载与符号链接、just-bash 补丁
 │   │                 禁：just-bash 出 Worker 一侧、不走 just-bash/browser；改它不经 just-bash-patch.ts
 │   ├── nodejs/       Node.js 运行时（子项目，有 AGENTS.md）：Node 的 lib 之下的绑定
@@ -179,8 +179,9 @@ flowchart TB
 - `docs/desktop.md`：桌面：程序的登记、图标与启动，桌面模式，网页窗口及安全，文件窗口，回收站与撤销，任务管理器，记事本，
   此电脑与属性，选择框，图标的位置，贴边与显示桌面，键盘归谁，分步与待定项。
 - `docs/browser.md`：盒里的浏览器：页面宿主、冒充 Chromium（CDP 子集）、浏览器应用、pywebview 后端、DIP 隔离。
-- `docs/browser-capabilities.md`：浏览器轻量能力的核实、实测与取舍；已做：指针锁全屏、frame 的 `allow`、存储、声音、输入法、拖入、常亮
+- `docs/browser-capabilities.md`：浏览器轻量能力的核实、实测与取舍；已做：指针锁全屏、frame 的 `allow`、存储、声音、输入法、拖入、常亮、串口
 - `docs/audio.md`：声音（只播放）：`box.audio` 的用法、`/dev/dsp` 与 ioctl 表、采样率与缓冲、手势、frame、数字、要人测、以后。
+- `docs/serial.md`：串口 `/dev/ttyUSB<n>`（Web Serial，按需）：用法与入口、设备与 ioctl、与 Linux 的差别、数字、真设备清单。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
 - `docs/lite.md`：精简 box：何时回退、能做与不能做、给模型的说明、跑在哪里、限制、体积、依赖与许可、以后。
 - `docs/userland.md`：GNU 用户态与按需程序：清单与许可、构建、登记表、与 Debian 的不同、测试。
@@ -193,9 +194,8 @@ flowchart TB
 - `docs/go-wasm.md`：Go 编到 Wasm 的实测（TS 7.1 官方 Wasm 版、`wasip1` 程序、多线程的收益），脚本在 `prototypes/go-wasm/`
 - `docs/go-threads.md`：Go 程序上真多线程要改哪些地方（摸底：两条路线、工作量、最小原型方案）
 - `docs/jspi-threads.md`：把所有线程放进内核线程（每线程一条 JSPI 栈）的调研与原型：做得成、不能取代现有模型；11-29 定不立项。
-- `docs/portal-chooser.md`：会话总线与 FileChooser portal 的调研（客户要什么、协议子集、分步）；②a、②b 已做，现状以
-  display.md“会话总线与 portal”、desktop.md“选择框”为准；③ 办公程序走 portal 也做了（11-30），
-  做法见 toolchain-rust.md“选择框经 portal”。
+- `docs/portal-chooser.md`：会话总线与 FileChooser portal 的调研；②a、②b、③（办公程序，11-30）已做，现状以
+  display.md“会话总线与 portal”、desktop.md“选择框”、toolchain-rust.md“选择框经 portal”为准。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。
 - 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`、`tools/toolchain/rust/`。

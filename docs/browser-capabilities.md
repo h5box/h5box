@@ -2,7 +2,7 @@
 
 > 状态：调研（2026-11-22）；第一批已做（2026-11-23）：G 的指针锁与全屏、F 的全屏键盘锁、B 的 `box.persistStorage()`、frame 的
 > `FrameOptions.allow`（见各节与 [display.md](display.md)“指针锁、全屏与键盘锁”）；第二批已做（2026-11-23）：D 的输入法与按需的 CJK 字体层
-> （[display.md](display.md)“输入法”、[images.md](images.md)“字体”）。外部调研报告（2026-11-22，A–L 十二项加开放题 M）看不到本仓库、也没在真浏览器上跑过；
+> （[display.md](display.md)“输入法”、[images.md](images.md)“字体”）。K 的串口已做（2026-12-06，[serial.md](serial.md)）。外部调研报告（2026-11-22，A–L 十二项加开放题 M）看不到本仓库、也没在真浏览器上跑过；
 > 这里是逐条对照代码、一手来源与实测之后的结论。“核实”指看过来源或跑出了数，“推断”指没验证的判断，“未核实”指查不到或测不了。
 > 版本基准：当前稳定版 Chrome 158、Firefox 160、Safari 27.2（MDN browser-compat-data 8.1.10，2026-11-19；下称 BCD）。
 > 实测用的是 Playwright 1.63 带的 Chromium 153（无头时是 headless shell，不是完整浏览器）、Firefox 155、Linux 的 WebKit 26.6，
@@ -12,7 +12,7 @@
 
 “覆盖”写 BCD 的桌面起始版本（C Chrome、F Firefox、S Safari），“—”是不支持。“frame”指 `boot({ frame })` 的 iframe，默认只有
 `sandbox="allow-scripts allow-same-origin allow-downloads"`（下载 11-27 起）、`allow="cross-origin-isolated"`（`src/api/frame.ts`）；嵌入方用 `FrameOptions.allow` 加
-`pointer-lock`（进 sandbox）、`fullscreen`、`screen-wake-lock`、`autoplay`、`clipboard-write`（进 allow），2026-11-23 起。
+`pointer-lock`（进 sandbox）、`fullscreen`、`screen-wake-lock`、`autoplay`、`clipboard-write`（进 allow），2026-11-23 起；`serial`（进 allow）12-06 起。
 
 | 项 | 结论 | 一句理由 | 覆盖 | 权限、frame 要的 | 改哪里 | 量级 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -26,7 +26,7 @@
 | H 拖放与剪贴板 | 已做：拖入（文件、文件夹、文字）与图片粘贴；拖出、图片写进系统剪贴板不做 | `drop` 与 `paste` 事件不要权限（frame 里照常，实测）；拖出没有跨浏览器的路 | `webkitGetAsEntry` 三家；`ClipboardItem` C76 F127 S13.1 | 无（拖入、粘贴都不要新的 `allow`） | 合成器 `display/dnd.ts`、`clipboard.ts`，页面 `display/page-drop.ts`，只读 Blob 挂载；`sdl3-demo` 重编 | 按需的 `display.js` +7.8 KB、`screen.js` +2.5 KB（gzip 2.6、0.9）；`kernel.worker.js` +0.4 KB（gzip 0.1） |
 | I 声音 | 做：先播放 | AudioWorklet 收共享内存三家实测都行；SDL3、FFmpeg 的 OSS 后端认 Linux 的头文件（我们 sysroot 里有没有未核实） | AudioWorklet C66 F76 S14.1 | 要手势；隐藏的 frame 起不了声 | 内核 `/dev/dsp`、页面 Worklet；SDL3、FFmpeg 重编 | 3–5 KB（推断） |
 | J 小件 | 常亮已做（随显示）；通知观望；画中画不做 | 常亮走 Wayland 的 idle-inhibit，SDL3 默认就用（核实） | Wake Lock C84 F126 S16.4 | frame：`screen-wake-lock` | 合成器一个协议，页面 `display/wake.ts` | 按需的 `display.js` +1.0 KB、`screen.js` +1.2 KB（gzip 0.3、0.4） |
-| K 外设 | 串口观望（可做成插件）；摄像头不做 | 串口 C89、F151 有，S 没有，要真设备测 | 串口 C89 F151 | frame：`serial`；F 要装站点权限附加组件 | 内核 tty、页面授权 | 3–5 KB（推断） |
+| K 外设 | 串口已做：`/dev/ttyUSB<n>`（[serial.md](serial.md)）；摄像头不做 | 串口 C89、F151 有，S 没有；真设备待测 | 串口 C89 F151 | frame：`allow: ['serial']`；F 要装站点权限附加组件 | 驱动 `serial/`（按需的 `serial.js`），内核入口 `kernel/serial.ts`，页面 `api/serial.ts`、`serial/page.ts` | 常驻 +1.8 KB（gzip 0.7）；按需的 `serial.js` 15.4 KB、`serial.page.js` 2.1 KB |
 | L Wasm 选项 | SIMD 已在用；extended-const 可试；tail-call、exnref 不开 | Binaryen 132 的 Asyncify 遇 `return_call` 直接报错、遇 `try_table` 崩溃（实测） | 四项三家都有 | 无 | 工具链 | 0 |
 | M1 主题偏好 | 观望 | 盒里没有 D-Bus，没有不改程序就能用的 Linux 接口 | 三家 | 无 | — | — |
 | M2 媒体键 | 观望（随 I） | 要先有声音 | C73 F82 S15 | 无 | — | — |
@@ -252,9 +252,11 @@ frame 一栏没测成，原因没查。
 
 ## K. 可选外设
 
-- 串口（观望，可做成按需插件）：Web Serial C89、F151（核实：F151 发布说明，要装自动生成的站点权限附加组件）；Safari 没有。
-  `WorkerNavigator.serial` C、F 都有（实测内核那种专用 Worker 里有 `navigator.serial`），授权过的口内核 Worker 能直接开；`requestPort()`
-  要页面上的手势。接到内核的 tty 层成 `/dev/ttyUSB0`（外部报告说改波特率要关了重开，未核实）。要真开发板测（esptool、mpremote）。
+- 串口（已做，2026-12-06，见 [serial.md](serial.md)）：Web Serial C89、F151（核实：F151 发布说明，要装自动生成的站点权限附加组件）；
+  Safari 没有。`WorkerNavigator.serial` C、F 都有（实测内核那种专用 Worker 里有 `navigator.serial`），授权过的口内核 Worker 直接开
+  （Chromium 158 实测）；`requestPort()` 要页面上的手势，frame 里要 frame 自己文档里的（frame 浮一条让用户点）。接到内核的 `Tty` 成
+  `/dev/ttyUSB<n>`；参数只能在 `open()` 时给，改波特率、帧格式、硬件流控要关了重开（核实）。按需加载，不用的页面不碰 `navigator.serial`。
+  pyserial 3.5 自带的测试在盒里接假口全过；esptool 5.7 用 `--no-deps` 装得上（`cryptography` 装不上、它不用）。真开发板待测。
 - 摄像头（不做）：`MediaStreamTrackProcessor` Firefox 没有，Chromium 只在 Window 上（BCD；实测 Worker 里 C、F 都没有）；V4L2 整套太重。
 - 12-05 重估（用户问 `/dev/ttyUSB0`、`/dev/video0`、`/dev/video1`，随后定往后放；都是估计，没做原型）：串口值得做，内核 tty 补波特率与
   DTR/RTS（esptool 靠它进烧录模式），pyserial 是纯 Python 不用重编，约 2–3 天，要真设备测。摄像头做得了：帧在页面里取
@@ -295,7 +297,7 @@ frame 一栏没测成，原因没查。
 | J 常亮 | 三家桌面版（页面，开了 `screen-wake-lock` 的 frame）：开着 `sdl3-demo` 不动超过系统的熄屏时间，屏幕不熄；按 F3 之后照常熄；切到别的标签页再切回，仍不熄 |
 | I | 三家桌面版（有声卡）：页面与 frame 各点一下后放一段 WAV，量从 `write` 到出声的延迟与卡顿；隐藏的 frame 加 `autoplay` 能否起声 |
 | A | 有界面的 Chrome：先确认普通 `fetch` 的 wasm 会写进 `Code Cache/wasm`；再用上文的原型比重开后第一次 `python3 -c pass` |
-| K1 | 一块 ESP32：Chromium 与 Firefox（装附加组件）里 `esptool` 读芯片号、`mpremote` 进 REPL |
+| K1 | 照 [serial.md](serial.md) 的“真设备清单”：ESP32-S3（固件的 CDC 口与 ROM 的 USB-Serial/JTAG 口）用 `microcom`、miniterm、只读的 `esptool`；MicroPython 板用 `mpremote`；USB 转串口线回环；Chrome 或 Edge，再 Firefox（装附加组件） |
 
 ## 来源（都在 2026-11-22 查看）
 
