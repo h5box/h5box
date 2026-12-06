@@ -666,7 +666,7 @@ describe('WASI programs with threads (wasi-threads)', () => {
     const waiting = (thread: string): Uint8Array => wasi(() => `(drop (call $thread_spawn (i32.const 0))) ${forever}`, { shared: true, thread: () => thread });
     install('thread-exit.wasm', waiting('(call $proc_exit (i32.const 7))'));
     install('thread-trap.wasm', waiting('(unreachable)'));
-    install('thread-wait.wasm', waiting(`${bump(STARTED)} ${forever}`));
+    install('thread-wait.wasm', waiting(forever));
     const exited = await t.exec(['/bin/thread-exit.wasm']);
     assert.deepEqual([exited.code, exited.signal], [7, null]);
     const trapped = await t.exec(['/bin/thread-trap.wasm']);
