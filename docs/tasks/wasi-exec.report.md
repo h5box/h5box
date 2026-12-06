@@ -417,14 +417,15 @@ $ npm run regress -- --lane typecheck,unit,integration,e2e:chromium,e2e-noapps:c
 **小事 5：连读时钟读到重复值；`clock_res_get`**（`463f478`、`25fb97c`）
 
 - WALI 的“上一读数 +1 ns”抽到 `src/shared/clock.ts`（`ClockReadings`），WALI 的 `clock_gettime` 与 WASI 的 `clock_time_get` 共用，每个线程一份。
-- `clock_res_get` 选了“写明”：内核直接运行的各时钟答 1 µs，同 WALI 的 `clock_getres`（两种程序读的是同一份时钟，答案一致）；宿主时钟实际的
-  步长（浏览器里 5 或 20 µs，Node 里更细）写在 docs/wasi.md。没有按时钟答“实际分辨率”：宿主没有查分辨率的接口，浏览器里的步长又随浏览器和
-  隔离状态变。node:wasi 照 uvwasi 仍答 1 ns。
+- `clock_res_get` 与复审给的两种做法都不完全一样：内核直接运行的各时钟从答 1 ns 改成答 1 µs，同 WALI 的 `clock_getres`，宿主时钟实际的
+  步长（浏览器里 5 或 20 µs，Node 里更细）另写在 docs/wasi.md。1 µs 也不是实际分辨率；取它是因为两种程序读的是同一份时钟，答案该一致，
+  而“实际分辨率”无从答起：宿主没有查分辨率的接口，浏览器里的步长又随浏览器和隔离状态变。node:wasi 照 uvwasi 仍答 1 ns。
 - 测试：`reads each clock later than the time before, 20000 times in a row, as a WALI program does`：四个时钟各连读 2 万次，不晚于前一次的
   改前有 8640、5620、19349、19997 次，`clock_res_get` 答 1；改后都是 0 次、1000。失败。
 - `25fb97c` 修的是 `463f478` 带进去的回归：它把 node:wasi 的 `clock_res_get` 也改成了 1 µs，当时 `nodejs-wasi.test.ts` 跑的是没重编的
-  `demo/apps/node.jsexe`（里面是旧的核心），没发现。`nodejs-wasi.test.ts` 的 `checks arguments, starts and errors as the C++ binding does`
-  现在拿 `clock_res_get` 与原生 Node 比：重编运行时后，在 `463f478` 上 1000 对 1，失败；`25fb97c` 通过。`src/nodejs/AGENTS.md` 的约束补了“先重编”。
+  `demo/apps/node.jsexe`（里面是旧的核心），没发现。`nodejs-wasi.test.ts` 原有的 `checks arguments, starts and errors as the C++ binding does`
+  本来就拿 `clock_res_get` 与原生 Node 比（没改它）：重编运行时后，在 `463f478` 上 1000 对 1，失败；`25fb97c` 通过。`src/nodejs/AGENTS.md`
+  的约束补了“先重编”。
 
 **小事 6：零长度 `fd_read` 在空管道上会阻塞**（`7cf3482`，没改代码）
 
@@ -467,7 +468,8 @@ $ npm run regress -- --lane typecheck,unit,integration,e2e:chromium,e2e-noapps:c
 - uvwasi 的死代码（`9b308ed`）：构建期常量 `H5BOX_UVWASI`，`scripts/build.mjs` 的各包定为 `false`（它们都没有 node:wasi；node:wasi 在 Node.js
   运行时里，`tools/nodejs/build.mjs` 不定义它，照参数）；`createWasi()` 多一个参数 `uvwasi`，取代 `WasiTable.uvwasi`，函数里的常量 `uv` 由两者
   合成。esbuild 折叠后剔掉 `st.fds.uvwasi` 的分支、`setTimes` 的 uvwasi 分支（挪进 `if (uv)` 里才剔得掉）、`path_symlink` 查目标路径的沙箱
-  （`fds.target`）与 `fd_readdir` 的重开（`fds.dir`），包里 `uvwasi` 字样 17 → 0。复审说的“只有 uvwasi 用的路径沙箱”我只找到这两处（提问第 8 条）。
+  （`fds.target`）与 `fd_readdir` 的重开（`fds.dir`），包里 `uvwasi` 字样 17 → 0。复审说的“只有 uvwasi 用的路径沙箱”，算得上的我只找到
+  `fds.target` 这一处（提问第 8 条）。
 - 两处重复（`291a22b`、`fc1e5d4`，先加钉住行为的测试 `a4121a2`）：
   - fdflags 与 Linux 打开标志只留一张对照表 `FDFLAGS`（`shared/wasi.ts`），`path_open`、`fd_fdstat_set_flags` 与运行时的 `fd_fdstat_get`
     共用，运行时那张反向表删了。`reads back the fdflags path_open and fd_fdstat_set_flags set as Linux keeps them` 改前改后都过；让 `RSYNC`
@@ -477,6 +479,18 @@ $ npm run regress -- --lane typecheck,unit,integration,e2e:chromium,e2e-noapps:c
 - 守住（`27e30a5`）：`tests/unit/wasi-bundle.test.ts` 照 `scripts/build.mjs` 的选项打包 `process.worker.js`，查里面没有 `H5BOX_UVWASI`、
   `fds.dir(`、`fds.target(`，也没有错误码、权限、文件类型、fstflags、时钟的名字（有表就会有）。放到 `e54bb8e`、`9b308ed`、`101d809` 上跑都失败，
   去掉 `define` 也失败。
+
+**改动过的已有测试**（`git diff a7cb97e.. -- tests/` 里删掉的行，逐条）：没有删掉、跳过或放宽的。
+
+1. `finds absolute paths from the root and relative ones from the current directory`：`data/made.txt` 的期望从建到 `/data` 改为 `ENOENT`，后面的
+   `ls` 跟着查它不在；说新文件建在哪的那句注释照新规则改（必改 1）。
+2. `tests/unit/mempool.test.ts`：`acquire(1, 4096, false, true)` 改成 `'large'`，跟着参数从布尔换成三种取法，断言不变（必改 2）。
+3. `keeps its directories at 3, 4 and 5 whatever the process inherited there`：里面现写的 WALI 交接程序挪进 `handover()`，与新加的那条共用；
+   断言一字未改。
+4. `wasi-exec.test.ts` 的 `import { W } from '../../src/shared/wasi.ts'` 改为从 `src/shared/wasi-types/` 导入 `W`、`R`；`wasi-wat.ts` 的
+   `createWasi({} as never)` 加上新参数 `false`。都是跟着模块与签名改的。
+5. 往已有测试里加了断言的：`answers with WASI errnos`（两项）、`gets the arguments execve gave and the environment of the process`（两种 `PWD`，
+   那句注释跟着补了这两种）、`refuses what is not a preview1 program, and answers ENOSYS for what preview1 has not`（三项），各在上面对应的条目里。
 
 ### 2. 数字
 
@@ -528,9 +542,10 @@ $ npm run regress -- --lane typecheck,unit,integration,e2e:chromium,e2e-noapps:c
   没过的多 1 条，就是下面第二条。没过的 2 条：
   - `desktop.test.ts` 的 `the office programs' own entries and icons`：同第一段第三节说的那条，与本任务无关。
   - `nodejs-tools.test.ts` 的 `runs tsc --watch on 1100 files and tsc -b --watch on Project References without EMFILE`：
-    `tsc -b --watch did not propagate pkg-a error to pkg-b`（15 秒内没等到 `TS2345`）。计时类的：机器空下来后在最后一个提交上单跑这一条
-    3 次都过（每次 5.6–6.2 s），整个文件跑一次 17 条全过；这一段的改动只碰 WASI 映像、`O_PATH` 描述符与装载的判断，盒内 Node 的
-    `tsc --watch` 不经过这些。归为回归时负载大、等超时。
+    `tsc -b --watch did not propagate pkg-a error to pkg-b`（15 秒内没等到 `TS2345`）。失败时的输出里，测试改了 pkg-a 的文件之后，tsc 还在
+    给 pkg-b 和根上的 `tsconfig.json` 加监视，随后才打出初次构建的统计：改动落在 tsc 起监视的过程中，之后再没有重新构建。机器空下来后在
+    最后一个提交上单跑这一条 3 次都过（每次 5.6–6.2 s），整个文件跑一次 17 条全过；这一段的改动只碰 WASI 映像、`O_PATH` 描述符与装载的
+    判断，盒内 Node 的 `tsc --watch` 不经过这些。归为计时类：回归时负载大，起监视那一段拖长，改动赶在了前面。
 - e2e:chromium 没过的 6 条与第一段第三节第 5 条是同样的 6 条，报错也相同（gridcraft 自己画标题栏、ctl 的 `"sock":false`，
   pywebview 的 `frame: window closed: timed out`）。
 
@@ -543,6 +558,15 @@ $ node --test --test-concurrency=1 tests/integration/nodejs-wasi.test.ts
 # tests 9 # pass 9 # fail 0
 $ node --test tests/unit/wasi-bundle.test.ts
 # tests 1 # pass 1 # fail 0
+```
+
+又在 `db577a7`（其后只改文档）上跑了类型检查与单元测试；回归之后改的文档（docs/status.md、docs/wasi.md、`src/nodejs/AGENTS.md`、本报告与
+提问）没有测试或脚本读它们的内容，`tests/`、`scripts/` 里提到它们的只有注释与路径。
+
+```
+$ npm run regress -- --lane typecheck,unit --out <临时目录>
+[typecheck] passed: 1 passed, 0 failed, 0 skipped
+[unit] passed: 477 passed, 0 failed, 0 skipped
 ```
 
 ```

@@ -47,7 +47,8 @@
 
 ## 8. 复审说的“只有 uvwasi 用的路径沙箱”指哪段代码？
 
-- `process.worker.js` 里只有两处是 node:wasi 专用的：`path_symlink` 查目标路径（`fds.target`）和 `fd_readdir` 重开目录（`fds.dir`），
-  `9b308ed` 已用构建期常量剔掉，`tests/unit/wasi-bundle.test.ts` 守着。node:wasi 自己在 `src/nodejs/bindings/wasi.ts` 里做的路径规整与沙箱，
-  从来没打进 `process.worker.js`（metafile 里查过）。
-- 选项：A（倾向）指的就是这两处，已做完；B. 指的是别的代码，请给出位置。
+- `9b308ed` 用构建期常量（`H5BOX_UVWASI`）从 `process.worker.js` 剔掉了 `src/shared/wasi.ts` 里只有 node:wasi 走的分支（`createWasi()`
+  里的 `uv`），`tests/unit/wasi-bundle.test.ts` 守着。其中算得上路径沙箱的只有一处：`path_symlink` 查目标路径会不会出预打开目录
+  （`fds.target`）；`fd_readdir` 重开目录（`fds.dir`）也剔掉了，但它不是沙箱。node:wasi 自己在 `src/nodejs/bindings/wasi.ts` 里做的
+  路径规整，从来没打进 `process.worker.js`（metafile 里查过）。
+- 选项：A（倾向）指的就是 `fds.target` 这处，已随那些分支一起剔掉；B. 指的是别的代码，请给出位置。
