@@ -1,0 +1,188 @@
+h5box: on WALI, skip unneeded Wayland xdg-foreign roundtrip, treat Response(2) as portal
+unavailable (distinct from Response(1) user cancel), and expose per-request Result futures.
+
+diff --git a/src/backend/xdg_desktop_portal/portal/mod.rs b/src/backend/xdg_desktop_portal/portal/mod.rs
+--- a/src/backend/xdg_desktop_portal/portal/mod.rs
++++ b/src/backend/xdg_desktop_portal/portal/mod.rs
+@@ -152,6 +152,11 @@
+         return None;
+     };
+     if response_code != ResponseCode::Success as u32 {
++        // On h5box (WALI), Response(1) is user cancel and Response(2) is portal unavailable.
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        if response_code != 1 {
++            return None;
++        }
+         return Some(vec![]);
+     }
+ 
+diff --git a/src/backend/xdg_desktop_portal/window_identifier/wayland.rs b/src/backend/xdg_desktop_portal/window_identifier/wayland.rs
+--- a/src/backend/xdg_desktop_portal/window_identifier/wayland.rs
++++ b/src/backend/xdg_desktop_portal/window_identifier/wayland.rs
+@@ -22,6 +22,16 @@
+ }
+ 
+ impl WaylandWindowIdentifier {
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    pub async unsafe fn from_raw(
++        _surface_ptr: *mut std::ffi::c_void,
++        _display_ptr: *mut std::ffi::c_void,
++    ) -> Option<Self> {
++        // h5box compositor does not advertise zxdg_exporter_v2 and matches callers by PID.
++        None
++    }
++
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     pub async unsafe fn from_raw(
+         surface_ptr: *mut std::ffi::c_void,
+         display_ptr: *mut std::ffi::c_void,
+diff --git a/src/backend/xdg_desktop_portal.rs b/src/backend/xdg_desktop_portal.rs
+--- a/src/backend/xdg_desktop_portal.rs
++++ b/src/backend/xdg_desktop_portal.rs
+@@ -340,3 +340,112 @@
+         })
+     }
+ }
++
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++fn async_thread_portal<T, F>(f: F) -> DialogFutureType<Result<Option<T>, ()>>
++where
++    F: FnOnce() -> Result<Option<T>, ()>,
++    F: Send + 'static,
++    T: Send + 'static,
++{
++    Box::pin(async move {
++        let (tx, rx) = crate::oneshot::channel();
++
++        if std::thread::Builder::new()
++            .spawn(move || {
++                tx.send(f()).ok();
++            })
++            .is_err()
++        {
++            return Err(());
++        }
++
++        rx.await.map_err(|_| ())?
++    })
++}
++
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++impl FileDialog {
++    fn open_portal(self, multiple: bool, directory: bool) -> Result<Option<Vec<PathBuf>>, ()> {
++        let window_identifier = to_window_identifier(self.parent, self.parent_display);
++        let uris = portal::open_file(portal::OpenFileOptions {
++            parent_window: window_identifier
++                .as_ref()
++                .and_then(|w| CString::new(w.to_string()).ok())
++                .unwrap_or_default(),
++            title: str_to_cstring(self.title.as_deref()).unwrap_or_default(),
++            multiple: Some(multiple),
++            directory: directory.then_some(true),
++            filters: self.filters.iter().map(Into::into).collect(),
++            current_folder: path_to_cstring(self.starting_directory.as_deref()),
++            ..Default::default()
++        })
++        .ok_or(())?;
++        if uris.is_empty() {
++            return Ok(None);
++        }
++        let paths = portal::uris_to_paths(uris);
++        if paths.is_empty() {
++            Err(())
++        } else {
++            Ok(Some(paths))
++        }
++    }
++
++    fn save_portal(self) -> Result<Option<PathBuf>, ()> {
++        let window_identifier = to_window_identifier(self.parent, self.parent_display);
++        let uris = portal::save_file(portal::SaveFileOptions {
++            parent_window: window_identifier
++                .as_ref()
++                .and_then(|w| CString::new(w.to_string()).ok())
++                .unwrap_or_default(),
++            title: str_to_cstring(self.title.as_deref()).unwrap_or_default(),
++            filters: self.filters.iter().map(Into::into).collect(),
++            current_folder: path_to_cstring(self.starting_directory.as_deref()),
++            current_name: str_to_cstring(self.file_name.as_deref()),
++            ..Default::default()
++        })
++        .ok_or(())?;
++        if uris.is_empty() {
++            return Ok(None);
++        }
++        let mut paths = portal::uris_to_paths(uris);
++        if paths.is_empty() {
++            Err(())
++        } else {
++            Ok(Some(paths.remove(0)))
++        }
++    }
++
++    pub(crate) fn pick_file_portal_async(self) -> DialogFutureType<Result<Option<FileHandle>, ()>> {
++        async_thread_portal(move || {
++            Ok(self
++                .open_portal(false, false)?
++                .and_then(|mut v| (!v.is_empty()).then(|| FileHandle::wrap(v.remove(0)))))
++        })
++    }
++
++    pub(crate) fn pick_files_portal_async(
++        self,
++    ) -> DialogFutureType<Result<Option<Vec<FileHandle>>, ()>> {
++        async_thread_portal(move || {
++            Ok(self
++                .open_portal(true, false)?
++                .map(|v| v.into_iter().map(FileHandle::wrap).collect()))
++        })
++    }
++
++    pub(crate) fn pick_folder_portal_async(
++        self,
++    ) -> DialogFutureType<Result<Option<FileHandle>, ()>> {
++        async_thread_portal(move || {
++            Ok(self
++                .open_portal(false, true)?
++                .and_then(|mut v| (!v.is_empty()).then(|| FileHandle::wrap(v.remove(0)))))
++        })
++    }
++
++    pub(crate) fn save_file_portal_async(self) -> DialogFutureType<Result<Option<FileHandle>, ()>> {
++        async_thread_portal(move || Ok(self.save_portal()?.map(FileHandle::wrap)))
++    }
++}
+diff --git a/src/file_dialog.rs b/src/file_dialog.rs
+--- a/src/file_dialog.rs
++++ b/src/file_dialog.rs
+@@ -328,4 +328,30 @@
+     pub fn save_file(self) -> impl Future<Output = Option<FileHandle>> {
+         AsyncFileSaveDialogImpl::save_file_async(self.file_dialog)
+     }
++
++    /// WALI portal open-file dialog returning `Ok(Some(_))` on pick, `Ok(None)` on
++    /// `Response(1)` user cancel, and `Err(())` when the portal is unavailable
++    /// (`Response(2)` or D-Bus error).
++    #[cfg(all(target_arch = "wasm32", target_os = "linux", not(feature = "gtk3")))]
++    pub fn pick_file_portal(self) -> impl Future<Output = Result<Option<FileHandle>, ()>> {
++        self.file_dialog.pick_file_portal_async()
++    }
++
++    /// WALI portal multi-file open dialog distinguishing user cancel from portal unavailability.
++    #[cfg(all(target_arch = "wasm32", target_os = "linux", not(feature = "gtk3")))]
++    pub fn pick_files_portal(self) -> impl Future<Output = Result<Option<Vec<FileHandle>>, ()>> {
++        self.file_dialog.pick_files_portal_async()
++    }
++
++    /// WALI portal folder dialog distinguishing user cancel from portal unavailability.
++    #[cfg(all(target_arch = "wasm32", target_os = "linux", not(feature = "gtk3")))]
++    pub fn pick_folder_portal(self) -> impl Future<Output = Result<Option<FileHandle>, ()>> {
++        self.file_dialog.pick_folder_portal_async()
++    }
++
++    /// WALI portal save-file dialog distinguishing user cancel from portal unavailability.
++    #[cfg(all(target_arch = "wasm32", target_os = "linux", not(feature = "gtk3")))]
++    pub fn save_file_portal(self) -> impl Future<Output = Result<Option<FileHandle>, ()>> {
++        self.file_dialog.save_file_portal_async()
++    }
+ }

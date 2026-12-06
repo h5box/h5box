@@ -1,0 +1,103 @@
+h5box: on WALI, classify portal Response(2) as unavailable/Retry without wall-clock TOO_QUICK
+in both zbus SaveFile and rfd paths, using per-request rfd *_portal() Results.
+
+diff --git a/src/native.rs b/src/native.rs
+--- a/src/native.rs
++++ b/src/native.rs
+@@ -18,8 +18,10 @@
+ use std::sync::Arc;
+ use std::sync::mpsc;
+ use std::task::{Context, Poll, Wake, Waker};
++#[cfg(all(not(all(target_arch = "wasm32", target_os = "linux")), any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
++use std::time::Instant;
+ #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
+-use std::time::{Duration, Instant};
++use std::time::Duration;
+ 
+ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+ 
+@@ -127,6 +129,7 @@
+ 
+ /// rfd's dialog of `kind`, as an answer. On macOS creating the future shows the dialog, so this
+ /// runs where the dialog is to show.
++#[cfg_attr(all(target_arch = "wasm32", target_os = "linux"), allow(dead_code))]
+ fn rfd_pick(dialog: rfd::AsyncFileDialog, kind: Kind) -> Pending {
+     let one = |file: Option<rfd::FileHandle>| file.map_or(Answer::Cancelled, |f| Answer::Paths(vec![f.path().to_path_buf()]));
+     match kind {
+@@ -154,9 +157,47 @@
+     }
+ }
+ 
++/// On WALI, h5box's portal answers `Response(1)` only for user cancel and `Response(2)` (or a
++/// D-Bus error) when no handler/desktop chooser accepted the ask. Use rfd's per-request
++/// `*_portal()` Result futures directly without wall-clock cutoffs or global counters.
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++fn retried(dialog: rfd::AsyncFileDialog, _bare: rfd::AsyncFileDialog, kind: Kind) -> Pending {
++    let one = |res: Result<Option<rfd::FileHandle>, ()>| match res {
++        Ok(Some(f)) => Answer::Paths(vec![f.path().to_path_buf()]),
++        Ok(None) => Answer::Cancelled,
++        Err(()) => Answer::Unavailable(crate::portal::CLOSED_AT_ONCE.into()),
++    };
++    match kind {
++        Kind::Open { multiple: false } => {
++            let picked = dialog.pick_file_portal();
++            Box::pin(async move { one(picked.await) })
++        }
++        Kind::Open { multiple: true } => {
++            let picked = dialog.pick_files_portal();
++            Box::pin(async move {
++                match picked.await {
++                    Ok(Some(files)) if !files.is_empty() => {
++                        Answer::Paths(files.iter().map(|f| f.path().to_path_buf()).collect())
++                    }
++                    Ok(_) => Answer::Cancelled,
++                    Err(()) => Answer::Unavailable(crate::portal::CLOSED_AT_ONCE.into()),
++                }
++            })
++        }
++        Kind::Folder => {
++            let picked = dialog.pick_folder_portal();
++            Box::pin(async move { one(picked.await) })
++        }
++        Kind::Save => {
++            let picked = dialog.save_file_portal();
++            Box::pin(async move { one(picked.await) })
++        }
++    }
++}
++
+ /// rfd's dialog of `kind` on `dialog`, [`timed`], asked again on `bare` (no parent) when it
+ /// closed at once.
+-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
++#[cfg(all(not(all(target_arch = "wasm32", target_os = "linux")), any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
+ fn retried(dialog: rfd::AsyncFileDialog, bare: rfd::AsyncFileDialog, kind: Kind) -> Pending {
+     let start = Instant::now();
+     Box::pin(timed(rfd_pick(dialog, kind), move || rfd_pick(bare, kind), move || start.elapsed()))
+@@ -168,6 +209,7 @@
+ /// which some portals refuse). Empty at once again answers [`Answer::Unavailable`]. A slow empty
+ /// answer is the user's cancel. `now` reads a monotonic clock.
+ #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
++#[cfg_attr(all(target_arch = "wasm32", target_os = "linux"), allow(dead_code))]
+ pub(crate) async fn timed<F, G>(pick: F, again: impl FnOnce() -> G, now: impl Fn() -> Duration) -> Answer
+ where
+     F: Future<Output = Answer>,
+diff --git a/src/portal.rs b/src/portal.rs
+--- a/src/portal.rs
++++ b/src/portal.rs
+@@ -172,10 +172,16 @@
+     if backend_gone {
+         return Decision::Unavailable("the desktop portal left the session bus".into());
+     }
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    let _ = elapsed;
+     match code {
+         0 => {}
+         1 => return Decision::Cancelled,
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        2 => return Decision::Retry,
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         2 if elapsed < TOO_QUICK => return Decision::Retry,
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         2 => return Decision::Cancelled,
+         _ => return Decision::Unavailable(format!("the save dialog failed (portal response {code})")),
+     }

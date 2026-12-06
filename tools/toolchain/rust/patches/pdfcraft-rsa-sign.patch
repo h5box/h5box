@@ -3,7 +3,7 @@ h5box: enable pure-Rust RSA key generation and PKCS#1 v1.5 signing on WALI via r
 diff --git a/crates/sign/src/keys.rs b/crates/sign/src/keys.rs
 --- a/crates/sign/src/keys.rs
 +++ b/crates/sign/src/keys.rs
-@@ -518,10 +518,78 @@
+@@ -518,10 +518,104 @@
      }
  }
  
@@ -73,6 +73,32 @@ diff --git a/crates/sign/src/keys.rs b/crates/sign/src/keys.rs
 +        .map_err(|err| SignError::Malformed(format!("RSA private key: {err}")))
 +}
 +
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++fn zeroized_uint(bytes: &[u8]) -> Zeroizing<Vec<u8>> {
++    let b: &[u8] = match bytes.iter().position(|x| *x != 0) {
++        Some(i) => &bytes[i..],
++        None => &[0],
++    };
++    if b[0] & 0x80 != 0 {
++        let mut v = Zeroizing::new(Vec::with_capacity(1 + b.len()));
++        v.push(0);
++        v.extend_from_slice(b);
++        Zeroizing::new(der::tlv(tag::INTEGER, &v))
++    } else {
++        Zeroizing::new(der::tlv(tag::INTEGER, b))
++    }
++}
++
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++fn zeroized_seq(parts: &[&[u8]]) -> Zeroizing<Vec<u8>> {
++    let total: usize = parts.iter().map(|p| p.len()).sum();
++    let mut body = Zeroizing::new(Vec::with_capacity(total));
++    for p in parts {
++        body.extend_from_slice(p);
++    }
++    Zeroizing::new(der::tlv(tag::SEQUENCE, &body))
++}
++
  enum Inner {
      #[cfg(not(target_arch = "wasm32"))]
      Rsa(aws_lc_rs::signature::RsaKeyPair),
@@ -83,7 +109,7 @@ diff --git a/crates/sign/src/keys.rs b/crates/sign/src/keys.rs
      Rsa,
      P256(p256::ecdsa::SigningKey),
      P384(p384::ecdsa::SigningKey),
-@@ -581,7 +649,9 @@
+@@ -581,7 +675,9 @@
                          .or_else(|_| aws_lc_rs::signature::RsaKeyPair::from_der(key.value))
                          .map_err(|e| SignError::Malformed(format!("RSA private key: {e}")))?,
                  );
@@ -94,7 +120,7 @@ diff --git a/crates/sign/src/keys.rs b/crates/sign/src/keys.rs
                  let inner = Inner::Rsa;
                  Ok(PrivateKey { inner, public: PublicKey::Rsa { n, e }, pkcs8: Zeroizing::new(info.to_vec()) })
              }
-@@ -632,8 +702,52 @@
+@@ -632,8 +728,58 @@
          PrivateKey::from_pkcs8(der.as_ref())
      }
  
@@ -122,23 +148,29 @@ diff --git a/crates/sign/src/keys.rs b/crates/sign/src/keys.rs
 +        let dp_b = Zeroizing::new(dp.to_be_bytes_trimmed_vartime().into_vec());
 +        let dq_b = Zeroizing::new(dq.to_be_bytes_trimmed_vartime().into_vec());
 +        let qinv_b = Zeroizing::new(qinv.to_be_bytes_trimmed_vartime().into_vec());
-+        let pkcs1 = Zeroizing::new(der::seq(&[
++        let d_der = zeroized_uint(&d_b);
++        let p_der = zeroized_uint(&p_b);
++        let q_der = zeroized_uint(&q_b);
++        let dp_der = zeroized_uint(&dp_b);
++        let dq_der = zeroized_uint(&dq_b);
++        let qinv_der = zeroized_uint(&qinv_b);
++        let pkcs1 = zeroized_seq(&[
 +            &der::int(0),
 +            &der::uint(&n_b),
 +            &der::uint(&e_b),
-+            &der::uint(&d_b),
-+            &der::uint(&p_b),
-+            &der::uint(&q_b),
-+            &der::uint(&dp_b),
-+            &der::uint(&dq_b),
-+            &der::uint(&qinv_b),
-+        ]));
++            &d_der,
++            &p_der,
++            &q_der,
++            &dp_der,
++            &dq_der,
++            &qinv_der,
++        ]);
 +        let pkcs1_octets = Zeroizing::new(der::octets(&pkcs1));
-+        let info = Zeroizing::new(der::seq(&[
++        let info = zeroized_seq(&[
 +            &der::int(0),
 +            &der::algorithm(oid::RSA, Some(&der::null())),
 +            &pkcs1_octets,
-+        ]));
++        ]);
 +        Ok(PrivateKey { inner: Inner::Rsa(Box::new(kp)), public: PublicKey::Rsa { n: n_b, e: e_b }, pkcs8: info })
 +    }
 +
@@ -148,7 +180,7 @@ diff --git a/crates/sign/src/keys.rs b/crates/sign/src/keys.rs
      pub fn generate_rsa(_bits: usize) -> Result<PrivateKey, SignError> {
          Err(SignError::Unsupported("creating RSA keys in the browser (use a P-256 key)".into()))
      }
-@@ -701,7 +815,18 @@
+@@ -701,7 +847,18 @@
                  kp.sign(enc, &aws_lc_rs::rand::SystemRandom::new(), msg, &mut sig).map_err(|_| SignError::Crypto("RSA signing failed".into()))?;
                  Ok(sig)
              }

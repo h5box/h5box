@@ -879,3 +879,44 @@ diff --git a/crates/ui-egui/src/control.rs b/crates/ui-egui/src/control.rs
      }
  
      /// Withdraws the queued synthetic input when its document or dialog changed since the last pass. Runs from
+@@ -133,12 +136,34 @@
+             return Reply::from_result(result);
+         }
+         match method {
+-            "ui.inspect" => Reply::from_result(access::inspect(&host, ViewportId::ROOT, params).map(|mut found| {
+-                if let Value::Object(fields) = &mut found {
+-                    fields.insert("dock".into(), crate::side_panels::dock_inspect(self));
+-                }
+-                found
+-            })),
++            "ui.inspect" => {
++                let (viewport, forwarded) = match params.as_object() {
++                    Some(obj) if obj.contains_key("viewport") => {
++                        let target = match obj.get("viewport") {
++                            Some(Value::String(s)) if s == "focused" => host.key_window(),
++                            Some(Value::String(s)) if s == "root" => ViewportId::ROOT,
++                            Some(Value::Null) => ViewportId::ROOT,
++                            _ => return Reply::from_result(Err("viewport must be \"root\" or \"focused\"".into())),
++                        };
++                        let mut rest = obj.clone();
++                        rest.remove("viewport");
++                        (target, Value::Object(rest))
++                    }
++                    _ => (ViewportId::ROOT, params.clone()),
++                };
++                Reply::from_result(access::inspect(&host, viewport, &forwarded).map(|mut found| {
++                    if let Value::Object(fields) = &mut found {
++                        if viewport == ViewportId::ROOT {
++                            fields.insert("dock".into(), crate::side_panels::dock_inspect(self));
++                        }
++                        fields.insert(
++                            "viewport".into(),
++                            Value::String(if viewport == ViewportId::ROOT { "root" } else { "child" }.into()),
++                        );
++                    }
++                    found
++                }))
++            }
+             "ui.screenshot" => match ScreenshotParams::from_params(params) {
+                 Ok(shot) => {
+                     ctx.request_repaint();
