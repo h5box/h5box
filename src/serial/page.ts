@@ -144,8 +144,8 @@ function watch(): { seen: Seen[]; stop: AbortController } {
 
 /**
  * The keyboard back from an answered bar (the chooser closed), as giveWhen() says: to another bar's default button, or
- * to where it was before a bar had it, which the screen says (it takes KEYBOARD_BACK), or without a screen the embedding
- * page (`taken`, without an epoch: the embedder gives it back to its element if the frame still has the focus).
+ * to where it was before a bar had it, which the screen says (it takes KEYBOARD_BACK). Without a screen, `taken` without
+ * an epoch, which no embedder acts on (it listens for these only with the screen attached): the keyboard stays on body.
  */
 function give(since: { seen: Seen[]; stop: AbortController }, reply: { postMessage(message: unknown): void }): void {
   const { seen, stop } = since;
