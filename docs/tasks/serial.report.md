@@ -4,6 +4,7 @@
 > 起点是任务书所在的提交 `b835dbf`（开发分支），不是 `origin/main`。用法、ioctl 表、差别、数字、真设备清单都在 [serial.md](../serial.md)；
 > 这里写做了什么、怎么验的、拿不准的、要主会话安排的。
 > **还要人做的**：Firefox、WebKit 的道（工作站）；真设备（照 serial.md 的“真设备清单”，主会话说放在合入后的线上演示上做）。
+> **整道回归**在最后的代码上重跑过：剩下的失败都不是本任务的（6 条 e2e、1 条 integration 改前就失败，1 条 integration 是测试里的偶发竞争），见“回归”的末尾。
 
 ## 提交
 
@@ -25,7 +26,8 @@
 | `34e958a` fix | `serial.js` 没载上时下次再载、开机那次的失败不成未处理的拒绝（加测试）；常驻再省 30 字节；frame 协议里一处说明挪回原位 |
 | `5c49a45` docs | 本报告的第二、三段（回归之前），手册的更正 |
 | `99bbd2d` fix | 回归查出来的：桌面菜单多了一项，三个已有的桌面步骤要跟着改；条收起时会把刚接上的屏幕藏掉；frame 不给 `allow: ['serial']` 时先说清楚；串口步骤里点条的两处竞争 |
-| （本提交）docs | 回归一节、最后的体积；手册里 frame 不给 `allow` 时、接着屏幕时键盘到不了条的说明，真设备清单加 frame 模式一步 |
+| `d4354fd` docs | 回归一节、最后的体积；手册里 frame 不给 `allow` 时、接着屏幕时键盘到不了条的说明，真设备清单加 frame 模式一步 |
+| （本提交）docs | 推送之后在最后的代码上重跑整道回归的结果 |
 
 没动 `src/kernel/loader.ts`、`src/runtime/process.ts`、`src/nodejs/bindings/wasi.ts`（另一个对话在改的三处），也没动 `tools/release/`、`.github/`
 （`git diff --stat b835dbf..HEAD -- <这五处>` 无输出）。动了的运行时文件只有 `src/runtime/wali/syscalls.ts`（ioctl 分支）与 `structs.ts`（`writeTermios`）。
@@ -292,8 +294,28 @@ e2e-noapps:chromium          3       0       27               0    1.9 s  ok (ch
 - `npm run regress -- --since 5c49a45 --lane typecheck,unit`（规划器为改过的三个源文件挑的 15 个单元文件）：`typecheck 1 0 0 … ok`、
   `unit 379 0 0 … ok`；`--lane e2e-noapps:chromium`：`29 passed, 0 failed, 28 skipped`（没有程序包时串口与桌面的步骤缺 BusyBox、foot 跳过，
   文件窗口、任务管理器的菜单那几条跑了、过了）。
-- 规划器对 `99bbd2d` 要的整道 integration（`src/api/frame.ts` 进了 `h5box.js`，110 个文件）与整道 e2e:chromium 没在推送前重跑：改的只在
-  `box.serial.request()` 走 frame 的那条路与按需的 `serial.page.js` 里，`34e958a` 上整道跑过（结果如上）。推送之后接着重跑，结果补在这里。
+- 推送之后在 `d4354fd`（代码即 `99bbd2d`）上重跑整道：
+  `npm run regress -- --since b835dbf --lane typecheck,unit,integration,e2e:chromium,e2e-noapps:chromium`
+
+  ```
+  lane                    passed  failed  skipped  groups skipped     time  result
+  typecheck                    1       0        0               0    3.0 s  ok
+  unit                       969       0        0               0     41 s  ok (3 jobs)
+  integration               1599       2        3               1   1201 s  FAILED (3 jobs)
+  e2e:chromium               531       6        3               0   1421 s  FAILED (chromium 153.0.8010.12)
+  e2e-noapps:chromium         29       0       28               0     53 s  ok (chromium 153.0.8010.12)
+  ```
+
+  - e2e:chromium 的 6 个失败正是上面“改前就失败”的 6 条（GridCraft 3 条、pywebview 跨站 frame、WordCraft ctl 2 条），报错同前
+    （`GridCraft drew its own title bar`、四条 ctl 都是 `"sock":false`、`frame: window closed: timed out (last=false)`）；菜单的 6 条过了，
+    pywebview Stage 3 这回没偶发。
+  - integration 的 2 个：`desktop.test.ts` 的 office 一条同前（改前就失败）；另一条是**偶发**，`listen-backlog.test.ts` 的
+    “UNIX domain: a connect() that waits ends with its process”：
+    `waiting for /acc \d+ \n[^]*acc \d+ \n/; output so far: "0 0 0 ready\na\nacc a\n5 \nacc 6 \n"`。测试里的服务端在 `accept()` 之前印
+    `acc `、之后印号码；测试见到排队的客户端连上就送第二个 `a`，这时服务端可能还没印号码，终端回显的 `a\n` 插进 `acc ` 与 `5 ` 之间，
+    正则要的两个完整的 `acc <号> ` 只剩一个。本分支没碰这份测试与 socket（`src/kernel/net/socket.ts`、`src/kernel/hostcmd.ts`），`tty.ts`
+    只改了注释与 ioctl 的返回类型（`git diff b835dbf..HEAD` 核过）。在 `99bbd2d` 上单跑 8 遍、6 个并行跑 3 轮（18 遍）都是 `# pass 17`、
+    `# fail 0`，没能再现；修法建议写在“给主会话”，本分支没改它。
 
 ## 数字（第三段）
 
@@ -447,4 +469,7 @@ pty 的读写路径没变（进程 Worker 里改的是 ioctl 分支，不在读�
   ```
 
   重出程序包（或用带新 `gridcraft.desktop` 的）之后应消失；本分支没碰 `tools/toolchain/desktop/`。
+- **回归里一条偶发的测试竞争**（不是本任务的）：`tests/integration/listen-backlog.test.ts` 第 350–353 行（第 288–292 行同样写法）送第二个
+  `a` 之前没等第一行 `acc <号> ` 印全，终端回显会插进那一行（见“回归”的末尾）。修法：送第二个之前先 `await s.waitFor(/acc \d+ \n/)`，
+  或让服务端在 `accept()` 之后一次印完 `acc <号> `。
 - 没有要问的，`serial.questions.md` 没写。
