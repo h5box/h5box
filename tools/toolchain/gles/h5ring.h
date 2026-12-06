@@ -24,9 +24,11 @@ const uint32_t *h5_wait(void);
 /* Rings the bell if anything was put in since it last rang: the worker gets on with it. 0 if the thread has no ring
  * or it was lost (the worker went, or gave it up): what was put in is not carried out. */
 int h5_flush(void);
-/* Current write position of this thread's ring (0 if none), and waiting until the worker has read up to `pos`. */
+/* Identity (0 if none) and current write position of this thread's ring, and waiting until the worker has read up to
+ * `pos` on that same ring (0 if the ring is gone or lost). */
+uint64_t h5_ring_id(void);
 uint32_t h5_pos(void);
-int h5_wait_tail(uint32_t pos);
+int h5_wait_tail(uint64_t ring_id, uint32_t pos);
 /* Whether the thread's ring was lost (the worker went, or gave it up): nothing it put in since will be answered. */
 int h5_lost(void);
 /* The thread's ring goes (h5CloseRing; the thread ends, or the process forked). */

@@ -305,3 +305,6 @@ flowchart TB
 - 11-30 04:48 踩坑（proc 道）：杀线程时内核等宿主 Worker 停下已退回（每个约 100 ms，持锁窗口只收窄）；见 `docs/compat/node-proc.md`。
 - 11-30 10:12 用户定：子代理只改不提交（提交被权限检查拒绝），主会话审过后提交；不换写法绕过。12-01：上游的品牌许可文件
   不放进程序包；没过门槛的提交先推开发分支、main 只快进到过了的（用户说由主会话定）。细节在 `docs/handover.md` 第 2、3 节。
+- 12-06 20:35 架构（GLES 换帧背压）：`tools/toolchain/gles/{ring.c,egl.c}` 在 `eglSwapBuffers` 交换间隔 > 0 时经 `h5_wait_tail`
+  等 GPU Worker 读过同一条环上的上一帧（至多 1 帧在途），按环代号与无符号“已写未读”窗口 `0 < pos - tail <= next - tail` 判读完、
+  `eglMakeCurrent` 清上一帧记录，避免慢 GPU 堆积与 2 GiB/换环卡死；间隔 0 不等；既有 GL 程序需重编才带上（`docs/gui.md`）。

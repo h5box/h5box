@@ -33,6 +33,7 @@
 #define SPIN 20000
 
 struct ring {
+  uint64_t id;
   volatile uint32_t *h;
   uint32_t *data;
   uint32_t size;
@@ -55,6 +56,7 @@ static int api_ok[2], api_errno[2];
 static pthread_mutex_t connecting = PTHREAD_MUTEX_INITIALIZER;
 static _Thread_local struct ring *ring;
 static _Thread_local int ring_failed;
+static uint64_t next_ring_id;
 static pthread_key_t ring_key;
 /* The ring that put the last ordered command (follow()), and the lock of its change (a ring goes only once it is not it). */
 static struct ring *last;
@@ -154,6 +156,7 @@ static struct ring *get_ring(void) {
     ring_failed = 1;
     return NULL;
   }
+  r->id = __atomic_add_fetch(&next_ring_id, 1, __ATOMIC_RELAXED);
   ring = r;
   pthread_setspecific(ring_key, r);
   return r;
@@ -267,26 +270,41 @@ int h5_flush(void) {
   return r && !lost(r);
 }
 
+uint64_t h5_ring_id(void) {
+  return ring ? ring->id : 0;
+}
+
 uint32_t h5_pos(void) {
   return ring ? ring->next : 0;
 }
 
-int h5_wait_tail(uint32_t pos) {
+/* Whether `pos` lies inside the written-but-unread window (tail, next] mod 2^32. Anything outside (already read,
+ * even more than 2 GiB ago, or stale) is treated as read so a wrap can never hang. */
+static int tail_behind(uint32_t tail, uint32_t pos, uint32_t next) {
+  uint32_t d = pos - tail;
+  return d > 0 && d <= next - tail;
+}
+
+int h5_wait_tail(uint64_t ring_id, uint32_t pos) {
   struct ring *r = ring;
-  if (!r) return 0;
-  uint32_t tail = r->tail = load(&r->h[H5_W_TAIL]);
-  if ((int32_t)(tail - pos) >= 0) return !lost(r);
+  if (!r || lost(r)) return 0;
+  if (r->id != ring_id) return 1;
+  uint32_t tail = load(&r->h[H5_W_TAIL]);
   if (lost(r)) return 0;
+  r->tail = tail;
+  if (!tail_behind(tail, pos, r->next)) return 1;
   bell(r);
   for (int i = 0; i < SPIN; i++) {
-    tail = r->tail = load(&r->h[H5_W_TAIL]);
-    if ((int32_t)(tail - pos) >= 0) return !lost(r);
+    tail = load(&r->h[H5_W_TAIL]);
     if (lost(r)) return 0;
+    r->tail = tail;
+    if (!tail_behind(tail, pos, r->next)) return 1;
   }
   for (;;) {
-    tail = r->tail = load(&r->h[H5_W_TAIL]);
-    if ((int32_t)(tail - pos) >= 0) return !lost(r);
+    tail = load(&r->h[H5_W_TAIL]);
     if (lost(r)) return 0;
+    r->tail = tail;
+    if (!tail_behind(tail, pos, r->next)) return 1;
     sleep_on(&r->h[H5_W_TAIL], tail);
   }
 }

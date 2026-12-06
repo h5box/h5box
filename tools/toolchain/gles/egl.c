@@ -3,8 +3,9 @@
  * Wayland (wl_egl_window, which libwayland-egl makes), surfaceless (EGL_MESA_platform_surfaceless) and with
  * pbuffers. A window surface's frames are shown from the worker's canvas: the display hears of the surface
  * through h5box's own protocol (h5box-gpu-v1.xml) and gets a buffer that stands for the canvas, which
- * eglSwapBuffers attaches and commits; with a swap interval of 1 (the default) it waits for the frame callback
- * of the frame before, as Mesa does.
+ * eglSwapBuffers attaches and commits; with a swap interval of 1 (the default) it waits for both the frame callback
+ * of the frame before (as Mesa does) and for the GPU worker to have read the previous swap on the same ring (at most
+ * one frame in flight, preventing a slow GPU from building a ring backlog); with interval 0 it waits for neither.
  *
  * Where there is no GPU worker (Node, a browser without WebGL in a worker), eglInitialize fails: EGL_FALSE,
  * eglGetError() is EGL_NOT_INITIALIZED, and stderr says why once. Not here: OpenGL ES 1, OpenGL, OpenVG, contexts
@@ -75,8 +76,8 @@ struct surface {
   int bw, bh;
   struct wl_callback *throttle;
   int interval;
-  /* Ring position after the previous swap (for GPU backpressure when interval > 0). */
-  pthread_t swap_thread;
+  /* Ring identity and write position after the previous swap (for GPU backpressure when interval > 0). */
+  uint64_t swap_ring;
   uint32_t prev_swap;
   int has_prev_swap;
   /* h5_gl_changes() when its frame was begun (eglMakeCurrent, the swap before): while it is the same, the frame is
@@ -702,6 +703,8 @@ EGLAPI EGLBoolean EGLAPIENTRY eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EG
   ctx->current = 1;
   ctx->thread = pthread_self();
   pthread_mutex_unlock(&lock);
+  if (current_draw) current_draw->has_prev_swap = 0;
+  if (s) s->has_prev_swap = 0;
   current = ctx;
   current_draw = s;
   h5_current = &ctx->gl;
@@ -770,8 +773,8 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapBuffers(EGLDisplay dpy, EGLSurface surface)
    * and wait for the previous swap to finish on the GPU worker so a slow GPU cannot build an unbounded ring backlog. */
   while (s->throttle)
     if (wl_display_dispatch_queue(sd->wl, sd->queue) < 0) return fail(EGL_CONTEXT_LOST);
-  if (s->interval > 0 && s->has_prev_swap && pthread_equal(s->swap_thread, pthread_self())) {
-    if (!h5_wait_tail(s->prev_swap)) return fail(EGL_CONTEXT_LOST);
+  if (s->interval > 0 && s->has_prev_swap && s->swap_ring && s->swap_ring == h5_ring_id()) {
+    if (!h5_wait_tail(s->swap_ring, s->prev_swap)) return fail(EGL_CONTEXT_LOST);
   }
   uint32_t *w = h5_begin(H5_OP_h5Swap, 1, 0);
   if (!w) return fail(EGL_CONTEXT_LOST);
@@ -779,8 +782,8 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapBuffers(EGLDisplay dpy, EGLSurface surface)
   h5_end();
   if (!h5_flush()) return fail(EGL_CONTEXT_LOST);
   s->prev_swap = h5_pos();
-  s->swap_thread = pthread_self();
-  s->has_prev_swap = 1;
+  s->swap_ring = h5_ring_id();
+  s->has_prev_swap = s->swap_ring != 0;
   /* The buffer that stands for the canvas, at the size the frame was drawn at. */
   if (!s->buffer || s->bw != s->width || s->bh != s->height) {
     struct wl_buffer *old = s->buffer;
