@@ -4,15 +4,18 @@
 # list every file but itself; tar members only files and directories; apps/ the same as stage.sh put there. Then
 # what they say against what they hold, by components.tsv and the toolchains in the source attachment:
 #   - apps/wheels/SHA256SUMS lists each wheel there, with its sha256;
-#   - every file of apps/ has a row in THIRD-PARTY.md's 文件, every row of its 组件 names a LICENSES/ directory
-#     that is there and not empty, a source that a row gives with its sha256 is in upstream/ with it, and the
-#     licence files of the wheels' components and of the programs' new sources (up lines) are their sources' own;
+#   - apps/ and THIRD-PARTY.md's 文件 list the exact same files (no missing or stale rows), every row of its
+#     组件 names a LICENSES/ directory that is there and not empty, a source that a row gives with its sha256 is
+#     in upstream/ with it, every patch named in 组件 is in patches/, and the licence files of the wheels'
+#     components and of the programs' new sources (up lines) are their sources' own;
 #   - what the rebuilt programs' scripts and the wheels' recipes pin is in upstream/ with that sha256, the
 #     patches a recipe applies are in patches/ as its commit has them, and a pure-Python wheel is its project's
 #     as published (or that with build.sh's .pyc added);
 #   - every crate that the list of a Rust extension or of a cargo line names and its Cargo.lock takes from
-#     crates.io is in rust/crates/ and in both crates.tsv with its licence files, and Git crates name their pinned
-#     source archives in both git-crates.tsv files;
+#     crates.io is in rust/crates/ and in both crates.tsv with its licence files, Git crates name their pinned
+#     source archives in both git-crates.tsv files, neither crates.tsv, omit crates nor rust/*.crates.txt keeps
+#     programs removed from the package, and every rust/crates/*.crate and LICENSES/rust-crates/*/ has a row in
+#     crates.tsv;
 #   - every h5box/ archive that the three documents name is in the source attachment, and so is the tree
 #     of each commit that THIRD-PARTY.md's 构建记录 gives;
 #   - what components.tsv's omit lines name is in archive/ (stage.sh's, with its SHA256SUMS) and not in the source
@@ -33,7 +36,7 @@ BIN=h5box-apps-$V
 SRC=h5box-apps-$V-source
 tab=$(printf '\t')
 PREV=$(cd "${RELEASE_PREV:?the previous release's stage/}" && pwd)
-P=${RELEASE_PREV_VERSION:-0.7.0}
+P=${RELEASE_PREV_VERSION:-0.8.0}
 cd "$R"
 sha256sum -c SHA256SUMS
 rm -rf "$T" && mkdir "$T"
@@ -72,8 +75,11 @@ cat "$S/SHA256SUMS" "$A/SHA256SUMS" > "$TMPD/sums"
 # --- THIRD-PARTY.md: a row for each file, a licence for each row ----------------------------------------
 section() { sed -n "/^## $1/,/^## /p" "$B/THIRD-PARTY.md" | grep '^| ' | grep -v -e '^| ---' -e '^| 文件 |' -e '^| 组件 |'; }
 section 文件 | cut -d'|' -f2 | grep -o '`[^`]*`' | tr -d '`' | LC_ALL=C sort -u > "$TMPD/rows"
-(cd "$B/apps" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) | LC_ALL=C comm -23 - "$TMPD/rows" > "$TMPD/norow"
+(cd "$B/apps" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) > "$TMPD/apps"
+LC_ALL=C comm -23 "$TMPD/apps" "$TMPD/rows" > "$TMPD/norow"
 while read -r f; do fail "apps/$f has no row in THIRD-PARTY.md"; done < "$TMPD/norow"
+LC_ALL=C comm -13 "$TMPD/apps" "$TMPD/rows" > "$TMPD/stale"
+while read -r f; do fail "THIRD-PARTY.md lists apps/$f, which is not in apps/"; done < "$TMPD/stale"
 section 组件 | while read -r row; do
   l=$(echo "$row" | awk -F '|' '{ print $(NF - 1) }' | grep -o '`LICENSES/[^`]*`' | tr -d '`') || true
   if [ -z "$l" ]; then fail "a row of 组件 names no LICENSES/: $(echo "$row" | cut -c1-60)"
@@ -250,6 +256,23 @@ rows crate-licence | while IFS="$tab" read -r c v x u h; do
   awk -F '\t' -v c="$c" -v v="$v" -v x="$x" '$1 == c && $2 == v && index(" " $5 " ", " " x " ")' "$B/LICENSES/rust-crates/crates.tsv" | grep -q . ||
     fail "LICENSES/rust-crates/crates.tsv does not list $x for $c $v"
 done
+# Neither crates.tsv, omit crates, rust/*.crates.txt, rust/crates/*.crate nor LICENSES/rust-crates/*/ may keep
+# programs or crates absent from the current release.
+rustprogs "$TMPD/sources.tsv" > "$TMPD/rustprogs"
+{ grep -v '^#' "$B/LICENSES/rust-crates/crates.tsv" | cut -f4; cut -f4 "$S/rust/crates/crates.tsv"; } | tr ',' '\n' | LC_ALL=C sort -u |
+  LC_ALL=C comm -23 - "$TMPD/rustprogs" | while read -r p; do fail "crates.tsv lists $p, which is no current Rust program"; done
+rows omit | awk -F '\t' '$1 == "crates" { print $2 }' | LC_ALL=C sort -u |
+  LC_ALL=C comm -23 - "$TMPD/rustprogs" | while read -r p; do fail "components.tsv omits crates of $p, which is no current Rust program"; done
+sed '/^std$/d; s/^ripgrep$/rg/' "$TMPD/rustprogs" | LC_ALL=C sort -u > "$TMPD/rustlists"
+(cd "$S/rust" && find . -maxdepth 1 -name '*.crates.txt' | sed 's|^\./||; s|\.crates\.txt$||' | LC_ALL=C sort) |
+  LC_ALL=C comm -23 - "$TMPD/rustlists" | while read -r p; do fail "rust/$p.crates.txt belongs to no current Rust program"; done
+awk -F '\t' '!/^#/ { print $1 "-" $2 }' "$B/LICENSES/rust-crates/crates.tsv" | LC_ALL=C sort -u > "$TMPD/crates-bin"
+awk -F '\t' '{ print $1 "-" $2 }' "$S/rust/crates/crates.tsv" | LC_ALL=C sort -u > "$TMPD/crates-src"
+cmp -s "$TMPD/crates-bin" "$TMPD/crates-src" || fail "LICENSES/rust-crates/crates.tsv and rust/crates/crates.tsv list different crates"
+(cd "$S/rust/crates" && find . -maxdepth 1 -name '*.crate' | sed 's|^\./||; s|\.crate$||' | LC_ALL=C sort) |
+  LC_ALL=C comm -23 - "$TMPD/crates-src" | while read -r nv; do fail "rust/crates/$nv.crate has no row in rust/crates/crates.tsv"; done
+(cd "$B/LICENSES/rust-crates" && find . -mindepth 1 -maxdepth 1 -type d | sed 's|^\./||' | LC_ALL=C sort) |
+  LC_ALL=C comm -23 - "$TMPD/crates-bin" | while read -r nv; do fail "LICENSES/rust-crates/$nv/ has no row in LICENSES/rust-crates/crates.tsv"; done
 
 # --- what components.tsv's omit lines leave out of the source attachment (archive/ has it) ---------------------
 (cd "$A" && sha256sum -c --quiet SHA256SUMS) || fail "archive/SHA256SUMS: a sha256 that is not its file's"
@@ -287,7 +310,7 @@ done
 # is in the source attachment or in archive/.
 {
   (cd "$PREV/h5box-apps-$P-source" && find . \( -type f -o -type l \) ! -path './patches/*') | grep -v -x -F -f "$R/work/skip.list" | sed 's|^\./||'
-  [ ! -f "$PREV/../archive/SHA256SUMS" ] || cut -c67- "$PREV/../archive/SHA256SUMS"
+  [ ! -f "$PREV/../archive/SHA256SUMS" ] || cut -c67- "$PREV/../archive/SHA256SUMS" | sed 's|^|./|' | grep -v -x -F -f "$R/work/skip.list" | sed 's|^\./||'
   { program_srcs; rows part; } | awk -F '\t' '{ print "upstream/" $1 "/" $2 }'
   awk -F '\t' '$7 != "-" { n = split($5, u, "/"); print "upstream/" $7 "/" u[n] }' "$TMPD/sources.tsv"
   cat "$TMPD/added"
@@ -338,9 +361,15 @@ rows part | while IFS="$tab" read -r comp file h dir u f; do
   section 组件 | grep -F "<$u>" | grep -q "$h" || fail "组件 gives no row with $u and $h"
 done
 
-# Each source that a row of THIRD-PARTY.md's 组件 gives with its sha256 is in the source attachment with it.
+# Each source that a row of THIRD-PARTY.md's 组件 gives with its sha256 is in the source attachment with it,
+# and every patch name or glob in 组件's patch column matches a file in patches/.
 section 组件 | grep -o '`upstream/[^`]*`<br>`[0-9a-f]\{64\}`' | tr -d '`' | sed 's|<br>| |' | while read -r p h; do
   grep -qxF "$h  $p" "$S/SHA256SUMS" || fail "THIRD-PARTY.md gives $p $h, which the source attachment does not have"
+done
+section 组件 | awk -F '|' '{ print $7 }' | grep -Eo '[A-Za-z0-9_.*-]+\.patch' | LC_ALL=C sort -u | while read -r p; do
+  found=0
+  for m in "$S/patches"/$p; do [ -f "$m" ] && found=1 && break; done
+  [ "$found" = 1 ] || fail "THIRD-PARTY.md names patches/$p, which the source attachment lacks"
 done
 # The h5box/ archives that the documents name are in the source attachment, and so is the tree of the commit
 # that each row of THIRD-PARTY.md's 构建记录 gives first.

@@ -154,6 +154,15 @@ lock() {
     END { out() }'
 }
 
+# rustprogs <sources.tsv>: the Rust programs current in this release (column 4 of crates.tsv):
+# std, ripgrep and fd (from 0.1.0, before cargo lines), plus the rust wheels and cargo lines.
+rustprogs() {
+  { printf '%s\n' std ripgrep fd
+    awk -F '\t' '$4 == "rust" { print $1 }' "$1"
+    rows cargo | cut -f1
+  } | LC_ALL=C sort -u
+}
+
 # rustlocks <toolchain archives> <sources.tsv> <source root>: program and its Cargo.lock or enclosing archive (a
 # cargo line with a patch: that lockfile patched, in $TMPD).
 rustlocks() {

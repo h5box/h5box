@@ -18,7 +18,7 @@ npm run build
 
 ## 内容
 
-- `apps/` 有 @NFILES@ 个文件。`wheels/` 含 @NWHEELS@ 个 Python 包的 wheel 及 `SHA256SUMS`，可用 `tools/mkrootfs.mjs --wheels` 按清单安装。图形程序取自 h5box @VERSION@ 回归使用的程序包。终端 foot、各图形示例、`wl-copy`、`wl-paste` 、WordCraft 与 GridCraft 各自的两个程序按名字安装。`node tools/mkrootfs.mjs box.h5img --apps demo/apps --programs busybox,wordcraft,wordcraft-cli` 同时带上配置与两个可选字体层。`node.jsexe`、`node-amaro.js` 与 `npm.tar.gz` 取自 @NODE_COMMIT@ 的回归构建；`node-amaro.js` 只在盒里的 node 直接跑 `.ts` 时才读，不跑 `.ts` 的可以不放。
+- `apps/` 有 @NFILES@ 个文件。`wheels/` 含 @NWHEELS@ 个 Python 包的 wheel 及 `SHA256SUMS`，可用 `tools/mkrootfs.mjs --wheels` 按清单安装。图形程序取自 h5box @VERSION@ 回归使用的程序包。终端 foot、各图形示例、`wl-copy`、`wl-paste`、WordCraft 与 GridCraft 按名字安装（WordCraft、GridCraft 各合为一个程序，镜像自动建 `wordcraft-cli`、`gridcraft-cli` 符号链接）。`node tools/mkrootfs.mjs box.h5img --apps demo/apps --programs busybox,wordcraft` 同时带上配置、符号链接与两个可选字体层。`node.jsexe`、`node-amaro.js` 与 `npm.tar.gz` 取自 @NODE_COMMIT@ 的回归构建；`node-amaro.js` 只在盒里的 node 直接跑 `.ts` 时才读，不跑 `.ts` 的可以不放。
 - `THIRD-PARTY.md`：每个文件由哪些组件构成、许可、对应源码、构建时的仓库提交。
 - `LICENSES/<组件>/`：各组件源码树里的许可文件原样。
 - `SHA256SUMS`：本附件里每个文件的 sha256。

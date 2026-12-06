@@ -14,13 +14,12 @@
 # files and the wheels' rows filled in. It writes work/apps.sha256 and work/source.sha256; check.sh checks the
 # attachments. Light: links, small copies, sha256sum.
 #
-# As it is, it stages the release after 0.7.0 on 0.7.0 (its stage/, and the archive/ next to it), with the package
-# apps-sc2b.tgz: python3.wasm and python3-lib.tar.gz rebuilt on the image sc2 (wali-musl with pidfd_open, preadv2),
-# gles2-demo.wasm rebuilt, the three data packages (foot-data, fonts-noto-sans-sc, fonts-office) made again with the
-# default image time of 2000-01-01, wordcraft.wasm and gridcraft.wasm rebuilt with libdbus (the desktop's file chooser),
-# their two desktop entries changed, wordcraft.wasm and wordcraft-cli.wasm rebuilt again for the first line of the
-# LaTeX export, node-native.wasmlib rebuilt with the Mbed TLS prime-search patch and window size 6; node.jsexe and
-# node-amaro.js the regression's. The version number is the argument.
+# As it is, it stages the release after 0.8.0 on 0.8.0 (its stage/, and the archive/ next to it), with the package
+# apps-sc3d-frame.tgz: wordcraft.wasm and gridcraft.wasm rebuilt as unified desktop+CLI binaries with Unix-socket
+# control (standalone wordcraft-cli.wasm and gridcraft-cli.wasm removed), 11 programs (sqlite3, make, zip, sed,
+# patch, tput, xz, pgrep, rg, fd, wl-paste) rebuilt on sc3 without SYS_fork/Asyncify (9 using wali.SYS_h5box_spawn),
+# gridcraft.wasm rebuilt with box-drawn window frames and gridcraft.desktop updated; node.jsexe and node-amaro.js
+# the regression's. The version number is the argument.
 set -eu
 [ $# -eq 1 ] || { echo "usage: stage.sh <version>" >&2; exit 2; }
 V=$1
@@ -33,7 +32,7 @@ R=$(cd "$RELEASE_OUT" && pwd)
 PREV=$(cd "$RELEASE_PREV" && pwd)
 IN=$(cd "$RELEASE_INPUTS" && pwd)
 APPS=$(cd "$(dirname "$RELEASE_APPS")" && pwd)/$(basename "$RELEASE_APPS")
-P=${RELEASE_PREV_VERSION:-0.7.0}
+P=${RELEASE_PREV_VERSION:-0.8.0}
 OLD_BIN=$PREV/h5box-apps-$P
 OLD_SRC=$PREV/h5box-apps-$P-source
 OLD_ARC=$(cd "$PREV/.." && pwd)/archive
@@ -44,19 +43,18 @@ H=$IN/h5box-src
 # The tree node.jsexe was built from (the whole repository, h5box-src/h5box-<commit>.tar.gz), and its sha256: those of
 # the release regression's of this tree, whose package is RELEASE_APPS. Set again when a later commit changes what
 # tools/nodejs/build.mjs reads (src/nodejs, the lock file, the build script) and the regression is run on that one.
-# 366d3dc is the release's tree (the version's commit): its lock file carries the version, so node.jsexe was built
-# anew for its regression, and came out the same file as 5f9bdc8's (034b91a's regression had taken that one from
-# the cache: no commit between them touches what the build reads).
-NODE_COMMIT=366d3dc
-NODE_SHA256=21d276cde89de3ff188e79d913d8202c75f191a6321c1107f1e21dab70dd9edd
+# For this dry run, 560dd10 is that change-based regression run (docs/testing.md gate table, row 560dd10);
+# NODE_INPUTS has not changed since 84a4860. Re-pin after the release's full regression.
+NODE_COMMIT=560dd10
+NODE_SHA256=4ac07f1ced82aacdaa09a82fae6216886b3e63e24199ec51c4b72f552afa9757
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
-PATCHES_COMMIT=5f9bdc8
+PATCHES_COMMIT=560dd10
 # What the previous release's source attachment has that this release makes anew or that nothing in this package was
-# built from any more: the trees of its node.jsexe, WordCraft and GridCraft (d40ff8a, cfe29cd; NODE_COMMIT,
-# WORDCRAFT_COMMIT and GRIDCRAFT_COMMIT add this release's) and the crate lists of the two desktop programs (the new
-# ones have rfd and pollster too). A name it lacks is no error. (h5box-6aa95a0.tar.gz stays when NODE_COMMIT moves
-# on: the programs' prepare-wasm.)
-DROPPED='./h5box/h5box-d40ff8a.tar.gz ./h5box/h5box-cfe29cd.tar.gz ./rust/wordcraft.crates.txt ./rust/gridcraft.crates.txt'
+# built from any more: 0.8.0's trees of node.jsexe, WordCraft and GridCraft (366d3dc, 85545e2, d005a88; NODE_COMMIT,
+# WORDCRAFT_COMMIT and GRIDCRAFT_COMMIT add this release's), the crate lists of the removed standalone CLI programs
+# (wordcraft-cli, gridcraft-cli), and the replaced desktop crate lists (from the unified builds, without the leading
+# blank line). A name it lacks is no error. (h5box-6aa95a0.tar.gz stays when NODE_COMMIT moves on: prepare-wasm.)
+DROPPED='./h5box/h5box-366d3dc.tar.gz ./h5box/h5box-85545e2.tar.gz ./h5box/h5box-d005a88.tar.gz ./rust/wordcraft-cli.crates.txt ./rust/gridcraft-cli.crates.txt ./rust/wordcraft.crates.txt ./rust/gridcraft.crates.txt'
 tab=$(printf '\t')
 mkdir -p "$W"
 cd "$W"
@@ -65,8 +63,6 @@ TMPD=$W/tmp
 . "$here/lib.sh"
 WORDCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "wordcraft" {print $2}')
 GRIDCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "gridcraft" {print $2}')
-WORDCRAFT_CLI_COMMIT=$(rows cargo | awk -F '\t' '$1 == "wordcraft-cli" {print $2}')
-GRIDCRAFT_CLI_COMMIT=$(rows cargo | awk -F '\t' '$1 == "gridcraft-cli" {print $2}')
 
 # --- binary: apps/ ---------------------------------------------------------------------------------
 tar -xzf "$APPS" -C tmp/apps
@@ -121,10 +117,6 @@ if [ -f "$OLD_ARC/SHA256SUMS" ]; then
 fi
 cp -al "$OLD_BIN/LICENSES" "$BIN/LICENSES"
 rm -f "$BIN/LICENSES/rust-crates/crates.tsv" "$BIN/LICENSES/rust-crates/git-crates.tsv"
-# Licence files of the previous release that components.tsv no longer names: the upstream app icons' notes.
-rm -f "$BIN/LICENSES/wordcraft/assets/app-icon/README.md" "$BIN/LICENSES/gridcraft/assets/app-icon/README.md" \
-  "$BIN/LICENSES/gridcraft/assets/app-icon/LICENSE.txt"
-find "$BIN/LICENSES/wordcraft" "$BIN/LICENSES/gridcraft" -type d -empty -delete
 
 # The wheels' sources but the build tools, each with its licence files; what the previous release has is its own.
 # A component's licence files are its first source's; check.sh fails when another version's differ. new.tsv:
@@ -242,6 +234,17 @@ done < rustlocks.tsv
   LC_ALL=C sort -u git-crates.tsv
 } > "$SRC/rust/git-crates.tsv"
 cp "$SRC/rust/git-crates.tsv" "$BIN/LICENSES/rust-crates/git-crates.tsv"
+# Keep only current Rust programs (lib.sh: rustprogs) in column 4 of the previous release's crates.tsv before
+# merging; rows left with no program are dropped.
+rustprogs sources.tsv > rustprogs.list
+keep_progs() { # <the column of what links it> <file of current program names>
+  awk -F '\t' -v k="$1" 'BEGIN { OFS = FS } NR == FNR { keep[$0] = 1; next } {
+      m = split($k, a, ","); out = ""
+      for (i = 1; i <= m; i++) if (a[i] in keep) out = (out == "" ? a[i] : out "," a[i])
+      if (out == "") next
+      $k = out; print
+    }' "$2" -
+}
 # Rows of the same crate are one, with what links it joined.
 merge() { # <the column of what links it>
   awk -F '\t' -v k="$1" 'BEGIN { OFS = FS } {
@@ -257,9 +260,20 @@ merge() { # <the column of what links it>
 }
 {
   grep '^#' "$OLD_BIN/LICENSES/rust-crates/crates.tsv"
-  { grep -v '^#' "$OLD_BIN/LICENSES/rust-crates/crates.tsv"; cut -f1-5 crates-new.tsv; } | merge 4
+  { grep -v '^#' "$OLD_BIN/LICENSES/rust-crates/crates.tsv" | keep_progs 4 rustprogs.list; cut -f1-5 crates-new.tsv; } | merge 4
 } > "$BIN/LICENSES/rust-crates/crates.tsv"
-{ cat "$OLD_SRC/rust/crates/crates.tsv"; awk -F '\t' 'BEGIN { OFS = FS } { print $1, $2, $6, $4 }' crates-new.tsv; } | merge 4 > "$SRC/rust/crates/crates.tsv"
+{ keep_progs 4 rustprogs.list < "$OLD_SRC/rust/crates/crates.tsv"; awk -F '\t' 'BEGIN { OFS = FS } { print $1, $2, $6, $4 }' crates-new.tsv; } | merge 4 > "$SRC/rust/crates/crates.tsv"
+# Drop any crate archive or licence directory carried from the previous release whose crate is no longer linked.
+awk -F '\t' '!/^#/ { print $1 "-" $2 }' "$BIN/LICENSES/rust-crates/crates.tsv" | LC_ALL=C sort -u > crates.list
+(cd "$SRC/rust/crates" && find . -maxdepth 1 -name '*.crate' | sed 's|^\./||; s|\.crate$||' | LC_ALL=C sort) |
+  LC_ALL=C comm -23 - crates.list | while read -r nv; do
+    rm -f "$SRC/rust/crates/$nv.crate"
+    echo "./rust/crates/$nv.crate" >> skip.list
+  done
+(cd "$BIN/LICENSES/rust-crates" && find . -mindepth 1 -maxdepth 1 -type d | sed 's|^\./||' | LC_ALL=C sort) |
+  LC_ALL=C comm -23 - crates.list | while read -r nv; do
+    rm -rf "$BIN/LICENSES/rust-crates/$nv"
+  done
 
 # --- what components.tsv's omit lines name: out of the source attachment, into archive/ (not released) ----------
 # omitted.list: each file's path under the source attachment; archive/ has them at the same paths, and its SHA256SUMS.
@@ -319,7 +333,7 @@ done < new.tsv > WHEEL_COMPONENTS.md
 rust=$({ awk -F '\t' '$4 == "rust" { print $1 }' wheels.tsv; rows cargo | cut -f1; } | awk '{ printf "%s%s", sep, $1; sep = "、" }')
 [ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 宽松许可（各 crate 一行，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | rust/crates/*.crate（各自链接的见 `rust/<名字>.crates.txt`）；只进宽松许可程序的不附：<https://static.crates.io/crates/>，名字、版本与 sha256 见 `rust/crates/crates.tsv` | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md
 for d in THIRD-PARTY README-bin README-src; do
-  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" -e "s/@PATCHES_COMMIT@/$PATCHES_COMMIT/g" -e "s/@WORDCRAFT_COMMIT@/$WORDCRAFT_COMMIT/g" -e "s/@GRIDCRAFT_COMMIT@/$GRIDCRAFT_COMMIT/g" -e "s/@WORDCRAFT_CLI_COMMIT@/$WORDCRAFT_CLI_COMMIT/g" -e "s/@GRIDCRAFT_CLI_COMMIT@/$GRIDCRAFT_CLI_COMMIT/g" "$here/$d.md.in" |
+  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" -e "s/@PATCHES_COMMIT@/$PATCHES_COMMIT/g" -e "s/@WORDCRAFT_COMMIT@/$WORDCRAFT_COMMIT/g" -e "s/@GRIDCRAFT_COMMIT@/$GRIDCRAFT_COMMIT/g" "$here/$d.md.in" |
     awk '/^@[A-Z_]+@$/ { f = substr($0, 2, length($0) - 2) ".md"; while ((getline l < f) > 0) print l; close(f); next } { print }' > "$d.md"
   ! grep -n '@[A-Z_]*@' "$d.md" || { echo "$d.md: placeholder left" >&2; exit 1; }
 done
