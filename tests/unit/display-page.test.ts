@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
-import { ScreenKeyboard } from '../../src/display/page.ts';
+import { ownFocus, ScreenKeyboard } from '../../src/display/page.ts';
 import { listenDrops } from '../../src/display/page-drop.ts';
 import type { FromPage } from '../../src/display/screen.ts';
 import { ScreenWake } from '../../src/display/wake.ts';
@@ -294,7 +294,7 @@ describe('display on a page: frame keyboard handoff (ScreenKeyboard)', () => {
 
   function setup(initialFocus = false) {
     mock.timers.enable({ apis: ['setTimeout'] });
-    const state = { hasFocus: initialFocus, awayLog: [] as boolean[], retakes: 0 };
+    const state = { hasFocus: initialFocus, awayLog: [] as boolean[], retakes: 0, own: false };
     const sent: [string, number | undefined][] = [];
     const kb = new ScreenKeyboard(
       () => state.hasFocus,
@@ -306,6 +306,8 @@ describe('display on a page: frame keyboard handoff (ScreenKeyboard)', () => {
         });
       },
       (is, seq) => sent.push([is, seq]),
+      undefined,
+      () => state.own,
     );
     kb.init(!initialFocus);
     state.awayLog.length = 0;
@@ -462,6 +464,40 @@ describe('display on a page: frame keyboard handoff (ScreenKeyboard)', () => {
     kb.to('frame', 4);
     assert.deepEqual(sent.splice(0), [['taken', 4]]);
     kb.stop();
+  });
+
+  it("the keyboard come from the embedder's page to the frame's own element (the serial bar) stays there: not taken, still away", () => {
+    const { kb, state, sent } = setup(false);
+    kb.to('page', 1);
+    assert.deepEqual(sent.splice(0), [['away', 1]]);
+    // The bar took it (its focus(), or Shift+Tab back into the frame): the embedder's word of it comes after.
+    state.hasFocus = true;
+    state.own = true;
+    kb.to('frame', 1);
+    assert.deepEqual(sent, []);
+    // Still away: web windows' pages may not take it from the bar.
+    assert.equal(kb.away, true);
+    // The bar answered: the embedder's element again, then a page of the box's takes it: taken, as before.
+    state.hasFocus = false;
+    state.own = false;
+    kb.blurred();
+    kb.to('page', 2);
+    assert.deepEqual(sent.splice(0), [['away', 2]]);
+    state.hasFocus = true;
+    kb.to('frame', 2);
+    assert.deepEqual(sent.splice(0), [['taken', 2]]);
+    kb.stop();
+  });
+
+  it("ownFocus(): the focus on an element of the frame's own, not on none (body), the screen or a page's iframe", () => {
+    const body = { localName: 'body' };
+    const host = { localName: 'div' };
+    const on = (activeElement: object | null): boolean => ownFocus({ activeElement, body } as unknown as Document, host as unknown as Element);
+    assert.equal(on({ localName: 'button' }), true, 'the bar');
+    assert.equal(on(null), false);
+    assert.equal(on(body), false);
+    assert.equal(on(host), false, 'the screen, or what is in its shadow root');
+    assert.equal(on({ localName: 'iframe' }), false, "a web window's page, a headless tab's");
   });
 });
 

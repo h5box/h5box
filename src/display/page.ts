@@ -185,9 +185,19 @@ export async function attachScreen(container: Element, call: DisplayCall, painte
 }
 
 /**
+ * Whether the element with the focus in a frame's document is one of the frame's own, outside the screen (`host`): not
+ * the screen, not a page's iframe (a web window's, a headless tab's), not none (body). Only the serial bar
+ * (serial/page.ts) is such an element. A document that lost the focus keeps its active element.
+ */
+export function ownFocus(doc: Document, host: Element): boolean {
+  const at = doc.activeElement;
+  return !!at && at !== doc.body && at !== host && at.localName !== 'iframe';
+}
+
+/**
  * Tracks whether the keyboard is on the embedder's page (`away`) vs in this screen, coordinating frame-mode handoff
  * against MessagePort/Input IPC reordering (a delayed 'page' arriving after a click, or pointerdown arriving ahead of
- * an already-queued Chromium OOPIF blur IPC).
+ * an already-queued Chromium OOPIF blur IPC). `own`: an element of the frame's own has the keyboard (ownFocus()).
  */
 export class ScreenKeyboard {
   away = true;
@@ -214,13 +224,15 @@ export class ScreenKeyboard {
   private readonly onAway: (on: boolean) => void;
   private readonly onTake: () => void;
   private readonly embedder: ((is: 'away' | 'taken', seq?: number) => void) | undefined;
+  private readonly own: () => boolean;
 
-  constructor(hasFocus: () => boolean, onAway: (on: boolean) => void, onTake: () => void, embedder?: (is: 'away' | 'taken', seq?: number) => void, now: () => number = () => performance.now()) {
+  constructor(hasFocus: () => boolean, onAway: (on: boolean) => void, onTake: () => void, embedder?: (is: 'away' | 'taken', seq?: number) => void, now: () => number = () => performance.now(), own: () => boolean = () => false) {
     this.now = now;
     this.hasFocus = hasFocus;
     this.onAway = onAway;
     this.onTake = onTake;
     this.embedder = embedder;
+    this.own = own;
   }
 
   /** The user pressed on the screen: `at` is the event's time stamp, from when the press was made, not when it is handled. */
@@ -307,7 +319,8 @@ export class ScreenKeyboard {
         if (this.away) this.setAway(false);
         return;
       }
-      if (this.away) this.embedder?.('taken', seq ?? this.pageSeq);
+      // Not a page of the box's: an element of the frame's own (the serial bar), which keeps it.
+      if (this.away && !this.own()) this.embedder?.('taken', seq ?? this.pageSeq);
       return;
     }
     this.pageSeq = seq;
@@ -480,6 +493,8 @@ class PageScreen implements Screen {
       },
       () => this.takeKeyboard(this.kept?.isConnected ? this.kept : undefined),
       embedder,
+      undefined,
+      () => ownFocus(this.root.ownerDocument, this.host),
     );
   }
 
@@ -979,11 +994,13 @@ class PageScreen implements Screen {
       this.off.push(() => this.shadow.removeEventListener(type, chrome, { capture: true }));
     }
     // Where the keyboard is: the screen (focusin in its host, not in a web window's page: its element, the input method's
-    // textarea, the shell's buttons), or an element of the page outside it. Away until the screen has it.
+    // textarea, the shell's buttons), or an element of the page outside it. Away until the screen has it. A frame's own
+    // element (the serial bar) has it only for a while, and gives it back where it was: away stays as it was.
     const doc = root.ownerDocument;
     const focusIn = (ev: FocusEvent): void => {
       const path = ev.composedPath();
       if (path.includes(this.host)) return void (path[0] instanceof HTMLIFrameElement || this.kb.entered());
+      if (this.inFrame && ownFocus(doc, this.host)) return;
       this.outside = path[0] instanceof HTMLElement ? path[0] : null;
       this.kb.setAway(true);
     };

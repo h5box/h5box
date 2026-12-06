@@ -108,8 +108,8 @@ export type FrameReply =
   | { type: 'persisted'; id: number; persisted?: boolean; error?: string; errno?: number }
   /**
    * The keyboard and the embedder's page: `away`, the frame heard it went there (it speaks this); `taken`, a page of the
-   * box's took it by itself: back to the element it came from (`seq`: the embedder's focus epoch it applies to). A
-   * h5box.js older than frame.js does nothing with these.
+   * box's took it by itself: back to the element it came from (`seq`: the embedder's focus epoch it applies to; none:
+   * the serial bar let it go, back if the iframe still has it). A h5box.js older than frame.js does nothing with these.
    */
   | { type: 'keyboard'; is: 'away' | 'taken'; seq?: number };
 

@@ -140,9 +140,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   const host = (p, frame) => screenOf(p, frame).evaluate(() => window.fakeSerial.ask());
   const asked = (name) => pages.requested.filter((u) => u.split('?')[0].endsWith(`/dist/${name}`)).length;
   const click = (p, at) => clickIn(p, at.x, at.y);
-  // A press on the frame's bar, not clickIn(): the bar is not the screen, so where the embedding page's keyboard handoff
-  // is on (a display shown), the focus goes back to the page's element after it (watchKeyboard(), src/api/frame.ts),
-  // and a wait for the iframe to have the focus would race that. pressesReach() still waits for the pointer to be there.
+  // A press on the frame's bar, not clickIn(): the bar gives the keyboard back where it was once answered (pick(),
+  // src/serial/page.ts: to the page's element, through watchKeyboard() where a display is shown), and a wait for the
+  // iframe to have the focus would race that. pressesReach() still waits for the pointer to be there.
   const press = (p, at) => p.mouse.click(at.x, at.y);
   // The bar, laid out: a frame just shown, or just moved into a container (display.attach() moves the iframe), has no
   // layout for a moment, and its buttons' rects are all 0 then: a press there would land on the bar's corner.
@@ -332,6 +332,72 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(zh, true, 'the bar in the frame', barUp);
     assert.equal(s.bar.text, '这个页面要连接一个串口设备');
     await zh.screenshot({ path: path.join(shots, 'serial-frame-bar.png'), clip: { x: 0, y: 0, width: W, height: 120 } });
+  });
+
+  await step('serial (frame): with keys alone, the bar over the display has the keyboard, and gives it back where it was (the button that asked, the screen)', async () => {
+    const p = await open();
+    await start(p, true);
+    if (browserName === 'firefox') return skip('serial (frame): the bar with keys alone', UNREACHABLE);
+    await p.evaluate((choice) => window.g.button({ filters: [{ usbVendorId: choice.usbVendorId }] }), CP2102);
+    await screenOf(p, true).evaluate((choice) => (window.fakeSerial.choice = choice), CP2102);
+    /** Where the keyboard is: the page's element with the focus (its id, or its tag), and the frame's (a bar's button, its text; null: the frame has none). */
+    const where = async () => ({
+      page: await p.evaluate(() => document.activeElement?.id || document.activeElement?.localName || null),
+      frame: await screenOf(p, true).evaluate(() => {
+        const at = document.activeElement;
+        if (!document.hasFocus()) return null;
+        return at?.closest('[role="alertdialog"]') ? at.textContent : at === document.body ? 'body' : 'screen';
+      }),
+    });
+    const keys = async (what, want) => {
+      let last;
+      await until(p, what, async () => ((last = await where()), last.page === want.page && last.frame === want.frame)).catch((err) => {
+        throw new Error(`${err.message}: the keyboard is at ${JSON.stringify(last)}`);
+      });
+    };
+    /** The keyboard stays: the handoff's word of it comes and goes in a few ms. */
+    const stays = async (what, want) => {
+      await keys(what, want);
+      await p.waitForTimeout(300);
+      assert.deepEqual(await where(), want, `${what}, and it stays there`);
+    };
+    const BAR = { page: 'iframe', frame: 'Choose a device…' };
+    const BACK = { page: 'ask', frame: null };
+    // The page's button has the keyboard (as Tab leaves it); Enter asks, and the bar comes up with the keyboard on it.
+    await p.evaluate(() => document.getElementById('ask').focus());
+    await p.keyboard.press('Enter');
+    await shows(p, true, 'the bar', barUp);
+    await stays('the keyboard on the bar', BAR);
+    await p.keyboard.press('Enter');
+    assert.deepEqual(await p.evaluate(() => window.asked), { port: { path: '/dev/ttyUSB0', ...CP2102, open: false } });
+    assert.equal((await screenOf(p, true).evaluate(look)).bar, null, 'the bar is gone');
+    await stays('the keyboard back on the button that asked', BACK);
+    // Again: Tab to Cancel; Tab on out of the frame (the page's button is next), Shift+Tab back onto Cancel, Enter.
+    await p.keyboard.press('Enter');
+    await stays('the keyboard on the bar again', BAR);
+    await p.keyboard.press('Tab');
+    await stays('the keyboard on Cancel', { page: 'iframe', frame: 'Cancel' });
+    await p.keyboard.press('Tab');
+    await stays('the keyboard on the page\'s button, the bar still up', BACK);
+    await p.keyboard.press('Shift+Tab');
+    await stays('the keyboard on Cancel from the page', { page: 'iframe', frame: 'Cancel' });
+    await p.keyboard.press('Enter');
+    assert.match((await p.evaluate(() => window.asked)).error, /NotFoundError/);
+    await stays('the keyboard back on the button that asked', BACK);
+    // The keyboard in the screen when the page asks (its click() takes no focus): the bar has it, then the screen again.
+    const IN = { page: 'iframe', frame: 'screen' };
+    await click(p, { x: W / 2, y: H / 2 });
+    await stays('the keyboard in the screen', IN);
+    await p.evaluate(() => document.getElementById('ask').click());
+    await shows(p, true, 'the bar over the screen with the keyboard', barUp);
+    await stays('the keyboard on the bar, from the screen', BAR);
+    await p.keyboard.press('Tab');
+    await p.keyboard.press('Enter');
+    assert.match((await p.evaluate(() => window.asked)).error, /NotFoundError/);
+    await stays('the keyboard back in the screen', IN);
+    const away = () => [...document.body.children].find((e) => e.shadowRoot?.querySelector('.screen'))?.shadowRoot.querySelector('.screen').classList.contains('away');
+    assert.equal(await screenOf(p, true).evaluate(away), false, 'the screen has it (not away)');
+    assert.equal(await screenOf(p, true).evaluate(() => window.fakeSerial.requests.length), 1, 'the chooser once');
   });
 
   await step('serial (frame): a frame that is not shown comes over the page\'s top for the bar, and goes again', async () => {

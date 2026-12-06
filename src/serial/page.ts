@@ -2,6 +2,7 @@
 // desktop's "Connect a serial device…" does once the user has chosen a port, and the bar a frame's document shows
 // to get the user's click for box.serial.request() of the embedding page (whose own click does not reach it).
 
+import type { FrameReply } from '../frame/protocol.ts';
 import type { PortIdentity, SerialPortInfo } from './port.ts';
 
 const WORDS = {
@@ -48,7 +49,9 @@ interface PickRequest {
 /**
  * In a frame's document: a bar over its top that asks the user to choose a port, for the embedding page's
  * box.serial.request(), whose own click does not reach this document. Answers on `reply` with what the port chosen
- * says of itself, or with the chooser's error (NotFoundError if the user chose none, or pressed Cancel).
+ * says of itself, or with the chooser's error (NotFoundError if the user chose none, or pressed Cancel). The bar takes
+ * the keyboard; answered with it there, it gives it back where it was, once the chooser is closed: to the element of
+ * this document that had it, else to the embedding page (`taken`, without an epoch: display/page.ts ownFocus()).
  */
 export function pick(request: PickRequest, reply: { postMessage(message: unknown): void }): void {
   const w = words(navigator.language);
@@ -62,13 +65,16 @@ export function pick(request: PickRequest, reply: { postMessage(message: unknown
   bar.style.cssText =
     'position:fixed;inset:0 0 auto 0;z-index:2147483647;box-sizing:border-box;min-height:3em;padding:6px 12px;display:flex;gap:10px;align-items:center;justify-content:center;' +
     'background:#1f2126;color:#f1f3f6;font:14px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;box-shadow:0 2px 8px rgb(0 0 0 / 40%)';
-  const button = (label: string, run: () => void): HTMLButtonElement => {
+  let back = document.hasFocus() ? document.activeElement : null;
+  while (back?.shadowRoot?.activeElement) back = back.shadowRoot.activeElement;
+  const button = (label: string, run: () => unknown): HTMLButtonElement => {
     const b = document.createElement('button');
     b.textContent = label;
     b.style.cssText = 'font:inherit;padding:4px 12px;border-radius:4px;border:1px solid #6aa8ff;background:transparent;color:inherit;cursor:pointer';
     b.addEventListener('click', () => {
+      const had = bar.contains(document.activeElement);
       bar.remove();
-      run();
+      void Promise.resolve(run()).finally(() => had && (back ? (back as HTMLElement).focus({ preventScroll: true }) : reply.postMessage({ type: 'keyboard', is: 'taken' } satisfies FrameReply)));
     });
     return b;
   };
