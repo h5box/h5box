@@ -72,6 +72,8 @@ export class MemoryPool {
   private readonly pool: Entry[] = [];
   /** The maximum asked for, of the memories made with a smaller one. */
   private readonly asked = new WeakMap<WebAssembly.Memory, number>();
+  /** Memories made for one image only (acquire 'once'). */
+  private readonly once = new WeakSet<WebAssembly.Memory>();
   private bytes = 0;
   private readonly retryMs: number;
   private readonly onRefused: (() => void) | undefined;
@@ -97,14 +99,18 @@ export class MemoryPool {
    * process (`copy`, a fork child) it has exactly `pages` pages, of which
    * the first `dirty` (Pooled.dirty) may hold what an earlier process left:
    * the caller overwrites or clears them before anything runs on it.
-   * `grows`: the new image may start threads, which get a reserve
-   * (Mm.reserve), so the largest suits it; other images take memories larger
-   * than the pool keeps when written all over only when nothing else fits.
+   * `fit` for a new image: 'large' if it may start threads, which get a
+   * reserve (Mm.reserve), so the largest suits it; 'once' if no other image
+   * asks for its maximum (a WASI program held to what a limit leaves it,
+   * Kernel.allocMemory): a new memory, exactly `pages` pages, not kept for
+   * reuse once it is released; other images take memories larger than the
+   * pool keeps when written all over only when nothing else fits.
    */
-  async acquire(pages: number, maxPages: number, copy: boolean, grows = false): Promise<Pooled> {
+  async acquire(pages: number, maxPages: number, copy: boolean, fit: 'small' | 'large' | 'once' = 'small'): Promise<Pooled> {
     const deadline = performance.now() + this.retryMs;
     for (let delay = 5; ; delay = Math.min(delay * 2, 100)) {
-      const got = this.take(pages, maxPages, copy, grows) ?? this.create(pages, maxPages);
+      const got = (fit === 'once' ? null : this.take(pages, maxPages, copy, fit === 'large')) ?? this.create(pages, maxPages);
+      if (got && fit === 'once') this.once.add(got.memory);
       if (got) return got;
       // Out of memories for now: the garbage collector frees those of
       // exited processes sooner or later, and exits may refill the pool.
@@ -144,6 +150,7 @@ export class MemoryPool {
       this.stats.unsafe++;
       return;
     }
+    if (this.once.has(memory)) return;
     dirty = Math.min(dirty, memory.buffer.byteLength);
     if (dirty > POOL_MAX_MEMORY_BYTES) return;
     this.pool.push({ memory, maxPages, asked: this.asked.get(memory) ?? maxPages, dirty, wiped: 0 });

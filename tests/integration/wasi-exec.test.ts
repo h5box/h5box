@@ -896,3 +896,78 @@ describe('WASI programs with threads (wasi-threads)', () => {
     assert.equal((await t.exec(['/bin/active.wasm'])).stdout, 'no\n');
   });
 });
+
+describe('WASI programs under memory limits', () => {
+  const MiB = 1 << 20;
+  const PAGE = 65536;
+  const REFUSED = 2 ** 32 - 1;
+  // memory.grow by 3200 pages (200 MiB), then by 16 (1 MiB), printing what each answered (REFUSED: -1); then it waits.
+  const GROW = wasi(
+    () => `(call $num (memory.grow (i32.const 3200))) (call $num (memory.grow (i32.const 16)))
+    (loop $wait ${subscription(64, 1, { ms: 1000 })} (call $ok (call $poll_oneoff (i32.const 64) (i32.const 256) (i32.const 1) (i32.const 16))) (br $wait))`,
+  );
+
+  /**
+   * Starts grow.wasm (from `sh -c` with `shell`, whose child execs it) and, once it has grown: what it printed, the
+   * bytes usage() counts for it and for its group besides the shell, its VmRSS in kB, and its threads.
+   */
+  const grow = async (t: TestKernel, opts: { limits?: { memoryBytes: number }; shell?: boolean } = {}, program = GROW) => {
+    t.kernel.writeFile('/bin/grow.wasm', program, 0o755);
+    let out = '';
+    const argv = opts.shell ? ['sh', '-c', 'grow.wasm; true'] : ['grow.wasm'];
+    const proc = await t.kernel.spawn({ path: `/bin/${argv[0]}`, argv, env: { PATH: '/bin' }, limits: opts.limits, stdout: (d) => (out += new TextDecoder().decode(d)), stderr: () => {} });
+    for (const deadline = performance.now() + 10000; out.split('\n').length < 3; ) {
+      assert.ok(performance.now() < deadline, `grow.wasm printed ${JSON.stringify(out)}`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const usage = t.kernel.limits.usage();
+    const p = usage.processes.find((q) => q.comm === 'grow.wasm')!;
+    const status = new TextDecoder().decode(await t.kernel.readFile(`/proc/${p.pid}/status`));
+    const group = usage.groups.find((g) => g.id === proc.pid);
+    t.kernel.sendSignal(proc, SIGKILL);
+    if (opts.shell) t.kernel.sendSignal(t.kernel.procs.get(p.pid)!, SIGKILL);
+    await t.kernel.waitExit(proc);
+    const shell = opts.shell ? usage.processes.find((q) => q.pid === proc.pid)!.memoryBytes : 0;
+    return { out, bytes: p.memoryBytes, group: group!.memoryBytes - shell, rss: +/^VmRSS:\s+(\d+) kB$/m.exec(status)![1], threads: p.threads };
+  };
+
+  it("grows no further than the box's limit allows; usage() and /proc count all it holds", async () => {
+    const t = boot({ kernel: { limits: { memoryBytes: 64 * MiB } } });
+    try {
+      // The program's memory starts at 3 pages, and is 19 once it has grown by 16.
+      for (const shell of [false, true]) {
+        assert.deepEqual(await grow(t, { shell }), { out: `${REFUSED}\n3\n`, bytes: 19 * PAGE, group: 19 * PAGE, rss: (19 * PAGE) / 1024, threads: 1 }, `shell: ${shell}`);
+      }
+    } finally {
+      await t.stop();
+    }
+  });
+
+  it("grows no further than its command's limit allows; its group counts all it holds", async () => {
+    const t = boot();
+    try {
+      assert.deepEqual(await grow(t, { limits: { memoryBytes: 32 * MiB } }), { out: `${REFUSED}\n3\n`, bytes: 19 * PAGE, group: 19 * PAGE, rss: (19 * PAGE) / 1024, threads: 1 });
+      // Without a limit it grows as it likes.
+      assert.deepEqual(await grow(t), { out: '3\n3203\n', bytes: 3219 * PAGE, group: 3219 * PAGE, rss: (3219 * PAGE) / 1024, threads: 1 });
+    } finally {
+      await t.stop();
+    }
+  });
+
+  it('counts the memory its threads share once, with what it grew it by before it started them', async () => {
+    // As on WebKit, where a process's memory grows by a reserve as it starts its first thread: not a WASI program's,
+    // which grows it itself from where it ends. Grows by 4 pages, starts a thread, prints the size; then they wait.
+    const t = boot({ kernel: { threadReserveBytes: 8 * MiB } });
+    const program = wasi(
+      () => `(call $num (memory.grow (i32.const 4))) (if (i32.le_s (call $thread_spawn (i32.const 0)) (i32.const 0)) (then unreachable))
+      (call $num (memory.size))
+      (loop $wait ${subscription(64, 1, { ms: 1000 })} (call $ok (call $poll_oneoff (i32.const 64) (i32.const 256) (i32.const 1) (i32.const 16))) (br $wait))`,
+      { shared: true, thread: () => `(drop (memory.atomic.wait32 (i32.const ${BUF}) (i32.const 0) (i64.const -1)))` },
+    );
+    try {
+      assert.deepEqual(await grow(t, {}, program), { out: '3\n7\n', bytes: 7 * PAGE, group: 7 * PAGE, rss: (7 * PAGE) / 1024, threads: 2 });
+    } finally {
+      await t.stop();
+    }
+  });
+});

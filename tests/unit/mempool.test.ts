@@ -165,11 +165,23 @@ describe('memory pool', () => {
     pool.release(large, 4096, true, 64 << 10);
     assert.equal((await pool.acquire(1, 4096, false)).memory, small, 'though less of the large one is left to wipe');
     pool.release(small, 4096, true);
-    assert.equal((await pool.acquire(1, 4096, false, true)).memory, large);
+    assert.equal((await pool.acquire(1, 4096, false, 'large')).memory, large);
     pool.release(large, 4096, true, 64 << 10);
     // With nothing else left, any image takes it.
     assert.equal((await pool.acquire(1, 4096, false)).memory, small);
     assert.equal((await pool.acquire(1, 4096, false)).memory, large);
+  });
+
+  it('makes a memory for one image only (a WASI program under a limit) new, and does not keep it', async () => {
+    const pool = new MemoryPool();
+    const big = (await pool.acquire(8, 64, false)).memory;
+    pool.release(big, 64, true);
+    const once = (await pool.acquire(3, 64, false, 'once')).memory;
+    assert.notEqual(once, big);
+    assert.equal(once.buffer.byteLength, 3 * 65536);
+    pool.release(once, 64, true);
+    assert.equal(pool.stats.pooled, 1);
+    assert.equal((await pool.acquire(3, 64, false)).memory, big);
   });
 
   it('falls back to a smaller maximum where the page has no room for the one asked for', async () => {

@@ -131,7 +131,7 @@ RLIMIT_AS、RLIMIT_DATA（不含库文件的内容）、box 与命令的内存�
 
 ## box 的上限
 
-**跑不可信的负载时请同时设内存上限。** 这道上限现在管得住的是照常向内核要内存的程序；存心的程序能绕过它——用 `memory.grow` 指令直接长内存、让内核替它攒数据（管道、pty、请求体、僵尸进程等）都不计入（[内核安全审查](security/kernel-review.md) K7–K9，改动大，已定以后修）。修好之前，最后的兜底仍是浏览器或 Node 宿主对 Worker 的内存上限。默认只限进程和任务数，fork 炸弹的内存（每个 fork 出的 bash 约 20 MiB）在 Chromium 里由浏览器自己的共享内存块数兜底，在 Node 宿主里没有兜底（96 个进程约 2.7 GiB）。建议值：
+**跑不可信的负载时请同时设内存上限。** 这道上限现在管得住的是照常向内核要内存的程序和 WASI 程序；存心的 WALI 程序能绕过它——用 `memory.grow` 指令直接长内存、让内核替它攒数据（管道、pty、请求体、僵尸进程等）都不计入（[内核安全审查](security/kernel-review.md) K7–K9，改动大，已定以后修）。修好之前，最后的兜底仍是浏览器或 Node 宿主对 Worker 的内存上限。默认只限进程和任务数，fork 炸弹的内存（每个 fork 出的 bash 约 20 MiB）在 Chromium 里由浏览器自己的共享内存块数兜底，在 Node 宿主里没有兜底（96 个进程约 2.7 GiB）。建议值：
 
 | 场景 | `memoryBytes` | `fsBytes` | 命令的 `limits` |
 |---|---|---|---|
@@ -145,11 +145,17 @@ const box = await boot({ rootfs, limits: { memoryBytes: 1 << 30, tasks: 128, fsB
 
 | 选项 | 默认 | 到顶时 |
 |---|---|---|
-| `memoryBytes` | 无 | 分配（`mmap`、`mremap`）`ENOMEM`；fork、spawn、execve 要的新内存不够时 `ENOMEM`。`/proc/meminfo`、`sysinfo`、`free` 报的总量取它与 `memory` 选项中较小的，程序据此调整 |
+| `memoryBytes` | 无 | 分配（`mmap`、`mremap`）`ENOMEM`；fork、spawn、execve 要的新内存不够时 `ENOMEM`；WASI 程序的 `memory.grow` 得 -1（见下）。`/proc/meminfo`、`sysinfo`、`free` 报的总量取它与 `memory` 选项中较小的，程序据此调整 |
 | `processes` | 96；`Infinity` 不限 | fork、spawn `EAGAIN`，root 也一样（线程不算） |
 | `tasks` | 256；`Infinity` 不限 | fork、clone、spawn `EAGAIN`，root 也一样（同 Linux 的 threads-max） |
 | `fsBytes` | 无 | 写 `ENOSPC`（卷先放掉已落盘的内容），`df` 相符。检查点独占的字节（之后改过、删掉的文件的旧内容）也算，见 [snapshots.md](snapshots.md)“记账”；卷只算在内存里的 |
 | `fsFiles` | 无 | 建文件、目录、链接、设备节点 `ENOSPC`，`df -i` 相符；镜像的节点不算，检查点独占的算（上面“节点数”） |
+
+**WASI 程序**没有 mmap，用 `memory.grow` 指令自己长内存，内核看不见每一次长。所以 exec（含 spawn）时它的内存的最大值按 box 与所在组
+（命令）此刻剩下的额度封顶（同硬的 `RLIMIT_AS`），封顶的内存是新建的、正好是程序声明的初始大小，用完不回池子（这个最大值别的映像不会要）；
+用量（`usage()`、`/proc` 的 VmRSS）按线性内存的实际大小计，线程共用的一块只计一次。封顶按的是每个程序自己 exec 那一刻剩下的额度，事后不再收紧：
+之后别的进程用掉的那部分它仍能长进去，几个 WASI 程序在额度还空着时先后起来、再一起长，box 或组的总用量就可能超出上限。软的 `RLIMIT_AS`、
+`RLIMIT_DATA` 不封顶（程序长内存时内核不在场，查不了）。
 
 **不杀进程。** 内存到顶时不做 OOM killer，只让分配失败：行为可预期（程序自己报 `MemoryError`、`Cannot allocate memory`），而杀掉“最大的”进程的启发式在 Linux 上也常常出人意料。嵌入方收到事件，可用 `box.usage()` 看谁占得多，自己决定是否 `box.terminate()`。
 

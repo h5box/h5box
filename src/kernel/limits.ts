@@ -145,7 +145,7 @@ export class ResourceGroup {
 export interface ProcessUsage {
   pid: number;
   comm: string;
-  /** Bytes of linear memory it holds (Mm.usedBytes); 0 for a JavaScript program. */
+  /** Bytes of linear memory it holds (Mm.usedBytes; all of it for a WASI program, Limits.memoryOf); 0 for a JavaScript program. */
   memoryBytes: number;
   /** CPU time, ms (acct.ts). */
   userMs: number;
@@ -430,7 +430,9 @@ export class Limits implements FsQuota {
   // --- memory -------------------------------------------------------------------------
 
   memoryOf(proc: Process): number {
-    return (proc.mm ? proc.mm.usedBytes : 0) + proc.extraBytes + proc.libraryBytes;
+    // A WASI program grows its memory itself (memory.grow), unseen: all of it is the process's.
+    const mm = proc.mm ? (proc.image?.descriptor.abi === 'wasi' ? proc.mm.memory.buffer.byteLength : proc.mm.usedBytes) : 0;
+    return mm + proc.extraBytes + proc.libraryBytes;
   }
 
   /** K.memory_held: `proc` is about to hold `bytes` besides its linear memory (ENOMEM past a limit). */
@@ -462,6 +464,17 @@ export class Limits implements FsQuota {
 
   boxMemory(): number {
     return this.sum(this.k.procs.values());
+  }
+
+  /**
+   * The most memory a process of `group` may come to hold, all told, when what the box and the group count of it
+   * now is `held` (an exec's old image, or what startTask() reserved for a new one): that, and what their limits
+   * leave besides (Infinity without limits).
+   */
+  memoryLeft(group: ResourceGroup | null, held: number): number {
+    const gl = group?.limits.memoryBytes;
+    const groupLeft = group && finite(gl) ? gl - this.sum(group.procs) - group.startingBytes : Infinity;
+    return held + Math.min(this.memoryBytes - this.boxMemory() - this.startingBytes, groupLeft);
   }
 
   /** `more` bytes of memory for a process of `group` (or a new one): ENOMEM past the box's or the group's limit. */

@@ -11,7 +11,7 @@ import { BoxRealtime, CH_NR, Channel, SyscallServer, createDoorbell, hostNow, wa
 import { CodecOverflow, type KValue } from '../shared/codec.ts';
 import { E, KError, errnoName, restarting } from '../shared/errno.ts';
 import { kcallName } from '../shared/kcalls.ts';
-import { WASI_SHARED_BYTES, WASI_THREADS_MODULE, WASI_THREAD_SPAWN } from '../wasm/module.ts';
+import { WASI_SHARED_BYTES } from '../wasm/module.ts';
 import {
   DEV_CONSOLE,
   DEV_FULL,
@@ -995,15 +995,23 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.exitProcess(proc, A.wstatusSignaled(sig));
   }
 
-  /** Linear memory for a new program image (see MemoryPool), within a hard RLIMIT_AS of `as`; none for a JavaScript executable. */
-  private allocMemory(image: ExecImage, as: bigint): Promise<Pooled | null> {
+  /**
+   * Linear memory for a new program image (see MemoryPool), within a hard RLIMIT_AS of `as`; none for a JavaScript
+   * executable. A WASI program grows its memory itself, which the kernel does not see: it gets one that can grow
+   * to no more than `left` bytes, what the limits leave it now (Limits.memoryLeft); held to less than it could
+   * otherwise grow to, a new one, whose maximum no other image asks for.
+   */
+  private allocMemory(image: ExecImage, as: bigint, left: number): Promise<Pooled | null> {
     if (image.script !== undefined) return Promise.resolve(null);
-    return this.memoryPool.acquire(image.initialPages, capPages(image, as), false, this.mayReserve(image));
+    const max = capPages(image, as);
+    const room = Math.max(image.initialPages, Math.floor(left / A.WASM_PAGE_SIZE));
+    if (image.descriptor.abi === 'wasi' && room < max) return this.memoryPool.acquire(image.initialPages, room, false, 'once');
+    return this.memoryPool.acquire(image.initialPages, max, false, this.mayReserve(image) ? 'large' : 'small');
   }
 
   /** Whether the image's threads would get a reserve (spawnThread): it imports the call that starts them. */
   private mayReserve(image: ExecImage): boolean {
-    return this.threadReserveBytes > 0 && image.info.imports.some((i) => i.name === THREAD_SPAWN_IMPORT || (i.module === WASI_THREADS_MODULE && i.name === WASI_THREAD_SPAWN));
+    return this.threadReserveBytes > 0 && image.info.imports.some((i) => i.name === THREAD_SPAWN_IMPORT);
   }
 
   /** Hands the memory of an image nobody runs any more back for reuse (not, if asked so, while a worker heap holds it). */
@@ -1128,7 +1136,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const release = this.limits.startTask(null, cred, null, imageBytes(loaded.image));
     let memory: Pooled | null;
     try {
-      memory = await this.allocMemory(loaded.image, opts.rlimits?.[A.RLIMIT_AS]?.max ?? A.RLIM_INFINITY);
+      const left = Math.min(this.limits.memoryLeft(null, imageBytes(loaded.image)), opts.limits?.memoryBytes ?? Infinity);
+      memory = await this.allocMemory(loaded.image, opts.rlimits?.[A.RLIMIT_AS]?.max ?? A.RLIM_INFINITY, left);
     } catch (err) {
       release();
       throw err;
@@ -1200,7 +1209,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     if (task.exited) return NO_REPLY;
     // Everything that can fail happens before the old image is torn down.
     this.limits.checkMemory(proc, proc.group, imageBytes(loaded.image) - this.limits.memoryOf(proc));
-    const memory = await this.allocMemory(loaded.image, this.limits.rlimit(proc, A.RLIMIT_AS).max);
+    const memory = await this.allocMemory(loaded.image, this.limits.rlimit(proc, A.RLIMIT_AS).max, this.limits.memoryLeft(proc.group, this.limits.memoryOf(proc)));
     if (task.exited) {
       if (memory) this.memoryPool.release(memory.memory, memory.maxPages, true);
       return NO_REPLY;
@@ -1392,7 +1401,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     let memory: Pooled | null;
     try {
       release = this.limits.startTask(parent, cred, group, imageBytes(loaded.image));
-      memory = await this.allocMemory(loaded.image, this.limits.rlimit(parent, A.RLIMIT_AS).max);
+      memory = await this.allocMemory(loaded.image, this.limits.rlimit(parent, A.RLIMIT_AS).max, this.limits.memoryLeft(group, imageBytes(loaded.image)));
     } catch (err) {
       release();
       if (made) abandonChild(made);
@@ -1479,7 +1488,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const proc = task.proc;
     const release = this.limits.startTask(proc, proc.cred, proc.group, null);
     const channel = this.newChannel(release);
-    if (proc.threads.size === 1 && this.threadReserveBytes) proc.mm?.reserve(this.threadReserveBytes);
+    // Not for a WASI program: it grows its memory itself, from where it ends, past any reserve.
+    if (proc.threads.size === 1 && this.threadReserveBytes && proc.image?.descriptor.abi !== 'wasi') proc.mm?.reserve(this.threadReserveBytes);
     const t = new Task(this.allocPid(), proc);
     t.sigmask = task.sigmask;
     this.addTask(t);
