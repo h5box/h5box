@@ -61,12 +61,13 @@ export interface Pooled {
 /**
  * A pooled memory goes to programs that ask for the maximum it was made for,
  * whatever it got. Only its first `dirty` bytes may be other than zero, and
- * of those the first `wiped` are zero.
+ * of those the first `wiped` are zero. `kept`: an 'exact' image handed it back.
  */
 interface Entry extends Pooled {
   asked: number;
   dirty: number;
   wiped: number;
+  kept: boolean;
 }
 
 export interface MemoryPoolOptions {
@@ -121,7 +122,6 @@ export class MemoryPool {
     for (let delay = 5; ; delay = Math.min(delay * 2, 100)) {
       const got = this.take(pages, maxPages, copy, fit) ?? this.create(pages, maxPages);
       if (got && fit === 'exact') this.exact.set(got.memory, got.memory.buffer.byteLength);
-      else if (got) this.exact.delete(got.memory);
       if (got) return got;
       // Out of memories for now: the garbage collector frees those of
       // exited processes sooner or later, and exits may refill the pool.
@@ -161,10 +161,11 @@ export class MemoryPool {
       this.stats.unsafe++;
       return;
     }
-    if (memory.buffer.byteLength > (this.exact.get(memory) ?? Infinity)) return;
+    const handed = this.exact.get(memory);
+    if (memory.buffer.byteLength > (handed ?? Infinity)) return;
     dirty = Math.min(dirty, memory.buffer.byteLength);
     if (dirty > POOL_MAX_MEMORY_BYTES) return;
-    this.pool.push({ memory, maxPages, asked: this.asked.get(memory) ?? maxPages, dirty, wiped: 0 });
+    this.pool.push({ memory, maxPages, asked: this.asked.get(memory) ?? maxPages, dirty, wiped: 0, kept: handed !== undefined });
     this.bytes += dirty;
     this.stats.pooled++;
     // Over budget: let the largest go first.
@@ -211,11 +212,11 @@ export class MemoryPool {
     let pick = -1;
     let pickKey: number[] = [];
     for (let i = 0; i < this.pool.length; i++) {
-      const { asked, maxPages: max, memory, dirty, wiped } = this.pool[i];
+      const { asked, maxPages: max, memory, dirty, wiped, kept: handed } = this.pool[i];
       const size = memory.buffer.byteLength;
       if (asked !== maxPages || max < pages || ((copy || fit === 'exact') && size > want)) continue;
       const large = size > POOL_MAX_MEMORY_BYTES ? 1 : 0;
-      const kept = fit !== 'exact' && this.exact.has(memory) ? 1 : 0;
+      const kept = fit !== 'exact' && handed ? 1 : 0;
       const key = copy
         ? [-max, kept, wiped, -size]
         : fit === 'large'
@@ -227,7 +228,8 @@ export class MemoryPool {
       }
     }
     if (pick < 0) return null;
-    const { memory, maxPages: max, dirty, wiped } = this.remove(pick);
+    const { memory, maxPages: max, dirty, wiped, kept } = this.remove(pick);
+    if (kept && fit !== 'exact') this.exact.delete(memory);
     const size = memory.buffer.byteLength;
     if (!copy && wiped < dirty) {
       // What the previous owner may have written and is not wiped yet.

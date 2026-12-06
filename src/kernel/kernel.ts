@@ -998,16 +998,18 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /**
    * Linear memory for a new program image (see MemoryPool), within a hard RLIMIT_AS of `as`; none for a JavaScript
    * executable. A WASI program grows its memory itself, which the kernel does not see: it gets one of the size it
-   * declares (it could not use pages it did not grow itself), which can grow to no more than `left` bytes, what
-   * the limits leave it now (Limits.memoryLeft); held to less than it could otherwise grow to, to one of a few
-   * steps below (stepDown), which the next such program asks for too: the pool has it for that one.
+   * declares (it could not use pages it did not grow itself), which can grow to no more than what the limits of
+   * `group` (and `cap`) leave it now when it is counted as `held` (Limits.memoryLeft); held to less than it could
+   * otherwise grow to, to one of a few steps below (stepDown), which the next such program asks for too: the pool
+   * has it for that one.
    */
-  private allocMemory(image: ExecImage, as: bigint, left: number): Promise<Pooled | null> {
+  private allocMemory(image: ExecImage, as: bigint, group: ResourceGroup | null, held: number, cap = Infinity): Promise<Pooled | null> {
     if (image.script !== undefined) return Promise.resolve(null);
     const max = capPages(image, as);
+    if (image.descriptor.abi !== 'wasi') return this.memoryPool.acquire(image.initialPages, max, false, this.mayReserve(image) ? 'large' : 'small');
+    const left = Math.min(this.limits.memoryLeft(group, held), cap);
     const room = Math.max(image.initialPages, Math.floor(left / A.WASM_PAGE_SIZE));
-    if (image.descriptor.abi === 'wasi') return this.memoryPool.acquire(image.initialPages, room < max ? Math.max(image.initialPages, stepDown(room)) : max, false, 'exact');
-    return this.memoryPool.acquire(image.initialPages, max, false, this.mayReserve(image) ? 'large' : 'small');
+    return this.memoryPool.acquire(image.initialPages, room < max ? Math.max(image.initialPages, stepDown(room)) : max, false, 'exact');
   }
 
   /** Whether the image's threads would get a reserve (spawnThread): it imports the call that starts them. */
@@ -1138,8 +1140,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const release = this.limits.startTask(null, cred, null, imageBytes(loaded.image));
     let memory: Pooled | null;
     try {
-      const left = Math.min(this.limits.memoryLeft(null, imageBytes(loaded.image)), opts.limits?.memoryBytes ?? Infinity);
-      memory = await this.allocMemory(loaded.image, opts.rlimits?.[A.RLIMIT_AS]?.max ?? A.RLIM_INFINITY, left);
+      memory = await this.allocMemory(loaded.image, opts.rlimits?.[A.RLIMIT_AS]?.max ?? A.RLIM_INFINITY, null, imageBytes(loaded.image), opts.limits?.memoryBytes);
     } catch (err) {
       release();
       throw err;
@@ -1210,8 +1211,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const loaded = await this.loader.load(proc.fs, proc.cred, proc.fs.cwd, path, argv, task);
     if (task.exited) return NO_REPLY;
     // Everything that can fail happens before the old image is torn down.
-    this.limits.checkMemory(proc, proc.group, imageBytes(loaded.image) - this.limits.memoryOf(proc));
-    const memory = await this.allocMemory(loaded.image, this.limits.rlimit(proc, A.RLIMIT_AS).max, this.limits.memoryLeft(proc.group, this.limits.memoryOf(proc)));
+    const held = this.limits.memoryOf(proc);
+    this.limits.checkMemory(proc, proc.group, imageBytes(loaded.image) - held);
+    const memory = await this.allocMemory(loaded.image, this.limits.rlimit(proc, A.RLIMIT_AS).max, proc.group, held);
     if (task.exited) {
       if (memory) this.memoryPool.release(memory.memory, memory.maxPages, true);
       return NO_REPLY;
@@ -1403,7 +1405,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     let memory: Pooled | null;
     try {
       release = this.limits.startTask(parent, cred, group, imageBytes(loaded.image));
-      memory = await this.allocMemory(loaded.image, this.limits.rlimit(parent, A.RLIMIT_AS).max, this.limits.memoryLeft(group, imageBytes(loaded.image)));
+      memory = await this.allocMemory(loaded.image, this.limits.rlimit(parent, A.RLIMIT_AS).max, group, imageBytes(loaded.image));
     } catch (err) {
       release();
       if (made) abandonChild(made);
