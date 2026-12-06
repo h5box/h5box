@@ -173,23 +173,26 @@ export async function officeChooser({ p, assert, app, shot = async () => {} }) {
   await p.waitForTimeout(500);
   assert.deepEqual((await windows(p)).filter((x) => x.pid === pid && x.kind !== 'picker').map((x) => x.id).sort(), before, 'a cancel opens nothing');
 
-  // Save As, the type changed: the name given, the document in that type.
+  // Save As (and with the type changed when the app offers more than one): the name given, the document in that type.
   await ask('saveAs', pid);
-  ({ s, c, w } = await chooser(p, 'Save As', (c) => c.types && c.types.options.length > 1));
+  ({ s, c, w } = await chooser(p, 'Save As', (c) => c.types && c.types.options.length > (app.otherType ? 1 : 0)));
   assert.ok(c.name.length > 0, `a name proposed: ${JSON.stringify(c.name)}`);
   await shot(p, `${app.name}-save-as`);
-  const wanted = app.otherType(c.types.options);
-  assert.ok(wanted, `a type to change to among ${JSON.stringify(c.types.options)}`);
-  const index = c.types.options.indexOf(wanted);
-  await p.evaluate((index) => {
-    const sel = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot.querySelector('.fp-foot select');
-    sel.value = String(index);
-    sel.dispatchEvent(new Event('change'));
-  }, index);
-  s = await until(p, 'the chooser has the type', async () => {
-    const x = await state(p);
-    return x.pickers[0]?.types.value === String(index) && x;
-  });
+  let wanted = c.types.options[0];
+  if (app.otherType) {
+    wanted = app.otherType(c.types.options);
+    assert.ok(wanted, `a type to change to among ${JSON.stringify(c.types.options)}`);
+    const index = c.types.options.indexOf(wanted);
+    await p.evaluate((index) => {
+      const sel = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot.querySelector('.fp-foot select');
+      sel.value = String(index);
+      sel.dispatchEvent(new Event('change'));
+    }, index);
+    s = await until(p, 'the chooser has the type', async () => {
+      const x = await state(p);
+      return x.pickers[0]?.types.value === String(index) && x;
+    });
+  }
   const chosen = `/root/Documents/${app.saveAsName}`;
   await click(p, s.pickers[0].nameAt2);
   await p.keyboard.press('Control+KeyA');
