@@ -626,6 +626,31 @@ describe('syscall behaviour', () => {
   });
   // --- file locks (end) ---
 
+  it('a descriptor opened with O_PATH is no file to seek or list: lseek and getdents64 are EBADF, as on Linux', async () => {
+    const k = t.kernel;
+    const p = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env: [], uid: 0, gid: 0 });
+    const task = k.tasks.get(p.pid)!;
+    const code = (f: () => unknown): unknown => {
+      try {
+        const r = f();
+        return Array.isArray(r) ? 'entries' : r;
+      } catch (err) {
+        return String((err as Error).message).split(':')[0];
+      }
+    };
+    try {
+      const path = (await k.handlers[K.openat](task, A.AT_FDCWD, '/tmp', A.O_PATH | A.O_DIRECTORY, 0)) as number;
+      const dir = (await k.handlers[K.openat](task, A.AT_FDCWD, '/tmp', A.O_RDONLY | A.O_DIRECTORY, 0)) as number;
+      // Linux: fdget_pos() takes no O_PATH file, for either.
+      assert.equal(code(() => k.handlers[K.lseek](task, path, 0, A.SEEK_SET)), 'EBADF');
+      assert.equal(code(() => k.handlers[K.getdents](task, path, 4096)), 'EBADF');
+      assert.equal(code(() => k.handlers[K.lseek](task, dir, 0, A.SEEK_SET)), 0);
+      assert.equal(code(() => k.handlers[K.getdents](task, dir, 4096)), 'entries');
+    } finally {
+      k.sendSignal(p, A.SIG.KILL);
+    }
+  });
+
   it('a crashing program is reported as killed by a signal', async () => {
     const trap = await t.exec(['hello', 'trap']);
     assert.equal(trap.code, null);

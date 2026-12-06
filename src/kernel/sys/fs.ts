@@ -211,9 +211,14 @@ export function installFsSyscalls(k: Kernel): void {
   };
   // --- preadv2, pwritev2 (end) ---
 
-  h[K.lseek] = (task, fd: number, offset: number, whence: number) => {
-    return task.proc.fds.get(fd).seek(offset, whence);
+  /** A file that has an offset: no O_PATH one, which Linux's fdget_pos() does not take (lseek, getdents64). */
+  const positioned = (task: Task, fd: number): File => {
+    const file = task.proc.fds.get(fd);
+    if (file.flags & A.O_PATH) throw new KError(E.BADF);
+    return file;
   };
+
+  h[K.lseek] = (task, fd: number, offset: number, whence: number) => positioned(task, fd).seek(offset, whence);
 
   const statAt = (task: Task, dirfd: number, path: string, flags: number): KStat => {
     if (path === '' && flags & A.AT_EMPTY_PATH) {
@@ -232,7 +237,7 @@ export function installFsSyscalls(k: Kernel): void {
   // At most what the reply holds: an entry encodes in under 3 times its record (59 bytes and its name against at
   // least 24, or 20 and its name). Linux fills less than the buffer too; a larger one moved past what could not be sent (K29).
   h[K.getdents] = (task, fd: number, maxBytes: number) => {
-    return task.proc.fds.get(fd).readdir(Math.min(maxBytes >>> 0, MAX_IO_BYTES >>> 2)) as unknown as KValue;
+    return positioned(task, fd).readdir(Math.min(maxBytes >>> 0, MAX_IO_BYTES >>> 2)) as unknown as KValue;
   };
 
   h[K.readlinkat] = (task, dirfd: number, path: string) => {
