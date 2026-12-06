@@ -1,0 +1,43 @@
+# PhotoCraft / CADCraft / SolidCraft 显卡摸底报告
+
+- 分支：`task/craft-gpu-probe`（基于 `win/main` `009918ab1c28d6491751e6144bf1662aaa05c7fb`）
+- 当前进度：**已完成 PhotoCraft 0.23.1**（源码清单、盒内编译与四浏览器实测）；接下来做 CADCraft 0.21.0 与 SolidCraft。
+- 未改动禁止路径：`src/`、`tests/`、`tools/release/`、`.github/`、`tools/toolchain/rust/craft/`、`tools/toolchain/rust/patches/`、`w10/` 均未改动。
+
+---
+
+## 1. 环境准备
+
+- 在任务工作目录内基于 `009918ab` 经 `h5box-toolchain-rust:sc3` 与 `with-lock.mjs` 编出全新 `wayland-root`（`libwayland-client.a`、`libwayland-egl.a`、`libxkbcommon.a`、`libEGL.a`、`libGLESv2.a`、`libwebgpu.a`），`npm run build` 编出 `dist/`。
+- `repo/node_modules` 以只读符号链接指向与当前 `package-lock.json` 逐字节一致的回归依赖缓存；从 `w10/apps-sc3g-deck-pdf.tgz` 提取 `busybox.wasm`、`fonts-noto-sans-sc.tar.gz`、`fonts-office.tar.gz` 供临时根镜像使用。
+- 磁盘：开始时 30 GiB 可用；PhotoCraft 完成后 31 GiB 可用（清理 `work/photocraft/` 后继续 CADCraft）。
+
+---
+
+## 2. PhotoCraft 0.23.1 过程与结果
+
+- 钉定：`https://github.com/storytold/photocraft`，标签 `v0.23.1`，提交 `45066c48292e92229ada3459a83453439514c83d`。
+- 耗时：约 1 小时 35 分钟（含等待另一项 `regress` 释放队列锁 15 分钟），在 3 小时时间盒内完成。
+- 关键过程与踩坑：
+  1. `h5box-wgpu` 副本把 `wgpu` 从 `30.0.2` 调为 `30.0.1` 以匹配 PhotoCraft `Cargo.lock`。
+  2. `build-craft.sh` 硬编码只匹配 `rustix-1.1.6`，PhotoCraft 锁 `rustix-1.1.5`；原型按 `rustix-1.1.*` 套用 `rustix-1.1-wali-syscall.patch`（`--fuzz=0`，偏移 -2 行通过）。
+  3. 首次 `cargo check` 仅 2 个 vendor crate 报错：`sysinfo-0.40.1`（`Cargo.toml` 含 `not(target_arch = "wasm32")` 导致漏链 `libc`）与 `mio-1.2.3`（`target_family = "wasm"` 触发 `compile_error!`）；对 `sysinfo`、`mio`、`tokio` 跑 `patch-craft-platform.sh` 后 0 报错通过。
+  4. 首次链接产物导入检查检出 4 个 `__wbindgen_*` 导入：原因是原型脚本初版 `craft-*` 未加引号被目录内 `craft-i18n.rev` 展开，导致 `craft-ui` 未经 `patch-craft-platform.sh` 改写而走了浏览器分支；加引号补打全部 `craft-*` 后 `wasm-bindgen`/`web-sys`/`js-sys` 清零，最终普通依赖 496 个，177 个导入中 0 个 `fork`、0 个 `__wbindgen_*`。
+  5. 首次浏览器实跑已成功开窗并编完 `Rgba32Float` 合成器，但打开 `great-wave.jpg` 报 `0.0 GB is free`：定位到 `crates/raster/src/memory/system.rs` 的 `cgroup_limits()` 因 h5box `procfs` 无 `/proc/self/cgroup` 走 fail-closed 返回 `Some(0)`；在原型中对 WALI 返回 `CgroupLimits::NotConstrained`（使 `/proc/meminfo` 的 2 GiB 生效）后正常打开。
+  6. 实测证实 `CameraRawDevelop` 的 `camera_raw_tone.wgsl` 在 Chromium GLES 与 Firefox GLES 上均因 `naga 30.0.1` 将 `select(vec4<u32>, ...)` 译成 GLSL ES 3.00 不支持的 `mix(uvec4, uvec4, bvec4)` 而编译失败，自动无感退回 CPU 显影；Chromium WebGPU 上则正常走 GPU 显影。
+- 偏差说明：
+  - 上游仓库无二进制 RAW 样例文件（仅有 `crates/raw/src/testgen.rs` 测试生成器），故以 10.0 MP 实拍图 `docs/images/multi-channel-editing/great-wave.jpg`（3859×2594）执行主场景，并通过 `filter.cameraRaw` 菜单命令触发同一套 23 趟 `CameraRawDevelop` GPU 管线。
+  - 原型在效果测试阶段通过 `--control` 的 `select.modify.contract` 参数名未收缩选区导致前景测试层 `FxBadge` 铺满画布，但仍完整触发了 3 个调整图层 + Drop Shadow + Outer Glow 的 GPU 合成与 `effect_maps` 管线（`lastRefresh` 为 `gpu-full`/`gpu-rect`，0 次 CPU 合成回退）。
+- 详细清单、构建体积与四浏览器实测数据见 [`docs/craft-gpu.md`](../craft-gpu.md)。
+
+---
+
+## 3. CADCraft 0.21.0
+
+（待测）
+
+---
+
+## 4. SolidCraft
+
+（待测）
