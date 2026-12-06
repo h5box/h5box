@@ -819,6 +819,27 @@ describe('serial ports: reading and writing', () => {
     }
   });
 
+  it('hands the port what was queued while it was busy in one write, not a write each', async () => {
+    const r = rig();
+    try {
+      const port = r.fake.grant({ ...CH340, loopback: false });
+      await r.ports();
+      const f = await r.open();
+      await raw(f);
+      const writes: string[] = [];
+      port.onData = (bytes) => void writes.push(str(bytes));
+      port.held = true;
+      for (const c of 'abcdefghij') await f.write(null, text(c));
+      assert.equal(await num(f, A.TIOCOUTQ), 10);
+      port.release();
+      await until(() => writes.join('') === 'abcdefghij', 'what was written to go out');
+      assert.deepEqual(writes, ['a', 'bcdefghij']);
+      f.unref();
+    } finally {
+      r.stop();
+    }
+  });
+
   it('holds the port back when the program reads slower than the port brings', async () => {
     const r = rig();
     try {

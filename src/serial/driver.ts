@@ -545,11 +545,16 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
           let chunk: Uint8Array;
           if (this.urgent.length) chunk = Uint8Array.from(this.urgent.splice(0));
           else {
-            chunk = this.out[0];
-            if (chunk.byteLength > CHUNK) {
-              this.out[0] = chunk.subarray(CHUNK);
-              chunk = chunk.subarray(0, CHUNK);
-            } else this.out.shift();
+            // What was queued meanwhile (an echo a byte at a time, small writes) goes as one.
+            chunk = new Uint8Array(Math.min(this.outBytes, CHUNK));
+            for (let at = 0; at < chunk.byteLength; ) {
+              const piece = this.out[0];
+              const n = Math.min(piece.byteLength, chunk.byteLength - at);
+              chunk.set(piece.subarray(0, n), at);
+              at += n;
+              if (n < piece.byteLength) this.out[0] = piece.subarray(n);
+              else this.out.shift();
+            }
             this.outBytes -= chunk.byteLength;
             this.flying = chunk.byteLength;
           }
