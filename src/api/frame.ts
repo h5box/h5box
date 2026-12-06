@@ -346,16 +346,18 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
     return asked({ type: 'persist', id: nextId++ });
   };
   // box.serial.request(): the frame's document asks the user, in a gesture of its own: it shows a bar with a button
-  // (serial.page.js). A frame that is not shown yet is put over this page's top while the bar is up: hidden again after,
-  // unless the display was attached meanwhile (its own style then: only the bar's sets top).
+  // (serial.page.js). A frame that is not shown yet is put over this page's top while a bar is up: hidden again after
+  // the last, unless the display was attached meanwhile (its own style then: only the bar's sets top).
+  let bars = 0;
   link.pickSerial = async (options) => {
     if (!hello.serial) throw older('box.serial');
     if (iframe.hidden) {
       iframe.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:3em;border:0;z-index:99999';
       iframe.hidden = false;
     }
+    bars++;
     return asked({ type: 'serial', id: nextId++, options }).finally(() => {
-      if (iframe.style.top) {
+      if (!--bars && iframe.style.top) {
         iframe.style.cssText = '';
         iframe.hidden = true;
       }

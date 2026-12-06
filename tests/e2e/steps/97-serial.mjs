@@ -351,6 +351,21 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual(await p.evaluate(() => window.asked), { port: { path: '/dev/ttyUSB0', ...CH340, open: false } });
     assert.equal(await p.evaluate(() => document.querySelector('iframe').hidden), true, 'hidden again');
     assert.equal((await sh(p, 'ls /dev/ttyUSB0')).code, 0);
+    // Two requests at once: a bar each, the later over the other. The frame stays until the last is answered.
+    await p.evaluate(() => {
+      const ask = () => window.box.serial.request().then((port) => ({ port }), (err) => ({ error: String(err) }));
+      window.both = [ask(), ask()];
+    });
+    const bars = () => screenOf(p, true).evaluate(() => document.querySelectorAll('[role="alertdialog"]').length);
+    await until(p, 'two bars', async () => (await bars()) === 2);
+    const top = await shows(p, true, 'the later bar', barUp);
+    await press(p, top.bar.buttons[1]);
+    assert.match((await p.evaluate(() => window.both[1])).error, /NotFoundError/);
+    assert.equal(await bars(), 1);
+    assert.equal(await p.evaluate(() => document.querySelector('iframe').hidden), false, 'shown while a bar is up');
+    await press(p, (await shows(p, true, 'the first bar', barUp)).bar.buttons[1]);
+    assert.match((await p.evaluate(() => window.both[0])).error, /NotFoundError/);
+    assert.equal(await p.evaluate(() => document.querySelector('iframe').hidden), true, 'hidden after the last');
     // The display attached while the bar is up: the frame has the display's place, and keeps it after the answer.
     await p.mouse.click(W - 30, H + 40 - 15);
     await shows(p, true, 'the bar once more', barUp);
