@@ -1,0 +1,562 @@
+// WASI preview1 programs run by the kernel itself (src/runtime/wasi.ts over
+// src/shared/wasi.ts): executable .wasm files that a shell starts like any
+// other program. The programs here are assembled from text (wasi-wat.ts);
+// Node's own WASI test programs, run the same way, are in
+// nodejs-wasi.test.ts.
+
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+import { run } from '../../src/node/index.ts';
+import type { Process } from '../../src/kernel/task.ts';
+import { E } from '../../src/shared/errno.ts';
+import { W } from '../../src/shared/wasi.ts';
+import { boot, hasApp, type TestKernel } from './helpers.ts';
+import { BUF, CAT, HELLO, SPIN, wasi, wat, type Helpers } from './wasi-wat.ts';
+
+const SIGINT = 2;
+const SIGKILL = 9;
+const SIGSEGV = 11;
+const SIGTERM = 15;
+const SIGCONT = 18;
+const SIGSTOP = 19;
+const SIGILL = 4;
+
+/** path_open(dir, path) with these oflags (1 CREAT, 2 DIRECTORY, 4 EXCL, 8 TRUNC) and rights; the descriptor goes to address 16. */
+const open = (h: Helpers, dir: number, path: string, oflags = 0, rights = 2, lookup = 1): string =>
+  `(call $path_open (i32.const ${dir}) (i32.const ${lookup}) ${h.s(path)} (i32.const ${oflags}) (i64.const ${rights}) (i64.const 0) (i32.const 0) (i32.const 16))`;
+
+/** $cat (dir, path, len): the contents of the file a path leads to and a newline, or "!" and the errno of opening it. */
+const CAT_PATH = `
+  (func $cat (param $dir i32) (param $ptr i32) (param $len i32) (local $e i32)
+    (local.set $e (call $path_open (local.get $dir) (i32.const 1) (local.get $ptr) (local.get $len) (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 16)))
+    (if (local.get $e)
+      (then (i32.store8 (i32.const 32) (i32.const 33)) (call $out (i32.const 32) (i32.const 1)) (call $num (local.get $e)))
+      (else
+        (i32.store (i32.const 24) (i32.const ${BUF}))
+        (i32.store (i32.const 28) (i32.const 4096))
+        (call $ok (call $fd_read (i32.load (i32.const 16)) (i32.const 24) (i32.const 1) (i32.const 20)))
+        (i32.store8 (i32.add (i32.const ${BUF}) (i32.load (i32.const 20))) (i32.const 10))
+        (call $out (i32.const ${BUF}) (i32.add (i32.load (i32.const 20)) (i32.const 1)))
+        (call $ok (call $fd_close (i32.load (i32.const 16)))))))`;
+
+/** A subscription of poll_oneoff at `at`: a relative monotonic clock of `ms`, or (no `ms`) descriptor `fd` readable (type 1) or writable (2). */
+const subscription = (at: number, userdata: number, what: { ms: number } | { fd: number; type: 1 | 2 }): string =>
+  `(i64.store (i32.const ${at}) (i64.const ${userdata}))` +
+  ('ms' in what
+    ? `(i32.store8 (i32.const ${at + 8}) (i32.const 0)) (i32.store (i32.const ${at + 16}) (i32.const 1)) (i64.store (i32.const ${at + 24}) (i64.const ${what.ms * 1_000_000})) (i32.store16 (i32.const ${at + 40}) (i32.const 0))`
+    : `(i32.store8 (i32.const ${at + 8}) (i32.const ${what.type})) (i32.store (i32.const ${at + 16}) (i32.const ${what.fd}))`);
+
+describe('WASI programs run by the kernel', () => {
+  let t: TestKernel;
+  const install = (name: string, program: Uint8Array): void => t.kernel.writeFile(`/bin/${name}`, program, 0o755);
+  const sh = (script: string, opts: { stdin?: string; cwd?: string; env?: Record<string, string> } = {}) => t.exec(['/bin/sh', '-c', script], opts);
+  /** Starts a program with its stdout collected, to signal it while it runs. */
+  const start = async (argv: string[], opts: { cwd?: string } = {}): Promise<{ proc: Process; out: () => string; status: Promise<number> }> => {
+    let out = '';
+    const proc = await t.kernel.spawn({ path: `/bin/${argv[0]}`, argv, env: {}, cwd: opts.cwd, stdout: (d) => (out += new TextDecoder().decode(d)), stderr: () => {} });
+    return { proc, out: () => out, status: t.kernel.waitExit(proc) };
+  };
+  const until = async (what: string, test: () => boolean): Promise<void> => {
+    for (const deadline = performance.now() + 10000; !test(); ) {
+      assert.ok(performance.now() < deadline, `timed out waiting for ${what}`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+
+  before(() => {
+    t = boot();
+    install('hello.wasm', HELLO(7));
+    install('cat.wasm', CAT());
+    install('spin.wasm', SPIN());
+    // Prints "." every 10 ms.
+    install(
+      'ticker.wasm',
+      wasi((h) => `(loop $tick ${subscription(64, 1, { ms: 10 })} (call $ok (call $poll_oneoff (i32.const 64) (i32.const 256) (i32.const 1) (i32.const 16))) (call $out ${h.s('.')}) (br $tick))`),
+    );
+    t.kernel.mkdirp('/work/shadow');
+    t.kernel.mkdirp('/work/dir');
+    t.kernel.mkdirp('/data');
+    t.kernel.mkdirp('/shadow');
+    t.kernel.writeFile('/work/note.txt', 'in the current directory');
+    t.kernel.writeFile('/work/dir/x', 'x');
+    t.kernel.writeFile('/work/file', 'a file');
+    t.kernel.writeFile('/work/shadow/both.txt', 'the current directory wins');
+    t.kernel.writeFile('/shadow/both.txt', 'the root loses');
+    t.kernel.writeFile('/data/abs.txt', 'from the root');
+    t.kernel.symlink('loop', '/work/loop');
+    t.kernel.symlink('/work', '/link');
+  });
+  after(() => t.stop());
+
+  it('starts from a shell like any program: output, exit status, pipes, redirection', async () => {
+    const direct = await t.exec(['/bin/hello.wasm']);
+    assert.deepEqual([direct.stdout, direct.code, direct.signal], ['hello\n', 7, null]);
+    const r = await sh('hello.wasm; echo "status $?"; echo piped | cat.wasm | cat.wasm; cat.wasm < /work/note.txt > /tmp/copy; cat /tmp/copy; echo; seq 1 30000 | cat.wasm | wc -l');
+    assert.equal(r.stdout.replace(/ +/g, ''), 'hello\nstatus7\npiped\nin the current directory\n30000\n'.replace(/ +/g, ''));
+    assert.equal(r.code, 0, r.stderr);
+    // Returning from _start is exit(0).
+    install('return.wasm', wasi((h) => `(call $out ${h.s('done\n')})`));
+    assert.deepEqual([(await t.exec(['/bin/return.wasm'])).code, (await sh('return.wasm && echo yes')).stdout], [0, 'done\nyes\n']);
+  });
+
+  it('gets the arguments execve gave and the environment of the process', async () => {
+    // Every argument, "--", every variable: one per line.
+    install(
+      'show.wasm',
+      wasi(
+        (h) => `
+        (call $ok (call $args_sizes_get (i32.const 16) (i32.const 20)))
+        (call $ok (call $args_get (i32.const ${BUF}) (i32.const ${BUF + 1024})))
+        (call $lines (i32.load (i32.const 16)))
+        (call $out ${h.s('--\n')})
+        (call $ok (call $environ_sizes_get (i32.const 16) (i32.const 20)))
+        (call $ok (call $environ_get (i32.const ${BUF}) (i32.const ${BUF + 1024})))
+        (call $lines (i32.load (i32.const 16)))`,
+        {
+          more: `(func $lines (param $count i32) (local $i i32) (local $s i32) (local $len i32)
+            (block $done (loop $next
+              (br_if $done (i32.ge_u (local.get $i) (local.get $count)))
+              (local.set $s (i32.load (i32.add (i32.const ${BUF}) (i32.shl (local.get $i) (i32.const 2)))))
+              (local.set $len (i32.const 0))
+              (block $end (loop $char (br_if $end (i32.eqz (i32.load8_u (i32.add (local.get $s) (local.get $len))))) (local.set $len (i32.add (local.get $len) (i32.const 1))) (br $char)))
+              (i32.store8 (i32.add (local.get $s) (local.get $len)) (i32.const 10))
+              (call $out (local.get $s) (i32.add (local.get $len) (i32.const 1)))
+              (local.set $i (i32.add (local.get $i) (i32.const 1)))
+              (br $next))))`,
+        },
+      ),
+    );
+    const show = async (argv: string[], env: Record<string, string>, cwd: string) => {
+      const r = await run(t.kernel, { path: '/bin/show.wasm', argv, env, cwd });
+      assert.equal(r.code, 0, r.stderr);
+      const [args, vars] = r.stdout.split('--\n');
+      return [args.split('\n').slice(0, -1), vars.split('\n').slice(0, -1)];
+    };
+    // argv[0] is what the caller says, not the file; the environment as it is.
+    assert.deepEqual(await show(['zero', 'a b', 'é', ''], { A: '1', EMPTY: '' }, '/work'), [['zero', 'a b', 'é', ''], ['A=1', 'EMPTY=']]);
+    // PWD is the one variable looked at: Go trusts it. One that names another directory is put right; a way to the same one stays.
+    assert.deepEqual((await show(['x'], { PWD: '/nowhere', B: '2' }, '/work'))[1], ['PWD=/work', 'B=2']);
+    assert.deepEqual((await show(['x'], { PWD: '/link' }, '/work'))[1], ['PWD=/link']);
+    assert.deepEqual((await sh('cd /work; show.wasm one "two words"')).stdout.split('--\n')[0], 'show.wasm\none\ntwo words\n');
+  });
+
+  it('answers with WASI errnos', async () => {
+    const calls: [string, (h: Helpers) => string, number][] = [
+      ['a descriptor that is not open', () => '(call $fd_close (i32.const 99))', W.BADF],
+      ['a file that is not there', (h) => open(h, 3, 'nope'), W.NOENT],
+      ['a directory wanted, a file found', (h) => open(h, 3, 'file', 2), W.NOTDIR],
+      ['a file as a directory on the way', (h) => open(h, 3, 'file/x'), W.NOTDIR],
+      ['a new file that is there already', (h) => open(h, 3, 'file', 1 | 4), W.EXIST],
+      ['a directory that is there already', (h) => `(call $path_create_directory (i32.const 3) ${h.s('dir')})`, W.EXIST],
+      ['removing a directory with entries', (h) => `(call $path_remove_directory (i32.const 3) ${h.s('dir')})`, W.NOTEMPTY],
+      ['removing a file as a directory', (h) => `(call $path_remove_directory (i32.const 3) ${h.s('file')})`, W.NOTDIR],
+      ['unlinking a directory', (h) => `(call $path_unlink_file (i32.const 3) ${h.s('dir')})`, W.ISDIR],
+      ['reading a link that is a file', (h) => `(call $path_readlink (i32.const 3) ${h.s('file')} (i32.const ${BUF}) (i32.const 64) (i32.const 16))`, W.INVAL],
+      ['a symbolic link to itself', (h) => open(h, 3, 'loop'), W.LOOP],
+      ['the same link, not followed', (h) => open(h, 3, 'loop', 0, 2, 0), W.LOOP],
+      ['seeking a pipe', () => '(call $fd_seek (i32.const 0) (i64.const 0) (i32.const 0) (i32.const 16))', W.SPIPE],
+      ['reading a directory', () => `(i32.store (i32.const 24) (i32.const ${BUF})) (i32.store (i32.const 28) (i32.const 16)) (call $fd_read (i32.const 3) (i32.const 24) (i32.const 1) (i32.const 16))`, W.ISDIR],
+      ['writing nothing to a descriptor that is not open', () => '(call $fd_write (i32.const 99) (i32.const 0) (i32.const 0) (i32.const 16))', W.BADF],
+      ['a hard link to a directory', (h) => `(call $path_link (i32.const 3) (i32.const 0) ${h.s('dir')} (i32.const 3) ${h.s('dir2')})`, W.PERM],
+      ['a symbolic link where a file is', (h) => `(call $path_symlink ${h.s('x')} (i32.const 3) ${h.s('file')})`, W.EXIST],
+      ['a directory renamed onto a file', (h) => `(call $path_rename (i32.const 3) ${h.s('dir')} (i32.const 3) ${h.s('file')})`, W.NOTDIR],
+      ['an empty path', () => `(call $path_create_directory (i32.const 3) (i32.const ${BUF}) (i32.const 0))`, W.INVAL],
+      ['a clock there is none of', () => '(call $clock_time_get (i32.const 9) (i64.const 0) (i32.const 16))', W.INVAL],
+      ['polling for nothing', () => '(call $poll_oneoff (i32.const 64) (i32.const 256) (i32.const 0) (i32.const 16))', W.INVAL],
+      ['a signal WASI has not', () => '(call $proc_raise (i32.const 99))', W.NOSYS],
+      ['a pointer outside the memory', () => '(call $fd_write (i32.const 1) (i32.const -16) (i32.const 1) (i32.const 16))', W.OVERFLOW],
+      ['the directory after the preopened ones', () => '(call $fd_prestat_get (i32.const 6) (i32.const 16))', W.BADF],
+      ['a descriptor that is not a preopened directory', () => '(call $fd_prestat_get (i32.const 0) (i32.const 16))', W.BADF],
+    ];
+    install('errnos.wasm', wasi((h) => calls.map(([, call]) => `(call $num ${call(h)})`).join('\n')));
+    // stdin is a pipe (the shell's), the current directory /work.
+    const r = await sh('cd /work; echo | errnos.wasm');
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(
+      r.stdout.trim().split('\n').map((line, i) => `${calls[i][0]}: ${line}`),
+      calls.map(([what, , errno]) => `${what}: ${errno}`),
+    );
+  });
+
+  it('lays out filestat, fdstat, prestat and directory entries as preview1 has them', async () => {
+    // stdout gets: the fdstat of 0..3, the prestat of 3..5 with their names, the filestat of "file" by path and by
+    // descriptor, a listing of "dir" in one go and again from its second entry into 40 bytes.
+    install(
+      'layout.wasm',
+      wasi(
+        (h) => `(local $i i32) (local $fd i32)
+        (loop $next
+          (call $ok (call $fd_fdstat_get (local.get $i) (i32.const ${BUF})))
+          (call $out (i32.const ${BUF}) (i32.const 24))
+          (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 4))))
+        (local.set $i (i32.const 3))
+        (loop $next
+          (call $ok (call $fd_prestat_get (local.get $i) (i32.const ${BUF})))
+          (call $ok (call $fd_prestat_dir_name (local.get $i) (i32.const ${BUF + 8}) (i32.load (i32.const ${BUF + 4}))))
+          (call $out (i32.const ${BUF}) (i32.add (i32.const 8) (i32.load (i32.const ${BUF + 4}))))
+          (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 6))))
+        (call $ok (call $path_filestat_get (i32.const 3) (i32.const 0) ${h.s('file')} (i32.const ${BUF})))
+        (call $out (i32.const ${BUF}) (i32.const 64))
+        (call $ok ${open(h, 3, 'file')})
+        (call $ok (call $fd_filestat_get (i32.load (i32.const 16)) (i32.const ${BUF})))
+        (call $out (i32.const ${BUF}) (i32.const 64))
+        (call $ok ${open(h, 3, 'dir', 2, 1 << 14)})
+        (local.set $fd (i32.load (i32.const 16)))
+        (call $ok (call $fd_readdir (local.get $fd) (i32.const ${BUF + 4}) (i32.const 4096) (i64.const 0) (i32.const ${BUF})))
+        (call $out (i32.const ${BUF}) (i32.add (i32.const 4) (i32.load (i32.const ${BUF}))))
+        (call $ok (call $fd_readdir (local.get $fd) (i32.const ${BUF + 4}) (i32.const 40) (i64.const 1) (i32.const ${BUF})))
+        (call $out (i32.const ${BUF}) (i32.add (i32.const 4) (i32.load (i32.const ${BUF}))))`,
+      ),
+    );
+    const chunks: Uint8Array[] = [];
+    const proc = await t.kernel.spawn({ path: '/bin/layout.wasm', env: {}, cwd: '/work', stdout: (d) => void chunks.push(d.slice()), stderr: () => {} });
+    assert.equal(await t.kernel.waitExit(proc), 0);
+    const bytes = Buffer.concat(chunks);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let at = 0;
+    // fdstat: filetype u8 @0, flags u16 @2, rights u64 @8 and @16.
+    const fdstat = () => ((at += 24), { type: dv.getUint8(at - 24), flags: dv.getUint16(at - 22, true), base: dv.getBigUint64(at - 16, true) });
+    const [, stdout, , cwd] = [fdstat(), fdstat(), fdstat(), fdstat()];
+    assert.equal(stdout.base & (1n << 6n), 1n << 6n, 'stdout can be written');
+    assert.deepEqual([cwd.type, cwd.flags, cwd.base & (1n << 6n)], [3, 0, 0n]);
+    // prestat: tag u8 @0 (0: a directory), the name's length u32 @4.
+    const names: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      assert.equal(dv.getUint8(at), 0);
+      const len = dv.getUint32(at + 4, true);
+      names.push(new TextDecoder().decode(bytes.subarray(at + 8, at + 8 + len)));
+      at += 8 + len;
+    }
+    assert.deepEqual(names, ['/work', '/', '.']);
+    // filestat: dev u64 @0, ino u64 @8, filetype u8 @16, nlink u64 @24, size u64 @32, atim, mtim, ctim u64 @40, @48, @56 in ns.
+    const filestat = () => ((at += 64), { ino: dv.getBigUint64(at - 56, true), type: dv.getUint8(at - 48), nlink: dv.getBigUint64(at - 40, true), size: dv.getBigUint64(at - 32, true), mtim: dv.getBigUint64(at - 16, true) });
+    const [byPath, byFd] = [filestat(), filestat()];
+    assert.deepEqual(byPath, byFd);
+    assert.deepEqual([byPath.type, byPath.nlink, byPath.size], [4, 1n, 6n]);
+    const ms = Number(byPath.mtim / 1_000_000n);
+    assert.ok(Math.abs(ms - Date.now()) < 3_600_000, `the file's mtime is in ns: ${byPath.mtim}`);
+    // dirent: d_next u64 @0, d_ino u64 @8, d_namlen u32 @16, d_type u8 @20, then the name.
+    const listing = (): { next: bigint; ino: bigint; type: number; name: string }[] => {
+      const used = dv.getUint32(at, true);
+      const end = (at += 4) + used;
+      const entries = [];
+      while (at + 24 <= end) {
+        const len = dv.getUint32(at + 16, true);
+        entries.push({ next: dv.getBigUint64(at, true), ino: dv.getBigUint64(at + 8, true), type: dv.getUint8(at + 20), name: new TextDecoder().decode(bytes.subarray(at + 24, Math.min(at + 24 + len, end))) });
+        at += 24 + len;
+      }
+      at = end;
+      return entries;
+    };
+    const all = listing();
+    // As on Linux, "." and ".." are entries, and each has its inode number.
+    assert.deepEqual(all.map((e) => [e.name, e.type, e.next]), [['.', 3, 1n], ['..', 3, 2n], ['x', 4, 3n]]);
+    assert.ok(all.every((e) => e.ino > 0n) && all[0].ino !== all[2].ino);
+    // From cookie 1 into 40 bytes: ".." whole (24 + 2), then as much of the next entry's header as fits.
+    const some = listing();
+    assert.deepEqual([some.length, some[0].name, some[0].next], [1, '..', 2n]);
+    assert.equal(at, bytes.length, 'the second listing used all 40 bytes');
+  });
+
+  it('poll_oneoff waits for a clock, for input, for either', async () => {
+    // Sleeps 50 ms: the number of events, whose it is, its type, the errno in it, and the ms it took.
+    install(
+      'sleep50.wasm',
+      wasi(
+        () => `(local $t0 i64)
+        (call $ok (call $clock_time_get (i32.const 1) (i64.const 1) (i32.const 24)))
+        (local.set $t0 (i64.load (i32.const 24)))
+        ${subscription(64, 7, { ms: 50 })}
+        (call $ok (call $poll_oneoff (i32.const 64) (i32.const 256) (i32.const 1) (i32.const 16)))
+        (call $num (i32.load (i32.const 16)))
+        (call $num (i32.load (i32.const 256)))
+        (call $num (i32.load8_u (i32.const 266)))
+        (call $num (i32.load16_u (i32.const 264)))
+        (call $ok (call $clock_time_get (i32.const 1) (i64.const 1) (i32.const 24)))
+        (call $num (i32.wrap_i64 (i64.div_u (i64.sub (i64.load (i32.const 24)) (local.get $t0)) (i64.const 1000000))))`,
+      ),
+    );
+    const slept = (await t.exec(['/bin/sleep50.wasm'])).stdout.trim().split('\n').map(Number);
+    assert.deepEqual(slept.slice(0, 4), [1, 7, 0, 0]);
+    assert.ok(slept[4] >= 50 && slept[4] < 2000, `slept ${slept[4]} ms`);
+    // Waits for stdin (1) or 300 ms (2), says which came, and copies what there was to read.
+    install(
+      'wait.wasm',
+      wasi(
+        () => `
+        ${subscription(64, 1, { fd: 0, type: 1 })}
+        ${subscription(112, 2, { ms: 300 })}
+        (call $ok (call $poll_oneoff (i32.const 64) (i32.const 256) (i32.const 2) (i32.const 16)))
+        (call $num (i32.load (i32.const 16)))
+        (call $num (i32.load (i32.const 256)))
+        (if (i32.eq (i32.load (i32.const 256)) (i32.const 1)) (then
+          (i32.store (i32.const 24) (i32.const ${BUF}))
+          (i32.store (i32.const 28) (i32.const 64))
+          (call $ok (call $fd_read (i32.const 0) (i32.const 24) (i32.const 1) (i32.const 20)))
+          (call $out (i32.const ${BUF}) (i32.load (i32.const 20)))))`,
+      ),
+    );
+    // Input that comes while it waits; none in time (the writer sleeps on); a descriptor to write to is ready at once.
+    assert.equal((await sh('{ sleep 0.1; echo late; } | wait.wasm').catch(() => sh('sleep 0.1 | wait.wasm'))).code, 0);
+    assert.equal((await sh('echo now | wait.wasm')).stdout, '1\n1\nnow\n');
+    assert.equal((await sh('sleep 1 | wait.wasm')).stdout, '1\n2\n');
+    install(
+      'writable.wasm',
+      wasi(() => `${subscription(64, 3, { fd: 1, type: 2 })} (call $ok (call $poll_oneoff (i32.const 64) (i32.const 256) (i32.const 1) (i32.const 16))) (call $num (i32.load (i32.const 256))) (call $num (i32.load8_u (i32.const 266)))`),
+    );
+    assert.equal((await sh('writable.wasm | cat')).stdout, '3\n2\n');
+  });
+
+  it('ends with the status a WALI program ends with: proc_exit, traps', async () => {
+    const wali = (body: string): Uint8Array => wat(`(module (memory (export "memory") 1) (func (export "_start") ${body}))`);
+    const cases: [string, string, number][] = [
+      ['unreachable', '(unreachable)', SIGILL],
+      ['a load outside the memory', '(drop (i32.load (i32.const -4)))', SIGSEGV],
+      ['a division by zero', '(drop (i32.div_u (i32.const 1) (i32.load (i32.const 8))))', SIGILL],
+    ];
+    for (const [what, body, signal] of cases) {
+      install('trap.wasm', wasi(() => body));
+      install('trap-wali', wali(body));
+      const [a, b] = [await t.exec(['/bin/trap.wasm']), await t.exec(['/bin/trap-wali'])];
+      assert.deepEqual([a.code, a.signal], [null, signal], what);
+      assert.equal(a.status, b.status, what);
+      assert.match(a.stderr + t.logs.join('\n'), /trap\.wasm\[\d+\]: fatal: /);
+    }
+    assert.equal((await sh('trap.wasm; echo $?')).stdout, `${128 + SIGILL}\n`);
+    install('exit300.wasm', wasi(() => '(call $proc_exit (i32.const 300))'));
+    assert.equal((await t.exec(['/bin/exit300.wasm'])).code, 300 & 0xff);
+  });
+
+  it('finds absolute paths from the root and relative ones from the current directory', async () => {
+    // By descriptor: 3 the current directory (first, as Zig and AssemblyScript take it), 4 the root (as Go takes it),
+    // 5 the one wasi-libc resolves everything from, with the leading slash of absolute paths taken off.
+    const cat = (h: Helpers, dir: number, path: string): string => `(call $cat (i32.const ${dir}) ${h.s(path)})`;
+    install(
+      'paths.wasm',
+      wasi(
+        (h) =>
+          [
+            cat(h, 3, 'note.txt'),
+            cat(h, 3, './dir/../note.txt'),
+            cat(h, 3, '../data/abs.txt'),
+            cat(h, 3, '/data/abs.txt'),
+            cat(h, 3, 'data/abs.txt'),
+            cat(h, 4, 'data/abs.txt'),
+            cat(h, 4, 'work/note.txt'),
+            cat(h, 4, '../../data/abs.txt'),
+            cat(h, 5, 'note.txt'),
+            cat(h, 5, 'data/abs.txt'),
+            cat(h, 5, 'work/note.txt'),
+            cat(h, 5, 'shadow/both.txt'),
+            cat(h, 5, '../shadow/both.txt'),
+            cat(h, 5, 'nowhere/x'),
+            // New files: where their directory is, the current directory first.
+            `(call $ok ${open(h, 5, 'made.txt', 1 | 4, 1 << 6)})`,
+            `(call $ok ${open(h, 5, 'data/made.txt', 1 | 4, 1 << 6)})`,
+            `(call $ok ${open(h, 5, 'shadow/made.txt', 1 | 4, 1 << 6)})`,
+            `(call $ok (call $path_create_directory (i32.const 5) ${h.s('newdir')}))`,
+            `(call $ok ${open(h, 5, 'newdir/made.txt', 1 | 4, 1 << 6)})`,
+          ].join('\n'),
+        { more: CAT_PATH },
+      ),
+    );
+    const r = await t.exec(['/bin/paths.wasm'], { cwd: '/work' });
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(r.stdout.trim().split('\n'), [
+      'in the current directory',
+      'in the current directory',
+      'from the root',
+      'from the root',
+      `!${W.NOENT}`,
+      'from the root',
+      'in the current directory',
+      'from the root',
+      'in the current directory',
+      'from the root',
+      'in the current directory',
+      'the current directory wins',
+      'the root loses',
+      `!${W.NOENT}`,
+    ]);
+    const made = await sh('ls /work/made.txt /data/made.txt /work/shadow/made.txt /work/newdir/made.txt; ls /made.txt /work/data /newdir 2>&1 | wc -l');
+    assert.match(made.stdout, /^\/work\/made\.txt\n\/data\/made\.txt\n\/work\/shadow\/made\.txt\n\/work\/newdir\/made\.txt\n/);
+    // From the root, the two are one: nothing to choose between.
+    const root = await t.exec(['/bin/paths.wasm'], { cwd: '/' });
+    assert.deepEqual(root.stdout.trim().split('\n').slice(8, 12), [`!${W.NOENT}`, 'from the root', 'in the current directory', 'the root loses']);
+  });
+
+  it('keeps its directories at 3, 4 and 5 whatever the process inherited there', async () => {
+    // Lists the preopened directories as wasi-libc looks for them, then reads what descriptor 6 has.
+    install(
+      'inherit.wasm',
+      wasi(
+        () => `(local $i i32)
+        (local.set $i (i32.const 3))
+        (block $done (loop $next
+          (br_if $done (call $fd_prestat_get (local.get $i) (i32.const ${BUF})))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $next)))
+        (call $num (local.get $i))
+        (call $num (call $fd_prestat_get (local.get $i) (i32.const ${BUF})))
+        (i32.store (i32.const 24) (i32.const ${BUF}))
+        (i32.store (i32.const 28) (i32.const 64))
+        (call $num (call $fd_read (i32.const 6) (i32.const 24) (i32.const 1) (i32.const 20)))
+        (call $out (i32.const ${BUF}) (i32.load (i32.const 20)))`,
+      ),
+    );
+    // A WALI program that opens /work/note.txt as descriptor 3 (and again as 4) and then becomes the WASI program.
+    const data = (at: number, text: string): string => `(data (i32.const ${at}) "${text}\\00")`;
+    install(
+      'handover',
+      wat(`(module
+        (import "wali" "SYS_open" (func $open (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_execve" (func $execve (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))
+        (memory (export "memory") 1)
+        ${data(64, '/work/note.txt')} ${data(128, '/bin/inherit.wasm')}
+        (data (i32.const 192) "\\80\\00\\00\\00\\00\\00\\00\\00")
+        (func (export "_start")
+          (drop (call $open (i32.const 64) (i32.const 0) (i32.const 0)))
+          (drop (call $open (i32.const 64) (i32.const 0) (i32.const 0)))
+          (drop (call $execve (i32.const 128) (i32.const 192) (i32.const 196)))
+          (drop (call $exit (i32.const 99)))))`),
+    );
+    const r = await t.exec(['/bin/handover'], { cwd: '/work' });
+    assert.deepEqual([r.code, r.stdout], [0, `6\n${W.BADF}\n0\nin the current directory`], r.stderr);
+    // Without anything inherited there, 6 is not open.
+    assert.equal((await t.exec(['/bin/inherit.wasm'])).stdout, `6\n${W.BADF}\n${W.BADF}\n`);
+  });
+
+  it('is ended by signals while it reads, sleeps or computes, and stops and continues', async () => {
+    for (const [name, signal] of [['spin.wasm', SIGTERM], ['spin.wasm', SIGKILL], ['spin.wasm', SIGINT], ['ticker.wasm', SIGTERM], ['ticker.wasm', SIGINT]] as const) {
+      const p = await start([name]);
+      await until(`${name} to run`, () => p.out().length > 0);
+      t.kernel.sendSignal(p.proc, signal);
+      assert.equal(await p.status, signal, `${name}: signal ${signal}`);
+    }
+    // A stopped process's thread waits on the way back from its call; SIGCONT lets it go on.
+    const p = await start(['ticker.wasm']);
+    await until('ticks', () => p.out().length > 3);
+    t.kernel.sendSignal(p.proc, SIGSTOP);
+    await until('the process to stop', () => p.proc.stopped);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const stopped = p.out().length;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.ok(p.out().length <= stopped + 1, `ticked ${p.out().length - stopped} times while stopped`);
+    t.kernel.sendSignal(p.proc, SIGCONT);
+    await until('ticks after SIGCONT', () => p.out().length > stopped + 3);
+    t.kernel.sendSignal(p.proc, SIGKILL);
+    assert.equal(await p.status, SIGKILL);
+  });
+
+  it('sees a terminal as one, and is interrupted by ^C on it: reading it, computing', async () => {
+    // A terminal is a character device without the rights to seek and tell: that is how wasi-libc's isatty() knows one.
+    install(
+      'tty.wasm',
+      wasi((h) => `(call $ok (call $fd_fdstat_get (i32.const 0) (i32.const ${BUF}))) (call $out ${h.s('type ')}) (call $num (i32.load8_u (i32.const ${BUF}))) (call $out ${h.s('seek ')}) (call $num (i32.and (i32.load (i32.const ${BUF + 8})) (i32.const 36)))`),
+    );
+    assert.equal((await sh('echo | tty.wasm')).stdout, 'type 6\nseek 0\n');
+    assert.equal((await sh('tty.wasm < /work/file')).stdout, 'type 4\nseek 36\n');
+    const s = await t.session(['sh']);
+    await s.waitFor(/[$#] $/);
+    s.send('tty.wasm\n');
+    await s.waitFor(/type 2\r?\nseek 0\r?\n/);
+    s.send('cat.wasm\n');
+    // Typed once the program is the one reading the terminal.
+    await until('cat.wasm to read', () => [...t.kernel.procs.values()].some((p) => p.comm === 'cat.wasm' && [...p.threads.values()].every((task) => task.inSyscall && task.waiter !== null)));
+    s.send('echoed\n');
+    await s.waitFor(/echoed\r?\nechoed\r?\n/);
+    s.send('\x03');
+    await s.waitFor(/\^C[\s\S]*[$#] $/);
+    s.send('echo "status $?"\n');
+    await s.waitFor(new RegExp(`status ${128 + SIGINT}`));
+    s.send('spin.wasm\n');
+    await s.waitFor(/spinning/);
+    s.send('\x03');
+    await s.waitFor(/\^C[\s\S]*[$#] $/);
+    s.send('echo "status $?"\n');
+    await s.waitFor(new RegExp(`status ${128 + SIGINT}`));
+    s.send('exit\n');
+    await s.exit;
+  });
+
+  it('is a process like any other in /proc', async () => {
+    const p = await start(['ticker.wasm', 'an argument'], { cwd: '/work' });
+    await until('ticks', () => p.out().length > 0);
+    const pid = p.proc.pid;
+    const r = await sh(`cat /proc/${pid}/cmdline; echo; ls -l /proc/${pid} /proc/${pid}/fd; ls /proc/${pid}/task; ps`);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout.split('\n')[0], 'ticker.wasm\0an argument\0');
+    assert.match(r.stdout, / exe -> \/bin\/ticker\.wasm\n/);
+    assert.match(r.stdout, / cwd -> \/work\n/);
+    // Its descriptors: stdio, then the three directories it was given.
+    assert.deepEqual([...r.stdout.matchAll(/ (\d+) -> (.*)\n/g)].map((m) => `${m[1]} ${m[2]}`).slice(3), ['3 /work', '4 /', '5 /work']);
+    assert.match(r.stdout, new RegExp(`\\n${pid}\\n`), 'its one thread is the task of its pid');
+    assert.match(r.stdout, new RegExp(`^ *${pid} .*ticker\\.wasm`, 'm'));
+    t.kernel.sendSignal(p.proc, SIGKILL);
+    await p.status;
+  });
+
+  it('is started by posix_spawn and by execve of a WALI program', async () => {
+    const data = (at: number, text: string): string => `(data (i32.const ${at}) "${text}\\00")`;
+    // argv at 192: ["/bin/hello.wasm", NULL]; no environment.
+    const launcher = (body: string): Uint8Array =>
+      wat(`(module
+        (import "wali" "SYS_execve" (func $execve (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_h5box_spawn" (func $spawn (param i32 i32 i32 i32 i32 i32) (result i64)))
+        (import "wali" "SYS_wait4" (func $wait4 (param i32 i32 i32 i32) (result i64)))
+        (import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))
+        (memory (export "memory") 1)
+        ${data(128, '/bin/hello.wasm')}
+        (data (i32.const 192) "\\80\\00\\00\\00\\00\\00\\00\\00")
+        (func (export "_start") ${body}))`);
+    install('execs', launcher('(drop (call $execve (i32.const 128) (i32.const 192) (i32.const 196))) (drop (call $exit (i32.const 99)))'));
+    // Exits with the child's exit code (the wait status's second byte), or 99 without a child.
+    install(
+      'spawns',
+      launcher(`(if (i64.le_s (call $spawn (i32.const 128) (i32.const 0) (i32.const 0) (i32.const 192) (i32.const 196) (i32.const 0)) (i64.const 0)) (then (drop (call $exit (i32.const 99)))))
+        (drop (call $wait4 (i32.const -1) (i32.const 256) (i32.const 0) (i32.const 0)))
+        (drop (call $exit (i32.load8_u (i32.const 257))))`),
+    );
+    for (const name of ['execs', 'spawns']) {
+      const r = await t.exec([`/bin/${name}`]);
+      assert.deepEqual([r.stdout, r.code], ['hello\n', 7], `${name}: ${r.stderr}`);
+    }
+  });
+
+  it('refuses what is not a preview1 program, and answers ENOSYS for what preview1 has not', async () => {
+    const reactor = wat(`(module
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (func (export "_initialize"))
+      (func (export "run") (result i32) (i32.const 1)))`);
+    install('reactor.wasm', reactor);
+    install('unstable.wasm', wasi((h) => `(call $out ${h.s('old\n')})`, { module: 'wasi_unstable' }));
+    for (const [name, why] of [['reactor.wasm', /a WASI reactor \(it exports _initialize, not _start\)/], ['unstable.wasm', /wasi_unstable, the interface before WASI preview1/]] as const) {
+      await assert.rejects(t.exec([`/bin/${name}`]), (err: Error & { errno?: number }) => err.errno === E.NOEXEC && why.test(err.message), name);
+      const r = await sh(`${name}; echo "status $?"`);
+      assert.doesNotMatch(r.stdout, /status 0\n/, r.stdout + r.stderr);
+    }
+    // A function preview1 has not, and one declared with other parameters than it has: both link, and say ENOSYS.
+    install(
+      'missing.wasm',
+      wasi((h) => `(call $num (call $sock_open (i32.const 1) (i32.const 2))) (call $num (i32.wrap_i64 (call $short (i32.const 1)))) (call $out ${h.s('went on\n')})`, {
+        imports: `(import "wasi_snapshot_preview1" "sock_open" (func $sock_open (param i32 i32) (result i32)))
+          (import "wasi_snapshot_preview1" "fd_close" (func $short (param i32) (result i64)))`,
+      }),
+    );
+    const r = await t.exec(['/bin/missing.wasm']);
+    assert.deepEqual([r.stdout, r.code], [`${W.NOSYS}\n${W.NOSYS}\nwent on\n`, 0], r.stderr);
+  });
+
+  it('runs under BusyBox ash and bash too, in pipelines and in the background', { skip: !hasApp('busybox') && 'needs demo/apps/busybox.wasm' }, async () => {
+    const shells = hasApp('bash') ? ['/usr/bin/busybox ash', '/usr/bin/bash'] : ['/usr/bin/busybox ash'];
+    for (const shell of shells) {
+      const [path, ...rest] = shell.split(' ');
+      const r = await t.exec([path, ...rest, '-c', 'cd /work; echo abc | cat.wasm | /usr/bin/busybox tr a-c A-C; hello.wasm; echo "status $?"; spin.wasm & sleep 0.2; kill -TERM $!; wait $!; echo "killed $?"'], {
+        env: { PATH: '/bin:/usr/bin' },
+      });
+      assert.equal(r.stdout, `ABC\nhello\nstatus 7\nspinning\nkilled ${128 + SIGTERM}\n`, `${shell}: ${r.stderr}`);
+    }
+  });
+});
