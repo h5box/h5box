@@ -888,7 +888,16 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
   `59-node-debugger`、`60-vite`、`61-node-sqlite`、`65-vite-react`）：Chromium 153 18 过 0 败、Firefox 155 16 过 0 败；WebKit 26.6（只跑 `50-nodejs`、`55-nodejs-tls`）10 过 0 败。其中 `55-nodejs-tls` 新加的一步量 RSA-2048，数字在
   [compat/node-misc.md](compat/node-misc.md)“C 侧问题清单”第 3 条。
 
-### 候选包 `apps-sc2d-onebin.tgz`：办公程序合一与 Unix 套接字控制通道（未随版本发出）
+## v0.9.0 相对 v0.8.0 的改动
+
+v0.9.0 的程序包是它的发版回归所用的那份（工作站的 `w10/apps-sc3g-deck-pdf.tgz`，148 个文件）加那一轮回归（517c89a 的树）编出的 `node.jsexe`、`node-amaro.js`，共 150 个文件；
+`node.jsexe` 与 389b60b 那一轮的逐字节相同，`node-amaro.js` 与 v0.8.0 的相同，`npm.tar.gz` 与程序包里的相同。相对 v0.8.0 的 `apps-sc2b.tgz` 新增“演示”“PDF”6 个文件、去掉两个命令行版、换了 14 个文件，
+分七批做的，下面七个小节按做的先后各记一批（名字照当时的留着；同一个文件后一批又换过的，以后一批为准）；文中说的“候选包”“发版时要……”都已随 v0.9.0 发出、照做了（见“出附件”）。
+
+源码附件 `h5box-apps-0.9.0-source.tar`（1,411,942,400 字节，sha256 `ab670772037565b6e551da27a9bfb654e3a1caf9b118eb690008758f4abb24fc`）照常出、核对（核对脚本 176 行 `ok`、没有 `FAIL`，出两遍逐字节相同），没有随 release 上传，
+与 `archive/` 一起留在工作站 `w85-rel090/out-1`（“出附件”里“v0.9.0 的两个附件”一条）。
+
+### 候选包 `apps-sc2d-onebin.tgz`：办公程序合一与 Unix 套接字控制通道（已随 v0.9.0 发出）
 
 工作站 `w10/apps-sc2d-onebin.tgz`（从 `w59-onebin/out/` 原样拷来，12-05 白天是工作站回归与预览站的默认，当晚换成下节的 `apps-sc3a-spawn.tgz`；162,337,207 字节，sha256 `718b221d9158264e8b40242b1c3cb8cf7f416dc4b2670707db95be2182ed9c28`，142 个文件，`.files.txt` 与 `.sha256` 在旁边；返工前版本 `apps-sc2c-onebin.tgz` 原样保留）= `w10/apps-sc2b.tgz`（176,409,829 字节，144 个文件）换下 `wordcraft.wasm`、`gridcraft.wasm` 并移除独立的 `wordcraft-cli.wasm`、`gridcraft-cli.wasm`，其余 140 个文件逐字节相同，整包减少 14,072,622 字节（-7.98%）。打法同前：先用 `tar -xzpf` 解开 `w10/apps-sc2b.tgz`，以 `tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n` 重打并逐字节复现原包（sha256 `020d34b024dc5f052548c24e41d951569cacbdf84463b2733b15f386513db3b7`），再替换两文件、删两 CLI 文件并连打两次 `cmp` 逐字节一致。
 
@@ -906,7 +915,7 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 - **行为与性能验证**：以 `apps-sc2b.tgz` 独立 CLI 为对照，`compare-cli.mjs`（14 项）与 `compare-gridcraft-cli.mjs`（10 项）全过；Chromium 153 交替对比 3 轮，首帧中位 WordCraft 1,268.9 → 1,282.3 ms、GridCraft 1,668.7 → 816.4 ms（快路径 642.9 → 699.1 ms），线程各 +1（静置 2s CPU 0 ms），线性内存各 +1.71 / +2.03 MiB；空闲窗口 `--control` TCP 连发 20 条中位 11.1 / 13.4 ms，8 并发 `ctl` 均 8/8 通过。
 - **工作站回归**（`regress.sh`，`H5BOX_APPS` 指候选包，计划按主干以来的改动（`npm run regress -- --plan --json --since`）；结果 `w11-regress/results/w59-src-v2-3ce6680f-1205-083645/`）：`typecheck` 1/0、`unit` 71/0、`integration` 1,495/0/3、`e2e:firefox`（Firefox 155）469/0/57、`e2e-noapps:chromium` 3/0/28 全部通过，`99-display-appwin.mjs`（5/5）及 WordCraft 与 GridCraft 全部端到端步骤（含双窗口 `ctl`、8 并发与关闭按钮清理套接字）均一次通过；`e2e:chromium`（Chromium 153）530/1/2 唯一失败为与办公程序无关的既有问题 `99-display-pywebview.mjs`（`frame: window closed: timed out`，此前基线对照已证实 `apps-sc2b.tgz` 同错）。
 
-### 候选包 `apps-sc3a-spawn.tgz`：`posix_spawn` 不经 fork，11 个程序去 Asyncify（未随版本发出）
+### 候选包 `apps-sc3a-spawn.tgz`：`posix_spawn` 不经 fork，11 个程序去 Asyncify（已随 v0.9.0 发出）
 
 工作站 `w10/apps-sc3a-spawn.tgz`（160,791,464 字节，sha256 `dc95a5e21dc09d8505c45d5e8290cb1315c9aabbb7b4a3a97144716fedced6b9`，142 个文件，`.files.txt` 与 `.sha256` 在旁边；12-05 起工作站回归与预览站默认用它）= `w10/apps-sc2d-onebin.tgz`（162,337,207 字节，142 个文件）替换下表 11 个 `.wasm` 程序，其余 131 个文件逐字节相同，整包减少 1,545,743 字节（-0.95%）。打法同前：先用 `tar -xzpf` 解开 `w10/apps-sc2d-onebin.tgz`，以 `tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n` 重打并逐字节复现底包（sha256 `718b221d9158264e8b40242b1c3cb8cf7f416dc4b2670707db95be2182ed9c28`），再以 `0644` 替换这 11 个文件并连打两次 `cmp` 逐字节一致；外层文本文件扫描 0 个 CR。这 11 个程序依赖新运行时导入 `wali.SYS_h5box_spawn`（`xz`、`pgrep` 除外），须与包含 `posix_spawn` 内核/运行时改动的 `dist` 同版使用。
 
@@ -933,7 +942,7 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
   回 `ENOSYS`，这些程序起不了子进程（`make` 跑不了 recipe，`rg --pre`、`fd -x`、`sqlite3 .shell` 失败）。`components.tsv` 照文件头的说明
   给这 11 个程序的脚本补 `pin` 行（提交取合入 main 的那个），`stage.sh` 的 `PATCHES_COMMIT` 指到含 sc3 两份补丁（wali-musl 与 Rust std）的提交。
 
-### 候选包 `apps-sc3d-frame.tgz`：表格一律由盒子画框（未随版本发出）
+### 候选包 `apps-sc3d-frame.tgz`：表格一律由盒子画框（已随 v0.9.0 发出）
 
 工作站 `w10/apps-sc3d-frame.tgz`（160,792,324 字节，sha256 `29644fecad5d185323bf36bc2846d98859ea2ad523ba1336ef48e255f510d35e`，`.files.txt` 与 `.sha256` 在旁边；
 12-06 起工作站回归与预览站默认用过它，同日“演示”合入后换成 `apps-sc3e2-deck.tgz`）= `apps-sc3a-spawn.tgz` 换下两个文件，其余逐字节相同（先照原样重打旧包、核对 sha256 一致，再换文件重打，两次打包逐字节相同）。
@@ -950,7 +959,7 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
   结果 `w11-regress/results/w70-560dd10-1206-044116/`）：六道全过（[testing.md](testing.md) 门槛表 `560dd10` 一行）。
 - **发版时**：`components.tsv` 里 `cargo gridcraft` 一行的提交改成含 `gridcraft-box-frame.patch` 的（`560dd10` 或之后）。
 
-### 候选包 `apps-sc3e2-deck.tgz`：加入演示程序 DeckCraft（未随版本发出）
+### 候选包 `apps-sc3e2-deck.tgz`：加入演示程序 DeckCraft（已随 v0.9.0 发出）
 
 工作站 `w10/apps-sc3e2-deck.tgz`（177,477,306 字节，sha256 `c06f23d47b11a76368acf3a621ba070065b921aa2459d835aeba11599eef1fe3`，145 个文件，`.files.txt` 与 `.sha256` 在旁边；取代此前以旧构建拼出的过渡包 `apps-sc3e-deck.tgz`；12-06 “演示”合入后工作站回归与预览站默认用过它，性能优化与放映修复合入后换成 `apps-sc3e4-deck.tgz`）= `w10/apps-sc3d-frame.tgz`（160,792,324 字节，142 个文件）新增下表 3 个文件，其余 142 个文件逐字节相同，整包增加 16,684,982 字节（+10.38%）。打法照 `apps-sc3d-frame.tgz`：先用 `tar -xzpf` 解开 `w10/apps-sc3d-frame.tgz`，以 `tar --sort=name --mtime=@0 -cf - . | gzip -n -6` 重打并逐字节复现底包（sha256 `29644fecad5d185323bf36bc2846d98859ea2ad523ba1336ef48e255f510d35e`），再以 `0644` 放入这 3 个文件并连打两次 `cmp` 逐字节一致；新增文本文件 `deckcraft.desktop`、`deckcraft.svg` 扫描 0 个 CR。
 
@@ -987,7 +996,7 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 - **工作站回归**（`regress.sh`，`H5BOX_APPS=../w10/apps-sc3e2-deck.tgz`，按改动的计划：单元 4 个文件、集成 110 个、两个浏览器全部步骤；结果 `w11-regress/results/deck-64b1748-1206-094341/`）：
   只败已知的 `99-display-pywebview`（[testing.md](testing.md) 门槛表 `64b1748` 一行）。
 
-### 候选包 `apps-sc3f2-pdf.tgz`：加入 PDF 程序 PdfCraft 0.23.2（未随版本发出）
+### 候选包 `apps-sc3f2-pdf.tgz`：加入 PDF 程序 PdfCraft 0.23.2（已随 v0.9.0 发出）
 
 工作站 `w10/apps-sc3f2-pdf.tgz`（200,407,214 字节，sha256 `829ff3ad66e8247504c0c48159085124bb385e2b74ceeda4238ea73895696c82`，148 个文件，`.files.txt` 与 `.sha256` 在旁边；取代此前二轮复审前的 `apps-sc3f-pdf.tgz` 与未合并 DeckCraft 的初版 `apps-sc3c2-pdf.tgz`）= `w10/apps-sc3e2-deck.tgz`（177,477,306 字节，145 个文件）新增下表 3 个文件，其余 145 个文件逐字节相同，整包增加 22,929,908 字节（+12.92%）。打法照 `apps-sc3e2-deck.tgz`：先用 `tar -xzpf` 解开 `w10/apps-sc3e2-deck.tgz`，以 `tar --sort=name --mtime=@0 -cf - . | gzip -n -6` 重打并逐字节复现底包（sha256 `c06f23d47b11a76368acf3a621ba070065b921aa2459d835aeba11599eef1fe3`），再以 `0644` 放入这 3 个文件并连打两次 `cmp` 逐字节一致；`diff -u apps-sc3e2-deck.files.txt apps-sc3f2-pdf.files.txt` 仅多出下表 3 行，`diff -u apps-sc3f-pdf.files.txt apps-sc3f2-pdf.files.txt` 仅 `pdfcraft.wasm` 不同；新增文本文件 `pdfcraft.desktop`、`pdfcraft.svg` 扫描 0 个 CR。
 
@@ -1035,7 +1044,7 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
   - 单元与定向集成（新包 `w10/apps-sc3f2-pdf.tgz`）：`pdfcraft.test.ts` 4/4 通过（含自定义 Keystroke/Format 脚本表单与盒内 RSA 2048 建密钥/签名/读回验签 + Node `crypto` OpenSSL 独立 CMS 验签），`desktop` + `regress` 83/83 通过；端到端 `99-display-pdfcraft.mjs` 在 Chromium 153（10/0/33，回退 471 / 244 / 227 ms）与 Firefox 155（10/0/33，回退 533 / 232 / 229 ms）均全过（含首选项子视口正/负对照隐藏 JS 与打开/另存为门户 `Response(2)`/`Response(1)` 区分）；4 并发 Chromium + 16 核满载压测 `officeChooser` **12/12** 零超时通过。
   - 工作站完整回归（`regress.sh`，`H5BOX_APPS=../w10/apps-sc3f2-pdf.tgz`，计划 `--since win/main`，总耗时 683 秒，结果目录 `w11-regress/results/w78-pdfcraft-3-935bee48-1206-213557`）：`typecheck` 1/0/0（1.3 s）、`unit` 109/0/0（7.3 s）、`integration` 1,626/0/3（1 组跳过，482 s）、`e2e:firefox` 488/0/60（3 片，419 s，PdfCraft 7/7 全过，回退 951 / 698 / 424 ms）、`e2e-noapps:chromium` 3/0/27（1.2 s）、`e2e:chromium` 547/2/3（2 片，600 s，PdfCraft 7/7 及所有办公程序全过，回退 785 / 547 / 447 ms；2 败均为 [testing.md](testing.md) 已记基线/偶发：`99-display-pywebview.mjs` cross-site frame mode `window closed: timed out` 与 `c31e25a7` 记入清单的 `99-display-browser.mjs` `browser app (frame)` `EOPNOTSUPP: window 1 is the browser`，单跑该步骤文件时 `browser app (frame)` 4,102 ms 通过）。
 
-### 候选包 `apps-sc3e4-deck.tgz`：演示性能优化、放映修复与 GLES 背压（未随版本发出）
+### 候选包 `apps-sc3e4-deck.tgz`：演示性能优化、放映修复与 GLES 背压（已随 v0.9.0 发出）
 
 工作站 `w10/apps-sc3e4-deck.tgz`（177,018,325 字节，sha256 `da2b8544caea79b2bdf2634f8f5403065a4d0fa2e57498c448ae160482ede0f0`，145 个文件，`.files.txt` 与 `.sha256` 在旁边；没有单独作默认包，合入时与“PDF”合成 `apps-sc3g-deck-pdf.tgz`，见下一节）= `w10/apps-sc3e2-deck.tgz`（177,477,306 字节，145 个文件）仅替换下表 1 个文件，其余 144 个文件逐字节相同，整包减少 458,981 字节（−0.26%）。打法同上：先解开 `w10/apps-sc3e2-deck.tgz` 并以 `LC_ALL=C tar --sort=name --mtime=@0 -cf - . | gzip -n -6` 逐字节复现底包（sha256 `c06f23d47b11a76368acf3a621ba070065b921aa2459d835aeba11599eef1fe3`），再仅替换 `deckcraft.wasm`（权限 `644`）连打两次 `cmp` 逐字节一致。
 
@@ -1047,7 +1056,7 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 - **工作站回归**（`regress.sh`，`H5BOX_APPS=../w10/apps-sc3e4-deck.tgz`，基于 `c2aa3cf7` 与 `--since win/main` 计划：`typecheck`、`unit` 6 文件、`integration` 2 文件含 `gles-ring.test.ts`、`e2e:chromium` 46 步文件、`e2e:firefox` 46 步文件、`e2e-noapps:chromium`；结果 `w11-regress/results/w80-deck-perf2-1206-221237/`）：`typecheck` 1/0、`unit` 122/0、`integration` 6/0、`e2e:firefox` 242/0/92、`e2e-noapps:chromium` 3/0/27 全过；`e2e:chromium` 300/1/35，仅败已知的 `99-display-pywebview.mjs`（`cross-site frame mode`，见 [testing.md](testing.md)）；WebKit 26.6 仅记录跑 `99-display-deckcraft.mjs`（4/0/33 通过）。
 - **发版时**：`components.tsv` 里 `deckcraft` 一行的提交指向合入本分支后的提交；既有其他 GL 程序（WordCraft、GridCraft、PdfCraft 等）待后续重编以带上 GLES 换帧背压修复。
 
-### 候选包 `apps-sc3g-deck-pdf.tgz`：“演示”返工与“PDF”合成一个包（未随版本发出）
+### 候选包 `apps-sc3g-deck-pdf.tgz`：“演示”返工与“PDF”合成一个包（已随 v0.9.0 发出）
 
 工作站 `w10/apps-sc3g-deck-pdf.tgz`（199,942,235 字节，sha256 `c413a09d5abef8a274b9ee50c09231003304b0d16f6da74bb9bcc81d4071e8e2`，148 个文件，`.files.txt` 与 `.sha256` 在旁边；“演示”返工合入后作为工作站回归与预览站默认程序包，取代 `apps-sc3f2-pdf.tgz`）= `w10/apps-sc3f2-pdf.tgz`（200,407,214 字节，148 个文件）只把 `deckcraft.wasm` 换成 `apps-sc3e4-deck.tgz` 里的那份（上一节表中“之后”一列：40,670,936 字节，sha256 `361231f3…`），其余 147 个文件逐字节相同，整包减少 464,979 字节（−0.23%）。打法：先核对两个底包的 `.sha256`，解开 `apps-sc3f2-pdf.tgz` 并以 `LC_ALL=C tar --sort=name --mtime=@0 -cf - . | gzip -n -6` 逐字节复现它，换入 `deckcraft.wasm`（保持原权限）后连打两次 `cmp` 逐字节一致；`.files.txt` 与 `apps-sc3f2-pdf` 比只差 `deckcraft.wasm` 一行，与 `apps-sc3e4-deck` 比只差“PDF”的 3 个文件。许可与发版要求照上面两节，不另增减。
 - **工作站回归**：合入门槛 `office-1c3c3ae`（[testing.md](testing.md) 门槛表 `389b60b` 一行）。
@@ -1091,7 +1100,7 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
     （名字、提交、`Cargo.lock` 的路径；`wheels/<名字>.crates.txt` 是构建输出的链接清单），包里没有许可文件的 crate 要有 `crate-licence` 行（从它仓库里
     `.cargo_vcs_info.json` 所记的那个提交取的许可文件与 sha256，放在 `dl/<crate>-<版本>/`；没点名的照旧让 `stage.sh` 失败）；`THIRD-PARTY.md.in` 加“文件”“组件”“构建记录”的行
     （`check.sh` 也核对“组件”里写的每个 `upstream/` 路径与 sha256 在源码附件里）。
-- 现在的内容是叠在 v0.8.0 上、对准当前默认程序包 `w10/apps-sc3g-deck-pdf.tgz` 的第二段预演状态（版本号是 `release.sh` 的参数，脚本与模板里不写）：在 v0.8.0 的 `stage/` 与它旁边的 `archive/` 上
+- 现在的内容是 v0.9.0 的，叠在 v0.8.0 上、程序包 `w10/apps-sc3g-deck-pdf.tgz`（版本号是 `release.sh` 的参数，脚本与模板里不写）：在 v0.8.0 的 `stage/` 与它旁边的 `archive/` 上
   （`RELEASE_PREV_VERSION` 默认 0.8.0，`RELEASE_PREV` 给 `w55-rel080/out-1/stage`；上一版 `omit` 行略去的源码仍在它的 `archive/`，`stage.sh` 硬链接进来再按 `omit` 行移进这一版的 `archive/`）。
   相对 `apps-sc2b.tgz`（144 个文件），`apps-sc3g-deck-pdf.tgz`（148 个文件）新增“演示”（`deckcraft.{wasm,desktop,svg}`）与“PDF”（`pdfcraft.{wasm,desktop,svg}`）6 个文件，移除独立的 `wordcraft-cli.wasm`、`gridcraft-cli.wasm` 2 个文件，换下 14 个文件（`apps-sc2d-onebin` 的 `wordcraft.wasm`、`apps-sc3a-spawn`
   在 `sc3` 上去 Asyncify 重编的 11 个程序、`apps-sc3d-frame` 的 `gridcraft.wasm` 与 `gridcraft.desktop`），加上回归生成的 `node.jsexe`、`node-amaro.js` 合计 150 个文件。
@@ -1102,10 +1111,10 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   `stage.sh` 新增 `DECKCRAFT_COMMIT=389b60b`、`PDFCRAFT_COMMIT=8a28436` 及对应的整树归档循环与模板占位符替换，`PATCHES_COMMIT=389b60b`（共 125 个补丁，不改既有 Craft 共用补丁名），
   `DROPPED` 去掉 v0.8.0 的三棵整树归档（`h5box-366d3dc`、`h5box-85545e2`、`h5box-d005a88`）与四份旧的办公程序 crate 清单；`lib.sh` 新增 `rustprogs` 统一算出当前 Rust 程序集合，
   `stage.sh` 经 `keep_progs` 剔除不在集合中的旧程序列值，并自动清掉因此孤立的 `rust/crates/*.crate`（记入 `skip.list`）与 `LICENSES/rust-crates/*/`。
-  `NODE_COMMIT=389b60b`、`NODE_SHA256=fdb06f9f…`（8,298,942 字节）：v0.8.0（`366d3dc`）之后主干尚未跑过 `full` 回归，最近改到 `NODE_INPUTS`（`scripts/regress-node.ts`）的是同一批 WASI 合入里的 `1d13b10`（在 `642632f` 之前 22 个提交），
-  `1d13b10..389b60b`（[testing.md](testing.md) 门槛表 `389b60b` 一行，用 `apps-sc3g-deck-pdf.tgz`）及之后的提交均未再改 `NODE_INPUTS`，取该轮缓存 `e5f1f0d017a3b21c-8adf19cb5fc0c0ad` 的 `node.jsexe`，
-  `node-amaro.js`、`npm.tar.gz` 与 v0.8.0 逐字节相同；发版回归后再按“发版当天要人工做的”重钉。`check.sh` 除第一段新增的四类通用检查外，已将办公程序专项检查（桌面条目、h5box SVG 图标、各提交 `rust/patches/*.patch` 整目录逐字节比对、`check-upstream-icons.py` 窗口图标与 `desktop.mjs` 名单）统一扩展到全部四款办公程序（`wordcraft`、`gridcraft`、`deckcraft`、`pdfcraft`）。
-  已发版本所用脚本与目录：v0.8.0 由 `918ea52`（`w55-rel080/out-1`，2026-12-01，两遍逐字节相同），v0.7.0 由 `c59c531`（`w50-rel070/out-1`，2026-11-29，两遍逐字节相同），
+  `NODE_COMMIT=517c89a`、`NODE_SHA256=fdb06f9f…`（8,298,942 字节）：预演时钉的是 389b60b（`1d13b10` 之后没有再改 `NODE_INPUTS` 的提交，缓存 `e5f1f0d017a3b21c-8adf19cb5fc0c0ad`）；
+  12-07 版本号的提交 517c89a 改了 `package-lock.json`，在它上面跑的整套就是 v0.9.0 的发版回归（`results/rel090-517c89a3-1207-005827`），`node.jsexe` 随缓存键重编了一份
+  （`cache/programs/e5f1f0d017a3b21c-370646504b2c9b3b/`），与 389b60b 的逐字节相同；`NODE_COMMIT` 重钉到 517c89a（c5355b9），`NODE_SHA256` 不变，输入里加上 `h5box-517c89a.tar.gz`。`check.sh` 除第一段新增的四类通用检查外，已将办公程序专项检查（桌面条目、h5box SVG 图标、各提交 `rust/patches/*.patch` 整目录逐字节比对、`check-upstream-icons.py` 窗口图标与 `desktop.mjs` 名单）统一扩展到全部四款办公程序（`wordcraft`、`gridcraft`、`deckcraft`、`pdfcraft`）。
+  已发版本所用脚本与目录：v0.9.0 由 `c5355b9`（`w85-rel090/out-1`，2026-12-06，两遍逐字节相同），v0.8.0 由 `918ea52`（`w55-rel080/out-1`，2026-12-01，两遍逐字节相同），v0.7.0 由 `c59c531`（`w50-rel070/out-1`，2026-11-29，两遍逐字节相同），
   v0.6.0 由 `099a60e`（`w48-rel060/out-1`，2026-11-27，两遍逐字节相同），v0.5.0 由 `ab224a2`、v0.4.0 由 `0b24a77`（两遍逐字节相同）、v0.3.0 由 `ebf2525`（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
 - **v0.8.0 的两个附件**由 918ea52 的这几个脚本出（标签打在它之后只动文档的提交上），在工作站 `w55-rel080/out-1`（日期 2026-12-01，UTC；`run.sh` 照 0.7.0 的：`RELEASE_PREV` 是 `w50-rel070/out-1/stage`，
   程序包 `w10/apps-sc2b.tgz`，输入 `w55-rel080/inputs`——从预演的那一份来，`h5box-034b91a` 换成 `h5box-366d3dc`，`node/` 三件与发版回归缓存里的逐字节相同）：出两遍，189 与 182 秒，`check.sh` 没有 `FAIL`
@@ -1117,18 +1126,18 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   发布：12-01 18:05（东八），标签 v0.8.0 在 10ce817（918ea52 之后只多一个文档提交，程序包没有再出）；GitHub 上三个附件（dist 发布件 3,993,187 字节、程序包、`SHA256SUMS` 5,836 字节）的字节数与摘要同本机的一致，
   正文与 `record/release-notes-0.8.0.md` 逐字节相同（经过写在 `record/release.txt` 末尾）。发布后 `w55-rel080/` 只留 `dist/`、`inputs/`、`out-1/`、`record/`（`run.sh` 与 release 的 `SHA256SUMS` 收进了 `record/`；
   照 README 核对用的树、脚本那棵树的归档与上传用的副本删了）。
-- **预演 0.9.0（第二段，叠在 0.8.0 上，程序包 `apps-sc3g-deck-pdf.tgz`）**：工作站 `w72-rel-prep/`，2026-12-07 00:30–00:41 东八复审修正后重出（日期参数沿用 UTC `2026-12-06`，版本号 `0.9.0`；
-  `RELEASE_PREV` 是 `w55-rel080/out-1/stage`，程序包 `w10/apps-sc3g-deck-pdf.tgz`，sha256 `c413a09d…e8e2`，148 个文件）。输入在第一段 `w72-rel-prep/inputs/` 基础上增改：
-  `node/` 换为 `office-1c3c3ae` 回归缓存 `e5f1f0d017a3b21c-8adf19cb5fc0c0ad` 的三件（`node.jsexe` `fdb06f9f…`、`node-amaro.js` 与 `npm.tar.gz` 同 0.8.0），`h5box-src/` 新增 `git archive` 的 `h5box-{8a28436,389b60b}.tar.gz` 与 `toolchain-{8a28436,389b60b}.tar.gz`，
-  `wheels/` 新增 `deckcraft.crates.txt`（454 行）与 `pdfcraft.crates.txt`（523 行），`dl/` 新增 9 个上游 Git 快照、120 个新增 `.crate`（含 `symphonia*-0.5.5` 全族 16 个 `MPL-2.0` crate）与 19 个缺内置许可 crate 的 20 份上游许可全文。
-  出两遍：第 1 遍 299 s（stage 96、finalize 26、check 177 s）、第 2 遍 292 s（stage 90、finalize 27、check 175 s），`check.sh` 均 0 条 `FAIL`（176 行 `ok`），两个附件、`SHA256SUMS`、`archive/SHA256SUMS` 与 `archive/` 全部 173 个文件两遍逐字节相同；第 2 遍输出与前次输出已删，保留 `out-1/` 与 `record/`。
-  程序包附件 `h5box-apps-0.9.0.tar.gz` 204,544,612 字节（sha256 `fc27ed8e08f9cfce0153381aa74b822603ab3962fa8099f704f842c4c11166bd`，2,034 个文件成员；`apps/` 150 个文件：`apps-sc3g-deck-pdf.tgz` 的 148 个逐字节相同，加回归的 `node.jsexe` 与 `node-amaro.js`，`npm.tar.gz` 三处相同）；
-  源码附件 `h5box-apps-0.9.0-source.tar` 1,400,340,480 字节（sha256 `4c220e87346f8f72c14c1d48f2638e2afffb65586b8b300451d159912b50ce84`，950 个文件成员）；`archive/` 173 个文件加 `SHA256SUMS`（`2d81b363…`；较 0.8.0 少 2 个：`idna-1.1.0.crate` 与 `libc-0.2.189.crate` 因被新加入的“演示”/“PDF”链接而自动从 `archive/` 移回源码附件）。
-  两份 `crates.tsv` 均 736 行、`git-crates.tsv` 314 行、`patches/` 125 个；`symphonia*-0.5.5` 16 个 crate 全部留在源码附件（`archive/` 为 0）且 `LICENSES/rust-crates/symphonia*-0.5.5/LICENSE` 均附齐 `MPL-2.0` 全文（`c76f740d…`）。
-  相对 0.8.0 附件：程序包新增 358 个（`apps/` 6 个：`deckcraft.{wasm,desktop,svg}`、`pdfcraft.{wasm,desktop,svg}`；`LICENSES/` 352 个）、去掉 2 个（`apps/{wordcraft,gridcraft}-cli.wasm`）、变了 19 个（`apps/` 15 个、`LICENSES/rust-crates/{crates,git-crates}.tsv` 2 个、`README.md`、`THIRD-PARTY.md`）；
-  源码附件新增 177 个（`h5box/` 9 个、`patches/` 35 个、`rust/{deckcraft,pdfcraft}.crates.txt` 2 个、`rust/crates/` 122 个 = 新增 120 + 自 `archive/` 移回 2、`upstream/` 9 个 Git 快照）、去掉 5 个（`h5box/` 3 棵旧树、`rust/{wordcraft,gridcraft}-cli.crates.txt` 2 个）、变了 6 个（`README.md`、`patches/wali-musl-posix-spawn-fork.patch`、`rust/crates/crates.tsv`、`rust/git-crates.tsv`、`rust/{wordcraft,gridcraft}.crates.txt`）。
-  预演前后 `w55-rel080/` 的 2,763 个文件名与大小摘要（`c99e5413…`）及两个 0.8.0 附件的 sha256 均未变；`check.sh` 新增的“演示”“PDF”检查（桌面条目、SVG、各提交全量 `rust/patches/*.patch` 含共用补丁、`check-upstream-icons.py` 与 `desktop.mjs`）均在改坏的临时副本上触发对应 `FAIL` 并退出非零。
-  发版当天只剩按“发版当天要人工做的”跑完 `full` 回归、重钉 `NODE_COMMIT`/`NODE_SHA256` 与 `inputs/{node,h5box-src}`、按当日 UTC 日期重出两遍并填齐 `w72-rel-prep/record/release-notes-draft.md` 中的数字。
+- **v0.9.0 的两个附件**由 c5355b9 的这几个脚本出（标签打在它之后只动文档的提交上），在工作站 `w85-rel090/out-1`（日期 2026-12-06，UTC；`run.sh` 照预演的：`RELEASE_PREV` 是 `w55-rel080/out-1/stage`，
+  程序包 `w10/apps-sc3g-deck-pdf.tgz`，输入 `w85-rel090/inputs`——从第二段预演的那一份硬链接来，加 `h5box-517c89a.tar.gz`，`node/` 三件与发版回归缓存里的逐字节相同）：出两遍，309 与 295 秒
+  （stage 103 / 89、finalize 27 / 27、check 179 / 179 秒），`check.sh` 没有 `FAIL`（176 行 `ok`），两个附件、`SHA256SUMS` 与 `archive/` 全部文件逐字节相同，第二遍的输出删了。
+  程序包附件 204,544,882 字节（sha256 `309963051d5a188e1b79c7ee63c077491d9dc6031edfe2253a6247efff27bc34`，2,034 个文件成员），源码附件 1,411,942,400 字节
+  （sha256 `ab670772037565b6e551da27a9bfb654e3a1caf9b118eb690008758f4abb24fc`，951 个文件成员：比预演多 `h5box-517c89a` 一棵树），`archive/` 173 个文件加 `SHA256SUMS`（`2d81b363…`，与预演相同）。
+  `apps/` 150 个文件：`apps-sc3g-deck-pdf.tgz` 的 148 个逐字节相同，加发版回归的 `node.jsexe`、`node-amaro.js`。出附件前后 `w55-rel080/` 的文件名与大小的摘要、两个附件的 sha256 都没有变。
+  照 README 的装法核过：c5355b9 的 `git archive` 上用 README 里那条 `tar` 命令解正式的程序包，`demo/apps` 150 个文件；`npm ci`（85 个包，7 秒）与 `npm run build`（合计 29 秒）成功，
+  演示镜像 9554 项（带 numpy、pandas）、桌面镜像 6263 项。记录在 `w85-rel090/record/`。
+- 预演 0.9.0（第二段，`w72-rel-prep/`，12-07 00:30–00:41，程序包 `apps-sc3g-deck-pdf.tgz`）：两遍逐字节相同（299 / 292 s，176 行 `ok`、0 `FAIL`），程序包 204,544,612 B（`fc27ed8e…`）、
+  源码 1,400,340,480 B（`4c220e87…`，950 个文件成员）。输入在第一段上加 `node/` 三件、`h5box-{8a28436,389b60b}` 与 `toolchain-{8a28436,389b60b}`、两份 crate 清单、9 个 Git 快照、120 个 `.crate` 与 20 份许可原文。
+  相对 0.8.0：程序包新增 358 个、去掉 2 个、变了 19 个文件成员，源码附件新增 177 个、去掉 5 个、变了 6 个；`archive/` 比 0.8.0 少 2 个（`idna-1.1.0`、`libc-0.2.189` 被“演示”“PDF”链接，移回源码附件）。
+  `check.sh` 新增的“演示”“PDF”检查都在改坏的临时副本上触发了对应的 `FAIL`。
 - 预演 0.9.0（第一段，2026-12-06，叠在 0.8.0 上，程序包 `apps-sc3d-frame.tgz`）：两遍逐字节相同（173 / 166 s，146 行 `ok`、0 `FAIL`），程序包 165,255,190 B（`6ed1cc78…`）、源码 1,212,928,000 B（`9187f6db…`）、`archive/` 175 个文件；第二段已取代 `out-1/`。
   第一段 `inputs/` 由 `w55-rel080/inputs/` 复制后增改：`node/` 换为回归缓存 `7cbb94c58c9656e9-103b9acff33a0d0f` 三件，`h5box-src/` 去掉 `h5box-{366d3dc,85545e2,d005a88}.tar.gz` 并新增 `toolchain-{05a16fb,98f684d,560dd10}.tar.gz` 与 `h5box-{05a16fb,560dd10}.tar.gz`，`wheels/` 去掉 `{wordcraft,gridcraft}-cli.crates.txt` 并换成合一后的 `wordcraft.crates.txt`（476 行）与 `gridcraft.crates.txt`（385 行）。
 - 预演 0.8.0（已发，工作站 `w53-r-release/`，2026-12-01，叠在 0.7.0 上）：先后用 `apps-sc2a.tgz` 与 `apps-sc2b.tgz` 各预演两遍（176–178 s），第一轮 `pin` 检查拦下 `build-foot.sh` 拆出 `font-libs.sh` 后的 3 处缺漏，
