@@ -1,0 +1,91 @@
+rustix 1.1.6 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT): define Linux UAPI STATX_* constants on WALI when linux_raw_dep is disabled.
+
+diff --git a/src/backend/libc/c.rs b/src/backend/libc/c.rs
+--- a/src/backend/libc/c.rs
++++ b/src/backend/libc/c.rs
+@@ -513,6 +513,85 @@
+ };
+ 
+ #[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_TYPE: u32 = 0x0000_0001;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_MODE: u32 = 0x0000_0002;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_NLINK: u32 = 0x0000_0004;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_UID: u32 = 0x0000_0008;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_GID: u32 = 0x0000_0010;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_ATIME: u32 = 0x0000_0020;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_MTIME: u32 = 0x0000_0040;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_CTIME: u32 = 0x0000_0080;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_INO: u32 = 0x0000_0100;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_SIZE: u32 = 0x0000_0200;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_BLOCKS: u32 = 0x0000_0400;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_BASIC_STATS: u32 = 0x0000_07ff;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_BTIME: u32 = 0x0000_0800;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_MNT_ID: u32 = 0x0000_1000;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_DIOALIGN: u32 = 0x0000_2000;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_ALL: u32 = 0x0000_0fff;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX__RESERVED: u32 = 0x8000_0000;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_ATTR_COMPRESSED: u32 = 0x0000_0004;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_ATTR_IMMUTABLE: u32 = 0x0000_0010;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_ATTR_APPEND: u32 = 0x0000_0020;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_ATTR_NODUMP: u32 = 0x0000_0040;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_ATTR_ENCRYPTED: u32 = 0x0000_0800;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_ATTR_AUTOMOUNT: u32 = 0x0000_1000;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_ATTR_MOUNT_ROOT: u32 = 0x0000_2000;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_ATTR_VERITY: u32 = 0x0010_0000;
++#[cfg(feature = "fs")]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const STATX_ATTR_DAX: u32 = 0x0020_0000;
++
++#[cfg(feature = "fs")]
+ #[cfg(target_os = "android")]
+ pub(crate) use __fsid_t as fsid_t;
+ 

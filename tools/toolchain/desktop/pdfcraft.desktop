@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=PDF
+Name[zh_CN]=PDF
+GenericName=PDF Viewer and Editor
+GenericName[zh_CN]=PDF 阅读与编辑
+Comment=View, annotate, fill forms and edit PDF documents
+Comment[zh_CN]=查看、批注、填写表单和编辑 PDF 文档
+Exec=pdfcraft %F
+TryExec=pdfcraft
+Icon=pdfcraft
+Terminal=false
+StartupWMClass=ai.storyteller.pdfcraft
+Categories=Office;Viewer;
+MimeType=application/pdf;

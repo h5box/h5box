@@ -1,0 +1,14 @@
+h5box: omit fontique/fontconfig from craft-font-catalog on WALI (fonts are scanned directly from /usr/share/fonts).
+
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -26,7 +26,7 @@
+ repository = "https://github.com/storytold/craft-libs"
+ 
+ [features]
+-default = ["system"]
++default = []
+ system = ["dep:fontique"]
+ 
+ [lib]

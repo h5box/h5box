@@ -1,0 +1,65 @@
+Align pdfcraft-print's Windows-only winprint rev with craft-print so cargo vendor --versioned-dirs has one winprint-0.2.1.
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 652cc35..95ec69f 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2090,7 +2090,7 @@ dependencies = [
+  "tempfile",
+  "wasm-bindgen",
+  "web-sys",
+- "winprint 0.2.1 (git+https://github.com/storytold/winprint.rs?rev=8ae097ef941b432b0e7671b1ec3a506800e65e57)",
++ "winprint",
+  "winsafe",
+ ]
+ 
+@@ -6573,7 +6573,7 @@ dependencies = [
+  "pdfcraft-render",
+  "skrifa 0.44.0",
+  "thiserror 2.0.21",
+- "winprint 0.2.1 (git+https://github.com/storytold/winprint.rs?rev=5f80b9baf6b58937c401656634e42d33f00ddf49)",
++ "winprint",
+ ]
+ 
+ [[package]]
+@@ -10475,27 +10475,6 @@ dependencies = [
+  "memchr",
+ ]
+ 
+-[[package]]
+-name = "winprint"
+-version = "0.2.1"
+-source = "git+https://github.com/storytold/winprint.rs?rev=5f80b9baf6b58937c401656634e42d33f00ddf49#5f80b9baf6b58937c401656634e42d33f00ddf49"
+-dependencies = [
+- "flate2",
+- "fmt-derive",
+- "reqwest",
+- "scopeguard",
+- "sigstore-trust-root",
+- "sigstore-types",
+- "sigstore-verify",
+- "strum",
+- "tar",
+- "thiserror 2.0.21",
+- "windows",
+- "windows-core",
+- "windows-implement",
+- "xml",
+-]
+-
+ [[package]]
+ name = "winprint"
+ version = "0.2.1"
+diff --git a/crates/print/Cargo.toml b/crates/print/Cargo.toml
+index bec4e28..6b3c1a2 100644
+--- a/crates/print/Cargo.toml
++++ b/crates/print/Cargo.toml
+@@ -18,7 +18,7 @@ pdfcraft-model = { workspace = true }
+ thiserror = { workspace = true }
+ 
+ [target.'cfg(windows)'.dependencies]
+-winprint = { version = "0.2.1", git = "https://github.com/storytold/winprint.rs", rev = "5f80b9baf6b58937c401656634e42d33f00ddf49", default-features = false }
++winprint = { version = "0.2.1", git = "https://github.com/storytold/winprint.rs", rev = "8ae097ef941b432b0e7671b1ec3a506800e65e57", default-features = false }
+ 
+ [dev-dependencies]
+ pdfcraft-render = { workspace = true }

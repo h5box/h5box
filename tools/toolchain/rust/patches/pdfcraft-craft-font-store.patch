@@ -1,0 +1,104 @@
+h5box: keep craft-font-store offline on WALI (omit ureq, rustls, ring, cap-primitives, ruzstd, tar, toml).
+
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -59,26 +59,26 @@
+ [dev-dependencies]
+ write-fonts = "0.54"
+ 
+-[target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies]
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ cap-primitives = "4.0.3"
+ log = "0.4"
+ 
+-[target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies.craft-atomic]
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies.craft-atomic]
+ path = "../atomic"
+ 
+-[target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies.craft-font-catalog]
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies.craft-font-catalog]
+ path = "../font-catalog"
+ 
+-[target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies.ruzstd]
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies.ruzstd]
+ version = "0.9"
+ features = ["std"]
+ default-features = false
+ 
+-[target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies.tar]
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies.tar]
+ version = "0.4"
+ default-features = false
+ 
+-[target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies.toml]
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies.toml]
+ version = "1"
+ features = [
+     "parse",
+@@ -87,7 +87,7 @@
+ ]
+ default-features = false
+ 
+-[target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies.ureq]
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies.ureq]
+ version = "3"
+ features = [
+     "rustls",
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -5,7 +5,7 @@
+ //! font catalog reads.
+ //!
+ //! ```no_run
+-//! # #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))] {
++//! # #[cfg(not(target_arch = "wasm32"))] {
+ //! use craft_font_store::{Cancel, FontStore, Index, PINNED_INDEX};
+ //! use craft_font_catalog::{Catalog, FontEnv};
+ //!
+@@ -28,11 +28,11 @@
+ mod sources;
+ mod verify;
+ 
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ mod http;
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ mod language_packs;
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ mod store;
+ 
+ pub use index::{
+@@ -57,14 +57,14 @@
+     pub last_sha256: Option<String>,
+ }
+ 
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ pub use http::{Cancel, Client, FetchError, Timeouts, USER_AGENT};
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ pub use language_packs::{
+     InstalledLanguagePack, LANGUAGE_PACK_INDEX_ENV, LANGUAGE_PACKS, MAX_PACK_ARCHIVE_BYTES, MAX_PACK_ENTRIES, MAX_PACK_FILE_BYTES,
+     MAX_PACK_INDEX_BYTES, MAX_PACK_UNPACKED_BYTES, PackEntry, PackIndex, PackIndexPin, language_pack_index_overridden,
+ };
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ pub use store::{Caller, Error, FontStore, InstalledFamily, InstalledFile, Network, Problem, Progress};
+ 
+ #[cfg(test)]
+diff --git a/src/source.rs b/src/source.rs
+--- a/src/source.rs
++++ b/src/source.rs
+@@ -126,7 +126,7 @@
+ 
+ /// A family folder in the store: google/fonts' `[a-z0-9_-]+`, or `<source>/<family>` of the same
+ /// characters.
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn safe_dir(dir: &str) -> bool {
+     let mut parts = dir.split('/');
+     match (parts.next(), parts.next(), parts.next()) {

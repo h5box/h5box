@@ -1,0 +1,220 @@
+Use eframe Glow over the box EGL/Wayland stack and keep wgpu, AccessKit, X11, links and compositor_gpu off WALI.
+
+diff --git a/apps/pdfcraft/Cargo.toml b/apps/pdfcraft/Cargo.toml
+--- a/apps/pdfcraft/Cargo.toml
++++ b/apps/pdfcraft/Cargo.toml
+@@ -23,7 +23,7 @@
+ pdfcraft-platform = { workspace = true }
+ # wgpu draws; OpenGL (glow) is the fallback when wgpu can't start on an old or unusual GPU or
+ # driver (#461, #435, #392), and can be chosen with PDFCRAFT_RENDERER=gl.
+-eframe = { workspace = true, features = ["default_fonts", "wgpu", "glow", "accesskit", "wayland", "x11", "persistence", "links", "clipboard"] }
++eframe = { workspace = true, features = ["default_fonts", "glow", "wayland", "persistence", "clipboard"] }
+ egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
+ serde_json = { workspace = true }
+ # Records from every crate go to standard error and the log file (`craft_platform::logs`).
+@@ -37,7 +37,11 @@
+ # behind a safe API. Same version as PhotoCraft. Pinned exactly: review the diff before bumping.
+ fmv-macos-events = "=0.1.0"
+ 
+-[target.'cfg(target_os = "linux")'.dependencies]
++# The box supplies EGL over Wayland and has no wgpu, X11, AT-SPI or external browser.
++[target.'cfg(not(all(target_arch = "wasm32", target_os = "linux")))'.dependencies]
++eframe = { workspace = true, features = ["wgpu", "accesskit", "x11", "links"] }
++
++[target.'cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))'.dependencies]
+ # Asks the Wayland compositor which GPU it draws with (linux-dmabuf feedback), so the window is
+ # drawn on that one (src/compositor_gpu.rs). Both are already in the tree through winit.
+ wayland-client = "0.31"
+diff --git a/crates/ui-egui/Cargo.toml b/crates/ui-egui/Cargo.toml
+--- a/crates/ui-egui/Cargo.toml
++++ b/crates/ui-egui/Cargo.toml
+@@ -33,7 +33,7 @@
+ egui = { workspace = true, features = ["bytemuck", "default_fonts", "monochrome_emoji_fonts"] }
+ egui_extras = { workspace = true }
+ # `glow` is always on: `eframe::App::on_exit` takes a GL context when that feature is enabled.
+-eframe = { workspace = true, features = ["default_fonts", "wgpu", "glow", "accesskit", "persistence", "links", "clipboard"] }
++eframe = { workspace = true, features = ["default_fonts", "glow", "persistence", "clipboard"] }
+ serde = { workspace = true }
+ serde_json = { workspace = true }
+ log = { workspace = true }
+@@ -65,6 +65,9 @@
+ getrandom = "0.4"
+ # Create ▸ Clipboard (images; already in the tree through egui-winit).
+ arboard = { version = "3.6", default-features = false, features = ["image-data"] }
++
++[target.'cfg(not(all(target_arch = "wasm32", target_os = "linux")))'.dependencies]
++eframe = { workspace = true, features = ["wgpu", "accesskit", "links"] }
+ 
+ [target.'cfg(target_os = "macos")'.dependencies]
+ # Safe AppKit calls for drag coordinates and repairing an existing per-file PDFCraft binding.
+diff --git a/apps/pdfcraft/src/main.rs b/apps/pdfcraft/src/main.rs
+--- a/apps/pdfcraft/src/main.rs
++++ b/apps/pdfcraft/src/main.rs
+@@ -44,6 +44,7 @@
+ mod build_channel;
+ mod build_flavor;
+ mod compatibility_frame;
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ mod compositor_gpu;
+ #[cfg(target_os = "windows")]
+ mod desktop_monitors;
+@@ -377,7 +378,13 @@
+         (title_bar, saved.behavior.language.clone())
+     };
+     let lang = startup_lang(saved_lang.as_deref(), &options);
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    let choice = RendererChoice::Gl;
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     let choice = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref());
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    let first = eframe::Renderer::Glow;
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     let first = if choice == RendererChoice::Gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
+     let windows_build = compatibility_frame::windows_build();
+     let frame_for = |renderer| {
+@@ -420,6 +427,9 @@
+             &apple_events,
+         ),
+     );
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    let final_result = result;
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     let final_result = match result {
+         // Only a renderer that couldn't start: without a window or display at all, OpenGL can't
+         // help either, and winit's own error says more.
+@@ -453,6 +463,7 @@
+ 
+ /// Which renderer to start with, from `PDFCRAFT_RENDERER`.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
++#[cfg_attr(all(target_arch = "wasm32", target_os = "linux"), allow(dead_code))]
+ enum RendererChoice {
+     /// wgpu, then OpenGL if wgpu can't start (unset, or anything unrecognised).
+     Auto,
+@@ -462,6 +473,7 @@
+     Gl,
+ }
+ 
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn renderer_choice(value: Option<&str>) -> RendererChoice {
+     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+         Some("wgpu") => RendererChoice::Wgpu,
+@@ -513,6 +525,7 @@
+ 
+ /// Whether a failed run should be retried with OpenGL: only when wgpu was tried first by choice of
+ /// nobody, and it failed before the app was created (so while starting the renderer, not later).
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn retry_with_gl(choice: RendererChoice, app_started: bool) -> bool {
+     choice == RendererChoice::Auto && !app_started
+ }
+@@ -554,6 +567,7 @@
+     // PdfCraft installs its own last-resort system face (`PDFCRAFT_SYSTEM_FONTS`); eframe's
+     // provider would read every installed face, including proprietary ones, into every UI pass.
+     native.system_font_fallback = false;
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     if renderer == eframe::Renderer::Wgpu {
+         configure_gpu(&mut native);
+     }
+@@ -738,6 +752,7 @@
+         }
+         // The OCR Verify screen stores its per-language dictionary in the data folder.
+         app.ocr_verify.dictionary_dir = pdfcraft_ui_egui::settings::dictionary_dir();
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         if let Some(state) = &cc.wgpu_render_state {
+             let adapter = state.adapter.get_info();
+             let max_texture_dimension_2d = state.device.limits().max_texture_dimension_2d;
+@@ -751,6 +766,8 @@
+         } else {
+             log::info!("renderer: OpenGL (glow)");
+         }
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        log::info!("renderer: OpenGL (glow)");
+         // A portable marker whose data folder can't be written (#157): say where settings went.
+         if let Some(warning) = &pdfcraft_ui_egui::settings::resolution().warning {
+             app.notify(warning.clone());
+@@ -786,6 +803,7 @@
+ /// a GPU, which makes everything slower. egui-wgpu only logs it, so the reporter of #519 had to find
+ /// it in pdfcraft.log. The OpenGL fallback isn't covered: glow only reports its renderer through
+ /// `unsafe` calls.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn notify_software_renderer(app: &mut PdfCraftApp, device_type: eframe::wgpu::DeviceType) {
+     if device_type == eframe::wgpu::DeviceType::Cpu {
+         app.notify_tr("PdfCraft is drawing without a graphics processor, so it may be slow. Updating the graphics driver may help.");
+@@ -821,6 +839,7 @@
+ ///   is being resized, Windows stretched the window's swap chain, still at the old size, to the
+ ///   new one, so the text shimmered and the left panel's width bounced for as long as the drag
+ ///   lasted (issue #2738). A visual's last frame is shown at its own size instead.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn configure_gpu(native: &mut eframe::NativeOptions) {
+     let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut native.wgpu_options.wgpu_setup else { return };
+     // Nothing draws or dispatches indirectly, so wgpu's check of indirect arguments only costs a
+@@ -898,18 +917,21 @@
+ /// opens: too late for the start-up retry with OpenGL, so the app closed (#519, #4134, #5553).
+ /// eframe's own OpenGL renderer works on the same GPUs, so wgpu declines and that retry takes over.
+ /// An explicit `PDFCRAFT_RENDERER=wgpu` or `WGPU_BACKEND` selection (`backend_chosen`) is kept.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn wgpu_draws_with(backend: eframe::wgpu::Backend, windows: bool, backend_chosen: bool) -> bool {
+     !(windows && backend == eframe::wgpu::Backend::Gl && !backend_chosen)
+ }
+ 
+ /// How Direct3D 12 presents on Windows: through a DirectComposition visual (issue #2738), unless
+ /// `WGPU_DX12_PRESENTATION_SYSTEM` asked for something else (`asked`).
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn dx12_presentation(asked: Option<eframe::wgpu::Dx12SwapchainKind>) -> eframe::wgpu::Dx12SwapchainKind {
+     asked.unwrap_or(eframe::wgpu::Dx12SwapchainKind::DxgiFromVisual)
+ }
+ 
+ /// Surface textures must fit the device's enabled limits, not just the physical GPU's limits.
+ /// Clamp egui-wgpu's backend-specific requirements before enabling the adapter's full 2D extent.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn surface_texture_limits(mut required: eframe::wgpu::Limits, supported: &eframe::wgpu::Limits) -> eframe::wgpu::Limits {
+     required = required.or_worse_values_from(supported);
+     required.max_texture_dimension_2d = supported.max_texture_dimension_2d;
+@@ -917,6 +939,7 @@
+ }
+ 
+ /// A GPU with a connected monitor.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ struct DisplayGpu {
+     /// PCI `(vendor, device)` ids.
+@@ -928,6 +951,7 @@
+ 
+ /// The GPUs with a connected monitor, as far as the system says: Linux reads the DRM connectors
+ /// in sysfs, Windows asks for the display devices attached to the desktop. Empty elsewhere.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn display_gpus() -> Vec<DisplayGpu> {
+     #[cfg(target_os = "linux")]
+     {
+@@ -944,6 +968,7 @@
+ }
+ 
+ /// Records one display of GPU `pci`; a GPU driving several displays is one entry.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
+ fn add_display_gpu(gpus: &mut Vec<DisplayGpu>, pci: (u32, u32), primary: bool) {
+     match gpus.iter_mut().find(|g| g.pci == pci) {
+@@ -994,6 +1019,7 @@
+ }
+ 
+ /// Whether a DRM connector name (`eDP-1`, `LVDS-1`, `DSI-1`) is a laptop's built-in panel.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+ fn is_internal_panel(connector: &str) -> bool {
+     ["eDP", "LVDS", "DSI"].iter().any(|kind| connector.starts_with(kind))
+@@ -1001,7 +1027,7 @@
+ 
+ /// The GPUs with a connected monitor, read from the DRM connectors under `drm` (`card1-DP-3/status`
+ /// is `connected`, `card1/device/{vendor,device}` hold `0x10de`).
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))]
+ fn linux_display_gpus(drm: &std::path::Path) -> Vec<DisplayGpu> {
+     let read_hex = |p: std::path::PathBuf| -> Option<u32> {
+         let s = std::fs::read_to_string(p).ok()?;
+@@ -1036,6 +1062,7 @@
+ /// matched by vendor alone, before its kind is compared: an Intel discrete GPU's Direct3D 12
+ /// adapter beats its own OpenGL one. A GPU with only OpenGL (Intel's Ivy Bridge) still beats the
+ /// software adapter, Microsoft's.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn pick_adapter(
+     adapters: &[(u32, u32, eframe::wgpu::DeviceType, eframe::wgpu::Backend)],
+     displays: &[DisplayGpu],

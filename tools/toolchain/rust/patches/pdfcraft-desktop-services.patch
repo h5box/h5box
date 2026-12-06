@@ -1,0 +1,1133 @@
+Disable self-update, aws-lc-rs, printing subprocesses, desktop theme D-Bus thread, tesseract/LibreOffice/check child spawns on WALI.
+
+diff --git a/crates/sign/Cargo.toml b/crates/sign/Cargo.toml
+--- a/crates/sign/Cargo.toml
++++ b/crates/sign/Cargo.toml
+@@ -60,6 +60,9 @@
+ # Signing with Keychain identities (MIT OR Apache-2.0).
+ security-framework = "3.7"
+ 
+-[target.'cfg(target_arch = "wasm32")'.dependencies]
++[target.'cfg(all(target_arch = "wasm32", target_os = "linux"))'.dependencies]
++getrandom = "0.4"
++
++[target.'cfg(all(target_arch = "wasm32", not(target_os = "linux")))'.dependencies]
+ # crypto-bigint asks for randomness; in the browser it comes from Web Crypto.
+ getrandom = { version = "0.4", features = ["wasm_js"] }
+diff --git a/crates/sign/src/lib.rs b/crates/sign/src/lib.rs
+--- a/crates/sign/src/lib.rs
++++ b/crates/sign/src/lib.rs
+@@ -47,6 +47,9 @@
+     aws_lc_rs::init();
+ }
+ 
++#[cfg(target_arch = "wasm32")]
++pub fn init_crypto() {}
++
+ #[derive(Debug, thiserror::Error)]
+ pub enum SignError {
+     #[error("malformed data: {0}")]
+diff --git a/crates/platform/Cargo.toml b/crates/platform/Cargo.toml
+--- a/crates/platform/Cargo.toml
++++ b/crates/platform/Cargo.toml
+@@ -15,7 +15,7 @@
+ # Atomic saves use explicit xattr size queries and fall back to plain fsync if F_FULLFSYNC is refused.
+ rustix = { version = "1.1.6", features = ["fs"] }
+ 
+-[target.'cfg(target_os = "linux")'.dependencies]
++[target.'cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))'.dependencies]
+ # Already in the dependency graph through the accessibility integration. The portal watcher
+ # uses the async API so dropping it can cancel an idle subscription without polling.
+ zbus = { version = "=5.19.0", default-features = false, features = ["async-io"] }
+diff --git a/crates/platform/src/desktop_theme.rs b/crates/platform/src/desktop_theme.rs
+--- a/crates/platform/src/desktop_theme.rs
++++ b/crates/platform/src/desktop_theme.rs
+@@ -16,10 +16,10 @@
+ 
+ struct Shared {
+     appearance: AtomicU8,
+-    #[cfg(any(target_os = "linux", test))]
++    #[cfg(any(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))), test))]
+     published: AtomicBool,
+     active: AtomicBool,
+-    #[cfg(any(target_os = "linux", test))]
++    #[cfg(any(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))), test))]
+     wake: Box<dyn Fn() + Send + Sync>,
+ }
+ 
+@@ -29,10 +29,10 @@
+         let _ = wake;
+         Self {
+             appearance: AtomicU8::new(0),
+-            #[cfg(any(target_os = "linux", test))]
++            #[cfg(any(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))), test))]
+             published: AtomicBool::new(false),
+             active: AtomicBool::new(true),
+-            #[cfg(any(target_os = "linux", test))]
++            #[cfg(any(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))), test))]
+             wake: Box::new(wake),
+         }
+     }
+@@ -45,7 +45,7 @@
+         }
+     }
+ 
+-    #[cfg(any(target_os = "linux", test))]
++    #[cfg(any(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))), test))]
+     fn publish(&self, appearance: Option<DesktopAppearance>) {
+         let encoded = match appearance {
+             Some(DesktopAppearance::Dark) => 1,
+@@ -65,9 +65,9 @@
+ /// the window exists. Manual modes can suppress wakeups while preserving the latest desktop value.
+ pub struct DesktopTheme {
+     shared: Arc<Shared>,
+-    #[cfg(any(target_os = "linux", test))]
++    #[cfg(any(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))), test))]
+     stop: Option<async_channel::Sender<()>>,
+-    #[cfg(any(target_os = "linux", test))]
++    #[cfg(any(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))), test))]
+     worker: Option<std::thread::JoinHandle<()>>,
+ }
+ 
+@@ -76,11 +76,11 @@
+     /// changes call `wake` while active. Missing services and thread-start failure yield `None`.
+     /// On other platforms this is inert because the window integration owns appearance events.
+     pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Self {
+-        #[cfg(target_os = "linux")]
++        #[cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))]
+         {
+             Self::spawn(wake, portal::watch)
+         }
+-        #[cfg(not(target_os = "linux"))]
++        #[cfg(any(not(target_os = "linux"), all(target_arch = "wasm32", target_os = "linux")))]
+         {
+             Self {
+                 shared: Arc::new(Shared::new(wake)),
+@@ -103,7 +103,7 @@
+         self.shared.active.store(active, Ordering::Release);
+     }
+ 
+-    #[cfg(any(target_os = "linux", test))]
++    #[cfg(any(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))), test))]
+     fn spawn<F, T>(wake: impl Fn() + Send + Sync + 'static, task: T) -> Self
+     where
+         F: std::future::Future<Output = ()> + 'static,
+@@ -127,7 +127,7 @@
+ impl Drop for DesktopTheme {
+     fn drop(&mut self) {
+         self.set_active(false);
+-        #[cfg(any(target_os = "linux", test))]
++        #[cfg(any(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))), test))]
+         {
+             if let Some(stop) = self.stop.take() {
+                 stop.close();
+@@ -141,7 +141,7 @@
+     }
+ }
+ 
+-#[cfg(any(target_os = "linux", test))]
++#[cfg(any(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))), test))]
+ mod portal {
+     use super::{DesktopAppearance, Shared};
+     use futures_lite::StreamExt;
+@@ -335,7 +335,7 @@
+         }
+ 
+         #[test]
+-        #[cfg(target_os = "linux")]
++        #[cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))]
+         #[ignore = "requires dbus-daemon; uses only a private test session bus"]
+         fn private_bus_delayed_read_keeps_queued_changes_and_wakes_idle_tracker() {
+             use crate::desktop_theme::DesktopTheme;
+@@ -540,7 +540,7 @@
+     }
+ 
+     #[test]
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(any(not(target_os = "linux"), all(target_arch = "wasm32", target_os = "linux")))]
+     fn native_non_linux_tracker_is_inert() {
+         let tracker = DesktopTheme::start(|| panic!("non-Linux tracker must not wake"));
+         assert_eq!(tracker.get(), None);
+diff --git a/crates/platform/src/crypto_env.rs b/crates/platform/src/crypto_env.rs
+--- a/crates/platform/src/crypto_env.rs
++++ b/crates/platform/src/crypto_env.rs
+@@ -37,21 +37,25 @@
+ /// would never get them), or when the program can't be started again. Then the caller carries
+ /// on: a value that asks for a missing CPU feature still stops it, at its first use of aws-lc.
+ pub fn run_without_cpu_override() -> Option<i32> {
+-    if !cfg!(any(target_arch = "x86", target_arch = "x86_64")) || cfg!(target_os = "macos") {
+-        return None;
++    #[cfg(any(not(any(target_arch = "x86", target_arch = "x86_64")), target_os = "macos"))]
++    {
++        None
+     }
+-    let value = std::env::var_os(IA32CAP)?;
+-    let run = || {
+-        let exe = std::env::current_exe()?;
+-        std::process::Command::new(exe).args(std::env::args_os().skip(1)).env_remove(IA32CAP).env(DROPPED, &value).status()
+-    };
+-    match run() {
+-        // A process ended by a signal (Unix) has no code: report a failure.
+-        Ok(status) => Some(status.code().unwrap_or(1)),
+-        Err(e) => {
+-            // No logger yet; unlike `eprintln!`, this never panics on a closed standard error.
+-            let _ = writeln!(std::io::stderr(), "{IA32CAP} is set to {}, and starting again without it failed: {e}", shown(&value));
+-            None
++    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(target_os = "macos")))]
++    {
++        let value = std::env::var_os(IA32CAP)?;
++        let run = || {
++            let exe = std::env::current_exe()?;
++            std::process::Command::new(exe).args(std::env::args_os().skip(1)).env_remove(IA32CAP).env(DROPPED, &value).status()
++        };
++        match run() {
++            // A process ended by a signal (Unix) has no code: report a failure.
++            Ok(status) => Some(status.code().unwrap_or(1)),
++            Err(e) => {
++                // No logger yet; unlike `eprintln!`, this never panics on a closed standard error.
++                let _ = writeln!(std::io::stderr(), "{IA32CAP} is set to {}, and starting again without it failed: {e}", shown(&value));
++                None
++            }
+         }
+     }
+ }
+diff --git a/crates/print/src/spool.rs b/crates/print/src/spool.rs
+--- a/crates/print/src/spool.rs
++++ b/crates/print/src/spool.rs
+@@ -70,37 +70,59 @@
+ 
+ /// The system's printers; none on a Windows installation without the print DLLs.
+ pub fn printers() -> Vec<Printer> {
+-    if missing_print_dll().is_some() {
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    {
+         return Vec::new();
+     }
+-    #[cfg(all(windows, test))]
+-    PRINTER_BACKEND_CALLS.with(|c| c.set(c.get().saturating_add(1)));
+-    #[cfg(windows)]
+-    let _provider = print_ticket_provider();
+-    craft_print::printers()
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    {
++        if missing_print_dll().is_some() {
++            return Vec::new();
++        }
++        #[cfg(all(windows, test))]
++        PRINTER_BACKEND_CALLS.with(|c| c.set(c.get().saturating_add(1)));
++        #[cfg(windows)]
++        let _provider = print_ticket_provider();
++        craft_print::printers()
++    }
+ }
+ 
+ /// The system's print queues without asking any driver, so a Print dialog's list never waits on
+ /// a printer (#2192); none on a Windows installation without the print DLLs, as [`printers`].
+ pub fn printer_queues() -> Vec<Printer> {
+-    if missing_print_dll().is_some() {
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    {
+         return Vec::new();
+     }
+-    #[cfg(all(windows, test))]
+-    PRINTER_BACKEND_CALLS.with(|c| c.set(c.get().saturating_add(1)));
+-    craft_print::printer_queues()
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    {
++        if missing_print_dll().is_some() {
++            return Vec::new();
++        }
++        #[cfg(all(windows, test))]
++        PRINTER_BACKEND_CALLS.with(|c| c.set(c.get().saturating_add(1)));
++        craft_print::printer_queues()
++    }
+ }
+ 
+ /// Whether `printer`'s driver renders XPS itself (Windows: v4 drivers, and v3 drivers with an XPS
+ /// rendering filter); `Some(false)` for a GDI driver, `None` when it can't be read, on a Windows
+ /// installation without the print DLLs, and on other systems. See [`gdi_driver`].
+ pub fn xps_driver(printer: &str) -> Option<bool> {
+-    if missing_print_dll().is_some() {
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    {
++        let _ = printer;
+         return None;
+     }
+-    #[cfg(windows)]
+-    let _provider = print_ticket_provider();
+-    craft_print::xps_driver(printer)
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    {
++        if missing_print_dll().is_some() {
++            return None;
++        }
++        #[cfg(windows)]
++        let _provider = print_ticket_provider();
++        craft_print::xps_driver(printer)
++    }
+ }
+ 
+ /// Whether `printer`'s driver is a GDI (v3) one, which the XPS print API reaches through Windows'
+@@ -115,14 +137,22 @@
+ /// on the device, so call it off the UI thread. Unknown on a Windows installation without the
+ /// print DLLs: reading it goes through them.
+ pub fn two_sided(printer: &str) -> Option<bool> {
+-    if missing_print_dll().is_some() {
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    {
++        let _ = printer;
+         return None;
+     }
+-    #[cfg(all(windows, test))]
+-    PRINTER_BACKEND_CALLS.with(|c| c.set(c.get().saturating_add(1)));
+-    #[cfg(windows)]
+-    let _provider = print_ticket_provider();
+-    craft_print::two_sided(printer)
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    {
++        if missing_print_dll().is_some() {
++            return None;
++        }
++        #[cfg(all(windows, test))]
++        PRINTER_BACKEND_CALLS.with(|c| c.set(c.get().saturating_add(1)));
++        #[cfg(windows)]
++        let _provider = print_ticket_provider();
++        craft_print::two_sided(printer)
++    }
+ }
+ 
+ /// The driver's job options for a printer (CUPS: its PPD, with the queue's current defaults);
+@@ -136,11 +166,16 @@
+ /// `pt-br` or `zh-hans`) where its PPD has them (`*bg.Translation`, `*bg.InputSlot Tray2/…`);
+ /// the driver's default names otherwise.
+ pub fn printer_options_in(printer: &str, lang: &str) -> Vec<PrinterOption> {
+-    #[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++    #[cfg(all(unix, not(target_arch = "wasm32")))]
+     {
+         printer_options_via_within(printer, std::path::Path::new("/etc/cups/ppd"), std::process::Command::new("lpoptions"), LPOPTIONS_LIMIT, lang)
+     }
+-    #[cfg(not(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux"))))))]
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    {
++        let _ = (printer, lang);
++        Vec::new()
++    }
++    #[cfg(not(any(all(unix, not(target_arch = "wasm32")), all(target_arch = "wasm32", target_os = "linux"))))]
+     {
+         let _ = lang;
+         craft_print::printer_options(printer)
+@@ -149,18 +184,18 @@
+ 
+ /// How long `lpoptions` may take: a CUPS that has stopped answering must not hold whoever asked
+ /// (#1818). After this the PPD's own defaults stand.
+-#[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++#[cfg(all(unix, not(target_arch = "wasm32")))]
+ const LPOPTIONS_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+ 
+ /// The most of a command's output that is kept (`lpoptions -l` is a few kilobytes).
+-#[cfg(any(test, all(unix, not(all(target_arch = "wasm32", not(target_os = "linux"))))))]
++#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+ const OUTPUT_CAP: u64 = 4 << 20;
+ 
+ /// Run `command` and collect its standard output, giving it `limit`: a command still running
+ /// then is killed and reaped, and the error is `TimedOut`. Standard input and error are not
+ /// connected. The exit status is not checked, as `Command::output` leaves it to the caller.
+ /// Only CUPS runs a command today; the tests cover every desktop platform.
+-#[cfg(any(test, all(unix, not(all(target_arch = "wasm32", not(target_os = "linux"))))))]
++#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+ pub(crate) fn output_within(command: &mut std::process::Command, limit: std::time::Duration) -> std::io::Result<Vec<u8>> {
+     use std::io::Read as _;
+     use std::process::Stdio;
+@@ -221,7 +256,7 @@
+ /// are refused before I/O. A leading `-` is refused too: `lpoptions` parses its argv with getopt,
+ /// so `-p -E -l` would read `-E` as an option rather than as the destination, and `--` cannot
+ /// help because it ends option parsing before the `-p` that names the queue.
+-#[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++#[cfg(all(unix, not(target_arch = "wasm32")))]
+ fn queue_of(printer: &str) -> Option<&str> {
+     let (queue, instance) = printer.split_once('/').map_or((printer, None), |(q, i)| (q, Some(i)));
+     let valid = |name: &str| {
+@@ -235,7 +270,7 @@
+ }
+ 
+ /// The queue's PPD in `ppd_dir`, at most 16 MiB of it; `None` when the queue has none.
+-#[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++#[cfg(all(unix, not(target_arch = "wasm32")))]
+ fn read_ppd(ppd_dir: &std::path::Path, queue: &str) -> Option<Vec<u8>> {
+     use std::io::Read as _;
+     const PPD_CAP: u64 = 16 << 20;
+@@ -249,7 +284,7 @@
+ /// neither a system queue nor a physical printer. CUPS instances share their queue's PPD but
+ /// have their own defaults, queried with the complete `queue/instance` destination. `limit` is
+ /// how long the command may take before the PPD's defaults stand on their own.
+-#[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++#[cfg(all(unix, not(target_arch = "wasm32")))]
+ pub(crate) fn printer_options_via_within(
+     printer: &str,
+     ppd_dir: &std::path::Path,
+@@ -283,15 +318,15 @@
+ 
+ /// Caps that match [`craft_print::parse_ppd`]: a malformed spooler answer is not allowed to
+ /// dominate memory or the dialog.
+-#[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++#[cfg(all(unix, not(target_arch = "wasm32")))]
+ const MAX_LPOPTIONS_OPTIONS: usize = 400;
+-#[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++#[cfg(all(unix, not(target_arch = "wasm32")))]
+ const MAX_LPOPTIONS_CHOICES: usize = 400;
+-#[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++#[cfg(all(unix, not(target_arch = "wasm32")))]
+ const MAX_LPOPTIONS_LABEL: usize = 256;
+ 
+ /// A PPD keyword: printable ASCII without spaces, `/`, `:`, `=` or `"`.
+-#[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++#[cfg(all(unix, not(target_arch = "wasm32")))]
+ // The three name helpers below mirror `is_ppd_keyword`, `name_label` and `ppd_label` in craft-print,
+ // which are private there: keep them in step with that crate, or they will accept in one reader what
+ // the other refuses.
+@@ -300,7 +335,7 @@
+ }
+ 
+ /// `Name/Label` → (`Name`, `Label`), the label falling back to the name.
+-#[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++#[cfg(all(unix, not(target_arch = "wasm32")))]
+ fn lpoptions_name_label(s: &str) -> (&str, &str) {
+     match s.split_once('/') {
+         Some((n, l)) if !l.trim().is_empty() => (n.trim(), l.trim()),
+@@ -310,7 +345,7 @@
+ }
+ 
+ /// `label`, cut to [`MAX_LPOPTIONS_LABEL`] characters.
+-#[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++#[cfg(all(unix, not(target_arch = "wasm32")))]
+ fn lpoptions_label(label: &str) -> String {
+     label.chars().take(MAX_LPOPTIONS_LABEL).collect()
+ }
+@@ -319,7 +354,7 @@
+ /// prints `Custom`, `Custom.<TYPE>` (`Custom.PASSCODE`, `Custom.STRING`, …) or `Custom.WIDTHxHEIGHT`
+ /// in place of the choices, and the value is not something Craft can collect: it would be sent to
+ /// the driver as the literal text. The prefix is reserved by CUPS, case-insensitively.
+-#[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++#[cfg(all(unix, not(target_arch = "wasm32")))]
+ fn is_lpoptions_custom_template(choice: &str) -> bool {
+     match choice.split_once('.') {
+         Some((name, _)) => name.eq_ignore_ascii_case("Custom"),
+@@ -338,7 +373,7 @@
+ /// `"%s/%s:"` from the PPD's keyword and translated text, then every choice as a bare `" %s"`, so
+ /// text such as `Supporto: Tipo` carries colons while a choice keyword cannot. Splitting at the
+ /// first colon would turn the rest of the label into invented choices.
+-#[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++#[cfg(all(unix, not(target_arch = "wasm32")))]
+ fn parse_lpoptions_list(out: &str) -> Vec<PrinterOption> {
+     let mut options = Vec::new();
+     for line in out.lines() {
+@@ -421,7 +456,7 @@
+ 
+ /// The job as the system spooler takes it.
+ fn spooled(job: &Job) -> Job {
+-    #[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++    #[cfg(all(unix, not(target_arch = "wasm32")))]
+     let job = &with_ppd_media(job, |printer| ppd_papers_in(printer, std::path::Path::new("/etc/cups/ppd")));
+     #[cfg(target_os = "macos")]
+     {
+@@ -435,33 +470,49 @@
+ 
+ /// Submit a PDF to the system print spooler for the configured `job`.
+ pub fn submit(pdf: &[u8], job: &Job) -> Result<String, crate::PrintError> {
+-    if let Some(dll) = missing_print_dll() {
+-        return Err(unavailable(dll));
+-    }
+-    #[cfg(windows)]
+-    let _provider = print_ticket_provider();
+-    #[cfg(windows)]
+-    let resolved = windows_duplex::job(job);
+-    #[cfg(windows)]
+-    let job = resolved.as_ref();
+-    let pdf = spooled_pdf(pdf, crate::font_names::RENAME_FOR_SPOOLER);
+-    craft_print::submit(&pdf, &spooled(job)).map_err(|e| crate::PrintError::Spool(e.to_string()))
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    {
++        let _ = (pdf, job);
++        return Err(crate::PrintError::Spool("the box has no print spooler".into()));
++    }
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    {
++        if let Some(dll) = missing_print_dll() {
++            return Err(unavailable(dll));
++        }
++        #[cfg(windows)]
++        let _provider = print_ticket_provider();
++        #[cfg(windows)]
++        let resolved = windows_duplex::job(job);
++        #[cfg(windows)]
++        let job = resolved.as_ref();
++        let pdf = spooled_pdf(pdf, crate::font_names::RENAME_FOR_SPOOLER);
++        craft_print::submit(&pdf, &spooled(job)).map_err(|e| crate::PrintError::Spool(e.to_string()))
++    }
+ }
+ 
+ /// [`submit`], told `(sent, sheets)` as each sheet reaches the spooler (Windows; CUPS takes the
+ /// whole PDF at once and reports nothing).
+ pub fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize)) -> Result<String, crate::PrintError> {
+-    if let Some(dll) = missing_print_dll() {
+-        return Err(unavailable(dll));
+-    }
+-    #[cfg(windows)]
+-    let _provider = print_ticket_provider();
+-    #[cfg(windows)]
+-    let resolved = windows_duplex::job(job);
+-    #[cfg(windows)]
+-    let job = resolved.as_ref();
+-    let pdf = spooled_pdf(pdf, crate::font_names::RENAME_FOR_SPOOLER);
+-    craft_print::submit_with_progress(&pdf, &spooled(job), progress).map_err(|e| crate::PrintError::Spool(e.to_string()))
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    {
++        let _ = (pdf, job, progress);
++        return Err(crate::PrintError::Spool("the box has no print spooler".into()));
++    }
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    {
++        if let Some(dll) = missing_print_dll() {
++            return Err(unavailable(dll));
++        }
++        #[cfg(windows)]
++        let _provider = print_ticket_provider();
++        #[cfg(windows)]
++        let resolved = windows_duplex::job(job);
++        #[cfg(windows)]
++        let job = resolved.as_ref();
++        let pdf = spooled_pdf(pdf, crate::font_names::RENAME_FOR_SPOOLER);
++        craft_print::submit_with_progress(&pdf, &spooled(job), progress).map_err(|e| crate::PrintError::Spool(e.to_string()))
++    }
+ }
+ 
+ /// The PDF as the system spooler takes it: with `rename` (Windows), its embedded TrueType and
+@@ -480,17 +531,31 @@
+ 
+ /// Opens the printer driver's native Printing Preferences window (Windows `printui.dll`).
+ pub fn open_printer_preferences(printer: &str) -> Result<(), crate::PrintError> {
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    {
++        let _ = printer;
++        return Err(crate::PrintError::Spool("the box has no print spooler".into()));
++    }
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     craft_print::open_printer_preferences(printer).map_err(|e| crate::PrintError::Spool(e.to_string()))
+ }
+ 
+ /// Open the driver's per-job dialog under the same DLL and provider guards as submission.
+ pub fn driver_settings_dialog(job: &mut Job, parent: Option<isize>) -> Result<bool, crate::PrintError> {
+-    if let Some(dll) = missing_print_dll() {
+-        return Err(unavailable(dll));
+-    }
+-    #[cfg(windows)]
+-    let _provider = print_ticket_provider();
+-    craft_print::driver_settings_dialog(job, parent).map_err(|e| crate::PrintError::Spool(e.to_string()))
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    {
++        let _ = (job, parent);
++        return Err(crate::PrintError::Spool("the box has no print spooler".into()));
++    }
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    {
++        if let Some(dll) = missing_print_dll() {
++            return Err(unavailable(dll));
++        }
++        #[cfg(windows)]
++        let _provider = print_ticket_provider();
++        craft_print::driver_settings_dialog(job, parent).map_err(|e| crate::PrintError::Spool(e.to_string()))
++    }
+ }
+ 
+ /// A named paper with dimensions in points `(width, height)`.
+@@ -548,11 +613,11 @@
+ /// the PPD's own keyword ([`with_ppd_media`]).
+ #[cfg(not(windows))]
+ fn cups_paper_info(printer: &str) -> (Vec<Paper>, Option<Paper>) {
+-    #[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++    #[cfg(all(unix, not(target_arch = "wasm32")))]
+     {
+         cups_paper_info_in(printer, std::path::Path::new("/etc/cups/ppd"))
+     }
+-    #[cfg(not(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux"))))))]
++    #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+     {
+         let _ = printer;
+         (Vec::new(), None)
+@@ -560,7 +625,7 @@
+ }
+ 
+ /// [`cups_paper_info`] with the PPD directory supplied, so tests need no system queue.
+-#[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++#[cfg(all(unix, not(target_arch = "wasm32")))]
+ pub(crate) fn cups_paper_info_in(printer: &str, ppd_dir: &std::path::Path) -> (Vec<Paper>, Option<Paper>) {
+     let papers = ppd_papers_in(printer, ppd_dir);
+     let default = papers.iter().find(|p| p.default).map(|p| (p.label.clone(), p.size));
+@@ -568,7 +633,7 @@
+ }
+ 
+ /// A paper of a PPD: one `*PaperDimension` entry.
+-#[cfg(any(test, all(unix, not(all(target_arch = "wasm32", not(target_os = "linux"))))))]
++#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+ #[derive(Clone, Debug, PartialEq)]
+ pub(crate) struct PpdPaper {
+     /// The driver's keyword for it (`Letter`, `w288h432`), which a job's `media` names.
+@@ -584,16 +649,16 @@
+ 
+ /// The papers of the queue's PPD in `ppd_dir`; none when the destination is not a plain name or
+ /// its queue has no PPD.
+-#[cfg(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++#[cfg(all(unix, not(target_arch = "wasm32")))]
+ fn ppd_papers_in(printer: &str, ppd_dir: &std::path::Path) -> Vec<PpdPaper> {
+     queue_of(printer).and_then(|queue| read_ppd(ppd_dir, queue)).map(|ppd| parse_ppd_papers(&ppd_text(&ppd))).unwrap_or_default()
+ }
+ 
+ /// The largest side a PPD paper may have, in points: PDF's own page limit (200 inches).
+-#[cfg(any(test, all(unix, not(all(target_arch = "wasm32", not(target_os = "linux"))))))]
++#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+ const MAX_PAPER_SIDE: f64 = 14_400.0;
+ /// How many papers a PPD may list (PPDs are text files from the printer vendor).
+-#[cfg(any(test, all(unix, not(all(target_arch = "wasm32", not(target_os = "linux"))))))]
++#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+ const MAX_PAPERS: usize = 400;
+ 
+ /// The paper sizes a PPD offers: its `*PaperDimension key/label: "width height"` entries in
+@@ -602,7 +667,7 @@
+ /// translations (`*fr.PaperDimension`), repeated keywords, keywords that could not be passed as
+ /// a CUPS option value, and sizes outside 1 pt to 200 in are left out. Lenient: malformed lines
+ /// are skipped.
+-#[cfg(any(test, all(unix, not(all(target_arch = "wasm32", not(target_os = "linux"))))))]
++#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+ pub(crate) fn parse_ppd_papers(ppd: &str) -> Vec<PpdPaper> {
+     // A keyword goes to `lp -o media=<keyword>`: no space, quote, separator or `=`.
+     let keyword = |s: &str| {
+@@ -656,7 +721,7 @@
+ 
+ /// The paper of `papers` of this size, within half a point a side: the one fed that way round
+ /// first (a label's width is its width across the feed), else the one fed the other way round.
+-#[cfg(any(test, all(unix, not(all(target_arch = "wasm32", not(target_os = "linux"))))))]
++#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+ pub(crate) fn ppd_paper_of_size(papers: &[PpdPaper], (w, h): (f64, f64)) -> Option<&PpdPaper> {
+     let same = |p: &&PpdPaper, (w, h): (f64, f64)| (p.size.0 - w).abs() <= 0.5 && (p.size.1 - h).abs() <= 0.5;
+     papers.iter().find(|p| same(p, (w, h))).or_else(|| papers.iter().find(|p| same(p, (h, w))))
+@@ -666,12 +731,12 @@
+ /// paper: Adobe's 5 points, which CUPS also uses to find the PPD size for a media name. A driver
+ /// may measure a stock in millimetres (a "4 × 6 in" label of 102 × 152 mm is 1.1 pt off), and
+ /// neighbouring label sizes differ by more.
+-#[cfg(any(test, all(unix, not(all(target_arch = "wasm32", not(target_os = "linux"))))))]
++#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+ const NOMINAL_SIZE_EPSILON: f64 = 5.0;
+ 
+ /// The paper of `papers` nearest a nominal size, within [`NOMINAL_SIZE_EPSILON`] a side, fed
+ /// either way round; on a tie the one fed that way round, then the first.
+-#[cfg(any(test, all(unix, not(all(target_arch = "wasm32", not(target_os = "linux"))))))]
++#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+ pub(crate) fn ppd_paper_near_size(papers: &[PpdPaper], (w, h): (f64, f64)) -> Option<&PpdPaper> {
+     let off = |p: &PpdPaper, (w, h): (f64, f64)| {
+         let (dw, dh) = ((p.size.0 - w).abs(), (p.size.1 - h).abs());
+@@ -685,7 +750,7 @@
+ /// The size in points that a standard media name stands for: one of [`crate::cups_media`]'s
+ /// names, a PPD-style `w<width>h<height>` in points, or a PWG 5101.1 self-describing name
+ /// (`na_index-4x6_4x6in`, `iso_a6_105x148mm`). `None` for any other name.
+-#[cfg(any(test, all(unix, not(all(target_arch = "wasm32", not(target_os = "linux"))))))]
++#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+ pub(crate) fn nominal_media_size(media: &str) -> Option<(f64, f64)> {
+     let sides = |s: &str, x: char, scale: f64| {
+         let (w, h) = s.split_once(x)?;
+@@ -715,7 +780,7 @@
+ /// PPD's keyword, the paper is the driver's own: a driver may take no custom sizes, and a label
+ /// printer's stock is set up under its keyword. A keyword the PPD has, any other value, a job
+ /// without `media` and one for the default destination go as they are.
+-#[cfg(any(test, all(unix, not(all(target_arch = "wasm32", not(target_os = "linux"))))))]
++#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+ pub(crate) fn with_ppd_media(job: &Job, papers: impl FnOnce(&str) -> Vec<PpdPaper>) -> Job {
+     let mut job = job.clone();
+     let Some(printer) = job.printer.clone() else { return job };
+@@ -812,7 +877,7 @@
+ /// The PPD language codes (`*cupsLanguages`, the `ll` of `*ll.Translation`) to try for a UI
+ /// language code, most specific first: `pt-br` → `pt_BR`, `pt`; `zh-hans` → `zh_CN`, `zh`.
+ // Read only by the CUPS path; the tests exercise it everywhere.
+-#[cfg_attr(not(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux"))))), allow(dead_code))]
++#[cfg_attr(not(all(unix, not(target_arch = "wasm32"))), allow(dead_code))]
+ fn ppd_languages(lang: &str) -> Vec<String> {
+     let lang = lang.to_ascii_lowercase();
+     let mut parts = lang.split(['-', '_']).filter(|p| !p.is_empty());
+@@ -833,7 +898,7 @@
+ /// choices). Each line is read as UTF-8 on its own: drivers write them so in files whose other
+ /// text is Latin-1. Names with no translation, or an empty one, stay as they are.
+ // Read only by the CUPS path; the tests exercise it everywhere.
+-#[cfg_attr(not(all(unix, not(all(target_arch = "wasm32", not(target_os = "linux"))))), allow(dead_code))]
++#[cfg_attr(not(all(unix, not(target_arch = "wasm32"))), allow(dead_code))]
+ pub(crate) fn localize(options: &mut [PrinterOption], ppd: &[u8], lang: &str) {
+     use std::collections::HashMap;
+     let Some(code) = ppd_languages(lang).into_iter().find(|code| {
+diff --git a/crates/create/src/office.rs b/crates/create/src/office.rs
+--- a/crates/create/src/office.rs
++++ b/crates/create/src/office.rs
+@@ -23,11 +23,11 @@
+ 
+ /// The longest a conversion may run before LibreOffice is stopped. A fresh profile costs a
+ /// few seconds on its own; large spreadsheets take longer.
+-#[cfg_attr(all(target_arch = "wasm32", not(target_os = "linux")), allow(dead_code))]
++#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+ pub const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+ 
+ /// The largest PDF read back from LibreOffice.
+-#[cfg_attr(all(target_arch = "wasm32", not(target_os = "linux")), allow(dead_code))]
++#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+ const MAX_PDF: u64 = 512 * 1024 * 1024;
+ 
+ /// `name`'s extension as it appears in [`OFFICE_EXTENSIONS`], if it is one.
+@@ -43,13 +43,13 @@
+ }
+ 
+ /// Convert the Office document `bytes` named `name` to PDF bytes with LibreOffice.
+-#[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
++#[cfg(target_arch = "wasm32")]
+ pub fn office_to_pdf(name: &str, _bytes: &[u8]) -> Result<Vec<u8>, CreateError> {
+-    Err(CreateError::Office(format!("{name}: Office documents open only in the desktop app, which converts them with LibreOffice")))
++    Err(CreateError::Office(format!("{name}: Office conversion via LibreOffice is not available in this environment")))
+ }
+ 
+ /// Convert the Office document `bytes` named `name` to PDF bytes with LibreOffice.
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ pub fn office_to_pdf(name: &str, bytes: &[u8]) -> Result<Vec<u8>, CreateError> {
+     let program = native::libreoffice().ok_or_else(|| {
+         CreateError::Office(format!(
+@@ -61,12 +61,17 @@
+ 
+ /// Where LibreOffice is installed, if it is: `PDFCRAFT_SOFFICE`, then the `PATH`, then the
+ /// usual install folders.
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub fn libreoffice() -> Option<std::path::PathBuf> {
++    None
++}
++
++#[cfg(not(target_arch = "wasm32"))]
+ pub fn libreoffice() -> Option<std::path::PathBuf> {
+     native::libreoffice()
+ }
+ 
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ mod native {
+     use super::{CreateError, MAX_PDF, office_extension};
+     use std::ffi::OsString;
+diff --git a/crates/ocr/src/tesseract.rs b/crates/ocr/src/tesseract.rs
+--- a/crates/ocr/src/tesseract.rs
++++ b/crates/ocr/src/tesseract.rs
+@@ -335,6 +335,12 @@
+     /// [`Self::run`], also returning what the program wrote to stderr (up to
+     /// [`MAX_STDERR`] bytes, its end kept): some Tesseract versions print the `--list-langs`
+     /// list there instead of on stdout.
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    fn run_capture(&self, _args: &[&str], _timeout: Duration, _max_output: u64) -> Result<(String, String), OcrError> {
++        Err(OcrError::NoTesseract("tesseract is not available in the box".into()))
++    }
++
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     fn run_capture(&self, args: &[&str], timeout: Duration, max_output: u64) -> Result<(String, String), OcrError> {
+         let dir = TempDir::create()?;
+         let out_path = dir.path.join("out.txt");
+diff --git a/apps/pdfcraft-cli/src/check.rs b/apps/pdfcraft-cli/src/check.rs
+--- a/apps/pdfcraft-cli/src/check.rs
++++ b/apps/pdfcraft-cli/src/check.rs
+@@ -196,6 +196,43 @@
+     Ok(())
+ }
+ 
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++fn run_child(_exe: &Path, file: &Path, dpi: &str, _timeout: Duration) -> serde_json::Value {
++    let file_s = file.to_string_lossy().to_string();
++    let start = Instant::now();
++    let dpi = match parse_dpi(dpi) {
++        Ok(d) => d,
++        Err(e) => return serde_json::json!({ "file": file_s, "status": "harness-error", "detail": e }),
++    };
++    let bytes = match read(&file_s) {
++        Ok(b) => b,
++        Err(e) => {
++            let status = if e.contains("larger than") { "input-too-large" } else { "read-error" };
++            return serde_json::json!({ "file": file_s, "status": status, "pages": 0, "failed_pages": 0, "warnings": 0, "ms": start.elapsed().as_millis() as u64, "detail": e.chars().take(400).collect::<String>() });
++        }
++    };
++    let (status, pages, failed, detail, warnings) = match inspect(bytes.clone(), None) {
++        Err(e) => (format!("open-error:{}", short(&e.to_string())), 0, 0, e.to_string(), 0),
++        Ok(info) => {
++            let mut r = PageRenderer::new(bytes, RenderConfig::default());
++            let mut failed = Vec::new();
++            for i in 0..info.pages.len().min(500) {
++                let p = r.render(RenderRequest { page: i, kind: RequestKind::Pixels, tile: None, scale: dpi / 72.0, tag: 0, preview: false });
++                if let Some(e) = r.render(RenderRequest { page: i, kind: RequestKind::Text, tile: None, scale: 1.0, tag: 0, preview: false }).error {
++                    failed.push(format!("p{} text: {e}", i + 1));
++                }
++                if let Some(e) = p.error {
++                    failed.push(format!("p{}: {e}", i + 1));
++                }
++            }
++            let status = if failed.is_empty() { "ok".to_string() } else { "page-errors".to_string() };
++            (status, info.pages.len(), failed.len(), failed.join(" | "), info.warnings.len())
++        }
++    };
++    serde_json::json!({ "file": file_s, "status": status, "pages": pages, "failed_pages": failed, "warnings": warnings, "ms": start.elapsed().as_millis() as u64, "detail": detail.chars().take(400).collect::<String>() })
++}
++
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn run_child(exe: &Path, file: &Path, dpi: &str, timeout: Duration) -> serde_json::Value {
+     let file_s = file.to_string_lossy().to_string();
+     let child = Command::new(exe).args(["check-one", &file_s, "--dpi", dpi]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+diff --git a/crates/ui-egui/Cargo.toml b/crates/ui-egui/Cargo.toml
+--- a/crates/ui-egui/Cargo.toml
++++ b/crates/ui-egui/Cargo.toml
+@@ -60,7 +60,7 @@
+ # Help ▸ Check for updates: the facade's update crate builds only natively. The file service and the save flow
+ # (`dialogs`) sit on rfd's blocking panels and threads, so they are native too; the web saves through the
+ # platform's BrowserFiles (`editing/save.rs`).
+-craft = { workspace = true, features = ["update", "platform-clipboard-system", "dialogs"] }
++craft = { workspace = true, features = ["platform-clipboard-system", "dialogs"] }
+ # Control-channel tokens.
+ getrandom = "0.4"
+ # Create ▸ Clipboard (images; already in the tree through egui-winit).
+@@ -68,6 +68,10 @@
+ 
+ [target.'cfg(not(all(target_arch = "wasm32", target_os = "linux")))'.dependencies]
+ eframe = { workspace = true, features = ["wgpu", "accesskit", "links"] }
++
++# The program package controls updates in the box.
++[target.'cfg(not(target_family = "wasm"))'.dependencies]
++craft = { workspace = true, features = ["update"] }
+ 
+ [target.'cfg(target_os = "macos")'.dependencies]
+ # Safe AppKit calls for drag coordinates and repairing an existing per-file PDFCraft binding.
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -11,7 +11,7 @@
+ 
+ /// PdfCraft as craft-update knows it, with its 128 px icon and accent colour: the update
+ /// prompt shows both, and an AppImage's menu entry gets the icon.
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_family = "wasm"))]
+ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
+     icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.pdfcraft.png")),
+     accent: Some([0xb7, 0x02, 0x28]),
+@@ -71,7 +71,7 @@
+ use pdfcraft_engine::{DocId, Session};
+ 
+ pub use app::AppServices;
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_family = "wasm"))]
+ pub use app::UpdateSource;
+ pub use canvas::DocView;
+ 
+@@ -393,7 +393,7 @@
+     /// Current Properties Default last took from typed text (none at first).
+     pub fill_text_default: fill_sign::TextBorder,
+     /// The update check, its prompt and the self-update.
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_family = "wasm"))]
+     pub(crate) updater: craft::update::updater::Updater,
+     /// The desktop app asks for a newer release once it has started (Preferences permitting).
+     pub(crate) startup_check: bool,
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -2,7 +2,9 @@
+ #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+ use super::state::{OpenOutcome, OpenRequest, PendingRemoteLink};
+ #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+-use super::{APP_INFO, PendingDestination, PendingOpen, UPDATE_APP, open_worker, recovery};
++use super::{APP_INFO, PendingDestination, PendingOpen, open_worker, recovery};
++#[cfg(not(target_family = "wasm"))]
++use super::UPDATE_APP;
+ use super::{
+     CommentClip, DocId, DocView, PdfCraftApp, PrintDraft, PropsTab, RedactPrefs, RedactSearchDraft, Session, a11y_ui, actions_ui, canvas, chrome,
+     combine_ui, comments, content_ui, dialogs, edit_text_ui, export_ui, fill_sign, i18n, measure_ui, object_ui, ocr_ui, ocr_verify, panes, persist,
+@@ -49,7 +51,7 @@
+ pub(crate) use prefs::{MAX_AUTHOR_CHARS, date_text_for_pdf};
+ 
+ /// Where the update check asks for the newest release, in place of GitHub (tests).
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_family = "wasm"))]
+ pub type UpdateSource = craft::update::updater::CheckSource;
+ 
+ /// The services [`PdfCraftApp::with_host`] builds the app over: the real ones from
+@@ -58,7 +60,7 @@
+     wake: Wake,
+     clipboard: Clipboard,
+     recovery_dir: Option<PathBuf>,
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_family = "wasm"))]
+     updater: craft::update::updater::Updater,
+     intake: FileIntake,
+     #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+@@ -73,11 +75,11 @@
+         wake: Wake,
+         clipboard: Clipboard,
+         recovery_dir: Option<PathBuf>,
+-        #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))] update_source: Option<UpdateSource>,
++        #[cfg(not(target_family = "wasm"))] update_source: Option<UpdateSource>,
+         intake: FileIntake,
+         #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))] watch: craft::platform::watch::FileWatch<DocId>,
+     ) -> Self {
+-        #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++        #[cfg(not(target_family = "wasm"))]
+         let updater = {
+             let updater = craft::update::updater::Updater::new(&UPDATE_APP, pdfcraft_engine::build_info::version().to_string());
+             match update_source {
+@@ -89,7 +91,7 @@
+             wake,
+             clipboard,
+             recovery_dir,
+-            #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++            #[cfg(not(target_family = "wasm"))]
+             updater,
+             intake,
+             #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+@@ -99,7 +101,7 @@
+ 
+     /// These services with `updater` in place of the one over the update source: an updater
+     /// whose update has already installed (craft-update's `Updater::ready_for_tests`).
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_family = "wasm"))]
+     pub fn with_updater(mut self, updater: craft::update::updater::Updater) -> Self {
+         self.updater = updater;
+         self
+@@ -113,7 +115,10 @@
+         {
+             let clipboard = Clipboard::new(craft::platform::clipboard::SystemClipboard::new());
+             let watch = craft::platform::watch::FileWatch::new(wake.clone());
+-            Self::new(wake, clipboard, recovery::prepare_platform_recovery_dir(), None, intake, watch)
++            #[cfg(not(target_family = "wasm"))]
++            return Self::new(wake, clipboard, recovery::prepare_platform_recovery_dir(), None, intake, watch);
++            #[cfg(target_family = "wasm")]
++            return Self::new(wake, clipboard, recovery::prepare_platform_recovery_dir(), intake, watch);
+         }
+         #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
+         {
+@@ -224,7 +229,7 @@
+             wake,
+             clipboard,
+             recovery_dir,
+-            #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++            #[cfg(not(target_family = "wasm"))]
+             updater,
+             intake,
+             #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+@@ -352,7 +357,7 @@
+             fill_text_border_color: None,
+             fill_text_border_shape: pdfcraft_engine::BorderShape::Rectangle,
+             fill_text_default: fill_sign::TextBorder::NONE,
+-            #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++            #[cfg(not(target_family = "wasm"))]
+             updater,
+             startup_check: false,
+             printer_source: None,
+@@ -735,7 +740,7 @@
+ 
+     /// Starts an update that waits for the exit. On macOS the process ends before the app is dropped.
+     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+-        #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++        #[cfg(not(target_family = "wasm"))]
+         if !crate::settings::is_nightly() {
+             self.updater.start_pending_update();
+         }
+@@ -751,7 +756,7 @@
+     /// every open tab, keeps running; see `frame_guard`.
+     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+         self.begin_logic();
+-        #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++        #[cfg(not(target_family = "wasm"))]
+         self.update_logic(ctx);
+         self.guarded_frame(ctx, |app| app.logic_unguarded(ctx));
+         self.run_close_path(ctx);
+diff --git a/crates/ui-egui/src/platform/updates.rs b/crates/ui-egui/src/platform/updates.rs
+--- a/crates/ui-egui/src/platform/updates.rs
++++ b/crates/ui-egui/src/platform/updates.rs
+@@ -27,7 +27,9 @@
+     pub fn check_for_updates(&mut self) {
+         #[cfg(not(target_arch = "wasm32"))]
+         self.updater.check_now();
+-        #[cfg(target_arch = "wasm32")]
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        self.notify_tr("PDF is updated through its program package.");
++        #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
+         self.open_url(RELEASES_PAGE);
+     }
+ 
+diff --git a/crates/ui-egui/src/dialogs/preferences.rs b/crates/ui-egui/src/dialogs/preferences.rs
+--- a/crates/ui-egui/src/dialogs/preferences.rs
++++ b/crates/ui-egui/src/dialogs/preferences.rs
+@@ -726,6 +726,7 @@
+                 RowKind::Bool(d.restore_last_view),
+             ));
+             rows.push(RowSpec::new("general.reload", tl!("Reload documents when their files change on disk"), RowKind::Bool(d.reload_changed_files)));
++            #[cfg(not(target_family = "wasm"))]
+             rows.push(RowSpec::new("general.updates", tl!("Check for updates when PdfCraft starts"), RowKind::Bool(d.update_check_at_start)));
+         }
+         rows.push(RowSpec::new("general.secured_notice", tl!("Show a notice when a document is secured"), RowKind::Bool(d.show_secured_notice)));
+diff --git a/apps/pdfcraft/Cargo.toml b/apps/pdfcraft/Cargo.toml
+--- a/apps/pdfcraft/Cargo.toml
++++ b/apps/pdfcraft/Cargo.toml
+@@ -28,8 +28,6 @@
+ serde_json = { workspace = true }
+ # Records from every crate go to standard error and the log file (`craft_platform::logs`).
+ log = { workspace = true }
+-# Native error dialog when a Nightly profile cannot be prepared.
+-rfd = { workspace = true }
+ 
+ [target.'cfg(target_os = "macos")'.dependencies]
+ # Finder double-click / Open With / Dock drops arrive as Apple events (#73); this small audited
+@@ -40,6 +38,8 @@
+ # The box supplies EGL over Wayland and has no wgpu, X11, AT-SPI or external browser.
+ [target.'cfg(not(all(target_arch = "wasm32", target_os = "linux")))'.dependencies]
+ eframe = { workspace = true, features = ["wgpu", "accesskit", "x11", "links"] }
++# Native error dialog when a Nightly profile cannot be prepared.
++rfd = { workspace = true }
+ 
+ [target.'cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))'.dependencies]
+ # Asks the Wayland compositor which GPU it draws with (linux-dmabuf feedback), so the window is
+diff --git a/apps/pdfcraft/src/main.rs b/apps/pdfcraft/src/main.rs
+--- a/apps/pdfcraft/src/main.rs
++++ b/apps/pdfcraft/src/main.rs
+@@ -105,26 +105,30 @@
+     process_identity::initialize(build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1, NIGHTLY_APP_ID)
+ }
+ 
++#[cfg_attr(all(target_arch = "wasm32", target_os = "linux"), allow(dead_code))]
+ fn refusal_dialog(flavor: build_flavor::BuildFlavor, desktop_session: bool, macos: bool) -> bool {
+     build_flavor::needs_native_error(flavor, desktop_session) && !macos
+ }
+ 
+ fn report_launch_profile_error(error: &str) {
+     let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("PdfCraft launch profile: {error}\n"));
+-    let desktop_session = cfg!(windows)
+-        || cfg!(target_os = "macos")
+-        || (cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())));
+-    if refusal_dialog(build_flavor::COMPILED, desktop_session, cfg!(target_os = "macos")) {
+-        if let Err(err) = initialize_nightly_process_identity() {
+-            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("PdfCraft launch profile: {err}\n"));
+-            return;
+-        }
+-        let _ = rfd::MessageDialog::new()
+-            .set_title("PdfCraft Nightly")
+-            .set_description(error)
+-            .set_level(rfd::MessageLevel::Error)
+-            .set_buttons(rfd::MessageButtons::Ok)
+-            .show();
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    {
++        let desktop_session = cfg!(windows)
++            || cfg!(target_os = "macos")
++            || (cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())));
++        if refusal_dialog(build_flavor::COMPILED, desktop_session, cfg!(target_os = "macos")) {
++            if let Err(err) = initialize_nightly_process_identity() {
++                let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("PdfCraft launch profile: {err}\n"));
++                return;
++            }
++            let _ = rfd::MessageDialog::new()
++                .set_title("PdfCraft Nightly")
++                .set_description(error)
++                .set_level(rfd::MessageLevel::Error)
++                .set_buttons(rfd::MessageButtons::Ok)
++                .show();
++        }
+     }
+ }
+ 
+@@ -372,7 +376,12 @@
+     let (title_bar, saved_lang) = {
+         let settings = pdfcraft_ui_egui::settings::open();
+         let saved = settings.get();
+-        let title_bar = saved.layout.system_title_bar.map_or(Default::default(), |on| {
++        let default_title_bar = if cfg!(all(target_arch = "wasm32", target_os = "linux")) {
++            craft::window::policy::TitleBarPref::System
++        } else {
++            Default::default()
++        };
++        let title_bar = saved.layout.system_title_bar.map_or(default_title_bar, |on| {
+             if on { craft::window::policy::TitleBarPref::System } else { craft::window::policy::TitleBarPref::Integrated }
+         });
+         (title_bar, saved.behavior.language.clone())
+@@ -618,8 +627,13 @@
+ ) -> Result<(), String> {
+     use craft::host::target::{Backend, ShellInfo};
+     use craft::ui::InstallSpec;
+-    let ctx = cc.egui_ctx.clone();
+-    let system = craft::ui::runtime::env::SystemReader::start(move || ctx.request_repaint());
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    let system = craft::ui::runtime::env::SystemReader::unwatched();
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    let system = {
++        let ctx = cc.egui_ctx.clone();
++        craft::ui::runtime::env::SystemReader::start(move || ctx.request_repaint())
++    };
+     #[cfg(target_os = "windows")]
+     let windows = std::sync::Arc::new(desktop_monitors::DesktopWindows::new(cc.winit_window()));
+     #[cfg(not(target_os = "windows"))]
+@@ -731,9 +745,12 @@
+             }));
+             set_taskbar_icon(window);
+         }
+-        app.set_startup_update_check(!is_nightly());
+-        app.printer_source = Some(pdfcraft_ui_egui::system_printers());
+-        app.two_sided_source = Some(pdfcraft_ui_egui::system_two_sided());
++        #[cfg(not(target_family = "wasm"))]
++        {
++            app.set_startup_update_check(!is_nightly());
++            app.printer_source = Some(pdfcraft_ui_egui::system_printers());
++            app.two_sided_source = Some(pdfcraft_ui_egui::system_two_sided());
++        }
+         app.os_key_store_ids = cfg!(any(target_os = "macos", target_os = "windows"));
+         // The native menu bar. Its Quit (⌘Q) closes the window rather than ending the process as
+         // winit's does (#1136), so the close path asks about unsaved changes, as for the close
+diff --git a/crates/optimize/Cargo.toml b/crates/optimize/Cargo.toml
+--- a/crates/optimize/Cargo.toml
++++ b/crates/optimize/Cargo.toml
+@@ -24,7 +24,7 @@
+ craft-image-codecs = { workspace = true }
+ 
+ # Lets other programs go first while a copy is being made.
+-[target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies]
++[target.'cfg(not(target_family = "wasm"))'.dependencies]
+ thread-priority = "3.1"
+ 
+ [dev-dependencies]
+diff --git a/crates/optimize/src/pool.rs b/crates/optimize/src/pool.rs
+--- a/crates/optimize/src/pool.rs
++++ b/crates/optimize/src/pool.rs
+@@ -16,7 +16,7 @@
+ /// Let other programs go first on this thread: the wait for a copy matters less than whatever else
+ /// is open. A system that refuses leaves it as it was.
+ pub fn give_way_to_other_programs() {
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_family = "wasm"))]
+     let _ = thread_priority::set_current_thread_priority(thread_priority::ThreadPriority::Min);
+ }
+ 
+diff --git a/crates/js/src/run.rs b/crates/js/src/run.rs
+--- a/crates/js/src/run.rs
++++ b/crates/js/src/run.rs
+@@ -32,13 +32,17 @@
+ /// Bound active chains, rather than the total operators in independent statements.
+ const MAX_RIGHT_ASSOCIATIVE_OPERATORS: usize = 4096;
+ 
+-/// The script thread's stack.
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++/// The script thread's stack (4 MiB on 32-bit WALI; 1 GiB would exceed linear memory).
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const SCRIPT_STACK: usize = 4 << 20;
++#[cfg(not(target_arch = "wasm32"))]
+ pub(crate) const SCRIPT_STACK: usize = 1 << 30;
+ 
+ /// Persistent document-worker stack, bounded separately from transient legacy runners.
+ /// Parser/compiler boundary and hostile-input regressions run through the real worker.
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub(crate) const DOCUMENT_WORKER_STACK: usize = 4 << 20;
++#[cfg(not(target_arch = "wasm32"))]
+ pub(crate) const DOCUMENT_WORKER_STACK: usize = 64 << 20;
+ 
+ mod preflight;

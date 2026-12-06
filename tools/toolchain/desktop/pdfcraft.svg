@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <!-- h5box's PDF viewer and editor icon, installed for PdfCraft (docs/desktop.md). SPDX-License-Identifier: Apache-2.0 -->
+  <path d="M12 4h17l11 11v25a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4z" fill="#c4322b" stroke="#8f1e19" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M29 4v8a3 3 0 0 0 3 3h8z" fill="#f4a49f" stroke="#8f1e19" stroke-width="1.5" stroke-linejoin="round"/>
+  <rect x="12" y="19.5" width="24" height="12.5" rx="2.6" fill="#fff3f2"/>
+  <path d="M15.6 29V22.5h2.1a1.85 1.85 0 0 1 0 3.7h-2.1" fill="none" stroke="#c4322b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M22.2 22.5V29h1.4a3.25 3.25 0 0 0 0-6.5z" fill="none" stroke="#c4322b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M32.4 22.5h-3.3V29m0-3.2h2.6" fill="none" stroke="#c4322b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="13.5" y="35.6" width="21" height="2.6" rx="1.3" fill="#f7b2ad"/>
+</svg>

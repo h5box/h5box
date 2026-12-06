@@ -1,0 +1,81 @@
+h5box: keep craft-pkcs7 on pure-Rust RustCrypto on WALI (no aws-lc-rs C library; plain getrandom without wasm_js).
+
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -132,7 +132,7 @@
+ [target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies]
+ getrandom = "0.4"
+ 
+-[target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies.aws-lc-rs]
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies.aws-lc-rs]
+ version = "1.18"
+ features = [
+     "aws-lc-sys",
+diff --git a/src/keys.rs b/src/keys.rs
+--- a/src/keys.rs
++++ b/src/keys.rs
+@@ -567,9 +567,9 @@
+ }
+ 
+ enum Inner {
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_arch = "wasm32"))]
+     Rsa(aws_lc_rs::signature::RsaKeyPair),
+-    #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
++    #[cfg(target_arch = "wasm32")]
+     Rsa,
+     P256(p256::ecdsa::SigningKey),
+     P384(p384::ecdsa::SigningKey),
+@@ -623,13 +623,13 @@
+                     [_, n, e, ..] => (n.uint_bytes().to_vec(), e.uint_bytes().to_vec()),
+                     _ => return Err(Error::Malformed("RSAPrivateKey".into())),
+                 };
+-                #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++                #[cfg(not(target_arch = "wasm32"))]
+                 let inner = Inner::Rsa(
+                     aws_lc_rs::signature::RsaKeyPair::from_pkcs8(info)
+                         .or_else(|_| aws_lc_rs::signature::RsaKeyPair::from_der(key.value))
+                         .map_err(|e| Error::Malformed(format!("RSA private key: {e}")))?,
+                 );
+-                #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
++                #[cfg(target_arch = "wasm32")]
+                 let inner = Inner::Rsa;
+                 Ok(PrivateKey { inner, public: PublicKey::Rsa { n, e }, pkcs8: Zeroizing::new(info.to_vec()) })
+             }
+@@ -665,7 +665,7 @@
+     }
+ 
+     /// A new RSA key (Acrobat's default for a self-signed digital ID is 2048-bit RSA).
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_arch = "wasm32"))]
+     pub fn generate_rsa(bits: usize) -> Result<PrivateKey, Error> {
+         use aws_lc_rs::encoding::AsDer;
+         use aws_lc_rs::rsa::KeySize;
+@@ -681,7 +681,7 @@
+     }
+ 
+     /// RSA keys are generated only on native targets.
+-    #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
++    #[cfg(target_arch = "wasm32")]
+     pub fn generate_rsa(_bits: usize) -> Result<PrivateKey, Error> {
+         Err(Error::Unsupported("creating RSA keys in the browser (use a P-256 key)".into()))
+     }
+@@ -737,7 +737,7 @@
+             return Err(Error::Unsupported(format!("{} for new signatures", alg.name())));
+         }
+         match &self.inner {
+-            #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++            #[cfg(not(target_arch = "wasm32"))]
+             Inner::Rsa(kp) => {
+                 use aws_lc_rs::signature::{RSA_PKCS1_SHA256, RSA_PKCS1_SHA384, RSA_PKCS1_SHA512};
+                 let enc: &'static dyn aws_lc_rs::signature::RsaEncoding = match alg {
+@@ -749,7 +749,7 @@
+                 kp.sign(enc, &aws_lc_rs::rand::SystemRandom::new(), msg, &mut sig).map_err(|_| Error::Crypto("RSA signing failed".into()))?;
+                 Ok(sig)
+             }
+-            #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
++            #[cfg(target_arch = "wasm32")]
+             Inner::Rsa => Err(Error::Unsupported("RSA signing in the browser".into())),
+             Inner::P256(k) => {
+                 use p256::ecdsa::signature::hazmat::PrehashSigner;

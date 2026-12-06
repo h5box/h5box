@@ -1,0 +1,73 @@
+h5box: keep craft-font-manager offline on WALI and omit the bundled online font index.
+
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -74,7 +74,6 @@
+ 
+ [dependencies.craft-font-store]
+ path = "../font-store"
+-features = ["bundled-index"]
+ 
+ [dependencies.craft-host]
+ path = "../host"
+diff --git a/src/index.rs b/src/index.rs
+--- a/src/index.rs
++++ b/src/index.rs
+@@ -9,7 +9,7 @@
+ 
+ /// The pinned built-in indexes compiled into craft-font-store, read without a request.
+ pub fn bundled() -> Result<Index, IndexError> {
+-    Index::bundled()
++    Ok(Index::default())
+ }
+ 
+ /// The display name of a family's source (`Google Fonts`, `Noto`), and whether it is curated.
+diff --git a/src/store.rs b/src/store.rs
+--- a/src/store.rs
++++ b/src/store.rs
+@@ -6,15 +6,15 @@
+ 
+ use std::collections::HashMap;
+ use std::path::{Path, PathBuf};
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ use std::sync::Arc;
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Condvar, Mutex};
+ 
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ use craft_font_catalog::Catalog;
+ pub use craft_font_store::UserSource;
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ use craft_font_store::{Cancel, Client, Face, FontStore, Network, PINNED_INDEX, verify_font};
+ 
+ use crate::index::{Family, Index};
+@@ -151,14 +151,14 @@
+ 
+ const NO_FOLDER: &str = "there is no folder for the font store";
+ 
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ /// craft-font-store's store, in the user's font store folder.
+ pub struct SuiteStore {
+     store: FontStore,
+     client: Client,
+ }
+ 
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ impl SuiteStore {
+     /// The store the catalog's environment names, rescanning `catalog` after each change.
+     pub fn for_user(catalog: Arc<Catalog>) -> Option<SuiteStore> {
+@@ -180,7 +180,7 @@
+     }
+ }
+ 
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ impl Installer for SuiteStore {
+     fn downloads_allowed(&self) -> bool {
+         self.store.network() == Network::On

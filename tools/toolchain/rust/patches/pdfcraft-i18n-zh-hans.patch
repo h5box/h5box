@@ -1,0 +1,2130 @@
+Complete Simplified Chinese (zh-hans) catalog for PdfCraft 0.23.2 (common.tsv framework strings
+and pdfcraft.tsv app strings), fix trailing-ellipsis mismatch, rebrand visible UI entries to PDF,
+and remove upstream community/Discord entries.
+
+diff --git a/locales/zh-hans/common.tsv b/locales/zh-hans/common.tsv
+--- a/locales/zh-hans/common.tsv
++++ b/locales/zh-hans/common.tsv
+@@ -85,9 +85,6 @@
+ 	Arrows	箭头
+ 	Artboard	画板
+ 	Artboards	画板
+-	ArtCraft	ArtCraft
+-	ArtCraft Website	ArtCraft 网站
+-	ArtCraft website	ArtCraft 网站
+ 	Artistic	艺术效果
+ 	Ascending	升序
+ 	Aspect Ratio	长宽比
+@@ -333,7 +330,6 @@
+ 	Direction Balance	方向平衡
+ 	Direction:	方向：
+ 	Discard	放弃
+-	Discord	Discord
+ 	Discretionary Ligatures	任意连字
+ 	Dismiss	关闭
+ 	Display	显示
+@@ -593,10 +589,6 @@
+ 	Italic	斜体
+ 	Japanese	日语
+ 	Join	连接
+-	Join our Discord	加入我们的 Discord
+-	Join the ArtCraft Discord	加入 ArtCraft Discord
+-	Join the ArtCraft Discord…	加入 ArtCraft Discord…
+-	Join us on Discord	在 Discord 上加入我们
+ 	just now	刚刚
+ 	Justification	对齐设置
+ 	Justify	两端对齐
+@@ -1284,3 +1276,290 @@
+ @plural	{n} step|{n} steps	{n} 个步骤
+ 	−Bin	删除资源
+ 	● Recording	● 录制中
++@id	appShell.documentTabs	文档标签页
++@id	appShell.moveBar	移动工具栏
++@id	startScreen.noRecent	打开过的文件会显示在这里。
++@id	startScreen.sortOpened	最近打开
++@id	startScreen.sortCreated	创建时间
++@id	startScreen.pinned	已固定文件夹
++@id	startScreen.noPinned	固定常用文件夹以便快速打开。
++@id	startScreen.lookingForFiles	正在查找文件…
++@id	startScreen.folderUnavailable	文件夹不可用
++@id	startScreen.folderEmpty	没有文件
++@id	startScreen.showMore	显示更多
++@id	startScreen.newestOf	最新 {shown} 项，共 {total} 项
++@id	startScreen.unpinFolder	取消固定 {name}
++@id	startScreen.pinFolder	固定文件夹…
++@id	startScreen.recentMenu	最近文件
++@id	startScreen.pinnedMenu	已固定文件夹
++@id	titleBar.name	标题栏
++@id	titleBar.unsavedTitle	{title} *
++@id	fileChooser.folderTitle	选择文件夹
++@id	fileChooser.choose	选择
++@id	fileChooser.location	文件夹路径
++@id	fileChooser.entries	文件和文件夹
++@id	fileChooser.types	文件类型
++@id	fileChooser.loading	正在读取文件夹…
++@id	fileChooser.empty	没有可显示的项目。
++@id	fileChooser.cantRead	无法读取此文件夹：{error}
++@id	fileChooser.notFound	未找到 {name}。
++@id	fileChooser.truncated	仅显示前 {count} 项。
++@id	fileService.replaceQuestion	“{name}”已存在。要替换它吗？
++@id	fileService.unavailable	无法打开文件对话框：{cause}。请将文件拖入窗口或粘贴剪贴板中的图像。
++@id	pathField.notFound	未找到文件。
++@id	age.justNow	刚刚
++@id	age.yesterday	昨天
++@id	age.nowShort	刚刚
++@plural	{n} minute ago|{n} minutes ago	{n} 分钟前
++@plural	{n} hour ago|{n} hours ago	{n} 小时前
++@plural	{n} day ago|{n} days ago	{n} 天前
++@plural	{n} month ago|{n} months ago	{n} 个月前
++@plural	{n} year ago|{n} years ago	{n} 年前
++@plural	{n} min ago|{n} min ago	{n} 分钟前
++@plural	{n} h ago|{n} h ago	{n} 小时前
++@id	preferences.searchLabel	搜索设置
++@id	preferences.matchOne	{n} 个匹配项
++@id	preferences.matchOther	{n} 个匹配项
++@id	preferences.noMatches	没有匹配的设置
++@id	preferences.emptyPage	这些设置暂不可用。
++@id	preferences.prev	上一项
++@id	preferences.resetSection	重置此部分
++@id	preferences.hexLabel	十六进制颜色
++@id	preferences.cannotOk	当前无法应用这些设置。
++@id	settingsDocument.restart	下次启动时生效。
++@id	settingsDocument.invalid	无法应用这些设置：{error}
++@id	appearancePage.mode	外观模式
++@id	appearancePage.favorite	收藏
++@id	appearancePage.addFavorite	添加到收藏
++@id	appearancePage.removeFavorite	取消收藏
++@id	appearancePage.comfortable	舒适
++@id	appearancePage.textSize	界面字号
++@id	appearancePage.textTiny	极小
++@id	appearancePage.motionReduced	减弱
++@id	aboutDialog.licenses	许可证
++@id	aboutDialog.counts	贡献者：{contributors} · 提交：{commits}
++@id	aboutDialog.plus	+{count}
++@id	aboutDialog.minus	−{count}
++@id	aboutDialog.linesRange	+{added} / −{deleted}
++@id	aboutDialog.underOne	<{percent}
++@id	aboutDialog.summary	@{login}：{prs}，{commits}，+{added} / −{deleted} 行（Δ {delta}），+{binAdded} / −{binDeleted} 二进制资源，{first} – {last}
++@id	passwordDialog.openMessage	“{name}”受密码保护。请输入密码以打开。
++@id	passwordDialog.permissionsMessage	“{name}”存在安全限制。请输入权限密码以解除限制。
++@id	passwordDialog.setTitle	设置密码
++@id	passwordDialog.strengthMeter	密码强度
++@id	passwordDialog.strength	强度：{strength}
++@id	passwordDialog.wrong	密码不正确。
++@id	passwordDialog.clearHint	两项均留空即可移除密码。
++@id	preview.rendering	正在渲染预览
++@id	preview.sheetOf	第 {p} 张，共 {n} 张
++@id	preview.previewSheetOf	预览：第 {p} 张，共 {n} 张
++@id	preview.noPages	没有页面
++@id	properties.resetTab	重置面板
++@id	reportDialog.line	{tone}：{text}
++@id	reportDialog.lineDetail	{tone}：{text}（{detail}）
++@id	watermark.text	水印文字
++@id	watermark.insetX	水平边距
++@id	watermark.insetY	垂直边距
++@id	fileListPicker.use	来源：
++@id	fileListPicker.addOpenFiles	添加已打开文件
++@id	fileListPicker.sortByName	按名称排序
++@id	fileListPicker.addFiles	添加要加载的文件
++@id	fileListPicker.chooseFolder	选择要加载的文件夹
++@id	param.angleField	{name}（度）
++@id	param.pointX	{name} X
++@id	param.pointY	{name} Y
++@id	param.gridCell	{name} {row}, {column}
++@id	param.opacity	{name} 不透明度
++@id	prompt.confirmDeleteOne	确定删除 {name} 吗？
++@id	prompt.confirmDeleteMany	确定删除 {things} 吗？{names}
++@id	prompt.damagedTitle	文件已损坏
++@id	prompt.damagedMessage	“{name}”的数据已损坏。仍要打开吗？
++@id	prompt.openAnyway	仍要打开
++@id	prompt.changedOnDiskTitle	文件已更改
++@id	prompt.changedOnDiskMessage	“{name}”在打开或保存后被其他应用修改。
++@id	prompt.changedOnDiskDetail	用当前文档覆盖它，或取消并使用“另存为”保留两份。
++@id	prompt.replaceFileTitle	替换文件
++@id	prompt.replaceFileMessage	“{name}”已存在。要替换它吗？
++@id	prompt.replaceFileDetail	保存对话框中填写的名称为“{answered}”。
++@id	prompt.customTitle	确认
++@id	unsaved.closing	关闭前是否保存对“{name}”所做的更改？
++@id	unsaved.quitting	退出前是否保存对“{name}”所做的更改？
++@id	unsaved.reverting	确定将“{name}”还原为上次保存的版本吗？未保存的更改将会丢失。
++@id	unsaved.applyToAll	全部应用
++@id	recovery.title	恢复未保存的工作
++@id	recovery.message	“{name}”有上次运行留下的未保存更改（自动保存于 {age}）。
++@id	jobProgress.hide	转入后台继续
++@id	fullWindowTitle.zoomed	{name}（{subject}，{zoom}）
++@id	fullWindowTitle.subject	{name}（{subject}）
++@id	fullWindowTitle.zoomOnly	{name}（{zoom}）
++@id	fullWindowStatus.updating	正在更新预览
++@id	fullWindowStatus.failed	预览失败：{error}
++@id	fullWindowStatus.lost	预览不可用
++@id	inspector.empty	无属性
++@id	history.empty	无历史记录
++@id	commandPalette.search	搜索命令
++@id	commandPalette.placeholder	搜索命令、工具和面板…
++@id	commandPalette.list	命令
++@id	commandPalette.count	显示 {shown} / {n} 个结果，请继续输入以缩小范围。
++@id	tour.skip	跳过导览
++@id	tour.count	第 {n} / {total} 步
++@id	newWorkspaceDialog.builtIn	已存在同名的内置工作区。
++@id	newWorkspaceDialog.replaces	已存在同名的已保存工作区。确定将替换它。
++@id	newWorkspaceDialog.capture	保存内容
++@id	newWorkspaceDialog.captureNote	工作区始终保存面板位置。
++@id	newWorkspaceDialog.menus	菜单
++@id	deleteWorkspaceDialog.current	无法删除当前工作区。
++@id	dockGroup.move	移动标签页组
++@id	dockColumn.move	移动面板列
++@id	dockColumn.collapse	折叠列为图标
++@id	dockColumn.expand	展开列
++@id	dockColumn.twoSteps	分两列显示
++@id	dockColumn.oneStep	单列显示
++@id	floatingGroup.move	移动面板窗口
++@id	floatingGroup.close	关闭面板窗口
++@id	dockGroup.panelMenu	面板菜单
++@id	dockGroup.closePanel	关闭 {name}
++@id	workspaceSwitcher.choose	选择工作区
++@id	paneArea.menu	窗格选项
++@id	toolbarDrawer.search	搜索工具
++@id	toolbarDrawer.allTools	所有工具
++@id	toolbarDrawer.hint	拖动工具以添加到或移出工具栏。
++@id	toolbarDrawer.restore	恢复默认
++@id	toolbarDrawer.inToolbar	在工具栏中
++@id	toolRail.tearOff	分离工具组
++@id	toolbarDrawer.menu	工具抽屉菜单
++@id	sections.titleRowMenu	更多操作
++@id	sections.reorderableMoved	{title} 已移至第 {position} 位，共 {count} 位
++@id	menuBar.label	主菜单
++@id	menu.barCompanion	菜单栏
++@id	menu.barSearch	搜索菜单
++@id	menu.panelMoveTo	将面板移至
++@id	menu.panelAutoCollapse	自动折叠图标面板
++@id	menu.panelCollapseToIcons	折叠为图标
++@id	menu.panelExpandPanels	展开面板
++@id	theme.system	跟随系统
++@id	theme.toggle	切换外观模式
++@id	help.helpCenter	{app} 帮助
++@id	help.checkForUpdates	检查更新…
++@id	help.systemInfo	系统信息…
++@id	common.resetToDefault	恢复默认值
++@id	common.resetToValue	恢复默认值：{value}
++@id	common.caption	{caption}：
++@id	common.pathSeparator	 › 
++@id	notice.more	…以及另外 {n} 项
++@id	settingsNotices.appFallback	本应用
++@id	settingsNotices.saved	偏好设置已保存
++@id	settingsNotices.cantSaveTitle	无法保存偏好设置
++@id	settingsNotices.resetTitle	部分偏好设置已重置
++@id	settingsNotices.saveFailed	无法保存偏好设置：{error}。正在重试…
++@id	settingsNotices.cantSaveBody	{app} 将持续重试；在保存成功前，关闭应用会丢失偏好设置更改。
++@id	settingsNotices.resetBody	偏好设置文件中 {paths} 的内容无法由 {app} 读取，已恢复为默认值；其余偏好设置已正常加载。
++@id	settingsNotices.movedAside	偏好设置已重置；无法读取的原文件已保留为 {path}。
++@id	settingsNotices.readOnly	偏好设置不会被保存：{reason}
++@id	datePicker.pick	选择日期
++@id	datePicker.year	年
++@id	datePicker.month	月
++@id	datePicker.day	日
++@id	datePicker.precision	选择方式
++@id	iconPicker.search	搜索图标
++@id	iconPicker.noMatch	没有匹配的图标。
++@id	table.resetColumns	重置列
++@id	metadata.filter	筛选字段
++@id	metadata.none	未找到元数据
++@id	metadata.noMatch	没有匹配的字段
++@id	metadata.showField	显示 {row}
++@id	tab.close	关闭 {tab}
++@id	tab.modified	{tab}（已修改）
++@id	tabStrip.more	更多标签页
++@id	kbd.pageUp	Page Up
++@id	kbd.pageDown	Page Down
++@id	kbd.escape	Esc
++@id	kbd.space	空格
++@id	kbd.end	End
++@id	kbd.hold	按住 {chord}
++@id	findings.noErrors	无错误
++@id	findings.counts	{errors}，{warnings}
++@id	findingsList.noFindings	无检查结果
++@id	eventLog.repeated	{message}  (×{count})
++@id	eventLog.rowName	{message}，{level}，{age}
++@id	eventLog.details	{level} · {source} · {time}
++@id	eventLog.none	无事件。
++@id	undoList.list	撤销历史
++@id	listRow.expand	展开 {row}
++@id	listRow.collapse	折叠 {row}
++@id	listRow.expandTip	展开（按住 Alt 点击：展开全部组）
++@id	listRow.collapseTip	折叠（按住 Alt 点击：折叠全部组）
++@id	listRow.more	更多（{row}）
++@id	altText.altText	替代文本
++@id	altText.decorative	标记为装饰性元素
++@id	altText.mixed	多个描述
++@id	chipField.remove	移除“{name}”
++@id	chipField.partial	{name}（部分所选内容）
++@id	chipField.hidden	更多标签
++@id	hexField.unparsed	无效的十六进制颜色
++@id	linkedFields.keepRatio	保持纵横比
++@id	linkedFields.sameValues	使所有设置相同
++@id	linkedFields.fieldName	{group} {n}
++@id	textField.slider	滑块
++@id	textField.rangeInteger	需要介于 {low} 和 {high} 之间的整数，已填入最接近的值。
++@id	textField.rangeValue	需要介于 {low} 和 {high} 之间的值，已填入最接近的值。
++@id	textField.rangeNumber	需要介于 {low} 和 {high} 之间的数字，已填入最接近的值。
++@id	textField.rangeEnd	{n} {unit}
++@id	tileGrid.tileName	{name}，{details}
++@id	tileGrid.tilePicked	已选
++@id	tileGrid.tileRejected	已排除
++@id	tileGrid.tileLabel	{label}标签
++@id	tileGrid.tileOfflineWith	{offline}：{message}
++@id	tileGrid.tileUnreadable	无法读取
++@id	tileGrid.tileFailed	预览失败
++@id	tileGrid.tileSelect	选择 {name}
++@id	tileGrid.tileRating	{name} 的评分
++@id	tileGrid.thumbnailSliderSmaller	缩小缩略图
++@id	tileGrid.thumbnailSliderLarger	放大缩略图
++@id	choice.ratingUnrated	未评分
++@id	choice.swatchEmpty	空
++@id	choice.swatchSplit	{before} / {after}
++@id	pointPicker.namedAxisX	{name} X
++@id	pointPicker.namedAxisY	{name} Y
++@id	pointPicker.value	{x}, {y}
++@id	thumbRow.low	{name}下限
++@id	thumbRow.high	{name}上限
++@id	rangeSlider.range	{from} 至 {to}
++@id	textures.missing	文件不存在
++@id	textures.unreadable	无法读取图片
++@id	textures.panicked	无法生成图片
++@id	thumbnails.stillRendering	正在渲染…
++@id	thumbnails.failed	无法生成缩略图
++@id	keyboardShortcuts.resetAllMore	全部重置…
++@id	keyboardShortcuts.restoreEveryDefaultShortcutInThis	恢复此方案中的所有默认快捷键？
++@id	keyboardShortcuts.resetAll	全部重置
++@id	keyboardShortcuts.filter	筛选：
++@id	keyboardShortcuts.search	搜索：
++@id	keyboardShortcuts.searchByKey	按按键搜索
++@id	keyboardShortcuts.allCommands	所有命令
++@id	keyboardShortcuts.menuMenu	{menu}菜单
++@id	keyboardShortcuts.panelPanel	{panel}面板
++@id	keyboardShortcuts.fixedKeys	固定按键
++@id	keyboardShortcuts.withShortcut	已设快捷键
++@id	keyboardShortcuts.changed	已修改
++@id	keyboardShortcuts.conflicts	冲突
++@id	keyboardShortcuts.cycles	（循环切换）
++@id	keyboardShortcuts.labelCycles	{label}（循环切换）
++@id	keyboardShortcuts.sharesAShortcut	与其他命令共用快捷键
++@id	keyboardShortcuts.labelChanged	{label}（已修改）
++@id	keyboardShortcuts.commands	命令
++@id	keyboardShortcuts.detailPaneSize	详情窗格大小
++@id	keyboardShortcuts.selectACommandToSeeAnd	选择一个命令以查看或修改其快捷键
++@id	keyboardShortcuts.chordDefault	{chord}（默认）
++@id	keyboardShortcuts.chordScope	{chord}（{scope}）
++@id	keyboardShortcuts.labelScope	{label}（{scope}）
++@id	keyboardShortcuts.currentShortcuts	当前快捷键：
++@id	keyboardShortcuts.newShortcut	新快捷键：
++@id	keyboardShortcuts.newShortcutChord	新快捷键：{chord}
++@id	keyboardShortcuts.pressKeys	请按下按键
++@id	keyboardShortcuts.context	上下文：
++@id	keyboardShortcuts.defaultChord	默认：{chord}
++@id	keyboardShortcuts.currentlyAssignedTo	当前已分配给：
++@id	keyboardShortcuts.notAssigned	未分配
++@id	keyboardShortcuts.keysSection	按键
++@id	keyboardShortcuts.modNone	无修饰键
+diff --git a/locales/zh-hans/pdfcraft.tsv b/locales/zh-hans/pdfcraft.tsv
+--- a/locales/zh-hans/pdfcraft.tsv
++++ b/locales/zh-hans/pdfcraft.tsv
+@@ -67,22 +67,21 @@
+ 	a field named {name} already exists	已存在名为 {name} 的字段
+ 	A folder is asked for when a multiple-file run starts	多文件运行开始时会询问文件夹
+ 	A form field has additional actions	表单字段包含附加动作
+-	A link or special file, which isn't followed	A link or special file, which isn't followed
++	A link or special file, which isn't followed	符号链接或特殊文件，不予跟随
+ 	A local model is not a frontier cloud model: it can be wrong, and a long answer takes its time on CPU. Check anything critical, and mind a model's size against this machine before downloading it.	本地模型不是最先进的云端模型：它可能出错，较长的回答在处理器上需要时间。重要事项请务必核实，下载前也请留意模型大小与这台机器是否匹配。
+-	A logo or name at the left of the tabs, where a title bar would show one: PdfCraft's own, or your company's.	在标签左侧、标题栏通常显示的位置放一个徽标或名称：PdfCraft 自己的，或你公司的。
++	A logo or name at the left of the tabs, where a title bar would show one: PdfCraft's own, or your company's.	在标签左侧、标题栏通常显示的位置放一个徽标或名称：PDF 自己的，或你公司的。
+ 	A page count stops the feeder after that many sheets. Cancel ends the transfer early; pages already received stay in the document.	指定页数会在扫完这些页后停止进纸器。取消会提前结束传输；已收到的页面仍保留在文档中。
+ 	A password-protected file is only checked to reopen when saved; its bytes are not searched again for the removed text.	受密码保护的文件在保存时只检查能否重新打开，不会再次在其字节中搜索已删除的文本。
+ 	A picture covers page {pages} (a scan?), so the background won't show there.	第 {pages} 页被一张图片覆盖（扫描件？），因此那里不会显示背景。
+ 	A placed signature is a comment until it is locked: anyone with a PDF editor can move or remove it. Locking makes your Fill & Sign text, marks and signatures part of the page.	放置的签名在锁定前只是注释：任何有 PDF 编辑器的人都能移动或删除它。锁定后，“填写和签名”的文字、标记和签名会成为页面的一部分。
+-	A PNG or SVG file. It is read from this place each time PdfCraft starts.	一个 PNG 或 SVG 文件。每次 PdfCraft 启动时都从此位置读取。
++	A PNG or SVG file. It is read from this place each time PdfCraft starts.	一个 PNG 或 SVG 文件。每次 PDF 启动时都从此位置读取。
+ 	A selected field has no widget on any page, so the fields can't be edited together.	某个所选字段在任何页面上都没有控件，因此无法一起编辑这些字段。
+ 	A setting isn't valid	某项设置无效
+-	A signature that is part of a page's content, like a scanned page, is not a field or an annotation, so it can't be removed on its own, and PdfCraft doesn't erase parts of a page to hide it. To take it out, redact that area (Redact), or delete the picture with Edit PDF when the signature is an image of its own.	属于页面内容一部分的签名（例如扫描页面上的签名）既不是字段也不是注释，因此无法单独移除，PdfCraft 也不会为隐藏它而擦除页面的某些部分。要去掉它，请对该区域进行密文处理（密文），如果签名是一张独立的图像，也可以用“编辑 PDF”删除该图像。
++	A signature that is part of a page's content, like a scanned page, is not a field or an annotation, so it can't be removed on its own, and PdfCraft doesn't erase parts of a page to hide it. To take it out, redact that area (Redact), or delete the picture with Edit PDF when the signature is an image of its own.	属于页面内容一部分的签名（例如扫描页面上的签名）既不是字段也不是注释，因此无法单独移除，PDF 也不会为隐藏它而擦除页面的某些部分。要去掉它，请对该区域进行密文处理（密文），如果签名是一张独立的图像，也可以用“编辑 PDF”删除该图像。
+ 	A stream refers to an external file	数据流引用了外部文件
+ 	A stream uses LZW compression	数据流使用 LZW 压缩
+ 	A summary describes the table's purpose and layout. Add a Summary attribute to each table.	摘要描述表格的用途和布局。请为每个表格添加 Summary 属性。
+ 	A table that runs across pages stays together; the pages follow one another down the sheet.	跨页的表格保持完整；各页在工作表中依次向下排列。
+-	About PdfCraft	关于 PdfCraft
+ 	About {app}	关于 {app}
+ 	about {h} h {m} min left	剩余约 {h} 小时 {m} 分钟
+ 	about {n} min left	剩余约 {n} 分钟
+@@ -288,7 +287,7 @@
+ 	Applied 1 redaction mark. Save to remove the content from the file.	已应用 1 个密文标记。保存以从文件中删除内容。
+ 	Applied immediately and saved for next time. Keep the font file in its current location.	立即生效并自动保存。请将字体文件保留在当前位置。
+ 	Applied {n} redaction marks. Save to remove the content from the file.	已应用 {n} 个密文标记。保存以从文件中删除内容。
+-	Applies the next time PdfCraft starts. Choose OpenGL if the window flickers on a display with G-SYNC, FreeSync or another variable refresh rate.	下次启动 PdfCraft 时生效。如果窗口在支持 G-SYNC、FreeSync 或其他可变刷新率的显示器上闪烁，请选择 OpenGL。
++	Applies the next time PdfCraft starts. Choose OpenGL if the window flickers on a display with G-SYNC, FreeSync or another variable refresh rate.	下次启动 PDF 时生效。如果窗口在支持 G-SYNC、FreeSync 或其他可变刷新率的显示器上闪烁，请选择 OpenGL。
+ 	Applies to 1 page	应用于 1 页
+ 	Applies to {n} pages	应用于 {n} 页
+ 	Apply PDF standards	应用 PDF 标准
+@@ -304,7 +303,6 @@
+ 	Area unit	面积单位
+ 	Area units	面积单位
+ 	Arrange image	排列图像
+-	ArtCraft website	ArtCraft 官网
+ 	As declared in the PDF	按 PDF 中的声明
+ 	Ask	询问
+ 	Ask about this document	询问本文档
+@@ -314,7 +312,7 @@
+ 	Ask anything	什么都可以问
+ 	Ask before a document opens in Full Screen mode	文档以全屏模式打开前询问
+ 	Ask in any language	可以用任何语言提问
+-	Ask to make PdfCraft the default PDF app	询问是否将 PdfCraft 设为默认 PDF 应用
++	Ask to make PdfCraft the default PDF app	询问是否将本应用设为默认 PDF 阅读器
+ 	Ask to scan more pages	询问是否继续扫描更多页面
+ 	Ask whether to recognize the current page or all pages when editing a scan.	编辑扫描文档时，询问是识别当前页还是所有页面。
+ 	Asking the printer…	正在查询打印机…
+@@ -326,7 +324,7 @@
+ 	At least one signature is invalid.	至少一个签名无效。
+ 	At most	至多
+ 	At the current {ppi} ppi this line should measure {length} {unit}.	按当前的 {ppi} ppi，这条线应为 {length} {unit}。
+-	Atelier	Atelier
++	Atelier	画室
+ 	Attach a file	附加文件
+ 	Attach a file…	附加文件…
+ 	Attach file	附加文件
+@@ -496,7 +494,6 @@
+ 	Check Box Style:	复选框样式：
+ 	Check for accessibility	无障碍检查
+ 	Check for accessibility…	无障碍检查…
+-	Check for updates…	检查更新…
+ 	Check spelling	检查拼写
+ 	Check spelling while typing	输入时检查拼写
+ 	Check that the feeder has paper, or wait for the scanner to finish, then choose Continue.	请检查进纸器中是否有纸张，或等待扫描仪完成，然后选择“继续扫描”。
+@@ -548,7 +545,7 @@
+ 	Choose individual tools	逐个选择工具
+ 	Choose new keys for {command}	为 {command} 选择新按键
+ 	Choose paper by PDF page size	按 PDF 页面大小选择纸张
+-	Choose PdfCraft for .pdf files in Windows Settings.	请在 Windows 设置中为 .pdf 文件选择 PdfCraft。
++	Choose PdfCraft for .pdf files in Windows Settings.	请在 Windows 设置中为 .pdf 文件选择 PDF。
+ 	Choose photo…	选择照片…
+ 	Choose raw file…	选择原始文件…
+ 	Choose reference…	选择参考文件…
+@@ -626,7 +623,7 @@
+ 	Comb of	梳状（每格一字符），共
+ 	Comb of characters	字符梳
+ 	Combine files	合并文件
+-	Combine files in PdfCraft…	在 PdfCraft 中合并文件…
++	Combine files in PdfCraft…	在 PDF 中合并文件…
+ 	Combine files…	合并文件…
+ 	Combine the rest	合并其余文件
+ 	Combined {n} files	已合并{n}个文件
+@@ -634,7 +631,7 @@
+ 	Coming in milestone	计划推出的里程碑
+ 	Coming in milestone {m}. Items marked Ready work today.	{m} 里程碑推出。标记为就绪的项目现已可用。
+ 	Coming soon	即将推出
+-	Comment	Comment
++	Comment	注释
+ 	Comment and form data	注释和表单数据
+ 	Comment list	注释列表
+ 	Commenting	注释
+@@ -690,7 +687,7 @@
+ 	Convert mode	转换模式
+ 	Convert to	转换为
+ 	Convert to PDF and email…	转换为 PDF 并通过电子邮件发送…
+-	Convert to PDF with PdfCraft	使用 PdfCraft 转换为 PDF
++	Convert to PDF with PdfCraft	转换为 PDF
+ 	Converted from an EPUB book. Details lists how it was laid out and what was left out.	已从 EPUB 图书转换。详细信息说明了排版方式以及省略的内容。
+ 	Converted to {level} ({n} changes)	已转换为 {level}（{n} 处更改）
+ 	Converted {c} colours and {i} pictures on {p} pages	已在 {p} 页上转换 {c} 种颜色和 {i} 张图片
+@@ -728,7 +725,7 @@
+ 	Could not save: {e}	无法保存：{e}
+ 	Couldn't add {name}: {e}	无法添加{name}：{e}
+ 	Couldn't attach the file	无法附加文件
+-	Couldn't be read: {reason}	Couldn't be read: {reason}
++	Couldn't be read: {reason}	无法读取：{reason}
+ 	Couldn't combine files: {e}	无法合并文件：{e}
+ 	Couldn't copy the image: {e}	无法复制图像：{e}
+ 	Couldn't create a PDF: {e}	无法创建 PDF：{e}
+@@ -1075,7 +1072,7 @@
+ 	Edit this PDF	编辑此 PDF
+ 	Edit {field}'s formula	编辑 {field} 的公式
+ 	Editable text	可编辑文本
+-	Editorial	Editorial
++	Editorial	编排
+ 	Email Address	电子邮件地址
+ 	Email Addresses	电子邮件地址
+ 	Email draft saved to {path}	电子邮件草稿已保存到 {path}
+@@ -1133,7 +1130,7 @@
+ 	Exclude tagged tables	排除带标签的表格
+ 	Exclusions use PDF tags. Untagged tables and code remain included. Image exclusion also removes invisible text.	排除规则使用PDF标签。无标签的表格和代码仍计入统计。排除图像时也会排除不可见文本。
+ 	Execute a menu item	执行菜单项
+-	Executive	Executive
++	Executive	商务
+ 	Expand	展开
+ 	Expand all	全部展开
+ 	Expand all bookmarks	展开所有书签
+@@ -1230,7 +1227,6 @@
+ 	Files are combined from top to bottom. Leave Pages empty to take every page.	文件按从上到下的顺序合并。页码留空表示取全部页面。
+ 	Files are combined in the order shown. Drag them to change it.	文件按显示的顺序合并。拖动可更改顺序。
+ 	Files for {name}	{name} 的文件
+-	Files you open in PdfCraft appear here. Drop a PDF anywhere to open it.	在 PdfCraft 中打开的文件会显示在这里。将 PDF 拖放到任意位置即可打开。
+ 	Fill	填写
+ 	Fill & Sign	填写与签名
+ 	Fill & Sign dates	填写与签名的日期
+@@ -1315,7 +1311,7 @@
+ 	Flip text up	翻转文字朝上方向
+ 	Flip vertical	垂直翻转
+ 	Float panel	浮动面板
+-	Folder	Folder
++	Folder	文件夹
+ 	Folders	文件夹
+ 	Font colour:	字体颜色：
+ 	Font file	字体文件
+@@ -1350,7 +1346,7 @@
+ 	Fraktur and Kurrent use an optional 13 MB add-on. After download, recognition works offline.	Fraktur 和 Kurrent 使用可选的 13 MB 附加组件。下载后即可离线识别。
+ 	From a PDF page or an image	来自 PDF 页面或图像
+ 	From colour	使用颜色
+-	From Finder: select files, then right-click > Quick Actions > Combine files in PdfCraft. Not listed? Turn it on once under Quick Actions > Customize.	在访达中：选择文件，然后右键点按 > 快速操作 > “Combine files in PdfCraft”。没有列出？请在“快速操作 > 自定”中开启一次。
++	From Finder: select files, then right-click > Quick Actions > Combine files in PdfCraft. Not listed? Turn it on once under Quick Actions > Customize.	在访达中：选择文件，然后右键点按 > 快速操作 > “合并 PDF 文件”。没有列出？请在“快速操作 > 自定”中开启一次。
+ 	From scanner…	从扫描仪…
+ 	From template	从模板创建
+ 	From {file}	来自 {file}
+@@ -1367,7 +1363,6 @@
+ 	Geographic	地理坐标
+ 	Geospatial location	地理空间位置
+ 	Geospatial map	地理空间地图
+-	Get help, share feedback and follow development on Discord.	在 Discord 上获取帮助、分享反馈并关注开发动态。
+ 	Go	前往
+ 	Go to a page view	转到页面视图
+ 	Go to page {p}	转到第 {p} 页
+@@ -1395,7 +1390,7 @@
+ 	Hebrew (Windows-1255)	希伯来语 (Windows-1255)
+ 	Hectares	公顷
+ 	Held by the printer	已被打印机保留
+-	Heritage	Heritage
++	Heritage	典雅
+ 	Hidden layers	隐藏图层
+ 	Hidden tools stay available from the menus, the mode tabs and keyboard shortcuts.	隐藏的工具仍可通过菜单、模式标签页和键盘快捷键使用。
+ 	Hide a field	隐藏字段
+@@ -1407,7 +1402,7 @@
+ 	Hide layer	隐藏图层
+ 	Hide menu bar	隐藏菜单栏
+ 	Hide password	隐藏密码
+-	Hide PdfCraft	隐藏 PdfCraft
++	Hide PdfCraft	隐藏 PDF
+ 	Hide template {name}	隐藏模板 {name}
+ 	Hide toolbars	隐藏工具栏
+ 	Hide window controls	隐藏窗口控件
+@@ -1433,7 +1428,7 @@
+ 	Horizontally	水平分布
+ 	How Edit text reads old fonts that don't say which letters they draw. Auto-detect recognises Hebrew fonts laid out for ISO 8859-8 or Windows-1255.	“编辑文本”如何读取未说明所绘字母的旧字体。自动检测可识别按 ISO 8859-8 或 Windows-1255 排列的希伯来语字体。
+ 	HTML web page	HTML 网页
+-	Hungarian OCR requires the desktop app with Tesseract 5 and the hun language model. Restart PdfCraft after installation.	匈牙利语 OCR 需要桌面应用、Tesseract 5 和 hun 语言模型。安装后请重启 PdfCraft。
++	Hungarian OCR requires the desktop app with Tesseract 5 and the hun language model. Restart PdfCraft after installation.	匈牙利语 OCR 需要桌面应用、Tesseract 5 和 hun 语言模型。安装后请重启 PDF。
+ 	I confirm sending this document to this printer	我确认将此文档发送到这台打印机
+ 	I understand that the redacted content is removed for good	我了解被密文标记的内容将被永久删除
+ 	ICC profile: {name}	ICC 配置文件：{name}
+@@ -1540,7 +1535,6 @@
+ 	JavaScript is turned off by your administrator.	JavaScript 已被管理员关闭。
+ 	JavaScript, e.g. getField("total").value	JavaScript，例如 getField("total").value
+ 	JBIG2 (lossless)	JBIG2（无损）
+-	Join the ArtCraft community	加入 ArtCraft 社区
+ 	July	七月
+ 	June	六月
+ 	Keep	保留
+@@ -1571,7 +1565,7 @@
+ 	Larger drawing tools. Use two fingers to move or zoom; use Hand to move with one finger.	更大的绘图工具。使用双指移动或缩放；使用抓手工具进行单指移动。
+ 	Larger pages	放大页面
+ 	Larger text	放大文字
+-	Larger than 512 MiB	Larger than 512 MiB
++	Larger than 512 MiB	大于 512 MiB
+ 	Larger thumbnails	放大缩略图
+ 	Last page	最后一页
+ 	Later in calculation order	在计算顺序中后移
+@@ -1626,14 +1620,14 @@
+ 	List labels and bodies belong in a list item. Fix the list's tags.	列表标签和正文应位于列表项内。请修复列表标记。
+ 	List PKCS #11 token (smart card, HSM) signing identities	列出 PKCS #11 令牌(智能卡、HSM)上的签名身份
+ 	Listing scanners…	正在列出扫描仪…
+-	Listing the folder…	Listing the folder…
++	Listing the folder…	正在列出文件夹…
+ 	Lists	列表
+ 	Load document font	加载文档字体
+ 	Load font…	加载字体…
+ 	Load more sheets, then choose Continue; or choose Finish to keep what was scanned.	请装入更多纸张后选择“继续扫描”，或选择“完成”以保留已扫描的内容。
+ 	Load sheets in the feeder, then choose Try again.	请将纸张装入进纸器，然后选择“重试”。
+-	Load to edit	Load to edit
+-	Loading {name}…	Loading {name}…
++	Load to edit	载入以编辑
++	Loading {name}…	正在加载 {name}…
+ 	Local and private	本地且私有
+ 	Local cross-PDF links require the desktop app	PDF 之间的本地链接需要桌面应用
+ 	Location: 	位置：
+@@ -1657,12 +1651,12 @@
+ 	Low resolution	低分辨率
+ 	Low Resolution (150 dpi)	低分辨率（150 dpi）
+ 	LOW-CONFIDENCE WORDS	低置信度词语
+-	Lowering this forgets the oldest files. At 0 there is no list.	Lowering this forgets the oldest files. At 0 there is no list.
++	Lowering this forgets the oldest files. At 0 there is no list.	调低此值会移除最早的文件记录；设为 0 则不保留列表。
+ 	Magnification	缩放
+ 	Make accessible	设为无障碍
+ 	Make Current Properties Default	将当前属性设为默认
+ 	Make default paper size	设为默认纸张大小
+-	Make PdfCraft your default PDF app?	将 PdfCraft 设为默认 PDF 应用？
++	Make PdfCraft your default PDF app?	将本应用设为默认 PDF 阅读器？
+ 	Make Properties Default	将属性设为默认
+ 	Make properties default	将属性设为默认
+ 	Make scans searchable, then make them smaller.	使扫描件可搜索，然后将其变小。
+@@ -1699,7 +1693,7 @@
+ 	Mask:	掩码：
+ 	Match page at 100%	匹配页面并设为 100%
+ 	Matches what was signed	与所签内容一致
+-	Matches: {matches}. Files with matches: {files}. PDFs read to the end: {searched} of {found}.	Matches: {matches}. Files with matches: {files}. PDFs read to the end: {searched} of {found}.
++	Matches: {matches}. Files with matches: {files}. PDFs read to the end: {searched} of {found}.	匹配项：{matches}。含匹配项的文件：{files}。已读完的 PDF：{searched}/{found}。
+ 	maximum	最大值
+ 	May	五月
+ 	Measure	测量
+@@ -1884,7 +1878,7 @@
+ 	No PDFs, images or text files found in {folder}	在 {folder} 中未找到 PDF、图像或文本文件
+ 	No photo chosen	未选择照片
+ 	No plugins installed	未安装插件
+-	No plugins installed yet. Install a .wasm plug-in to extend PdfCraft.	尚未安装插件。安装 .wasm 插件以扩展 PdfCraft。
++	No plugins installed yet. Install a .wasm plug-in to extend PdfCraft.	尚未安装插件。安装 .wasm 插件以扩展 PDF。
+ 	No plugins installed. A plugin is a single .wasm file; install one above.	未安装插件。插件是单个 .wasm 文件；请在上方安装一个。
+ 	No preview	无预览
+ 	No printers were found. Check that the printer is installed and the print spooler is running, then open Print again.	未找到打印机。请检查打印机是否已安装、打印后台处理程序是否在运行，然后重新打开“打印”。
+@@ -1935,7 +1929,7 @@
+ 	Not present	不存在
+ 	Not rated	未评级
+ 	Not replaced: {why}	未替换：{why}
+-	Not searched: {n}	Not searched: {n}
++	Not searched: {n}	未搜索：{n}
+ 	Note	附注
+ 	Nothing	无
+ 	nothing in the file matches this document	文件中没有与此文档匹配的数据
+@@ -1976,7 +1970,7 @@
+ 	on page {label}	第 {label} 页
+ 	On the web, open or drop an image to convert it	在 Web 端，打开或拖入图像进行转换
+ 	On X11, the touchpad follows the mouse wheel speed.	在 X11 上，触控板使用鼠标滚轮的速度。
+-	One download serves every ArtCraft app: the model lands in a shared folder all of them read.	下载一次即可供所有 ArtCraft 应用使用：模型放在所有应用共同读取的共享文件夹。
++	One download serves every ArtCraft app: the model lands in a shared folder all of them read.	下载一次即可供所有 本套件 应用使用：模型放在所有应用共同读取的共享文件夹。
+ 	One sheet for the whole document	整个文档一个工作表
+ 	One sheet per page	每页一个工作表
+ 	One word or phrase per line	每行一个单词或短语
+@@ -1998,7 +1992,7 @@
+ 	Only the recipients can open the document, each with the private key of their own certificate.	只有收件人可以打开此文档，每人使用自己证书的私钥。
+ 	Opacity:	不透明度:
+ 	Open a document first	请先打开文档
+-	Open a new message without it, and PdfCraft will show {name} in its folder so you can attach it yourself.	请打开一封不带附件的新邮件，PdfCraft 会在文件夹中显示 {name}，以便你自行附加。
++	Open a new message without it, and PdfCraft will show {name} in its folder so you can attach it yourself.	请打开一封不带附件的新邮件，PDF 会在文件夹中显示 {name}，以便你自行附加。
+ 	Open a PDF ({key})	打开 PDF ({key})
+ 	Open a PDF to measure it.	打开 PDF 以进行测量。
+ 	Open a web link	打开网页链接
+@@ -2113,7 +2107,7 @@
+ 	Page {old} → Page {new}	第 {old} 页 → 第 {new} 页
+ 	Page {pages} changed after the background was added, so its own white backdrop stays off. It looks the same on white paper.	第 {pages} 页在添加背景后有改动，因此其自身的白色填充保持关闭。在白纸上看起来一样。
+ 	Page {pages} paints its own white backdrop, which would hide the background. Replace it	第 {pages} 页有自己的白色填充，会遮住背景。替换它
+-	Page {page} holds more content than PdfCraft can read: part of it isn't drawn, and only part of its text can be found or copied.	第 {page} 页的内容超过 PdfCraft 能读取的量：其中一部分没有绘制，文字也只有部分能搜索或复制。
++	Page {page} holds more content than PdfCraft can read: part of it isn't drawn, and only part of its text can be found or copied.	第 {page} 页的内容超过 PDF 能读取的量：其中一部分没有绘制，文字也只有部分能搜索或复制。
+ 	Page {p}	第 {p} 页
+ 	Page {p} of {n}	第 {p} 页，共 {n} 页
+ 	pages	页
+@@ -2125,8 +2119,8 @@
+ 	Pages per sheet:	每张纸页数：
+ 	Pages selected	选定的页面
+ 	Pages that are only pictures of text can't be read aloud or searched. Recognize text (OCR) to add a text layer.	仅为文本图片的页面无法朗读或搜索。请识别文本（OCR）以添加文本层。
+-	Pages that couldn't be read: {n}	Pages that couldn't be read: {n}
+-	Pages that use Type 3 fonts print as images, because Windows can close PdfCraft while printing them. The other pages print as usual.	使用 Type 3 字体的页面将作为图像打印，因为打印这些页面时 Windows 可能会关闭 PdfCraft。其他页面照常打印。
++	Pages that couldn't be read: {n}	无法读取的页数：{n}
++	Pages that use Type 3 fonts print as images, because Windows can close PdfCraft while printing them. The other pages print as usual.	使用 Type 3 字体的页面将作为图像打印，因为打印这些页面时 Windows 可能会关闭 PDF。其他页面照常打印。
+ 	Pages to Print	要打印的页面
+ 	Pages whose text couldn't be read: {n}. A match on them isn't listed.	无法读取文本的页面：{n}。这些页面上的匹配项未列出。
+ 	Pages with links, comments or fields should tab in structure order. The fix sets each page's tab order to Use Document Structure.	包含链接、注释或字段的页面应按结构顺序 Tab。修复操作将每页的 Tab 顺序设为“使用文档结构”。
+@@ -2141,7 +2135,7 @@
+ 	Paper:	纸张：
+ 	Paragraph spacing	段落间距
+ 	Part of	隶属于
+-	Part of this page isn't shown: its content goes past the most PdfCraft draws for one page.	此页面的部分内容未显示：其内容超出了 PdfCraft 为单个页面绘制的上限。
++	Part of this page isn't shown: its content goes past the most PdfCraft draws for one page.	此页面的部分内容未显示：其内容超出了 PDF 为单个页面绘制的上限。
+ 	Passed	通过
+ 	Password & Security	密码与安全性
+ 	Password protection will be applied when you save	保存时将应用密码保护
+@@ -2176,16 +2170,14 @@
+ 	PDF/A and standards advice	PDF/A 与标准建议
+ 	PDF/A…	PDF/A…
+ 	PDF/X…	PDF/X…
+-	PdfCraft didn't shut down normally. These documents had changes that were autosaved:	PdfCraft 未正常关闭。以下文档的更改已自动保存：
+-	PdfCraft is drawing without a graphics processor, so it may be slow. Updating the graphics driver may help.	PdfCraft 正在不使用图形处理器的情况下绘制，因此可能较慢。更新显卡驱动程序可能会有帮助。
+-	PdfCraft is keeping what you were doing. Once the file chooser works, choose Try again.	PdfCraft 正在保留你刚才的操作。文件选择器恢复正常后，请选择“重试”。
+-	PdfCraft looks for the libraries device vendors install. Choose one only if your device isn't found.	PdfCraft 会查找设备厂商安装的库。仅当找不到你的设备时才需要选择。
+-	PdfCraft on GitHub	GitHub 上的 PdfCraft
+-	PdfCraft opens the provider's page, where you sign in with your CPF, PIN and one-time code.	PdfCraft 会打开提供商页面，你在那里用 CPF、PIN 和一次性验证码登录。
+-	PdfCraft web page	PdfCraft 网页
+-	PdfCraft works offline. No telemetry, no account, and no cloud processing unless you add a provider.	PdfCraft 可离线工作。无遥测、无账号，除非您自行添加服务商，否则无云端处理。
+-	PdfCraft {v} is available.	PdfCraft {v} 可用。
+-	PdfCraft's own	PdfCraft 自己的
++	PdfCraft didn't shut down normally. These documents had changes that were autosaved:	PDF 未正常关闭。以下文档的更改已自动保存：
++	PdfCraft is drawing without a graphics processor, so it may be slow. Updating the graphics driver may help.	PDF 正在不使用图形处理器的情况下绘制，因此可能较慢。更新显卡驱动程序可能会有帮助。
++	PdfCraft is keeping what you were doing. Once the file chooser works, choose Try again.	PDF 正在保留你刚才的操作。文件选择器恢复正常后，请选择“重试”。
++	PdfCraft looks for the libraries device vendors install. Choose one only if your device isn't found.	PDF 会查找设备厂商安装的库。仅当找不到你的设备时才需要选择。
++	PdfCraft opens the provider's page, where you sign in with your CPF, PIN and one-time code.	PDF 会打开提供商页面，你在那里用 CPF、PIN 和一次性验证码登录。
++	PdfCraft works offline. No telemetry, no account, and no cloud processing unless you add a provider.	PDF 可离线工作。无遥测、无账号，除非您自行添加服务商，否则无云端处理。
++	PdfCraft {v} is available.	PDF {v} 可用。
++	PdfCraft's own	PDF 自己的
+ 	People may need more time to respond. Check that nothing has a time limit.	人们可能需要更多时间来响应。请检查确认没有时间限制。
+ 	Permissions password	权限密码
+ 	Permitted actions after certifying	认证后允许的操作
+@@ -2216,7 +2208,7 @@
+ 	Pinned {folder} to Home	已将 {folder} 固定到主页
+ 	Pinned {tool} to Home	已将 {tool} 固定到主页
+ 	Pitch:	音调：
+-	Pixels	Pixels
++	Pixels	像素
+ 	PKCS #11 device  ·  	PKCS #11 设备 · 
+ 	PKCS #11 module	PKCS #11 模块
+ 	PKCS #11 modules	PKCS #11 模块
+@@ -2228,7 +2220,7 @@
+ 	Planned for milestone {m} — open to see what it will include	计划于 {m} 里程碑——打开查看将包含的内容
+ 	Planned · {m}	计划中 · {m}
+ 	Plugins	插件
+-	Plugins are sandboxed WebAssembly packages. They survive PdfCraft updates as long as their API version is supported.	插件是沙盒化的 WebAssembly 包。只要其 API 版本受支持，它们就能在 PdfCraft 更新后继续使用。
++	Plugins are sandboxed WebAssembly packages. They survive PdfCraft updates as long as their API version is supported.	插件是沙盒化的 WebAssembly 包。只要其 API 版本受支持，它们就能在 PDF 更新后继续使用。
+ 	Point at the page to read its ink coverage.	将指针移到页面上即可查看油墨覆盖率。
+ 	Points from the page's bottom-left corner.	从页面左下角算起的点数。
+ 	Portable mode is off: {folder} can't be written ({error}). Settings are kept in your user folder instead.	便携模式已关闭：无法写入{folder}（{error}）。设置改为保存在你的用户文件夹中。
+@@ -2314,7 +2306,7 @@
+ 	Query the printer first to see what it supports.	请先查询打印机，了解它支持哪些功能。
+ 	Quirks	特例
+ 	Quit	退出
+-	Quit PdfCraft	退出 PdfCraft
++	Quit PdfCraft	退出 PDF
+ 	Quit {app}	退出 {app}
+ 	Radio	单选按钮
+ 	Radio button	单选按钮
+@@ -2340,7 +2332,7 @@
+ 	Read to end of document	朗读到文档末尾
+ 	Read {n} words on {m} of {t} pages	在 {t} 页中的 {m} 页上读取了 {n} 个词
+ 	Reading colours	阅读配色
+-	Reading file {n} of {total}: {name}	Reading file {n} of {total}: {name}
++	Reading file {n} of {total}: {name}	正在读取第 {n}/{total} 个文件：{name}
+ 	Reading options…	朗读选项…
+ 	Reading page {page}…	正在朗读第 {page} 页…
+ 	Reading Preferences	朗读偏好设置
+@@ -2358,7 +2350,7 @@
+ 	Reasons: {reasons}	原因：{reasons}
+ 	Reassign	重新分配
+ 	Recent colours	最近使用的颜色
+-	Recent files to keep	Recent files to keep
++	Recent files to keep	保留的最近文件数
+ 	Recipients	收件人
+ 	Recognize scanned text automatically	自动识别扫描文本
+ 	Recognize Text	识别文本
+@@ -2479,7 +2471,7 @@
+ 	Renamed to {name}	已重命名为 {name}
+ 	Rendering: hayro (bootstrap) · UI: egui · Icons: Lucide (ISC) · Fonts: Inter, JetBrains Mono, Dancing Script (OFL)	渲染：hayro（初期实现） · 界面：egui · 图标：Lucide（ISC） · 字体：Inter、JetBrains Mono、Dancing Script（OFL）
+ 	Reopen Closed Tab	重新打开已关闭的标签页
+-	Reopen the files that were open when PdfCraft last closed	重新打开上次关闭 PdfCraft 时打开的文件
++	Reopen the files that were open when PdfCraft last closed	重新打开上次关闭 PDF 时打开的文件
+ 	Repair log	修复日志
+ 	Repairs	修复记录
+ 	Repeat on pages	在页面上重复
+@@ -2712,8 +2704,8 @@
+ 	Scroll tabs left	向左滚动选项卡
+ 	Scroll tabs right	向右滚动选项卡
+ 	Scroll the page	滚动页面
+-	Search a folder	Search a folder
+-	Search a folder…	Search a folder…
++	Search a folder	搜索文件夹
++	Search a folder…	搜索文件夹…
+ 	Search comments	搜索注释
+ 	Search complete.	搜索完成。
+ 	Search panel	搜索面板
+@@ -2722,12 +2714,12 @@
+ 	Search tools…	搜索工具…
+ 	Searchable Image	可搜索的图像
+ 	Searchable Image (Exact)	可搜索图像（精确）
+-	Searching a folder needs the desktop app	Searching a folder needs the desktop app
++	Searching a folder needs the desktop app	搜索文件夹需要使用桌面应用
+ 	Searching…	正在搜索…
+ 	Searching… {s} of {p} pages	正在搜索… {s}/{p} 页
+ 	Searching… {s}/{p}	正在搜索… {s}/{p}
+ 	Search…	搜索…
+-	Secured	Secured
++	Secured	受保护
+ 	Security	安全
+ 	Security method	安全方法
+ 	Security properties	安全性属性
+@@ -2834,7 +2826,7 @@
+ 	Shift- or Ctrl/Command-click to select several fields.	按住 Shift 或 Ctrl/Command 单击可选择多个字段。
+ 	Shift-click to select several objects. Drag empty space to select an area.	按住 Shift 单击可选择多个对象。拖动空白区域可框选。
+ 	ships in milestone {m}	将于 {m} 里程碑推出
+-	Shortcut	Shortcut
++	Shortcut	快捷键
+ 	Show a basic title bar for the window buttons instead of the tab strip. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	用简单的标题栏显示窗口按钮，而不是在标签栏中。GNOME 不为应用绘制标题栏，因此此标题栏不会跟随其主题。
+ 	Show a field	显示字段
+ 	Show a notice when a document is secured	文档已加密时显示通知
+@@ -2863,8 +2855,7 @@
+ 	Show Report	显示报告
+ 	Show template {name}	显示模板 {name}
+ 	Show the accessibility report	显示无障碍报告
+-	Show the current page number over the document	Show the current page number over the document
+-	Show the Discord button in the title bar and the community card on Home	在标题栏中显示 Discord 按钮，并在主页显示社区卡片
++	Show the current page number over the document	在文档上方显示当前页码
+ 	Show the formatting toolbar when editing text	编辑文本时显示格式工具栏
+ 	Show the menus in the macOS menu bar	在 macOS 菜单栏中显示菜单
+ 	Show this dialog when the Checker starts	启动检查器时显示此对话框
+@@ -2879,10 +2870,10 @@
+ 	Shrink the page content to make room for the header and footer	缩小页面内容，为页眉和页脚留出空间
+ 	Side by side	并排
+ 	Side panels	侧边面板
+-	Sienna	Sienna
++	Sienna	赭石
+ 	Sign	签名
+ 	Sign & Certify	签名与验证
+-	Sign a sheet of white paper and take a photo of it in bright, even light (use the flash). Choose the photo or drop it here: PdfCraft finds the signature and removes the paper.	在白纸上签名，并在明亮、均匀的光线下拍照（使用闪光灯）。选择照片或将其拖放到此处：PdfCraft 会找到签名并去除纸张背景。
++	Sign a sheet of white paper and take a photo of it in bright, even light (use the flash). Choose the photo or drop it here: PdfCraft finds the signature and removes the paper.	在白纸上签名，并在明亮、均匀的光线下拍照（使用闪光灯）。选择照片或将其拖放到此处：PDF 会找到签名并去除纸张背景。
+ 	Sign Here	签名处
+ 	Sign this field…	签署此字段…
+ 	Sign with a Digital ID	使用数字 ID 签名
+@@ -3007,11 +2998,11 @@
+ 	still checking whether the tesseract program can run; try again in a moment	仍在检查 tesseract 程序能否运行；请稍后重试
+ 	Still printing; the job continues on the printer	仍在打印；作业将在打印机上继续
+ 	Still waiting for your email app…	仍在等待邮件应用…
+-	Stop	Stop
++	Stop	停止
+ 	Stop reading	停止朗读
+-	Stopped at {limit} matches.	Stopped at {limit} matches.
+-	Stopped before the end.	Stopped before the end.
+-	Stopped: too many files took too long to read.	Stopped: too many files took too long to read.
++	Stopped at {limit} matches.	已在达到 {limit} 个匹配项时停止。
++	Stopped before the end.	在完成前已停止。
++	Stopped: too many files took too long to read.	已停止：读取耗时过长的文件过多。
+ 	Store JPEG images as JPEG XL (smaller, can be undone; needs a reader that supports JPEG XL)	将 JPEG 图像存储为 JPEG XL（更小，可撤销；需要支持 JPEG XL 的阅读器）
+ 	Straighten scanned page	校正扫描页面的倾斜
+ 	Straighten skewed scans	校正扫描件倾斜
+@@ -3028,7 +3019,7 @@
+ 	Submit FDF data	提交 FDF 数据
+ 	Submit PDF document	发送 PDF 文档
+ 	Submit XFDF data	提交 XFDF 数据
+-	Subscript	Subscript
++	Subscript	下标
+ 	Suggest edits	建议修改
+ 	Suggestions	建议
+ 	sum (+)	求和 (+)
+@@ -3036,7 +3027,7 @@
+ 	Summarize comments	汇总注释
+ 	Summarize Options	汇总选项
+ 	Summarize with AI	用 AI 摘要
+-	Superscript	Superscript
++	Superscript	上标
+ 	Surfaces	表面
+ 	Swap width and height	交换宽度和高度
+ 	Switch light / dark theme	切换浅色/深色主题
+@@ -3099,7 +3090,7 @@
+ 	Text opacity	文本不透明度
+ 	Text recognition cancelled. {summary}	已取消文字识别。{summary}
+ 	Text recognition is already running	文本识别已在运行
+-	Text recognition isn't installed: its model files are missing. Reinstall PdfCraft, or set PDFCRAFT_MODELS to the folder that holds them.	未安装文本识别：缺少模型文件。请重新安装 PdfCraft，或将 PDFCRAFT_MODELS 设置为包含这些文件的文件夹。
++	Text recognition isn't installed: its model files are missing. Reinstall PdfCraft, or set PDFCRAFT_MODELS to the folder that holds them.	未安装文本识别：缺少模型文件。请重新安装 PDF，或将 PDFCRAFT_MODELS 设置为包含这些文件的文件夹。
+ 	Text rendering	文本渲染
+ 	Text style	文字样式
+ 	Text to find	要查找的文本
+@@ -3135,7 +3126,7 @@
+ 	The desktop portal's file chooser isn't running ({packages}). Check it with systemctl --user status {first}, or log out and back in.	桌面门户的文件选择器未在运行（{packages}）。请使用 systemctl --user status {first} 检查，或注销后重新登录。
+ 	The device's digital ID isn't available any more; start signing again to list it.	设备的数字 ID 已不可用；请重新开始签名以列出它。
+ 	The display datum transformation is approximate.	显示坐标的基准转换为近似值。
+-	The Dock shows it the next time PdfCraft opens.	下次打开 PdfCraft 时，程序坞将显示此图标。
++	The Dock shows it the next time PdfCraft opens.	下次打开 PDF 时，程序坞将显示此图标。
+ 	The document changed while it was being signed, so the signature wasn't saved.	签名期间文档已更改，因此未保存签名。
+ 	The document changed while its margins were measured; nothing was cropped	测量页边距时文档已更改，未进行裁剪
+ 	The document changed while you were editing field properties.	编辑字段属性时文档已更改。
+@@ -3173,8 +3164,8 @@
+ 	The fields this signature locked ({names}) can be changed again.	此签名锁定的字段（{names}）将可以再次更改。
+ 	the font can't draw it	字体无法显示
+ 	The font must include Latin letters and numbers for interface controls.	字体必须包含界面控件需要的拉丁字母和数字。
+-	The fonts PdfCraft writes with can't draw “{c}” ({code}), so it shows as ? in every PDF viewer. The text is saved.	PdfCraft 写入时使用的字体无法显示“{c}”（{code}），因此它在所有 PDF 阅读器中都会显示为 ?。文本已保存。
+-	The form asks to be submitted to {u}; PdfCraft doesn't send form data. Save the document to keep your entries.	该表单请求提交到{u}；PdfCraft 不发送表单数据。请保存文档以保留填写内容。
++	The fonts PdfCraft writes with can't draw “{c}” ({code}), so it shows as ? in every PDF viewer. The text is saved.	PDF 写入时使用的字体无法显示“{c}”（{code}），因此它在所有 PDF 阅读器中都会显示为 ?。文本已保存。
++	The form asks to be submitted to {u}; PdfCraft doesn't send form data. Save the document to keep your entries.	该表单请求提交到{u}；PDF 不发送表单数据。请保存文档以保留填写内容。
+ 	The form asks viewers to make appearances (NeedAppearances)	表单要求阅读器生成外观（NeedAppearances）
+ 	The form's purpose and its fields (names, types, tab order)	表单的用途及其字段（名称、类型、Tab 顺序）
+ 	The fronts already scanned are kept for the reverse-side pass.	已扫描的正面已保留，供扫描背面使用。
+@@ -3184,8 +3175,8 @@
+ 	The image has been copied as a {ext} file	图像已复制为 {ext} 文件
+ 	the image is empty	图像为空
+ 	The job was canceled	作业已取消
+-	The key is in the macOS Keychain, which may ask to allow PdfCraft to use it.	密钥位于 macOS 钥匙串中，系统可能会询问是否允许 PdfCraft 使用它。
+-	The key is in the Windows certificate store, which may ask to allow PdfCraft to use it.	密钥位于 Windows 证书存储中，系统可能会询问是否允许 PdfCraft 使用它。
++	The key is in the macOS Keychain, which may ask to allow PdfCraft to use it.	密钥位于 macOS 钥匙串中，系统可能会询问是否允许 PDF 使用它。
++	The key is in the Windows certificate store, which may ask to allow PdfCraft to use it.	密钥位于 Windows 证书存储中，系统可能会询问是否允许 PDF 使用它。
+ 	The key is on the device, which may ask for its PIN itself.	密钥位于设备上，设备可能会自行要求输入 PIN。
+ 	The key is on the device, which signs once it has its PIN.	密钥位于设备上，提供 PIN 后设备即可签名。
+ 	The key is on {device}, which asks for approval itself (a PIN pad, or an app on your phone).	密钥位于 {device}，由设备自行请求批准（PIN 键盘，或手机上的应用）。
+@@ -3195,7 +3186,7 @@
+ 	The linked PDF opened, but its page destination was out of range.	已打开链接的 PDF，但其页面目标超出范围。
+ 	The measurement list reached its safety limit.	测量列表已达到安全上限。
+ 	The model viewport is too narrow to display.	模型视口太窄，无法显示。
+-	The module's tokens hold no digital ID PdfCraft can sign with.	该模块的令牌中没有 PdfCraft 可用于签名的数字 ID。
++	The module's tokens hold no digital ID PdfCraft can sign with.	该模块的令牌中没有 PDF 可用于签名的数字 ID。
+ 	the name is not a plain file name	名称不是单纯的文件名
+ 	The new file has no signature left and no earlier revision holding it.	新文件中已没有任何签名，也没有保存它的早期修订。
+ 	The newest {n} of {total} PDFs	共 {total} 个 PDF 中最新的 {n} 个
+@@ -3218,7 +3209,7 @@
+ 	The password is only used to read the file; it isn't saved.	密码仅用于读取文件，不会被保存。
+ 	The passwords and the restrictions are removed when you save.	保存时会移除密码和限制。
+ 	The PDF text fonts can't draw “{c}” ({code}). Choose supported text.	PDF 文本字体无法显示“{c}”（{code}）。请选择受支持的文本。
+-	The PIN goes only to the card; PdfCraft doesn't keep it.	PIN 只发送到卡上；PdfCraft 不会保存它。
++	The PIN goes only to the card; PdfCraft doesn't keep it.	PIN 只发送到卡上；PDF 不会保存它。
+ 	The PIN is incorrect.	PIN 不正确。
+ 	The PKCS #11 tokens' digital IDs couldn't be listed: {e}	无法列出 PKCS #11 令牌的数字 ID：{e}
+ 	The preview could not be shown.	无法显示预览。
+@@ -3244,7 +3235,7 @@
+ 	The release is not a published stable update. Try again later.	此版本不是已发布的稳定更新。请稍后重试。
+ 	The replacement file doesn't have that many pages.	替换文件没有那么多页面。
+ 	the request stopped without an answer	请求未获响应就停止了
+-	The rest are left out of this list.	The rest are left out of this list.
++	The rest are left out of this list.	其余项目未在此列表中显示。
+ 	The restrictions apply to recipients without “All permissions”. It's applied when you save.	限制适用于没有“所有权限”的收件人。保存时应用。
+ 	The reverse sides already scanned are kept.	已扫描的背面已保留。
+ 	the rows are too short: make the area taller, or use fewer rows or less row spacing	行太矮：请增加区域高度，或减少行数或行间距
+@@ -3264,7 +3255,7 @@
+ 	The scanner reported a lamp or device error.	扫描仪报告了灯管或设备错误。
+ 	The scanner reported a paper problem (a jam or several sheets fed together).	扫描仪报告了纸张问题（卡纸或多张纸一同送入）。
+ 	The screen's own pixels per inch. Calibrate with a ruler so that Actual size (100%) shows pages at their real size.	屏幕实际的每英寸像素数。用尺子校准后，实际大小 (100%) 会按真实尺寸显示页面。
+-	The search stopped unexpectedly.	The search stopped unexpectedly.
++	The search stopped unexpectedly.	搜索意外停止。
+ 	The searchable copies are written here under the source names	可检索副本以源文件名写入此文件夹
+ 	The selected area has been copied ({w} × {h} pixels)	所选区域已复制（{w} × {h} 像素）
+ 	The selected area is no longer on a page of this document.	所选区域已不在此文档的任何页面上。
+@@ -3296,7 +3287,7 @@
+ 	the tesseract program was not found (install it, or add it to the PATH)	未找到 tesseract 程序（请安装，或将其加入 PATH）
+ 	The tesseract program, run as an external process	tesseract 程序，作为外部进程运行
+ 	The text is the same	文本相同
+-	the text recognition models are not installed (reinstall PdfCraft, or set PDFCRAFT_MODELS to the folder that holds them)	尚未安装文本识别模型（请重新安装 PdfCraft，或将 PDFCRAFT_MODELS 设置为包含这些模型的文件夹）
++	the text recognition models are not installed (reinstall PdfCraft, or set PDFCRAFT_MODELS to the folder that holds them)	尚未安装文本识别模型（请重新安装 PDF，或将 PDFCRAFT_MODELS 设置为包含这些模型的文件夹）
+ 	The text reflows to the reader's screen and font size, in chapters, with the bookmarks as the contents.	文本随读者的屏幕和字号重排，分为章节，书签作为目录。
+ 	The title in the metadata and the document information differ	元数据与文档信息中的标题不一致
+ 	the title must not be empty	标题不能为空
+@@ -3361,7 +3352,7 @@
+ 	This document isn't password-protected	本文档未受密码保护
+ 	This drawing exceeds the snapping limit; only the first paths are used.	此图面超过吸附上限；仅使用最前面的路径。
+ 	This field is locked. Unlock it to change its properties.	此字段已锁定。解锁后可更改其属性。
+-	This field's font can't draw “{c}” ({code}), so PdfCraft shows ? in its place. The value is saved, and other PDF viewers redraw the field from it.	此字段的字体无法显示“{c}”（{code}），PdfCraft 会在该处显示 ?。值已保存，其他 PDF 阅读器会根据该值重新绘制此字段。
++	This field's font can't draw “{c}” ({code}), so PdfCraft shows ? in its place. The value is saved, and other PDF viewers redraw the field from it.	此字段的字体无法显示“{c}”（{code}），PDF 会在该处显示 ?。值已保存，其他 PDF 阅读器会根据该值重新绘制此字段。
+ 	This file can't be used as the logo: it's larger than {max} MB.	此文件不能用作徽标：它大于 {max} MB。
+ 	This file can't be used as the logo: its path isn't valid UTF-8, so it couldn't be saved with the settings.	此文件不能用作徽标：其路径不是有效的 UTF-8，因此无法随设置一起保存。
+ 	This file changed on disk. Reload it to see the new version; your unsaved changes will be lost.	此文件已在磁盘上更改。请重新加载以查看新版本；未保存的更改将会丢失。
+@@ -3369,15 +3360,15 @@
+ 	This file is already as small as it can be made ({size}). No copy was saved.	此文件已经是最小的了（{size}）。未保存副本。
+ 	this file isn't XFDF, FDF, XML or text form data	此文件不是 XFDF、FDF、XML 或文本格式的表单数据
+ 	This file was damaged and has been repaired. Saving keeps the repaired version.	此文件已损坏并已修复。保存将保留修复后的版本。
+-	This folder is too large or too deep to search all of it.	This folder is too large or too deep to search all of it.
++	This folder is too large or too deep to search all of it.	此文件夹过大或目录过深，无法完整搜索。
+ 	This folder isn't available right now. It may have moved, or its drive or cloud sync is offline.	此文件夹当前不可用。它可能已被移动，或其所在驱动器或云同步处于离线状态。
+ 	This font file cannot be used. Choose a readable TTF, OTF or TTC file.	无法使用此字体文件。请选择可读取的 TTF、OTF 或 TTC 文件。
+-	This form also contains XFA data, which PdfCraft doesn't read yet. You can fill its fields, but Acrobat may show the XFA values instead.	此表单还包含 XFA 数据，PdfCraft 暂不读取。您可以填写字段，但 Acrobat 可能显示 XFA 值。
++	This form also contains XFA data, which PdfCraft doesn't read yet. You can fill its fields, but Acrobat may show the XFA values instead.	此表单还包含 XFA 数据，PDF 暂不读取。您可以填写字段，但 Acrobat 可能显示 XFA 值。
+ 	This form's scripts are turned off because one ran too long. Reopen the document to run them again.	此表单的脚本已关闭，因为其中一个脚本运行时间过长。重新打开文档即可再次运行。
+ 	This form's submission format or field selection is not supported yet.	尚不支持此表单的提交格式或字段选择。
+-	This installation is owned by a Debian package. Use your system software manager to update PdfCraft.	此安装由 Debian 软件包管理。请使用系统软件管理器更新 PdfCraft。
+-	This installation is owned by an RPM package. Use your system software manager to update PdfCraft.	此安装由 RPM 软件包管理。请使用系统软件管理器更新 PdfCraft。
+-	This is a dynamic XFA form, which PdfCraft can't display yet. What you see is the file's placeholder page.	这是动态 XFA 表单，PdfCraft 暂无法显示。您看到的是文件的占位页面。
++	This installation is owned by a Debian package. Use your system software manager to update PdfCraft.	此安装由 Debian 软件包管理。请使用系统软件管理器更新 PDF。
++	This installation is owned by an RPM package. Use your system software manager to update PdfCraft.	此安装由 RPM 软件包管理。请使用系统软件管理器更新 PDF。
++	This is a dynamic XFA form, which PdfCraft can't display yet. What you see is the file's placeholder page.	这是动态 XFA 表单，PDF 暂无法显示。您看到的是文件的占位页面。
+ 	This is a one-time download from GitHub. Afterward, form detection works offline. Your PDFs stay on this device.	只需从 GitHub 下载一次。之后可离线检测表单。您的 PDF 始终保留在此设备上。
+ 	This is a picture of a signature, not a digital signature: only the mark on the page goes. The original file is kept as it is.	这是签名的图像，不是数字签名：只会移除页面上的标记。原始文件保持不变。
+ 	This is the first PDF in its folder	这是所在文件夹中的第一个 PDF
+@@ -3385,11 +3376,11 @@
+ 	This is the last try before the token's PIN locks. A wrong PIN here may lock it permanently.	这是令牌 PIN 锁定前的最后一次尝试。此处输入错误的 PIN 可能会使其永久锁定。
+ 	This key is used for “{what}” and can't be changed.	此键用于“{what}”，无法更改。
+ 	This key moves around the interface on its own. Add Ctrl to use it.	此键单独使用时用于在界面中移动。添加 Ctrl 后即可使用。
+-	This large file is being read from disk to save memory, so it can't be edited, filled in or signed yet.	This large file is being read from disk to save memory, so it can't be edited, filled in or signed yet.
++	This large file is being read from disk to save memory, so it can't be edited, filled in or signed yet.	此大文件正直接从磁盘读取以节省内存，暂不可编辑、填写或签名。
+ 	This machine: {ram} GB RAM, {disk} GB free	这台机器：{ram} GB 内存、{disk} GB 可用
+ 	This measurement needs at least {n} points.	此测量至少需要 {n} 个点。
+ 	This page contains objects that cannot be selected together.	此页面包含无法一起选择的对象。
+-	This page couldn't be displayed.\n{e}	无法显示此页面。\n{e}
++	This page couldn't be displayed.\n{e}	无法显示此页。\n{e}
+ 	This page has an opaque background of its own, so the background is blended with its content.	此页面有自己的不透明背景，因此背景会与其内容混合。
+ 	This page has an opaque background of its own, which hides anything behind it. Choose Blend with page content.	此页面有自己的不透明背景，会遮住其后的所有内容。请选择“与页面内容混合”。
+ 	This page has an opaque background of its own, which hides the image behind it.	此页面有自己的不透明背景，会遮住其后的图像。
+@@ -3405,7 +3396,7 @@
+ 	This printer only prints one-sided.	此打印机仅支持单面打印。
+ 	This printer's driver doesn't take two-sided settings from other programs, so its own setting applies. Change it in Properties…	此打印机的驱动程序不接受其他程序的双面打印设置，因此使用其自身设置。更改位置：属性…
+ 	this signature can't be removed on its own	此签名无法单独移除
+-	this signing service can't be used: it needs OAuth sign-in in a browser, which PdfCraft doesn't support yet	无法使用此签名服务：它需要在浏览器中进行 OAuth 登录，而 PdfCraft 尚不支持
++	this signing service can't be used: it needs OAuth sign-in in a browser, which PdfCraft doesn't support yet	无法使用此签名服务：它需要在浏览器中进行 OAuth 登录，而 PDF 尚不支持
+ 	This tab is already first	此标签页已是第一个
+ 	This tab is already last	此标签页已是最后一个
+ 	This token's PIN is locked. Signing will not work until it is unlocked.	此令牌的 PIN 已锁定。解锁前无法进行签名。
+@@ -3421,7 +3412,7 @@
+ 	Timestamps and revocation information need the desktop app. Turn them off in Preferences ▸ Signatures to sign here.	时间戳和吊销信息需要桌面应用。要在此处签名，请在 首选项 → 签名 中将其关闭。
+ 	to	到
+ 	To change locked fields, also set Locked to No.	要更改锁定的字段，还需将“锁定”设为“否”。
+-	To print this large file, load all of it first with Load to edit.	To print this large file, load all of it first with Load to edit.
++	To print this large file, load all of it first with Load to edit.	要打印此大文件，请先点击“载入以编辑”完整加载。
+ 	to {n}	到 {n}
+ 	To:	至：
+ 	Today	今天
+@@ -3434,7 +3425,7 @@
+ 	Too many copies: increase the spacing or the size.	副本过多：请增大间距或大小。
+ 	Too many spot inks to separate: {names}	专色过多，无法分色：{names}
+ 	Too many windows are open	打开的窗口过多
+-	Took too long to read	Took too long to read
++	Took too long to read	读取耗时过长
+ 	Tools panel side	工具面板位置
+ 	Tools shown in All tools	在“所有工具”中显示的工具
+ 	Tooltip	提示
+@@ -3552,7 +3543,7 @@
+ 	Use this size for saved initials	对已保存的姓名首字母使用此尺寸
+ 	Use this size for saved signature	对已保存的签名使用此尺寸
+ 	Use WKT definition	使用 WKT 定义
+-	Use your system software manager to update PdfCraft.	请使用系统软件管理器更新 PdfCraft。
++	Use your system software manager to update PdfCraft.	请使用系统软件管理器更新 PDF。
+ 	Used when a PDF doesn't ask for a layout or zoom. Continuous scrolling never snaps between pages.	PDF 未指定布局或缩放时使用。连续滚动时页面不会逐页吸附。
+ 	Used when opening PDFs. An explicit launch or control mode takes precedence for the session.	用于打开 PDF 时。如果启动参数或控制通道明确指定了模式，则本次会话优先使用该模式。
+ 	User Interface Options	用户界面选项
+@@ -3615,10 +3606,9 @@
+ 	Waiting for the system print dialog…	正在等待系统打印对话框…
+ 	Waiting for your approval in the browser…	正在等待你在浏览器中批准…
+ 	Waiting in the printer's queue	正在打印机队列中等待
+-	Warning	Warning
++	Warning	警告
+ 	watermark	水印
+ 	Weak	弱
+-	Welcome to PdfCraft	欢迎使用 PdfCraft
+ 	What must go, and what the document is	需要遮盖的内容，以及文档的用途
+ 	What takes up the space in this file, by kind of content.	此文件的空间被哪些内容占用，按内容类型列出。
+ 	What word or phrase would you like to search for?	您想搜索哪个词或短语？
+@@ -3662,7 +3652,7 @@
+ 	You choose where the new version is saved. Continue?	由你选择新版本的保存位置。要继续吗？
+ 	You have version {c}. Download the new version from its release page.	当前版本为 {c}。请从其发布页面下载新版本。
+ 	Your changes will be lost if you don't save them.	如果不保存，更改将会丢失。
+-	Your default email app can't take a file from PdfCraft.	默认邮件应用无法从 PdfCraft 接收文件。
++	Your default email app can't take a file from PdfCraft.	默认邮件应用无法从 PDF 接收文件。
+ 	Your email app couldn't log on to your mailbox.	邮件应用无法登录你的邮箱。
+ 	Your email app didn't open a message in time.	邮件应用没有及时打开邮件。
+ 	Your email app didn't open a message. It said: {why}.	邮件应用没有打开邮件。它的回复：{why}。
+@@ -3724,7 +3714,7 @@
+ 	{name} has no action	{name}没有动作
+ 	{name} is read-only	{name}为只读
+ 	{name} is too large for a word list (at most 1 MB).	{name} 太大，无法用作单词列表（最大 1 MB）。
+-	{name} submits the form to {url}; PdfCraft doesn't send form data. Save the document to keep your entries.	{name} 将表单提交到{url}；PdfCraft 不发送表单数据。请保存文档以保留填写内容。
++	{name} submits the form to {url}; PdfCraft doesn't send form data. Save the document to keep your entries.	{name} 将表单提交到{url}；PDF 不发送表单数据。请保存文档以保留填写内容。
+ 	{name} — unsaved changes	{name} — 有未保存的更改
+ 	{name}, {date} and {time} become your name, the date and the time.	{name}、{date} 和 {time} 会变成你的姓名、日期和时间。
+ 	{name}: choosing images arrives on the web with file pickers for images	{name}：在 Web 端选择图像将使用图像文件选择器
+@@ -3753,7 +3743,7 @@
+ 	{n} of {m} pages were scanned.	已扫描 {n} / {m} 页。
+ 	{n} pages	{n} 页
+ 	{n} pages could not be searched; results are incomplete.	无法搜索 {n} 页；结果不完整。
+-	{n} pages hold more content than PdfCraft can read, page {page} first: parts of them aren't drawn, and only part of their text can be found or copied.	有 {n} 页的内容超过 PdfCraft 能读取的量（最先是第 {page} 页）：其中部分没有绘制，文字也只有部分能搜索或复制。
++	{n} pages hold more content than PdfCraft can read, page {page} first: parts of them aren't drawn, and only part of their text can be found or copied.	有 {n} 页的内容超过 PDF 能读取的量（最先是第 {page} 页）：其中部分没有绘制，文字也只有部分能搜索或复制。
+ 	{n} pages scanned	已扫描 {n} 页
+ 	{n} pages selected	已选择 {n} 页
+ 	{n} pages selected.	已选择 {n} 页。
+@@ -3765,7 +3755,7 @@
+ 	{n} word(s) or phrase(s)	{n} 个单词或短语
+ 	{n} word(s) to review	{n} 个词待校对
+ 	{n} {kind}	{n} {kind}
+-	{program} can't take a file from PdfCraft.	{program} 无法从 PdfCraft 接收文件。
++	{program} can't take a file from PdfCraft.	{program} 无法从 PDF 接收文件。
+ 	{rule} - {status}	{rule} - {status}
+ 	{signers} signers; details of the first are shown	共 {signers} 个签名者；显示第一个的详细信息
+ 	{s} action	{s}动作
+@@ -3790,4 +3780,1096 @@
+ 	−LOC	删除行
+ 	This document's script is asking	此文档的脚本正在询问
+ 	Document: {name}	文档：{name}
+-	This request comes from the document, not PdfCraft. Only enter a password if you trust this document.	此请求来自文档，而非 PdfCraft。仅在您信任此文档时才输入密码。
++	This request comes from the document, not PdfCraft. Only enter a password if you trust this document.	此请求来自文档，而非 PDF。仅在您信任此文档时才输入密码。
++	 ({n} left as they are)	（{n} 个保持不变）
++	 on page {label}	（第 {label} 页）
++	(page {p})	（第 {p} 页）
++	(searching… {s} of {p} pages)	（搜索中… 第 {s}/{p} 页）
++	({n} at {dpi} dpi, the largest size they can be drawn at)	（{n} 页为 {dpi} dpi，已达最大可绘制尺寸）
++	({s} not exported: {first})	（{s} 项未导出：{first}）
++	, Expires:	，到期时间：
++	1 line	1 行
++	; 1 image downsampled	；已降采样 1 张图像
++	; 1 signed file kept its images	；1 个已签名文件保留了原图像
++	; converted to {level}, but not everything complies yet ({first}); see Apply PDF standards ▸ Save as PDF/A	；已转换为 {level}，但尚有部分不合规（{first}）；参见“应用 PDF 标准 ▸ 另存为 PDF/A”
++	; not PDF/A yet: {list} (open them in Apply PDF standards ▸ Save as PDF/A)	；尚未符合 PDF/A：{list}（请在“应用 PDF 标准 ▸ 另存为 PDF/A”中打开）
++	; not saved as {level}: {why}	；未另存为 {level}：{why}
++	; saved as {level}	；已另存为 {level}
++	; the document is signed, so its images were left as they are	；文档已签名，因此保留原图像不变
++	; {n} images downsampled	；已降采样 {n} 张图像
++	; {n} saved as PDF/A	；{n} 个已另存为 PDF/A
++	; {n} signed files kept their images	；{n} 个已签名文件保留了原图像
++	A bitmap image is drawn at {} ppi	位图图像绘制分辨率为 {} ppi
++	A button	按钮
++	A CMap maps a character code to a CID above 65535	CMap 将字符代码映射到了大于 65535 的 CID
++	A colour image is drawn at {} ppi	彩色图像绘制分辨率为 {} ppi
++	A colour operator's operands don't match its colour space	颜色运算符的操作数与色彩空间不匹配
++	A colour space is nested too deeply for the spaces under it to be checked	色彩空间嵌套过深，无法检查下层空间
++	A colour space is nested too deeply to convert	色彩空间嵌套过深，无法转换
++	A colour space's ICC profile can't be used to convert its colour	无法使用该色彩空间的 ICC 配置文件转换颜色
++	A content stream can't be read, so its colour can't be converted	无法读取内容流，因此无法转换其颜色
++	A content stream is drawn with different resources in different places, so its colour can't be converted	内容流在不同位置使用了不同资源，因此无法转换其颜色
++	A font isn't embedded	有字体未嵌入
++	A form field has text that can't be kept yet.	表单字段包含暂无法保留的文本。
++	A form XObject is a transparency group	表单 XObject 为透明组
++	A form XObject refers to a page of another file (reference XObject)	表单 XObject 引用了其他文件的页面（引用 XObject）
++	A form XObject with marked content (MCIDs) is drawn {n} times	包含标记内容（MCID）的表单 XObject 被绘制了 {n} 次
++	A graphics state has a halftone phase (HTP)	图形状态包含半色调相位（HTP）
++	A graphics state has a rendering intent that isn't a name	图形状态的渲染意图不是名称对象
++	A graphics state has a transfer function (TR)	图形状态包含传递函数（TR）
++	A graphics state has a transfer function (TR2) other than Default	图形状态包含非 Default 的传递函数（TR2）
++	A graphics state has the rendering intent {}, which isn't a standard one	图形状态使用了非标准渲染意图 {}
++	A graphics state sets an opacity below 1	图形状态设置了小于 1 的不透明度
++	A graphics state uses a soft mask	图形状态使用了软蒙版
++	A graphics state uses the blend mode {}, which ISO 32000-1 doesn't define	图形状态使用了 ISO 32000-1 未定义的混合模式 {}
++	A graphics state uses the {} blend mode	图形状态使用了 {} 混合模式
++	A gray image is drawn at {} ppi	灰度图像绘制分辨率为 {} ppi
++	A halftone has a HalftoneName	半色调包含 HalftoneName
++	A halftone has a transfer function, which only a non-primary colorant's halftone may have	半色调包含传递函数，仅非原色色料的半色调允许包含
++	A halftone has type {}: only types 1 and 5 are allowed	半色调类型为 {}，仅允许类型 1 和 5
++	A halftone's HalftoneType is missing or isn't an integer	半色调缺少 HalftoneType 或其值不是整数
++	a header cell with no Scope, in a table that doesn't use Headers	未使用 Headers 的表格中存在缺少 Scope 的表头单元格
++	A JPEG picture in CMYK can't be converted yet	暂不支持转换 CMYK 色彩的 JPEG 图像
++	A line has width 0, the thinnest the printer can draw	存在线宽为 0 的线条（打印机可绘制的最细线宽）
++	A line is {} pt wide	线条宽度为 {} pt
++	A link	链接
++	A mesh shading's colours change too sharply between its corners to convert to CMYK exactly	网格渐变各角颜色变化过剧，无法精确转换为 CMYK
++	A name is longer than 127 bytes	名称长度超过 127 字节
++	A pattern over RGB or device-independent colour can't be converted to CMYK yet	暂不支持将基于 RGB 或设备无关色彩的图案转换为 CMYK
++	A picture with a colour-key mask can't be converted to CMYK yet	暂不支持将带色键蒙版的图像转换为 CMYK
++	A picture with a decode array or a colour-key mask can't be converted to CMYK yet	暂不支持将带解码数组或色键蒙版的图像转换为 CMYK
++	A picture with other than 8 bits per component can't be converted to CMYK yet	暂不支持将非 8 位每通道的图像转换为 CMYK
++	A picture's data can't be read, so it can't be converted to CMYK	无法读取图像数据，因此无法转换为 CMYK
++	A PrinterMark annotation overlaps the TrimBox or ArtBox	印刷标记注释与裁切框或图稿框重叠
++	A real number is outside ±3.403 × 10³⁸, or nonzero but within ±1.175 × 10⁻³⁸	实数超出 ±3.403 × 10³⁸ 范围，或非零值落入 ±1.175 × 10⁻³⁸ 内
++	A script	脚本
++	A script edited here can be at most 256 KiB long; that change wasn't made.	此处编辑的脚本最长为 256 KiB；该更改未应用。
++	a second {} in its table	表格中出现了第二个 {}
++	A shading in RGB or device-independent colour can't be converted to CMYK yet	暂不支持将 RGB 或设备无关色彩的渐变转换为 CMYK
++	A shading uses {} colour	渐变使用了 {} 色彩
++	A shading's colour function can't be read or evaluated	无法读取或计算渐变的颜色函数
++	A shading's colour function can't be resampled into CMYK exactly	无法将渐变的颜色函数精确重采样为 CMYK
++	A shading's data can't be read, so it can't be converted to CMYK	无法读取渐变数据，因此无法转换为 CMYK
++	A signature is still waiting for its approval.	签名仍在等待确认。
++	A stream uses JBIG2 compression	流使用了 JBIG2 压缩
++	A string is longer than 32767 bytes	字符串长度超过 32767 字节
++	a table has 1 to {max} columns	表格列数应在 1 到 {max} 之间
++	a table has 1 to {max} rows	表格行数应在 1 到 {max} 之间
++	A {} action isn't allowed	不允许使用 {} 操作
++	A {} annotation has additional actions	{} 注释包含附加操作
++	A {} annotation has no appearance stream	{} 注释缺少外观流
++	A {} annotation isn't set to print, or is hidden	{} 注释未设为可打印或已被隐藏
++	A {} annotation lies inside the trim	{} 注释位于裁切范围内
++	A {} annotation lies within the BleedBox	{} 注释位于出血框内
++	A {} colour space's parameters can't be read	无法读取 {} 色彩空间的参数
++	About PDF	关于 PDF
++	Accept or reject the OCR review before closing this document	关闭此文档前请先接受或拒绝文本识别校对结果
++	Accept or reject the OCR review of the other document before running OCR here	在此运行文本识别前，请先接受或拒绝另一文档的识别校对结果
++	Accessibility Checker rules	无障碍检查器规则
++	Accessibility Report	无障碍报告
++	Accessibility results	无障碍检查结果
++	Action	操作
++	Action name	操作名称
++	Add 3D model	添加 3D 模型
++	Add tab to group	将标签页添加到分组
++	Add tab to new group	将标签页添加到新分组
++	Add Tools to Hotbar	将工具添加到快捷栏
++	Add tools to hotbar	添加工具到快捷栏
++	Add {what}	添加{what}
++	Added text frame	已添加文本框
++	Added {n} to your trusted certificates.	已将 {n} 个证书添加到受信任证书。
++	Adds invisible text over each word and reduces scan images above the Downsample to resolution to it, for a smaller file	在每个词上方添加不可见文字层，并将高于“降采样至”分辨率的扫描图像降至该分辨率以减小文件体积
++	Adobe Acrobat Standard	Adobe Acrobat 标准
++	Align fields	对齐字段
++	Already trusted	已信任
++	alternate text hides an annotation inside it	替代文本遮蔽了其中的注释
++	alternate text on an element with no page content	无页面内容的元素上设置了替代文本
++	An image has a soft mask	图像包含软蒙版
++	An image or form has OPI information	图像或表单包含 OPI 信息
++	An image uses {} colour	图像使用了 {} 色彩
++	An indexed colour space's table is too short to convert	索引色彩空间的颜色表过短，无法转换
++	An inline image uses {} colour	内联图像使用了 {} 色彩
++	An integer is outside the 32-bit range	整数超出 32 位范围
++	An object has additional actions (/AA)	对象包含附加操作（/AA）
++	An optional content configuration has an AS entry	可选内容配置包含 AS 项
++	Annotations inside the trim	裁切范围内的注释
++	Another link request is awaiting your permission. Respond to it, then try opening the document again.	另一个链接请求正在等待您的确认。请先处理该请求，再尝试打开文档。
++	Answer	确认
++	Apply preflight fixups	应用印前修正
++	Approve the signature on the device (for mSzafir: in CloudSigner's window and the mSzafir app)…	请在设备上批准签名（如使用 mSzafir，请在 CloudSigner 窗口及 mSzafir 应用中确认）…
++	Are you Sure you want to delete these {n} pages?	确定要删除这 {n} 页吗？
++	Are you Sure you want to delete this page?	确定要删除此页吗？
++	Area…	区域…
++	At most (MB)	最大体积（MB）
++	Auto Detect	自动检测
++	Automatic text direction	自动文本方向
++	Background color & tint settings	背景色与色调设置
++	Background image	背景图像
++	Background opacity:	背景不透明度：
++	Background removal	去除背景
++	Based on the open-source project PdfCraft, MIT or Apache-2.0	基于开源项目 PdfCraft，采用 MIT 或 Apache-2.0 许可
++	Basic constraints	基本约束
++	Bitmap images	位图图像
++	Black and white (binarize)	黑白（二值化）
++	Bleed	出血
++	bold	粗体
++	Bold is determined by the selected document font	粗体由所选文档字体决定
++	Bookmark	书签
++	Bookmarks nested too deep to list could not be copied, so nothing was cut.	书签嵌套过深，无法列出或复制，未执行剪切。
++	Bookmarks nested too deep to list were left out of the copy.	嵌套过深的书签已从复制内容中略过。
++	Bottom margin	下边距
++	Bottom-left	左下角
++	Built-in	内置
++	By name at time, date	按姓名、时间与日期
++	Calculating…	正在计算…
++	Calculation	计算
++	Calculation order links	计算顺序关联
++	Camera image	拍摄图像
++	Cancel re-read	取消重新识别
++	Card size	卡片大小
++	Category	类别
++	Centimetres	厘米
++	Certificate authority	证书颁发机构
++	Certificate chain	证书链
++	Certificate details	证书详情
++	Certificate Signing	证书签名
++	Certificates in {file}	{file} 中的证书
++	Change Author	更改作者
++	Change document properties	更改文档属性
++	Change Keywords	更改关键字
++	Change Subject	更改主题
++	Change Title	更改标题
++	Checking for a newer version…	正在检查新版本…
++	Checking Options ({on} of {all} in all categories)	检查选项（所有类别中共启用 {on}/{all} 项）
++	Checks a file for CMYK printing: fonts, colour, image resolution, hairlines, transparency, page boxes, encryption, JavaScript, annotations, Trapped and the PDF version	检查文件是否满足 CMYK 印刷要求：字体、色彩、图像分辨率、细线、透明度、页面框、加密、JavaScript、注释、陷印与 PDF 版本
++	Checks not run	未运行的检查
++	Checks passed	已通过检查
++	Choices	选项
++	Choose a digital ID.	请选择一个数字 ID。
++	Choose a file…	选择文件…
++	Choose a folder…	选择文件夹…
++	Choose a photo	选择照片
++	Choose background image…	选择背景图像…
++	Clause	条款
++	Cleaned up the scan on {n} page.	已清理 {n} 页的扫描图像。
++	Cleaned up the scans on {n} pages.	已清理 {n} 页的扫描图像。
++	Cleaning up scans	正在清理扫描图像
++	Cleans up the scanned pictures in place: recognized text, comments and links on the pages stay as they are.	就地清理扫描图像：页面上已识别的文字、注释和链接保持不变。
++	Clear guides	清除参考线
++	Click Continue to enter token PIN and sign.	点击“继续”输入令牌 PIN 并签名。
++	Close group	关闭分组
++	Close menu	关闭菜单
++	CMYK colour needs a CMYK printing condition	CMYK 色彩需要 CMYK 印刷条件
++	Code set	编码集
++	Colour images	彩色图像
++	Colour the profile doesn't allow	配置文件不允许的色彩
++	Comb characters:	等宽格字符数：
++	Combine engines	组合引擎
++	Comment and review	注释与审阅
++	Comment under the pointer	指针处的注释
++	comments	注释
++	Comments of this kind have no tool to set defaults for	此类注释没有可设置默认值的工具
++	Commercial print (CMYK)	商业印刷（CMYK）
++	Content not read to the end on pages: {pages}	以下页面的内容未能读完：{pages}
++	Content uses DeviceRGB colour: PDF/X-1a allows only CMYK, gray and spot colour	内容使用了 DeviceRGB 色彩：PDF/X-1a 仅允许 CMYK、灰度和专色
++	Content uses {} colour	内容使用了 {} 色彩
++	Content uses {} colour, which doesn't match the output intent's colour space	内容使用了 {} 色彩，与输出意图的色彩空间不匹配
++	Converted from an EPUB book.	由 EPUB 电子书转换。
++	Converting colour to CMYK needs the printing condition's ICC profile: choose a profile file	将颜色转换为 CMYK 需要印刷条件的 ICC 配置文件：请选择配置文件
++	Converts the result to PDF/A-2b for archiving and says what still keeps it from complying	将结果转换为 PDF/A-2b 以便归档，并列出仍不合规的项目
++	Copied to clipboard	已复制到剪贴板
++	Copied!	已复制！
++	Copy example	复制示例
++	Copy to clipboard	复制到剪贴板
++	Corrected text	更正后的文本
++	Couldn't check for updates: {e}	无法检查更新：{e}
++	Couldn't enhance the scanned pages	无法增强扫描页面
++	Couldn't import the certificates: {e}	无法导入证书：{e}
++	Couldn't insert from clipboard: {e}	无法从剪贴板插入：{e}
++	Couldn't open {name}: {reason}	无法打开 {name}：{reason}
++	Couldn't show the file picker. Please try again.	无法显示文件选择器，请重试。
++	Couldn't show the file picker: {e}	无法显示文件选择器：{e}
++	Create folder	新建文件夹
++	Create links	创建链接
++	Create PDF from Images	从图像创建 PDF
++	Creator	创建程序
++	Creep:	爬移量：
++	CRL Signing	CRL 签名
++	Crop image	裁剪图像
++	Cursor Coordinates	光标坐标
++	Custom calculation script:	自定义计算脚本：
++	Custom Color	自定义颜色
++	Custom properties	自定义属性
++	Custom scale	自定义比例
++	Custom stamp	自定义图章
++	Custom stamps	自定义图章
++	Custom text	自定义文本
++	Custom zoom (%)	自定义缩放（%）
++	Cut and stack needs Two-sided: Off. Print single-sided sheets.	裁切堆叠需要关闭双面打印，请单面打印。
++	Dark Grey	深灰
++	Data Encipherment	数据加密
++	date	日期
++	Date: {date}	日期：{date}
++	Decipher Only	仅解密
++	Decorative border	装饰边框
++	Delete graphic	删除图形
++	Delete guide	删除参考线
++	Delete line	删除行
++	Delete lines	删除多行
++	Delete page?	删除此页？
++	Delete {n} field	删除 {n} 个字段
++	Delete {n} fields	删除 {n} 个字段
++	Despeckle	去斑点
++	Detailed Report	详细报告
++	Details:	详情：
++	Detecting paper…	正在检测纸张…
++	Device-independent colour is used, so the output intent needs an embedded profile	使用了设备无关色彩，因此输出意图需要嵌入配置文件
++	DeviceCMYK is used, but the PDF/A output intent isn't a CMYK profile	使用了 DeviceCMYK，但 PDF/A 输出意图不是 CMYK 配置文件
++	DeviceRGB is used, but the PDF/A output intent isn't an RGB profile	使用了 DeviceRGB，但 PDF/A 输出意图不是 RGB 配置文件
++	Differences	差异
++	Digital IDs	数字 ID
++	Digital Signature	数字签名
++	DisplayDocTitle isn't true: the window shows the file name	DisplayDocTitle 未设为 true：窗口将显示文件名
++	distinguished_name	可分辨名称
++	Distribute fields	分布字段
++	Dock navigation rail on Left	将导航栏停靠在左侧
++	Dock navigation rail on Right	将导航栏停靠在右侧
++	Document properties (⌘D)	文档属性（⌘D）
++	document security store	文档安全存储（DSS）
++	document structure	文档结构
++	Document view	文档视图
++	Downloaded measurements.	已下载测量结果。
++	Downloaded {n} PDF	已下载 {n} 个 PDF
++	Downloaded {n} PDFs	已下载 {n} 个 PDF
++	Downsample images	降采样图像
++	DPI	DPI
++	Drag a guide out of a ruler onto a page; hold Shift as you drop it to put it on every page. Drag it back onto a ruler to remove it, or right-click it for its colour, thickness and label. Guides and the grid are never saved in the PDF.	从标尺拖出参考线到页面上；放下时按住 Shift 可应用到所有页面。拖回标尺即可移除，右键可设置颜色、粗细和标签。参考线与网格不会保存到 PDF 中。
++	Drag a guide to move it. Drag it back onto a ruler, or off the page, to remove it.	拖动参考线即可移动；拖回标尺或拖出页面即可移除。
++	Drag a rectangle around the area to print	在要打印的区域周围拖出一个矩形
++	Drag from a ruler onto a page to place a guide: from the top ruler for a horizontal one, from the left ruler for a vertical one. Hold Shift as you drop it to put it on every page.	从标尺拖到页面上以放置参考线：从顶部标尺拖出水平线，从左侧标尺拖出垂直线。放下时按住 Shift 可应用到所有页面。
++	Drag hotbar	拖动快捷栏
++	Drop to add the files	松开以添加文件
++	Drop to open the files	松开以打开文件
++	Duplicate tab	复制标签页
++	Each set is a text file in	每组参考线都是一个文本文件，位于
++	Each set is a text file in the guide-set folder (Preferences ▸ Units and guides ▸ Open folder). Edit it in any text editor, send it to others, or drop theirs into the folder, then click Reload. Distances are measured from the edge you name, so a set fits other page sizes.	每组参考线都是参考线组文件夹（偏好设置 ▸ 单位与参考线 ▸ 打开文件夹）中的文本文件。可用任意文本编辑器编辑或分享给他人，将他人的文件放入后点击“重新加载”即可。距离按指定边缘计量，可适配不同页面尺寸。
++	Edge shadow removal	去除边缘阴影
++	Edit attachment description	编辑附件说明
++	Edit description	编辑说明
++	Edit in document	在文档中编辑
++	Edit toolbar	编辑工具栏
++	Embedded file "{}": its file specification lacks F or UF	嵌入文件“{}”的文件规范缺少 F 或 UF
++	Encipher Only	仅加密
++	End entity	终端实体
++	Engine	引擎
++	Enhance	增强
++	Enhance Scanned File	增强扫描文件
++	Enhance scanned file…	增强扫描文件…
++	Enhancing scans… image {d} of {t}	正在增强扫描… 第 {d}/{t} 张图像
++	Enhancing the scanned pages was cancelled	已取消增强扫描页面
++	Enter a name.	请输入名称。
++	Enter a page number	请输入页码
++	Enter a URL	请输入网址
++	Enter the field names	请输入字段名称
++	Enter token PIN	输入令牌 PIN
++	Enter valid page numbers	请输入有效页码
++	Esc leaves full screen	按 Esc 退出全屏
++	Evens out the paper so a grey or yellowed background turns white, and darkens faint strokes. 0 is off.	均匀化纸张底色，使发灰或泛黄的背景变白，并加深较淡的笔画。设为 0 表示关闭。
++	Every line set in the style chosen for a level becomes a bookmark of that level, under a new first bookmark.	符合所选层级样式的每一行都会成为该层级的书签，归于新的首级书签下。
++	Example set file	参考线组示例文件
++	Exporting	正在导出
++	Extend the docked toolbar along the entire side. Choose a side above to enable.	将停靠的工具栏延伸至整侧边缘。请在上方选择一侧以启用。
++	Extend to page margin	延伸至页边距
++	Eye strain background: {mode} (click to cycle, right-click for tint settings)	护眼背景：{mode}（点击切换，右键调整色调）
++	Field "{}" on page {p} has no description (tooltip)	第 {p} 页的字段“{}”缺少说明（工具提示）
++	Field "{}" on page {p} has no description (TU), and its tag no alternate text	第 {p} 页的字段“{}”缺少说明（TU），且其标签没有替代文本
++	Field "{}" on page {p}: its description has no language (Lang)	第 {p} 页的字段“{}”：其说明未指定语言（Lang）
++	Field names with + - * / and parentheses; put \\\\ before spaces in names.	使用字段名、+ - * / 和括号；字段名中的空格前请加 \\\\。
++	Figure	图表
++	File attachment annotation on page {p}: its file specification lacks F or UF	第 {p} 页的文件附件注释：其文件规范缺少 F 或 UF
++	Filename	文件名
++	Files are combined in this order. Leave Pages empty to take every page.	文件将按此顺序合并。留空“页面”即包含全部页面。
++	Files you open in PDF appear here	在 PDF 中打开的文件会显示在这里
++	Files you open in PdfCraft appear here	在 PDF 中打开的文件会显示在这里
++	Filters	筛选器
++	Finish composing text before applying this action.	请先完成当前文本输入，再执行此操作。
++	Finish the save in progress before starting another.	请等待当前保存完成后再开始新的保存。
++	Fit text on one line	将文本适配到单行
++	Fixed 1 hairline on 1 page	已修复 1 页上的 1 条细线
++	Fixed {n} hairlines on 1 page	已修复 1 页上的 {n} 条细线
++	Fixup: {fixup}	修正：{fixup}
++	Flags	标志
++	Flatten curved page	展平弯曲页面
++	Flatten Fill & Sign	拼合填写与签名
++	Float	浮动
++	Float (drag anywhere)	浮动（可任意拖动）
++	Font (unnamed) on page {p} doesn't map its characters to Unicode	第 {p} 页的未命名字体未将字符映射到 Unicode
++	Font (unnamed) on page {p} isn't embedded	第 {p} 页的未命名字体未嵌入
++	Font type	字体类型
++	Font {} on page {p} doesn't map its characters to Unicode	第 {p} 页的字体 {} 未将字符映射到 Unicode
++	Font {} on page {p} draws a glyph its font program lacks (code {code})	第 {p} 页的字体 {} 绘制了字体程序中缺失的字形（编码 {code}）
++	Font {} on page {p} draws the .notdef glyph (code {code})	第 {p} 页的字体 {} 绘制了 .notdef 字形（编码 {code}）
++	Font {} on page {p} has Differences, but its program has no Unicode (3,1) cmap	第 {p} 页的字体 {} 包含 Differences，但字体程序缺少 Unicode (3,1) cmap
++	Font {} on page {p} has no CIDToGIDMap	第 {p} 页的字体 {} 缺少 CIDToGIDMap
++	Font {} on page {p} has no CMap (Encoding)	第 {p} 页的字体 {} 缺少 CMap（编码）
++	Font {} on page {p} has no ToUnicode map, and no exception lets it go without one	第 {p} 页的字体 {} 缺少 ToUnicode 映射，且不符合豁免条件
++	Font {} on page {p} is a non-symbolic TrueType font with no Encoding	第 {p} 页的字体 {} 是无 Encoding 的非符号 TrueType 字体
++	Font {} on page {p} is a symbolic TrueType font with an Encoding entry	第 {p} 页的字体 {} 是带 Encoding 项的符号 TrueType 字体
++	Font {} on page {p} isn't embedded	第 {p} 页的字体 {} 未嵌入
++	Font {} on page {p}: code {code} in a formula can't be mapped to Unicode	第 {p} 页的字体 {}：公式中的编码 {code} 无法映射到 Unicode
++	Font {} on page {p}: code {code} is {w} wide in the font dictionary but {fw} in the font program	第 {p} 页的字体 {}：编码 {code} 在字体字典中宽 {w}，在字体程序中宽 {fw}
++	Font {} on page {p}: its CharSet leaves out glyph {glyph}, which the font program has	第 {p} 页的字体 {}：其 CharSet 遗漏了字体程序包含的字形 {glyph}
++	Font {} on page {p}: its CharSet lists glyph {glyph}, which the font program lacks	第 {p} 页的字体 {}：其 CharSet 列出了字体程序缺失的字形 {glyph}
++	Font {} on page {p}: its CIDFont's Supplement is higher than its CMap's	第 {p} 页的字体 {}：其 CIDFont 的 Supplement 高于 CMap
++	Font {} on page {p}: its CIDSet leaves out CID {cid}, which the font program has	第 {p} 页的字体 {}：其 CIDSet 遗漏了字体程序包含的 CID {cid}
++	Font {} on page {p}: its CIDSet lists CID {cid}, which the font program lacks	第 {p} 页的字体 {}：其 CIDSet 列出了字体程序缺失的 CID {cid}
++	Font {} on page {p}: its CIDToGIDMap is neither a stream nor Identity	第 {p} 页的字体 {}：其 CIDToGIDMap 既不是流也不是 Identity
++	Font {} on page {p}: its CMap and CIDFont name different orderings (CIDSystemInfo Ordering)	第 {p} 页的字体 {}：其 CMap 与 CIDFont 的 Ordering（CIDSystemInfo）不一致
++	Font {} on page {p}: its CMap and CIDFont name different registries (CIDSystemInfo Registry)	第 {p} 页的字体 {}：其 CMap 与 CIDFont 的 Registry（CIDSystemInfo）不一致
++	Font {} on page {p}: its CMap uses an embedded CMap, not a predefined one	第 {p} 页的字体 {}：其 CMap 使用了嵌入 CMap 而非预定义 CMap
++	Font {} on page {p}: its CMap uses CMap {cmap}, which isn't predefined	第 {p} 页的字体 {}：其 CMap 使用了非预定义的 CMap {cmap}
++	Font {} on page {p}: its CMap {cmap} is neither predefined nor embedded	第 {p} 页的字体 {}：其 CMap {cmap} 既非预定义也未嵌入
++	Font {} on page {p}: its CMap's WMode differs from the one in the CMap stream	第 {p} 页的字体 {}：其 CMap 的 WMode 与 CMap 流中的不一致
++	Font {} on page {p}: its Differences name glyph {glyph}, which isn't in the Adobe Glyph List	第 {p} 页的字体 {}：其 Differences 指定了不在 Adobe 字形表中的字形 {glyph}
++	Font {} on page {p}: its Encoding dictionary has no BaseEncoding	第 {p} 页的字体 {}：其 Encoding 字典缺少 BaseEncoding
++	Font {} on page {p}: its encoding {enc} is neither MacRomanEncoding nor WinAnsiEncoding	第 {p} 页的字体 {}：其编码 {enc} 既非 MacRomanEncoding 也非 WinAnsiEncoding
++	Font {} on page {p}: its ToUnicode map maps code {code} to U+0000	第 {p} 页的字体 {}：其 ToUnicode 将编码 {code} 映射到了 U+0000
++	Font {} on page {p}: its ToUnicode map maps code {code} to {u}	第 {p} 页的字体 {}：其 ToUnicode 将编码 {code} 映射到了 {u}
++	Font {} on page {p}: its TrueType program has no cmap	第 {p} 页的字体 {}：其 TrueType 程序缺少 cmap
++	Font {} on page {p}: its TrueType program has no Unicode (3,1) or Mac Roman (1,0) cmap	第 {p} 页的字体 {}：其 TrueType 程序缺少 Unicode (3,1) 或 Mac Roman (1,0) cmap
++	Font {} on page {p}: its TrueType program has several cmaps but no Symbol (3,0) one	第 {p} 页的字体 {}：其 TrueType 程序有多个 cmap 但缺少 Symbol (3,0)
++	Font {} on page {p}: no Unicode or Mac Roman cmap of its program finds glyph {glyph} (code {code})	第 {p} 页的字体 {}：其程序的 Unicode 或 Mac Roman cmap 均未找到字形 {glyph}（编码 {code}）
++	Fonts not embedded	未嵌入的字体
++	For scripts and AI agents	用于脚本和 AI 代理
++	For the rulers, the grid, page sizes and margins. Clicking the corner between the rulers steps to the next unit.	用于标尺、网格、页面尺寸与边距。点击标尺交角可切换至下一单位。
++	Form field on page {p} isn't tagged	第 {p} 页的表单字段未标记
++	form fill	表单填写
++	Form mode	表单模式
++	Format line	格式化行
++	Format lines	格式化多行
++	Freehand-Highlight	手绘高亮
++	From page	起始页
++	Full screen fills the screen with one page at a time	全屏时每次以单页铺满屏幕
++	Full screen mode with menu bar	带菜单栏的全屏模式
++	Full-side strip	整侧边条
++	General & Interface	常规与界面
++	Graphic:	图形：
++	Gray images	灰度图像
++	Grey	灰色
++	Grid lines	网格线
++	Grid offset from left edge	网格距左边缘偏移
++	Grid offset from top edge	网格距上边缘偏移
++	Group name	分组名称
++	Guide properties	参考线属性
++	Guide set “{name}” hidden	已隐藏参考线组“{name}”
++	Guide set “{name}” shown	已显示参考线组“{name}”
++	Guide sets	参考线组
++	Guide sets can't be saved in the web version	网页版无法保存参考线组
++	guides	参考线
++	Guides with a colour or thickness of their own (right-click a guide, or set it in a guide-set file) keep it.	已单独指定颜色或粗细的参考线（通过右键或参考线组文件设置）会保留原设置。
++	H / Space (hold)	H / 空格（按住）
++	Hairlines	细线
++	Header and footer text	页眉和页脚文本
++	Hebrew	希伯来语
++	Height between lines	水平线间距
++	Held for a capture	暂停以供截屏
++	Help…	帮助…
++	Hide community card	隐藏社区卡片
++	Hide guide sets	隐藏参考线组
++	Hide PDF	隐藏 PDF
++	Highest version	最高版本
++	Highlight Style	高亮样式
++	Home / End	Home / End
++	Horizontal offset from centre	距中心水平偏移
++	Hotbar settings	快捷栏设置
++	Hotbar settings / add tools	快捷栏设置 / 添加工具
++	Hotbar tools	快捷栏工具
++	H{n} follows an H{d}; headings should not skip levels	H{n} 紧接在 H{d} 之后；标题不应跳级
++	ICP-Brasil Seal	ICP-Brasil 印章
++	Image resolution	图像分辨率
++	Import bookmarks	导入书签
++	Import Certificates	导入证书
++	Import certificates…	导入证书…
++	Include the grid settings	包含网格设置
++	Inherit Zoom	沿用当前缩放
++	Insert from clipboard	从剪贴板插入
++	Insert pages from clipboard	从剪贴板插入页面
++	Insert pages from the clipboard	从剪贴板插入页面
++	Inserted text	插入的文本
++	Interactive JavaScript menus require the desktop application	交互式 JavaScript 菜单需要使用桌面应用
++	Invert middle-button drag	反转中键拖动方向
++	Issued by {issuer}	颁发者：{issuer}
++	Issued by:	颁发者：
++	italic	斜体
++	Italic is determined by the selected document font	斜体由所选文档字体决定
++	its alternate text is inside another element's and will never be read	其替代文本嵌套在另一元素的替代文本内，不会被朗读
++	its alternate text, actual text or expansion has no language (Lang)	其替代文本、实际文本或展开文本未指定语言（Lang）
++	its ID is another Note's too	其 ID 与另一条附注重复
++	its language (Lang) isn't a language tag	其语言属性（Lang）不是有效的语言标签
++	Its {standard} identification couldn't be kept, so the file no longer says it conforms to {standard}.	无法保留其 {standard} 标识，因此文件不再声明符合 {standard}。
++	Its {standard} identification was written back on its own.	已单独写回其 {standard} 标识。
++	JavaScript and actions	JavaScript 与操作
++	Joins line breaks and reduces the font size only if needed to fit the box.	合并换行，仅在需要适配文本框时缩小字号。
++	JPEG 2000 pictures need PDF 1.5, newer than {} allows	JPEG 2000 图像需要 PDF 1.5，高于 {} 允许的版本
++	Key Agreement	密钥协商
++	Key Encipherment	密钥加密
++	Keychain  ·	钥匙串 ·
++	Layers (optional content) need PDF 1.5, newer than {} allows	图层（可选内容）需要 PDF 1.5，高于 {} 允许的版本
++	Layout & Sizing	布局与尺寸
++	Least bleed	最小出血
++	Least resolution	最低分辨率
++	Left image	左侧图像
++	Left margin	左边距
++	Left to right (LTR)	从左到右（LTR）
++	Level {n}	第 {n} 级
++	License	许可协议
++	Lightens shadows along the edges of the scan, such as a book's gutter or a copier's dark border	淡化扫描件边缘阴影，例如书脊装订处或复印机黑边
++	Limit characters:	限制字符数：
++	Line ending {n}	线端样式 {n}
++	Line Style	线条样式
++	Line Thickness	线条粗细
++	Line width	线宽
++	Link annotation on page {p} has no description (Contents)	第 {p} 页的链接注释缺少说明（Contents）
++	Link Type	链接类型
++	links	链接
++	Loading…	正在加载…
++	location	地点
++	Look	外观
++	Loupe Tool	放大镜工具
++	Loupe tool	放大镜工具
++	Mark differences	标记差异
++	Mark for redaction	标记为密文
++	Mark pages for redaction	将页面标记为密文
++	Marked content	标记内容
++	MarkInfo Suspects is true: the tags are marked as unreliable	MarkInfo Suspects 为 true：标签被标记为不可靠
++	Match field sizes	匹配字段大小
++	metadata	元数据
++	Metadata stream {object} writes the namespace {namespace} with the prefix {written}, not {prefix}	元数据流 {object} 使用前缀 {written} 而非 {prefix} 声明了命名空间 {namespace}
++	Metadata stream {object} writes the namespace {namespace} without a prefix, not with {prefix}	元数据流 {object} 声明命名空间 {namespace} 时未使用前缀 {prefix}
++	Millimetres	毫米
++	Modes	模式
++	more than one H heading in it	其中包含多个 H 标题
++	Most spot colours	最多专色数
++	Move line point	移动线段端点
++	Move to another group	移至其他分组
++	Moves each sheet's pages toward the fold by this much more than the sheet outside it, so the margins match once the booklet is folded and trimmed.	使每张内页比外页多向折痕偏移此距离，以便小册子折页裁切后边距对齐。
++	My stamps	我的图章
++	Navigation rail side	导航栏位置
++	New bookmark (⌘B)	新建书签（⌘B）
++	New bookmarks from text styles	按文本样式新建书签
++	New bookmarks from text styles…	按文本样式新建书签…
++	New group	新建分组
++	New tab in group	在分组中新建标签页
++	Next (⌘G)	下一个（⌘G）
++	no alternate text	缺少替代文本
++	No document language is set	未设置文档语言
++	No free file name for {name}	无法为 {name} 找到可用的文件名
++	No guide set has the shortcut {n}	没有快捷键为 {n} 的参考线组
++	no header cells (TH)	缺少表头单元格（TH）
++	no ID	缺少 ID
++	no language (Lang) on it, above it or on the document	该元素、上级元素及文档均未设置语言（Lang）
++	No page has text: the document appears to be images of pages	所有页面均无文本：该文档似乎仅包含页面图像
++	No problems found	未发现问题
++	No saved sets yet	尚无已保存的参考线组
++	No saved sets yet. Right-click a ruler ▸ Save guides as a set…, or put a set file in the folder.	尚无已保存的参考线组。请右键点击标尺 ▸ 将参考线保存为组…，或将组文件放入文件夹。
++	No scanned pages were cleaned up.	没有需要清理的扫描页面。
++	no summary	缺少摘要
++	Non-Repudiation	不可否认性
++	Not added: {names}. Combine takes PDFs, images and text files.	未添加：{names}。合并仅支持 PDF、图像和文本文件。
++	not allowed directly in a TOC	不能直接位于目录（TOC）内
++	not allowed directly inside {in}	不能直接位于 {in} 内
++	not in a Ruby	不在 Ruby 元素内
++	not in a Table	不在表格（Table）内
++	not in a Table, THead, TBody or TFoot	不在 Table、THead、TBody 或 TFoot 内
++	not in a TOC	不在目录（TOC）内
++	not in a TR	不在表格行（TR）内
++	not in a Warichu	不在 Warichu 元素内
++	not in an L (list)	不在列表（L）内
++	not in an LI (list item)	不在列表项（LI）内
++	not the first child of its list	不是所属列表的第一个子元素
++	not the first or last child of its table	不是所属表格的首个或最后一个子元素
++	OCR options	文本识别选项
++	of	/
++	On every page	应用于所有页面
++	on page {p}	位于第 {p} 页
++	Only web (http, https) and email addresses open, and PDF asks first, as for other links.	仅打开网页（http、https）和电子邮件地址，且与其他链接一样会先向您确认。
++	Only web (http, https) and email addresses open, and PdfCraft asks first, as for other links.	仅打开网页（http、https）和电子邮件地址，且与其他链接一样会先向您确认。
++	Open a PDF (⌘O)	打开 PDF（⌘O）
++	Open folder	打开文件夹
++	Open Units and guides	打开“单位与参考线”
++	Open web and email addresses written in the page text	打开页面正文中书写的网址和电子邮件地址
++	Opening local files from JavaScript is unavailable on the web	网页版不支持通过 JavaScript 打开本地文件
++	OpenType font programs need PDF 1.6, newer than {} allows	OpenType 字体程序需要 PDF 1.6，高于 {} 允许的版本
++	Operation:	运算：
++	Optimizing	正在优化
++	Optimizing… reading page {d} of {t}	正在优化… 正在读取第 {d}/{t} 页
++	Optimizing… reading the pages	正在优化… 正在读取页面
++	Optional content configuration {n} has no Name	可选内容配置 {n} 缺少名称（Name）
++	Organize	组织页面
++	Origin:	来源：
++	Original: {n} pages. Replacement: pages {a} to {b} of {m}.	原文档共 {n} 页。替换来源：共 {m} 页中的第 {a} 至 {b} 页。
++	other changes	其他更改
++	Output intents with profiles don't all share one profile	带配置文件的输出意图未使用同一配置文件
++	Overlay text source	覆盖文本来源
++	Page actions	页面操作
++	Page Background & Tint	页面背景与色调
++	Page background: {mode} (click to cycle, right-click for tint settings)	页面背景：{mode}（点击切换，右键调整色调）
++	Page content	页面内容
++	page content	页面内容
++	Page length	页长
++	Page number format	页码格式
++	Page order	页面顺序
++	Page Properties	页面属性
++	Page properties…	页面属性…
++	Page setup dialog is not available on this system.	此系统不支持页面设置对话框。
++	Page Setup…	页面设置…
++	Page templates	页面模板
++	Page {n}	第 {n} 页
++	page {n} is out of range (1–{count})	第 {n} 页超出范围（1–{count}）
++	Page {n} of {total}	第 {n} 页，共 {total} 页
++	Page {page} holds more content than PDF can read: part of it isn't drawn, and only part of its text can be found or copied.	第 {page} 页的内容超出读取上限：其中部分内容未绘制，文字也仅部分可搜索或复制。
++	Page {page}: {reading} {label}	第 {page} 页：{reading} {label}
++	Page {page}: {reason}	第 {page} 页：{reason}
++	Page {p} doesn't tab in structure order	第 {p} 页未按文档结构顺序切换 Tab 焦点
++	Page {p} has a trap network annotation (TrapNet)	第 {p} 页包含陷印网络注释（TrapNet）
++	Page {p} has annotations and tabs in {} order, not structure order (S)	第 {p} 页包含注释，其 Tab 顺序为 {} 而非结构顺序（S）
++	Page {p} has annotations but no tab order (Tabs)	第 {p} 页包含注释，但未设置 Tab 顺序（Tabs）
++	Page {p}: {n} artifact inside tagged content	第 {p} 页：标记内容内有 {n} 个非正文元素（Artifact）
++	Page {p}: {n} artifacts inside tagged content	第 {p} 页：标记内容内有 {n} 个非正文元素（Artifact）
++	Page {p}: {n} tagged content item inside an artifact	第 {p} 页：非正文元素内有 {n} 个已标记内容项
++	Page {p}: {n} tagged content items inside an artifact	第 {p} 页：非正文元素内有 {n} 个已标记内容项
++	Page {p}: {n} untagged content item	第 {p} 页：{n} 个未标记内容项
++	Page {p}: {n} untagged content items	第 {p} 页：{n} 个未标记内容项
++	Page {} has a boundary smaller than 3 or larger than 14400 units	第 {} 页的边界小于 3 或大于 14400 单位
++	Page {} has additional actions	第 {} 页包含附加操作
++	Page {} has transparency but no device-independent blending colour space or PDF/A output intent	第 {} 页包含透明度，但缺少设备无关混合色彩空间或 PDF/A 输出意图
++	Page {}'s TrimBox, BleedBox and CropBox don't overlap	第 {} 页的裁切框、出血框与裁剪框未重叠
++	pages added or removed	增删页面
++	Pages to read	要识别的页面
++	Pages without a TrimBox	缺少裁切框的页面
++	Panel layout could not be restored: {error}	无法恢复面板布局：{error}
++	Panel move was not applied: {error}	未应用面板移动：{error}
++	Panning or auto-scrolling with the middle (wheel) button moves the page the other way.	使用鼠标中键（滚轮）平移或自动滚动时反转页面移动方向。
++	Part of the selected text is on a page whose text could not be read, so nothing was marked for redaction. Mark that page with a box instead.	所选文本有部分位于无法读取文本的页面上，因此未标记密文。请改用框选标记该页。
++	PDF can't check this signature yet: {}.	暂无法检查此签名：{}。
++	PDF works offline. No telemetry, no account, and no cloud processing unless you add a provider.	PDF 可离线工作。无遥测、无账号，除非您自行添加服务商，否则无云端处理。
++	PDF's checks found no problems for {level}. This is not a validator result.	检查未发现不符合 {level} 的问题。此结果不等同于官方验证器。
++	PDF's checks now find no problems for {level}. This is not a validator result. Save to keep the changes.	检查现已未发现不符合 {level} 的问题。此结果不等同于官方验证器。请保存以保留更改。
++	PDF/A and PDF/UA	PDF/A 与 PDF/UA
++	PDF/A embeds the output intent's ICC profile: choose a profile file	PDF/A 需要嵌入输出意图的 ICC 配置文件：请选择配置文件
++	PDF/A problems	PDF/A 问题
++	PDF/X-4 embeds the printing condition's ICC profile: choose a profile file	PDF/X-4 需要嵌入印刷条件的 ICC 配置文件：请选择配置文件
++	PdfCraft can't check this signature yet: {}.	暂无法检查此签名：{}。
++	PdfCraft {c} is up to date.	当前版本 {c} 已是最新。
++	PdfCraft's checks found no problems for {level}. This is not a validator result.	检查未发现不符合 {level} 的问题。此结果不等同于官方验证器。
++	PdfCraft's checks now find no problems for {level}. This is not a validator result. Save to keep the changes.	检查现已未发现不符合 {level} 的问题。此结果不等同于官方验证器。请保存以保留更改。
++	Picture	图像
++	Pictures	图像
++	Pin tab	固定标签页
++	Place saved {what}	放置已保存的{what}
++	Placed size	放置尺寸
++	Please enter the token PIN to sign.	请输入令牌 PIN 以签名。
++	Preflight report	印前检查报告
++	Prepare grouped text	整理分组文本
++	Preset Swatches	预设色板
++	Previous (⇧⌘G)	上一个（⇧⌘G）
++	Print (⌘P)	打印（⌘P）
++	Print pages	打印页面
++	Printer's mark annotation on page {p} is in the structure tree	第 {p} 页的印刷标记注释位于结构树中
++	Prints only the area you dragged on the page, fitted to the sheet without stretching.	仅打印您在页面上框选的区域，并按比例适配纸张不拉伸。
++	Producer	PDF 生成程序
++	Profile: {profile}	配置文件：{profile}
++	pt	pt
++	Pure Black	纯黑
++	Quit PDF	退出 PDF
++	Re-reading the page…	正在重新识别页面…
++	Re-reading the region…	正在重新识别区域…
++	Reading the drawing for snapping…	正在读取图形以供吸附…
++	Real distance	实际距离
++	reason	原因
++	Recognizing text	正在识别文本
++	Redacted area	密文区域
++	Redo {action}	重做 {action}
++	Remove from group	从分组移除
++	Remove from hotbar	从快捷栏移除
++	Remove JavaScript and actions	移除 JavaScript 与操作
++	Remove saved {what}	移除已保存的{what}
++	Remove scan speckle	去除扫描噪点
++	Remove this leaf tag from reading order and mark its direct content as an artifact	将此叶标签从阅读顺序中移除，并将其直接内容标记为非正文元素
++	Remove {standard} identification	移除 {standard} 标识
++	Removes isolated dark specks such as dust and scanner noise. The only filter black and white scans take.	去除灰尘、扫描噪点等孤立黑点。黑白扫描仅支持此滤镜。
++	Rendering…	正在渲染…
++	Reopen the files that were open when PDF last closed	重新打开上次关闭 PDF 时打开的文件
++	Replace it	替换
++	Replace this document's guides with the set's, to move and change them	用此组的参考线替换当前文档的参考线，以便移动和修改
++	Report created	报告已生成
++	Reset side panels	重置侧边栏
++	Restore defaults	恢复默认设置
++	Rev. {rev}: Certified by an unknown signer	版本 {rev}：由未知签名者认证
++	Rev. {rev}: Certified by {name}	版本 {rev}：由 {name} 认证
++	Rev. {rev}: Signed by an unknown signer	版本 {rev}：由未知签名者签名
++	Rev. {rev}: Signed by {name}	版本 {rev}：由 {name} 签名
++	Review the recognition, then Accept to write the editable document	请校对识别结果，然后点击“接受”写入可编辑文档
++	Right margin	右边距
++	Right to left (RTL)	从右到左（RTL）
++	Right-click a guide for a colour, Properties… (colour, thickness, label, every page) and Delete. Double-click opens Properties too.	右键点击参考线可设置颜色、打开“属性…”（颜色、粗细、标签、应用于所有页面）或删除；双击也可打开属性。
++	Right-click a ruler ▸ Save guides as a set… keeps the guides, the unit and, if you like, the grid under a name and a shortcut. {first} … {last} shows and hides a set over any document; Edit in document turns it back into guides you can move.	右键点击标尺 ▸ 将参考线保存为组… 可按名称和快捷键保存参考线、单位及网格设置。按 {first} … {last} 可在任意文档上显隐对应参考线组；点击“在文档中编辑”可转回可移动参考线。
++	Role map entry {} leads round in a circle	角色映射项 {} 存在循环引用
++	Rotate view clockwise (⇧⌘+)	顺时针旋转视图（⇧⌘+）
++	rows both directly in it and in THead, TBody or TFoot	同时在顶层及 THead、TBody 或 TFoot 中包含行
++	rows have between {min} and {max} columns	各行的列数介于 {min} 至 {max} 之间
++	Rule	规则
++	Rule Name	规则名称
++	Rulers, guides and grid	标尺、参考线与网格
++	Rules	规则
++	Run form script	运行表单脚本
++	Runs the Accessibility Checker's rules	运行无障碍检查器规则
++	Save as {level}	另存为 {level}
++	Save changes to “{name}” before quitting?	退出前是否保存对“{name}”的更改？
++	Save changes?	保存更改？
++	Save file	保存文件
++	Save guides as a set	将参考线保存为组
++	Save guides as a set…	将参考线保存为组…
++	Saved guide set to {path}	已将参考线组保存至 {path}
++	Saved measurements: {n}	已保存测量数：{n}
++	Saved signatures	已保存的签名
++	Saves the guides, the unit and, if ticked, the grid as one set: a text file in the guide-set folder that can be edited, copied and shared.	将参考线、单位及（若勾选）网格保存为一组：保存在参考线组文件夹中的文本文件，可编辑、复制与分享。
++	Scanned pages are already being enhanced	扫描页面正在增强中
++	Scanning isn't available in the web version	网页版不支持扫描
++	Scripted content must be usable with a keyboard and assistive technology. Check the document's scripts.	脚本内容必须支持键盘和辅助技术操作，请检查文档脚本。
++	Search all tools…	搜索所有工具…
++	Search for	搜索内容
++	Search results	搜索结果
++	Search settings…	搜索设置…
++	Security handler	安全处理程序
++	Select all	全选
++	Selected area	所选区域
++	Selected link	所选链接
++	Selected object	所选对象
++	Selected objects	所选对象
++	Selects paper size and orientation from the printer driver. For paper tray, print quality or other driver defaults, use Properties…	从打印机驱动程序获取纸张大小和方向。如需纸盒、打印质量等驱动默认设置，请使用属性…
++	Separation colour spaces named {} differ in their alternate space or tint transform	名为 {} 的分色色彩空间在替代空间或色调转换上不一致
++	Set missing TrimBoxes from the CropBox	根据裁剪框补全缺失的裁切框
++	Set Trapped to False	将 Trapped 设为 False
++	Set Trapped to True	将 Trapped 设为 True
++	SHA-1 digest	SHA-1 摘要
++	SHA-256 digest	SHA-256 摘要
++	Show grid	显示网格
++	Show guides	显示参考线
++	Show or hide the side panel	显示或隐藏侧边栏
++	Show or hide the Tools panel	显示或隐藏工具面板
++	Show tab numbers	显示标签页编号
++	Sign a sheet of white paper and take a photo of it in bright, even light (use the flash). Choose the photo or drop it here: PDF finds the signature and removes the paper.	在白纸上签名，并在明亮、均匀的光线下拍照（使用闪光灯）。选择照片或将其拖放到此处：程序会自动识别签名并去除纸张背景。
++	Signature actions	签名操作
++	Signature is invalid	签名无效
++	Signature is valid	签名有效
++	Signature photo	签名照片
++	Signature preview	签名预览
++	Signature validity is unknown	签名有效性未知
++	Signatures made under a trusted certificate are shown as valid. Trust only certificates from a source you trust, and compare each fingerprint with the one its authority publishes.	使用受信任证书生成的签名将显示为有效。请仅信任可靠来源的证书，并核对颁发机构公布的指纹。
++	Signed and saved to {path}. The document changed while the signature was being approved; those changes aren't in the signed file.	已签名并保存至 {path}。批准签名期间文档发生过更改，这些更改未包含在已签名文件中。
++	Signed and saved, but the form's postSign script couldn't finish: {e}	已签名并保存，但表单的 postSign 脚本未能完成：{e}
++	signed_by	签名者
++	Signing time is from the clock on the signer's computer.	签名时间取自签名者计算机的时钟。
++	Single checks	单项检查
++	Skip	跳过
++	Snap to grid	吸附到网格
++	Snapshot area	快照区域
++	Some content could not be read for device colour	部分内容无法检查设备色彩
++	Source code: {url}	源代码：{url}
++	Space usage is unavailable for this file.	此文件无法统计空间占用。
++	Spacing, offset, subdivisions, colour and thickness are in Preferences ▸ Units and guides.	间距、偏移、细分、颜色和粗细可在“偏好设置 ▸ 单位与参考线”中调整。
++	Special:	特殊：
++	Split by	拆分方式
++	Split view documents	分屏视图文档
++	Spot colour {}	专色 {}
++	Spot colours	专色
++	Squiggly	波浪线
++	Standard fonts; text outside Windows-1252 isn't supported yet.	标准字体；暂不支持 Windows-1252 之外的字符。
++	Standard structure type {} is remapped to {to}	标准结构类型 {} 被重映射为 {to}
++	Step to add	要添加的步骤
++	Stick to a side:	停靠侧边：
++	Still rendering — this page is unusually complex…	仍在渲染中 — 此页异常复杂…
++	Straighten a page that is curved, folded or photographed at an angle, so its lines of text run straight	校正弯曲、折叠或斜拍的页面，使文字行恢复平直
++	Straighten pages scanned sideways or upside down	自动校正横放或倒置扫描的页面
++	Straighten skewed text lines	校正倾斜的文字行
++	Strategy	策略
++	Structure type {} doesn't map to a standard type	结构类型 {} 未映射到标准类型
++	Subtle background	柔和背景
++	Success	成功
++	Summary: {errors} errors, {warnings} warnings, {info} information	摘要：{errors} 个错误，{warnings} 个警告，{info} 条信息
++	Supported files	支持的文件
++	Switch to List view to change the pages it takes	切换到列表视图以更改所包含的页面
++	Tab group	标签页分组
++	Tab Order	Tab 顺序
++	Table cells	表格单元格
++	Table rows belong directly in a table or its head, body or foot. Fix the table's tags.	表格行必须直接位于表格或其表头、表体、表尾内，请修正表格标签。
++	Tag properties	标签属性
++	Tesseract	Tesseract
++	Text box actions	文本框操作
++	Text box width	文本框宽度
++	Text box width in millimetres	文本框宽度（毫米）
++	Text in the font {} uses the Private Use Area without ActualText	字体 {} 中的文本使用了私用区字符但缺少 ActualText
++	Text recognition is unavailable in this build.	此版本不包含文本识别功能。
++	Text recognition isn't installed: its models are missing (run `cargo xtask models`, or set PDFCRAFT_MODELS).	未安装文本识别：缺少模型文件（请运行 `cargo xtask models` 或设置 PDFCRAFT_MODELS）。
++	That didn't work: an internal error stopped it ({m}).	操作失败：发生内部错误（{m}）。
++	the area, the spacing and the column widths must be numbers, the spacing 0 or more and each width more than 0	区域、间距和列宽必须为数字，间距不能小于 0，且每列宽度必须大于 0
++	The bleed is {} mm on its narrowest side	最窄一侧的出血宽度为 {} 毫米
++	The bookmarks have no language: the document sets none (Lang)	书签无语言属性：文档未设置语言（Lang）
++	The browser's print dialog decides copies, two-sided printing and colour.	份数、双面打印与色彩由浏览器的打印对话框决定。
++	The catalog has no metadata stream (XMP)	文档目录缺少元数据流（XMP）
++	The certificate of {} does not allow this many CA certificates below it (path length), so it is not used to vouch for {}.	{} 的证书不允许下级存在如此多的 CA 证书（路径长度限制），因此不用于为 {} 背书。
++	The certificate of {} has critical extensions PDF does not recognize, so it is not used to vouch for {}.	{} 的证书包含无法识别的关键扩展，因此不用于为 {} 背书。
++	The certificate of {} has critical extensions PdfCraft does not recognize, so it is not used to vouch for {}.	{} 的证书包含无法识别的关键扩展，因此不用于为 {} 背书。
++	The certificate of {} is not a CA certificate that may issue certificates, so it is not used to vouch for {}.	{} 的证书不是可签发证书的 CA 证书，因此不用于为 {} 背书。
++	The certificate of {} was not valid at the time of signing, so it is not used to vouch for {}.	{} 的证书在签名时无效，因此不用于为 {} 背书。
++	The checker found problems which may prevent the document from being fully accessible.	检查发现一些问题，可能影响文档的完整无障碍访问。
++	The creep moves the innermost sheet's pages too far for this many pages. Reduce Creep.	页数较多，当前爬移量导致最内页偏移过大，请减小爬移量。
++	The date language can't be used.	无法使用该日期语言。
++	The date pattern can't be used.	无法使用该日期格式。
++	The default optional content configuration (D) has no Name	默认可选内容配置（D）缺少名称（Name）
++	The dock does not allow that change to this panel	停靠区不允许对此面板进行该更改
++	The document can't be converted: {}	无法转换文档：{}
++	The document changed while its text was being recognized, so nothing was added. Run Recognize text again.	识别文本期间文档发生了更改，未添加任何内容，请重新运行“识别文本”。
++	The document changed while the dialog was open, so nothing was changed. Delete the pages again.	对话框打开期间文档发生了更改，未作修改，请重新删除页面。
++	The document changed while the dialog was open, so nothing was changed. Open Page properties again to set the tab order.	对话框打开期间文档发生了更改，未作修改，请重新打开“页面属性”设置 Tab 顺序。
++	The document changed while the dialog was open, so nothing was changed. Open the description editor again.	对话框打开期间文档发生了更改，未作修改，请重新打开说明编辑器。
++	The document changed while you were choosing a file, so nothing was changed.	选择文件期间文档发生了更改，未作修改。
++	The document changed. Reopen Document Properties to edit the current version.	文档已更改，请重新打开“文档属性”以编辑当前版本。
++	The document doesn't say whether it is trapped (Trapped)	文档未指明是否已陷印（Trapped）
++	The document has been altered or corrupted since the signature was applied.	自应用签名以来，文档已被篡改或损坏。
++	The document has been altered or corrupted since the timestamp was applied.	自应用时间戳以来，文档已被篡改或损坏。
++	The document has been altered since this signature was applied in ways it does not permit ({}).	自应用此签名以来，文档发生了该签名不允许的修改（{}）。
++	The document has been altered since this timestamp was applied in ways it does not permit ({}).	自应用此时间戳以来，文档发生了不允许的修改（{}）。
++	The document has been modified since this signature was applied, but the changes are permitted ({}).	自应用此签名以来文档有修改，但这些修改在允许范围内（{}）。
++	The document has been modified since this timestamp was applied, but the changes are permitted ({}).	自应用此时间戳以来文档有修改，但这些修改在允许范围内（{}）。
++	The document has no structure tree: it isn't tagged	文档没有结构树：尚未添加标签
++	The document has no tags (structure tree)	文档缺少标签（结构树）
++	The document has no title	文档没有标题
++	The document information and the metadata name different PDF/X versions	文档信息与元数据指定的 PDF/X 版本不一致
++	The document information doesn't identify the file as {}	文档信息未将文件标识为 {}
++	The document is encrypted: open it with its permissions password to remove the security	文档已加密：请使用权限密码打开以移除安全保护
++	The document isn't marked as tagged (MarkInfo /Marked true)	文档未标记为已加标签（MarkInfo /Marked true）
++	The document isn't marked as tagged (MarkInfo Marked)	文档未标记为已加标签（MarkInfo Marked）
++	The document isn't tagged, so none of its content is	文档未添加标签，因此其中的内容均未标记
++	The document refused these properties. Correct them and try again.	文档拒绝了这些属性，请修正后重试。
++	The document sets no language (Lang), and neither do its tags	文档及其标签均未设置语言（Lang）
++	The document uses both H and numbered headings (H1–H6)	文档同时使用了 H 和带编号的标题（H1–H6）
++	The document uses CMYK colour: choose the ICC profile of a CMYK printing condition for its output intent	文档使用了 CMYK 色彩：请为其输出意图选择 CMYK 印刷条件的 ICC 配置文件
++	The document was closed before it could be saved.	文档在保存前已关闭。
++	The document's embedded revocation information shows that the signer's certificate has not been revoked.	文档嵌入的吊销信息表明，签名者的证书未被吊销。
++	The document's language (Lang) {} isn't a language tag	文档的语言属性（Lang）{} 不是有效的语言标签
++	The document's XMP metadata held the redacted text and was removed.	文档的 XMP 元数据包含已涂黑的文本，因此已被移除。
++	The ECDSA signature is not in canonical DER (trailing bytes, padding or a missing sign byte); it was read anyway.	ECDSA 签名不符合规范 DER 编码（存在多余字节、填充或缺少符号字节），但仍已读取。
++	The ECDSA signature is the raw r and s values instead of a DER sequence; it was read anyway.	ECDSA 签名为原始 r 和 s 值而非 DER 序列，但仍已读取。
++	The edited text is set in {font} instead of its own font.	编辑后的文本使用了 {font} 而非原字体。
++	The embedded timestamp token is valid and its authority is trusted; trusted time is {}.	嵌入的时间戳令牌有效且颁发机构受信任；可信时间为 {}。
++	The field table could not be added.	无法添加字段表。
++	The file doesn't start with a %PDF-1.0 to %PDF-1.7 header line	文件未以 %PDF-1.0 至 %PDF-1.7 文件头行开头
++	The file has a reference XObject (Ref)	文件包含引用 XObject（Ref）
++	the file has no content	文件内容为空
++	The file header isn't followed by a comment of four bytes above 127	文件头后缺少包含四个大于 127 字节的二进制注释行
++	The file identifier (ID) in the trailer isn't two non-empty strings	文件尾中的文件标识符（ID）不是两个非空字符串
++	The file is encrypted but its encryption dictionary has no permissions (P)	文件已加密，但加密字典缺少权限项（P）
++	The file is PDF {v}, not PDF 2.0	文件版本为 PDF {v}，而非 PDF 2.0
++	The file is PDF {}	文件版本为 PDF {}
++	The file is PDF {}, newer than the profile allows	文件版本为 PDF {}，高于配置文件允许的版本
++	The file trailer has no document ID	文件尾缺少文档 ID
++	the first heading is an H{n}; headings should not skip levels	首个标题为 H{n}；标题不应跳级
++	the first row number can be at most {max}	起始行号最大为 {max}
++	The font {} has characters with no Unicode value	字体 {} 包含没有 Unicode 值的字符
++	The font {} isn't embedded	字体 {} 未嵌入
++	The font {} maps characters to U+0000, U+FEFF or U+FFFE	字体 {} 将字符映射到了 U+0000、U+FEFF 或 U+FFFE
++	The fonts PDF writes with can't draw “{c}” ({code}), so it shows as ? in every PDF viewer. The text is saved.	写入时使用的字体无法显示“{c}”（{code}），因此它在所有 PDF 阅读器中都会显示为 ?。文本已保存。
++	The form asks for the attached file {name}, which this document doesn't have.	表单请求附件 {name}，但此文档不包含该附件。
++	The form asks to be submitted to {u}; PDF doesn't send form data. Save the document to keep your entries.	该表单请求提交到 {u}；本应用不发送表单数据。请保存文档以保留填写内容。
++	The halftone for the colorant {} has no transfer function	色料 {} 的半色调缺少传递函数
++	The height follows the text. Widen the box or use one line to reduce it.	高度随文本自动调整。加宽文本框或改用单行可减小高度。
++	The ICC profile {} isn't a CMYK profile, which PDF/X-1a needs	ICC 配置文件 {} 不是 CMYK 配置文件（PDF/X-1a 必需）
++	The ICC profile {} isn't a gray, RGB or CMYK profile	ICC 配置文件 {} 不是灰度、RGB 或 CMYK 配置文件
++	The ICC profile {} isn't an output (printer) profile	ICC 配置文件 {} 不是输出（打印机）配置文件
++	The ICC profile {} isn't an output or display profile	ICC 配置文件 {} 不是输出或显示器配置文件
++	The image is marked for redaction. Apply it with Redact a PDF	图像已标记为密文，请通过“密文处理 PDF”应用。
++	The language {} isn't a valid language tag	语言 {} 不是有效的语言标签
++	The metadata doesn't identify the file as PDF/UA (pdfuaid:part)	元数据未将文件标识为 PDF/UA（pdfuaid:part）
++	The metadata doesn't identify the file as {}	元数据未将文件标识为 {}
++	The metadata has no language: the document sets none (Lang) and the metadata no xml:lang	元数据无语言属性：文档未设 Lang 且元数据未设 xml:lang
++	The metadata has no PDF/UA revision year (pdfuaid:rev)	元数据缺少 PDF/UA 修订年份（pdfuaid:rev）
++	The metadata has no title (dc:title)	元数据缺少标题（dc:title）
++	The metadata has no {}	元数据缺少 {}
++	The metadata identifies the file as PDF/UA-{n}, not PDF/UA-{want}	元数据将文件标识为 PDF/UA-{n}，而非 PDF/UA-{want}
++	the new document could not be opened	无法打开新文档
++	The output intent's profile describes {} colour, but PDF/X-1a needs a CMYK printing condition	输出意图配置文件描述的是 {} 色彩，但 PDF/X-1a 需要 CMYK 印刷条件
++	The output intent's profile describes {} colour; it must be gray, RGB or CMYK	输出意图配置文件描述的是 {} 色彩，必须为灰度、RGB 或 CMYK
++	The output intent's profile has /N {}, which doesn't match its colour space	输出意图配置文件的 /N 为 {}，与其色彩空间不匹配
++	The output intent's profile has no device-to-PCS transform (AToB1 or grayTRC)	输出意图配置文件缺少设备到 PCS 的转换（AToB1 或 grayTRC）
++	The output intent's profile isn't a valid ICC profile	输出意图配置文件不是有效的 ICC 配置文件
++	The output intent's profile isn't an output (printer) profile	输出意图配置文件不是输出（打印机）配置文件
++	The output profile can't convert colour to CMYK ({})	输出配置文件无法将颜色转换为 CMYK（{}）
++	The page can't be previewed	无法预览此页
++	the page flattening model is not installed (reinstall PdfCraft, or set PDFCRAFT_MODELS to the folder that holds it)	未安装页面展平模型（请重新安装 PDF，或将 PDFCRAFT_MODELS 设为模型所在文件夹）
++	The page has both a TrimBox and an ArtBox	页面同时包含裁切框和图稿框
++	The page has neither a TrimBox nor an ArtBox	页面既无裁切框也无图稿框
++	The page has no BleedBox	页面缺少出血框
++	The page has no valid MediaBox	页面缺少有效的媒体框
++	The page is a transparency group	页面是透明组
++	The pages use {} spot colours	页面使用了 {} 种专色
++	The pages were extracted but not deleted, because the document changed while you were choosing a folder.	页面已提取，但因选择文件夹期间文档发生更改而未删除原页面。
++	The password must have at least 6 characters.	密码长度至少为 6 个字符。
++	The password must have at least 8 characters.	密码长度至少为 8 个字符。
++	The passwords do not match.	两次输入的密码不一致。
++	The PDF/X output intent has neither an embedded profile nor a characterization in the ICC registry	PDF/X 输出意图既未嵌入配置文件，也未指定 ICC 注册表特性描述
++	The PDF/X output intent has no embedded profile (DestOutputProfile)	PDF/X 输出意图缺少嵌入的配置文件（DestOutputProfile）
++	The PDF/X output intent has no OutputConditionIdentifier	PDF/X 输出意图缺少 OutputConditionIdentifier
++	The photo could not be read.	无法读取照片。
++	The printer's paper sizes are still being read	仍在读取打印机的纸张尺寸
++	the range selects more than {limit} pages	所选范围超过 {limit} 页
++	The re-read was cancelled; the words are unchanged	已取消重新识别，文字未更改
++	The resolution of an image can't be measured	无法测量图像分辨率
++	The reverse sides were cancelled: their document was closed.	背面扫描已取消：对应文档已关闭。
++	The role map maps {} in a circle	角色映射对 {} 形成了循环映射
++	The RSA signature value does not have the length of the key's modulus (leading zero bytes dropped or added); it was read anyway.	RSA 签名值长度与密钥模数不符（前导零字节缺失或多余），但仍已读取。
++	The RSA signature's DigestInfo has no NULL parameter (older signers write it so); it was read anyway.	RSA 签名的 DigestInfo 缺少 NULL 参数（旧版签名程序常见），但仍已读取。
++	The scan was stopped: its document was closed.	扫描已停止：对应文档已关闭。
++	The security settings don't allow screen readers to read the text	安全设置不允许屏幕阅读器读取文本
++	The signature algorithm and the SignerInfo's digest algorithm name different hashes; the signature was made with the SignerInfo's.	签名算法与 SignerInfo 的摘要算法指定的哈希不同；实际使用的是 SignerInfo 的摘要算法。
++	The signature carries an unverified timestamp ({}): the timestamp authority is not in your list of trusted certificates, so the signing time claimed by the signer is used instead.	签名包含未验证的时间戳（{}）：时间戳颁发机构不在您的受信任证书列表中，因此改用签名者声称的签名时间。
++	The signature contents are not hexadecimal.	签名内容不是有效的十六进制格式。
++	The signature could not be checked ({}).	无法检查签名（{}）。
++	The signature could not be read ({}).	无法读取签名（{}）。
++	The signature could not be verified ({}).	无法验证签名（{}）。
++	The signature has no valid byte range.	签名没有有效的字节范围。
++	The signature includes an embedded timestamp.	签名包含嵌入的时间戳。
++	The signature is BER-encoded (indefinite lengths) rather than DER; it was read leniently.	签名采用 BER（不定长度）而非 DER 编码，仍已宽松读取。
++	The signature uses the legacy adbe.x509.rsa_sha1 format.	签名使用了旧版 adbe.x509.rsa_sha1 格式。
++	The signature value does not match the signer's certificate: the signature is corrupt.	签名值与签名者证书不匹配：签名已损坏。
++	The signature's byte range does not exclude exactly its contents.	签名的字节范围未能精确排除签名内容本身。
++	The signature's byte range does not match the file.	签名的字节范围与文件不匹配。
++	The signature's signed attributes have no content type, which CMS requires; it was read anyway.	签名的已签名属性缺少 CMS 要求的内容类型，仍已读取。
++	The signature's signed attributes have no message digest, so the signature does not cover the document.	签名的已签名属性缺少消息摘要，因此签名未覆盖文档。
++	The signature's signed attributes name a content type other than data, so it is not a signature of the document.	签名的已签名属性指定了非 data 内容类型，因此不是对文档的签名。
++	The signature's timestamp token could not be verified ({}).	无法验证签名的时间戳令牌（{}）。
++	The signature's timestamp token does not cover the signature value.	签名的时间戳令牌未覆盖签名值。
++	The signed content is a constructed (segmented) OCTET STRING, as BER allows; it was read anyway.	已签名内容为 BER 允许的构造（分段）OCTET STRING，仍已读取。
++	the signed version could not be read	无法读取已签名版本
++	The signer's certificate does not allow digital signatures (its key usage has neither digital signature nor non-repudiation).	签名者证书不允许用于数字签名（密钥用途既无“数字签名”也无“不可否认性”）。
++	The signer's certificate has been revoked ({}).	签名者的证书已被吊销（{}）。
++	The signer's certificate has critical extensions PDF does not recognize ({}).	签名者证书包含无法识别的关键扩展（{}）。
++	The signer's certificate has critical extensions PdfCraft does not recognize ({}).	签名者证书包含无法识别的关键扩展（{}）。
++	The signer's certificate is not in the signature.	签名中未包含签名者证书。
++	The signer's certificate is not issued for signing documents (its extended key usage has no document-signing purpose).	签名者证书并非签发用于文档签名（增强型密钥用途不含文档签名）。
++	The signer's certificate was not valid at the time of signing.	签名者证书在签名时无效。
++	The signer's identity is unknown because it has not been included in your list of trusted certificates and none of its parent certificates are trusted certificates.	签名者身份未知：该证书及其上级证书均不在您的受信任证书列表中。
++	The signer's identity is valid.	签名者身份有效。
++	The spot colour {} has an alternate that can't be converted to CMYK yet	专色 {} 的替代空间暂无法转换为 CMYK
++	The spot colour {} of a DeviceN colour space isn't in its Colorants dictionary	DeviceN 色彩空间中的专色 {} 不在其 Colorants 字典中
++	The standard structure type {} is mapped to a type that isn't standard	标准结构类型 {} 被映射到了非标准类型
++	The structure type {} isn't standard and isn't mapped to a standard type	结构类型 {} 不是标准类型，也未映射到标准类型
++	the text recognition feature is not included in this build	此版本未包含文本识别功能
++	The text's own font can't show {chars}, so the edited text is set in {font}.	文本原字体无法显示 {chars}，因此编辑后的文本改用 {font}。
++	The timestamp authority's certificate is not issued for time stamping.	时间戳颁发机构证书并非签发用于时间戳服务。
++	The timestamp authority's certificate was not valid at the time of timestamping.	时间戳颁发机构证书在加盖时间戳时无效。
++	The timestamp contents are not hexadecimal.	时间戳内容不是有效的十六进制格式。
++	The timestamp has no valid byte range.	时间戳没有有效的字节范围。
++	The timestamp token could not be read ({}).	无法读取时间戳令牌（{}）。
++	The timestamp token is valid and its authority is trusted.	时间戳令牌有效且颁发机构受信任。
++	The timestamp token is valid, but the timestamp authority is not in your list of trusted certificates.	时间戳令牌有效，但时间戳颁发机构不在您的受信任证书列表中。
++	The timestamp's byte range does not exclude exactly its contents.	时间戳的字节范围未能精确排除时间戳内容本身。
++	The timestamp's byte range does not match the file.	时间戳的字节范围与文件不匹配。
++	The tint transform of the spot colour {} can't be read or evaluated	无法读取或计算专色 {} 的色调转换函数
++	The tint transform of the spot colour {} can't be resampled into CMYK exactly	无法将专色 {} 的色调转换函数精确重采样为 CMYK
++	The token PIN is incorrect.	令牌 PIN 不正确。
++	The token PIN is locked. PUK is required.	令牌 PIN 已锁定，需要输入 PUK。
++	The trailer has no file identifier (ID)	文件尾缺少文件标识符（ID）
++	The Trapped key and the metadata's pdf:Trapped disagree	Trapped 键与元数据中的 pdf:Trapped 不一致
++	The value {value} of {key} in {type} is deprecated since PDF {since}	{type} 中 {key} 的值 {value} 自 PDF {since} 起已弃用
++	The value {value} of {key} in {type} is from PDF {since}, later than the file's PDF {version}	{type} 中 {key} 的值 {value} 属于 PDF {since}，高于文件的 PDF {version}
++	The viewer preferences have no DisplayDocTitle entry	查看器首选项缺少 DisplayDocTitle 项
++	The window shows the file name, not the title (Initial View > Show)	窗口显示的是文件名而非文档标题（初始视图 > 显示）
++	The Windows store's digital IDs couldn't be listed: {e}	无法列出 Windows 证书存储中的数字 ID：{e}
++	The XFA form requires dynamic rendering (dynamicRender)	此 XFA 表单需要动态渲染（dynamicRender）
++	The XMP extension schema container in metadata stream {object} holds no rdf:Bag	元数据流 {object} 中的 XMP 扩展架构容器不包含 rdf:Bag
++	The XMP extension schema container in metadata stream {object} holds {found}, not one rdf:Bag	元数据流 {object} 中的 XMP 扩展架构容器包含 {found}，而非单个 rdf:Bag
++	The XMP extension schema {schema} in metadata stream {object} describes {item} with an empty {entry} entry	元数据流 {object} 中的 XMP 扩展架构 {schema} 描述 {item} 时 {entry} 项为空
++	The XMP extension schema {schema} in metadata stream {object} describes {item} without a {entry} entry	元数据流 {object} 中的 XMP 扩展架构 {schema} 描述 {item} 时缺少 {entry} 项
++	The XMP extension schema {schema} in metadata stream {object} has an empty {entry} entry	元数据流 {object} 中的 XMP 扩展架构 {schema} 的 {entry} 项为空
++	The XMP extension schema {schema} in metadata stream {object} has no {entry} entry	元数据流 {object} 中的 XMP 扩展架构 {schema} 缺少 {entry} 项
++	The XMP property {property} in metadata stream {object} should have the value type {type}	元数据流 {object} 中的 XMP 属性 {property} 值类型应为 {type}
++	The XMP property {property} in metadata stream {object}, written {written}, should have the value type {type}	元数据流 {object} 中的 XMP 属性 {property}（写作 {written}）值类型应为 {type}
++	The {} colour space isn't allowed: PDF/X-1a allows only CMYK, gray and spot colour	不允许使用 {} 色彩空间：PDF/X-1a 仅允许 CMYK、灰度和专色
++	The {} extends beyond the BleedBox	{} 超出了出血框
++	The {} extends beyond the CropBox	{} 超出了裁剪框
++	The {} extends beyond the MediaBox	{} 超出了媒体框
++	then {n} more action	其余 {n} 项操作
++	then {n} more actions	其余 {n} 项操作
++	There are no pages in that range	该范围内没有页面
++	There is more than one PDF/X output intent	存在多个 PDF/X 输出意图
++	There is no document to print.	没有可打印的文档。
++	There is no folder to save the digital ID in.	没有可用于保存数字 ID 的文件夹。
++	There is no PDF/X output intent (GTS_PDFX)	缺少 PDF/X 输出意图（GTS_PDFX）
++	thick	粗
++	Thinnest line	最细线条
++	This check needs the Accessibility Checker, which isn't available here	此检查需要无障碍检查器，但此处不可用
++	This document has no guides to save	此文档没有可保存的参考线
++	This document has no text to make bookmarks from.	此文档没有可用于生成书签的文本。
++	This document has not been modified since this signature was applied.	自应用此签名以来，文档未被修改。
++	This document has not been modified since this timestamp was applied.	自应用此时间戳以来，文档未被修改。
++	This document lists no layers to show.	此文档没有可显示的图层。
++	This field's font can't draw “{c}” ({code}), so PDF shows ? in its place. The value is saved, and other PDF viewers redraw the field from it.	此字段的字体无法显示“{c}”（{code}），因此以 ? 代替。值已保存，其他 PDF 阅读器会根据该值重新绘制此字段。
++	This form has too many fields, or a field name too long, for PDF to read them all. Any signature among the rest is not listed, so the document is treated as signed.	此表单的字段过多或字段名过长，无法全部读取。其余未列出的字段可能包含签名，因此该文档按已签名处理。
++	This form has too many fields, or a field name too long, for PdfCraft to read them all. Any signature among the rest is not listed, so the document is treated as signed.	此表单的字段过多或字段名过长，无法全部读取。其余未列出的字段可能包含签名，因此该文档按已签名处理。
++	This is a dynamic XFA form, which PDF can't display yet. What you see is the file's placeholder page.	这是动态 XFA 表单，暂无法显示。您看到的是文件的占位页面。
++	This page couldn't be displayed.\\n{e}	无法显示此页。\\n{e}
++	This request comes from the document, not PDF. Only enter a password if you trust this document.	此请求来自文档，而非本应用。仅在您信任此文档时才输入密码。
++	This script is too long to edit here ({kib} KiB); its start is shown. It is kept as it is.	此脚本过长（{kib} KiB），无法在此编辑，仅显示开头部分并保持原样。
++	This signature carries certification permissions, but the document does not name it as its certification, so it is checked as an approval signature.	此签名带有认证权限，但文档未将其指定为认证签名，因此按审批签名验证。
++	This signature uses an RSA key shorter than 2048 bits, which is no longer considered strong enough for signatures. It still validates, but it should not be relied on.	此签名使用了短于 2048 位的 RSA 密钥，已不再被视为足够安全。它仍可通过验证，但不应依赖其安全性。
++	This signature uses RIPEMD-160, a legacy 160-bit hash algorithm that is no longer recommended for signatures. It still validates, but it should not be relied on.	此签名使用了已不建议用于签名的旧版 160 位哈希算法 RIPEMD-160。它仍可通过验证，但不应依赖其安全性。
++	This signature uses SHA-1, a weak hash algorithm: collisions in it have been demonstrated. It still validates because many documents signed years ago use it, but it should not be relied on.	此签名使用了弱哈希算法 SHA-1（已证实存在碰撞）。为兼容多年前签名的文档它仍可通过验证，但不应依赖其安全性。
++	Tint Strength	色调强度
++	to (of {n})	至（共 {n} 页）
++	To page	结束页
++	Too many windows for this document	此文档打开的窗口过多
++	Toolbar	工具栏
++	Toolbar size	工具栏大小
++	Top margin	上边距
++	Top-left	左上角
++	Translating…	正在翻译…
++	Trapped is {}, but it must be /True or /False	Trapped 值为 {}，但必须为 /True 或 /False
++	Trapped key	Trapped 键
++	Trust selected ({n})	信任所选（{n}）
++	Turn off so that only Ctrl+L (⌘L on macOS) leaves full screen, as for a kiosk display.	关闭后仅可通过 Ctrl+L（macOS 为 ⌘L）退出全屏，适用于展示亭场景。
++	Turn off to keep the page display, such as continuous scrolling, in full screen.	关闭后在全屏模式下保持当前页面显示方式（如连续滚动）。
++	Unit:	单位：
++	Units and guides	单位与参考线
++	Unpin tab	取消固定标签页
++	Unsigned signature field	未签名的签名字段
++	Unsigned signature field: {name}	未签名的签名字段：{name}
++	Unspecified	未指定
++	Unsupported measurements: {n}	不支持的测量：{n}
++	Use Column Order	按列顺序
++	Use Document Structure	按文档结构
++	Use Row Order	按行顺序
++	Use the default look	使用默认外观
++	Use {what}	使用{what}
++	Valid from {from} to {to}	有效期：{from} 至 {to}
++	Validation	验证
++	Verifies the file against the standard, without changing it	按标准验证文件，不修改文件内容
++	Vertical layout	纵向布局
++	Vertical offset from centre	距中心垂直偏移
++	View ▸ Grid ({grid}) draws a grid over the pages; View ▸ Snap to grid ({snap}) makes a dragged guide snap to it.	“视图 ▸ 网格（{grid}）”可在页面上绘制网格；“视图 ▸ 吸附到网格（{snap}）”可使拖动的参考线吸附到网格。
++	View ▸ Guides ({guides}) hides and shows them; View ▸ Clear guides removes this document's guides. Guides are never saved in the PDF.	“视图 ▸ 参考线（{guides}）”可显隐参考线；“视图 ▸ 清除参考线”会移除此文档的参考线。参考线不会保存到 PDF 中。
++	View ▸ Rulers ({rulers}) shows a ruler above and beside the pages. Click the corner between them to step to the next unit, or right-click a ruler to choose one.	“视图 ▸ 标尺（{rulers}）”在页面上方和左侧显示标尺。点击两把标尺的交角可切换单位，右键点击标尺可直接选择。
++	Warm Sepia	暖棕褐
++	Welcome to PDF	欢迎使用 PDF
++	Width between lines	垂直线间距
++	Windows store  ·	Windows 证书存储 ·
++	With the control channel on, ui.state lists every guide (in the set format, and where it lies on screen) and the sets with their files and errors. ui.set document-guides <set as JSON or TOML> replaces the document's guides, guide-set <name>:on|off|toggle shows a set, guide-set-file <set> saves one, and guides, grid and snap-to-grid take on or off.	启用控制通道后，ui.state 会列出每条参考线（按组格式及屏幕位置）及各组文件与错误。ui.set document-guides <JSON 或 TOML> 可替换文档参考线，guide-set <名称>:on|off|toggle 控制显隐，guide-set-file <组> 保存参考线组，guides、grid 和 snap-to-grid 接受 on 或 off。
++	Working	处理中
++	X	X
++	Y	Y
++	You have version {c}. All releases are listed at {page}.	当前版本为 {c}，所有发布版本见 {page}。
++	Zoom in (⌘+)	放大（⌘+）
++	Zoom in / out (also pinch or ⌘-scroll)	放大 / 缩小（亦支持双指捏合或 ⌘+滚轮）
++	Zoom out (⌘−)	缩小（⌘−）
++	{fields} are missing	缺少 {fields}
++	{fields} is missing	缺少 {fields}
++	{fields} read it	{fields} 读取了它
++	{fields} reads it	{fields} 读取了它
++	{first} … {last} shows and hides the set with that shortcut. Set files can be edited in any text editor and shared with others; click Reload after changing them.	按 {first} … {last} 可用对应快捷键显隐参考线组。组文件可用任意文本编辑器编辑并分享，修改后请点击“重新加载”。
++	{font}, {size} pt	{font}，{size} pt
++	{key} in {type} breaks the rule {rule}	{type} 中的 {key} 违反了规则 {rule}
++	{key} in {type} is a {found}, which is from PDF {since}, later than the file's PDF {version}	{type} 中的 {key} 为 {found}（引入自 PDF {since}），高于文件的 PDF {version}
++	{key} in {type} is deprecated since PDF {since}	{type} 中的 {key} 自 PDF {since} 起已弃用
++	{key} in {type} is from PDF {since}, later than the file's PDF {version}	{type} 中的 {key} 引入自 PDF {since}，高于文件的 PDF {version}
++	{key} in {type} is {found}, but must be {expected}	{type} 中的 {key} 为 {found}，但必须为 {expected}
++	{key} in {type} is {value}, which breaks the rule {rule}	{type} 中的 {key} 为 {value}，违反了规则 {rule}
++	{key} in {type} is {value}, which is not one of {allowed}	{type} 中的 {key} 为 {value}，不在允许值 {allowed} 之中
++	{key} in {type} matches none of the types it may have ({candidates})	{type} 中的 {key} 不符合任何允许的类型（{candidates}）
++	{key} in {type} must be a direct object, not a reference	{type} 中的 {key} 必须为直接对象，不能为引用
++	{key} in {type} must be an indirect reference	{type} 中的 {key} 必须为间接引用
++	{key} in {type} must be {expected} when {rule}	当满足 {rule} 时，{type} 中的 {key} 必须为 {expected}
++	{key} in {type} refers to object {object}, which doesn't exist	{type} 中的 {key} 引用了不存在的对象 {object}
++	{key} is not an entry of {type} in the model	模型中 {type} 不存在 {key} 项
++	{list} and {last}	{list} 和 {last}
++	{name} (pinned)	{name}（已固定）
++	{name} submits the form to {url}; PDF doesn't send form data. Save the document to keep your entries.	{name} 将表单提交到 {url}；本应用不发送表单数据。请保存文档以保留填写内容。
++	{name}: Click to collapse, right-click to edit	{name}：点击折叠，右键编辑
++	{name}: Click to expand	{name}：点击展开
++	{n} byte	{n} 字节
++	{n} bytes	{n} 字节
++	{n} field	{n} 个字段
++	{n} field shows an old value	{n} 个字段显示旧值
++	{n} fields	{n} 个字段
++	{n} fields show old values	{n} 个字段显示旧值
++	{n} image optimized	已优化 {n} 张图像
++	{n} images optimized	已优化 {n} 张图像
++	{n} item discarded	已丢弃 {n} 个项目
++	{n} items discarded	已丢弃 {n} 个项目
++	{n} lines	{n} 行
++	{n} more field calculates too early.	另有 {n} 个字段计算过早。
++	{n} more fields calculate too early.	另有 {n} 个字段计算过早。
++	{n} more formula reads a missing field.	另有 {n} 个公式引用了缺失的字段。
++	{n} more formulas read missing fields.	另有 {n} 个公式引用了缺失的字段。
++	{n} object selected	已选择 {n} 个对象
++	{n} objects selected	已选择 {n} 个对象
++	{n} page	{n} 页
++	{n} page is not a scan.	{n} 页不是扫描页。
++	{n} pages and no bookmarks	共 {n} 页，无书签
++	{n} pages are not scans.	{n} 页不是扫描页。
++	{n} pages hold more content than PDF can read, page {page} first: parts of them aren't drawn, and only part of their text can be found or copied.	有 {n} 页的内容超出读取上限（最先为第 {page} 页）：其中部分内容未绘制，文字也仅部分可搜索或复制。
++	{n} pixel	{n} 像素
++	{n} pixels	{n} 像素
++	{n} replies	{n} 条回复
++	{n} reply	{n} 条回复
++	{page} is not a page number or label	{page} 不是有效的页码或页面标签
++	{s} actions run in the JavaScript engine (M6)	{s} 操作将在 JavaScript 引擎（M6）中运行
++	{type} has {count} elements, but they come in sets of {n}	{type} 有 {count} 个元素，但元素应每 {n} 个成组
++	{type} has {count} elements, more than the {max} it allows	{type} 有 {count} 个元素，超出允许上限 {max}
++	{type} lacks the required entry {key}	{type} 缺少必需项 {key}
++	{ty} element on page {p}: {what}	第 {p} 页的 {ty} 元素：{what}
++	{ty} element: {what}	{ty} 元素：{what}
++	{who} in this document tried to open an address PDF won't open: {e}.	此文档中的{who}尝试打开不受支持的地址：{e}。
++	{who} in this document tried to open an address PDF won't open: {e}. Only web (http, https) and email (mailto) links open from documents.	此文档中的{who}尝试打开不受支持的地址：{e}。仅允许从文档中打开网页（http、https）和电子邮件（mailto）链接。
++	{who} in this document tried to open an address PdfCraft won't open: {e}.	此文档中的{who}尝试打开不受支持的地址：{e}。
++	{who} in this document tried to open an address PdfCraft won't open: {e}. Only web (http, https) and email (mailto) links open from documents.	此文档中的{who}尝试打开不受支持的地址：{e}。仅允许从文档中打开网页（http、https）和电子邮件（mailto）链接。
++	{who}, certificate issued by an unknown issuer.	{who}，证书由未知机构颁发。
++	{who}, certificate issued by {issuer}.	{who}，证书由 {issuer} 颁发。
++	{} annotation on page {p} has no description (Contents), and its tag no alternate text	第 {p} 页的 {} 注释缺少说明（Contents），且其标签没有替代文本
++	{} annotation on page {p} is in a {ty} tag, not {want}	第 {p} 页的 {} 注释位于 {ty} 标签内，而非 {want}
++	{} annotation on page {p} isn't tagged	第 {p} 页的 {} 注释未标记
++	{} annotation on page {p}: its description has no language (Lang)	第 {p} 页的 {} 注释：其说明未指定语言（Lang）
++	{} annotations aren't allowed	不允许使用 {} 注释
++	{} colour can't be converted to CMYK yet	暂不支持将 {} 色彩转换为 CMYK
++	{} colour doesn't match the output intent's colour space	{} 色彩与输出意图的色彩空间不匹配
++	{} compliance	{} 合规性
++	{} needs the printing condition's ICC profile embedded for RGB or device-independent colour: choose a profile file	{} 要求为 RGB 或设备无关色彩嵌入印刷条件的 ICC 配置文件：请选择配置文件
++	· not fixable here	· 此处无法修复
++	· password-protected	· 受密码保护
++	… and {n} more	… 以及另外 {n} 项
++	… and {} more on this page	… 以及本页另外 {} 项
++@plural	Cleaned up the scan on {n} page.|Cleaned up the scans on {n} pages.	已清理 {n} 页的扫描图像。
++@plural	Delete {n} field|Delete {n} fields	删除 {n} 个字段
++@plural	{n} byte|{n} bytes	{n} 字节
++@plural	{n} comment|{n} comments	{n} 条注释
++@plural	{n} file|{n} files	{n} 个文件
++@plural	{n} image optimized|{n} images optimized	已优化 {n} 张图像
++@plural	{n} image was left as it was (page {p}: {why}).|{n} images were left as they were (page {p}: {why}, …).	有 {n} 张图像保持不变（第 {p} 页：{why}）。
++@plural	{n} item discarded|{n} items discarded	已丢弃 {n} 个项目
++@plural	{n} page is not a scan.|{n} pages are not scans.	{n} 页不是扫描页。
++@plural	{n} pixel|{n} pixels	{n} 像素
++@plural	{n} result|{n} results	{n} 个结果
++calendar weekday	Fr	五
++calendar weekday	Mo	一
++calendar weekday	Sa	六
++calendar weekday	Su	日
++calendar weekday	Th	四
++calendar weekday	Tu	二
++calendar weekday	We	三
++certificate	Basic constraints	基本约束
++certificate	SHA-1 digest	SHA-1 摘要
++certificate	SHA-256 digest	SHA-256 摘要
++	PDF is updated through its program package.	PDF 通过程序包更新。
++	Text recognition is not available in this build.	当前版本未启用文字识别功能。
++	Check for updates when PdfCraft starts	启动时检查更新
++	locked field	已锁定字段

@@ -1,0 +1,13 @@
+h5box: find Noto Sans SC from the box's fonts-noto-sans-sc layer for UI CJK fallback.
+
+diff --git a/src/fonts/on_demand/files.rs b/src/fonts/on_demand/files.rs
+--- a/src/fonts/on_demand/files.rs
++++ b/src/fonts/on_demand/files.rs
+@@ -121,6 +121,7 @@
+     let p = |path: &str| PathBuf::from(path);
+     // One Noto Sans CJK collection covers all four regions; the loader picks the face.
+     let mut files: Vec<PathBuf> = [
++        "/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf",
+         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+         "/usr/local/share/fonts/noto/NotoSansCJK-Regular.ttc",
+         "/usr/local/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",

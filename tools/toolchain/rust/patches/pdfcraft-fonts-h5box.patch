@@ -1,0 +1,13 @@
+h5box: find Noto Sans SC from /usr/share/fonts/noto-sans-sc when rendering PDFs with non-embedded Chinese CID fonts.
+
+diff --git a/crates/render/src/system_font.rs b/crates/render/src/system_font.rs
+--- a/crates/render/src/system_font.rs
++++ b/crates/render/src/system_font.rs
+@@ -253,6 +253,7 @@
+                 "truetype/vlgothic/VL-Gothic-Regular.ttf",
+             ],
+             Script::SimplifiedChinese | Script::TraditionalChinese => &[
++                "noto-sans-sc/NotoSansSC-Regular.otf",
+                 "truetype/wqy/wqy-microhei.ttc",
+                 "wenquanyi/wqy-microhei/wqy-microhei.ttc",
+                 "wqy-microhei/wqy-microhei.ttc",
