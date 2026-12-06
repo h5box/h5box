@@ -24,13 +24,19 @@ const RFCOMM_MAJOR = 216;
 const MAX_LINES = 256;
 /** dialout, as Debian numbers it: the group of a serial port's node. */
 const DIALOUT = 20;
-/** Output queued for the port above which writers wait, and unread input above which the port is left to wait. */
-const OUT_LIMIT = 65536;
+/** Output not taken by the port above which writers wait: what a Linux USB serial driver queues. */
+const OUT_LIMIT = 4096;
+/** Output not taken below which the line is writable to poll() and select(): Linux's WAKEUP_CHARS. */
+const WAKEUP_CHARS = 256;
+/** Unread input above which the port is left to wait. */
 const IN_LIMIT = 65536;
-/** The most handed to the port at once: TIOCOUTQ goes down as each is taken. */
-const CHUNK = 16384;
-/** What the host buffers each way (SerialOptions.bufferSize; its default is 255 bytes). */
-const BUFFER = 65536;
+/** The most handed to the port at once (as much as a Linux USB serial driver queues): TIOCOUTQ goes down as each is taken. */
+const CHUNK = 4096;
+/**
+ * What the host buffers each way (SerialOptions.bufferSize; its default is 255 bytes). What it holds of the output
+ * the box does not see: TIOCOUTQ and tcdrain() end where it begins, so it is no more than a Linux driver queues.
+ */
+const BUFFER = 4096;
 /** How long a close waits for what was written to go out: usb-serial's closing_wait, 30 s. */
 const CLOSING_WAIT_MS = 30000;
 /** tcsendbreak()'s break, ms. */
@@ -79,6 +85,24 @@ export function install(kit: SerialKit, host: SerialHost): SerialDriver {
       this.line.took();
       return data;
     }
+
+    /**
+     * IXON: the stop character that comes stops what the line sends, the start character (with IXANY, any) lets it
+     * go on. The kernel's line discipline takes the two characters out of the input and no more (kernel/tty.ts).
+     */
+    input(data: Uint8Array): void {
+      const { iflag, cc } = this.termios;
+      if (iflag & A.IXON) {
+        const stop = cc[A.VSTOP];
+        const start = cc[A.VSTART];
+        for (let i = 0; i < data.length; i++) {
+          const c = data[i];
+          if (stop && c === stop) this.line.flow(false);
+          else if ((start && c === start) || iflag & A.IXANY) this.line.flow(true);
+        }
+      }
+      super.input(data);
+    }
   }
 
   class LineFile extends kit.TtyFile {
@@ -86,6 +110,12 @@ export function install(kit: SerialKit, host: SerialHost): SerialDriver {
 
     ioctl(task: Task | null, request: number, arg: KValue): KValue | Promise<KValue> {
       return this.tty.line.ioctl(task, request >>> 0, arg);
+    }
+
+    /** Writable as Linux's line discipline says it of a terminal: with fewer than WAKEUP_CHARS characters still to send. */
+    poll(): number {
+      const mask = super.poll();
+      return !this.tty.hungUp && this.tty.line.unsent() >= WAKEUP_CHARS ? mask & ~A.POLLOUT : mask;
     }
   }
 
@@ -119,6 +149,10 @@ export function install(kit: SerialKit, host: SerialHost): SerialDriver {
     /** What the line discipline wrote and the port has not taken yet. */
     private readonly out: Uint8Array[] = [];
     private outBytes = 0;
+    /** Bytes of it the port is taking now. */
+    private flying = 0;
+    /** tcflush() gives up the write the port is taking: done once the port's stream has ended (it then has a new one). */
+    private discarding: Promise<void> | null = null;
     /** While input goes through the line discipline: what it writes then is echo. */
     private echoing = false;
     private dtr = false;
@@ -127,6 +161,12 @@ export function install(kit: SerialKit, host: SerialHost): SerialDriver {
     private seen: InputSignals | null = null;
     /** TIOCEXCL. */
     private exclusive = false;
+    /** The far end said stop (IXON), or a program did (TCOOFF): what is queued waits. */
+    private stopped = false;
+    /** Start and stop characters to send ahead of all else (IXOFF, TCIOFF and TCION). */
+    private readonly urgent: number[] = [];
+    /** IXOFF: the far end was told to stop, as the input was held back. */
+    private throttled = false;
     /** struct serial_icounter_struct. */
     private readonly count = { cts: 0, dsr: 0, rng: 0, dcd: 0, rx: 0, tx: 0, frame: 0, overrun: 0, parity: 0, brk: 0, bufOverrun: 0 };
 
@@ -168,7 +208,7 @@ export function install(kit: SerialKit, host: SerialHost): SerialDriver {
     opening(): void {}
 
     outputFull(): boolean {
-      return this.outBytes >= OUT_LIMIT;
+      return this.unsent() >= OUT_LIMIT;
     }
 
     lastClose(): void {
@@ -247,13 +287,15 @@ export function install(kit: SerialKit, host: SerialHost): SerialDriver {
       const idle = (): boolean => !this.tty.openFiles && !this.starting;
       if (!this.up || !idle()) return;
       const until = performance.now() + CLOSING_WAIT_MS;
-      while (this.outBytes && !this.gone && idle()) {
+      while (this.unsent() && !this.gone && idle()) {
         const left = until - performance.now();
         if (left <= 0 || (await sleepOn(null, this.tty.writeWait, left))) break;
       }
       // Opened again meanwhile: it stays as it is.
       if (!this.up || !idle()) return;
       this.exclusive = false;
+      this.flow(true);
+      this.throttled = false;
       this.tty.flushInput();
       if (!this.gone && this.tty.termios.cflag & A.HUPCL) await this.setLines(false, false).catch(() => {});
       await this.down();
@@ -348,7 +390,11 @@ export function install(kit: SerialKit, host: SerialHost): SerialDriver {
               }
             }
             // The program reads slower than the port brings: the port waits (and what it cannot hold is its overrun).
-            while (!this.halt && !tty.hungUp && (tty.ioctl(null, A.FIONREAD, 0) as number) >= IN_LIMIT) await new Promise<void>((r) => (this.kick = r));
+            while (!this.halt && !tty.hungUp && (tty.ioctl(null, A.FIONREAD, 0) as number) >= IN_LIMIT) {
+              this.throttle(true);
+              await new Promise<void>((r) => (this.kick = r));
+            }
+            this.throttle(false);
           }
         } catch (err) {
           errors++;
@@ -396,50 +442,110 @@ export function install(kit: SerialKit, host: SerialHost): SerialDriver {
     /** What the line discipline writes: a program's, or the echo of what came in. */
     private queue(data: Uint8Array): void {
       // Echo with no room is dropped, as Linux drops it: a port that takes nothing must not grow the queue.
-      if (this.gone || (this.echoing && this.outBytes >= OUT_LIMIT)) return;
+      if (this.gone || (this.echoing && this.unsent() >= OUT_LIMIT)) return;
       this.out.push(data);
       this.outBytes += data.byteLength;
       this.flush();
     }
 
-    private flush(): void {
-      if (this.sending || this.halt || !this.writer || !this.out.length) return;
-      this.sending = this.send(this.writer).finally(() => (this.sending = null));
+    /** Whether there is something to hand the port now. */
+    private due(): boolean {
+      return !this.halt && (this.urgent.length > 0 || (this.out.length > 0 && !this.stopped));
     }
 
+    private flush(): void {
+      if (this.sending || !this.writer || !this.due()) return;
+      this.sending = this.send(this.writer);
+    }
+
+    /** Hands the port what is queued, a chunk at a time, until nothing is due. One at a time (flush()). */
     private async send(writer: WritableStreamDefaultWriter<Uint8Array>): Promise<void> {
-      while (this.out.length && !this.halt) {
-        let chunk = this.out[0];
-        if (chunk.byteLength > CHUNK) {
-          this.out[0] = chunk.subarray(CHUNK);
-          chunk = chunk.subarray(0, CHUNK);
-        } else this.out.shift();
-        try {
-          await writer.write(chunk);
-        } catch {
-          // The stream ended in an error (or was given up, stop()). A port still there has a new one; else it is lost.
-          this.outBytes -= chunk.byteLength;
+      try {
+        while (this.due()) {
+          let chunk: Uint8Array;
+          if (this.urgent.length) chunk = Uint8Array.from(this.urgent.splice(0));
+          else {
+            chunk = this.out[0];
+            if (chunk.byteLength > CHUNK) {
+              this.out[0] = chunk.subarray(CHUNK);
+              chunk = chunk.subarray(0, CHUNK);
+            } else this.out.shift();
+            this.outBytes -= chunk.byteLength;
+            this.flying = chunk.byteLength;
+          }
+          let failed = false;
+          try {
+            await writer.write(chunk);
+            this.count.tx += chunk.byteLength;
+          } catch {
+            failed = true;
+          }
+          this.flying = 0;
           if (this.halt) return;
-          this.clearOut();
-          this.writer = this.sp.writable ? this.sp.writable.getWriter() : null;
-          if (!this.writer && !this.gone) lost(this);
-          return;
+          const discarding = this.discarding;
+          if (discarding || failed) {
+            // The stream ended: given up by tcflush(), or in an error of its own, which takes what was queued with it.
+            // A port that is still there has a new one; else it is lost.
+            this.discarding = null;
+            if (discarding) await discarding;
+            else this.clearOut();
+            if (this.halt) return;
+            const next = this.sp.writable ? this.sp.writable.getWriter() : null;
+            this.writer = next;
+            if (!next) {
+              if (!this.gone) lost(this);
+              return;
+            }
+            writer = next;
+          }
+          this.tty.writeWait.wake();
         }
-        this.count.tx += chunk.byteLength;
-        this.outBytes -= chunk.byteLength;
-        this.tty.writeWait.wake();
+      } finally {
+        // In the same turn as the loop ends: the writer its last chunk woke queues its next right after, and that
+        // must find no pump running to start one.
+        this.sending = null;
       }
     }
 
-    private clearOut(): void {
+    /** What was written and the port has not taken: TIOCOUTQ. */
+    unsent(): number {
+      return this.outBytes + this.flying;
+    }
+
+    /** Software flow control of what the line sends: stopped (`go` false) or going on. The terminal's writers wait with it. */
+    flow(go: boolean): void {
+      if (this.stopped === !go) return;
+      this.stopped = !go;
+      // TCOOFF, TCOON: the terminal's own stop, which holds its writers.
+      this.tty.ioctl(null, A.TCXONC, go ? 1 : 0);
+      this.flush();
+    }
+
+    /** IXOFF: tells the far end to stop while the input is held back (`hold`), and to go on after. */
+    private throttle(hold: boolean): void {
+      const { iflag, cc } = this.tty.termios;
+      if (hold === this.throttled) return;
+      this.throttled = hold;
+      const c = cc[hold ? A.VSTOP : A.VSTART];
+      if (!(iflag & A.IXOFF) || !c) return;
+      this.urgent.push(c);
+      this.flush();
+    }
+
+    /** Drops what is queued; `flying`: also what the port is taking now (tcflush(): its stream is given up, the port makes a new one). */
+    private clearOut(flying = false): void {
       this.out.length = 0;
       this.outBytes = 0;
+      if (flying && this.flying && this.writer && !this.halt && !this.discarding) {
+        this.discarding = this.writer.abort().catch(() => {});
+        this.flying = 0;
+      }
       this.tty.writeWait.wake();
     }
 
     /** tcdrain(): until the port took all that was written. */
     private async drain(task: Task | null): Promise<void> {
-      while (this.outBytes && !this.tty.hungUp) await sleepOn(task, this.tty.writeWait);
+      while (this.unsent() && !this.tty.hungUp) await sleepOn(task, this.tty.writeWait);
       this.alive();
     }
 
@@ -506,13 +612,22 @@ export function install(kit: SerialKit, host: SerialHost): SerialDriver {
         case A.TCSBRKP:
           return this.drain(task).then(() => this.sendBreak(task, n ? n * 100 : BREAK_MS));
         case A.TIOCOUTQ:
-          return this.outBytes;
+          return this.unsent();
         case A.TCFLSH: {
           const r = tty.ioctl(task, req, arg);
-          if (n === 1 || n === 2) this.clearOut();
+          if (n === 1 || n === 2) this.clearOut(true);
           this.took();
           return r;
         }
+        case A.TCXONC:
+          // TCOOFF and TCOON stop and start what is queued too; TCIOFF and TCION send the character at once.
+          if (n === 0 || n === 1) this.flow(n === 1);
+          else if (n === 2 || n === 3) {
+            const c = tty.termios.cc[n === 2 ? A.VSTOP : A.VSTART];
+            if (c) this.urgent.push(c);
+            this.flush();
+          } else throw new KError(E.INVAL);
+          return 0;
         case A.TIOCEXCL:
         case A.TIOCNXCL:
           this.exclusive = req === A.TIOCEXCL;
