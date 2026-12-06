@@ -155,10 +155,23 @@ export function createWasiImports(rt: WasiProcess, mem: WasiMemory, argv: string
   };
   /** Whether 5 is the current directory still (fd_renumber may have put another there), and that is not the root. */
   const libcHere = (): boolean => cwd !== '/' && PREOPENS[preopenOf(LIBC) - 1] === '.';
-  /** Where descriptor `fd` is (as the kernel has it) from the current directory, ending in "/" ("" for itself); null outside it. */
-  const within = (fd: number): string | null => {
-    const real = call(K.readlinkat, A.AT_FDCWD, `/proc/self/fd/${fd}`);
-    return typeof real === 'string' && `${real}/`.startsWith(`${cwd}/`) ? `${real}/`.slice(cwd.length + 1) : null;
+  /** The current directory (5) as fstatat has it, once it is needed. */
+  let cur: KStat | number | undefined;
+  /**
+   * Whether the directory `path` leads to from `dir` is the current directory or below it: by what each directory on
+   * the way up from it is (its device and inode number), not by its name, which may be the one the current directory
+   * had before it was renamed, and which /proc/self/fd gives from the system's root, not a chroot's (that may have no
+   * /proc). A call for each directory up to the current one, or to the root.
+   */
+  const within = (dir: number, path: string): boolean => {
+    cur ??= lstat(LIBC, '.');
+    if (typeof cur === 'number') return false;
+    for (let below: KStat | null = null; ; path += '/..') {
+      const s = lstat(dir, path);
+      if (typeof s === 'number' || (below && s.dev === below.dev && s.ino === below.ino)) return false;
+      if (s.dev === cur.dev && s.ino === cur.ino) return true;
+      below = s;
+    }
   };
 
   const fdstat = (id: number): WasiFdstat | number => {
@@ -187,25 +200,21 @@ export function createWasiImports(rt: WasiProcess, mem: WasiMemory, argv: string
     resolve: (id, path, _lookup, change) =>
       path.startsWith('/') ? [A.AT_FDCWD, path] : id === LIBC && !change && libcHere() ? either(path) : [id, path],
     // A path wasi-libc gives that leads into the current directory from the root ("work/x" for "/work/x", and for "x"
-    // after chdir("/work")): there, by way of the current directory. Its directory decides, as the kernel finds it
-    // ("..", links), so nothing outside the current directory changes this way.
+    // after chdir("/work")): there, from the root. Its directory decides, as the kernel finds it ("..", links), so
+    // nothing outside the current directory changes this way.
     instead: ([dir, path]) => {
       if (dir !== LIBC || !libcHere() || path.startsWith('./') || path.startsWith('../')) return null;
       const cut = path.replace(/\/+$/, '').lastIndexOf('/');
       const name = path.slice(cut + 1).replace(/\/+$/, '');
       if (cut < 0 || name === '.' || name === '..') return null;
-      const at = n(K.openat, A.AT_FDCWD, `/${path.slice(0, cut)}`, A.O_PATH | A.O_DIRECTORY | A.O_CLOEXEC, 0);
-      if (at < 0) return null;
-      const into = within(at);
-      call(K.close, at);
-      return into === null ? null : [LIBC, into + path.slice(cut + 1)];
+      return within(A.AT_FDCWD, `/${path.slice(0, cut)}/.`) ? [A.AT_FDCWD, `/${path}`] : null;
     },
     // What is opened from a directory has none of the rights the directory may not hand on; what fell back to the
     // root, none to change anything (nor what is opened from it), unless it is a directory in the current directory.
     // Only a directory is looked at: a file, read from the root as headers are, costs no call more.
     add: (fd, opened) => {
       const mode = opened?.fallback;
-      const locked = mode !== undefined && !((opened!.wantDir || (mode & A.S_IFMT) === A.S_IFDIR) && within(fd) !== null);
+      const locked = mode !== undefined && !((opened!.wantDir || (mode & A.S_IFMT) === A.S_IFDIR) && within(fd, '.'));
       const off = (opened ? taken(opened.dir)[1] : 0) | (locked ? RIGHTS_CHANGE : 0);
       return take(fd, off, off) ? fd : -W.MFILE;
     },

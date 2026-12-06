@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { run } from '../../src/node/index.ts';
 import type { Process } from '../../src/kernel/task.ts';
-import { F_SETPIPE_SZ, RLIMIT_NOFILE } from '../../src/shared/abi.ts';
+import { AT_FDCWD, F_SETPIPE_SZ, RLIMIT_NOFILE } from '../../src/shared/abi.ts';
 import { MAX_IO_BYTES } from '../../src/shared/channel.ts';
 import { E } from '../../src/shared/errno.ts';
 import { K } from '../../src/shared/kcalls.ts';
@@ -724,6 +724,66 @@ describe('WASI programs run by the kernel', () => {
     assert.equal((await sh('cat /sub/x')).stdout, 'keep');
   });
 
+  it('takes a directory named from the root as the current one by what it is, not its name: renamed meanwhile, in a chroot', async () => {
+    // The current directory /w2 is renamed /w2old as the program runs (when it asks after "rename-now"), and a new
+    // /w2/sub made: /w2/sub/new is not to be made in /w2old/sub. A program the kernel puts in a chroot to /jail as it
+    // starts, in /work there (/jail/work), makes /work/x there; /proc is not in the chroot. In /p, by way of links:
+    // /l3 (PWD) and /l4 lead to /p, /p/a/l to /p/b/c (so /p/a/l/.. is /p/b), /p/cur to /p/b/c.
+    t.kernel.mkdirp('/w2/sub');
+    t.kernel.mkdirp('/jail/work');
+    t.kernel.mkdirp('/p/a');
+    t.kernel.mkdirp('/p/b/c');
+    t.kernel.writeFile('/p/b/c/f', 'f');
+    t.kernel.symlink('/p', '/l3');
+    t.kernel.symlink('/p', '/l4');
+    t.kernel.symlink('../b/c', '/p/a/l');
+    t.kernel.symlink('b/c', '/p/cur');
+    const mkdir = (h: Helpers, path: string): string => `(call $num (call $path_create_directory (i32.const 5) ${h.s(path)}))`;
+    install(
+      'renamed.wasm',
+      wasi((h) => `(drop (call $path_filestat_get (i32.const 4) (i32.const 0) ${h.s('rename-now')} (i32.const 64))) ${mkdir(h, 'w2/sub/new')}`),
+    );
+    install('jailed.wasm', wasi((h) => mkdir(h, 'work/x')));
+    install(
+      'linked.wasm',
+      wasi(
+        (h) => `${['l3/made', 'l4/also', 'p/a/l/../new', 'p/cur/x'].map((path) => mkdir(h, path)).join('\n')}
+        (call $num ${open(h, 5, 'p/cur', 2, RUST_DIR)})
+        (call $num (call $path_unlink_file (i32.load (i32.const 16)) ${h.s('f')}))`,
+      ),
+    );
+    const stat = t.kernel.handlers[K.fstatat];
+    const openat = t.kernel.handlers[K.openat];
+    t.kernel.handlers[K.fstatat] = async (task, ...args) => {
+      if (args[1] === 'rename-now') {
+        assert.equal(await t.kernel.handlers[K.renameat](task, AT_FDCWD, '/w2', AT_FDCWD, '/w2old', 0), 0);
+        t.kernel.mkdirp('/w2/sub');
+      }
+      return stat(task, ...args);
+    };
+    // Before the program opens its directories: as the first thing it does.
+    t.kernel.handlers[K.openat] = async (task, ...args) => {
+      const { cwd, root } = task.proc.fs;
+      if (args[1] === '.' && root.length === 1 && cwd.map((e) => e.name).join('/') === '/jail/work') await t.kernel.handlers[K.chroot](task, '/jail');
+      return openat(task, ...args);
+    };
+    let got: unknown[];
+    try {
+      const renamed = await t.exec(['/bin/renamed.wasm'], { cwd: '/w2' });
+      const jailed = await t.exec(['/bin/jailed.wasm'], { cwd: '/jail/work' });
+      const linked = await t.exec(['/bin/linked.wasm'], { cwd: '/p', env: { PWD: '/l3' } });
+      got = [renamed.stdout, renamed.code, jailed.stdout, jailed.code, linked.stdout, linked.code];
+    } finally {
+      t.kernel.handlers[K.fstatat] = stat;
+      t.kernel.handlers[K.openat] = openat;
+    }
+    got.push((await sh('find /w2 /w2old /jail /p')).stdout.trim().split('\n').sort());
+    assert.deepEqual(got, [
+      `${W.NOENT}\n`, 0, '0\n', 0, '0\n'.repeat(6), 0,
+      ['/jail', '/jail/work', '/jail/work/x', '/p', '/p/a', '/p/a/l', '/p/also', '/p/b', '/p/b/c', '/p/b/c/x', '/p/b/new', '/p/cur', '/p/made', '/w2', '/w2/sub', '/w2old', '/w2old/sub'],
+    ]);
+  });
+
   it('changes through a directory it opened from the root when that is in the current directory, not otherwise', async () => {
     // The current directory is /work. /work/away leads to /rootdir, outside it.
     t.kernel.mkdirp('/work/rmtree/deep');
@@ -774,7 +834,7 @@ describe('WASI programs run by the kernel', () => {
     assert.match(left.stdout, /^keep\n\s*2\n$/);
   });
 
-  it('opens a file from the root with no call more, and a directory with one', async () => {
+  it('opens a file from the root with no call more, and a directory with one for each directory above it', async () => {
     // The kernel's counts of each call: a program that opens and closes 10 times, less one that does not.
     const s = boot({ kernel: { stats: true } });
     try {
@@ -798,9 +858,10 @@ describe('WASI programs run by the kernel', () => {
       const file = { fstatat: 20, openat: 10, close: 10 };
       assert.deepEqual(more(await counts(opens('w/f.txt', 0, R.FD_READ))), file);
       assert.deepEqual(more(await counts(opens('etc2/hosts', 0, R.FD_READ))), file);
-      // A directory: where it is, once (readlinkat).
-      assert.deepEqual(more(await counts(opens('w/sub', 2, RUST_DIR))), { ...file, readlinkat: 10 });
-      assert.deepEqual(more(await counts(opens('etc2', 2, RUST_DIR))), { ...file, readlinkat: 10 });
+      // A directory: each directory from it up to the current one (/w/sub, /w), or up to the root and once more (/etc2,
+      // /, /), as fstatat has it; and the current directory itself the first time.
+      assert.deepEqual(more(await counts(opens('w/sub', 2, RUST_DIR))), { ...file, fstatat: file.fstatat + 2 * 10 + 1 });
+      assert.deepEqual(more(await counts(opens('etc2', 2, RUST_DIR))), { ...file, fstatat: file.fstatat + 3 * 10 + 1 });
     } finally {
       s.stop();
     }
