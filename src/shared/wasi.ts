@@ -869,6 +869,7 @@ export function createWasi(host: WasiHost): Wasi {
 
   // --- sockets (uvwasi only has the preopened sockets Node never makes: here they are the process's sockets) ---
   def('sock_accept', 'iii', (st, id: number, flags: number, ptr: number) => {
+    if (!inBounds(st, ptr, 4)) return W.OVERFLOW;
     if (flags & ~FDFLAG.NONBLOCK) return W.NOTSUP;
     const fd = st.fds.fd(id, RIGHTS_SOCKET_BASE);
     if (fd < 0) return -fd;

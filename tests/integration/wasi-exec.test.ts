@@ -709,6 +709,43 @@ describe('WASI programs run by the kernel', () => {
     }
   });
 
+  it('sock_accept looks where the descriptor is to go before it takes a connection', async () => {
+    // A WALI program listens on a Unix socket (3), connects to it (4) and becomes accept.wasm, which finds them at 6 and 7.
+    const addr = '\\01\\00/tmp/accept.sock\\00';
+    install(
+      'listen',
+      wat(`(module
+        (import "wali" "SYS_socket" (func $socket (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_bind" (func $bind (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_listen" (func $listen (param i32 i32) (result i64)))
+        (import "wali" "SYS_connect" (func $connect (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_execve" (func $execve (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))
+        (memory (export "memory") 1)
+        (data (i32.const 64) "${addr}")
+        (data (i32.const 128) "/bin/accept.wasm\\00")
+        (data (i32.const 192) "\\80\\00\\00\\00\\00\\00\\00\\00")
+        (func (export "_start")
+          (drop (call $socket (i32.const 1) (i32.const 1) (i32.const 0)))
+          (drop (call $bind (i32.const 3) (i32.const 64) (i32.const 19)))
+          (drop (call $listen (i32.const 3) (i32.const 4)))
+          (drop (call $socket (i32.const 1) (i32.const 1) (i32.const 0)))
+          (drop (call $connect (i32.const 4) (i32.const 64) (i32.const 19)))
+          (drop (call $execve (i32.const 128) (i32.const 192) (i32.const 196)))
+          (drop (call $exit (i32.const 99)))))`),
+    );
+    // The new descriptor's number to go out of its memory: refused, and the connection is still there for the next.
+    install(
+      'accept.wasm',
+      wasi(
+        () => `(call $num (call $sock_accept (i32.const 6) (i32.const 0) (i32.const -16)))
+        (call $num (call $sock_accept (i32.const 6) (i32.const 0) (i32.const 16)))`,
+      ),
+    );
+    const r = await t.exec(['/bin/listen']);
+    assert.equal(r.stdout, `${W.OVERFLOW}\n0\n`, r.stderr);
+  });
+
   it('refuses what is not a preview1 program, and answers ENOSYS for what preview1 has not', async () => {
     const reactor = wat(`(module
       (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
