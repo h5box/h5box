@@ -725,7 +725,7 @@ describe('WASI programs run by the kernel', () => {
     assert.equal((await sh('cat /sub/x')).stdout, 'keep');
   });
 
-  it('takes a directory named from the root as the current one by what it is, not its name: renamed meanwhile, in a chroot', async () => {
+  it('takes a directory named from the root as the current one by what it is, not its name: renamed meanwhile, in a chroot', { skip: !hasApp('find') && 'needs demo/apps/find.wasm' }, async () => {
     // The current directory /w2 is renamed /w2old as the program runs (when it asks after "rename-now"), and a new
     // /w2/sub made: /w2/sub/new is not to be made in /w2old/sub. A program the kernel puts in a chroot to /jail as it
     // starts, in /work there (/jail/work), makes /work/x there; /proc is not in the chroot. In /p, by way of links:
