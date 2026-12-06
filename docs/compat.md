@@ -211,6 +211,7 @@ npm run profile:browser                  # Chromium 页面模式的画像；原�
 |---|---|---|---|
 | `fileops/rm-rf-many` | 目录里条目超过约 60 个时 `rm -rf` 失败，`Directory not empty`，留下约一半文件（100 个留 35 个，500 个留 249 个） | `src/kernel/fs/file.ts` 的目录 `readdir` 把位置记成“第几项”：边读边删时后面的项前移，下一批从删过之后的下标读起，跳过一半 | 大：`rm -rf node_modules`、删 venv、`git clean -fdx`、任何“读一批删一批”的程序。**已修**（c6636cd）：流在开头时记下名字列表，位置是其中的下标，每批只返回仍在的名字；语义与 Linux 的 tmpfs 核对过（仍在的项恰好一次，读到前被删的不返回，打开后新加的不返回，`d_off` 在删掉前面的项后仍有效，回到 0 看到当时的目录），`tests/programs/dirscan.c` 与 BusyBox 的 500 项 `rm -rf` 守着 |
 | `net/ping` | `ping: can't create raw socket: Protocol not supported` | `socket(AF_INET, SOCK_RAW)` 回 EPROTONOSUPPORT | 小：agent 偶尔用 ping 探网络 |
+| （清单外）零长度 `recv` | 流式套接字（Unix 与 TCP）的 `recv`、`recvmsg` 读 0 字节立即返回 0；Linux 6.18 上两种都等到有数据（设了 `SO_RCVTIMEO` 的，Unix 的到时回 `EAGAIN`，TCP 的回 0）。`read` 读 0 字节两边都立即返回 0 | `src/kernel/net/socket.ts` 的 `recv` 对流式套接字先看 `len === 0` 再等 | 小：靠零长度 `recv` 等数据的程序少见；定为不改，只记录 |
 
 `du` 的数字原来比 GNU 小（`st_blocks` 是字节数按 512 向上取整），现在 `st_blocks` 按 4 KiB 整页计，同 Linux 的 tmpfs、ext4
 （63 893 字节记 128 块、37 字节记 8 块），清单里三条 `du` 都与参考端一致。
@@ -703,5 +704,5 @@ Chromium（无头，同一台机器，页面模式；`node tests/e2e/lease-bench
   多用户与权限（box 里只有 root）。
 - **测量本身有代价**：统计开着时每次调用多 1–2 µs；表里的往返与排队含这部分，墙上时间取统计关的那个 box。Node（JS 可执行文件）
   的调用只有内核一侧的数，它的往返没有计入。
-- **内核缺口**：`rm -rf` 那处已修（c6636cd，单独一个提交）；原始套接字只记录。画像的数字（“多线程同时读文件”一节除外）是修之前量的，
+- **内核缺口**：`rm -rf` 那处已修（c6636cd，单独一个提交）；原始套接字、零长度 `recv` 只记录。画像的数字（“多线程同时读文件”一节除外）是修之前量的，
   修复只改目录读取，不影响那些数字。
