@@ -1345,14 +1345,20 @@ describe('serial ports: unplugged and plugged in', () => {
       // Granted a moment after the page's requestPort() resolved.
       setTimeout(() => r.fake.grant(CP2102), 150);
       assert.deepEqual(await r.service.serial('scan', CP2102), { path: '/dev/ttyUSB1', ...CP2102, open: false });
-      // The same device chosen again: the one the box has.
+      // The same device chosen again: the one the box has, once a new one had its time to come.
+      let t0 = performance.now();
       assert.deepEqual(await r.service.serial('scan', CH340), { path: '/dev/ttyUSB0', ...CH340, open: false });
-      // Two of a kind: the new one.
+      assert.ok(performance.now() - t0 >= 1500, `${performance.now() - t0} ms`);
+      // Two of a kind: the new one, also when it is listed a moment after.
       r.fake.grant(CH340);
       assert.deepEqual(await r.service.serial('scan', CH340), { path: '/dev/ttyUSB2', ...CH340, open: false });
+      setTimeout(() => r.fake.grant(CH340), 300);
+      t0 = performance.now();
+      assert.deepEqual(await r.service.serial('scan', CH340), { path: '/dev/ttyUSB3', ...CH340, open: false });
+      assert.ok(performance.now() - t0 < 1500, `${performance.now() - t0} ms`);
       // SerialPort.forget(): no event; the next look finds it gone.
       r.fake.forget(first);
-      assert.deepEqual((await r.ports()).map((p) => p.path), ['/dev/ttyUSB1', '/dev/ttyUSB2']);
+      assert.deepEqual((await r.ports()).map((p) => p.path), ['/dev/ttyUSB1', '/dev/ttyUSB2', '/dev/ttyUSB3']);
       assert.ok(!r.exists('/dev/ttyUSB0'));
       await fails(() => r.service.serial('nonsense'), E.INVAL, 'an unknown call');
     } finally {

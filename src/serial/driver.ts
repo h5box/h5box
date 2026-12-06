@@ -1002,9 +1002,10 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
     for (let tries = 0; ; tries++) {
       await scan();
       const added = lines.filter((l) => !before.has(l));
-      // The new one; else one the box has already that is the same device (the user chose it again).
-      const line = added.find(is) ?? added[0] ?? [...lines].reverse().find(is);
-      if (line || !chosen || tries >= CHOSEN_TRIES) return line ? line.info() : null;
+      const last = !chosen || tries >= CHOSEN_TRIES;
+      // The new one; once it had its time to come, one the box has already that is the same device (chosen again).
+      const line = added.find(is) ?? added[0] ?? (last ? [...lines].reverse().find(is) : undefined);
+      if (line || last) return line ? line.info() : null;
       await pause(CHOSEN_MS);
     }
   }
