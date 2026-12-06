@@ -318,25 +318,26 @@ export class ProcessRuntime implements WaliHost {
     for (const imp of image.funcImports) {
       const mod = slot(imp.module);
       let impl: WaliImpl | undefined;
-      // wasi-threads: the new thread is this module again, on this memory, running wasi_thread_start(tid, arg).
-      if (wasi && imp.module === WASI_THREADS_MODULE && imp.name === WASI_THREAD_SPAWN) {
-        impl = (arg) => {
-          if (typeof this.exports[WASI_THREAD_START] === 'function') return this.sys.call(K.thread_spawn, 0, arg >>> 0) as number;
-          this.warnOnce(WASI_THREAD_SPAWN, `${WASI_THREAD_SPAWN} needs the module to export ${WASI_THREAD_START}`);
-          return -E.NOSYS;
-        };
-      }
-      if (wasi && WASI_MODULES.includes(imp.module)) {
-        const f = wasi(imp.name, imp.params, imp.results);
-        if (f) {
-          mod[imp.name] = f;
-          continue;
+      if (wasi) {
+        // wasi-threads: the new thread is this module again, on this memory, running wasi_thread_start(tid, arg).
+        if (imp.module === WASI_THREADS_MODULE && imp.name === WASI_THREAD_SPAWN) {
+          impl = (arg) => {
+            if (typeof this.exports[WASI_THREAD_START] === 'function') return this.sys.call(K.thread_spawn, 0, arg >>> 0) as number;
+            this.warnOnce(WASI_THREAD_SPAWN, `${WASI_THREAD_SPAWN} needs the module to export ${WASI_THREAD_START}`);
+            return -E.NOSYS;
+          };
+        } else if (WASI_MODULES.includes(imp.module)) {
+          const f = wasi(imp.name, imp.params, imp.results);
+          if (f) {
+            mod[imp.name] = f;
+            continue;
+          }
+          // Not a function of preview1, or not declared as the one it is: WASI's ENOSYS.
+          impl = () => {
+            this.warnOnce(`wasi.${imp.name}`, `unimplemented import ${imp.module}.${imp.name} (returning ENOSYS)`);
+            return W.NOSYS;
+          };
         }
-        // Not a function of preview1, or not declared as the one it is: WASI's ENOSYS.
-        impl = () => {
-          this.warnOnce(`wasi.${imp.name}`, `unimplemented import ${imp.module}.${imp.name} (returning ENOSYS)`);
-          return W.NOSYS;
-        };
       }
       if (imp.module === 'wali') impl = wali[imp.name];
       if (!impl) {
