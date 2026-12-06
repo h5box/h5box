@@ -129,6 +129,8 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       const r = call(K.read, fd, 0);
       return typeof r === 'number' ? r : 0;
     }
+    // One kernel read per MAX_IO_BYTES; a short read ends it, and so does a whole one from what a read may wait on
+    // (a pipe gives what it has, and the next read would wait for more): only a regular file or block device goes on.
     let done = 0;
     while (done < count) {
       const want = Math.min(count - done, MAX_IO_BYTES);
@@ -138,6 +140,11 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       mem.u8.set(data, buf + done);
       done += data.byteLength;
       if (data.byteLength < want) break;
+      if (done < count) {
+        const s = call(K.fstat_fixed, fd);
+        const type = typeof s === 'number' ? 0 : unpackStat(s as number[], stat).mode & A.S_IFMT;
+        if (type !== A.S_IFREG && type !== A.S_IFBLK) break;
+      }
     }
     return done;
   };

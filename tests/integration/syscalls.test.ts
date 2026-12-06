@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { mount, unmount } from '../../src/node/index.ts';
 import { MAX_IO_BYTES } from '../../src/shared/channel.ts';
 import { Encoder, type KValue } from '../../src/shared/codec.ts';
+import { wat } from './wasi-wat.ts';
 
 const root = rootCred();
 
@@ -649,6 +650,34 @@ describe('syscall behaviour', () => {
     } finally {
       k.sendSignal(p, A.SIG.KILL);
     }
+  });
+
+  it('read gives what a pipe has, a whole chunk of it, without waiting for more; a file has the rest at once', async () => {
+    // A pipe of 1 MiB with MAX_IO_BYTES in it, whose writer (the program itself) stays: read(2 MiB) is 1 when it gives
+    // just those. Then stdin, a file of 2 MiB: 2 when it gives it all.
+    t.kernel.writeFile(
+      '/bin/readbig',
+      wat(`(module
+        (import "wali" "SYS_pipe2" (func $pipe2 (param i32 i32) (result i64)))
+        (import "wali" "SYS_fcntl" (func $fcntl (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_write" (func $write (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_read" (func $read (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))
+        (memory (export "memory") 34)
+        (func (export "_start") (local $status i32)
+          (drop (call $pipe2 (i32.const 256) (i32.const 0)))
+          (drop (call $fcntl (i32.load (i32.const 260)) (i32.const ${A.F_SETPIPE_SZ}) (i32.const ${1 << 20})))
+          (drop (call $write (i32.load (i32.const 260)) (i32.const 4096) (i32.const ${MAX_IO_BYTES})))
+          (if (i64.eq (call $read (i32.load (i32.const 256)) (i32.const 4096) (i32.const ${2 << 20})) (i64.const ${MAX_IO_BYTES}))
+            (then (local.set $status (i32.const 1))))
+          (if (i64.eq (call $read (i32.const 0) (i32.const 4096) (i32.const ${2 << 20})) (i64.const ${2 << 20}))
+            (then (local.set $status (i32.add (local.get $status) (i32.const 2)))))
+          (drop (call $exit (local.get $status)))))`),
+      0o755,
+    );
+    t.kernel.writeFile('/tmp/big2', new Uint8Array(2 << 20));
+    const r = await t.exec(['/bin/sh', '-c', 'readbig < /tmp/big2'], { timeoutMs: 10000 });
+    assert.equal(r.code, 3, r.stderr);
   });
 
   it('a crashing program is reported as killed by a signal', async () => {
