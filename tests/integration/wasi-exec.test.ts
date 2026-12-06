@@ -1397,6 +1397,25 @@ describe('WASI programs under memory limits', () => {
     }
   });
 
+  it('runs one program held to what the limit leaves after another in the same memory, of the size it declares', async () => {
+    // A box of 1 GiB: every program's maximum is held below the 2 GiB it would have, the next one's as the last's.
+    const t = boot({ kernel: { limits: { memoryBytes: 1024 * MiB } } });
+    try {
+      t.kernel.writeFile('/bin/hello.wasm', HELLO(), 0o755);
+      for (let i = 0; i < 4; i++) await t.exec(['/bin/hello.wasm']);
+      const before = { ...t.kernel.memoryPool.stats };
+      for (let i = 0; i < 20; i++) assert.equal((await t.exec(['/bin/hello.wasm'])).stdout, 'hello\n');
+      const { created, reused } = t.kernel.memoryPool.stats;
+      assert.deepEqual([created - before.created, reused - before.reused], [0, 20]);
+      // One that grew its memory: not handed to the next, which could not use the pages it did not grow itself.
+      for (let i = 0; i < 2; i++) {
+        assert.deepEqual(await grow(t, { limits: { memoryBytes: 32 * MiB } }), { out: `${REFUSED}\n3\n`, bytes: 19 * PAGE, group: 19 * PAGE, rss: (19 * PAGE) / 1024, threads: 1 });
+      }
+    } finally {
+      await t.stop();
+    }
+  });
+
   it('counts the memory its threads share once, with what it grew it by before it started them', async () => {
     // As on WebKit, where a process's memory grows by a reserve as it starts its first thread: not a WASI program's,
     // which grows it itself from where it ends. Grows by 4 pages, starts a thread, prints the size; then they wait.

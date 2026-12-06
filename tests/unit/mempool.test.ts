@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
-import { MemoryPool } from '../../src/kernel/mempool.ts';
+import { MemoryPool, stepDown } from '../../src/kernel/mempool.ts';
 import { KError } from '../../src/shared/errno.ts';
 
 const PAGE = 65536;
@@ -172,16 +172,38 @@ describe('memory pool', () => {
     assert.equal((await pool.acquire(1, 4096, false)).memory, large);
   });
 
-  it('makes a memory for one image only (a WASI program under a limit) new, and does not keep it', async () => {
+  it('gives an image held to a limit (a WASI program) exactly the pages asked for, and keeps them only as large', async () => {
     const pool = new MemoryPool();
     const big = (await pool.acquire(8, 64, false)).memory;
     pool.release(big, 64, true);
-    const once = (await pool.acquire(3, 64, false, 'once')).memory;
-    assert.notEqual(once, big);
-    assert.equal(once.buffer.byteLength, 3 * 65536);
-    pool.release(once, 64, true);
-    assert.equal(pool.stats.pooled, 1);
-    assert.equal((await pool.acquire(3, 64, false)).memory, big);
+    const held = (await pool.acquire(3, 64, false, 'exact')).memory;
+    assert.notEqual(held, big, 'larger than asked for');
+    assert.equal(pages(held), 3);
+    pool.release(held, 64, true);
+    assert.equal((await pool.acquire(3, 64, false, 'exact')).memory, held, 'kept, as large as it was handed out');
+    held.grow(16);
+    pool.release(held, 64, true);
+    assert.equal(pool.stats.pooled, 2, 'not kept once grown past that');
+    // A smaller one is grown to the size asked for, and kept as large as that.
+    const small = (await pool.acquire(2, 64, false, 'exact')).memory;
+    pool.release(small, 64, true);
+    assert.equal((await pool.acquire(5, 64, false, 'exact')).memory, small);
+    assert.equal(pages(small), 5);
+    pool.release(small, 64, true);
+    assert.equal(pool.stats.pooled, 4);
+    assert.equal((await pool.acquire(1, 64, false)).memory, small);
+    assert.equal((await pool.acquire(1, 64, false)).memory, big);
+  });
+
+  it('steps a maximum down to one of four steps between powers of two, never above it nor a quarter below', () => {
+    assert.deepEqual([1, 2, 3, 4, 5, 7, 8, 9, 1023, 1024, 1279, 1280, 16000, 16383].map(stepDown), [1, 2, 3, 4, 5, 7, 8, 8, 896, 1024, 1024, 1280, 14336, 14336]);
+    const steps = new Set<number>();
+    for (let n = 1; n <= 65536; n++) {
+      const s = stepDown(n);
+      assert.ok(s <= n && s > n * 0.75 && Number.isInteger(s), `${n}: ${s}`);
+      steps.add(s);
+    }
+    assert.ok(steps.size < 70, `${steps.size} steps`);
   });
 
   it('falls back to a smaller maximum where the page has no room for the one asked for', async () => {

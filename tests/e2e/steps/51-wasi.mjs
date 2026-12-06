@@ -1,10 +1,11 @@
 // WASI preview1 programs run by the kernel (src/runtime/wasi.ts): typed at the page's terminal like any
 // program, in a pipeline, and ended by ^C while they read the terminal and while they compute. The programs are
 // the ones of tests/integration/wasi-exec.test.ts (assembled from text, tests/integration/wasi-wat.ts); the
-// calls themselves are tested there, in Node: here it is the browser's workers and the terminal.
+// calls themselves are tested there, in Node: here it is the browser's workers and the terminal, and a page's
+// shared memories, of which it holds about 120 at a time, under a box's memory limit.
 import { CAT, HELLO, SPIN } from '../../integration/wasi-wat.ts';
 
-export default async function ({ page, step, assert, capture, type, expectOutput }) {
+export default async function ({ page, step, assert, capture, type, expectOutput, requested }) {
   const press = async (key) => {
     await page.waitForTimeout(300);
     await page.keyboard.press(key);
@@ -35,5 +36,40 @@ export default async function ({ page, step, assert, capture, type, expectOutput
     await press('Control+C');
     await type('echo "st=$?"\n');
     await expectOutput(/\nst=130\n/);
+  });
+
+  await step('a box with a memory limit starts 200 WASI programs one after another, none refused memory', async () => {
+    // Each program's maximum is held below what it would have (kernel.ts allocMemory): the next one reuses the
+    // last one's memory, rather than one more until the page has no room for another (ENOMEM).
+    const seen = requested.length;
+    try {
+      const r = await page.evaluate(async (bytes) => {
+        const box = await window.boot({ limits: { memoryBytes: 1 << 30 } });
+        try {
+          await box.writeFile('/hello.wasm', new Uint8Array(bytes), { mode: 0o755 });
+          const failed = [];
+          const t0 = performance.now();
+          for (let i = 0; i < 200; i++) {
+            let out = '';
+            try {
+              const code = await box.run('/hello.wasm', [], { onStdout: (d) => (out += new TextDecoder().decode(d)) });
+              if (code !== 0 || out !== 'hello\n') failed.push(`${i}: ${code} ${JSON.stringify(out)}`);
+            } catch (err) {
+              failed.push(`${i}: ${err}`);
+            }
+          }
+          return { failed: failed.slice(0, 5), ms: (performance.now() - t0) / 200, workers: await box.link.call('workerPool', false) };
+        } finally {
+          await box.shutdown();
+        }
+      }, [...HELLO()]);
+      console.log(`  ${r.ms.toFixed(2)} ms a program; workers made ${r.workers.made}, ended ${r.workers.ended}, reused ${r.workers.reused}`);
+      assert.deepEqual(r.failed, []);
+    } finally {
+      // The runner checks one worker-script download per page load: this box's is not one of those.
+      for (let i = requested.length - 1; i >= seen; i--) {
+        if (requested[i].endsWith('/process.worker.js')) requested.splice(i, 1);
+      }
+    }
   });
 }
