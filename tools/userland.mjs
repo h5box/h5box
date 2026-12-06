@@ -243,6 +243,8 @@ export function agentNotes(apps) {
     '- Outbound network may be off or limited to HTTP(S) and TCP; there is no ping.',
     '- Locale: C, characters are UTF-8. Time zones: /usr/share/zoneinfo when installed; the clock is UTC.',
     '- Files live in memory: /tmp is cleared on reload; whether /root survives depends on the host page.',
+    '- Serial devices (USB serial adapters, boards) are /dev/ttyUSB<n> only once the user has connected one in',
+    '  the browser (the desktop menu: "Connect a serial device…"): with none there, ask the user to do that.',
     '',
     '## Installed',
   ];

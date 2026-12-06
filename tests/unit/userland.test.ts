@@ -66,7 +66,7 @@ describe('the on-demand userland registry', () => {
   it('agent.md: the tool interface\'s conditions, what differs, what is installed; well under 60 lines', () => {
     const text = agentNotes(new Set(['bash', 'python3', 'coreutils', 'grep', 'xz', 'jq']));
     assert.ok(text.split('\n').length < 45, `${text.split('\n').length} lines`);
-    for (const fact of ['bash session', 'TERM=dumb', 'PAGER=cat', 'input is empty', '2>&1 &', 'wasm32', 'pip', 'sudo', 'localhost:PORT']) {
+    for (const fact of ['bash session', 'TERM=dumb', 'PAGER=cat', 'input is empty', '2>&1 &', 'wasm32', 'pip', 'sudo', 'localhost:PORT', '/dev/ttyUSB<n> only once the user has connected one']) {
       assert.ok(text.includes(fact), fact);
     }
     assert.match(text, /coreutils \(GNU\), grep egrep fgrep, xz unxz xzcat lzma unlzma lzcat, jq\./);
