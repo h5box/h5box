@@ -20,9 +20,9 @@ button.onclick = async () => {                          // 要在用户的手势
   const port = await box.serial.request({ filters: [{ usbVendorId: 0x303a }] }); // filters 原样交给 requestPort()
   // { path: '/dev/ttyUSB0', usbVendorId: 0x303a, usbProductId: 0x4001, open: false }；用户关了选择框：NotFoundError
 };
-await box.serial.ports();                               // 插着的、授权过的口；Node、精简 box 是 ENODEV
+await box.serial.ports();                               // 插着的、授权过的口；宿主没有串口时（精简 box，不给 serialPorts 的 Node）ENODEV
 const stop = box.serial.onChange((ports) => { … });     // 现在的一次，之后每次插、拔、授权、被盒里打开或关上
-const box2 = await boot({ serial: true });              // 开机时就接上以前授权过的口（见“开机”）
+const box2 = await boot({ serial: true });              // 开机时就接上以前授权过的口（见“按需与开销”）
 ```
 
 - `SerialPortInfo`：`path`、`usbVendorId`、`usbProductId`、`bluetoothServiceClassId`（各有才有）、`open`（盒里有进程开着它）。
@@ -82,7 +82,7 @@ termios 跨关闭保留（`stty -F /dev/ttyUSB0 115200` 之后再开还是 11520
 | TCXONC | TCOOFF、TCOON 停与续发送；TCIOFF、TCION 立刻发 STOP、START 字符 |
 | TIOCEXCL、TIOCNXCL | 见“设备” |
 | TIOCMIWAIT | 每 50 ms 看一次 `getSignals()`（Web Serial 没有控制线变化的事件） |
-| TIOCGICOUNT | cts、dsr、rng、dcd 的变化（TIOCMIWAIT 等着时才数得到），rx、tx，frame、parity、brk、buf_overrun |
+| TIOCGICOUNT | cts、dsr、rng、dcd 的变化（每次读控制线时与上一次比：TIOCMGET、TIOCMIWAIT），rx、tx，frame、parity、brk、buf_overrun |
 | TIOCGSERIAL、TIOCSSERIAL、TIOCGRS485、TIOCSRS485 | `ENOTTY`（见“与 Linux 的差别”） |
 
 **软件流控**只在串口上做（控制台与 pty 不变）：IXON 时收到 STOP 停发、START 续发（IXANY：任何字符都续）；IXOFF 时输入积到 64 KiB
@@ -104,7 +104,7 @@ termios 跨关闭保留（`stty -F /dev/ttyUSB0 115200` 之后再开还是 11520
 
 | 什么时候 | 做什么 |
 | --- | --- |
-| 页面不碰串口 | 什么都不载，`navigator.serial` 没人读：内核 Worker 与页面都一样（e2e 数了内核读它的次数） |
+| 页面不碰串口 | 什么都不载；内核 Worker 不读 `navigator.serial`（e2e 数了它读的次数）；页面上只有桌面菜单用 `'serial' in navigator` 看有没有（不取值、不调用），`box.serial.supported` 被读时才取 |
 | `boot({ serial: true })` | 内核起来时问一次 `getPorts()`（Chromium 的 Worker 里 0.2 ms）；有授权过的口才载 `serial.js` |
 | 第一次调 `box.serial` 的 `ports()`、`onChange()`、`request()` | 内核 Worker 载 `serial.js`（`importScripts`） |
 | 点桌面入口、frame 收到 `request()` | 页面或 frame 的文档载 `serial.page.js`（选择框、提示、条），内核载 `serial.js` |
@@ -122,10 +122,10 @@ termios 跨关闭保留（`stty -F /dev/ttyUSB0 115200` 之后再开还是 11520
 - **tcdrain 之后线上还可能有字节**：TIOCOUTQ 与 tcdrain 只看得到还没交给浏览器的，浏览器与系统里的那一段（至多 4 KiB）看不见。
   靠“写完、tcdrain、立刻放下 RTS”切方向的 RS-485 半双工会截尾。
 - **校验与帧错误不落到字节上**：Web Serial 只说流出了错，不说是哪个字节，所以 `INPCK`、`IGNPAR`、`PARMRK` 对校验错不起作用，只计数。
-- **控制线变化靠轮询**（TIOCMIWAIT 50 ms 一次），cts、dsr、rng、dcd 的计数只在有人等的时候数。
+- **控制线变化靠轮询**（TIOCMIWAIT 50 ms 一次），cts、dsr、rng、dcd 的计数只在读控制线（TIOCMGET、TIOCMIWAIT）时数，两次之间来回变的数不到。
 - **改参数要关了重开浏览器的口**：在 USB CDC 的设备上浏览器关口、开口时控制线怎样变由浏览器与系统定（真设备上看，见清单）。
 - **浏览器**：Web Serial 在 Chromium 系 89 起有（Chrome、Edge）；Firefox 151 起有，要装它自动生成的站点权限附加组件；Safari 没有。
-  只在安全上下文（HTTPS、localhost）里；frame 里要 `allow: ['serial']`。Playwright 的 Firefox 与 WebKit 没有，测试里入口不显示、`supported` 是 false。
+  只在安全上下文（HTTPS、localhost）里；frame 里要 `allow: ['serial']`。Playwright 的 Firefox 与 WebKit 没有（不装假口时入口不显示、`supported` 是 false）。
 - **BusyBox 的 `stty` 打出来的速度是乱数**（`speed 494780232614400 baud`，pty 上一样，改前的树也是）：设置照样生效，读要用 coreutils 的 `stty`
   （装了 GNU 用户态的镜像里 `stty` 就是它）或 Python。要重编 BusyBox 才修得了，记在报告里。
 
@@ -135,17 +135,17 @@ termios 跨关闭保留（`stty -F /dev/ttyUSB0 115200` 之后再开还是 11520
 
 | 文件 | 改前 | 改后 | 差（gzip -9 的差） | 什么时候载 |
 | --- | --- | --- | --- | --- |
-| `h5box.js` | 108,808 | 109,684 | +876（+323） | 常驻（页面） |
-| `kernel.worker.js` | 533,636 | 534,173 | +537（+223） | 常驻 |
-| `process.worker.js` | 102,996 | 103,409 | +413（+170） | 常驻 |
+| `h5box.js` | 108,808 | 109,672 | +864（+332） | 常驻（页面） |
+| `kernel.worker.js` | 533,636 | 534,165 | +529（+207） | 常驻 |
+| `process.worker.js` | 102,996 | 103,399 | +403（+159） | 常驻 |
 | `frame.js` | 20,471 | 20,659 | +188（+58） | frame 模式常驻 |
 | `desktop.js` | 72,608 | 72,853 | +245（+82） | 接了桌面才载 |
 | `lite.js` | 25,353 | 25,501 | +148（+64） | 精简 box 才载 |
-| `serial.js`（新） | — | 15,445（gzip 6,462） | | 见“按需与开销” |
+| `serial.js`（新） | — | 15,416（gzip 6,441） | | 见“按需与开销” |
 | `serial.page.js`（新） | — | 2,076（gzip 1,215） | | 同上 |
-| 包 `h5box-dist-0.8.0.tar.gz` | 2,118,270，65 个文件 | 2,136,728，69 个文件 | +18,458 | |
+| 包 `h5box-dist-0.8.0.tar.gz` | 2,118,270，65 个文件 | 2,136,681，69 个文件 | +18,411 | |
 
-常驻合计：页面模式 +1,826 字节，frame 模式（嵌入方的 `h5box.js` 加 frame 里的三个）+2,014 字节。
+常驻合计：页面模式 +1,796 字节（gzip +698），frame 模式（嵌入方的 `h5box.js` 加 frame 里的三个）+1,984 字节（gzip +756）。
 
 **时延与吞吐**（经回环假口、不限速；Python 在盒里写 1 字节到读回来 300 次取中位数，灌 1 MiB；同样的量 pty 主从两端对照；各跑 5 遍，
 `node tests/integration/serial-bench.ts`、`node tests/e2e/serial-bench.mjs`；云端容器，4 核）：
@@ -199,19 +199,22 @@ USB-Serial/JTAG；板上 B 是 BOOT、R 是 RESET）。
    - 启动器菜单 → “连接串口设备…” → 选这块板。提示应是 `串口设备已连接：/dev/ttyUSB0`、`USB 303a:4001`。
    - 终端里：`dmesg | tail -3`（有 `idVendor=303a, idProduct=4001` 与 `attached to ttyUSB0`）、`ls -l /dev/ttyUSB*`（`crw-rw---- … root dialout 188, 0`）、
      `stty -F /dev/ttyUSB0`（`speed 9600 baud; line = 0;`）。
-   - `microcom -s 115200 /dev/ttyUSB0`（BusyBox，Ctrl+X 退出）：固件打印的字出来；按 R 复位时板子会重新枚举，口先断（microcom 退出、
-     dmesg 有 `USB disconnect`）再回来。TinyUSB 的 CDC 多半要 DTR 抬起才发，盒里打开时就抬起（同 Linux）。
+   - `microcom -s 115200 /dev/ttyUSB0`（BusyBox，Ctrl+X 退出）：固件打印的字出来；按 R 复位时板子会重新枚举，口应先断（dmesg 有
+     `USB disconnect`，microcom 读到结束）再回来。TinyUSB 的 CDC 多半要 DTR 抬起才发，盒里打开时就抬起（同 Linux）。
    - 能装包时：`pip install pyserial`，`python3 -m serial.tools.list_ports -v`（`USB VID:PID=303A:4001`），
      `python3 -m serial.tools.miniterm /dev/ttyUSB0 115200`（Ctrl+] 退出），收发一遍。
 2. **进下载模式，只读的 esptool**
-   - 按住 B，点一下 R，松开 B。板子换成 ROM 的口（`303a:1001`，“USB JTAG/serial debug unit”）：盒里 `/dev/ttyUSB0` 消失；这是另一个设备，
+   - 固件的口（4001）上 esptool 的 DTR/RTS 自动复位多半进不了下载模式（ESP-IDF 的 TinyUSB CDC 默认不认这套，要看固件），所以手动进：
+     按住 B，点一下 R，松开 B。板子换成 ROM 的口（`303a:1001`，“USB JTAG/serial debug unit”）：盒里 `/dev/ttyUSB0` 消失；这是另一个设备，
      要再点一次“连接串口设备…”授权它。
    - 装 esptool：`pip install esptool` 会因 `cryptography` 失败（它没有盒里能用的 wheel，要 Rust 编译；只有 `espsecure` 用它）。改用
      `pip install --no-deps esptool esp-pylib pyserial reedsolo intelhex rich-click click rich markdown-it-py mdurl pygments`（PyYAML 也不要）。
    - `esptool --port /dev/ttyUSB0 --before no-reset --after no-reset chip-id`，再 `flash-id`、`read-mac`（esptool 5 的写法；`chip_id`、`no_reset`
-     也认）。**不烧写。**不加 `-b`：改波特率要在浏览器里关了重开口，在 USB-Serial/JTAG 上会不会因此复位芯片，先不碰（另记一次加 `-b 460800` 的结果也有用）。
-   - 也试一次不带 `--before no-reset` 的 `chip-id`：esptool 认出 PID 1001，用 USB-Serial/JTAG 的复位顺序（经 TIOCMSET 一步一步设 DTR、RTS）。
-   - 按 R 回到应用：ROM 的口没了，固件的口自己回来（已授权过，不用再选）。
+     也认）。**不烧写。**esptool 自己先按 9600 打开、再设成 115200（它为 CH341 的老驱动留的写法），盒里因此在浏览器里关了重开一次口
+     （参数只能在打开时给，Linux 不用）；口先被设成别的速度（比如先跑过 `stty -F … 115200`）时是两次。看这几下会不会让芯片复位、退出下载模式。
+     不加 `-b`（改波特率又要重开）；另记一次加 `-b 460800` 的结果也有用。
+   - 最后不带 `--before`、`--after` 跑一次 `chip-id`：esptool 认出 PID 1001，用 USB-Serial/JTAG 的复位顺序（经 TIOCMSET 一步一步设 DTR、RTS），
+     末了的复位让板子回到应用：ROM 的口没了，固件的口自己回来（已授权过，不用再选）。不跑这步就按 R 回到应用。
 3. **拔插与编号**
    - 在一个终端里 `microcom /dev/ttyUSB0` 开着不关，再按 B+R 进下载模式并授权 ROM 的口：新口是 `/dev/ttyUSB1`（旧文件还占着 0 号，
      Linux 也是这样）；microcom 那边读到结束。关掉它之后再换一次，新口回到 `ttyUSB0`。
