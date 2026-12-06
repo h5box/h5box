@@ -501,8 +501,8 @@ export function createDesktop(h: DesktopHost): Desktop {
   // Programs and links (a page of the box's own server opens in a web window); not the launchers in ~/Desktop.
   const listed = (): AppInfo[] =>
     options.apps ? options.apps.map((id) => byId.get(id)).filter((a): a is AppInfo => !!a && !a.desktop) : apps.filter((a) => !a.desktop && !a.noDisplay).sort((a, b) => collator.compare(a.name, b.name));
-  // "Connect a serial device…" (docs/serial.md), where the browser has Web Serial: serial.page.js, loaded with the first
-  // click on it, opens the browser's chooser, the box takes the port chosen, and the desktop says where it is (or, in a
+  // "Connect a serial device…" (docs/serial.md), where the browser has Web Serial: serial.page.js, loaded as the menu
+  // first opens, opens the browser's chooser, the box takes the port chosen, and the desktop says where it is (or, in a
   // frame not given allow: ['serial'], why it cannot).
   const loadSerial = fs.script<typeof import('../serial/page.ts')>('serial.page.js', () => '');
   /** Opens it over the launcher, the keyboard on its first entry (`last`: on its last). */
@@ -514,8 +514,9 @@ export function createDesktop(h: DesktopHost): Desktop {
       [
         { label: tasks.taskManager, picture: picture(TASKS_ICON, MENU_ICON), run: () => void openTasks() },
         { label: browserName, picture: picture(BROWSER_ICON, MENU_ICON), run: () => void openBrowser() },
-        // With the picture of an application that has none: one of its own is more than desktop.js has room for.
-        ...('serial' in navigator ? [{ label: words.serial, picture: picture(NO_ICON, MENU_ICON), run: () => void loadSerial().then((m) => m.connect(h.call, say, lang), fs.fail) }] : []),
+        // With the picture of an application that has none: one of its own is more than desktop.js has room for. Its
+        // script starts loading as the menu opens: the chooser needs the click's gesture, which a slow load outlasts.
+        ...('serial' in navigator ? (loadSerial().catch(() => {}), [{ label: words.serial, picture: picture(NO_ICON, MENU_ICON), run: () => void loadSerial().then((m) => m.connect(h.call, say, lang), fs.fail) }]) : []),
         null,
         ...(list.length ? list.map((a) => ({ label: a.name, title: a.comment ?? a.genericName ?? a.name, picture: img(a.id, MENU_ICON), run: () => launch(a.id) })) : [{ label: words.empty, disabled: true }]),
       ],

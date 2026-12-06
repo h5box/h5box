@@ -166,7 +166,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.notEqual((await sh(p, 'ls /dev/ttyUSB0')).code, 0);
     let { menu, at } = await choose(p, frame, ENTRY);
     assert.deepEqual(menu.slice(0, 3).map((m) => m.text), ['Task Manager', 'Browser', ENTRY], 'after the desktop\'s own, before the applications');
-    assert.deepEqual([asked('serial.js'), asked('serial.page.js')], scripts, 'opening the menu loads nothing');
+    // Opening the menu loads the entry's script (the chooser needs the click's gesture, which a slow load outlasts),
+    // and not the driver.
+    await until(p, "the entry's script", async () => asked('serial.page.js') - scripts[1] === 1);
+    assert.equal(asked('serial.js'), scripts[0], 'opening the menu does not load the driver');
     // The user closes the chooser: nothing is said, nothing comes.
     await screenOf(p, frame).evaluate(() => (window.fakeSerial.choice = 'cancel'));
     await click(p, at);
