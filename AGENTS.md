@@ -181,7 +181,7 @@ flowchart TB
 - `docs/browser.md`：盒里的浏览器：页面宿主、冒充 Chromium（CDP 子集）、浏览器应用、pywebview 后端、DIP 隔离。
 - `docs/browser-capabilities.md`：浏览器轻量能力的核实、实测与取舍；已做：指针锁全屏、frame 的 `allow`、存储、声音、输入法、拖入、常亮、串口
 - `docs/audio.md`：声音（只播放）：`box.audio` 的用法、`/dev/dsp` 与 ioctl 表、采样率与缓冲、手势、frame、数字、要人测、以后。
-- `docs/serial.md`：串口 `/dev/ttyUSB<n>`（Web Serial，按需）：用法与入口、设备与 ioctl、与 Linux 的差别、数字、真设备清单。
+- `docs/serial.md`：串口 `/dev/ttyUSB<n>`（Web Serial，按需）：用法与入口、设备与 ioctl、安全边界、与 Linux 的差别、数字、真设备清单。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
 - `docs/lite.md`：精简 box：何时回退、能做与不能做、给模型的说明、跑在哪里、限制、体积、依赖与许可、以后。
 - `docs/userland.md`：GNU 用户态与按需程序：清单与许可、构建、登记表、与 Debian 的不同、测试。

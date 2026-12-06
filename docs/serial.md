@@ -8,7 +8,9 @@
 ## 用法
 
 **桌面**：浏览器有 Web Serial 时，任务栏的启动器菜单里有“连接串口设备…”（在“任务管理器”“浏览器”之后、程序之前；没有 Web Serial
-时不显示）。点了就是浏览器自己的选择框；选好后右下角提示路径与 USB 的厂商号、产品号，关掉选择框什么也不说。
+时不显示）。点了就是浏览器自己的选择框；选好后右下角提示路径与 USB 的厂商号、产品号，关掉选择框什么也不说。选择框只能在点击的手势里开，
+所以菜单一打开就先载入口的脚本（`serial.page.js`，慢网下点了再载会过了手势）。选的是盒里已有的同一种设备（VID/PID 相同）时，约 2 秒后
+才提示：先等新授权的口出现（两块一样的 CH340，新的那块可能晚一点才列出来），等不到才认作已有的那个。
 
 ![启动器菜单里的“连接串口设备…”](serial-entry-zh.png) ![连上之后的提示](serial-connected-zh.png)
 
@@ -21,17 +23,19 @@ button.onclick = async () => {                          // 要在用户的手势
   // { path: '/dev/ttyUSB0', usbVendorId: 0x303a, usbProductId: 0x4001, open: false }；用户关了选择框：NotFoundError
 };
 await box.serial.ports();                               // 插着的、授权过的口；宿主没有串口时（精简 box，不给 serialPorts 的 Node）ENODEV
-const stop = box.serial.onChange((ports) => { … });     // 现在的一次，之后每次插、拔、授权、被盒里打开或关上
+const stop = box.serial.onChange((ports) => { … });     // 现在的一次，之后每次插、拔、授权、被盒里打开或关上（没有串口的宿主一次也不调）
 const box2 = await boot({ serial: true });              // 开机时就接上以前授权过的口（见“按需与开销”）
 ```
 
 - `SerialPortInfo`：`path`、`usbVendorId`、`usbProductId`、`bluetoothServiceClassId`（各有才有）、`open`（盒里有进程开着它）。
 - `request()` 没有 Web Serial 时 `EOPNOTSUPP`；口在选好的一刻又被拔了时 `null`。
+- `onChange()` 在宿主没有串口时（没有 Web Serial 的浏览器、精简 box、不给 `serialPorts` 的 Node）一次也不调，也不报错：
+  要知道有没有，看 `supported` 或 `ports()`（`ENODEV`）。
 - **frame 模式**：`boot({ frame: { url, allow: ['serial'] } })`，iframe 的 `allow` 加 `serial`。选择框要 frame 自己文档里的手势，嵌入方页面上的
   点击进不去，所以 frame 里的 `request()` 先在 frame 顶上浮一条“这个页面要连接一个串口设备 [选择设备…] [取消]”，用户点“选择设备…”
-  才开选择框。frame 隐藏着（没接屏幕）时它先临时露出在页面顶上、3em 高、与页面一样宽，答完再藏起来（条期间嵌入方接上了屏幕的，
-  不藏）。“取消”同关掉选择框（`NotFoundError`）。接着屏幕时条只能用指针（鼠标、触摸）点：键盘交接把焦点交回嵌入页面（条不是屏幕），
-  Tab 与回车到不了它。frame 里的桌面入口照常。比 `h5box.js` 旧的 frame（不认这个请求）回 `EOPNOTSUPP`。
+  才开选择框。frame 隐藏着（没接屏幕）时它先临时露出在页面顶上、3em 高、与页面一样宽，答完再藏起来（几个 `request()` 同时等着时
+  各一条，叠在同一处、后来的盖在上面，最后一条答完才藏；条期间嵌入方接上了屏幕的，不藏）。“取消”同关掉选择框（`NotFoundError`）。
+  接着屏幕时条只能用指针（鼠标、触摸）点：键盘交接把焦点交回嵌入页面（条不是屏幕），Tab 与回车到不了它。frame 里的桌面入口照常。比 `h5box.js` 旧的 frame（不认这个请求）回 `EOPNOTSUPP`。
 - **frame 不开 `allow: ['serial']` 时**：浏览器的权限策略不许 frame 用 Web Serial（Chromium 里 `navigator.serial` 照样在，
   `document.featurePolicy.allowsFeature('serial')` 是 false）。`request()` 当即以 `NotAllowedError: the frame may not use Web Serial: …`
   拒绝，不浮条、不打扰用户；`ports()` 是 `EACCES`；frame 里桌面的“连接串口设备…”还在（浏览器有 Web Serial），点了提示
@@ -52,7 +56,8 @@ const box2 = await boot({ serial: true });              // 开机时就接上以
 | 属主与权限 | `crw-rw---- root dialout`（gid 20，基础系统的 `/etc/group` 有 `dialout:x:20:`）。盒里默认是 root；别的用户要在 dialout 组里 |
 | dmesg | 接上：`usb 1-1: New USB device found, idVendor=303a, idProduct=4001` 与 `usb 1-1: webserial converter now attached to ttyUSB0`；拔掉：`usb 1-1: USB disconnect` 与 `webserial ttyUSB0: converter now disconnected from ttyUSB0`；`1-N` 的 N 是次设备号加 1 |
 | `/sys` | 第一个口来时挂一个 sysfs（盒里原来是空目录），放 pyserial 的 `list_ports` 读的几项：`/sys/class/tty/ttyUSB0/device` → `…/usb1/1-1/1-1:1.0/ttyUSB0`，`idVendor`、`idProduct`、`bNumInterfaces`。mpremote 按 VID/PID 找口、esptool 认 ESP 芯片的 USB-Serial/JTAG（PID 1001）靠它。快照不带它 |
-| 浏览器的口何时开着 | 第一个 `open` 时 `port.open()`，最后一个关闭时等发完（至多 30 秒，Linux 的 closing_wait）、按 HUPCL 放下 DTR 与 RTS，再 `port.close()`：别的标签页、别的程序这时能用 |
+| 浏览器的口何时开着 | 第一个 `open` 时 `port.open()`。最后一个关闭时 `close()` 当即返回，驱动在后台等发完（至多 30 秒，Linux 的 closing_wait；硬件流控下 CTS 放着也算没发完）、按 HUPCL 放下 DTR 与 RTS，再 `port.close()`：别的标签页、别的程序这时能用。等着的时候来了 `open`：不关了，照原样接着用 |
+| 关不完 | 交给浏览器的那一段（至多 4 KiB）在 30 秒（改参数时 1 秒）里发不出去（设备不收）：dmesg 记 `ttyUSB0: what the port took does not go out: busy until it does`，`open` 回 `EBUSY`，改参数读回原值；浏览器关完了恢复，还有文件开着时照原参数重开。硬件流控下 CTS 一直放着的：关口时等满 30 秒、改参数时不等，都放弃（`writer.abort()`），不占 |
 | 被别处占着 | `open` 回 `EBUSY`，dmesg：`ttyUSB0: cannot open the port: … (in use by another tab or program?)`。`TIOCEXCL` 之后别的进程的 `open` 也是 `EBUSY`（root 除外，同 Linux） |
 | 拔掉 | 打开着的文件挂断：读回 0，写与 ioctl 回 `EIO`，`poll` 报 `POLLIN \| POLLHUP \| POLLERR`（pyserial 据此报设备断开）；以它为控制终端的会话收 SIGHUP；节点与 `/sys` 项删掉。还有文件开着时它的编号留着：这时插回的是下一个号，文件都关了号才空出来（Linux 也是） |
 | 插回 | 浏览器的 `connect` 事件：节点重新出现，termios 回到新设备的初值 |
@@ -66,10 +71,11 @@ termios 跨关闭保留（`stty -F /dev/ttyUSB0 115200` 之后再开还是 11520
 线路规程是内核自己的 `Tty`（规范模式、回显、信号键、输出加工），驱动是它的“硬件一侧”（`TtyPeer`）。Web Serial 的参数只能在
 `open()` 时给，所以：
 
-- 波特率、数据位、校验、停止位、硬件流控变了才关了重开浏览器的口；别的（回显、规范模式等）不碰口。TCSETSW 先等发完，TCSETSF 还丢掉输入。
+- 波特率、数据位、校验、停止位、硬件流控变了才关了重开浏览器的口；别的（回显、规范模式等）不碰口。先后照 Linux 6.6：TCSETSW、TCSETSF
+  先等发完，TCSETSF 再丢掉输入，新设置先交给行规程、再重开口（重开期间来的字节已按新设置处理）。等发完、等口的时候信号能打断（`EINTR`）。
 - 给不了的照 Linux 驱动的做法用能给的、读回实际值：CS5、CS6 保留原来的位数；CMSPAR（mark/space 校验）与单独的输入波特率（CIBAUD）清掉；
   口不收的波特率（浏览器的 `open()` 拒了）保留原来的、dmesg 记一行。
-- B0 放下 DTR 与 RTS，离开 B0 抬起；打开时（不是 B0）抬起，同 Linux。
+- B0 放下 DTR 与 RTS，离开 B0 抬起；打开时不是 B0 才抬起，B0 时照上次留下的（浏览器开口时抬起的，开完再设回去），同 Linux。
 
 | 请求 | 做到哪一步 |
 | --- | --- |
@@ -78,7 +84,7 @@ termios 跨关闭保留（`stty -F /dev/ttyUSB0 115200` 之后再开还是 11520
 | TIOCMGET | DTR、RTS 是设下的；CTS、DSR、CD、RI 由 `getSignals()` 读 |
 | TIOCMSET、TIOCMBIS、TIOCMBIC | 一次调用一次 `setSignals()`，DTR 与 RTS 同一步；完成了才返回，所以程序在两次调用之间 `sleep` 的时间就是线上的时间（esptool 的复位靠这个） |
 | TIOCSBRK、TIOCCBRK | `setSignals({ break })` |
-| TCSBRK | 参数 0：先等发完，再发 250 ms 的 break；非 0：只等发完（`tcdrain()`） |
+| TCSBRK | 参数 0：先等发完，再发 250 ms 的 break（中途拔掉回 `EIO`）；非 0：只等发完（`tcdrain()`） |
 | TCSBRKP | 参数是十分之一秒，0 是 250 ms |
 | TIOCOUTQ | 还没交给浏览器的字节（见“收发”） |
 | FIONREAD（TIOCINQ）、TCFLSH | 行规程的；TCOFLUSH 连正在交给浏览器的那一块也放弃（`writer.abort()`） |
@@ -88,16 +94,18 @@ termios 跨关闭保留（`stty -F /dev/ttyUSB0 115200` 之后再开还是 11520
 | TIOCGICOUNT | cts、dsr、rng、dcd 的变化（每次读控制线时与上一次比：TIOCMGET、TIOCMIWAIT），rx、tx，frame、parity、brk、buf_overrun |
 | TIOCGSERIAL、TIOCSSERIAL、TIOCGRS485、TIOCSRS485 | `ENOTTY`（见“与 Linux 的差别”） |
 
-**软件流控**只在串口上做（控制台与 pty 不变）：IXON 时收到 STOP 停发、START 续发（IXANY：任何字符都续）；IXOFF 时输入积到 64 KiB
-发 STOP、读走后发 START。**硬件流控**是 CRTSCTS → `open({ flowControl: 'hardware' })`。
+**软件流控**只在串口上做（控制台与 pty 不变）：IXON 时收到 STOP 停发、START 续发（IXANY：任何字符都续；先按 ISTRIP 去掉第 8 位）；
+程序的 TCOOFF 与远端的 STOP 分开记，远端的 START 解不开 TCOOFF；关掉 IXON 时远端停住的接着发（同 Linux 的 n_tty）。IXOFF 时输入积到
+64 KiB 发 STOP、读走后发 START。**硬件流控**是 CRTSCTS → `open({ flowControl: 'hardware' })`。
 
 **break 与线路错误**：Web Serial 用读流的错误报（BreakError、FramingError、ParityError、BufferOverrunError），之后换一条新流。break 照
 `IGNBRK`、`BRKINT`（清输入、给前台进程组 SIGINT）、`PARMRK`（`\377 \0 \0`）处理，不然是一个 `\0`；另三种只计数（TIOCGICOUNT）。
 
 ## 收发
 
-- **写**：驱动排至多 4 KiB（Linux 的 usb-serial 也排 4 KiB），一块一块交给浏览器（`open()` 的 `bufferSize` 是 4 KiB）。未发的少于 256 字节
-  （n_tty 的 WAKEUP_CHARS）才报可写（`poll` 的 `POLLOUT`），满了 `write()` 阻塞、`O_NONBLOCK` 得 `EAGAIN`。
+- **写**：驱动排至多 4 KiB（Linux 的 usb-serial 也排 4 KiB），把排着的并成一块（至多 4 KiB）交给浏览器（`open()` 的 `bufferSize` 是 4 KiB）。
+  一次 `write()` 只收放得下的（OPOST、ONLCR 下换行算两个字节），同 n_tty：`O_NONBLOCK` 回收下的字节数，一个都收不下才 `EAGAIN`；
+  阻塞的等浏览器收走再接着收，中途来信号或挂断回已收的字节数。未发的少于 256 字节（n_tty 的 WAKEUP_CHARS）才报可写（`poll` 的 `POLLOUT`）。
 - **读**：行规程里积到 64 KiB 就不再从浏览器的流里取，浏览器自己的缓冲满了之后丢的算它的 BufferOverrunError；程序读走一些再接着取。
   `FIONREAD`、`select`、`poll`、`epoll` 的就绪都是行规程的，准。
 - **回显**：输出队列满时回显丢掉（不让收与发互相卡住）。
@@ -107,13 +115,26 @@ termios 跨关闭保留（`stty -F /dev/ttyUSB0 115200` 之后再开还是 11520
 
 | 什么时候 | 做什么 |
 | --- | --- |
-| 页面不碰串口 | 什么都不载；内核 Worker 不读 `navigator.serial`（e2e 数了它读的次数）；页面上只有桌面菜单用 `'serial' in navigator` 看有没有（不取值、不调用），`box.serial.supported` 被读时才取 |
+| 页面不碰串口 | 什么都不载；内核 Worker 不读 `navigator.serial`（e2e 数了它读的次数）；页面上只有桌面菜单打开时用 `'serial' in navigator` 看有没有（不取值、不调用），`box.serial.supported` 被读时才取 |
+| 打开桌面的启动器菜单（浏览器有 Web Serial） | 页面或 frame 的文档载 `serial.page.js`（2.5 KB），为的是点入口时赶得上手势；不载驱动 |
 | `boot({ serial: true })` | 内核起来时问一次 `getPorts()`（Chromium 的 Worker 里 0.2 ms）；有授权过的口才载 `serial.js` |
 | 第一次调 `box.serial` 的 `ports()`、`onChange()`、`request()` | 内核 Worker 载 `serial.js`（`importScripts`） |
-| 点桌面入口、frame 收到 `request()` | 页面或 frame 的文档载 `serial.page.js`（选择框、提示、条），内核载 `serial.js` |
+| 点桌面入口、frame 收到 `request()` | 页面或 frame 的文档载 `serial.page.js`（选择框、提示、条；菜单打开时已载的不再载），内核载 `serial.js` |
 
 常驻的包只有开关与入口：`src/kernel/serial.ts`（第一次要串口时把内核自己的 `Tty`、`TtyFile`、`KError`、`MemFs`、`sleepOn`、`E` 交给
 `serial.js`，驱动的包里没有它们的副本）、`src/api/serial.ts`、进程 Worker 里几个 ioctl 的编解码、frame 的请求与条的转发。
+
+## 安全边界
+
+- **授权给的是源，不是盒里的哪个进程**：盒里能打开口的，是 `/dev/ttyUSB<n>` 的 `0660 root:dialout` 管着的进程；可与盒同源的网页
+  不经内核，直接用 `navigator.serial` 就能打开这个源授权过的口，绕过节点的权限与 `TIOCEXCL`。盒里程序给的网页（桌面的网页窗口，
+  [desktop.md](desktop.md) 的“安全”）就在这样的源上：页面模式下在嵌入方的源上（嵌入方用 `web.links` 明说才开，默认不开），
+  frame 模式下在 frame 的源上（默认开；frame 的 `allow: ['serial']` 同源的子 frame 照权限策略继承，按规则推的，没拿串口实测）。
+- **同一个源下的盒子互相看得见**：浏览器按源记授权，`getPorts()` 给的是这个源授权过的全部口。同一页面上的几个 box，共用一个 frame 源的
+  几个嵌入方（frame 模式），都会把彼此授权的口接成自己的 `/dev/ttyUSB<n>`、也打得开；同一时刻应只有先开的那个能用、别的 `EBUSY`
+  （浏览器开口失败时驱动回 `EBUSY`；真浏览器里两处开同一个口是不是失败，没核实，真设备清单第 8 步）。
+  不想这样就给每个嵌入方各用一个 frame 的源（同 [architecture.md](architecture.md) 对共用源的说法：只有互相信任的 box 才共用一个源）。
+  Chromium 记 frame 里的授权时分不分嵌入页，没核实（真设备清单第 9 步）。
 
 ## 与 Linux 的差别与限制
 
@@ -127,6 +148,13 @@ termios 跨关闭保留（`stty -F /dev/ttyUSB0 115200` 之后再开还是 11520
 - **校验与帧错误不落到字节上**：Web Serial 只说流出了错，不说是哪个字节，所以 `INPCK`、`IGNPAR`、`PARMRK` 对校验错不起作用，只计数。
 - **控制线变化靠轮询**（TIOCMIWAIT 50 ms 一次），cts、dsr、rng、dcd 的计数只在读控制线（TIOCMGET、TIOCMIWAIT）时数，两次之间来回变的数不到。
 - **改参数要关了重开浏览器的口**：在 USB CDC 的设备上浏览器关口、开口时控制线怎样变由浏览器与系统定（真设备上看，见清单）。
+- **最后一次 `close()` 当即返回**，等发完在后台（Linux 在 `close()` 里等，至多 30 秒）。后台等着时来了 `open`：不关，当即能用；
+  已经在关浏览器的口时，`open` 等它关完：交给浏览器的至多 4 KiB 按线速发完（9600 波特约 4.3 秒，115200 约 0.4 秒），最长是 30 秒里
+  剩下的（至少 1 秒），到时还没关完就 `EBUSY`（见“设备”的“关不完”）。等着的 `open` 能被信号打断。
+- **`-hupcl` 留不住 DTR**：最后一次关闭时浏览器的口也关了，之后线由浏览器与系统管，下次打开时又抬起。Arduino 一类靠 DTR 复位的板子
+  每次打开都会复位（Linux 上 `stty -hupcl` 之后不会）。
+- **VMIN 大于 1 与 VTIME 的字节间计时不做**（内核的行规程，控制台与 pty 也一样）：非规范模式下有一个字节就返回；VMIN 为 0 时 VTIME 的
+  总超时照做。pyserial（VMIN 0、VTIME 0，再用 `select` 等）不受影响；靠 VMIN 凑满一帧的 C 程序要自己循环读。
 - **浏览器**：Web Serial 在 Chromium 系 89 起有（Chrome、Edge）；Firefox 151 起有，要装它自动生成的站点权限附加组件；Safari 没有。
   只在安全上下文（HTTPS、localhost）里；frame 里要 `allow: ['serial']`。Playwright 的 Firefox 与 WebKit 没有（不装假口时入口不显示、`supported` 是 false）。
 - **BusyBox 的 `stty` 打出来的速度是乱数**（`speed 494780232614400 baud`，pty 上一样，改前的树也是）：设置照样生效，读要用 coreutils 的 `stty`
@@ -134,21 +162,21 @@ termios 跨关闭保留（`stty -F /dev/ttyUSB0 115200` 之后再开还是 11520
 
 ## 数字
 
-**体积**（`npm run build && node scripts/pack-dist.mjs`；改前是任务书所在的 `b835dbf`）：
+**体积**（`npm run build && node scripts/pack-dist.mjs`；改前是任务书所在的 `b835dbf`，改后是 `96185ba`）：
 
 | 文件 | 改前 | 改后 | 差（gzip -9 的差） | 什么时候载 |
 | --- | --- | --- | --- | --- |
-| `h5box.js` | 108,808 | 109,669 | +861（+335） | 常驻（页面） |
-| `kernel.worker.js` | 533,636 | 534,165 | +529（+207） | 常驻 |
-| `process.worker.js` | 102,996 | 103,399 | +403（+159） | 常驻 |
+| `h5box.js` | 108,808 | 109,692 | +884（+357） | 常驻（页面） |
+| `kernel.worker.js` | 533,636 | 534,165 | +529（+213） | 常驻 |
+| `process.worker.js` | 102,996 | 103,376 | +380（+159） | 常驻 |
 | `frame.js` | 20,471 | 20,659 | +188（+58） | frame 模式常驻 |
-| `desktop.js` | 72,608 | 72,853 | +245（+82） | 接了桌面才载 |
+| `desktop.js` | 72,608 | 72,874 | +266（+93） | 接了桌面才载 |
 | `lite.js` | 25,353 | 25,501 | +148（+64） | 精简 box 才载 |
-| `serial.js`（新） | — | 15,416（gzip 6,441） | | 见“按需与开销” |
+| `serial.js`（新） | — | 17,331（gzip 7,038） | | 见“按需与开销” |
 | `serial.page.js`（新） | — | 2,474（gzip 1,355） | | 同上 |
-| 包 `h5box-dist-0.8.0.tar.gz` | 2,118,270，65 个文件 | 2,136,930，69 个文件 | +18,660 | |
+| 包 `h5box-dist-0.8.0.tar.gz` | 2,118,270，65 个文件 | 2,138,469，69 个文件 | +20,199 | |
 
-常驻合计：页面模式 +1,793 字节（gzip +701），frame 模式（嵌入方的 `h5box.js` 加 frame 里的三个）+1,981 字节（gzip +759）。
+常驻合计：页面模式 +1,793 字节（gzip +729），frame 模式（嵌入方的 `h5box.js` 加 frame 里的三个）+1,981 字节（gzip +787）。
 
 **时延与吞吐**（经回环假口、不限速；Python 在盒里写 1 字节到读回来 300 次取中位数，灌 1 MiB；同样的量 pty 主从两端对照；各跑 5 遍，
 `node tests/integration/serial-bench.ts`、`node tests/e2e/serial-bench.mjs`；云端容器，4 核）：
@@ -181,12 +209,13 @@ termios 跨关闭保留（`stty -F /dev/ttyUSB0 115200` 之后再开还是 11520
 | 层 | 文件 | 跑法 |
 | --- | --- | --- |
 | 单元 | `tests/unit/serial-line.test.ts`：termios 与 `open()` 参数的对应、读回的实际值、新 ioctl 的 WALI 编解码 | `npm run test:unit` |
-| 集成（Node） | `tests/integration/serial.test.ts`：设备、参数、控制线与 break、收发与背压、拔插与换身份、`box.serial`；带程序的一组（`stty`、`cat`、`echo`、照 pyserial 调用顺序的 Python、灌 1 MiB、`EAGAIN`、dialout、SIGHUP） | `node --test tests/integration/serial.test.ts` |
+| 集成（Node） | `tests/integration/serial.test.ts`（50 个）：设备、参数、控制线与 break、收发与背压、软件流控、最后一次关闭（后台发完、重开、关不完、CTS 放着）、线路错误、拔插与换身份、`box.serial`；带程序的一组（`stty`、`cat`、`echo`、照 pyserial 调用顺序的 Python、灌 1 MiB、`EAGAIN`、写一部分、信号打断、dialout、SIGHUP） | `node --test tests/integration/serial.test.ts` |
 | pyserial 自带的测试 | `scripts/pyserial-tests.ts`：钉 pyserial 3.5、核 sha256，下到仓库外，在盒里接假口逐个文件跑 | `node scripts/pyserial-tests.ts`（`--dir` 用已解开的） |
 | 浏览器 | `tests/e2e/steps/97-serial.mjs`：给内核 Worker 换上假的 `navigator.serial`（`tests/e2e/serial-fake.mjs`，拦截 Worker 的脚本在前面加一段）；桌面入口、终端收发、拔插、`request()` 与 filters、开机、frame 的入口与条 | `STEP_FILES=97-serial.mjs npm run test:e2e`；`SERIAL_SHOTS=<目录>` 另拍本文的截图 |
 
-假口（`tests/integration/fake-serial.mjs`）只在测试里用：回环插头（写进去的读回来，DTR 接 DSR 与 CD，RTS 接 CTS），能限速（固定字节每秒，
-或按打开时的波特率算线速）、按住不收、被占用、拔掉插回、报 break 与线路错误。
+假口（`tests/integration/fake-serial.mjs`）只在测试里用：回环插头（写进去的读回来，DTR 接 DSR 与 CD，RTS 接 CTS；打开时抬起 DTR 与 RTS，
+同浏览器），能限速（固定字节每秒，或按打开时的波特率算线速）、按住不收、收下了发不出去（关它的可写流要等发完）、CTS 放着（硬件流控时不发）、
+被占用、拔掉插回、读失败（口还列着）、报 break 与线路错误。
 
 ## 真设备清单
 
@@ -225,13 +254,23 @@ USB-Serial/JTAG；板上 B 是 BOOT、R 是 RESET）。
 4. **MicroPython 板**（有的话）：`pip install mpremote`，`mpremote connect list`（应列出 `/dev/ttyUSB0` 与 VID:PID），`mpremote connect auto repl`
    进 REPL（Ctrl+] 退出），`mpremote exec "print(1+1)"`。
 5. **USB 转串口线**（CH340、CP2102 一类，有的话）：TX 与 RX 短接成回环，`stty -F /dev/ttyUSB0 115200 raw -echo`，一个终端 `cat /dev/ttyUSB0`，
-   另一个 `echo hello > /dev/ttyUSB0`；再换 9600、带校验（`stty … parenb`）各一遍。
-6. **Firefox 151 起**（装它提示的站点权限附加组件）把第 1 步做一遍。
+   另一个 `echo hello > /dev/ttyUSB0`；再换 9600、带校验（`stty … parenb`）各一遍。Arduino Uno 一类（DTR 接复位）：
+   `stty -F /dev/ttyUSB0 -hupcl` 之后关了再开，记下板子是不是还复位（这里会，Linux 不会，见“与 Linux 的差别”）。
+6. **Firefox 151 起**（装它提示的站点权限附加组件）把第 1 步做一遍。授权过一个口之后在控制台里跑
+   `(await navigator.serial.getPorts())[0] === (await navigator.serial.getPorts())[0]`，记下是不是 `true`：驱动在内核 Worker 里靠同一个
+   对象认口（控制台能切到那个 Worker 的，在那里再跑一次；Chrome 里也跑一次）。
 7. **frame 模式**（有嵌入 h5box 的页面时：`frame: { url, allow: ['serial'] }`，接着屏幕）：嵌入页面上的按钮调 `box.serial.request()`，
    frame 顶上出条；用鼠标点“选择设备…”，浏览器的选择框应开着（这时焦点被交回嵌入页面的按钮），选这块板，`request()` 得
    `/dev/ttyUSB0`。再试一次“取消”（`NotFoundError`）。
+8. **两个标签页开同一个口**：一个标签页里授权这块板，`microcom -s 115200 /dev/ttyUSB0` 开着；另开一个标签页打开同一个页面（开机时接上
+   授权过的口，也是 `/dev/ttyUSB0`），在那里 `cat /dev/ttyUSB0`。应是 `EBUSY`，dmesg 有 `in use by another tab or program?`；记下实际的
+   （打开成功、两边都收到字或别的）。关掉第一个的 microcom 后再开一次。
+9. **frame 的授权分不分嵌入页**（有两个源不同、frame 的 `url` 相同的嵌入页时）：在嵌入页 A 的 frame 里授权一个口，再打开嵌入页 B，
+   看 B 的 `await box.serial.ports()` 里有没有它。有：授权按 frame 的源记，A、B 看得见彼此的口（见“安全边界”）；没有：按嵌入页分开记。
+10. **硬件流控不挂住**（FTDI 一类引出 CTS 的线，CTS 不接）：`time stty -F /dev/ttyUSB0 crtscts`、`time echo hi > /dev/ttyUSB0`、
+    `time stty -F /dev/ttyUSB0 -crtscts`，三条都应当即回来（`hi` 发不出去，改参数时丢掉），之后 `stty -F /dev/ttyUSB0` 读得到、不是 `EBUSY`。
 
-装不了包时：第 1 步的 `dmesg`、`ls`、`stty`、`microcom`，第 3 步，第 5 步都只用盒里自带的命令。
+装不了包时：第 1 步的 `dmesg`、`ls`、`stty`、`microcom`，第 3、5、8、10 步都只用盒里自带的命令。
 
 ## 以后
 

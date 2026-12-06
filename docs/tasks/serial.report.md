@@ -1,6 +1,8 @@
 # 报告：串口 `/dev/ttyUSB0`（分支 `task/serial`）
 
-> 三段都交了：内核一侧与测试（第一段）、授权与入口、浏览器步骤（第二段）、数字、文档、回归（第三段）。
+> 三段都交了：内核一侧与测试（第一段）、授权与入口、浏览器步骤（第二段）、数字、文档、回归（第三段）；之后是主会话转来的复审
+> （第四段）：必改 4 条、一起改的各条、文档三条都做了，见“复审修正”。常驻合计未压缩与复审前持平（gzip 多 28 字节）；
+> “接着屏幕时键盘到不了条”照主会话说的等用户定，没做。
 > 起点是任务书所在的提交 `b835dbf`（开发分支），不是 `origin/main`。用法、ioctl 表、差别、数字、真设备清单都在 [serial.md](../serial.md)；
 > 这里写做了什么、怎么验的、拿不准的、要主会话安排的。
 > **还要人做的**：Firefox、WebKit 的道（工作站）；真设备（照 serial.md 的“真设备清单”，主会话说放在合入后的线上演示上做）。
@@ -27,7 +29,19 @@
 | `5c49a45` docs | 本报告的第二、三段（回归之前），手册的更正 |
 | `99bbd2d` fix | 回归查出来的：桌面菜单多了一项，三个已有的桌面步骤要跟着改；条收起时会把刚接上的屏幕藏掉；frame 不给 `allow: ['serial']` 时先说清楚；串口步骤里点条的两处竞争 |
 | `d4354fd` docs | 回归一节、最后的体积；手册里 frame 不给 `allow` 时、接着屏幕时键盘到不了条的说明，真设备清单加 frame 模式一步 |
-| （本提交）docs | 推送之后在最后的代码上重跑整道回归的结果 |
+| `7487c12` docs | 推送之后在最后的代码上重跑整道回归的结果 |
+| `fbe0f1d` fix | 复审必改 1：软件流控分开远端的停与程序的停，IXON 关掉时接着发，STOP/START 在 ISTRIP 之后判 |
+| `7a01ba7` fix | 复审必改 2：线路错误不算口丢了；丢了的口不当场重扫 |
+| `2c70848` fix | 复审必改 3：拔蓝牙口不删同号 USB 口在 `/sys` 的条目 |
+| `45d2710` fix | 复审必改 4：重开不排在关口等发完后面、能被信号打断，`writer.close()` 限时、发不完标成占用；改参数照 Linux 6.6 的先后；B0 时开口；tcsendbreak 中途拔掉回 `EIO` |
+| `266a63f` fix | 写只收队列放得下的，非阻塞回收下的字节数 |
+| `a37bb97` fix | scan 先多等几轮新口，再退回已有的同 VID/PID 口 |
+| `6d6a0fd` perf | 口忙时排起来的小段并成一次交给口 |
+| `b703a4a` fix | 重开时清掉上一回 tcflush 留下的 `discarding` |
+| `3ac0c21` fix | frame 里两个 `request()` 重叠时，最后一个答完才藏 iframe |
+| `c77ae4d` fix | 桌面菜单打开时就载 `serial.page.js`，点入口赶得上手势 |
+| `96185ba` refactor | TCSETS 六个合一支、删 `TIOCM_LE`、导入挪出 sound 块、`port.close` 的说明改对 |
+| （本提交）docs | 复审的文档三条与手册的数字、本报告的“复审修正” |
 
 没动 `src/kernel/loader.ts`、`src/runtime/process.ts`、`src/nodejs/bindings/wasi.ts`（另一个对话在改的三处），也没动 `tools/release/`、`.github/`
 （`git diff --stat b835dbf..HEAD -- <这五处>` 无输出）。动了的运行时文件只有 `src/runtime/wali/syscalls.ts`（ioctl 分支）与 `structs.ts`（`writeTermios`）。
@@ -61,7 +75,7 @@
 环境：云端容器，Node v22.23.5，4 核，Playwright 的 Chromium 158.0.8127.88（无头）。程序包 `h5box-apps-0.8.0.tar.gz`
 （sha256 `8d04219e…35979`，与 release 的摘要一致）。
 
-（第三段的回归、拆机制与最终复跑的输出在“最终复跑”一节。）
+（第三段的回归、拆机制与最终复跑的输出在“最终复跑”一节；复审修正之后的在“复审修正”的“复跑”。）
 
 **1. 类型检查**：`npx tsc --noEmit`，无输出。
 
@@ -319,7 +333,7 @@ e2e-noapps:chromium          3       0       27               0    1.9 s  ok (ch
 
 ## 数字（第三段）
 
-详表在 [serial.md](../serial.md) 的“数字”；这里是要点。
+详表在 [serial.md](../serial.md) 的“数字”；这里是要点。下面是第三段时的数（代码在 `99bbd2d`），复审修正之后的见“复审修正”的“常驻体积”。
 
 **体积**（`npm run build && node scripts/pack-dist.mjs`，改前在 `b835dbf` 的工作树里构建）：
 
@@ -359,6 +373,139 @@ Worker 脚本的开销。
 （中位数 788），改后 789、800、817、781、800 ms（中位数 800）；15 次全算的中位数 814 对 833。盒里 `script` 开的 pty 上：改前 105、125、130、118、154
 （中位数 125），改后 136、121、120、120、122（中位数 121）。两种量法一快一慢，在噪声里；`tty.ts` 只改了注释与 `TtyFile.ioctl` 的返回类型，
 pty 的读写路径没变（进程 Worker 里改的是 ioctl 分支，不在读写路径上）。
+
+## 复审修正（第四段）
+
+主会话转来的复审（必改 4 条、一起改的一串、文档三条），在 `7487c12` 之后接着做，没有 rebase；提交见“提交”表 `fbe0f1d`–`96185ba` 与本提交。
+**改前**的做法：把那个提交的测试（连同假口）放到它的父提交上，`node --test --test-name-pattern=<新测试> tests/integration/serial.test.ts`；
+浏览器的那条用旧的 `frame.ts` 重建后跑 `97-serial.mjs`。**常驻**指 `h5box.js`、`kernel.worker.js`、`process.worker.js`、`frame.js`：
+只改 `src/serial/driver.ts` 的提交不动常驻（这四个包的 source map 里没有它，串口的只有 `src/api/serial.ts`、`src/kernel/serial.ts`）。
+
+### 必改
+
+1. **收到 XOFF 后关掉 IXON，发送永远停着**（`fbe0f1d`）
+   - 改了：远端 XOFF 停的与 TCOOFF 停的分成两个状态（Linux 的 `flow.stopped`、`flow.tco_stopped`），远端的 XON、IXANY 解不开 TCOOFF；
+     IXON 由开变关、不是 TCOOFF 停的就接着发（`n_tty_set_termios()` 的 `start_tty()`）；STOP、START 在 ISTRIP 之后判；`flow()` 不再绕
+     `tty.ioctl(TCXONC)`；最后一次关闭复位两个状态。
+   - 测试 `stops as Linux does: IXON turned off lets what was held go, the far end does not undo TCOOFF, ISTRIP comes first`。
+   - 改前失败：`timed out waiting for what was written once IXON is off`（三段拆开时各自失败：等不到写出、`9 !== 5`、`13 !== 9`）。
+   - `flow()` 挂断后不再抛 `EIO` 这一处没有单独的测试（没找到从外面造得出的情形）。常驻 0。
+2. **连续 16 次线路错误就当口没了**（`7a01ba7`）
+   - 改了：BreakError、FramingError、ParityError、BufferOverrunError 不计数；只有 `port.readable` 为 null 才算丢了，丢了只摘下设备、
+     不当场 `scan()`，等浏览器的 `disconnect`。假口加 `lose()`（读照丢了的设备失败，主机还列着它）。
+   - 测试 `keeps a port whose line has errors, however many come one after the other`、
+     `takes a port whose read failed for lost, and does not bring it back before the host says it is gone`。
+   - 改前都失败：前一条第 17 个错误处 `EIO`；后一条 `it came back for a moment: [[],[{"path":"/dev/ttyUSB1",…}],[]]`。常驻 0。
+3. **拔掉蓝牙口删掉 USB 口在 /sys 的条目**（`2c70848`）
+   - 改了：`usbPath` 对没有 USB ids 的口给 null，`sysAdd`、`sysRemove` 与 dmesg 的 usb 行都看它，条件只此一处。
+   - 测试 `leaves the other ports' ids in /sys when one goes (rfcomm0 and ttyUSB0 have the same minor)`。
+   - 改前失败：读 `idVendor` 得 `ENOENT`。常驻 0。
+4. **重开排在关口等发完后面、收不到信号；close 发不完就卡住**（`45d2710`）
+   - 改了：`open` 唤醒最后一次关闭的等待（还在等发完时来了 `open`：不关，照原样接着用）；`open`、TIOCM*、break、改参数在口上的
+     步骤都等得能被信号打断（`EINTR`）。`writer.close()` 限时（关口 30 s、改参数 1 s），到时 dmesg 记
+     `ttyUSB0: what the port took does not go out: busy until it does`、口标成占用、`open` 回 `EBUSY`，发完后关掉（还有文件开着就照原线路
+     重开）。硬件流控下 CTS 放着时，调 `close` 之前就改用 `writer.abort()`（关口先等 CTS 至多 30 s，有人 `open` 即停；改参数不等）。
+     HUPCL 放下 DTR、RTS 挪到等发完之后。假口加 `stall`（收下不发，关它的可写流等发完）、`cts`，`open()` 抬起 DTR 与 RTS（同浏览器）。
+   - 测试与改前（`45d2710` 的测试与假口放到 `2c70848` 上，本段重跑：`# tests 8`、`# pass 0`、`# fail 8`；下面五条属这一条，
+     另三条是一起改的“改参数的先后”“B0”“tcsendbreak”）：
+     - `opens again at once while the last close waits for what was written to go out`：`an open while the last close waits took more than 2000 ms`
+     - `does not hold the line when what the port has does not go out: busy until it does, then as it was`：`tcsetattr() took more than 4000 ms`
+     - `gives up what hardware flow control holds (CTS down) as the line closes or changes: stty crtscts, echo, stty -crtscts`：
+       `an open after the last close took more than 2000 ms`
+     - `keeps DTR up until what was written went out, as Linux closes a line (HUPCL after the wait)`：`DTR was up as it went out`，`[false]` 对 `[true]`
+     - `a signal ends an open that waits for the port, as Ctrl-C does`：输出 `''`，应为 `interrupted True`
+   - 常驻 0：`kernel.ts` 只去掉 `maybeAcquireCtty` 的 `private`；在 `45d2710` 上量的四个常驻包未压缩与 gzip 都与 `7487c12` 相同。
+
+### 一起改
+
+- **写队列照手册**（`266a63f`）：`LineFile.write` 一次只收 4 KiB 减去未发的（OPOST、ONLCR 下换行算两个），`O_NONBLOCK` 回收下的字节数、
+  一个都收不下才 `EAGAIN`，阻塞的等口收走再接着收，中途来信号或挂断回已收的；内核自己的输出（没有进程）照旧一次给完。测试
+  `a write takes what the line queues: O_NONBLOCK says how much, a signal ends a blocking one with the count written`；改前失败：得
+  `newlines 3000 6000`、`nonblock 200000 200000`、`blocking 10000 10000 False`，应为 `newlines 2048 4096`、`nonblock 4096 4096`、
+  `blocking 4096 4096 True`。常驻 0。
+- **改参数的先后照 Linux**（`45d2710`）：非线路部分先交给行规程，线路部分（重开口）排进口的队列。TCSETSF 照 Linux 6.6、不照复审写的
+  “先丢、再等、再设”：6.6 的 `drivers/tty/tty_ioctl.c` `set_termios()` 对 TCSETSW、TCSETSF 先等写缓冲空
+  （`wait_event_interruptible(tty->write_wait, !tty_chars_in_buffer(tty))`），再丢输入（TCSETSF），再 `wait_until_sent`，最后
+  `tty_set_termios()`；先丢后等的是 5.15。盒子报的内核是 `6.6.0-h5box`（`uname -r`）。测试
+  `gives the line discipline its settings before the port is opened anew: what comes at once is not echoed`；改前失败：
+  `raw already: nothing echoed`，`4 !== 0`。常驻 0。
+- **scan 不先退回已有的同 VID/PID 口**（`a37bb97`）：新口没来就每 100 ms 再看，满 20 轮（2 s）才退回已有的同号口；页面没说选了哪个时
+  照旧立刻回。代价：重选盒里已有的同一个设备时提示晚约 2 秒（手册写了）。测试
+  `finds the port the page says the user just chose, and one whose grant was taken back goes` 加了两段；改前失败：重选那步
+  `1.3536320000000615 ms` 就回（要至少 1500 ms）；去掉这句计时再跑，晚 300 ms 才列出的同号口回成 `/dev/ttyUSB2`（应为 `/dev/ttyUSB3`）。常驻 0。
+- **frame 里两个 `request()` 重叠**（`3ac0c21`）：计数，最后一条答完才藏 iframe。浏览器步骤
+  `serial (frame): a frame that is not shown comes over the page's top for the bar, and goes again` 加两条同时问的一段；改前（旧的
+  `frame.ts` 重建）：`chromium 158.0.8127.88: 9 passed, 1 failed`，`AssertionError [ERR_ASSERTION]: shown while a bar is up`。
+  常驻 `h5box.js` +23。
+- **B0 时开口**（`45d2710`）：开口后照驱动记的 DTR、RTS 设一次（浏览器开口会抬起它们），不是 B0 才抬起，同 Linux。测试
+  `opens a line at B0 with DTR and RTS as they were left, whatever opening the port did to them`；改前失败：`[true, true]`，应为
+  `[false, false]`。常驻 0。
+- **回显与小写并块**（`6d6a0fd`）：`send()` 一次拷出排着的至多 4 KiB。测试
+  `hands the port what was queued while it was busy in one write, not a write each`；改前失败：交给口十次 `a`、`b`…`j`，应为
+  `a`、`bcdefghij` 两次。常驻 0。
+- **小事**：
+  - `port.ts` 的 `close()` 说明改对（`96185ba`，只是注释）：`port.close()` 丢掉没发完的，等发完的是 `writer.close()`。
+  - tcsendbreak 中途拔掉回 `EIO`（`45d2710`）：测试 `fails tcsendbreak() with EIO when the port is unplugged during the break`；
+    改前失败：`tcsendbreak() took more than 500 ms`。常驻 0。
+  - `start()` 清 `discarding`（`b703a4a`）：测试
+    `sends as before on a line opened again after a tcflush() of what the port was taking, and its last close`；改前失败：
+    `Invalid state: WritableStream is locked`（未处理的拒绝）。常驻 0。
+  - 取控制终端复用 `Kernel.maybeAcquireCtty`（`45d2710`）：行为不变，没有新测试；已有的
+    `a session whose controlling terminal is the port hears SIGHUP when it is unplugged, …` 照过。
+  - 删 `TIOCM_LE`、串口的导入挪出 `// --- sound` 块（`96185ba`）：没有测试；`kernel.worker.js` 未压缩不变、gzip +6。
+  - 桌面入口的手势时效（`c77ae4d`）：菜单打开时就开始载 `serial.page.js`（失败不报，点的时候再载）；`desktop.js` 照
+    `shell-files.test.ts` 的算法 gzip 27,980 → 27,987（上限 28,000）。浏览器步骤的期望跟着改了（见“已有测试的改动”），这是行为的改变，
+    新期望没在旧代码上单独跑。
+- **常驻能省的**（`96185ba`）：
+  - TCSETS 六个合一支，按请求号里有没有结构大小决定读不读 `c_ospeed`：`process.worker.js` −23（复审估约 40）。单元测试改严：
+    `gives a plain termios no speed: it reads nothing after its 36 bytes, which may be where the memory ends`（三个请求、结构贴着
+    内存末尾，都不读 36 字节之后）；在旧代码上失败：`ospeed` 是 `undefined`，应为 0（驱动对 TCSETS 本就不看它，见“已有测试的改动”）。
+  - `supported` 改成 `'serial' in navigator`：量了，`h5box.js` 反而 +15，没改。TIOCGICOUNT 的解码照复审留着。
+- **没做**：“接着屏幕时键盘到不了条”，照主会话说的等用户定。
+
+### 文档（本提交）
+
+- `docs/serial.md` 加“安全边界”一节：盒里程序给的网页（页面模式在嵌入方的源上、frame 模式在 frame 的源上）能不经内核直接用
+  `navigator.serial` 打开授权过的口，绕过 `0660` 与 `TIOCEXCL`；授权按源记，同页几个 box、共用一个 frame 源的几个嵌入方看得见、
+  打得开彼此的口。两处推断没核实，写明了，放进真设备清单第 8、9 步。
+- 与 Linux 的差别补：最后一次 `close()` 当即返回、下一次 `open` 最多等多久；`-hupcl` 留不住 DTR（Arduino 每次打开都复位）；
+  VMIN 大于 1 与 VTIME 的字节间计时不做。`onChange()` 在没有串口的宿主一次也不调：改的是文档（用法里写明，要知道有没有看 `supported`
+  或 `ports()` 的 `ENODEV`），代码不改（要在常驻的 `box.serial` 里加一支）。
+- 真设备清单加：第 6 步 Firefox 里 `getPorts()` 的对象是否相同；第 8 步两个标签页开同一个口；第 9 步 frame 的授权分不分嵌入页；
+  第 10 步 FTDI 线 CTS 不接时 `stty crtscts`、`echo hi >`、`stty -crtscts` 不挂住；第 5 步加 Arduino 在 `-hupcl` 之后还复位不复位。
+- 跟着各条改的：设备表的“浏览器的口何时开着”与新的“关不完”，termios 的先后与 B0，软件流控，写，按需表（菜单打开时载
+  `serial.page.js`），数字，测试表与假口；`src/serial/port.ts` 开头的注释里假口的文件名改对（`.mjs`）；`AGENTS.md` 的文档导航
+  里 serial.md 一行加“安全边界”。
+
+### 常驻体积
+
+`npm run build` 后量（gzip -9）；`7487c12` 的数是第三段的表（与 `45d2710` 上量的相同），`96185ba` 的本段重建后量：
+
+| 文件 | `7487c12` | `96185ba` | 差（gzip 的差） | 哪一条 |
+| --- | --- | --- | --- | --- |
+| `h5box.js` | 109,669 | 109,692 | +23（+22） | frame 的计数（`3ac0c21`）；导入挪位未压缩不变 |
+| `kernel.worker.js` | 534,165 | 534,165 | 0（+6） | 导入挪出 sound 块 |
+| `process.worker.js` | 103,399 | 103,376 | −23（0） | TCSETS 合一支 |
+| `frame.js` | 20,659 | 20,659 | 0（0） | |
+| `desktop.js`（按需） | 72,853 | 72,874 | +21（+11） | 菜单打开时预载 |
+| `serial.js`（按需） | 15,416 | 17,331 | +1,915（+597） | 驱动的各条 |
+
+常驻合计（对 `b835dbf`）：页面模式 **+1,793**（gzip +729），frame 模式 **+1,981**（gzip +787）；复审前是 +1,793（+701）、+1,981（+759），
+未压缩持平，gzip 多 28。包 `h5box-dist-0.8.0.tar.gz` 在 `96185ba` 的干净检出上打：2,138,469 字节、69 个文件（改前 2,118,270、65 个），
+连打两次字节相同。
+
+### 复跑
+
+逐个提交（每个一棵检出，`npx tsc --noEmit -p .` 与 `node --test --test-concurrency=1 tests/integration/serial.test.ts`）：
+
+```
+266a63f tsc exit 0  serial exit 0  # tests 48 # pass 48 # fail 0
+a37bb97 tsc exit 0  serial exit 0  # tests 48 # pass 48 # fail 0
+6d6a0fd tsc exit 0  serial exit 0  # tests 49 # pass 49 # fail 0
+b703a4a tsc exit 0  serial exit 0  # tests 50 # pass 50 # fail 0
+```
+
+在最后的代码上的整道回归、pyserial 的测试与串口用例连跑还在跑，结果补在下一个提交。
 
 ## 测试查出来的
 
@@ -406,7 +553,16 @@ pty 的读写路径没变（进程 Worker 里改的是 ioctl 分支，不在读�
   - `tests/e2e/steps/99-display-shell-files.mjs`：“没有自己的文件管理器”那条（页面与 frame）。
   - `tests/e2e/steps/99-display-shell-tasks.mjs`：从启动器开任务管理器那条（页面与 frame）。
 - `scripts/regress-plan.ts`：`USES` 加 `serial`（两个包、源码的匹配），by-hand 规则加 `scripts/pyserial-tests.ts`；
-  `tests/unit/shell-files.test.ts` 的 `desktop.js` gzip 上限 28000 没动（现在 27980 按它的算法）。
+  `tests/unit/shell-files.test.ts` 的 `desktop.js` gzip 上限 28000 没动（复审修正之后 27,987 按它的算法）。
+- 复审修正里改了的本任务自己的测试（`git diff 7487c12..96185ba` 里 `serial.test.ts` 删掉的行只有 scan 那条的三行）：
+  - `tests/e2e/steps/97-serial.mjs`：“打开菜单什么都不载”改成“打开菜单载入口的脚本、不载驱动”（`c77ae4d`：这次要的行为，驱动那半照旧核）；
+    frame 那步只加了两条同时问的一段（`3ac0c21`）。
+  - `tests/integration/serial.test.ts` 的 scan 用例（`a37bb97`）：重选已有设备那句加计时（至少 1500 ms），再加一块晚 300 ms 才列出的同号口，
+    最后的列表因此多一个 `ttyUSB3`；原来的断言都在。
+  - `tests/unit/serial-line.test.ts` 的 “gives a plain termios no speed”（`96185ba`）：给驱动的 `ospeed` 从 `undefined` 改为 0（驱动对 TCSETS
+    不看它），另加 TCSETSW、TCSETSF 与结构贴着内存末尾两种：比原来严。
+  - 假口 `tests/integration/fake-serial.mjs`：加 `stall`、`cts`、`lose()`；可写流的 `close()` 等收下的发完、`open()` 抬起 DTR 与 RTS
+    （照规范与浏览器）。已有用例没有因此改期望。
 
 ## 与任务书不同的做法
 
@@ -428,12 +584,17 @@ pty 的读写路径没变（进程 Worker 里改的是 ioctl 分支，不在读�
 
 ## 拿不准的
 
-- **常驻体积的口径**：见“数字”。按“常驻 = 每个 box 都载的”是页面 +1,793、frame +1,981；把 `desktop.js`、`lite.js` 也算是 +2,374。
+- **常驻体积的口径**：见“数字”。按“常驻 = 每个 box 都载的”是页面 +1,793、frame +1,981；把 `desktop.js`、`lite.js` 也算是 +2,395
+  （复审前 +2,374）。
 - **tcdrain 之后线上还有字节**：tcdrain 返回时，浏览器的缓冲里最多还有 4 KiB 没上线（9600 波特下约 4 秒）。靠“写完、tcdrain、
   立刻放下 RTS”切方向的 RS-485 半双工（pyserial 的 `rs485` 模块）会截尾。可以按波特率估算线上的时间再多等一会儿（真串口上准，
   USB CDC 的虚拟口上会多等），没做：没有真设备验证，不想凭推测加。
 - **Chromium 的 `writer.abort()` 是否立刻打断正在等的写**：假口按“会”（`controller.signal`）写，也兼容“等它写完再结束”。
-  没在真浏览器里对真口验证过，只影响 tcflush 丢输出的及时性。
+  没在真浏览器里对真口验证过；影响 tcflush 丢输出的及时性，复审修正之后也影响硬件流控下 CTS 放着时关口、改参数快不快（真设备清单第 10 步）。
+- **复审修正里靠推断的几处**：驱动认口靠 `getPorts()` 每次给同一个对象，无头里授权不了真口，Chromium、Firefox 都没对授权过的口
+  核过（真设备清单第 6 步）；
+  两个标签页开同一个口时浏览器的 `open()` 失败、盒里回 `EBUSY`（第 8 步）；Chromium 记 frame 里的授权分不分嵌入页（第 9 步）。
+  重选盒里已有的同一个设备时提示要等约 2 秒（scan 先等新口），是有意的代价。
 - **改参数时关了重开浏览器的口**：在 USB CDC 的设备上浏览器关口、开口时控制线怎样变由浏览器与系统定；ESP 芯片的 USB-Serial/JTAG
   上控制线的变化会复位芯片。esptool 5.7 自己先按 9600 打开、再设成要的速度（`loader.py` 里为 CH341 老驱动留的写法），所以在盒里每次至少重开一次
   （假口上量的：新口 `[9600, 115200]`；先 `stty 115200` 过的 `[115200, 9600, 115200]`；pyserial 直接按 115200 开只开一次）。真设备清单里让用户看这几下
@@ -442,6 +603,7 @@ pty 的读写路径没变（进程 Worker 里改的是 ioctl 分支，不在读�
   （上面“点条的两处竞争”里记下的焦点）；只用键盘的人 Tab、回车到不了条，回车落到嵌入页面那个元素上。没接屏幕（frame 隐藏着）时交接
   没开，不受影响。要改得让交接认条（frame 回“条在，焦点留下”），估计 `h5box.js` 与 `frame.js` 里多 35–40 字节，frame 模式常驻到 2,019
   左右，过 2,000，所以没做，手册里写明了，请主会话定。真的 Chromium 里选择框开着时焦点被交回会不会关掉它，无头里看不到，放进了真设备清单第 7 步。
+  复审时主会话说这一条等用户定，复审修正没动它。
 - **提交的作者栏**是云端环境的默认身份，提交信息里没有；照记忆里“合入前本地统一身份”处理。
 
 ## 给主会话
@@ -451,7 +613,8 @@ pty 的读写路径没变（进程 Worker 里改的是 ioctl 分支，不在读�
   （init script 给页面与内核 Worker 都装上），照写法应能跑，但这里没有 Firefox、WebKit，没跑过；frame 的两步在 Firefox 里跳过
   （它碰不进跨源的 iframe，与别的 frame 步骤同一个原因）。
 - **真设备**：照 [serial.md](../serial.md) 的“真设备清单”（按主会话转来的 ESP32-S3 小板写：先看固件输出，再 B+R 进下载模式、授权 ROM 的口、
-  只读的 esptool，再拔插与编号；另有 MicroPython 板、USB 转串口线、Firefox、frame 模式的条）。清单默认盒里能联网装包，另写了装不了时只用 `stty`、`cat`、`microcom` 的测法。
+  只读的 esptool，再拔插与编号；另有 MicroPython 板、USB 转串口线、Firefox、frame 模式的条，复审加的两个标签页、frame 的授权、
+  FTDI 线的 CTS）。清单默认盒里能联网装包，另写了装不了时只用 `stty`、`cat`、`microcom` 的测法。
 - **要重编 C 的**：BusyBox 的 `stty` 打出来的速度是乱数（`speed 494780232614400 baud`；`busybox stty -F /dev/pts/0 speed` 也是，`b835dbf` 上一样，
   coreutils 的 `stty` 对）。设置照样生效（浏览器步骤核对了口按 115200 打开）。疑是 BusyBox 打印 `speed_t` 时的变参与 WALI 的 `long` 宽度不合，
   没查到根，要重编 BusyBox，交回。

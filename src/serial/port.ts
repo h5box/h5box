@@ -1,6 +1,6 @@
 // What the serial driver (driver.ts) needs of a host's serial ports: the part of the Web Serial API it uses,
 // spelled out, so that a host that is not a browser can give its own (a test's loopback plug,
-// tests/integration/fake-serial.ts; a Node embedder's adapter). A browser's navigator.serial is one as it is.
+// tests/integration/fake-serial.mjs; a Node embedder's adapter). A browser's navigator.serial is one as it is.
 // Nothing here is a type of the kernel's: another device of this kind (a host object the kernel opens on demand
 // and turns into a device node) can start from the same three parts: a source that lists what the user granted
 // and says when one comes or goes, a port with open() and close(), and its streams.
