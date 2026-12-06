@@ -45,16 +45,17 @@ H=$IN/h5box-src
 # the release regression's of this tree, whose package is RELEASE_APPS. Set again when a later commit changes what
 # tools/nodejs/build.mjs reads (src/nodejs, the lock file, the build script) and the regression is run on that one.
 # For this dry run, 389b60b is that change-based regression run (docs/testing.md gate table, row 389b60b);
-# NODE_INPUTS has not changed since 642632f. Re-pin after the release's full regression.
+# NODE_INPUTS has not changed since 1d13b10 (in the WASI batch, 22 commits before 642632f). Re-pin after the release's full regression.
 NODE_COMMIT=389b60b
 NODE_SHA256=fdb06f9f794a126eb50e2ac0151e9da92b6b0e604d3ca313cbc558b248e369f5
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
 PATCHES_COMMIT=389b60b
 # What the previous release's source attachment has that this release makes anew or that nothing in this package was
 # built from any more: 0.8.0's trees of node.jsexe, WordCraft and GridCraft (366d3dc, 85545e2, d005a88; NODE_COMMIT,
-# WORDCRAFT_COMMIT and GRIDCRAFT_COMMIT add this release's), the crate lists of the removed standalone CLI programs
-# (wordcraft-cli, gridcraft-cli), and the replaced desktop crate lists (from the unified builds, without the leading
-# blank line). A name it lacks is no error. (h5box-6aa95a0.tar.gz stays when NODE_COMMIT moves on: prepare-wasm.)
+# WORDCRAFT_COMMIT, GRIDCRAFT_COMMIT, DECKCRAFT_COMMIT and PDFCRAFT_COMMIT add this release's), the crate lists of the
+# removed standalone CLI programs (wordcraft-cli, gridcraft-cli), and the replaced desktop crate lists (from the unified
+# builds, without the leading blank line). A name it lacks is no error. (h5box-6aa95a0.tar.gz stays when NODE_COMMIT
+# moves on: prepare-wasm.)
 DROPPED='./h5box/h5box-366d3dc.tar.gz ./h5box/h5box-85545e2.tar.gz ./h5box/h5box-d005a88.tar.gz ./rust/wordcraft-cli.crates.txt ./rust/gridcraft-cli.crates.txt ./rust/wordcraft.crates.txt ./rust/gridcraft.crates.txt'
 tab=$(printf '\t')
 mkdir -p "$W"

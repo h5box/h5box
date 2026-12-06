@@ -13,7 +13,7 @@ h5box-apps-@VERSION@-source/
 ├── patches/           h5box 对第三方源码的补丁（@PATCHES_COMMIT@ 的 tools/toolchain/patches、rust/patches 与 wheels/*.patch）
 ├── h5box/             toolchain-<提交>.tar.gz：各次构建时的 tools/toolchain/；h5box-<提交>.tar.gz：整个仓库
 │                      （aca413e：0.1.0 时的 prepare-wasm；6aa95a0：0.4.0 起重编、新加的程序所用的 prepare-wasm；
-│                      @NODE_COMMIT@：node.jsexe 的源码与 package-lock.json（亦为 DeckCraft 配方树）；@WORDCRAFT_COMMIT@：WordCraft；@GRIDCRAFT_COMMIT@：GridCraft；@PDFCRAFT_COMMIT@：PdfCraft）
+│                      @NODE_COMMIT@：node.jsexe 的源码与 package-lock.json；@WORDCRAFT_COMMIT@：WordCraft；@GRIDCRAFT_COMMIT@：GridCraft；@DECKCRAFT_COMMIT@：DeckCraft；@PDFCRAFT_COMMIT@：PdfCraft）
 └── rust/              crates/：来自 crates.io 的依赖原包（crates.tsv 含版本、Cargo.lock 校验和与使用方）
                        git-crates.tsv：Git 依赖的来源、许可与源码归档。<名字>.crates.txt：各构建的依赖清单
 ```

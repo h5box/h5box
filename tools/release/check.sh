@@ -182,8 +182,8 @@ cmp -s "$gridcraft_tc/desktop/gridcraft.desktop" "$B/apps/gridcraft.desktop" ||
   fail "apps/gridcraft.desktop is not $gridcraft_commit's"
 cmp -s "$gridcraft_tc/desktop/gridcraft.svg" "$B/apps/gridcraft.svg" ||
   fail "apps/gridcraft.svg is not $gridcraft_commit's"
-for p in "$gridcraft_tc"/rust/patches/gridcraft-*.patch; do
-  cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $gridcraft_commit's"
+for p in "$gridcraft_tc"/rust/patches/*; do
+  case ${p##*/} in *.patch) cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $gridcraft_commit's" ;; esac
 done
 # DeckCraft's and PdfCraft's the same way: desktop entries, h5box SVG icons and patches.
 deckcraft_commit=$(rows cargo | awk -F '\t' '$1 == "deckcraft" {print $2}')
@@ -192,8 +192,8 @@ cmp -s "$deckcraft_tc/desktop/deckcraft.desktop" "$B/apps/deckcraft.desktop" ||
   fail "apps/deckcraft.desktop is not $deckcraft_commit's"
 cmp -s "$deckcraft_tc/desktop/deckcraft.svg" "$B/apps/deckcraft.svg" ||
   fail "apps/deckcraft.svg is not $deckcraft_commit's"
-for p in "$deckcraft_tc"/rust/patches/deckcraft-*.patch "$deckcraft_tc"/rust/patches/winit-0.30-no-kwin-blur-0dfcec0e.patch; do
-  cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $deckcraft_commit's"
+for p in "$deckcraft_tc"/rust/patches/*; do
+  case ${p##*/} in *.patch) cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $deckcraft_commit's" ;; esac
 done
 pdfcraft_commit=$(rows cargo | awk -F '\t' '$1 == "pdfcraft" {print $2}')
 pdfcraft_tc=$(tc "$S/h5box" "$pdfcraft_commit")
@@ -201,11 +201,8 @@ cmp -s "$pdfcraft_tc/desktop/pdfcraft.desktop" "$B/apps/pdfcraft.desktop" ||
   fail "apps/pdfcraft.desktop is not $pdfcraft_commit's"
 cmp -s "$pdfcraft_tc/desktop/pdfcraft.svg" "$B/apps/pdfcraft.svg" ||
   fail "apps/pdfcraft.svg is not $pdfcraft_commit's"
-for p in "$pdfcraft_tc"/rust/patches/pdfcraft-*.patch \
-  "$pdfcraft_tc"/rust/patches/craft-dialogs-wali-portal.patch \
-  "$pdfcraft_tc"/rust/patches/rfd-0.17-wali-portal.patch \
-  "$pdfcraft_tc"/rust/patches/winit-0.30-no-kwin-blur-0dfcec0e.patch; do
-  cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $pdfcraft_commit's"
+for p in "$pdfcraft_tc"/rust/patches/*; do
+  case ${p##*/} in *.patch) cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $pdfcraft_commit's" ;; esac
 done
 # components.tsv names no licence of the upstream app icons: all four office programs embed h5box's window icon, none of those.
 for app in wordcraft gridcraft deckcraft pdfcraft; do
