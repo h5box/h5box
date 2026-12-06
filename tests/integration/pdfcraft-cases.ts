@@ -4,7 +4,7 @@ export const PDFCRAFT_ENV = {
   HOME: '/root',
   LANG: 'zh_CN.UTF-8',
   PDFCRAFT_FILE_DIALOG: 'builtin',
-  PDFCRAFT_SYSTEM_TITLEBAR: '1',
+  PDFCRAFT_TITLEBAR: 'system',
 };
 export const NO_PDFCRAFT_GPU = /libEGL: no GPU here.*OpenGL ES needs a browser page with WebGL 2 in workers/i;
 
