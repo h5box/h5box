@@ -164,8 +164,8 @@ export const RULES: Rule[] = [
   },
   {
     id: 'by-hand',
-    match: /^(tests\/e2e\/[^/]+|tests\/integration\/[^/]*-(bench|probe)\.ts|tests\/images\/make\.py|bin\/[^/]+|relay\/main\.ts|examples\/.+|tools\/cors-proxy\.mjs|scripts\/pyserial-tests\.ts)$/,
-    why: "benches, manual checks, command lines, the CORS proxy embedders deploy, the maker of the sample images (the tests read what it made) and the runner of pyserial's own tests (which downloads them): run by hand (the type check covers the .ts ones)",
+    match: /^(tests\/e2e\/[^/]+|tests\/integration\/[^/]*-(bench|probe)\.ts|tests\/images\/make\.py|bin\/[^/]+|relay\/main\.ts|examples\/.+|tools\/cors-proxy\.mjs|scripts\/pyserial-tests\.ts|scripts\/wasi-testsuite\.ts)$/,
+    why: "benches, manual checks, command lines, the CORS proxy embedders deploy, the maker of the sample images (the tests read what it made), the runner of pyserial's own tests (which downloads them) and the runner of wasi-testsuite (a checkout outside the repository): run by hand (the type check covers the .ts ones)",
     select: [],
   },
   {
