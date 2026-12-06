@@ -872,3 +872,29 @@ WebKit 上出现，这里只在 Node 上设了预留模拟，浏览器里没有�
   只给 1 ms 同样不够。经 `prepare-wasm` 处理的 WALI 程序靠 `signal_poll` 调出 WebAssembly，不受影响。要不要改那两处的说法和 1 ms，请主会话定。
 - wasi.md：线程一节“内存”一条加一句指向界限；“限制与以后”加一条，写了出现的条件、上表、主会话在工作站量的（Node 1/50、Chromium 3/56、
   Firefox 与 WebKit 0/21）、绕开的办法（拿到地址后调一次 WASI 函数）与没修的原因。
+
+**二、wasi.md 路径的三处：照实改，补一条钉住的测试。** 核对用的程序（仓库外，文本格式）照 wasi-libc 交来的样子直接调 WASI，当前目录 `/work`，
+在现在的树与 `7529d26` 的树上各跑一次：
+
+- 表第一行：`./note.txt` 到运行时已是 `note.txt`（wasi-libc 先去掉 `./`），照第 2、3 条找、多一次 `fstatat`，不走第 1 条；落点相同。
+  “到运行时”一栏照实写，第 1 条补一句：wasi-libc 交来的 `.` 开头的只有 `.` 本身与 `..` 开头的。
+- `chdir("/work")` 后 `opendir(".")` 交来 `work`，回落到根打开的就是当前目录本身。照 wasi-libc 的 `opendir` 要的权限（全部去掉
+  `FD_DATASYNC`、`FD_WRITE`、`FD_ALLOCATE`、`FD_FILESTAT_SET_SIZE`）从 5 号打开 `work`，`fd_fdstat_get` 看 `PATH_UNLINK_FILE`，再经它删
+  `note.txt`：现在打开 0、有这个权限、删 0，`/work/note.txt` 没了；`7529d26` 上没有这个权限、删得 76（`ENOTCAPABLE`）、文件还在。
+  `df0ae03` 之后删得掉，表里加了一行。
+- `chdir("..")`：从 5 号新建 `../root_after_up.txt`（wasi-libc 在 `/work` 里 `chdir("..")` 后交来的），两个树上都得 0、建在 `/`，同 Linux。
+  原句“`chdir` 到当前目录以外再写是 `ENOENT`；`chdir` 到相对路径不受影响”拆开写：`chdir` 到绝对路径的，落点在当前目录以外时写是
+  `ENOENT`；到相对路径的，libc 记成 `/..`、交来 `../x`，照第 1 条从当前目录找。界限那句“改动只落在当前目录之内”改成“从根算的改动”，
+  免得与 `..` 开头的能改到当前目录以外相抵。
+- 测试：`wasi-exec.test.ts` 加一条（`changes through the current directory opened from the root by its name, and makes "../x" up out of it`），
+  照上面打开 `work`、经它删文件，再新建 `../up-from-work.txt`、查它在 `/`。已有的测试没改。
+
+```
+$ node --test --test-concurrency=1 --test-name-pattern='current directory opened from the root by its name|changes through a directory it opened from the root' tests/integration/wasi-exec.test.ts
+    ok 1 - changes through a directory it opened from the root when that is in the current directory, not otherwise
+    ok 2 - changes through the current directory opened from the root by its name, and makes "../x" up out of it: wasi-libc after chdir
+# tests 2  # pass 2  # fail 0
+（同一个测试文件放进 7529d26 的树上跑这一条）
+        +     76,   （删那一步，期望 0）
+# tests 1  # pass 0  # fail 1
+```
