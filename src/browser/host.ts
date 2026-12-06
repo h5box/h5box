@@ -2608,8 +2608,9 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       }
       if (!parsed.headless) {
         try {
-          await env.openBrowserWindow();
-          await waitForUi();
+          // Waiting before asking: the window may attach ahead of the answer, and then must see this session coming
+          // (attachUi's pendingAutomation), or it opens a blank tab of its own before the session's.
+          await Promise.all([waitForUi(), env.openBrowserWindow()]);
         } catch (err) {
           sendKernel({
             type: 'error',
