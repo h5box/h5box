@@ -287,6 +287,8 @@ describe('the queue of a listening stream socket, as Linux', () => {
       await waitsInConnect(c);
       s.send('a\r');
       await c.waitFor(/connecting\n0 \n/);
+      // The server writes "acc", the descriptor and the newline apart: typing before the line is out echoes into it.
+      await s.waitFor(/acc \d+ \n/);
       // The one that waited is the next to accept.
       s.send('a\r');
       await s.waitFor(/acc \d+ \n[^]*acc \d+ \n/);
@@ -349,6 +351,7 @@ describe('the queue of a listening stream socket, as Linux', () => {
       await waitsInConnect(late);
       s.send('a\r');
       await late.waitFor(/connecting\n0 \n/);
+      await s.waitFor(/acc \d+ \n/);
       s.send('a\r');
       await s.waitFor(/acc \d+ \n[^]*acc \d+ \n/);
       assert.doesNotMatch(s.output(), /acc -/);
