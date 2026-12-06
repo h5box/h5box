@@ -1092,7 +1092,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       dl: image.descriptor.dl ? this.libraries.modules() : undefined,
       // --- dynamic loading (end) ---
     };
-    // Only a WASI image's message has the key: one more key costs every other start a little in postMessage.
+    // Only a WASI image's message has the key: a profile of starts put part of postMessage's time on it (serializing
+    // the message alone with and without it showed no difference).
     if (proc.wasiShared) msg.wasiShared = proc.wasiShared;
     return msg;
   }
