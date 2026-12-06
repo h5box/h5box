@@ -24,15 +24,19 @@
 
 构建参数：`opt-level = "z"`、`lto = "fat"`、`codegen-units = 1`、`CRAFT_FONTCONFIG=0`、`CRAFT_PROOF_LOCALES_ONLY=1`（仅内嵌 `en` 与 `zh-hans` 目录），镜像 `h5box-toolchain-rust:sc3`（16 核，完整从零实编 427 s，`prepare-wasm.mjs` 15.1 s）。
 
-### 1. 最终交付产物（文字识别关、表单脚本关、字体在线索引关）
+### 1. 最终交付产物与带脚本版本对照（文字识别关、表单脚本关、字体在线索引关）
 
-| 版本 | 原始字节数 | `gzip -9` | `brotli -11` | `code` 段 | `data` 段 | `name` 段 | 函数数 / 导入 | `asyncifyImports` |
+| 版本 | 原始字节数 | `gzip -9` | `brotli -11` | `code` 段 | `data` 段 | 函数数 / 导入 | 链接 crate 数 | `asyncifyImports` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| 预处理前 `pdfcraft.raw.wasm` | 77,998,674 B (78.00 MB) | 25,180,634 B (25.18 MB) | 16,493,331 B (16.49 MB) | 46,671,997 B | 13,754,883 B | 17,369,146 B | 99,059 / 172 | `[]`（零 `SYS_fork`） |
-| 预处理后 `pdfcraft.wasm` | **59,330,311 B (59.33 MB)** | **22,801,841 B (22.80 MB)** | **15,149,242 B (15.15 MB)** | 45,373,708 B | 13,754,883 B | 0 B | 99,059 / 173 | `[]`（83,462 处信号轮询） |
+| 带表单脚本对照 `pdfcraft.raw.wasm` | 82,331,465 B (82.33 MB) | 26,291,944 B (26.29 MB) | 17,231,022 B (17.23 MB) | 49,455,396 B | 14,366,107 B | 105,582 / 172 | 379（含 `boa_*` 6 个 / 1.85 MB） | `[]` |
+| 带表单脚本对照 `pdfcraft.wasm`（预处理后） | 62,620,452 B (62.62 MB) | 23,779,430 B (23.78 MB) | 15,824,981 B (15.82 MB) | 48,040,869 B | 14,366,107 B | 105,582 / 173 | — | `[]`（86,948 处信号轮询） |
+| **最终无脚本** `pdfcraft.raw.wasm` | 77,998,674 B (78.00 MB) | 25,180,634 B (25.18 MB) | 16,493,331 B (16.49 MB) | 46,671,997 B | 13,754,883 B | 99,059 / 172 | **353**（`boa_*` 0 个 / 0 B） | `[]`（零 `SYS_fork`） |
+| **最终无脚本** `pdfcraft.wasm`（预处理后） | **59,330,311 B (59.33 MB)** | **22,801,841 B (22.80 MB)** | **15,149,242 B (15.15 MB)** | 45,373,708 B | 13,754,883 B | 99,059 / 173 | — | `[]`（83,462 处信号轮询） |
+| **净节省（无脚本 − 带脚本，预处理后）** | **-3,290,141 B (-3.29 MB)** | **-977,589 B (-0.98 MB)** | **-675,739 B (-0.68 MB)** | -2,667,161 B | -611,224 B | -6,523 fns | -26 crates | — |
 
 - `pdfcraft.raw.wasm` SHA-256：`2410a21dc78f4a1b337e31790822e55aa330c9083f67e519b898f92fb6f1723a`
 - `pdfcraft.wasm` SHA-256：`824f57c545f1008b0c83ff29918dcd5cc808ceb2995c975acaaaa8e00515917d`
+- 说明：表单只能静态填写，自动计算与校验不做（12-06 用户定）。`pdfcraft-no-boa.patch` 将 `crates/js` 的 `boa_engine` 改为默认关闭的可选特性 `boa`（无默认开启开关），`boa_*` 6 个 crate（1,853,612 B）及其独占传递依赖与许可全部移出构建与 `pdfcraft.crates.txt`；工作区内部 `pdfcraft_js` 仅剩 3,960 B（10 个函数，原 277,196 B / 351 个函数）的纯数据结构与空操作占位。
 
 ### 2. 前十大 crate（最终交付产物，按预处理前 `code` 段函数体字节数）
 
@@ -56,7 +60,7 @@
 | 可选模块 | 最终状态 | 预处理前变化 | 预处理后原始变化 | 预处理后 `gzip -9` 变化 | 预处理后 `brotli -11` 变化 | 备注 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | **文字识别**（`ocrs` + `rten` + `rten-imageproc`） | **默认关闭** | -2,776,994 B (-2.78 MB) | **-1,759,497 B (-1.76 MB)** | **-551,407 B (-0.55 MB)** | **-370,674 B (-0.37 MB)** | 模型需联网下载，按任务书默认关闭 |
-| **表单脚本**（`boa_engine` + `boa_parser` + `boa_*`） | **默认关闭** | -4,332,791 B (-4.33 MB) | **-3,290,141 B (-3.29 MB)** | **-977,589 B (-0.98 MB)** | **-675,739 B (-0.68 MB)** | 按 12-06 决策（`2237cb71`）关闭；静态 AcroForm 填写/保存照常，仅 JS 自动计算/校验不运行 |
+| **表单脚本**（`boa_engine` + `boa_parser` + `boa_*`） | **默认已关** | -4,332,791 B (-4.33 MB) | **-3,290,141 B (-3.29 MB)** | **-977,589 B (-0.98 MB)** | **-675,739 B (-0.68 MB)** | 按 12-06 决策（`2237cb71`）默认关闭；表单只能静态填写，自动计算与校验不做 |
 | **字体在线索引与下载器**（`bundled-index` + `ureq`/`rustls`/`ring`） | **默认关闭** | 省去 615 KB 预压缩 JSON.gz + 全套 HTTP/TLS/C 加密栈 | 未单编开启版（含 `ring` 无法直接过 WALI） | — | — | 盒内无在线字体商店，已彻底移除 |
 
 ### 4. 锁文件里的 C / 系统库与资产核查
@@ -118,33 +122,43 @@ test dialogs::about::tests::about_omits_external_links_and_bundles_license_texts
 
 ### 1. 本机 Node 类型检查、单元与集成测试
 
-命令：`npx tsc --noEmit && node --test tests/unit/desktop.test.ts tests/unit/regress.test.ts tests/unit/wall-clock.test.ts tests/integration/pdfcraft.test.ts tests/integration/desktop.test.ts tests/integration/rootfs.test.ts`
+命令：`npx tsc --noEmit && node --test tests/unit/desktop.test.ts tests/unit/regress.test.ts tests/unit/wall-clock.test.ts tests/integration/pdfcraft.test.ts`
 
 关键输出：
 - `tsc --noEmit`: 退出码 0
-- `node --test`: `# tests 46 / # pass 46 / # fail 0 / # skipped 0`（含 `main` 新增的 `h5box's own entries set no environment` 检查、PdfCraft CLI 信息/中文提取/无内嵌字体中文 PNG 渲染/合并/拆分/批注往返/TCP `--control` 拒绝/无 GPU 退出、桌面条目与 `application/pdf` 关联、rootfs 合一包符号链接与字体层）。
+- `node --test`: `# tests 88 / # pass 88 / # fail 0 / # skipped 0`（含 `main` 新增的 `h5box's own entries set no environment` 检查、PdfCraft CLI 信息/中文提取/无内嵌字体中文 PNG 渲染/合并/拆分/批注往返/TCP `--control` 拒绝/无 GPU 退出、**带计算脚本表单 PDF 静态填写与静默跳过 JS 用例**、`regress` 规则全树扫描与墙上时钟检查）。
 
-### 2. 双浏览器独立端到端测试（`99-display-pdfcraft.mjs`）
+### 2. 带计算脚本表单 PDF 专项核对（关掉表单脚本后的行为）
+
+- **测试夹具**（`makeScriptedFormPdf()`，见 `tests/integration/pdfcraft-cases.ts`）：构造标准 ISO 32000 PDF，含 4 个交互式 AcroForm 文本域 `qty`（初始 `"2"`）、`price`（`"15"`）、`total`（`"30"`，带 `/AA << /C << /S /JavaScript /JS (event.value = String(q * p);) >> >>` 且列入 `/AcroForm /CO`）与 `note`（`"draft"`），另在文档根带 `/OpenAction << /S /JavaScript /JS (app.alert(...)) >>`。
+- **命令行集成测试**（`tests/integration/pdfcraft.test.ts` 第 2 项）：`doc_open` → `form_fields`（识别出 `total.calculate.script`）→ `form_fill` 将 `qty` 改为 `"7"`、`note` 改为 `"approved-static"`（0 报错、0 警告）→ `total` 保持 `"30"`（未变为 `105`，脚本静默未执行）→ `doc_save` 写出，独立 ISO 32000 解析器（`parsePdfFormFields` 解压 `/FlateDecode` 对象流）与 `pdfcraft-cli info`/`render` 均完整读回（`acroform_fields: 4`、`javascript: true`、`repairs: []`、`warnings: []`）。
+- **桌面 GUI 端到端测试**（`tests/e2e/steps/99-display-pdfcraft.mjs` 新增步骤，Chromium 153 `2,033 ms`、Firefox 155 `1,966 ms` 均过）：真实桌面窗口打开同一份带脚本 PDF，`ui.state` 验证 `dialog: null`、`notice: null`、`page_errors: []`（不崩、不弹窗报错）；点击页面上 `qty` 字段键入 `"7"` 并 `file.save` 原地保存，`parsePdfFormFields` 与 `pdfcraft-cli info` 验证 `qty="7"`、`price="15"`、`total="30"`、`note="draft"`。
+- **第三方阅读器独立打开核验**：用独立 HTTP 服务（`Content-Type: application/pdf`）将 PdfCraft 保存后的带脚本表单 PDF 交给 **Firefox 155 内置 Mozilla PDF.js** 打开，0 页内错误，渲染 1 页并完整显示全部文本与 4 个表单域输入值：
+  ```text
+  Mozilla PDF.js (Firefox 155) viewer result: {"pages":1,"spans":["Order Form - Scripted Calculation","Quantity:","Unit Price:","Total:","Note:"],"inputs":[{"name":"qty","value":"7"},{"name":"price","value":"15"},{"name":"total","value":"30"},{"name":"note","value":"approved-static"}]}
+  PDF.js page errors: []
+  ```
+
+### 3. 双浏览器独立端到端测试（`99-display-pdfcraft.mjs`）
 
 在 Chromium 153 与 Firefox 155 下独立运行 `STEP_FILES=99-display-pdfcraft.mjs`：
-- **Chromium 153.0.8010.12**：`8 passed, 0 failed, 33 skipped`（含页内与 frame 中文启动、翻页/批注/写回/静置零换帧、`decorated` 窗框断言、桌面门户选择框与三类回退 `detached 497 ms / noDesktop 199 ms / noBus 206 ms`、双窗口每进程 Unix 套接字 `ctl` + 8 并发 + 零 TCP 端口 + 零控制台错误）。
-- **Firefox 155.0**：`8 passed, 0 failed, 33 skipped`（同上全部通过；三类回退 `detached 438 ms / noDesktop 296 ms / noBus 243 ms`）。
+- **Chromium 153.0.8010.12**：`9 passed, 0 failed, 33 skipped`（含页内与 frame 中文启动、翻页/批注/写回/静置零换帧、`decorated` 窗框断言、**带计算脚本表单静默跳过与静态保存**、桌面门户选择框与三类回退 `detached 482 ms / noDesktop 201 ms / noBus 294 ms`、双窗口每进程 Unix 套接字 `ctl` + 8 并发 + 零 TCP 端口 + 零控制台错误）。
+- **Firefox 155.0**：`9 passed, 0 failed, 33 skipped`（同上全部通过；三类回退 `detached 463 ms / noDesktop 237 ms / noBus 236 ms`）。
 
-### 3. 工作站 `w11-regress/regress.sh` 计划回归（新包与旧包双跑）
+### 4. 工作站 `w11-regress/regress.sh` 计划回归（新包 `apps-sc3c2-pdf.tgz` 与旧包对照）
 
-源码提交 `15598630`，计划由 `npm run --silent regress -- --plan --json --since win/main` 生成（`typecheck`、`unit` 5 文件、`integration` 110 文件、`e2e:chromium` 全套、`e2e:firefox` 全套、`e2e-noapps:chromium` `99-display-pdfcraft.mjs`）：
-
-| 轮次 | 程序包 | 结果目录 | `typecheck` | `unit` | `integration` | `e2e:chromium` | `e2e:firefox` | `e2e-noapps:chromium` | 失败归类与单文件复跑 |
+| 轮次 | 提交 / 程序包 | 结果目录 | `typecheck` | `unit` | `integration` | `e2e:chromium` | `e2e:firefox` | `e2e-noapps:chromium` | 结论 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 新包全计划 | `apps-sc3c-pdf.tgz` | `w11-regress/results/w69-pdfcraft-new-15598630-1206-073302` | 1/0 | 109/0 | 1,569/0/3 | 534/2/2 | **475/0/56** | 3/0/27 | ① `99-display-pywebview.mjs`（已知基线同错）；② `99-display-pdfcraft.mjs` 满载分片下 `the page gone` 内置选择框回退超时 |
-| 新包单文件复跑 | `apps-sc3c-pdf.tgz` | `w11-regress/results/w69-pdfcraft-rerun-new-15598630-1206-075551` | — | — | — | 11/1/33 | — | — | **`99-display-pdfcraft.mjs` 全部通过（首跑败、单跑过）**；`99-display-pywebview.mjs` 复现基线同错 |
-| 旧包全计划 | `apps-sc3d-frame.tgz` | `w11-regress/results/w69-pdfcraft-old-15598630-1206-074401` | 1/0 | 109/0 | 1,565/1/5 | 530/1/3 | **469/0/58** | 3/0/27 | PdfCraft 用例全部干净跳过；① `nodejs-tools.test.ts`（`tsc -b --watch` 满载偶发）；② `99-display-pywebview.mjs`（基线同错） |
-| 旧包单文件复跑 | `apps-sc3d-frame.tgz` | `w11-regress/results/w69-pdfcraft-rerun-old-15598630-1206-075649` | — | — | **17/0/0** | 6/1/33 | — | — | **`nodejs-tools.test.ts` 17/17 过（首跑败、单跑过）**；`99-display-pywebview.mjs` 复现基线同错 |
+| **新包受影响计划（含脚本表单用例）** | `1d113b22` / **`apps-sc3c2-pdf.tgz`** | `w11-regress/results/w69-pdfcraft-sc3c2-1d113b22-1206-130938` | **1/0** | **55/0** | **30/0** | **9/0/33** | **9/0/33** | **3/0/27** | **六道一次全过（exit 0，112 s）** |
+| 新包全量计划 | `15598630` / `apps-sc3c-pdf.tgz`（同份无脚本 `pdfcraft.wasm`） | `w11-regress/results/w69-pdfcraft-new-15598630-1206-073302` | 1/0 | 109/0 | 1,569/0/3 | 534/2/2 | **475/0/56** | 3/0/27 | ① `99-display-pywebview.mjs`（基线同错）；② `99-display-pdfcraft.mjs` 满载超时 |
+| 新包单文件复跑 | `15598630` / `apps-sc3c-pdf.tgz` | `w11-regress/results/w69-pdfcraft-rerun-new-15598630-1206-075551` | — | — | — | 11/1/33 | — | — | **`99-display-pdfcraft.mjs` 全部通过（首跑败、单跑过）**；`99-display-pywebview.mjs` 复现基线同错 |
+| 旧包全量计划 | `15598630` / `apps-sc3d-frame.tgz` | `w11-regress/results/w69-pdfcraft-old-15598630-1206-074401` | 1/0 | 109/0 | 1,565/1/5 | 530/1/3 | **469/0/58** | 3/0/27 | PdfCraft 用例全部干净跳过；① `nodejs-tools.test.ts` 满载偶发；② `99-display-pywebview.mjs` 基线同错 |
+| 旧包单文件复跑 | `15598630` / `apps-sc3d-frame.tgz` | `w11-regress/results/w69-pdfcraft-rerun-old-15598630-1206-075649` | — | — | **17/0/0** | 6/1/33 | — | — | **`nodejs-tools.test.ts` 17/17 过（首跑败、单跑过）**；`99-display-pywebview.mjs` 复现基线同错 |
 
 ## 六、与任务书不同的做法及理由
 
-1. **底包改用 `apps-sc3d-frame.tgz`（而非任务书初稿的 `apps-sc3a-spawn.tgz`）**：第二段同步 `win/main`（`1607eaec`）时，主干已合入 `560dd10e`（表格一律由盒子画框 + `desktop.test.ts` 禁止 `.desktop` 使用 `env`）及 `708d515c`（默认包切换为 `apps-sc3d-frame.tgz`）。若仍以 `sc3a` 为底包，回归中 `99-display-gridcraft.mjs` 会因缺少 `gridcraft-box-frame.patch` 失败；故在 `apps-sc3d-frame.tgz` 上仅增 3 个 PdfCraft 文件生成 `apps-sc3c-pdf.tgz`，并以 `apps-sc3d-frame.tgz` 做旧包回归对照。
-2. **本轮直接默认关闭表单脚本（`boa_engine`）与接入盒画窗框**：同步 `win/main` 看到 `2237cb71` 已记录 12-06 用户定表单脚本不留，且 `560dd10e` 要求 `.desktop` 不写 `env`，因此两处一并在本轮合入并完成重编、体积重测、双浏览器测速与双包回归。
+1. **底包改用 `apps-sc3d-frame.tgz`（而非任务书/续跑指令中的 `apps-sc3a-spawn.tgz`）**：第二段同步 `win/main`（`1607eaec`）时，主干已合入 `560dd10e`（表格一律由盒子画框 + `desktop.test.ts` 禁止 `.desktop` 使用 `env`）及 `708d515c`（默认包切换为 `apps-sc3d-frame.tgz`）。若仍以 `sc3a` 为底包，回归中 `99-display-gridcraft.mjs` 会因缺少 `gridcraft-box-frame.patch` 失败；故在 `apps-sc3d-frame.tgz` 上仅增 3 个 PdfCraft 文件生成 `apps-sc3c-pdf.tgz` 与续跑要求的 `apps-sc3c2-pdf.tgz`（均未覆盖 `w10/` 内任何既有包），并以 `apps-sc3d-frame.tgz` 做旧包回归对照。
+2. **本轮直接默认关闭表单脚本（`boa_engine`）与接入盒画窗框**：在第二段同步 `win/main` 时已直接合入 `pdfcraft-no-boa.patch`（`2237cb71`）与 `pdfcraft-box-frame.patch`（`560dd10e`），因此续跑中沿用同一份已通过清洁实编验证的无脚本 `pdfcraft.wasm`（`824f57c5…`，零 `boa_*`），另出 `apps-sc3c2-pdf.tgz` 并补齐带计算脚本表单 PDF 的集成/e2e/PDF.js 核验与六道全过回归（未改写已推历史）。
 3. **原生 Linux 截图环境**：本机未装 `sway`，改用 `xvfb-run` + `LIBGL_ALWAYS_SOFTWARE=1` + 私有挂载命名空间挂载盒内同款 `NotoSansSC-Regular.otf` 完成全部 9 个视图的原生截图核验。
 
 ## 七、共用文件独立提交清单（便于与并行分支 `task/deckcraft` 排合入顺序）
@@ -165,19 +179,20 @@ test dialogs::about::tests::about_omits_external_links_and_bundles_license_texts
 | `c3540b5b` | `tests/e2e/office-chooser.mjs` | 当 `!app.otherType` 时允许另存为类型列表为单一项并跳过切换（不影响 WordCraft/GridCraft） |
 | `4c8297a9` | `docs/images.md` | 补充 `pdfcraft.wasm` 字体层依赖与合一包符号链接说明 |
 | `4874e2a5` | `docs/desktop.md` | 补充 PDF 桌面登记、语言继承、`office-chooser` 与 `application/pdf` 说明 |
-| `53575065` | `docs/toolchain-rust.md` | 新增 PdfCraft 构建配方、补丁、体积、消融与浏览器实测章节 |
-| `7e3e64fa` | `docs/status.md` | 现状表新增 PdfCraft 0.23.2 行，路线图更新为已完成待合入 |
-| `377ac242` | `docs/third-party-programs.md` | 登记候选包 `apps-sc3c-pdf.tgz` 及新旧包回归结果 |
+| `53575065`、`581ba593` | `docs/toolchain-rust.md` | 新增 PdfCraft 构建配方、补丁、体积对照、静态表单口径与浏览器实测章节 |
+| `7e3e64fa`、`dc54233b` | `docs/status.md` | 现状表新增 PdfCraft 0.23.2 行、静态表单口径与 `apps-sc3c2-pdf.tgz` |
+| `377ac242`、`f6d61a3f` | `docs/third-party-programs.md` | 登记候选包 `apps-sc3c2-pdf.tgz`、明确移出 Boa 一族与回归结果 |
 
 ## 八、工作站产物清单与核验
 
-- 新程序包同时位于 `~/h5box-toolchain/w10/apps-sc3c-pdf.tgz`（附 `.sha256`、`.files.txt`）与 `~/h5box-toolchain/w69-pdfcraft/out/apps-sc3c-pdf.tgz`。
+- 新程序包位于 `~/h5box-toolchain/w10/apps-sc3c2-pdf.tgz`（附 `.sha256`、`.files.txt`，未覆盖 `apps-sc3c-pdf.tgz` 或 `w10/` 内任何既有包）及 `~/h5box-toolchain/w69-pdfcraft/out/apps-sc3c2-pdf.tgz`。
 - `~/h5box-toolchain/w69-pdfcraft/out/SHA256SUMS` 已通过 `sha256sum -c SHA256SUMS` 全部 `OK`：
 
 | 路径（相对 `~/h5box-toolchain/w69-pdfcraft/out/`） | 字节数 | SHA-256 |
 | --- | ---: | --- |
 | `pdfcraft.raw.wasm` | 77,998,674 | `2410a21dc78f4a1b337e31790822e55aa330c9083f67e519b898f92fb6f1723a` |
 | `pdfcraft.wasm` | 59,330,311 | `824f57c545f1008b0c83ff29918dcd5cc808ceb2995c975acaaaa8e00515917d` |
+| `apps-sc3c2-pdf.tgz` | 183,671,786 | `793df2fd689102c7ddf9ebedc811d9d431692c88edbb21d39d802726366f0fe9` |
 | `apps-sc3c-pdf.tgz` | 183,671,707 | `bc3b432b59802f5a4a79c57df69214b3fdde9411efc17f4a14f3a313b5c0645a` |
 | `pdfcraft.crates.txt` | 28,360 | `8d70405ba931cbe74327ecbc16defad81fd1d22806b4635567ee83791e7b2360` |
 | `box-shots/pdfcraft-reader.png` | 123,872 | `c17c2eaba361bddc4919197851964c3f824934918c5dca4311a2b5abd1af864a` |
