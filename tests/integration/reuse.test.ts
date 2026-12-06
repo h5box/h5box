@@ -368,9 +368,9 @@ describe('memory reuse with a thread reserve (Platform.threadReserveBytes)', () 
     const pool = t.kernel.memoryPool;
     const release = pool.release;
     const back: { bytes: number; dirty?: number }[] = [];
-    pool.release = (memory, maxPages, safe, dirty) => {
-      back.push({ bytes: memory.buffer.byteLength, dirty });
-      release.call(pool, memory, maxPages, safe, dirty);
+    pool.release = (memory, ...rest) => {
+      back.push({ bytes: memory.buffer.byteLength, dirty: rest[2] });
+      release.call(pool, memory, ...rest);
     };
     // Prints its memory's pages, and writes all of it from page 2 without growing it, as allocators do that take
     // what memory.size gives (AssemblyScript's TLSF, TinyGo, emscripten's sbrk).
@@ -443,12 +443,13 @@ describe('memory reuse with a thread reserve (Platform.threadReserveBytes)', () 
       return got;
     };
     // As the child exits: past what it may have written (its parent's part), nothing at all.
-    pool.release = (memory, maxPages, safe, dirty) => {
+    pool.release = (memory, ...rest) => {
+      const dirty = rest[2];
       if (children.has(memory) && dirty !== undefined) {
         past = new Uint8Array(memory.buffer, dirty).findIndex((x) => x !== 0);
         assert.ok(memory.buffer.byteLength > reserve, 'the parent ran in the reserved memory');
       }
-      release.call(pool, memory, maxPages, safe, dirty);
+      release.call(pool, memory, ...rest);
     };
     try {
       while (!(await threads(t)));
