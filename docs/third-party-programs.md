@@ -987,6 +987,23 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 - **工作站回归**（`regress.sh`，`H5BOX_APPS=../w10/apps-sc3e2-deck.tgz`，按改动的计划：单元 4 个文件、集成 110 个、两个浏览器全部步骤；结果 `w11-regress/results/deck-64b1748-1206-094341/`）：
   只败已知的 `99-display-pywebview`（[testing.md](testing.md) 门槛表 `64b1748` 一行）。
 
+### 候选包 `apps-sc3c-pdf.tgz`：新增 PDF 程序 PdfCraft 0.23.2（未随版本发出）
+
+工作站 `w10/apps-sc3c-pdf.tgz`（183,671,707 字节，sha256 `bc3b432b59802f5a4a79c57df69214b3fdde9411efc17f4a14f3a313b5c0645a`，`.files.txt` 与 `.sha256` 在旁边）= `apps-sc3d-frame.tgz` 新增 3 个文件，其余文件逐字节一致（`diff -u apps-sc3d-frame.files.txt apps-sc3c-pdf.files.txt` 仅多出以下 3 行）：
+
+| 新增文件 | 字节 | sha256 |
+| --- | ---: | --- |
+| `pdfcraft.wasm` | 59,330,311 | `824f57c545f1008b0c83ff29918dcd5cc808ceb2995c975acaaaa8e00515917d` |
+| `pdfcraft.desktop` | 447 | `9d2eec1ea94202d00b21da1f72630f99a77a97b6f7918683fba8a75ec8a4618e` |
+| `pdfcraft.svg` | 1,049 | `9d6eaaf2bcee34835685ba0f58c25f84efdc60dd23601bbe6c44143f9f890752` |
+
+- **来源与许可**：上游 `storytold/pdfcraft` 标签 `v0.23.2`（提交 `1955e5635f37405e001a086eb00f06762d3296a7`，`MIT OR Apache-2.0`），外部翻译 `storytold/craft-i18n` 由源码 `craft-i18n.rev` 钉住 `866aff71dd63d8369eb100b9c432b5af1400c22a`，`pdfcraft.svg` / `pdfcraft-256.png` 与 `pdfcraft.desktop` 为本项目自绘/编写（Apache-2.0），产物不含任何上游应用图标或商标字样。
+- **编法与裁剪**：在 `h5box-toolchain-rust:sc3` 上照 `tools/toolchain/rust/craft/pdfcraft.env` 实编（`opt-level=z`、`lto=fat`、`codegen-units=1`、`CRAFT_FONTCONFIG=0`），将 `pdfcraft-cli` 与每进程 Unix 套接字 `ctl` 合入单二进制，默认关闭文字识别（`pdfcraft-no-ocr.patch`）与表单脚本（`pdfcraft-no-boa.patch`），WALI 上始终由盒子画窗框（`pdfcraft-box-frame.patch`、`Exec=pdfcraft %F`）。`cargo tree` 普通依赖 523 个，链接产物含 353 个 crate，零 `boa_*`、`aws-lc-sys`、`ring`、`pipewire-sys`、`libspa-sys`、`clang-sys`、`drm-sys`、`gbm-sys`、`fontconfig`、`renderdoc`、`wgpu`、`ocrs`、`rten`、`ureq`、`rustls`、`accesskit_winit`、`atspi`；`prepare-wasm.mjs` 仅在 83,462 处循环插信号检查、不走 Asyncify（导入 173 个，gzip -9 22,801,841 B，brotli -11 15,149,242 B）。详见 [toolchain-rust.md](toolchain-rust.md#pdfcraft)。
+- **工作站回归**（`regress.sh`，基于提交 `15598630` 与按改动的计划 `npm run regress -- --plan --json --since win/main`）：
+  - 新包 `apps-sc3c-pdf.tgz`（`w11-regress/results/w69-pdfcraft-new-15598630-1206-073302/`）：`typecheck` 1/0、`unit` 109/0、`integration` 1,569/0/3、`e2e:firefox`（Firefox 155）475/0/56、`e2e-noapps:chromium` 3/0/27 全过；`e2e:chromium`（Chromium 153）534/2/2，失败为既有基线问题 `99-display-pywebview.mjs`（`frame: window closed: timed out`）与满载分片下 `99-display-pdfcraft.mjs` 内置选择框回退超时；单文件复跑（`w69-pdfcraft-rerun-new-15598630-1206-075551/`）`99-display-pdfcraft.mjs` 全部通过，`99-display-pywebview.mjs` 复现同错。
+  - 旧包 `apps-sc3d-frame.tgz` 对照（`w11-regress/results/w69-pdfcraft-old-15598630-1206-074401/`）：`typecheck` 1/0、`unit` 109/0、`e2e:firefox` 469/0/58、`e2e-noapps:chromium` 3/0/27 全过（PdfCraft 用例干净跳过）；`integration` 1,565/1/5（无关 `nodejs-tools.test.ts` 的 `tsc -b --watch`，单文件复跑 `w69-pdfcraft-rerun-old-15598630-1206-075649/` 17/17 过），`e2e:chromium` 530/1/3 仅败同一基线 `99-display-pywebview.mjs`。
+- **发版时**：合并后需在 `tools/release/components.tsv` 与源码附件清单中登记 `pdfcraft` 及 `pdfcraft-256.png` 图标校验（本任务按规矩不改 `tools/release/`）。
+
 ## 出附件：`tools/release/`
 
 程序包以及要在盒内使用的桌面条目、图标、fontconfig 配置和脚本，都从 WSL 检出或提交归档生成。
