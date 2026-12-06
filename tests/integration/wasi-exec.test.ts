@@ -1436,6 +1436,48 @@ describe('WASI programs with threads (wasi-threads)', () => {
     assert.deepEqual(got, cases.map((c) => [c.name, `${c.nr === K.dup3 ? 7 : 6}\n${W.NOTCAPABLE}\n`, 0, 'keep']));
   });
 
+  it('a directory opened from the root is read-only though another thread puts the root at 5 meanwhile', async () => {
+    // The kernel holds the open of /far from the root (there is no /work/far) until the other thread has done
+    // fd_renumber(4, 5): the current directory is not what 5 is then. The program prints what unlinking a file
+    // through the directory got.
+    t.kernel.mkdirp('/far');
+    t.kernel.writeFile('/far/a', 'keep');
+    install(
+      'rootat5.wasm',
+      wasi(
+        (h) => `(drop (call $thread_spawn (i32.const 0)))
+        (call $until (i32.const ${STARTED}) (i32.const 1))
+        (i32.atomic.store (i32.const ${GO}) (i32.const 1))
+        (call $ok ${open(h, 5, 'far', 2, RUST_DIR)})
+        (call $num (call $path_unlink_file (i32.load (i32.const 16)) ${h.s('a')}))`,
+        {
+          shared: true,
+          more: UNTIL,
+          thread: () => `${bump(STARTED)} (call $until (i32.const ${WORD}) (i32.const 1)) (call $ok (call $fd_renumber (i32.const 4) (i32.const 5))) ${bump(DONE)}`,
+        },
+      ),
+    );
+    const real = t.kernel.handlers[K.openat];
+    t.kernel.handlers[K.openat] = (task, ...args) => {
+      const buffer = task.proc.mm?.memory.buffer;
+      const words = buffer && buffer.byteLength > SEEN ? new Int32Array(buffer) : null;
+      if (!words || args[1] !== '/far' || Atomics.compareExchange(words, GO / 4, 1, 2) !== 1) return real(task, ...args);
+      return (async () => {
+        const r = await real(task, ...args);
+        Atomics.store(words, WORD / 4, 1);
+        Atomics.notify(words, WORD / 4);
+        await until('the other thread', () => Atomics.load(words, DONE / 4) === 1);
+        return r;
+      })();
+    };
+    try {
+      const r = await t.exec(['/bin/rootat5.wasm'], { cwd: '/work' });
+      assert.deepEqual([r.stdout, r.code, (await t.exec(['/bin/cat', '/far/a'])).stdout], [`${W.NOTCAPABLE}\n`, 0, 'keep'], r.stderr);
+    } finally {
+      t.kernel.handlers[K.openat] = real;
+    }
+  });
+
   it('proc_exit or a trap in any thread ends the process; so does a signal while they wait', async () => {
     const waiting = (thread: string): Uint8Array => wasi(() => `(drop (call $thread_spawn (i32.const 0))) ${forever}`, { shared: true, thread: () => thread });
     install('thread-exit.wasm', waiting('(call $proc_exit (i32.const 7))'));

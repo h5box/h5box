@@ -155,7 +155,7 @@ export function createWasiImports(rt: WasiProcess, mem: WasiMemory, argv: string
   };
   /** Whether 5 is the current directory still (fd_renumber may have put another there), and that is not the root. */
   const libcHere = (): boolean => cwd !== '/' && PREOPENS[preopenOf(LIBC) - 1] === '.';
-  /** The current directory (5) as fstatat has it, once it is needed. */
+  /** The current directory as fstatat has it, once it is needed: the process's, which a WASI program cannot change (5 may be another by then). */
   let cur: KStat | number | undefined;
   /**
    * Whether the directory `path` leads to from `dir` is the current directory or below it: by what each directory on
@@ -164,7 +164,7 @@ export function createWasiImports(rt: WasiProcess, mem: WasiMemory, argv: string
    * /proc). A call for each directory up to the current one, or to the root.
    */
   const within = (dir: number, path: string): boolean => {
-    cur ??= lstat(LIBC, '.');
+    cur ??= lstat(A.AT_FDCWD, '.');
     if (typeof cur === 'number') return false;
     for (let below: KStat | null = null; ; path += '/..') {
       const s = lstat(dir, path);
