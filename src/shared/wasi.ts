@@ -241,8 +241,8 @@ export function createWasi(host: WasiHost, uvwasi: boolean): Wasi {
   /** For calls whose only successful result is a number. */
   const n = (nr: number, ...args: KValue[]): number => host.call(nr, ...args) as number;
   const ns = (ms: number): bigint => BigInt(Math.round(ms * NS_PER_MS));
-  /** This thread's readings of the clocks. */
-  const clocks = new ClockReadings();
+  /** This thread's readings of the clocks, from its first. */
+  let clocks: ClockReadings | undefined;
   let scratch: Uint8Array | null = null;
 
   const stat = (r: unknown): KStat | number => (typeof r === 'number' ? werr(r) : (r as KStat));
@@ -463,8 +463,9 @@ export function createWasi(host: WasiHost, uvwasi: boolean): Wasi {
     else if (id === CLOCK.REALTIME) t = host.realtime();
     else if (id === CLOCK.PROCESS_CPUTIME_ID || id === CLOCK.THREAD_CPUTIME_ID) t = host.cputime();
     else return W.INVAL;
-    clocks.read(id, t);
-    st.dv.setBigUint64(ptr, BigInt(clocks.sec) * NS_PER_S + BigInt(clocks.nsec), true);
+    const c = (clocks ??= new ClockReadings());
+    c.read(id, t);
+    st.dv.setBigUint64(ptr, BigInt(c.sec) * NS_PER_S + BigInt(c.nsec), true);
     return W.SUCCESS;
   });
   def('random_get', 'ii', (st, ptr: number, len: number) => {

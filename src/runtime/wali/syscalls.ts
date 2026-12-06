@@ -297,8 +297,8 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
 
   // --- time --------------------------------------------------------------------
 
-  /** This thread's readings of the clocks clockNow() knows. */
-  const clocks = new ClockReadings();
+  /** This thread's readings of the clocks clockNow() knows, from its first. */
+  let clocks: ClockReadings | undefined;
   const clockNow = (clk: number): number | null => {
     switch (clk) {
       case A.CLOCK_REALTIME:
@@ -1242,9 +1242,10 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
         S.writeTimespec(mem, ts >>> 0, dt);
         return 0;
       }
-      clocks.read(clk, t);
-      mem.setI64(ts >>> 0, clocks.sec);
-      mem.setI64((ts >>> 0) + 8, clocks.nsec);
+      const c = (clocks ??= new ClockReadings());
+      c.read(clk, t);
+      mem.setI64(ts >>> 0, c.sec);
+      mem.setI64((ts >>> 0) + 8, c.nsec);
       return 0;
     },
     SYS_clock_getres: (clk, ts) => {

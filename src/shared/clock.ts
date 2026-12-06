@@ -27,7 +27,7 @@ export const CLOCK_RES_NS = 1000;
 export class ClockReadings {
   /**
    * The last reading of each clock (ids 0 to 7), seconds and nanoseconds. Two arrays of 64 bytes: V8 keeps a typed array that
-   * small in its heap, and gives a larger one a buffer of its own, which costs microseconds at every start (one per thread).
+   * small in its heap, and gives a larger one a buffer of its own, which costs microseconds (one per thread that reads a clock).
    */
   private readonly lastSec = new Float64Array(8);
   private readonly lastNsec = new Float64Array(8);
