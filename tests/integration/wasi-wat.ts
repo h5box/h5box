@@ -15,7 +15,7 @@ import binaryen from 'binaryen';
 import { createWasi } from '../../src/shared/wasi.ts';
 
 /** The preview1 functions' parameters: one letter each (shared/wasi.ts). */
-const SIGS = Object.fromEntries(Object.entries(createWasi({} as never).functions).map(([name, [sig]]) => [name, sig]));
+const SIGS = Object.fromEntries(Object.entries(createWasi({} as never, false).functions).map(([name, [sig]]) => [name, sig]));
 
 /** Where a program's own memory starts. */
 export const BUF = 65536;

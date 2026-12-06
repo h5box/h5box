@@ -41,7 +41,9 @@ execve / posix_spawn ─► loader.ts：导入里有 wasi_snapshot_preview1（�
 | 宿主 `WasiHost` | 内核调用、三个时钟、随机数、睡眠、字符串编解码 | 运行时的 `Sys`，`Atomics.wait` 睡 | 线程的系统调用通道，睡时可被信号叫醒；被打断的调用重发 |
 | 描述符与路径 `WasiTable` | WASI 描述符是进程的哪个描述符、有什么权限、路径通到哪 | uvwasi 的表：自己的编号、权限、路径限制在预打开目录内 | 就是进程的描述符，路径交内核解析 |
 
-表上的 `uvwasi` 标志管那些“uvwasi 这样、Linux 不这样”的细处（下表）；`node:wasi` 的行为没有变，`nodejs-wasi.test.ts` 照旧与原生 Node 逐项比。
+`createWasi()` 的参数 `uvwasi` 管那些“uvwasi 这样、Linux 不这样”的细处（下表）；`node:wasi` 的行为没有变，`nodejs-wasi.test.ts` 照旧与原生 Node 逐项比
+（它跑的是构建好的运行时 `demo/apps/node.jsexe`，改了核心要先 `npm run build:node`）。`scripts/build.mjs` 的包都把构建期常量 `H5BOX_UVWASI`
+定为 false（它们都没有 `node:wasi`），esbuild 把这些分支从 `process.worker.js` 里剔掉；未打包时它没有定义，照参数。
 
 | | `node:wasi`（照 uvwasi） | 内核直接运行 |
 | --- | --- | --- |

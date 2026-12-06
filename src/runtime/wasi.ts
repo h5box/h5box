@@ -98,7 +98,7 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
     decode: decodeOsBytes,
     encode: encodeOsBytes,
     raise: (signal) => call(K.tkill, rt.tid, signal),
-  });
+  }, false);
 
   // What the threads share (StartMessage.wasiShared): word 0 says which preopened directories are still where they
   // were put, 2 bits each (0: none, k + 1: PREOPENS[k]); words 1 + 2 fd and 2 + 2 fd are the base and inheriting
@@ -163,7 +163,6 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
     return { type, flags, base: base & ~b, inheriting: inheriting & ~i };
   };
   const table: WasiTable = {
-    uvwasi: false,
     fd: (id, base, inheriting = 0n) => {
       if (id >= WASI_FDS) return id;
       const i = words[2 + 2 * id];
@@ -179,7 +178,6 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
     preopen: (id) => PREOPENS[preopenOf(id) - 1] ?? null,
     resolve: (id, path, _lookup, change) =>
       path.startsWith('/') ? [A.AT_FDCWD, path] : id === LIBC && !change && cwd !== '/' && preopenOf(LIBC) ? either(path) : [id, path],
-    target: () => W.SUCCESS,
     // What is opened from a directory has none of the rights the directory may not hand on; what fell back to the
     // root, none to change anything (nor what is opened from it).
     add: (fd, opened) => {

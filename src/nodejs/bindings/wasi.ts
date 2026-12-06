@@ -102,7 +102,6 @@ interface Entry {
 
 /** An instance's descriptors: uvwasi's fd table, with its rights and its paths. */
 class Table implements WasiTable {
-  readonly uvwasi = true;
   readonly entries: (Entry | null)[] = [];
   private readonly sys: Sys;
   private readonly wasi: Wasi;
@@ -244,7 +243,7 @@ export function createWasiBinding(rt: Runtime): Binding {
     decode: utf8Decode,
     encode: utf8Encode,
     raise: (signal) => sys.call(K.kill, rt.ctx.pid, signal),
-  });
+  }, true);
 
   /** One preview1 function: argument checks of WasiFunction::SlowCallback, then the call. */
   const methods: Record<string, (...args: unknown[]) => number | void> = {};

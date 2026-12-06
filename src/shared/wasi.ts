@@ -4,11 +4,12 @@
 // 2019 Colin Ihrig and Contributors): the checks of each call, their order,
 // and the errors they give.
 //
-// What the two differ in is not here but behind WasiTable: which descriptor
-// of the process a WASI descriptor is, what it may do, and where a path given
-// with it leads. node:wasi keeps uvwasi's table and resolves paths as uvwasi
-// does (`uvwasi`); a WASI program's descriptors are the process's own, and
-// the kernel resolves its paths.
+// What the two differ in is mostly behind WasiTable: which descriptor of the
+// process a WASI descriptor is, what it may do, and where a path given with
+// it leads. node:wasi keeps uvwasi's table and resolves paths as uvwasi does;
+// a WASI program's descriptors are the process's own, and the kernel resolves
+// its paths. The rest is createWasi()'s `uvwasi`, which a build without
+// node:wasi leaves out (H5BOX_UVWASI).
 //
 // Every function blocks the calling thread until it is done.
 
@@ -141,12 +142,6 @@ export interface WasiFdstat {
 
 /** The descriptors of a WASI instance, and where paths given with them lead. */
 export interface WasiTable {
-  /**
-   * As uvwasi does it, where that is not what Linux would do: fd_readdir leaves out "." and ".." and inode
-   * numbers, times are set in whole seconds, a socket at its end reads as EAGAIN, and resolve() has followed
-   * the symbolic links the lookup flags ask for (otherwise the kernel follows them).
-   */
-  readonly uvwasi: boolean;
   /** The process's descriptor that `id` is, with these rights (uvwasi_fd_table_get): or minus a WASI errno. */
   fd(id: number, base: number, inheriting?: bigint): number;
   fdstat(id: number): WasiFdstat | number;
@@ -160,8 +155,8 @@ export interface WasiTable {
    * the file system there, which never falls back.
    */
   resolve(id: number, path: string, lookup: number, change: boolean): Place | number;
-  /** path_symlink's check of the link's contents (`arg`: it as a path argument, or why it is not one): a WASI errno. */
-  target(id: number, target: string, arg: string | number): number;
+  /** uvwasi's path_symlink: its check of the link's contents (`arg`: it as a path argument, or why it is not one), a WASI errno. */
+  target?(id: number, target: string, arg: string | number): number;
   /** uvwasi's fd_readdir: the directory `id` is, as resolve() gives places. */
   dir?(id: number): [number, string];
   /**
@@ -222,8 +217,21 @@ export interface Wasi {
 /** A bounds check of the C++ wrappers (uvwasi_serdes_check_bounds). */
 const inBounds = (st: WasiState, offset: number, size: number): boolean => st.u8.length > offset && size <= st.u8.length - offset;
 
-export function createWasi(host: WasiHost): Wasi {
-  const call = (nr: number, ...args: KValue[]): KValue => host.call(nr, ...args);
+/**
+ * False in a build that has no node:wasi: scripts/build.mjs defines it for its bundles, the process worker's among them
+ * (node:wasi is the Node.js runtime's, tools/nodejs/build.mjs). Elsewhere it is not defined.
+ */
+declare const H5BOX_UVWASI: boolean;
+
+/**
+ * `uvwasi`: the calls do what uvwasi does where that is not what Linux would do (node:wasi): fd_readdir leaves out "."
+ * and ".." and inode numbers, times are set in whole seconds, a socket at its end reads as EAGAIN, symbolic links the
+ * lookup flags ask for are followed by the table's resolve() (otherwise by the kernel), and so on.
+ */
+export function createWasi(host: WasiHost, uvwasi: boolean): Wasi {
+  /** `uvwasi`, and false where H5BOX_UVWASI is: a constant there, and the bundle leaves out what it would do. */
+  const uv = (typeof H5BOX_UVWASI !== 'boolean' || H5BOX_UVWASI) && uvwasi;
+  const call =(nr: number, ...args: KValue[]): KValue => host.call(nr, ...args);
   /** For calls whose only successful result is a number. */
   const n = (nr: number, ...args: KValue[]): number => host.call(nr, ...args) as number;
   const ns = (ms: number): bigint => BigInt(Math.round(ms * NS_PER_MS));
@@ -288,25 +296,25 @@ export function createWasi(host: WasiHost): Wasi {
    * uvwasi (uvwasi__get_filestat_set_times) reads the clock and the file's times itself, and sets whole
    * seconds, as libuv takes them.
    */
-  const setTimes = (st: WasiState, atim: bigint, mtim: bigint, flags: number, current: () => KStat | number): number[] | number => {
-    if (!st.fds.uvwasi) {
-      const one = (given: bigint, set: number, setNow: number): number[] =>
-        flags & setNow ? [0, A.UTIME_NOW] : flags & set ? [Number(given) / NS_PER_MS, 0] : [0, A.UTIME_OMIT];
-      return [...one(atim, FST.ATIM, FST.ATIM_NOW), ...one(mtim, FST.MTIM, FST.MTIM_NOW)];
+  const setTimes = (atim: bigint, mtim: bigint, flags: number, current: () => KStat | number): number[] | number => {
+    if (uv) {
+      let now = 0n;
+      if (flags & (FST.ATIM_NOW | FST.MTIM_NOW)) now = ns(host.realtime());
+      let old: KStat | null = null;
+      if ((flags & (FST.ATIM | FST.ATIM_NOW)) === 0 || (flags & (FST.MTIM | FST.MTIM_NOW)) === 0) {
+        const r = current();
+        if (typeof r === 'number') return r;
+        old = r;
+      }
+      const pick = (given: bigint, set: number, setNow: number, was: number): number => {
+        const t = flags & setNow ? now : flags & set ? given : ns(was);
+        return Number(t / NS_PER_S) * 1000;
+      };
+      return [pick(atim, FST.ATIM, FST.ATIM_NOW, old?.atime ?? 0), 0, pick(mtim, FST.MTIM, FST.MTIM_NOW, old?.mtime ?? 0), 0];
     }
-    let now = 0n;
-    if (flags & (FST.ATIM_NOW | FST.MTIM_NOW)) now = ns(host.realtime());
-    let old: KStat | null = null;
-    if ((flags & (FST.ATIM | FST.ATIM_NOW)) === 0 || (flags & (FST.MTIM | FST.MTIM_NOW)) === 0) {
-      const r = current();
-      if (typeof r === 'number') return r;
-      old = r;
-    }
-    const pick = (given: bigint, set: number, setNow: number, was: number): number => {
-      const t = flags & setNow ? now : flags & set ? given : ns(was);
-      return Number(t / 1_000_000_000n) * 1000;
-    };
-    return [pick(atim, FST.ATIM, FST.ATIM_NOW, old?.atime ?? 0), 0, pick(mtim, FST.MTIM, FST.MTIM_NOW, old?.mtime ?? 0), 0];
+    const one = (given: bigint, set: number, setNow: number): number[] =>
+      flags & setNow ? [0, A.UTIME_NOW] : flags & set ? [Number(given) / NS_PER_MS, 0] : [0, A.UTIME_OMIT];
+    return [...one(atim, FST.ATIM, FST.ATIM_NOW), ...one(mtim, FST.MTIM, FST.MTIM_NOW)];
   };
   const badFstFlags = (f: number): boolean =>
     (f & ~(FST.ATIM | FST.ATIM_NOW | FST.MTIM | FST.MTIM_NOW)) !== 0 ||
@@ -370,7 +378,7 @@ export function createWasi(host: WasiHost): Wasi {
     const total = sizeOf(bufs);
     let done = 0;
     // With nothing to read, the kernel still says whether the descriptor is one to read from (uvwasi's table has said).
-    for (let first = !st.fds.uvwasi; first || done < total; first = false) {
+    for (let first = !uv; first || done < total; first = false) {
       const want = Math.min(total - done, MAX_IO_BYTES);
       const r = pos < 0 ? call(K.read, fd, want) : call(K.pread, fd, want, pos + done);
       if (typeof r === 'number') {
@@ -397,7 +405,7 @@ export function createWasi(host: WasiHost): Wasi {
       }
     }
     let done = 0;
-    for (let first = !st.fds.uvwasi; first || done < total; first = false) {
+    for (let first = !uv; first || done < total; first = false) {
       const chunk = data.subarray(done, done + MAX_IO_BYTES);
       const r = pos < 0 ? n(K.write, fd, chunk) : n(K.pwrite, fd, chunk, pos + done);
       if (r < 0) {
@@ -546,7 +554,7 @@ export function createWasi(host: WasiHost): Wasi {
     if (badFstFlags(flags)) return W.INVAL;
     const fd = st.fds.fd(id, R.FD_FILESTAT_SET_TIMES);
     if (fd < 0) return -fd;
-    const times = setTimes(st, atim, mtim, flags, () => stat(call(K.fstat, fd)));
+    const times = setTimes(atim, mtim, flags, () => stat(call(K.fstat, fd)));
     if (typeof times === 'number') return times;
     return result(call(K.utimensat, fd, null, times, 0));
   });
@@ -560,7 +568,7 @@ export function createWasi(host: WasiHost): Wasi {
     const fd = st.fds.fd(id, rights);
     if (fd < 0) return -fd;
     let done = 0;
-    if (count > 0 || !st.fds.uvwasi) {
+    if (count > 0 || !uv) {
       done = (write ? writev : readv)(st, fd, bufs, positioned ? Number(offset) : -1);
       if (done < 0) return -done;
     }
@@ -577,7 +585,7 @@ export function createWasi(host: WasiHost): Wasi {
     if (fd < 0) return -fd;
     const name = st.fds.preopen(id);
     // A descriptor that is not a preopened directory: wasi-libc looks for them from 3 up until EBADF.
-    if (name === null) return st.fds.uvwasi ? W.INVAL : W.BADF;
+    if (name === null) return uv ? W.INVAL : W.BADF;
     st.dv.setUint8(ptr, 0);
     st.dv.setUint32(ptr + 4, host.encode(name).length, true);
     return W.SUCCESS;
@@ -589,7 +597,7 @@ export function createWasi(host: WasiHost): Wasi {
     const path = st.fds.preopen(id);
     if (path === null) return W.BADF;
     const name = host.encode(path);
-    if (name.length > len) return st.fds.uvwasi ? W.NOBUFS : W.NAMETOOLONG;
+    if (name.length > len) return uv ? W.NOBUFS : W.NAMETOOLONG;
     st.u8.set(name, ptr);
     return W.SUCCESS;
   });
@@ -618,7 +626,7 @@ export function createWasi(host: WasiHost): Wasi {
       return used < len;
     };
     let err = 0;
-    if (st.fds.uvwasi) {
+    if (uv) {
       // As uvwasi does: open the directory anew by its path, skip `cookie` entries; no "." and "..", no inode numbers.
       const [at, path] = st.fds.dir!(id);
       const dir = n(K.openat, at, path, A.O_RDONLY | A.O_DIRECTORY | A.O_CLOEXEC, 0);
@@ -686,7 +694,7 @@ export function createWasi(host: WasiHost): Wasi {
     return typeof p === 'number' ? p : st.fds.resolve(id, p, flags, (right & RIGHTS_CHANGE) !== 0);
   };
   /** AT_SYMLINK_NOFOLLOW, unless the kernel is to follow the link the lookup flags say to follow. */
-  const nofollow = (st: WasiState, flags: number): number => (st.fds.uvwasi || !(flags & LOOKUP_SYMLINK_FOLLOW) ? A.AT_SYMLINK_NOFOLLOW : 0);
+  const nofollow = (flags: number): number => (uv || !(flags & LOOKUP_SYMLINK_FOLLOW) ? A.AT_SYMLINK_NOFOLLOW : 0);
   def('path_create_directory', 'iii', (st, id: number, ptr: number, len: number) => {
     const p = at(st, id, R.PATH_CREATE_DIRECTORY, ptr, len, 0);
     return typeof p === 'number' ? p : result(call(K.mkdirat, p[0], p[1], 0o777));
@@ -695,7 +703,7 @@ export function createWasi(host: WasiHost): Wasi {
     if (!inBounds(st, ptr, len) || !inBounds(st, buf, SIZE.filestat)) return W.OVERFLOW;
     const p = at(st, id, R.PATH_FILESTAT_GET, ptr, len, flags);
     if (typeof p === 'number') return p;
-    const s = stat(call(K.fstatat, p[0], p[1], nofollow(st, flags)));
+    const s = stat(call(K.fstatat, p[0], p[1], nofollow(flags)));
     if (typeof s === 'number') return s;
     writeFilestat(st, buf, s);
     return W.SUCCESS;
@@ -707,8 +715,8 @@ export function createWasi(host: WasiHost): Wasi {
     if (badFstFlags(fst)) return W.INVAL;
     const p = at(st, id, R.PATH_FILESTAT_SET_TIMES, ptr, len, flags);
     if (typeof p === 'number') return p;
-    const follow = nofollow(st, flags);
-    const times = setTimes(st, atim, mtim, fst, () => stat(call(K.fstatat, p[0], p[1], follow)));
+    const follow = nofollow(flags);
+    const times = setTimes(atim, mtim, fst, () => stat(call(K.fstatat, p[0], p[1], follow)));
     if (typeof times === 'number') return times;
     return result(call(K.utimensat, p[0], p[1], times, follow));
   });
@@ -729,7 +737,7 @@ export function createWasi(host: WasiHost): Wasi {
   };
   def('path_link', 'iiiiiii', (st, oldId: number, oldFlags: number, oldPtr: number, oldLen: number, newId: number, newPtr: number, newLen: number) => {
     const p = two(st, oldId, R.PATH_LINK_SOURCE, oldPtr, oldLen, oldFlags, newId, R.PATH_LINK_TARGET, newPtr, newLen);
-    return typeof p === 'number' ? p : result(call(K.linkat, ...p, nofollow(st, oldFlags) ? 0 : A.AT_SYMLINK_FOLLOW));
+    return typeof p === 'number' ? p : result(call(K.linkat, ...p, nofollow(oldFlags) ? 0 : A.AT_SYMLINK_FOLLOW));
   });
   def('path_rename', 'iiiiii', (st, oldId: number, oldPtr: number, oldLen: number, newId: number, newPtr: number, newLen: number) => {
     const p = two(st, oldId, R.PATH_RENAME_SOURCE, oldPtr, oldLen, 0, newId, R.PATH_RENAME_TARGET, newPtr, newLen);
@@ -771,7 +779,7 @@ export function createWasi(host: WasiHost): Wasi {
     if (typeof p === 'number') return p;
     const where = st.fds.resolve(dirId, p, dirflags, wantWrite || (oflags & (O.CREAT | O.EXCL | O.TRUNC)) !== 0);
     if (typeof where === 'number') return where;
-    if (!st.fds.uvwasi && !(dirflags & LOOKUP_SYMLINK_FOLLOW)) flags |= A.O_NOFOLLOW;
+    if (!uv && !(dirflags & LOOKUP_SYMLINK_FOLLOW)) flags |= A.O_NOFOLLOW;
     const fd = n(K.openat, where[0], where[1], flags | A.O_CLOEXEC, 0o666);
     if (fd < 0) return werr(fd);
     const id = st.fds.add(fd, { path: where[1], wantDir, accmode, base, inheriting, dir: dirId, fallback: where[2] === true });
@@ -789,7 +797,7 @@ export function createWasi(host: WasiHost): Wasi {
     const target = call(K.readlinkat, p[0], p[1]);
     if (typeof target === 'number') return werr(target);
     const bytes = host.encode(target as string);
-    if (st.fds.uvwasi) {
+    if (uv) {
       if (bytes.length >= bufLen) return W.NOBUFS;
       st.u8[buf + bytes.length] = 0;
     }
@@ -814,8 +822,10 @@ export function createWasi(host: WasiHost): Wasi {
     const raw = st.u8.slice(oldPtr, oldPtr + oldLen);
     const nul = raw.indexOf(0);
     const target = host.decode(nul >= 0 ? raw.subarray(0, nul) : raw);
-    const refused = st.fds.target(id, target, pathArg(st, oldPtr, oldLen));
-    if (refused) return refused;
+    if (uv) {
+      const refused = st.fds.target!(id, target, pathArg(st, oldPtr, oldLen));
+      if (refused) return refused;
+    }
     const p = at(st, id, R.PATH_SYMLINK, newPtr, newLen, 0);
     return typeof p === 'number' ? p : result(call(K.symlinkat, target, p[0], p[1]));
   });
@@ -899,18 +909,18 @@ export function createWasi(host: WasiHost): Wasi {
     const bufs = iovecs(st, iovs, count);
     if (typeof bufs === 'number') return bufs;
     // uvwasi reads into the first buffer and takes no flags; the kernel peeks (it does not wait for all, RECV_WAITALL).
-    if (riFlags & ~(st.fds.uvwasi ? 0 : RECV_PEEK)) return W.NOTSUP;
+    if (riFlags & ~(uv ? 0 : RECV_PEEK)) return W.NOTSUP;
     const fd = st.fds.fd(id, RIGHTS_SOCKET_BASE);
     if (fd < 0) return -fd;
     if (count === 0) return W.INVAL;
-    const want = st.fds.uvwasi ? bufs[1] : Math.min(sizeOf(bufs), MAX_IO_BYTES);
+    const want = uv ? bufs[1] : Math.min(sizeOf(bufs), MAX_IO_BYTES);
     const r = call(K.recvfrom, fd, want, riFlags & RECV_PEEK ? A.MSG_PEEK : 0);
     if (typeof r === 'number') return werr(r);
     const data = (r as { data: Uint8Array }).data;
-    if (data.length === 0 && st.fds.uvwasi) return W.AGAIN;
+    if (data.length === 0 && uv) return W.AGAIN;
     scatter(st, bufs, data, 0);
     st.dv.setUint32(lenPtr, data.length, true);
-    if (!st.fds.uvwasi) st.dv.setUint16(flagsPtr, 0, true);
+    if (!uv) st.dv.setUint16(flagsPtr, 0, true);
     return W.SUCCESS;
   });
   def('sock_send', 'iiiii', (st, id: number, iovs: number, count: number, siFlags: number, lenPtr: number) => {
@@ -927,10 +937,10 @@ export function createWasi(host: WasiHost): Wasi {
   });
   def('sock_shutdown', 'ii', (st, id: number, how: number) => {
     // uvwasi shuts down the writing side only.
-    if (st.fds.uvwasi ? how & ~2 : how > 3) return W.NOTSUP;
+    if (uv ? how & ~2 : how > 3) return W.NOTSUP;
     const fd = st.fds.fd(id, RIGHTS_SOCKET_BASE);
     if (fd < 0) return -fd;
-    if (st.fds.uvwasi) return how ? result(call(K.shutdown, fd, A.SHUT_WR)) : W.SUCCESS;
+    if (uv) return how ? result(call(K.shutdown, fd, A.SHUT_WR)) : W.SUCCESS;
     // SDFLAGS: 1 the reading side, 2 the writing side.
     return how ? result(call(K.shutdown, fd, how - 1)) : W.INVAL;
   });

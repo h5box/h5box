@@ -38,6 +38,9 @@ const common = {
   sourcesContent: false,
   logLevel: 'info',
   absWorkingDir: root,
+  // None of these bundles has node:wasi, which is the Node.js runtime's (tools/nodejs/build.mjs): the process worker's
+  // WASI calls leave out what only it does (src/shared/wasi.ts).
+  define: { H5BOX_UVWASI: 'false' },
 };
 
 /** just-bash's browser bundle as h5box patches it (src/lite/just-bash-patch.ts; a patch that does not fit fails the build). */
