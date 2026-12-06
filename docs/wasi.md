@@ -57,6 +57,7 @@ execve / posix_spawn ─► loader.ts：导入里有 wasi_snapshot_preview1（�
 | `sock_recv` | 只填第一个缓冲区，不收标志，读到 0 字节回 `EAGAIN` | 填满所有缓冲区；`RECV_PEEK` 照 `MSG_PEEK`（`RECV_WAITALL` 不支持：内核的 `recv` 不等满） |
 | `fd_renumber(x, x)` | 不看 `x` 就成功 | `x` 没打开时 `EBADF`（同 wasmtime） |
 | `proc_raise` | 发给进程 | 发给调用它的线程 |
+| `clock_res_get` | 1 ns | 1 µs（同 WALI 的 `clock_getres`） |
 | 零长度的读写 | 不进内核 | 进内核核对描述符 |
 
 ## 程序看到的世界

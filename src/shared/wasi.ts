@@ -452,7 +452,8 @@ export function createWasi(host: WasiHost, uvwasi: boolean): Wasi {
   def('clock_res_get', 'ii', (st, id: number, ptr: number) => {
     if (!inBounds(st, ptr, 8)) return W.OVERFLOW;
     if (id > CLOCK.THREAD_CPUTIME_ID) return W.INVAL;
-    st.dv.setBigUint64(ptr, BigInt(CLOCK_RES_NS), true);
+    // uvwasi says 1 ns, which is what Linux says of these clocks; a WASI program is told what WALI's clock_getres says.
+    st.dv.setBigUint64(ptr, uv ? 1n : BigInt(CLOCK_RES_NS), true);
     return W.SUCCESS;
   });
   def('clock_time_get', 'iIi', (st, id: number, _precision: bigint, ptr: number) => {
