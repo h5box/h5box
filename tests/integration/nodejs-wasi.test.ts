@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { installTree } from '../../src/node/index.ts';
+import { installTree, run } from '../../src/node/index.ts';
 import { NODE_VERSION, sourceTree } from '../../tools/nodejs/build.mjs';
 import { boot, hasNode, type TestKernel } from './helpers.ts';
 
@@ -219,6 +219,49 @@ describe('node:wasi in the box against native Node', { skip }, () => {
   it('runs a program with threads: one shared memory, a worker per thread', async () => {
     const n = await same('pthread', { threads: true });
     assert.equal(n.status, 0, n.stderr);
+  });
+
+  // The kernel runs the same programs itself (src/runtime/wasi.ts over the same src/shared/wasi.ts): started from
+  // a shell, with the box's own /sandbox and /tmp, they print and exit as under node:wasi with those two preopened.
+  it('runs the same programs straight from a shell, with the same output and status', async () => {
+    const env = { NODE_PLATFORM: 'linux', GREETING: 'hello' };
+    /** The box's /sandbox and /tmp as a run starts with them (`links`: test-wasi-symlinks.js's tree). */
+    const fresh = async (links: boolean): Promise<void> => {
+      await t.exec(['/bin/sh', '-c', 'rm -rf /sandbox /tmp /outside.txt; mkdir /tmp']);
+      const dir = sandbox(links);
+      installTree(t.kernel, join(dir, 'sandbox'), '/sandbox');
+      if (links) t.kernel.writeFile('/outside.txt', 'this should be inaccessible');
+    };
+    const both = async (name: string, opts: { links?: boolean; args?: string[]; stdin?: string } = {}) => {
+      const args = opts.args ?? [];
+      await fresh(opts.links ?? false);
+      // Node's driver gives the arguments as the whole argv; a shell gives the program's name first.
+      const direct = args.length
+        ? await run(t.kernel, { path: `/wasm/${name}.wasm`, argv: args, env, cwd: '/', timeoutMs: 20000 })
+        : await t.exec(['/bin/sh', '-c', `/wasm/${name}.wasm`], { stdin: opts.stdin ?? '', env });
+      await fresh(opts.links ?? false);
+      const node = await t.exec(['/usr/bin/node', '/driver.cjs', `/wasm/${name}.wasm`, '/sandbox', '/tmp', '-', ...args], { stdin: opts.stdin ?? '' });
+      assert.equal(direct.code, node.code, `${name}: exit status (direct stderr: ${direct.stderr}; node:wasi stderr: ${node.stderr})`);
+      assert.equal(direct.stdout, node.stdout, `${name}: output`);
+      return direct;
+    };
+    for (const name of ['read_file', 'read_file_twice', 'freopen', 'write_file', 'stat', 'ftruncate', 'notdir', 'preopen_populates', 'fd_prestat_get_refresh']) {
+      assert.equal((await both(name)).code, 0, name);
+    }
+    for (const name of ['create_symlink', 'follow_symlink', 'link', 'symlink_loop']) assert.equal((await both(name, { links: true })).code, 0, name);
+    assert.equal((await both('main_args', { args: ['foo', '-bar', '--baz=value'] })).code, 0);
+    assert.equal((await both('stdin', { stdin: 'hello world' })).stdout, 'hello world');
+    for (const name of ['clock_getres', 'getentropy', 'getrusage', 'gettimeofday', 'sock']) assert.equal((await both(name)).code, 0, name);
+    assert.equal((await both('exitcode')).code, 120);
+    assert.equal((await both('poll')).code, 0);
+    // Where a program of the box is not a guest of uvwasi: a directory lists "." and ".." as on Linux, and nothing
+    // keeps a path inside /sandbox (the whole box is the program's to see, as it is any program's).
+    for (const [name, links, assertion] of [['readdir', false, 'cnt == 4'], ['cant_dotdot', true, 'file == NULL'], ['symlink_escape', true, 'file == NULL']] as const) {
+      await fresh(links);
+      const r = await t.exec(['/bin/sh', '-c', `/wasm/${name}.wasm`], { env });
+      assert.deepEqual([r.code, r.stdout], [128 + 4, ''], name);
+      assert.match(r.stderr, new RegExp(`Assertion failed: ${assertion.replace(/[=]/g, '\\$&')} `), name);
+    }
   });
 
   it('checks arguments, starts and errors as the C++ binding does', async () => {
