@@ -653,3 +653,122 @@ wasi-threads: 15 of 15 pass
 ```
 
 单元比上一回多 27 条：`kcalls.ts` 改了，`npm run regress` 按引用关系挑进来的多了 `audio.test.ts`、`codec.test.ts` 两个文件。
+
+### 7. 复审二
+
+主会话转来的第三段复审：必改 3 条、建议改 2 条、文档 4 件、一件不做。一件一个提交；补的测试都在改前的提交上跑过、失败，改后通过。
+
+**必改**
+
+1. **池里的大内存给了 WASI 程序，归还时当成几乎没写过**（`674cb08`）。有线程预留时（WebKit），WALI 线程程序留下的大内存（大于 64 MiB）
+   给了 WASI 程序，`setImage` 照样把它记成预留，归还时只报写到的初始大小；WASI 程序不经内核就写 `memory.size` 以内的任何地方（拿
+   `memory.size` 当堆、不长内存的分配器都这样），下一个进程就拿到旧数据。WASI 映像不再调 `reserve(0)`，归还时按整块写过算，大于 64 MiB
+   的不回池。测试 `reuse.test.ts` 的 `takes a WASI program that got it as having written all of it: it writes without the kernel`（Node 上设
+   128 MiB 的线程预留，先跑线程程序，再跑不长内存、从第 10 页写到末尾的 WASI 程序，再 `reuse check`）改前失败：151,650,304 字节的那块
+   回池时只记写过 196,608 字节（3 页），`reuse check` 退出码 99。
+2. **`fd_renumber(4, 5)` 后 5 号是根，规则 2 还当它是当前目录**（`16311ef`）。`resolve` 与 `instead` 原先只问 5 号是不是预打开目录，
+   改为要求它还是 `.`（`libcHere()`）。测试 `takes 5 for the current directory only while it is one: after fd_renumber(4, 5) a path from it
+   is from the root` 改前失败：当前目录 `/w1` 时 `path_unlink_file(5, "w1/sub/x")` 得 0，删掉了 `/sub/x`；改后 `ENOENT`，`/sub/x` 还在。
+3. **有内存上限时 WASI 程序每次都新建内存、不回池**（`76cf9b2`）。封顶改为把剩下的页数往下取到两个 2 的幂之间的四档之一（`stepDown`，
+   2ⁿ 的 1、1.25、1.5、1.75 倍）：不超过剩下的，少给的不到剩下的四分之一；额度相差不多的下一个程序要同一个最大值，就从池子里拿。池子按
+   `'exact'` 给（正好是声明的页数，不给更大的），程序长过的那块用完不回池（下一个程序用不上那些页），没长过的照常回池；`'once'` 去掉。
+   docs/limits.md 那段跟上。
+   - `wasi-exec.test.ts` 的 `runs one program held to what the limit leaves after another in the same memory, of the size it declares`：
+     1 GiB 的 box 里 20 次 hello，改前新建 20、复用 0（失败），改后新建 0、复用 20。同一条里命令上限 32 MiB 下连跑两次“先长 3200 页
+     （得 -1）、再长 16 页”的程序，两次都从 3 页起：改前不复用，这一半也过；只按最大值复用、不按 `'exact'` 给时第二次从 19 页起，失败。
+   - `mempool.test.ts`：`makes a memory for one image only (a WASI program under a limit) new, and does not keep it` 换成 `gives an image held
+     to a limit (a WASI program) exactly the pages asked for, and keeps them only as large`，原来那条钉的正是这次要改掉的行为（新建、不回池）；
+     加 `steps a maximum down to one of four steps between powers of two, never above it nor a quarter below`（1 到 65536 页逐个扫：
+     不超过、不少于四分之三，一共不到 70 档）。
+   - 1 GiB 的 box 里 WASI hello 起停的中位数（ms；每轮一个 Node 进程连起 300 次，改前改后、有无上限轮换先后，6 轮取中位数）：
+
+     | | 改前 `16311ef` | 改后 `76cf9b2` |
+     | --- | --: | --: |
+     | 有上限（1 GiB） | 0.71：新建 300、复用 0，新起又结束的 Worker 26–33 个 | 0.49：新建 0、复用 300，不新起 Worker |
+     | 无上限 | 0.42 | 0.39 |
+
+     同一个 Node 进程里两个内核逐次交替（有上限 / 无上限，3 回）：改前 0.908 / 0.762、0.911 / 0.753、0.733 / 0.635，改后 0.516 / 0.544、
+     0.644 / 0.644、0.613 / 0.609。改前多出的是每次新建内存，这些内存要等 GC，拿着它们的 Worker 不能复用（跑完时 `WorkerReuse.pinned` 3–13 个，改后 1 个）。
+   - Chromium 的 e2e（`51-wasi.mjs`）加一步：`memoryBytes` 1 GiB 的 box 里连起 200 个 WASI hello，都正常退出、没有 `ENOMEM`。Chromium 158 上
+     改前改后都过（200 个还碰不到页面的内存数上限），差在每个 2.44 ms 对 0.95 ms，新起的 Worker 25 个（结束 22 个）对 3 个（0 个）。
+
+**建议改**
+
+4. **关闭、换号与另一线程的回落打开交错**（`ca554b9`）。`fd_close` 在内核关之前清掉这个号的权限字（`WasiTable.closed` 改名 `closing`）；
+   `fd_renumber` 在 `dup3` 之前把 `to` 的字写成两边收走的并集、清掉它的预打开记号（`dup3` 失败就复原），成功后写成 `from` 的，清了 `from`
+   的字再关 `from`。测试 `a directory another thread opens from the root while one closes or renumbers is read-only, as is where it is moved`
+   拦内核的 `close` 与 `dup3`，在窗口里让另一线程从根回落打开 `/race`、或经 7 号删 `/race/a`：改前三种交错（`fd_close(6)`、`fd_renumber(6, 7)`
+   关 6 时、把回落打开的从 6 挪到 7 时）都删掉了 `/race/a`（`unlink` 得 0），改后都得 `ENOTCAPABLE`、`/race/a` 还在。
+   留下的窗口：清字到内核真关之间，同一程序的另一线程还在用这个号（与自己的 `close` 抢）时，那一下不受只读限制。那是程序自己抢同一个号；
+   只读也不是边界（经 4 号的根什么都改得了），没再加锁。
+5. **“在当前目录之内”改按目录本身判**（`bcdb997`，`runtime/wasi.ts` 加 21 行、删 12 行）。`within()` 从落点所在的目录逐级 `fstatat`
+   往上（`..`，内核解析），看设备号与 inode 号有没有 5 号的，到根为止；5 号本身每个线程头一回取一次。`instead()` 不再打开所在目录、读
+   `/proc/self/fd`，判在之内就照从根算的路径改；`add()` 从已打开的描述符往上判。只看的调用、在当前目录下找得到的、回落打开的普通文件，
+   调用数都不变；回落打开的目录由 1 次 `readlinkat` 变成往上的级数次 `fstatat`（见下），改动类调用在 `ENOENT` 之后同样。
+   - 测试 `takes a directory named from the root as the current one by what it is, not its name: renamed meanwhile, in a chroot` 改前失败：
+     当前目录 `/w2` 运行中改名成 `/w2old`、原名下又建了 `/w2/sub`，按原名新建 `w2/sub/new` 改前得 0、建进了 `/w2old/sub`，改后 `ENOENT`；
+     chroot 到 `/jail`（没有 `/proc`）后新建 `work/x` 改前 `ENOENT`，改后建成；经符号链接进当前目录的几种（`PWD` 是链接、别的链接、链接后
+     接 `..`、经链接打开目录再删）改前改后都对。
+   - `opens a file from the root with no call more, and a directory with one for each directory above it`（原名 `… and a directory with
+     one`）改了预期，理由同上：回落打开 10 次，当前目录之内的 `w/sub` 每次 2 次 `fstatat`（`/w/sub`、`/w`），以外的 `etc2` 每次 3 次
+     （`/etc2`、`/`，再一次 `/` 看出到了根），另加 5 号本身 1 次，`readlinkat` 0 次（原来各 10 次）。
+   - Node 上回落打开一个目录再关的耗时（µs；每轮 2000 次，改前 `ca554b9`、改后两棵工作树轮换先后 9 轮取中位数）：`/w/sub`（之内）
+     24.8 → 22.1，`/etc2` 26.3 → 22.0，`/usr/lib/x/y`（以外、四级深）27.2 → 33.3。
+
+**文档**（都在盒里或本机跑过再写）
+
+- `path_link` 的旧名：wasi.md 规则 2 后加一句，表里加一行（`link("/data/a.txt", "hl")` 后截断、写 `hl`，改的是 `/data/a.txt`）。
+  当前目录 `/work`：直接截断写 `etc2/f` 得 44（`ENOENT`），`path_link(5, "etc2/f", 5, "hl")` 得 0，再截断、写 `hl` 都得 0，`/etc2/f` 成了 `changed`。
+- 经符号链接的 `PWD`：wasi.md“环境”一段写明取舍。用本机的 Go 1.24.7 编了只调 `os.Getwd`、读 `../x` 的 wasip1 小程序（仓库外）：盒里
+  `/lnk` 指到 `/a/b`，从 `/lnk` 起，`PWD=/lnk` 时 `Getwd` 答 `/lnk`、读到 `/x`；`PWD=/a/b` 时答 `/a/b`、读到 `/a/x`。同一程序本机 Linux 上
+  从链接那条路起，答链接那条、读到 `/a/x`。
+- 4096 号起：wasi.md 写明回落打开的、从收窄过的目录打开的落在 4096 号起是 `EMFILE`（打开的随即关上）。`RLIMIT_NOFILE` 8192、先占到
+  4095 号：回落打开目录、回落打开文件、从收窄过的 3 号打开都得 33（`EMFILE`），普通打开得 0（落在 4096、4097），收窄 4096 号得 58（`ENOTSUP`）。
+- 体积按 `bcdb997` 重量（`npm run build && node scripts/pack-dist.mjs`），wasi.md 与 status.md 跟上：
+
+  | | 改前 `d06dd84` | `bcdb997` | 差 |
+  | --- | --: | --: | --: |
+  | 发布包 `h5box-dist-0.8.0.tar.gz` | 2,118,279 | 2,137,801 | +19,522 |
+  | `dist/process.worker.js` | 102,996 | 121,730 | +18,734 |
+  | 同上，brotli | 33,002 | 39,477 | +6,475 |
+  | `dist/kernel.worker.js` | 533,636 | 535,158 | +1,522 |
+
+**不做**：WASI 核心在进程 Worker 里按需载入。结论与数字记在 wasi.md 体积一节，数字是这里量的：把 `process.ts` 引的 `runtime/wasi.ts`
+换成空桩再打包，`process.worker.js` 121,687 → 103,876 字节（不带 source map 那行；brotli 39,501 → 33,355，少 6,146）；在 Node 的 Worker
+里载入这两种脚本、gc 后看已用堆，512,312 对 479,688 字节，少约 32 KB。
+
+**验收**（代码在 `bcdb997`，其后只改文档）：
+
+```
+$ npx tsc --noEmit -p .                                                    （退出码 0）
+$ node --test --test-concurrency=1 tests/integration/wasi-exec.test.ts
+# tests 46  # pass 46  # fail 0
+$ node --test --test-concurrency=1 tests/integration/syscalls.test.ts
+# tests 34  # pass 34  # fail 0
+$ node --test --test-concurrency=1 tests/integration/reuse.test.ts
+# tests 15  # pass 15  # fail 0
+$ node --test --test-concurrency=1 tests/integration/limits.test.ts
+# tests 24  # pass 24  # fail 0
+$ npm run build:node && node --test --test-concurrency=1 tests/integration/nodejs-wasi.test.ts
+# tests 9  # pass 9  # fail 0
+$ node --test tests/unit/wasi-bundle.test.ts tests/unit/mempool.test.ts
+# tests 13  # pass 13  # fail 0
+$ npm run regress -- --lane typecheck,unit --out <临时目录>
+typecheck                    1       0        0               0    2.6 s  ok
+unit                       505       0        0               0     26 s  ok (3 jobs)
+$ node scripts/wasi-testsuite.ts <prod/testsuite-base 的检出> --threads <prod/testsuite-all 的检出>
+c: 13 of 14 pass
+rust: 39 of 46 pass
+assemblyscript: 9 of 12 pass
+wasi-threads: 15 of 15 pass
+11 known failures, nothing unexpected
+$ npm run build && STEP_FILES=51-wasi.mjs node tests/e2e/run.mjs
+  1.00 ms a program; workers made 3, ended 0, reused 197
+ok   a box with a memory limit starts 200 WASI programs one after another, none refused memory (544 ms)
+chromium 158.0.8127.88: 6 passed, 0 failed, 33 skipped
+```
+
+单元比上一回多 1 条（`stepDown` 那条；`'once'` 那条换掉了）。wasi-exec 多 4 条：第 2、3、4、5 条各 1 条。
+
+**要主会话在工作站上做的**：Firefox、WebKit 上跑 `STEP_FILES=51-wasi.mjs`（含新加的连起 200 个那步）。第 1 条的情形只在有线程预留的
+WebKit 上出现，这里只在 Node 上设了预留模拟，浏览器里没有步骤覆盖它。
