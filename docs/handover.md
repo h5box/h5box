@@ -51,15 +51,15 @@
   串口（Web Serial 做成按需加载的 `/dev/ttyUSB<n>`）12-06 合入主干：云端对话三段加复审修正（复审的必改 4 条，主会话用复审的探针核过），
   分支 `task/serial` 的 31 个提交统一身份重放，另加合并才露出的 WebKit 分片上限一处；门槛 `serial-329f90e`（testing.md）；手册 [serial.md](serial.md)。
   **真设备请用户照手册的“真设备清单”测**（ESP32-S3 已接在用户电脑上）；“接着屏幕时键盘到不了 frame 里的授权条”12-06 15:05 用户改定修，12-06 合入主干（分支 `task/serial-keys` 复审三轮后统一身份重放，与 WASI 同一道门槛）。
-  发版准备：12-06 交工作站 `26-release-prep`（任务书 [tasks/release-prep.md](tasks/release-prep.md)，`w72-rel-prep`，分支 `task/release-prep`），
-  第一段已完成并合入主干（脚本叠到 0.8.0、拿 `apps-sc3d-frame.tgz` 预演两遍、起草 v0.9.0 发版说明），等“演示”“PDF”合入后在同一对话里续第二段（加两个程序、换合并的包）。
+  发版准备：12-06 交工作站 `26-release-prep`（任务书 [tasks/release-prep.md](tasks/release-prep.md)，`w72-rel-prep`）：
+  第一段已合入主干（`c59a0f2`，分支 `task/release-prep`），第二段已在分支 `task/release-prep-2` 完成（加入“演示”“PDF”、换合并包 `apps-sc3g-deck-pdf.tgz` 预演两遍逐字节相同、v0.9.0 发版说明草稿补齐四件），待用户定发版时间后按第 7 节跑整套回归与重钉 `NODE_COMMIT`/`NODE_SHA256`。
 - **授权**：工作站的 ssh 授权是按会话给的，接手的会话要请用户重新授权（经用户配的 SSH 连接器申请：给用户授权页的链接，
   批了才能用，一次一天；到期时间记在 `AGENTS.md`“项目记忆”的环境一条）；用户的 Windows 主机（发版用）每次单独授权。
   发 v0.8.0 用的那次主机授权 12-01 18:58 到期，主机上的临时文件发完就删了。
 - 12-05 合入浏览器的标签页移进窗口标题栏（`520c2fa`；门槛在工作站，`docs/testing.md` 门槛表 520c2fa 一行与偶发清单 12-05 的两条）。
   同日修了它首跑露出的偶发：盒里浏览器的首个空白页在路上时不再另赋地址（`8cc291b`，门槛表同名一行）；办公程序合一的原型合入（`a39e59d`，结论 [craft-onebin.md](craft-onebin.md)，等用户定，第 3 节）。
 - 12-04 合入盒里浏览器第 1、2 段（[browser.md](browser.md)）；12-04 又合入命令提速与第 3 段（应用窗口的底层能力），任务书的四段都做完了（任务书 [tasks/browser.md](tasks/browser.md)），交来照第 5 节审、过门槛、合入。
-- **下次发版说明要写的不兼容改动**：新程序包里 9 个程序导入 `wali.SYS_h5box_spawn`，放在旧 dist 上回 `ENOSYS`、起不了子进程（`make` 跑不了 recipe；第三方清单“候选包 `apps-sc3a-spawn.tgz`”的“发版时”）。盒里浏览器第 1 段：页面模式与同站 frame 下 Portal 的文档带 `Document-Isolation-Policy: isolate-and-credentialless`（跨站 frame 不加）；Chromium 里嵌入方脚本读 Portal `<iframe>` 的 `contentDocument` 会抛 `SecurityError`，盒里的页面也碰不到嵌入页的 DOM；`postMessage`、`box.fetch()`、`box.capturePortal()` 不受影响。直接操作 Portal iframe DOM 的集成改用 `postMessage`，或把 frame 部署到独立的跨站源。
+- **下次发版说明要写的不兼容改动**：新程序包里 11 个程序（sc3 上重编的 9 个命令行程序及 `deckcraft.wasm`、`pdfcraft.wasm`）导入 `wali.SYS_h5box_spawn`，放在旧 dist 上回 `ENOSYS`、起不了子进程（`make` 跑不了 recipe；第三方清单“候选包 `apps-sc3a-spawn.tgz`”的“发版时”）。盒里浏览器第 1 段：页面模式与同站 frame 下 Portal 的文档带 `Document-Isolation-Policy: isolate-and-credentialless`（跨站 frame 不加）；Chromium 里嵌入方脚本读 Portal `<iframe>` 的 `contentDocument` 会抛 `SecurityError`，盒里的页面也碰不到嵌入页的 DOM；`postMessage`、`box.fetch()`、`box.capturePortal()` 不受影响。直接操作 Portal iframe DOM 的集成改用 `postMessage`，或把 frame 部署到独立的跨站源。
 
 ## 2. 接下来
 
@@ -89,8 +89,8 @@ v0.8.0 发完之后，用户说下一批不着急（12-01 18:51；往下怎么�
 盒里 Node 的 WebCrypto 乙、丙两档（Ed448、X448、KMAC、Argon2、AES-OCB、ML-KEM、ML-DSA，`process.versions.openssl` 不改；`docs/compat/node-misc.md`“C 侧问题清单”）；
 手机端的附加键栏与只移动选区的光标操作；可挂载的 `.h5img`。
 
-下一个版本是 v0.9.0（12-06 06:57 用户定），发布时间请用户定；发版脚本叠到 0.8.0 上与第一段预演已完成并合入主干
-（工作站 `w72-rel-prep/`，分支 `task/release-prep`），等第二段（“演示”“PDF”合入后；第 7 节）。
+下一个版本是 v0.9.0（12-06 06:57 用户定），发布时间请用户定；发版脚本第一段已合入主干，第二段已完成
+（工作站 `w72-rel-prep/`，分支 `task/release-prep-2`，已加入“演示”“PDF”并对准 `apps-sc3g-deck-pdf.tgz` 预演两遍；第 7 节）。
 
 v0.8.0 这一轮的备查：
 
@@ -125,8 +125,8 @@ v0.8.0 这一轮的备查：
 
 - **12-06 定了的：下一版的范围**——内核直接运行 WASI 程序、串口、“演示”、“PDF”四件做完就准备发版（第 7 节的流程；四件与“演示”卡顿、放映的返工 12-06 都已合入，第 1 节）；
   版本号 v0.9.0（12-06 06:57 用户定；新程序包要配新的 dist，见第 1 节“下次发版说明要写的不兼容改动”），发布时间到时再请用户定。
-  不必等这四件的准备（脚本叠到 0.8.0 上、预演、发版说明的底稿）第一段已完成并合入主干（工作站 `w72-rel-prep/`），
-  等第二段（“演示”“PDF”合入后）；本节其余没定的几件默认不进这一版。
+  发版准备（脚本叠到 0.8.0 上、预演、发版说明底稿）第一段已合入主干，第二段已在分支 `task/release-prep-2` 完成（工作站 `w72-rel-prep/`，
+  已加入“演示”“PDF”、对准 `apps-sc3g-deck-pdf.tgz` 预演两遍并补齐四件草稿）；本节其余没定的几件默认不进这一版。
 - **下一批做什么**（v0.8.0 之后的方向）：用户 12-01 18:51 说不着急，没有定；能自己推的在第 2 节（当时在查的那一批 12-01 晚上做完了，之后没有另开新的批）。
 - **WebKit 里内核会停在建共享内存里，怎么办**（12-01 晚上报给用户，等答复，不急；第 2 节第 1 项）。可选的：
   甲、产品不动，只把 `99-display-shell-tasks` 这一步在 WebKit 里改成它起得来的规模、一个个起（记录道不再白等 300 秒），限制已写进已知限制；
@@ -240,10 +240,10 @@ v0.8.0 这一轮的备查：
   `gh release edit <标签> --draft=false`；再核对标签指向的提交与 latest；删主机上的临时目录。
 - 发版说明照上一版的节来（工作站 `w55-rel080/record/release-notes-0.8.0.md`）：上一个标签之后的提交逐条回到文档或代码核实，不凭提交标题写；附件与验证两节的数字最后填。
   凡是会随时间变的结论（`npm audit` 的条数、浏览器版本）发布当天重跑再写：v0.8.0 的“依赖审计”一条沿用了前一天的结果，发布后就对不上了。
-- 下一个版本的脚本准备（第一段已完成，工作站 `w72-rel-prep/`，分支 `task/release-prep`）：`tools/release/` 已叠到 0.8.0 上、
-  对准 `w10/apps-sc3d-frame.tgz` 并完成两遍逐字节一致预演（`out-1/`），v0.9.0 发版说明草稿（截至 `a810372`）在
-  `w72-rel-prep/record/release-notes-draft.md`（不入库）；第二段（“演示”“PDF”合入与合并包定下后加两个程序、再预演两遍、
-  补齐草稿，以及发版回归后重钉 `NODE_COMMIT`/`NODE_SHA256`）见第三方清单“出附件”的“第二段（演示、PDF 合入后）要做的”。
+- 下一个版本的脚本准备（第一段已合入主干，第二段已完成，工作站 `w72-rel-prep/`，分支 `task/release-prep-2`）：`tools/release/` 已叠到 0.8.0 上、
+  加入“演示”（DeckCraft，保留 Symphonia MPL-2.0 源码与全文）与“PDF”（PdfCraft，不略去且附齐字体与图标集许可），
+  对准 `w10/apps-sc3g-deck-pdf.tgz` 完成两遍逐字节一致预演（`out-1/`），v0.9.0 发版说明草稿（截至 `009918ab`，已补齐 WASI、串口、“演示”、“PDF”四件）在
+  `w72-rel-prep/record/release-notes-draft.md`（不入库）；发版当天跑完 `full` 回归后按第三方清单“出附件”的“发版当天要人工做的”重钉 `NODE_COMMIT`/`NODE_SHA256`、重出两遍正式附件并填齐草稿数字。
 
 ## 8. 红线
 
