@@ -1616,12 +1616,39 @@ describe('WASI programs under memory limits', () => {
       t.kernel.writeFile('/bin/grow16.wasm', wasi(() => '(call $num (memory.size)) (drop (memory.grow (i32.const 16)))'), 0o755);
       t.kernel.writeFile('/bin/hello.wasm', HELLO(), 0o755);
       const sizes: string[] = [];
+      const { pooled } = t.kernel.memoryPool.stats;
       for (let i = 0; i < 2; i++) sizes.push((await t.exec(['/bin/grow16.wasm'])).stdout);
+      // Neither memory was taken back: the kernel gives the pool the size each was handed out with (Mm.exact).
+      assert.equal(t.kernel.memoryPool.stats.pooled - pooled, 0);
       for (let i = 0; i < 4; i++) await t.exec(['/bin/hello.wasm']);
       const before = { ...t.kernel.memoryPool.stats };
       for (let i = 0; i < 20; i++) assert.equal((await t.exec(['/bin/hello.wasm'])).stdout, 'hello\n');
       const { created, reused } = t.kernel.memoryPool.stats;
       assert.deepEqual([sizes, created - before.created, reused - before.reused], [['3\n', '3\n'], 0, 20]);
+    } finally {
+      await t.stop();
+    }
+  });
+
+  it('gives the memory a WASI program handed back to the next one, not to a WALI program of the same maximum', async () => {
+    // /bin/true and hello in turn, both made for 2 GiB, with a pause after each as between commands at a shell (the
+    // pool wipes what they left meanwhile): /bin/true takes the smallest memory that fits it, which is hello's,
+    // unless the pool knows a WASI program handed that back (Mm.exact); hello could not use a larger one.
+    const t = boot();
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 20));
+    try {
+      t.kernel.writeFile('/bin/hello.wasm', HELLO(), 0o755);
+      const got: number[][] = [];
+      for (let i = 0; i < 12; i++) {
+        assert.equal((await t.exec(['/bin/true'])).code, 0);
+        await pause();
+        const before = { ...t.kernel.memoryPool.stats };
+        assert.equal((await t.exec(['/bin/hello.wasm'])).stdout, 'hello\n');
+        const { created, reused } = t.kernel.memoryPool.stats;
+        if (i >= 2) got.push([created - before.created, reused - before.reused]);
+        await pause();
+      }
+      assert.deepEqual(got, Array(10).fill([0, 1]));
     } finally {
       await t.stop();
     }
