@@ -342,29 +342,32 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         }));
     }
 
-    await step('DeckCraft slideshow enters fullscreen on F5, stays idle with 0 swaps, advances slides, and restores window on Escape', () =>
+    await step('DeckCraft slideshow starts via toolbar and F5 (<1 s to requestFullscreen), stays idle with 0 swaps, advances via Space/ArrowRight/click, and restores window position & size on Escape', () =>
       withPage(false, async (p) => {
         const showDeck = '/tmp/deckcraft-slideshow.pptx';
         const mk = await runCli(p, [
           'run',
           '--cmd', `slide.new=${JSON.stringify({ layout: 'title', title: '放映首页' })}`,
           '--cmd', 'slide.delete={"index":0}',
-          '--cmd', 'shape.insert={"preset":"rect","rect":[60,180,360,260]}',
+          '--cmd', 'shape.insert={"preset":"rect","rect":[60,180,320,220],"fill":"#2563EB"}',
           '--cmd', `slide.new=${JSON.stringify({ layout: 'title', title: '放映第二页' })}`,
-          '--cmd', 'shape.insert={"preset":"rect","rect":[500,180,360,260]}',
+          '--cmd', 'shape.insert={"preset":"rect","rect":[520,180,320,220],"fill":"#16A34A"}',
           '--cmd', `slide.new=${JSON.stringify({ layout: 'title', title: '放映第三页' })}`,
+          '--cmd', 'shape.insert={"preset":"rect","rect":[280,60,360,200],"fill":"#DC2626"}',
+          '--cmd', `slide.new=${JSON.stringify({ layout: 'title', title: '放映第四页' })}`,
+          '--cmd', 'shape.insert={"preset":"rect","rect":[280,290,360,200],"fill":"#D97706"}',
           '--cmd', 'slide.go={"index":0}',
           '--save', showDeck,
         ]);
         assert.equal(mk.exitCode, 0, JSON.stringify(mk));
 
-        // Spy on browser fullscreen requests on the page (same pattern as 97-display-lock.mjs).
+        // Spy on browser fullscreen requests on the page with monotonic timestamps (same pattern as 97-display-lock.mjs).
         await p.evaluate(() => {
           const calls = (window.h5calls = []);
           const orig = Element.prototype.requestFullscreen;
           if (typeof orig === 'function') {
             Element.prototype.requestFullscreen = function (...args) {
-              calls.push(`requestFullscreen ${JSON.stringify(args[0] ?? null)}`);
+              calls.push({ call: `requestFullscreen ${JSON.stringify(args[0] ?? null)}`, t: performance.now() });
               return orig.apply(this, args);
             };
           }
@@ -380,56 +383,131 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const gpu = await waitFor(() => p.workers().find((wk) => wk.url().includes('gpu.worker.js')), Boolean, 'DeckCraft GPU worker', 15000);
         const swaps = () => gpu.evaluate(() => self.h5boxGpu.swaps);
 
+        const settleSwaps = async (stableMs, label, timeoutMs = 15000) => {
+          let last = await swaps();
+          let stableSince = performance.now();
+          await waitFor(async () => {
+            const cur = await swaps();
+            if (cur !== last) {
+              last = cur;
+              stableSince = performance.now();
+            }
+            return performance.now() - stableSince >= stableMs;
+          }, Boolean, label, timeoutMs, 150);
+        };
+
+        const takeWindowPng = (id) => p.evaluate(async (wid) => Array.from(await window.box.display.screenshot({ window: wid })), id);
+
+        const waitPixelDiff = async (beforePng, label) => {
+          const diff = await waitFor(() => p.evaluate(async ([id, before]) => {
+            const after = await window.box.display.screenshot({ window: id });
+            if (!after?.length) return 0;
+            const decode = async (bytes) => {
+              const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+              const c = new OffscreenCanvas(160, 90);
+              const ctx = c.getContext('2d');
+              ctx.drawImage(bmp, 0, 0, 160, 90);
+              bmp.close();
+              return ctx.getImageData(0, 0, 160, 90).data;
+            };
+            const a = await decode(new Uint8Array(before));
+            const b = await decode(after);
+            let changed = 0;
+            for (let i = 0; i < a.length; i += 4) {
+              if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 30) changed++;
+            }
+            return changed;
+          }, [w0.id, beforePng]), (n) => n > 500, label, 10000, 150);
+          assert.ok(diff > 500, `${label}: expected >500 changed pixels, got ${diff}`);
+          return takeWindowPng(w0.id);
+        };
+
+        const assertFullscreenEntered = async (tPress, label) => {
+          const entered = await waitFor(async () => {
+            const [ui, state] = await Promise.all([
+              ctlJson(p, pid, 'ui.inspect'),
+              p.evaluate(async (id) => ({
+                win: (await window.box.display.windows()).find((w) => w.id === id),
+                screen: window.h5screen(),
+                calls: window.h5calls.slice(),
+              }), w0.id),
+            ]);
+            const fsCall = state.calls.find((c) => c.call.startsWith('requestFullscreen'));
+            if (ui?.showing?.slide === 0 && state.win?.state === 'fullscreen' && state.screen.fullscreen === true && fsCall) {
+              return { ui, state, reqFsMs: fsCall.t - tPress };
+            }
+            return null;
+          }, Boolean, label, 15000, 150);
+          assert.ok(entered.reqFsMs >= 0 && entered.reqFsMs < 1000, `${label}: press -> requestFullscreen took ${Math.round(entered.reqFsMs)} ms (must be < 1000 ms)`);
+          return entered;
+        };
+
+        const exitAndVerifyRestore = async (beforeWin, label) => {
+          await p.keyboard.press('Escape');
+          await waitFor(async () => {
+            const [ui, state] = await Promise.all([
+              ctlJson(p, pid, 'ui.inspect'),
+              p.evaluate(async (id) => ({
+                win: (await window.box.display.windows()).find((w) => w.id === id),
+                screen: window.h5screen(),
+              }), w0.id),
+            ]);
+            return ui?.showing == null
+              && state.screen.fullscreen === false
+              && state.win?.state === beforeWin.state
+              && state.win?.x === beforeWin.x
+              && state.win?.y === beforeWin.y
+              && state.win?.width === beforeWin.width
+              && state.win?.height === beforeWin.height;
+          }, Boolean, label, 15000, 150);
+        };
+
         // Wait for startup swaps to settle before capturing the pre-slideshow window geometry.
-        let last = await swaps();
-        let stableSince = performance.now();
-        await waitFor(async () => {
-          const cur = await swaps();
-          if (cur !== last) {
-            last = cur;
-            stableSince = performance.now();
-          }
-          return performance.now() - stableSince >= 800;
-        }, Boolean, 'DeckCraft editor swaps settle before slideshow', 15000, 150);
+        await settleSwaps(800, 'DeckCraft editor swaps settle before slideshow');
 
         const beforeWin = await p.evaluate(async (id) => (await window.box.display.windows()).find((w) => w.id === id), w0.id);
         assert.ok(beforeWin && beforeWin.state !== 'fullscreen', `expected non-fullscreen window before show: ${JSON.stringify(beforeWin)}`);
 
-        // Click inside the window to give the screen focus, then press F5 (a real user gesture) to start slideshow.
-        await p.mouse.click(Math.round(beforeWin.x + beforeWin.width / 2), Math.round(beforeWin.y + beforeWin.height / 2));
-        await p.waitForTimeout(150);
-        const tStart = performance.now();
-        await p.keyboard.press('F5');
+        // Path 1: Locate the orange primary "放映" toolbar button dynamically in the top-right title bar and click it.
+        const presentBtn = await p.evaluate(async (id) => {
+          const png = await window.box.display.screenshot({ window: id });
+          const bmp = await createImageBitmap(new Blob([png], { type: 'image/png' }));
+          const bandH = Math.min(52, bmp.height);
+          const c = new OffscreenCanvas(bmp.width, bandH);
+          const ctx = c.getContext('2d');
+          ctx.drawImage(bmp, 0, 0, bmp.width, bandH, 0, 0, bmp.width, bandH);
+          const data = ctx.getImageData(0, 0, bmp.width, bandH).data;
+          let sumX = 0, sumY = 0, count = 0;
+          const halfX = Math.floor(bmp.width / 2);
+          for (let y = 0; y < bandH; y++) {
+            for (let x = halfX; x < bmp.width; x++) {
+              const i = (y * bmp.width + x) * 4;
+              const r = data[i], g = data[i + 1], b = data[i + 2];
+              if (r > 170 && r - b > 60 && g < 150) {
+                sumX += x;
+                sumY += y;
+                count++;
+              }
+            }
+          }
+          const scale = (await window.box.display.info()).scale || 1;
+          bmp.close();
+          return count ? { x: sumX / count, y: sumY / count, count, scale } : { count: 0, scale };
+        }, w0.id);
+        assert.ok(presentBtn.count >= 40, `could not locate orange toolbar Present button: ${JSON.stringify(presentBtn)}`);
 
-        // Program must request fullscreen and the page must enter browser fullscreen on that same F5 gesture.
-        await waitFor(async () => {
-          const [ui, state] = await Promise.all([
-            ctlJson(p, pid, 'ui.inspect'),
-            p.evaluate(async (id) => ({
-              win: (await window.box.display.windows()).find((w) => w.id === id),
-              screen: window.h5screen(),
-              calls: window.h5calls.slice(),
-            }), w0.id),
-          ]);
-          return ui?.showing?.slide === 0
-            && state.win?.state === 'fullscreen'
-            && state.screen.fullscreen === true
-            && state.calls.some((c) => c.startsWith('requestFullscreen'));
-        }, Boolean, 'DeckCraft slideshow enters fullscreen on F5 gesture', 15000, 150);
+        await p.evaluate(() => { window.h5calls.length = 0; });
+        const tToolbarPress = await p.evaluate(() => performance.now());
+        await p.mouse.click(
+          Math.round((beforeWin.x + presentBtn.x) / presentBtn.scale),
+          Math.round((beforeWin.y + presentBtn.y) / presentBtn.scale),
+        );
+        await assertFullscreenEntered(tToolbarPress, 'DeckCraft slideshow enters fullscreen via toolbar Present button');
 
         // Past the 2.5 s idle-cursor hide timer, slideshow swaps must settle to 0 (no infinite repaint loop).
-        const remain = 2700 - (performance.now() - tStart);
+        const remain = 2700 - (await p.evaluate((t0) => performance.now() - t0, tToolbarPress));
         if (remain > 0) await p.waitForTimeout(remain);
-        last = await swaps();
-        stableSince = performance.now();
-        await waitFor(async () => {
-          const cur = await swaps();
-          if (cur !== last) {
-            last = cur;
-            stableSince = performance.now();
-          }
-          return performance.now() - stableSince >= 1000;
-        }, Boolean, 'DeckCraft slideshow swaps settle to 0 while idle', 12000, 150);
+        await settleSwaps(1000, 'DeckCraft slideshow swaps settle to 0 while idle', 12000);
         const idleBefore = await swaps();
         await p.waitForTimeout(1500);
         const idleDelta = await swaps() - idleBefore;
@@ -441,60 +519,47 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           assert.equal(await swaps() - idleBefore2, 0, 'DeckCraft slideshow must not swap frames while idle');
         }
 
-        const slide0Png = await p.evaluate(async (id) => Array.from(await window.box.display.screenshot({ window: id })), w0.id);
-        assert.ok(slide0Png.length > 0, 'slide 0 screenshot is non-empty');
+        let prevPng = await takeWindowPng(w0.id);
+        assert.ok(prevPng.length > 0, 'slide 0 screenshot is non-empty');
 
-        // Advance to slide 1 and verify both ctl slide index and visible pixels change while staying fullscreen.
-        await p.keyboard.press('ArrowRight');
-        await waitFor(async () => {
-          const ui = await ctlJson(p, pid, 'ui.inspect');
-          return ui?.showing?.slide === 1;
-        }, Boolean, 'ArrowRight advances slideshow to slide 1', 10000, 150);
+        // Advance via Space (0 -> 1), ArrowRight (1 -> 2), and click (2 -> 3), checking slide index, pixels & fullscreen each time.
+        for (const [label, targetSlide, action] of [
+          ['Space', 1, () => p.keyboard.press('Space')],
+          ['ArrowRight', 2, () => p.keyboard.press('ArrowRight')],
+          ['click', 3, async () => {
+            const [cx, cy] = await p.evaluate(() => [Math.round(window.innerWidth / 2), Math.round(window.innerHeight / 2)]);
+            await p.mouse.click(cx, cy);
+          }],
+        ]) {
+          await action();
+          await waitFor(async () => {
+            const ui = await ctlJson(p, pid, 'ui.inspect');
+            return ui?.showing?.slide === targetSlide;
+          }, Boolean, `${label} advances slideshow to slide ${targetSlide}`, 10000, 150);
+          prevPng = await waitPixelDiff(prevPng, `slide ${targetSlide} (${label}) paints distinct pixels in fullscreen`);
+          const st = await p.evaluate(async (id) => ({
+            win: (await window.box.display.windows()).find((w) => w.id === id),
+            screen: window.h5screen(),
+          }), w0.id);
+          assert.equal(st.win?.state, 'fullscreen', `${label}: ${JSON.stringify(st)}`);
+          assert.equal(st.screen.fullscreen, true, `${label}: ${JSON.stringify(st)}`);
+        }
 
-        const diffPixels = await waitFor(() => p.evaluate(async ([id, before]) => {
-          const after = await window.box.display.screenshot({ window: id });
-          if (!after?.length) return 0;
-          const decode = async (bytes) => {
-            const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
-            const c = new OffscreenCanvas(160, 90);
-            const ctx = c.getContext('2d');
-            ctx.drawImage(bmp, 0, 0, 160, 90);
-            bmp.close();
-            return ctx.getImageData(0, 0, 160, 90).data;
-          };
-          const a = await decode(new Uint8Array(before));
-          const b = await decode(after);
-          let diff = 0;
-          for (let i = 0; i < a.length; i += 4) {
-            if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 30) diff++;
-          }
-          return diff;
-        }, [w0.id, slide0Png]), (n) => n > 500, 'slide 1 paints distinct pixels in fullscreen', 10000, 150);
-        assert.ok(diffPixels > 500, `expected >500 changed pixels on slide advance, got ${diffPixels}`);
+        // Escape must exit slideshow, leave browser fullscreen, and restore original x, y, width, height, state.
+        await exitAndVerifyRestore(beforeWin, 'Escape exits toolbar slideshow and restores original window position & size');
 
-        const midState = await p.evaluate(async (id) => ({
-          win: (await window.box.display.windows()).find((w) => w.id === id),
-          screen: window.h5screen(),
-        }), w0.id);
-        assert.equal(midState.win?.state, 'fullscreen', JSON.stringify(midState));
-        assert.equal(midState.screen.fullscreen, true, JSON.stringify(midState));
-
-        // Escape must exit slideshow, leave browser fullscreen, and restore the original window geometry.
-        await p.keyboard.press('Escape');
-        await waitFor(async () => {
-          const [ui, state] = await Promise.all([
-            ctlJson(p, pid, 'ui.inspect'),
-            p.evaluate(async (id) => ({
-              win: (await window.box.display.windows()).find((w) => w.id === id),
-              screen: window.h5screen(),
-            }), w0.id),
-          ]);
-          return ui?.showing == null
-            && state.screen.fullscreen === false
-            && state.win?.state === beforeWin.state
-            && state.win?.width === beforeWin.width
-            && state.win?.height === beforeWin.height;
-        }, Boolean, 'Escape exits slideshow and restores original window size', 15000, 150);
+        // Path 2: Start via F5 keyboard gesture (after returning focus to window), verify <1 s requestFullscreen & Escape restore.
+        await settleSwaps(600, 'DeckCraft editor settles after toolbar slideshow exit');
+        await p.mouse.click(
+          Math.round((beforeWin.x + beforeWin.width / 2) / presentBtn.scale),
+          Math.round((beforeWin.y + beforeWin.height / 2) / presentBtn.scale),
+        );
+        await p.waitForTimeout(150);
+        await p.evaluate(() => { window.h5calls.length = 0; });
+        const tF5Press = await p.evaluate(() => performance.now());
+        await p.keyboard.press('F5');
+        await assertFullscreenEntered(tF5Press, 'DeckCraft slideshow enters fullscreen on F5 gesture');
+        await exitAndVerifyRestore(beforeWin, 'Escape exits F5 slideshow and restores original window position & size');
 
         await p.evaluate((id) => window.box.display.close(id), w0.id);
         const result = await deckCraftResult(p);
