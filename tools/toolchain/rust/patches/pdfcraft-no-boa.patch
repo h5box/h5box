@@ -24,7 +24,7 @@ diff --git a/crates/js/Cargo.toml b/crates/js/Cargo.toml
 diff --git a/crates/js/src/lib.rs b/crates/js/src/lib.rs
 --- a/crates/js/src/lib.rs
 +++ b/crates/js/src/lib.rs
-@@ -1,88 +1,331 @@
+@@ -1,88 +1,345 @@
  //! pdfcraft-js — Acrobat JavaScript for forms (L3).
  //!
 -//! Field scripts (format, keystroke, validate, calculate), button actions and document-level
@@ -129,6 +129,9 @@ diff --git a/crates/js/src/lib.rs b/crates/js/src/lib.rs
  
  /// Maximum reset calls admitted by one document invocation, before argument conversion or field scans.
  pub const MAX_RESET_CALLS: usize = 64;
++
++/// Whether the Acrobat JavaScript engine (`boa`) is compiled in.
++pub const ENGINE: bool = cfg!(feature = "boa");
 +
 +#[cfg(feature = "boa")]
 +mod document;
@@ -255,40 +258,51 @@ diff --git a/crates/js/src/lib.rs b/crates/js/src/lib.rs
 +}
 +
 +#[cfg(not(feature = "boa"))]
++fn noop_outcome(event: &Event) -> Outcome {
++    Outcome {
++        rc: true,
++        value: event.value.clone(),
++        change: event.change.clone(),
++        realm_untouched: true,
++        ..Outcome::default()
++    }
++}
++
++#[cfg(not(feature = "boa"))]
 +pub fn run(
 +    _script: &str,
-+    _event: &Event,
++    event: &Event,
 +    _doc: &DocInfo,
 +    _fields: &[FieldState],
 +    _doc_scripts: &[String],
 +    _limits: Limits,
 +) -> Outcome {
-+    Outcome::default()
++    noop_outcome(event)
 +}
 +
 +#[cfg(not(feature = "boa"))]
 +pub fn run_shared(
 +    _script: &str,
-+    _event: &Event,
++    event: &Event,
 +    _doc: &DocInfo,
 +    _fields: Arc<Vec<FieldState>>,
 +    _doc_scripts: &[String],
 +    _limits: Limits,
 +) -> Outcome {
-+    Outcome::default()
++    noop_outcome(event)
 +}
 +
 +#[cfg(not(feature = "boa"))]
 +pub fn run_shared_calculations(
 +    _script: &str,
-+    _event: &Event,
++    event: &Event,
 +    _doc: &DocInfo,
 +    _fields: Arc<Vec<FieldState>>,
 +    _doc_scripts: &[String],
 +    _calculations: &[(usize, String)],
 +    _limits: Limits,
 +) -> Outcome {
-+    Outcome::default()
++    noop_outcome(event)
 +}
 +
 +#[cfg(not(feature = "boa"))]
@@ -315,9 +329,9 @@ diff --git a/crates/js/src/lib.rs b/crates/js/src/lib.rs
 +        pub fn sync_field_ids(&mut self, _ids: impl IntoIterator<Item = u64>) {}
 +        pub fn retire_icon_handles(&mut self) {}
 +        pub fn retire_changed_icons(&mut self, _changed: impl FnMut(u64) -> bool) {}
-+        pub fn start(&mut self, _job: Job) -> Result<mpsc::Receiver<InteractiveEvent>, String> {
++        pub fn start(&mut self, job: Job) -> Result<mpsc::Receiver<InteractiveEvent>, String> {
 +            let (tx, rx) = mpsc::channel();
-+            let _ = tx.send(InteractiveEvent::Complete(Outcome::default()));
++            let _ = tx.send(InteractiveEvent::Complete(crate::noop_outcome(&job.event)));
 +            Ok(rx)
 +        }
 +        pub fn is_executing(&self) -> bool {
@@ -332,14 +346,14 @@ diff --git a/crates/js/src/lib.rs b/crates/js/src/lib.rs
 +            Self
 +        }
 +        pub fn reset_after_refusal(&mut self) {}
-+        pub fn run(&mut self, _job: Job, _answers: &[Option<String>]) -> Outcome {
-+            Outcome::default()
++        pub fn run(&mut self, job: Job, _answers: &[Option<String>]) -> Outcome {
++            crate::noop_outcome(&job.event)
 +        }
-+        pub fn run_with_limit(&mut self, _job: Job, _answers: &[Option<String>], _limit: std::time::Duration) -> Outcome {
-+            Outcome::default()
++        pub fn run_with_limit(&mut self, job: Job, _answers: &[Option<String>], _limit: std::time::Duration) -> Outcome {
++            crate::noop_outcome(&job.event)
 +        }
-+        pub fn run_english_retry(&mut self, _job: Job, _limit: std::time::Duration) -> Outcome {
-+            Outcome::default()
++        pub fn run_english_retry(&mut self, job: Job, _limit: std::time::Duration) -> Outcome {
++            crate::noop_outcome(&job.event)
 +        }
 +    }
 +}
@@ -423,3 +437,86 @@ diff --git a/crates/js/src/lib.rs b/crates/js/src/lib.rs
 +        }
 +    }
 +}
+diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
+--- a/crates/engine/src/lib.rs
++++ b/crates/engine/src/lib.rs
+@@ -35,6 +35,7 @@
+ pub mod find_replace;
+ mod history;
+ pub mod js;
++pub use pdfcraft_js::ENGINE as JS_ENGINE;
+ mod layers;
+ pub mod links;
+ mod live_scripts;
+diff --git a/crates/engine/src/session.rs b/crates/engine/src/session.rs
+--- a/crates/engine/src/session.rs
++++ b/crates/engine/src/session.rs
+@@ -24,7 +24,6 @@ mod files;
+ mod save;
+ mod view;
+ 
+-#[derive(Default)]
+ pub struct Session {
+     pub(crate) docs: Vec<Document>,
+     pub(crate) next_id: u64,
+@@ -52,3 +51,21 @@ pub struct Session {
+     /// [`Session::with_xfa_time_scale`].
+     pub(crate) xfa_time_scale: Option<u32>,
+ }
++
++impl Default for Session {
++    fn default() -> Self {
++        Self {
++            docs: Vec::new(),
++            next_id: 0,
++            clock: None,
++            utc_offset: None,
++            trust: Arc::default(),
++            captions: Arc::default(),
++            js_off: !pdfcraft_js::ENGINE,
++            date_format: None,
++            date_language: None,
++            field_highlight: false,
++            xfa_time_scale: None,
++        }
++    }
++}
+diff --git a/crates/engine/src/js.rs b/crates/engine/src/js.rs
+--- a/crates/engine/src/js.rs
++++ b/crates/engine/src/js.rs
+@@ -878,17 +878,18 @@
+ impl Session {
+     /// Preferences ▸ JavaScript ▸ Enable Acrobat JavaScript (on by default).
+     pub fn set_javascript(&mut self, on: bool) {
++        let on = on && pdfcraft_js::ENGINE;
+         self.js_off = !on;
+         if !on {
+             for doc in &mut self.docs {
+                 replace_runtime(&mut doc.js_runtime);
+             }
+         }
+     }
+ 
+     /// Whether JavaScript is on (Preferences ▸ JavaScript ▸ Enable Acrobat JavaScript).
+     pub fn javascript(&self) -> bool {
+-        !self.js_off
++        !self.js_off && pdfcraft_js::ENGINE
+     }
+ 
+     /// Whether the viewer highlights form fields (Highlight fields), which forms' scripts read as
+diff --git a/crates/ui-egui/src/dialogs/preferences.rs b/crates/ui-egui/src/dialogs/preferences.rs
+--- a/crates/ui-egui/src/dialogs/preferences.rs
++++ b/crates/ui-egui/src/dialogs/preferences.rs
+@@ -414,7 +414,11 @@
+ 
+ impl PreferencesModel for Prefs<'_> {
+     fn pages(&self) -> Vec<PageSpec<'_>> {
+-        vec![self.general_page(), self.appearance_page(), self.documents_page(), self.comment_page(), self.fill_sign_page(), self.javascript_page()]
++        let mut pages = vec![self.general_page(), self.appearance_page(), self.documents_page(), self.comment_page(), self.fill_sign_page()];
++        if pdfcraft_engine::JS_ENGINE {
++            pages.push(self.javascript_page());
++        }
++        pages
+     }
+ 
+     fn set(&mut self, key: &str, value: PrefValue) {

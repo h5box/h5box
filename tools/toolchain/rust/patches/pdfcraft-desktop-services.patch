@@ -1107,27 +1107,3 @@ diff --git a/crates/optimize/src/pool.rs b/crates/optimize/src/pool.rs
      let _ = thread_priority::set_current_thread_priority(thread_priority::ThreadPriority::Min);
  }
  
-diff --git a/crates/js/src/run.rs b/crates/js/src/run.rs
---- a/crates/js/src/run.rs
-+++ b/crates/js/src/run.rs
-@@ -32,13 +32,17 @@
- /// Bound active chains, rather than the total operators in independent statements.
- const MAX_RIGHT_ASSOCIATIVE_OPERATORS: usize = 4096;
- 
--/// The script thread's stack.
--#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
-+/// The script thread's stack (4 MiB on 32-bit WALI; 1 GiB would exceed linear memory).
-+#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
-+pub(crate) const SCRIPT_STACK: usize = 4 << 20;
-+#[cfg(not(target_arch = "wasm32"))]
- pub(crate) const SCRIPT_STACK: usize = 1 << 30;
- 
- /// Persistent document-worker stack, bounded separately from transient legacy runners.
- /// Parser/compiler boundary and hostile-input regressions run through the real worker.
--#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
-+#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
-+pub(crate) const DOCUMENT_WORKER_STACK: usize = 4 << 20;
-+#[cfg(not(target_arch = "wasm32"))]
- pub(crate) const DOCUMENT_WORKER_STACK: usize = 64 << 20;
- 
- mod preflight;

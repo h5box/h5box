@@ -1,4 +1,4 @@
-h5box: keep craft-pkcs7 on pure-Rust RustCrypto on WALI (no aws-lc-rs C library; plain getrandom without wasm_js).
+h5box: keep craft-pkcs7 on pure-Rust RustCrypto on WALI (no aws-lc-rs C library; pure-Rust RSA keygen/signing via rsa crate).
 
 diff --git a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml
@@ -15,19 +15,86 @@ diff --git a/Cargo.toml b/Cargo.toml
 diff --git a/src/keys.rs b/src/keys.rs
 --- a/src/keys.rs
 +++ b/src/keys.rs
-@@ -567,9 +567,9 @@
+@@ -566,9 +566,77 @@
+     })
  }
  
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++struct WaliRng {
++    failed: Option<getrandom::Error>,
++}
++
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++impl WaliRng {
++    fn new() -> Result<Self, Error> {
++        let mut probe = [0u8; 1];
++        getrandom::fill(&mut probe).map_err(|e| Error::Crypto(format!("no randomness: {e}")))?;
++        Ok(Self { failed: None })
++    }
++
++    fn check(&self) -> Result<(), Error> {
++        match self.failed {
++            Some(e) => Err(Error::Crypto(format!("no randomness: {e}"))),
++            None => Ok(()),
++        }
++    }
++}
++
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++impl rsa::rand_core::TryRng for WaliRng {
++    type Error = rsa::rand_core::Infallible;
++
++    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
++        let mut buf = [0u8; 4];
++        let _ = self.try_fill_bytes(&mut buf);
++        Ok(u32::from_le_bytes(buf))
++    }
++
++    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
++        let mut buf = [0u8; 8];
++        let _ = self.try_fill_bytes(&mut buf);
++        Ok(u64::from_le_bytes(buf))
++    }
++
++    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
++        if self.failed.is_none()
++            && let Err(e) = getrandom::fill(dst)
++        {
++            self.failed = Some(e);
++        }
++        Ok(())
++    }
++}
++
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++impl rsa::rand_core::TryCryptoRng for WaliRng {}
++
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++fn rsa_uint(bytes: &[u8]) -> rsa::BoxedUint {
++    let trimmed = bytes.iter().position(|b| *b != 0).map_or(&bytes[..0], |i| &bytes[i..]);
++    rsa::BoxedUint::from_be_slice_vartime(trimmed)
++}
++
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++fn parse_rsa_wali(k: &[Tlv<'_>], n: &[u8], e: &[u8]) -> Result<Box<rsa::RsaPrivateKey>, Error> {
++    let [_, _, _, d, p, q, ..] = k else {
++        return Err(Error::Malformed("RSAPrivateKey".into()));
++    };
++    rsa::RsaPrivateKey::from_components(rsa_uint(n), rsa_uint(e), rsa_uint(d.uint_bytes()), vec![rsa_uint(p.uint_bytes()), rsa_uint(q.uint_bytes())])
++        .map(Box::new)
++        .map_err(|err| Error::Malformed(format!("RSA private key: {err}")))
++}
++
  enum Inner {
 -    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
 +    #[cfg(not(target_arch = "wasm32"))]
      Rsa(aws_lc_rs::signature::RsaKeyPair),
--    #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
-+    #[cfg(target_arch = "wasm32")]
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    Rsa(Box<rsa::RsaPrivateKey>),
+     #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
      Rsa,
      P256(p256::ecdsa::SigningKey),
-     P384(p384::ecdsa::SigningKey),
-@@ -623,13 +623,13 @@
+@@ -623,12 +691,14 @@
                      [_, n, e, ..] => (n.uint_bytes().to_vec(), e.uint_bytes().to_vec()),
                      _ => return Err(Error::Malformed("RSAPrivateKey".into())),
                  };
@@ -38,12 +105,12 @@ diff --git a/src/keys.rs b/src/keys.rs
                          .or_else(|_| aws_lc_rs::signature::RsaKeyPair::from_der(key.value))
                          .map_err(|e| Error::Malformed(format!("RSA private key: {e}")))?,
                  );
--                #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
-+                #[cfg(target_arch = "wasm32")]
++                #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++                let inner = Inner::Rsa(parse_rsa_wali(&k, &n, &e)?);
+                 #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
                  let inner = Inner::Rsa;
                  Ok(PrivateKey { inner, public: PublicKey::Rsa { n, e }, pkcs8: Zeroizing::new(info.to_vec()) })
-             }
-@@ -665,7 +665,7 @@
+@@ -665,7 +735,7 @@
      }
  
      /// A new RSA key (Acrobat's default for a self-signed digital ID is 2048-bit RSA).
@@ -52,16 +119,58 @@ diff --git a/src/keys.rs b/src/keys.rs
      pub fn generate_rsa(bits: usize) -> Result<PrivateKey, Error> {
          use aws_lc_rs::encoding::AsDer;
          use aws_lc_rs::rsa::KeySize;
-@@ -681,7 +681,7 @@
+@@ -680,6 +750,50 @@
+         PrivateKey::from_pkcs8(der.as_ref())
      }
  
++    /// Pure-Rust RSA key generation on WALI (no aws-lc-rs C library).
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    pub fn generate_rsa(bits: usize) -> Result<PrivateKey, Error> {
++        use rsa::traits::{PrivateKeyParts, PublicKeyParts};
++        if !matches!(bits, 2048 | 3072 | 4096) {
++            return Err(Error::Unsupported(format!("{bits}-bit RSA keys")));
++        }
++        let mut rng = WaliRng::new()?;
++        let kp = rsa::RsaPrivateKey::new(&mut rng, bits).map_err(|_| Error::Crypto("RSA key generation failed".into()))?;
++        rng.check()?;
++        let [p, q] = kp.primes() else {
++            return Err(Error::Crypto("RSA key encoding failed".into()));
++        };
++        let dp = kp.dp().ok_or_else(|| Error::Crypto("RSA key encoding failed".into()))?;
++        let dq = kp.dq().ok_or_else(|| Error::Crypto("RSA key encoding failed".into()))?;
++        let qinv = kp.crt_coefficient().ok_or_else(|| Error::Crypto("RSA key encoding failed".into()))?;
++        let n_b = kp.n().to_be_bytes_trimmed_vartime().into_vec();
++        let e_b = kp.e().to_be_bytes_trimmed_vartime().into_vec();
++        let d_b = Zeroizing::new(kp.d().to_be_bytes_trimmed_vartime().into_vec());
++        let p_b = Zeroizing::new(p.to_be_bytes_trimmed_vartime().into_vec());
++        let q_b = Zeroizing::new(q.to_be_bytes_trimmed_vartime().into_vec());
++        let dp_b = Zeroizing::new(dp.to_be_bytes_trimmed_vartime().into_vec());
++        let dq_b = Zeroizing::new(dq.to_be_bytes_trimmed_vartime().into_vec());
++        let qinv_b = Zeroizing::new(qinv.to_be_bytes_trimmed_vartime().into_vec());
++        let pkcs1 = Zeroizing::new(der::seq(&[
++            &der::int(0),
++            &der::uint(&n_b),
++            &der::uint(&e_b),
++            &der::uint(&d_b),
++            &der::uint(&p_b),
++            &der::uint(&q_b),
++            &der::uint(&dp_b),
++            &der::uint(&dq_b),
++            &der::uint(&qinv_b),
++        ]));
++        let pkcs1_octets = Zeroizing::new(der::octets(&pkcs1));
++        let info = Zeroizing::new(der::seq(&[
++            &der::int(0),
++            &der::algorithm(oid::RSA, Some(&der::null())),
++            &pkcs1_octets,
++        ]));
++        Ok(PrivateKey { inner: Inner::Rsa(Box::new(kp)), public: PublicKey::Rsa { n: n_b, e: e_b }, pkcs8: info })
++    }
++
      /// RSA keys are generated only on native targets.
--    #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
-+    #[cfg(target_arch = "wasm32")]
+     #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
      pub fn generate_rsa(_bits: usize) -> Result<PrivateKey, Error> {
-         Err(Error::Unsupported("creating RSA keys in the browser (use a P-256 key)".into()))
-     }
-@@ -737,7 +737,7 @@
+@@ -737,7 +851,7 @@
              return Err(Error::Unsupported(format!("{} for new signatures", alg.name())));
          }
          match &self.inner {
@@ -70,12 +179,21 @@ diff --git a/src/keys.rs b/src/keys.rs
              Inner::Rsa(kp) => {
                  use aws_lc_rs::signature::{RSA_PKCS1_SHA256, RSA_PKCS1_SHA384, RSA_PKCS1_SHA512};
                  let enc: &'static dyn aws_lc_rs::signature::RsaEncoding = match alg {
-@@ -749,7 +749,7 @@
+@@ -749,6 +863,17 @@
                  kp.sign(enc, &aws_lc_rs::rand::SystemRandom::new(), msg, &mut sig).map_err(|_| Error::Crypto("RSA signing failed".into()))?;
                  Ok(sig)
              }
--            #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
-+            #[cfg(target_arch = "wasm32")]
++            #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++            Inner::Rsa(kp) => {
++                let digest = alg.digest(&[msg]);
++                let digest_info = der::seq(&[&der::algorithm(alg.oid(), Some(&der::null())), &der::octets(&digest)]);
++                let mut rng = WaliRng::new()?;
++                let sig = kp
++                    .sign_with_rng(&mut rng, rsa::Pkcs1v15Sign::new_unprefixed(), &digest_info)
++                    .map_err(|_| Error::Crypto("RSA signing failed".into()))?;
++                rng.check()?;
++                Ok(sig)
++            }
+             #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
              Inner::Rsa => Err(Error::Unsupported("RSA signing in the browser".into())),
              Inner::P256(k) => {
-                 use p256::ecdsa::signature::hazmat::PrehashSigner;

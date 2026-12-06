@@ -1,0 +1,53 @@
+h5box: on WALI, classify rfd portal unavailability via rfd::portal_unavailable_seq instead of wall-clock TOO_QUICK, preventing fallback chooser timeouts under CPU load.
+
+diff --git a/src/native.rs b/src/native.rs
+--- a/src/native.rs	2026-12-06 16:59:00.161813502 +0800
++++ b/src/native.rs	2026-12-06 17:31:55.185575800 +0800
+@@ -18,8 +18,10 @@
+ use std::sync::Arc;
+ use std::sync::mpsc;
+ use std::task::{Context, Poll, Wake, Waker};
++#[cfg(all(not(all(target_arch = "wasm32", target_os = "linux")), any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
++use std::time::Instant;
+ #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
+-use std::time::{Duration, Instant};
++use std::time::Duration;
+ 
+ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+ 
+@@ -154,9 +156,26 @@
+     }
+ }
+ 
++/// On WALI, rfd tracks D-Bus/portal unavailability directly (`portal_unavailable_seq`), so heavy
++/// CPU load while spawning rfd's worker thread never misclassifies `ServiceUnknown` or missing bus
++/// as a user cancel, and no second doomed attempt is needed.
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++fn retried(dialog: rfd::AsyncFileDialog, _bare: rfd::AsyncFileDialog, kind: Kind) -> Pending {
++    let before = rfd::portal_unavailable_seq();
++    let pick = rfd_pick(dialog, kind);
++    Box::pin(async move {
++        let answer = pick.await;
++        if matches!(answer, Answer::Cancelled) && rfd::portal_unavailable_seq() != before {
++            Answer::Unavailable(crate::portal::CLOSED_AT_ONCE.into())
++        } else {
++            answer
++        }
++    })
++}
++
+ /// rfd's dialog of `kind` on `dialog`, [`timed`], asked again on `bare` (no parent) when it
+ /// closed at once.
+-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
++#[cfg(all(not(all(target_arch = "wasm32", target_os = "linux")), any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
+ fn retried(dialog: rfd::AsyncFileDialog, bare: rfd::AsyncFileDialog, kind: Kind) -> Pending {
+     let start = Instant::now();
+     Box::pin(timed(rfd_pick(dialog, kind), move || rfd_pick(bare, kind), move || start.elapsed()))
+@@ -168,6 +187,7 @@
+ /// which some portals refuse). Empty at once again answers [`Answer::Unavailable`]. A slow empty
+ /// answer is the user's cancel. `now` reads a monotonic clock.
+ #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
++#[cfg_attr(all(target_arch = "wasm32", target_os = "linux"), allow(dead_code))]
+ pub(crate) async fn timed<F, G>(pick: F, again: impl FnOnce() -> G, now: impl Fn() -> Duration) -> Answer
+ where
+     F: Future<Output = Answer>,
