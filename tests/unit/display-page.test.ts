@@ -3,9 +3,9 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
-import { ScreenKeyboard, withinGesture } from '../../src/display/page.ts';
+import { attachScreen, ScreenKeyboard, withinGesture } from '../../src/display/page.ts';
 import { listenDrops } from '../../src/display/page-drop.ts';
-import type { FromPage } from '../../src/display/screen.ts';
+import type { FromPage, ScreenInit, ToPage } from '../../src/display/screen.ts';
 import { ScreenWake } from '../../src/display/wake.ts';
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
@@ -755,5 +755,155 @@ describe('display on a page: gesture window for fullscreen and pointer lock (wit
     assert.equal(withinGesture(1000, 2000, undefined), false);
     assert.equal(withinGesture(1000, 1999, null), true);
     assert.equal(withinGesture(1000, 2000, null), false);
+  });
+
+  it('refuses immediate fullscreen once focus moved elsewhere on the page after a screen press, and grants on the next screen press', async () => {
+    // Minimal DOM environment for attachScreen({ shell: false, clipboard: false, drop: false }).
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    const setGlobal = (name: string, value: unknown) => {
+      saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+      Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+    };
+    const fsCalls: unknown[] = [];
+    let activeShadowEl: unknown = null;
+    let docFullscreenEl: unknown = null;
+    const view = Object.assign(new EventTarget(), { focus() {}, navigator: {} });
+    const doc = Object.assign(new EventTarget(), {
+      hidden: false,
+      fullscreenEnabled: true,
+      activeElement: null as unknown,
+      body: null as unknown,
+      defaultView: view,
+      hasFocus: () => true,
+      exitPointerLock() {},
+      exitFullscreen: async () => {
+        docFullscreenEl = null;
+      },
+      createElement() {
+        const el = Object.assign(new EventTarget(), {
+          className: '',
+          tabIndex: 0,
+          clientWidth: 800,
+          clientHeight: 600,
+          isConnected: true,
+          ownerDocument: doc,
+          style: {},
+          classList: { toggle() {} },
+          shadowRoot: null as unknown,
+          getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+          getRootNode: () => doc,
+          setPointerCapture() {},
+          append() {},
+          remove() {},
+          blur() {
+            if (activeShadowEl === el) activeShadowEl = null;
+          },
+          focus() {
+            activeShadowEl = el;
+          },
+          attachShadow() {
+            const shadow = Object.assign(new EventTarget(), {
+              host: el,
+              adoptedStyleSheets: [] as unknown[],
+              pointerLockElement: null,
+              append() {},
+            });
+            Object.defineProperty(shadow, 'activeElement', { get: () => activeShadowEl, configurable: true });
+            el.shadowRoot = shadow;
+            return shadow;
+          },
+          async requestFullscreen(opts?: unknown) {
+            fsCalls.push(opts ?? null);
+            docFullscreenEl = el;
+          },
+        });
+        return el;
+      },
+    });
+    Object.defineProperty(doc, 'fullscreenElement', { get: () => docFullscreenEl, configurable: true });
+    const activation = { isActive: true };
+    setGlobal('document', doc);
+    setGlobal('navigator', { userActivation: activation });
+    setGlobal('devicePixelRatio', 1);
+    setGlobal('CSSStyleSheet', class { replaceSync() {} });
+    setGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    setGlobal('matchMedia', () => new EventTarget());
+    setGlobal('HTMLButtonElement', class {});
+    setGlobal('HTMLIFrameElement', class {});
+    setGlobal('HTMLElement', class {});
+
+    const ports: { page: MessagePort | null; painter: MessagePort | null } = { page: null, painter: null };
+    const container = { append() {} } as unknown as Element;
+    const worker = {
+      onmessage: null as ((ev: MessageEvent) => void) | null,
+      onerror: null as ((ev: Event) => void) | null,
+      postMessage(msg: { type: string; port?: MessagePort }) {
+        if (msg.type === 'start' && msg.port) ports.painter = msg.port;
+        queueMicrotask(() => worker.onmessage?.({ data: { type: 'ready' } } as MessageEvent));
+      },
+      terminate() {},
+    } as unknown as Worker;
+
+    let screen: Awaited<ReturnType<typeof attachScreen>> | null = null;
+    try {
+      screen = await attachScreen(
+        container,
+        async (op, arg) => {
+          if (op === 'attach') ports.page = (arg as ScreenInit).page;
+          return { width: 800, height: 600, scale: 1 };
+        },
+        () => worker,
+        { shell: false, clipboard: false, drop: false },
+      );
+      assert.ok(ports.page, 'attach gave the display port');
+      const rootEl = ((screen as unknown as { root: EventTarget }).root);
+      const pressScreen = () => {
+        const ev = Object.assign(new Event('pointerdown', { cancelable: true }), {
+          isPrimary: true,
+          pointerId: 1,
+          button: 0,
+          buttons: 1,
+          clientX: 100,
+          clientY: 100,
+        });
+        rootEl.dispatchEvent(ev);
+      };
+      const sendToPage = async (msg: ToPage) => {
+        ports.page!.postMessage(msg);
+        await new Promise((r) => setTimeout(r, 15));
+      };
+
+      // 1. User presses on the screen -> screen has focus and records pressed timestamp.
+      pressScreen();
+      assert.equal(activeShadowEl, rootEl, 'screen took focus on press');
+
+      // 2. User moves focus elsewhere on the page (e.g. embedder input), renewing page userActivation.isActive.
+      activeShadowEl = null;
+      activation.isActive = true;
+
+      // 3. Within 5 s, program requests fullscreen -> MUST NOT grant while focus is outside the screen.
+      await sendToPage({ type: 'fullscreen', on: true });
+      assert.deepEqual(fsCalls, [], 'must not requestFullscreen while screen is unfocused even if userActivation.isActive is true');
+
+      // 4. User presses the screen again -> pending fullscreen request is granted in that press.
+      pressScreen();
+      await tick();
+      assert.equal(fsCalls.length, 1, 'next press on the screen grants the pending fullscreen request');
+
+      // 5. Leaving fullscreen and requesting again while screen stays focused grants immediately.
+      await sendToPage({ type: 'fullscreen', on: false });
+      assert.equal(docFullscreenEl, null);
+      pressScreen();
+      await sendToPage({ type: 'fullscreen', on: true });
+      assert.equal(fsCalls.length, 2, 'focused screen within transient activation grants immediately');
+    } finally {
+      screen?.remove();
+      ports.page?.close();
+      ports.painter?.close();
+      for (const [name, desc] of saved) {
+        if (desc) Object.defineProperty(globalThis, name, desc);
+        else delete (globalThis as Record<string, unknown>)[name];
+      }
+    }
   });
 });
