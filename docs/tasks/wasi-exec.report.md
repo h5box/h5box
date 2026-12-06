@@ -1,6 +1,7 @@
 # 报告：内核直接运行 WASI 程序
 
-> 分支 `task/wasi-exec`。两段都做完：第一到第七节是第一段（单线程的 WASI 程序直接运行），第二段（wasi-threads）在文末第八节。
+> 分支 `task/wasi-exec`。三段都做完：第一到第七节是第一段（单线程的 WASI 程序直接运行），第二段（wasi-threads）在第八节，
+> 第三段（复审修正）在文末第九节，它的提问在 [wasi-exec.questions.md](wasi-exec.questions.md)。
 > 手册是 [docs/wasi.md](../wasi.md)，这里只写验收、数字、没做成的、拿不准的、与任务书不同的。
 
 ## 一、做了什么
@@ -351,3 +352,197 @@ $ npm run regress -- --lane typecheck,unit,integration,e2e:chromium,e2e-noapps:c
 1. 线程里 `fd_fdstat_set_rights` 收窄、关掉预打开目录，只有做这件事的线程记着（第一段第六节第 4 条的延续）；真程序几乎不碰。
 2. 起了线程的程序 `_start` 一返回，整个进程就以 0 结束，不等别的线程。这是 wasi-threads 的规定（它的 `return_main_*` 4 条测的就是这个），
    运行时原本就这样（主线程的入口返回即 `exit_group`），我没有改；只是提一句，免得以为线程会被等。
+
+## 九、第三段：复审修正
+
+复审（第一段 `b835dbf..70ae00e` 与第二段）提的 9 条与体积 3 件，接在第二段的报告 `a7cb97e` 之后做，26 个提交（含这份报告）。每条写改了什么、测试名、改前是否失败：
+“改前失败”是在改动的前一个提交上跑同一条测试看到的，括号里是那时的输出；“钉住”是改前改后都过、用来固定现状的测试。测试都在
+`tests/integration/wasi-exec.test.ts`，另注的除外。
+
+### 1. 逐条
+
+**必改 1：相对路径回落到根，会改错、删错文件**（`f35320a`；`50bf0e9` 补一项）
+
+- 5 号目录（wasi-libc 用的那个）下的路径，只有只看的调用在当前目录找不到时回落到根：`path_filestat_get`、`path_readlink`、只读打开。
+  `path_unlink_file`、`path_remove_directory`、`path_rename` 两头、`path_link` 与 `path_symlink` 的新名字、`path_create_directory`、
+  `path_filestat_set_times`、带 `CREAT`、`TRUNC`、`EXCL` 或写权限的 `path_open` 只在当前目录里找，找不到就是 `ENOENT`。
+- 经回落打开的目录，两种做法里选了“回落得到的描述符在整个进程（所有线程）里只读”，理由：
+  - 实现小：登记描述符时，回落打开的收走 `RIGHTS_CHANGE`（`runtime/wasi.ts` 的 `add` 一处），经它再打开的从它继承，也没有；
+    记在第 9 条本来就要做的全进程共用表里，别的线程也看得到。“目录不回落”要在每次回落打开之后 `fstat` 一次（不带 `O_DIRECTORY`
+    的只读打开也能打开目录，开到了照样能拿来 `unlinkat`），代码不比这少，回落时还多一次调用。
+  - 根下的目录照样能列、能从它往下找（`ls /etc` 这类）；“目录不回落”会让它们都是 `ENOENT`。
+- 测试：
+  - `changes nothing from the root by a path wasi-libc gives: such a call stays in the current directory`：十种改动调用各一次，再经回落打开的
+    目录删文件、删目录、截断、打开子目录后建目录。改前全部得 0，根下的文件被删、被截断、被改名，失败。`50bf0e9` 补了两项：经回落打开的目录
+    用 `fd_readdir` 列出 `.`、`..`、`a`、`sub`（103 字节）；让回落的描述符再收走 `FD_READDIR` 时这两项得 76（`ENOTCAPABLE`）与 0，失败。
+  - `a directory one thread opened from the root is read-only in the others too`：改前主线程经它删文件得 0，失败。
+  - `makes a file wasi-libc names from the root in the current directory (it cannot tell "/x" from "x")`：钉住（新建 `/x` 落在当前目录）。
+- 改了原有测试的一个期望：`finds absolute paths from the root and relative ones from the current directory` 里的 `data/made.txt`（`data/`
+  只在根下有）原先期望建到 `/data`，现在是 `ENOENT`。理由：复审定了新建不回落。
+- docs/wasi.md 的规则与表格写了两种情形（改动的、只看的）；`chdir` 到绝对路径后写会 `ENOENT`，写进了界限（提问第 2 条）。
+
+**必改 2：WASI 程序不受 box、组、命令的内存上限约束，用量也不计**（`5011999`）
+
+- exec（含 spawn）时，WASI 映像内存的最大值按 box 与所在组此刻剩下的额度封顶（`Limits.memoryLeft`，同硬的 `RLIMIT_AS`）；封顶的内存
+  是新建的、正好是初始大小，用完不回池子（池子新的取法 `'once'`）。
+- `memoryOf` 对 WASI 进程计线性内存的实际大小，`usage()` 与 `/proc` 的 VmRSS 跟着对；线程共用一块，只计一次。WASI 程序起第一个线程时
+  不再给 WebKit 的预留：它从内存末尾自己长，用不上（提问第 4 条）。
+- 测试：
+  - `grows no further than the box's limit allows; usage() and /proc count all it holds`（box 64 MiB，直接起与经 `sh -c` 起各一次）、
+    `grows no further than its command's limit allows; its group counts all it holds`（命令 32 MiB）：长 200 MiB 得 -1，再长 1 MiB 得 3，
+    用量与 VmRSS 都是 19 页。改前 200 MiB 长成了（输出 `3`、`3203`），用量只计 196608 字节、VmRSS 192 kB，失败。
+  - `counts the memory its threads share once, with what it grew it by before it started them`：改前输出 `3`、`16`（预留让它长到了最大值
+    16 页），用量 196608、VmRSS 192；改后 `3`、`7`，458752、448。失败。
+  - `tests/unit/mempool.test.ts` 的 `makes a memory for one image only (a WASI program under a limit) new, and does not keep it`：改前
+    拿到的是池子里的旧内存，失败。原有一条的调用 `acquire(1, 4096, false, true)` 改成 `'large'`：参数从布尔换成三种取法，断言不变。
+- docs/limits.md、docs/wasi.md、安全审查（`docs/security/kernel-review.md`）K7 的状态跟上。
+
+**也改 3：`fd_readdir` 边读边删会漏项**（`eabc2b7`，前置 `ce3a668`）
+
+- 内核直接运行时，`fd_readdir` 在程序自己的描述符上 `lseek` 到 cookie 再 `getdents64`，`d_next` 取内核的 `d_off`。原先每次按路径重开
+  目录、从头列一遍再跳过 cookie 项，删掉前面的项后序号错开，漏掉后面的。重开重列的代码与 docs/wasi.md 的“平方代价”一条删了；node:wasi 照 uvwasi 不变。
+- `ce3a668`：内核原先在 `O_PATH` 描述符上照常 `lseek`、`getdents64`；Linux 的 `fdget_pos()` 不收 `O_PATH`，两者都是 `EBADF`。改成同 Linux，
+  第 4 条靠它认出 `O_PATH` 打开的目录、重开再读。
+- 测试：`lists a directory to the end while it removes what it has listed: none is skipped`（100 个文件，256 字节一次地读，读到一个删一个）：
+  改前只删掉 52 个，失败。`syscalls.test.ts` 的 `a descriptor opened with O_PATH is no file to seek or list: lseek and getdents64 are EBADF,
+  as on Linux`：改前 `lseek` 得 0，失败。
+
+**也改 4：当前目录只有 x 权限时，3、5 号换成了根**（`cb9bcd8`）
+
+- 当前目录（或根）只能穿过、不能读时，以 `O_PATH|O_DIRECTORY|O_CLOEXEC` 再开，路径照样从它找；`fd_readdir` 在它上面 `lseek` 得 `EBADF`，
+  就按 `"."` 重开一次再读，读不了就是那个错（`EACCES`）。
+- 测试：`finds files in a current directory it may pass through but not read; listing it is EACCES`（uid 1000，当前目录 0711）：改前两次
+  读文件都是 `!44`（`ENOENT`：3、5 号成了根），列目录得 0（列的是根），失败。
+
+**小事 5：连读时钟读到重复值；`clock_res_get`**（`463f478`、`25fb97c`）
+
+- WALI 的“上一读数 +1 ns”抽到 `src/shared/clock.ts`（`ClockReadings`），WALI 的 `clock_gettime` 与 WASI 的 `clock_time_get` 共用，每个线程一份。
+- `clock_res_get` 选了“写明”：内核直接运行的各时钟答 1 µs，同 WALI 的 `clock_getres`（两种程序读的是同一份时钟，答案一致）；宿主时钟实际的
+  步长（浏览器里 5 或 20 µs，Node 里更细）写在 docs/wasi.md。没有按时钟答“实际分辨率”：宿主没有查分辨率的接口，浏览器里的步长又随浏览器和
+  隔离状态变。node:wasi 照 uvwasi 仍答 1 ns。
+- 测试：`reads each clock later than the time before, 20000 times in a row, as a WALI program does`：四个时钟各连读 2 万次，不晚于前一次的
+  改前有 8640、5620、19349、19997 次，`clock_res_get` 答 1；改后都是 0 次、1000。失败。
+- `25fb97c` 修的是 `463f478` 带进去的回归：它把 node:wasi 的 `clock_res_get` 也改成了 1 µs，当时 `nodejs-wasi.test.ts` 跑的是没重编的
+  `demo/apps/node.jsexe`（里面是旧的核心），没发现。`nodejs-wasi.test.ts` 的 `checks arguments, starts and errors as the C++ binding does`
+  现在拿 `clock_res_get` 与原生 Node 比：重编运行时后，在 `463f478` 上 1000 对 1，失败；`25fb97c` 通过。`src/nodejs/AGENTS.md` 的约束补了“先重编”。
+
+**小事 6：零长度 `fd_read` 在空管道上会阻塞**（`7cf3482`，没改代码）
+
+- 没复现。程序里在 `fd_read` 前后读时钟：空管道、写端还开着时，读 0 字节 1 ms 内返回 0；`sleep 2 | r0.wasm` 整条约 2 秒，是 shell 在等
+  `sleep`。这台机器的 Linux 6.18 上，同样的 C 程序、同样的管道是 2.005 s。
+- 照复审的分法核对了内核：管道、FIFO、套接字的 `read`（同 Linux 的 `sock_read_iter`）、pty 主端读 0 字节本来就立即返回；终端先做作业控制
+  检查再返回 0，同 Linux 的 `n_tty_read`。`recv`、`recvmsg` 没动。
+- 测试：`reads nothing at once from an empty pipe whose writer is still there, as on Linux; the shell still waits for the writer`：钉住。
+  复审看到的是哪种情形，写进提问第 1 条。
+
+**小事 7：`sock_accept` 先查边界**（`2b11e98`）
+
+- 结果的地址越界时回 `EOVERFLOW`，连接留给下一次接受；原来先接受，写结果时越界，程序因 `SIGSEGV` 结束，连接也丢了。同 Node 的 `SockAccept`。
+- 测试：`sock_accept looks where the descriptor is to go before it takes a connection`：改前程序被 `SIGSEGV` 结束、没有输出；改后 61、0。失败。
+
+**小事 8：`fd_renumber(x, x)` 对没打开的 x**（`cd29889`）
+
+- 内核直接运行时先查描述符开着，同号再直接成功；同号的捷径挪进 uvwasi 的表（`uvwasi_fd_table_renumber` 就是先判同号），node:wasi 照旧。
+- 测试：`answers with WASI errnos` 加两项：`renumbering one that is not open to itself` 得 8（改前 0，失败），开着的改到自己得 0。
+
+**第 9 条（线程接上以后）**
+
+| 复审说的 | 提交 | 改了什么 | 测试（改前） |
+| --- | --- | --- | --- |
+| 预打开目录与收窄的权限改为进程级 | `f7dee05` | 内核给每个 WASI 映像一块 32 KiB 的共享内存，随每个线程的启动消息发下去；运行时的表用它记 3、4、5 号还是不是预打开目录、每个描述符收走的权限。4096 号起的描述符不能收窄（`ENOTSUP`） | `a preopened directory one thread closes, and rights it takes, are so for the others`（线程关掉 4 号、收走 3 号的权限，主线程那边两个调用都得 0，失败）。第八节第 6 条的第 1 条就此不再成立 |
+| `proc_raise` 发给本线程 | `e718510` | 内核直接运行时用 `tkill` 发给调用的线程，同 `raise(3)`；node:wasi 照 uvwasi 发给进程 | `proc_raise sends the signal to the thread that raises it, as raise(3) does`（屏蔽着 SIGUSR1 时看 `/proc` 的 SigPnd、ShdPnd：改前在 ShdPnd，失败） |
+| `F_DUPFD` 失败仍 `dup3` 覆盖；两次 `openat` 都失败名字仍留 | `cb9bcd8` | 挪不走继承来的描述符时原地不动，那个号不当预打开目录；两种打开都失败的号不记、不留名字 | `leaves what it inherited at 3 there when there is no room to move it, and names no directory it could not open`（`RLIMIT_NOFILE` 为 5，继承的文件在 3 号：改前 3、5 号都答是预打开目录，读 3 号得 31 即 `EISDIR`，文件被目录盖掉了，失败） |
+| `PWD` 不是绝对路径就重写 | `1c078f6` | 只有从根起、指向当前目录的 `PWD` 才留下 | `gets the arguments execve gave and the environment of the process` 加 `PWD` 为 `.`、`../work/` 两种（改前程序看到 `PWD=.`，失败） |
+| `sock_recv` 只填第一个缓冲区；`RECV_PEEK` 回 `ENOTSUP` | `70ad2a3` | 内核直接运行时按全部缓冲区的大小 `recv` 再分进各个缓冲区；`RECV_PEEK` 交内核的 `MSG_PEEK`；`RECV_WAITALL` 仍 `ENOTSUP`（内核的 `recv` 不等满，不装作支持）。分数据的循环 `readv`、`writev`、`sock_recv` 共用 | `sock_recv fills all the buffers it is given, and peeks with RECV_PEEK`（3 + 8 字节两个缓冲区：改前 peek 得 58、读只得 `hel`，失败） |
+| `readv` 读满后还会再读 | `6ab22f7` | 读满一块（`MAX_IO_BYTES`）后只有普通文件、块设备接着读；管道、套接字、终端给出已有的就返回 | `reads what a pipe has, a whole chunk of it, without waiting for more`（1 MiB 的管道里正好一块、写端开着：改前等到超时，失败）。WALI 的同一个问题见提问第 6 条 |
+| 装载看导入的先后；不是 WASI 的 reactor 也报 “WASI reactor” | `e54bb8e` | 有 `wali` 导入的是 WALI 程序；没有而有 `wasi_unstable` 的 `ENOEXEC`；有 preview1 或 wasi-threads 的是 WASI 程序；什么都不导入的照旧当 WALI 程序。只有 WASI 程序才报 “a WASI reactor” | `refuses what is not a preview1 program, and answers ENOSYS for what preview1 has not` 加三项（改前 `wasi_unstable` 在前的得 `ENOEXEC`，导出 `_initialize` 的 WALI 模块报 WASI reactor，失败） |
+
+**体积三件**
+
+- 常量表（`101d809`、`b11ae0e`）：const enum 用不了：tsconfig 开着 `erasableSyntaxOnly`，Node 直接跑 `.ts`（类型剥离）也不支持 enum。改成
+  `src/shared/wasi-types/` 下一张表一个模块、每项一个顶层 `export const`，用处照旧写 `W.X`（`import * as W`），esbuild 跨模块把数字直接放进去，
+  表本身不再打进包。量出来的 esbuild 0.28.2 的规矩：跨模块的 `export const` 内联（`abi.ts` 的 `A.*` 本来就这样）；同一个文件里的顶层常量
+  不内联；`export * as` 的再导出不内联；导出子句之后声明的常量不内联（所以 `export { TOO_BIG as '2BIG' }` 放在最后）。动手前先把七张小表的
+  用处临时换成数字，量了能省的上限（未压缩 1331、brotli 389 字节），值得做。
+- uvwasi 的死代码（`9b308ed`）：构建期常量 `H5BOX_UVWASI`，`scripts/build.mjs` 的各包定为 `false`（它们都没有 node:wasi；node:wasi 在 Node.js
+  运行时里，`tools/nodejs/build.mjs` 不定义它，照参数）；`createWasi()` 多一个参数 `uvwasi`，取代 `WasiTable.uvwasi`，函数里的常量 `uv` 由两者
+  合成。esbuild 折叠后剔掉 `st.fds.uvwasi` 的分支、`setTimes` 的 uvwasi 分支（挪进 `if (uv)` 里才剔得掉）、`path_symlink` 查目标路径的沙箱
+  （`fds.target`）与 `fd_readdir` 的重开（`fds.dir`），包里 `uvwasi` 字样 17 → 0。复审说的“只有 uvwasi 用的路径沙箱”我只找到这两处（提问第 8 条）。
+- 两处重复（`291a22b`、`fc1e5d4`，先加钉住行为的测试 `a4121a2`）：
+  - fdflags 与 Linux 打开标志只留一张对照表 `FDFLAGS`（`shared/wasi.ts`），`path_open`、`fd_fdstat_set_flags` 与运行时的 `fd_fdstat_get`
+    共用，运行时那张反向表删了。`reads back the fdflags path_open and fd_fdstat_set_flags set as Linux keeps them` 改前改后都过；让 `RSYNC`
+    不映射时它失败（该得 18 的得 0）。
+  - `WasiState` 只留 `mem`（`WasiMemory`：`u8`、`dv`、`refresh()`），内核直接运行时传进程的 `Mem`，node:wasi 在 `_setMemory` 里建一个 `Mem`，
+    `views()` 只是刷新。两套 WASI 测试改前改后都过；让 `views()` 不刷新时，`reads what a pipe has, a whole chunk of it, …` 失败。
+- 守住（`27e30a5`）：`tests/unit/wasi-bundle.test.ts` 照 `scripts/build.mjs` 的选项打包 `process.worker.js`，查里面没有 `H5BOX_UVWASI`、
+  `fds.dir(`、`fds.target(`，也没有错误码、权限、文件类型、fstflags、时钟的名字（有表就会有）。放到 `e54bb8e`、`9b308ed`、`101d809` 上跑都失败，
+  去掉 `define` 也失败。
+
+### 2. 数字
+
+**体积**：照 `scripts/build.mjs` 的选项在内存里打包（esbuild 0.28.2，与 `npm run build` 写进 `dist/` 的同样大），brotli 11 级、gzip 9 级，字节。
+
+| 提交 | `process.worker.js` | brotli | gzip |
+| --- | --: | --: | --: |
+| `a7cb97e`（复审时） | 125,783 | 40,204 | 45,837 |
+| `e54bb8e`（第 1–9 条改完） | 127,331 | 40,738 | 46,421 |
+| `9b308ed`（剔除 uvwasi） | 126,216 | 40,388 | 46,072 |
+| `101d809`（错误码、权限两张表） | 122,182 | 39,535 | 44,979 |
+| `b11ae0e`（其余七张表） | 120,835 | 39,114 | 44,476 |
+| `291a22b`（fdflags 一张表） | 120,785 | 39,088 | 44,452 |
+| `fc1e5d4`（内存视图；之后只改测试与文档） | 120,668 | 39,085 | 44,428 |
+
+与复审时比少 5,115 字节（brotli 少 1,119）；与第 1–9 条改完时比少 6,663（brotli 少 1,653）。错误码、权限两张表分开算：未压缩少 1,817、2,217，
+brotli 少 475、378。`kernel.worker.js` 534,076 → 534,949（+873，brotli 155,134 → 155,487，+353：内存封顶与用量、`O_PATH` 的两个检查、
+装载的规则、每个 WASI 映像的共享表）。其余各包不变。
+
+**WALI 起停与读写**（Node 宿主；改前 `a7cb97e`，改后 `fc1e5d4`，之后的提交只改测试与文档）。两棵树交替跑 4 轮，每轮每项先跑 1 次不计，
+再起停 20 次、其余各 5 次取中位数；表里是 4 轮的中位数（中间两轮的平均），ms。
+
+| | 改前 | 改后 | |
+| --- | --: | --: | --: |
+| 起停：WALI 的 hello 从 spawn 到退出 | 0.893 | 0.919 | +2.9% |
+| 读时钟：`CLOCK_MONOTONIC` 20 万次 | 35.22 | 33.73 | −4.2% |
+| 读：`cat` 64 MiB 的文件到 `/dev/null` | 124.48 | 122.51 | −1.6% |
+| 读写：`cat` 64 MiB 的文件到另一个文件 | 318.88 | 294.69 | −7.6% |
+
+各轮之间的波动比改前改后的差大（起停改前 0.82–1.08、改后 0.87–1.23；复制改前 287–336、改后 282–355），看不出变慢。这一段动到 WALI 程序走的
+路的只有：`clock_gettime` 的读数改由 `shared/clock.ts` 记，内核的 `lseek`、`getdents64` 多一个 `O_PATH` 的判断，exec 时装载与取内存的判断。
+跑数的脚本没进仓库，四项的做法就是表里写的。
+
+### 3. 验收
+
+**回归**（在 `27e30a5` 上起跑，之后的提交只改测试与文档）
+
+```
+$ npm run regress -- --lane typecheck,unit,integration,e2e:chromium,e2e-noapps:chromium --out <临时目录>
+[typecheck] passed: 1 passed, 0 failed, 0 skipped
+[unit] passed: 477 passed, 0 failed, 0 skipped
+[integration] FAILED: 1604 passed, 2 failed, 3 skipped
+```
+
+e2e 两道写这一节时还在跑，跑完补上。integration 没过的 2 条：
+
+- `desktop.test.ts` 的 `the office programs' own entries and icons`：同第一段第三节说的那条，与本任务无关。
+- `nodejs-tools.test.ts` 的 `runs tsc --watch on 1100 files and tsc -b --watch on Project References without EMFILE`：
+  `tsc -b --watch did not propagate pkg-a error to pkg-b`（15 秒内没等到 `TS2345`）。是计时类的，第二段的回归里它过了；
+  这一段的改动只碰 WASI 映像、`O_PATH` 描述符与装载的判断，盒内 Node 的 `tsc --watch` 不经过这些。照 README，等机器空下来单跑复核，结果补在这里。
+
+```
+$ node scripts/wasi-testsuite.ts <prod/testsuite-base 的检出> --threads <prod/testsuite-all 的检出>     （代码同最后一个提交）
+c: 13 of 14 pass
+rust: 39 of 46 pass
+assemblyscript: 9 of 12 pass
+wasi-threads: 15 of 15 pass
+11 known failures, nothing unexpected          （退出码 0；11 条同第一段）
+```
+
+### 4. 要主会话在工作站上做的
+
+复审说这几件由主会话安排，本段没做：Go 的基准、wasi-sdk 编的小程序（含 pthread 分算与 1、2、4 线程）、Firefox 与 WebKit、门槛。
+WebKit 上请顺带看一眼提问第 4 条（WASI 程序起了线程再长内存）。
+
+### 5. 拿不准的
+
+都写进了 [wasi-exec.questions.md](wasi-exec.questions.md)，共 8 条：零长度读没复现、`chdir` 到绝对路径后写 `ENOENT`、内存封顶事后不收紧、
+WebKit 的线程预留、池子里更大的内存、WALI 的 `read` 也有同样的问题、流式套接字 `recv(len 0)`、“uvwasi 专用的路径沙箱”指哪段。
