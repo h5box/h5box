@@ -997,16 +997,16 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   /**
    * Linear memory for a new program image (see MemoryPool), within a hard RLIMIT_AS of `as`; none for a JavaScript
-   * executable. A WASI program grows its memory itself, which the kernel does not see: it gets one that can grow
-   * to no more than `left` bytes, what the limits leave it now (Limits.memoryLeft); held to less than it could
-   * otherwise grow to, one of the size it declares that can grow to one of a few steps below (stepDown), which
-   * the next such program asks for too: the pool has it for that one.
+   * executable. A WASI program grows its memory itself, which the kernel does not see: it gets one of the size it
+   * declares (it could not use pages it did not grow itself), which can grow to no more than `left` bytes, what
+   * the limits leave it now (Limits.memoryLeft); held to less than it could otherwise grow to, to one of a few
+   * steps below (stepDown), which the next such program asks for too: the pool has it for that one.
    */
   private allocMemory(image: ExecImage, as: bigint, left: number): Promise<Pooled | null> {
     if (image.script !== undefined) return Promise.resolve(null);
     const max = capPages(image, as);
     const room = Math.max(image.initialPages, Math.floor(left / A.WASM_PAGE_SIZE));
-    if (image.descriptor.abi === 'wasi' && room < max) return this.memoryPool.acquire(image.initialPages, Math.max(image.initialPages, stepDown(room)), false, 'exact');
+    if (image.descriptor.abi === 'wasi') return this.memoryPool.acquire(image.initialPages, room < max ? Math.max(image.initialPages, stepDown(room)) : max, false, 'exact');
     return this.memoryPool.acquire(image.initialPages, max, false, this.mayReserve(image) ? 'large' : 'small');
   }
 

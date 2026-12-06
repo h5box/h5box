@@ -81,7 +81,7 @@ export class MemoryPool {
   private readonly pool: Entry[] = [];
   /** The maximum asked for, of the memories made with a smaller one. */
   private readonly asked = new WeakMap<WebAssembly.Memory, number>();
-  /** The bytes a memory had when handed out 'exact' (acquire): kept for reuse only as large. */
+  /** The bytes a memory had when handed out 'exact' (acquire): kept for reuse only as large, and for such an image first (take). */
   private readonly exact = new WeakMap<WebAssembly.Memory, number>();
   private bytes = 0;
   private readonly retryMs: number;
@@ -110,11 +110,11 @@ export class MemoryPool {
    * the caller overwrites or clears them before anything runs on it.
    * `fit` for a new image: 'large' if it may start threads, which get a
    * reserve (Mm.reserve), so the largest suits it; 'exact' for exactly
-   * `pages` pages (a WASI program held to what a limit leaves it,
-   * Kernel.allocMemory: it could not use pages it did not grow itself), kept
-   * for reuse once released only if no larger then; other images take
-   * memories larger than the pool keeps when written all over only when
-   * nothing else fits.
+   * `pages` pages (a WASI program, Kernel.allocMemory: it could not use
+   * pages it did not grow itself), kept for reuse once released only if no
+   * larger then, and given to other images and copies only when nothing
+   * else fits; other images take memories larger than the pool keeps when
+   * written all over only when nothing else fits.
    */
   async acquire(pages: number, maxPages: number, copy: boolean, fit: 'small' | 'large' | 'exact' = 'small'): Promise<Pooled> {
     const deadline = performance.now() + this.retryMs;
@@ -200,12 +200,14 @@ export class MemoryPool {
   private take(pages: number, maxPages: number, copy: boolean, fit: 'small' | 'large' | 'exact'): Pooled | null {
     const want = pages * WASM_PAGE_SIZE;
     // Made for the maximum asked for, the largest maximum first (smaller
-    // ones were all the page had room for). Then, for a copy, one not larger
-    // than asked (the whole of it is copied over), wiped the least (those are
-    // for new images) and the largest (least to grow). Otherwise, for an image
-    // that grows, a large one first; for any other, any but a large one (and
-    // for 'exact' none larger than asked); then the least left to wipe, and the
-    // largest or the smallest.
+    // ones were all the page had room for); unless for 'exact', one an
+    // 'exact' image did not hand back first (grown, it is of no use to the
+    // next such image). Then, for a copy, one not larger than asked (the whole
+    // of it is copied over), wiped the least (those are for new images) and
+    // the largest (least to grow). Otherwise, for an image that grows, a large
+    // one first; for any other, any but a large one (and for 'exact' none
+    // larger than asked); then the least left to wipe, and the largest or the
+    // smallest.
     let pick = -1;
     let pickKey: number[] = [];
     for (let i = 0; i < this.pool.length; i++) {
@@ -213,11 +215,12 @@ export class MemoryPool {
       const size = memory.buffer.byteLength;
       if (asked !== maxPages || max < pages || ((copy || fit === 'exact') && size > want)) continue;
       const large = size > POOL_MAX_MEMORY_BYTES ? 1 : 0;
+      const kept = fit !== 'exact' && this.exact.has(memory) ? 1 : 0;
       const key = copy
-        ? [-max, wiped, -size]
+        ? [-max, kept, wiped, -size]
         : fit === 'large'
-          ? [-max, -large, dirty - wiped, -size]
-          : [-max, large, dirty - wiped, size];
+          ? [-max, kept, -large, dirty - wiped, -size]
+          : [-max, kept, large, dirty - wiped, size];
       if (pick < 0 || before(key, pickKey)) {
         pick = i;
         pickKey = key;

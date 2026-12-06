@@ -191,8 +191,30 @@ describe('memory pool', () => {
     assert.equal(pages(small), 5);
     pool.release(small, 64, true);
     assert.equal(pool.stats.pooled, 4);
-    assert.equal((await pool.acquire(1, 64, false)).memory, small);
+    // Any other image takes either, the one no exact image handed back first.
     assert.equal((await pool.acquire(1, 64, false)).memory, big);
+    assert.equal((await pool.acquire(1, 64, false)).memory, small);
+  });
+
+  it('gives a memory an exact image handed back to another image or a fork only when nothing else fits', async () => {
+    // Either would grow it, past any use to the next exact one: a WASI program after a WALI one, or a shell's fork.
+    const queue: (() => void)[] = [];
+    const pool = new MemoryPool({ later: (fn) => queue.push(fn) });
+    const other = (await pool.acquire(5, 64, false)).memory;
+    const held = (await pool.acquire(3, 64, false, 'exact')).memory;
+    pool.release(other, 64, true);
+    pool.release(held, 64, true);
+    while (queue.length) queue.shift()!();
+    assert.equal((await pool.acquire(4, 64, false)).memory, other, 'though larger, and as wiped');
+    pool.release(other, 64, true);
+    while (queue.length) queue.shift()!();
+    assert.equal((await pool.acquire(3, 64, false, 'exact')).memory, held);
+    pool.release(held, 64, true);
+    assert.equal((await pool.acquire(5, 64, true)).memory, other, 'a fork child, though wiped more');
+    assert.equal((await pool.acquire(3, 64, false, 'exact')).memory, held);
+    pool.release(held, 64, true);
+    assert.equal((await pool.acquire(4, 64, false)).memory, held, 'nothing else left');
+    assert.equal(pool.stats.created, 2);
   });
 
   it('steps a maximum down to one of four steps between powers of two, never above it nor a quarter below', () => {

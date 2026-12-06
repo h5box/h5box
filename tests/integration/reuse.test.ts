@@ -363,21 +363,21 @@ describe('memory reuse with a thread reserve (Platform.threadReserveBytes)', () 
     }
   });
 
-  it('takes a WASI program that got it as having written all of it: it writes without the kernel', async () => {
+  it('gives a WASI program the pages it declares, not it, and takes them back as written all over: it writes without the kernel', async () => {
     const t = boot({ kernel: { threadReserveBytes: reserve } });
     const pool = t.kernel.memoryPool;
     const release = pool.release;
     const back: { bytes: number; dirty?: number }[] = [];
     pool.release = (memory, maxPages, safe, dirty) => {
-      if (memory.buffer.byteLength > reserve) back.push({ bytes: memory.buffer.byteLength, dirty });
+      back.push({ bytes: memory.buffer.byteLength, dirty });
       release.call(pool, memory, maxPages, safe, dirty);
     };
-    // Prints its memory's pages, and writes all of it from page 10 without growing it, as allocators do that take
+    // Prints its memory's pages, and writes all of it from page 2 without growing it, as allocators do that take
     // what memory.size gives (AssemblyScript's TLSF, TinyGo, emscripten's sbrk).
     const fill = wasi(
       () => `(local $a i32)
       (call $num (memory.size))
-      (local.set $a (i32.const ${10 * 65536}))
+      (local.set $a (i32.const ${2 * 65536}))
       (loop $fill
         (i64.store (local.get $a) (i64.const 0x5a5a5a5a5a5a5a5a))
         (local.set $a (i32.add (local.get $a) (i32.const 8)))
@@ -389,9 +389,9 @@ describe('memory reuse with a thread reserve (Platform.threadReserveBytes)', () 
       back.length = 0;
       const r = await t.exec(['fill.wasm']);
       assert.equal(r.code, 0, r.stderr);
-      assert.ok(Number(r.stdout) * 65536 > reserve, `fill.wasm got ${r.stdout.trim()} pages`);
+      assert.equal(r.stdout, '3\n', 'the pages it declares');
       for (let k = 0; k < 200 && !back.length; k++) await new Promise((resolve) => setTimeout(resolve, 5));
-      assert.deepEqual(back, [{ bytes: Number(r.stdout) * 65536, dirty: Number(r.stdout) * 65536 }]);
+      assert.deepEqual(back, [{ bytes: 3 * 65536, dirty: 3 * 65536 }]);
       const check = await t.exec(['reuse', 'check']);
       assert.equal(check.code, 0, check.stderr + check.stdout);
     } finally {
