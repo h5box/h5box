@@ -1403,7 +1403,10 @@ chromium 158.0.8127.88: 7 passed, 0 failed, 33 skipped
   即 0.2% 以内；没有单独量）。更窄的区间要工作站照 hostab2 再量一次（见下）。
 
 **全量回归（最后改代码的提交 `48634ea`，其后只动文档）。** 都用 `env -u NODE_OPTIONS`：`npm run typecheck` 无错；`npm run test:unit`
-1373 项，1372 过、0 败、1 跳过（`display.test.ts` 网页窗口那条，`b835dbf` 之前就跳过）。集成与 51-wasi 跑完补在这里。
+1373 项，1372 过、0 败、1 跳过（`display.test.ts` 网页窗口那条，`b835dbf` 之前就跳过）；`npm run test:integration` 1626 项，
+1622 过、1 败、3 跳过：败的是 `desktop.test.ts:356` 的 `gridcraft`，与第三节“逐条归类”里 integration 那 1 条是同一条（装着的 v0.8.0 程序包里是旧的
+`gridcraft.desktop`，`b835dbf` 上同样败）；跳过的 3 条要这台机器没有的文件（`H5BOX_BIGFILE_GIB`、pip 的 wheels、`portal-demo.wasm`）。
+`node scripts/build.mjs && STEP_FILES=51-wasi.mjs node tests/e2e/run.mjs`：Chromium 7 过 0 败（33 条跳过的是别的步骤文件的）。
 
 **文档。** wasi.md“WALI 程序：改前改后”把“还在查”换成落点、改法、云端两回的数与管道的判断，详细的指到这一节。
 
