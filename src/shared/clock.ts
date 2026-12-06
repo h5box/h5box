@@ -25,8 +25,12 @@ export const CLOCK_RES_NS = 1000;
  * a repeat of the first answer.
  */
 export class ClockReadings {
-  /** The last reading of each clock (ids 0 to 7): seconds at [2 * id], nanoseconds at [2 * id + 1]. */
-  private readonly last = new Float64Array(16);
+  /**
+   * The last reading of each clock (ids 0 to 7), seconds and nanoseconds. Two arrays of 64 bytes: V8 keeps a typed array that
+   * small in its heap, and gives a larger one a buffer of its own, which costs microseconds at every start (one per thread).
+   */
+  private readonly lastSec = new Float64Array(8);
+  private readonly lastNsec = new Float64Array(8);
   /** The reading read() took: seconds and nanoseconds. */
   sec = 0;
   nsec = 0;
@@ -37,17 +41,16 @@ export class ClockReadings {
    */
   read(id: number, ms: number): void {
     let [sec, nsec] = splitMs(ms);
-    const at = 2 * id;
-    const behind = (this.last[at] - sec) * 1e9 + (this.last[at + 1] - nsec);
+    const behind = (this.lastSec[id] - sec) * 1e9 + (this.lastNsec[id] - nsec);
     if (behind >= 0 && behind < 1e6) {
-      sec = this.last[at];
-      nsec = this.last[at + 1] + 1;
+      sec = this.lastSec[id];
+      nsec = this.lastNsec[id] + 1;
       if (nsec >= 1e9) {
         sec += 1;
         nsec = 0;
       }
     }
-    this.sec = this.last[at] = sec;
-    this.nsec = this.last[at + 1] = nsec;
+    this.sec = this.lastSec[id] = sec;
+    this.nsec = this.lastNsec[id] = nsec;
   }
 }
