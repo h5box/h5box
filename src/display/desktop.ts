@@ -502,7 +502,8 @@ export function createDesktop(h: DesktopHost): Desktop {
   const listed = (): AppInfo[] =>
     options.apps ? options.apps.map((id) => byId.get(id)).filter((a): a is AppInfo => !!a && !a.desktop) : apps.filter((a) => !a.desktop && !a.noDisplay).sort((a, b) => collator.compare(a.name, b.name));
   // "Connect a serial device…" (docs/serial.md), where the browser has Web Serial: serial.page.js, loaded with the first
-  // click on it, opens the browser's chooser, the box takes the port chosen, and the desktop says where it is.
+  // click on it, opens the browser's chooser, the box takes the port chosen, and the desktop says where it is (or, in a
+  // frame not given allow: ['serial'], why it cannot).
   const loadSerial = fs.script<typeof import('../serial/page.ts')>('serial.page.js', () => '');
   /** Opens it over the launcher, the keyboard on its first entry (`last`: on its last). */
   const openMenu = (last = false): void => {

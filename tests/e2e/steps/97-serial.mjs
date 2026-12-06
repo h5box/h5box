@@ -117,20 +117,20 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     }, ms).catch(async (err) => {
       throw new Error(`${err.message}: ${JSON.stringify(await screenOf(p, frame)?.evaluate(look).catch(() => null))}`);
     });
-  /** boot() (in a frame for `frame`, with allow: ['serial']), and unless `display` is false the desktop shown. */
-  const start = async (p, frame, { serial, display = true, lang = 'en' } = {}) => {
+  /** boot() (in a frame for `frame`, with `allow`: ['serial'] unless said), and unless `display` is false the desktop shown. */
+  const start = async (p, frame, { serial, display = true, lang = 'en', allow = ['serial'] } = {}) => {
     const movable = await p.evaluate(() => typeof Element.prototype.moveBefore === 'function');
     await p.evaluate(
-      async ([url, movable, w, h, lang, serial, display]) => {
+      async ([url, movable, w, h, lang, serial, display, allow]) => {
         const container = window.g.container(w, h);
-        const frame = url && { url, allow: ['serial'], ...(movable ? {} : { parent: container }) };
+        const frame = url && { url, allow, ...(movable ? {} : { parent: container }) };
         const box = (window.box = await window.g.boot({ ...(frame && { frame }), ...(serial === undefined ? {} : { serial }) }));
         window.changes = [];
         if (!display) return;
         await box.display.enable();
         await box.display.attach(container, { desktop: { lang } });
       },
-      [frame ? frameUrl : null, movable, W, H, lang, serial, display],
+      [frame ? frameUrl : null, movable, W, H, lang, serial, display, allow],
     );
     // Also for a frame that is not shown: the bar it comes up with is pressed a moment after its layer appeared.
     if (frame && browserName !== 'firefox') pressesReach(p, () => screenOf(p, frame));
@@ -140,6 +140,13 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   const host = (p, frame) => screenOf(p, frame).evaluate(() => window.fakeSerial.ask());
   const asked = (name) => pages.requested.filter((u) => u.split('?')[0].endsWith(`/dist/${name}`)).length;
   const click = (p, at) => clickIn(p, at.x, at.y);
+  // A press on the frame's bar, not clickIn(): the bar is not the screen, so where the embedding page's keyboard handoff
+  // is on (a display shown), the focus goes back to the page's element after it (watchKeyboard(), src/api/frame.ts),
+  // and a wait for the iframe to have the focus would race that. pressesReach() still waits for the pointer to be there.
+  const press = (p, at) => p.mouse.click(at.x, at.y);
+  // The bar, laid out: a frame just shown, or just moved into a container (display.attach() moves the iframe), has no
+  // layout for a moment, and its buttons' rects are all 0 then: a press there would land on the bar's corner.
+  const barUp = (x) => !!x.bar && x.bar.buttons.every((b) => b.x > 0 && b.y > 0);
   /** The launcher's menu opened, and the entry named `name` in it clicked. */
   const choose = async (p, frame, name) => {
     let s = await shows(p, frame, 'the launcher', (x) => !!x.launcher);
@@ -300,17 +307,17 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       window.fakeSerial.requests.length = 0;
     }, CP2102);
     await p.mouse.click(W - 30, H + 40 - 15);
-    let s = await shows(p, true, 'the bar in the frame', (x) => !!x.bar);
+    let s = await shows(p, true, 'the bar in the frame', barUp);
     assert.equal(s.bar.text, 'This page wants to connect a serial device');
     assert.deepEqual(s.bar.buttons.map((b) => b.text), ['Choose a device…', 'Cancel']);
-    await click(p, s.bar.buttons[0]);
+    await press(p, s.bar.buttons[0]);
     assert.deepEqual(await p.evaluate(() => window.asked), { port: { path: '/dev/ttyUSB1', ...CP2102, open: false } });
     assert.deepEqual(await screenOf(p, true).evaluate(() => window.fakeSerial.requests), [{ filters: [{ usbVendorId: CP2102.usbVendorId }] }]);
     assert.equal((await screenOf(p, true).evaluate(look)).bar, null, 'the bar is gone');
     // Cancel: as the chooser closed.
     await p.mouse.click(W - 30, H + 40 - 15);
-    s = await shows(p, true, 'the bar again', (x) => !!x.bar);
-    await click(p, s.bar.buttons[1]);
+    s = await shows(p, true, 'the bar again', barUp);
+    await press(p, s.bar.buttons[1]);
     const cancelled = await p.evaluate(() => window.asked);
     assert.match(cancelled.error, /NotFoundError/);
     if (!shots) return;
@@ -319,7 +326,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await start(zh, true, { lang: 'zh' });
     await zh.evaluate(() => window.g.button());
     await zh.mouse.click(W - 30, H + 40 - 15);
-    s = await shows(zh, true, 'the bar in the frame', (x) => !!x.bar);
+    s = await shows(zh, true, 'the bar in the frame', barUp);
     assert.equal(s.bar.text, '这个页面要连接一个串口设备');
     await zh.screenshot({ path: path.join(shots, 'serial-frame-bar.png'), clip: { x: 0, y: 0, width: W, height: 120 } });
   });
@@ -331,7 +338,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.equal(await p.evaluate(() => document.querySelector('iframe').hidden), true);
     await p.evaluate(() => window.g.button());
     await p.mouse.click(W - 30, H + 40 - 15);
-    const s = await shows(p, true, 'the bar in the frame', (x) => !!x.bar);
+    const s = await shows(p, true, 'the bar in the frame', barUp);
     const box = await p.evaluate(() => {
       const r = document.querySelector('iframe').getBoundingClientRect();
       return { hidden: document.querySelector('iframe').hidden, x: r.x, y: r.y, w: r.width, h: r.height };
@@ -340,10 +347,52 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual([box.x, box.y, box.w], [0, 0, W], 'over the page\'s top, as wide as it');
     assert.ok(box.h >= 30 && box.h <= 80, `${box.h}px high`);
     // The button is in the frame, which is at the page's top left.
-    await p.mouse.click(s.bar.buttons[0].x, s.bar.buttons[0].y);
+    await press(p, s.bar.buttons[0]);
     assert.deepEqual(await p.evaluate(() => window.asked), { port: { path: '/dev/ttyUSB0', ...CH340, open: false } });
     assert.equal(await p.evaluate(() => document.querySelector('iframe').hidden), true, 'hidden again');
     assert.equal((await sh(p, 'ls /dev/ttyUSB0')).code, 0);
+    // The display attached while the bar is up: the frame has the display's place, and keeps it after the answer.
+    await p.mouse.click(W - 30, H + 40 - 15);
+    await shows(p, true, 'the bar once more', barUp);
+    await p.evaluate(async ([w, h]) => {
+      await window.box.display.enable();
+      await window.box.display.attach(window.g.container(w, h));
+    }, [W, H]);
+    const s2 = await shows(p, true, 'the bar over the display', barUp);
+    await press(p, s2.bar.buttons[0]);
+    // (The plugs' chooser grants another plug each time: this is the box's second port.)
+    assert.deepEqual(await p.evaluate(() => window.asked), { port: { path: '/dev/ttyUSB1', ...CH340, open: false } });
+    const shown = await p.evaluate(() => {
+      const f = document.querySelector('iframe');
+      return { hidden: f.hidden, position: f.style.position, height: f.getBoundingClientRect().height };
+    });
+    assert.deepEqual(shown, { hidden: false, position: '', height: H }, 'the display stays shown');
+  });
+
+  await step("serial (frame): not given allow: ['serial'], the desktop's entry and request() say so without asking the user", async () => {
+    const p = await open();
+    await start(p, true, { allow: [] });
+    if (browserName === 'firefox') return skip("serial (frame): a frame not given allow: ['serial']", UNREACHABLE);
+    // navigator.serial is there all the same (Chromium); the frame's permissions policy says it may not be used.
+    assert.deepEqual(await screenOf(p, true).evaluate(() => ['serial' in navigator, document.featurePolicy?.allowsFeature?.('serial')]), [true, false]);
+    // The entry says what is missing instead of opening a chooser that could only fail.
+    const { at } = await choose(p, true, ENTRY);
+    await click(p, at);
+    const s = await shows(p, true, 'the word of why', (x) => !!x.toast);
+    assert.equal(s.toast, "The serial device was not connected\nThis page may not use serial devices: a frame needs allow: ['serial']");
+    assert.equal(await screenOf(p, true).evaluate(() => window.fakeSerial.requests.length), 0, 'no chooser');
+    await p.evaluate(() => window.g.button());
+    await p.mouse.click(W - 30, H + 40 - 15);
+    const asked = await p.evaluate(() => window.asked);
+    assert.match(asked.error, /NotAllowedError: the frame may not use Web Serial: boot it with frame: \{ allow: \['serial'\] \}/);
+    assert.equal((await screenOf(p, true).evaluate(look)).bar, null, 'the user was not asked');
+    // The box's ports, with the browser's own Web Serial in the kernel's worker (the tests' plug knows nothing of the
+    // frame's permissions policy): the browser refuses (SecurityError), the box says EACCES.
+    const own = await open('en-US', false);
+    await start(own, true, { allow: [], display: false });
+    const refused = await own.evaluate(() => window.box.serial.ports().then(() => null, (err) => ({ code: err.code, message: err.message })));
+    assert.equal(refused?.code, 'EACCES', JSON.stringify(refused));
+    assert.match(refused.message, /SecurityError: .*disallowed by permissions policy/);
   });
 
   await pages.close();

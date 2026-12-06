@@ -170,10 +170,12 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     let s = await state(p, frame);
     // (desktop.files.js may be there: it is preloaded once the desktop is drawn.)
     assert.ok(s.scripts.includes('desktop.js') && !s.scripts.includes('desktop.tasks.js'), `no task manager before it is opened: ${s.scripts}`);
-    // The launcher: the task manager, a line, the applications.
+    // The launcher: the task manager, browser and "connect a serial device" (where the browser has Web Serial:
+    // docs/serial.md), a line, the applications.
     await click(p, s.launcher);
     s = await shows(p, frame, "the launcher's menu", (x) => x.menu.length === 1);
-    assert.deepEqual([s.menu[0].items.map((i) => i.text), s.menu[0].lines], [['Task Manager', 'Browser', 'Term'], 1]);
+    const serial = (await screenOf(p, frame).evaluate(() => 'serial' in navigator)) ? ['Connect a serial device…'] : [];
+    assert.deepEqual([s.menu[0].items.map((i) => i.text), s.menu[0].lines], [['Task Manager', 'Browser', ...serial, 'Term'], 1]);
     await click(p, s.menu[0].items[0]);
     const id = (await until(p, 'its window', async () => (await windows(p)).find((w) => w.kind === 'tasks'))).id;
     s = await shows(p, frame, 'its table read', (x) => x.tm && rows(x, 'Apps').length === 1 && rows(x, 'Background').some((r) => r.name === 'sleep'));

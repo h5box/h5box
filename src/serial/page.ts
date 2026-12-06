@@ -5,8 +5,8 @@
 import type { PortIdentity, SerialPortInfo } from './port.ts';
 
 const WORDS = {
-  zh: { connected: '串口设备已连接：{path}', failed: '串口设备没有连上', ask: '这个页面要连接一个串口设备', choose: '选择设备…', cancel: '取消' },
-  en: { connected: 'Serial device connected: {path}', failed: 'The serial device was not connected', ask: 'This page wants to connect a serial device', choose: 'Choose a device…', cancel: 'Cancel' },
+  zh: { connected: '串口设备已连接：{path}', failed: '串口设备没有连上', denied: "这个页面不许用串口：frame 要加 allow: ['serial']", ask: '这个页面要连接一个串口设备', choose: '选择设备…', cancel: '取消' },
+  en: { connected: 'Serial device connected: {path}', failed: 'The serial device was not connected', denied: "This page may not use serial devices: a frame needs allow: ['serial']", ask: 'This page wants to connect a serial device', choose: 'Choose a device…', cancel: 'Cancel' },
 };
 const words = (lang: string): (typeof WORDS)['en'] => WORDS[/^zh\b/i.test(lang) ? 'zh' : 'en'];
 const hex4 = (n: number): string => n.toString(16).padStart(4, '0');
@@ -17,6 +17,8 @@ interface Chosen {
 }
 type WebSerial = { requestPort(options?: unknown): Promise<Chosen> };
 const web = (): WebSerial | undefined => (navigator as unknown as { serial?: WebSerial }).serial;
+/** Whether this document may use it: a frame not given allow: ['serial'] has navigator.serial all the same, and its chooser fails. */
+const allowed = (): boolean => (document as { featurePolicy?: { allowsFeature(feature: string): boolean } }).featurePolicy?.allowsFeature('serial') !== false;
 
 /**
  * The desktop's "Connect a serial device…": the browser's chooser (in the user's click, which lasts the moment this
@@ -25,6 +27,7 @@ const web = (): WebSerial | undefined => (navigator as unknown as { serial?: Web
  */
 export async function connect(call: (op: 'serial', chosen: PortIdentity) => Promise<unknown>, say: (text: string, detail?: string, title?: string) => void, lang: string): Promise<void> {
   const w = words(lang);
+  if (!allowed()) return say(w.failed, w.denied);
   try {
     const chosen = (await web()!.requestPort()).getInfo();
     const port = (await call('serial', chosen)) as SerialPortInfo | null;
@@ -52,6 +55,8 @@ export function pick(request: PickRequest, reply: { postMessage(message: unknown
   const serial = web();
   const answer = (port: PortIdentity | null, error?: unknown): void => reply.postMessage({ type: 'serial', id: request.id, ...(port ? { port } : { error: String(error) }) });
   if (!serial) return answer(null, 'NotSupportedError: no Web Serial in the frame');
+  // Not given allow: ['serial']: the chooser would only fail, so the user is not asked.
+  if (!allowed()) return answer(null, "NotAllowedError: the frame may not use Web Serial: boot it with frame: { allow: ['serial'] }");
   const bar = document.createElement('div');
   bar.setAttribute('role', 'alertdialog');
   bar.style.cssText =

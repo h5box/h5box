@@ -241,8 +241,10 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     if (input) {
       await clickIn(p, s.launcher.x, s.launcher.y);
       s = await until(p, frame, (x) => x.menu && !x.menu.hidden, 'the launcher open');
-      // The desktop's own task manager and browser first; then the applications by name, as the language sorts them.
-      const order = ['任务管理器', '浏览器', ...(await p.evaluate(() => ['终端', 'SDL3 演示', '马上退出'].sort(new Intl.Collator('zh-CN').compare)))];
+      // The desktop's own task manager and browser first, and its "connect a serial device" where the browser has Web
+      // Serial (docs/serial.md); then the applications by name, as the language sorts them.
+      const serial = (await screenOf(p, frame).evaluate(() => 'serial' in navigator)) ? ['连接串口设备…'] : [];
+      const order = ['任务管理器', '浏览器', ...serial, ...(await p.evaluate(() => ['终端', 'SDL3 演示', '马上退出'].sort(new Intl.Collator('zh-CN').compare)))];
       assert.deepEqual([s.menu.role, s.menu.items, s.launcher.expanded], ['menu', order, 'true']);
       assert.equal(s.focus, `button.:menuitem:${order[0]}`);
       await shot(p, `${label}-launcher`);
@@ -416,7 +418,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await clickIn(p, s.launcher.x, s.launcher.y);
       s = await until(p, false, (x) => x.menu && !x.menu.hidden, 'the launcher open');
       // Listed though NoDisplay (the embedder named it); its name as text, no element of it.
-      assert.deepEqual([s.menu.items, s.markup], [['Task Manager', 'Browser', 'Quits', MARKUP, 'Terminal'], 0]);
+      const serial = (await p.evaluate(() => 'serial' in navigator)) ? ['Connect a serial device…'] : [];
+      assert.deepEqual([s.menu.items, s.markup], [['Task Manager', 'Browser', ...serial, 'Quits', MARKUP, 'Terminal'], 0]);
       await p.keyboard.press('Escape');
       // And so in the word that it quit, with its stderr.
       await p.evaluate(() => window.box.display.launch('markup.desktop'));

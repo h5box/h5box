@@ -1325,11 +1325,13 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, frame, 'the place gone', (x) => !icon(x, 'usb') && !x.windows[0].side.some((b) => b.name === 'usb'), 5000);
 
     // 8. No file explorer of its own on the taskbar or in the launcher (the file windows open from the desktop: This PC,
-    // a folder; and by openFiles()): the launcher's menu is the task manager, browser, then the applications.
+    // a folder; and by openFiles()): the launcher's menu is the task manager, browser, "connect a serial device" where the
+    // browser has Web Serial (docs/serial.md), then the applications.
     assert.deepEqual(s.own, ['launcher', 'f-tray', 'show'], 'nothing pinned on the taskbar (show desktop at its end)');
     await click(p, s.launcher);
     s = await shows(p, frame, "the launcher's menu", (x) => x.launcherMenu.length > 0);
-    assert.deepEqual(s.launcherMenu.map((m) => m.text), ['Task Manager', 'Browser', 'Sheets', 'Term'], 'the task manager, browser, then the applications in the menus');
+    const serial = (await screenOf(p, frame).evaluate(() => 'serial' in navigator)) ? ['Connect a serial device…'] : [];
+    assert.deepEqual(s.launcherMenu.map((m) => m.text), ['Task Manager', 'Browser', ...serial, 'Sheets', 'Term'], 'the task manager, browser, the serial entry, then the applications in the menus');
     await p.keyboard.press('Escape');
     await shows(p, frame, "the launcher's menu closed", (x) => x.launcherMenu.length === 0);
     assert.deepEqual((await state(p, frame)).violations, [], "nothing the document's policy stopped");
