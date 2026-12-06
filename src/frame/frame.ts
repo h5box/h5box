@@ -192,6 +192,7 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
     limits: boot.limits,
     audit: boot.audit,
     webcodecs: boot.webcodecs,
+    serial: boot.serial,
     port,
   };
   worker.postMessage(message, [port]);
@@ -262,6 +263,13 @@ addEventListener('message', function onStart(ev: MessageEvent) {
     else if (req?.type === 'capture' && ev.ports[0]) requestCapture(req.request, ev.ports[0]);
     else if (req?.type === 'display') void serveDisplay(req).then((reply) => control.postMessage(reply));
     else if (req?.type === 'keyboard' && (req.to === 'page' || req.to === 'frame')) keyboardTo(req.to, typeof req.seq === 'number' ? req.seq : undefined, typeof req.now === 'number' ? { now: req.now, ...(typeof req.at === 'number' ? { at: req.at } : {}) } : undefined);
+    // box.serial.request(): the bar and the chooser are this document's (serial.page.js, next to this page), which answers.
+    else if (req?.type === 'serial') {
+      import(/* @vite-ignore */ new URL('serial.page.js', location.href).href).then(
+        (m: typeof import('../serial/page.ts')) => m.pick(req, control),
+        (err) => control.postMessage({ type: 'serial', id: req.id, error: String(err) } satisfies FrameReply),
+      );
+    }
     // box.persistStorage() (a lite box's storage is this origin's too): always answered, the embedder waits for it.
     else if (req?.type === 'persist') {
       persistHere().then(
@@ -277,4 +285,4 @@ addEventListener('message', function onStart(ev: MessageEvent) {
     port.postMessage({ type: 'boot-error', error: serializeError(err) } satisfies FromKernelWorker),
   );
 });
-if (parent !== window) parent.postMessage({ type: FRAME_HELLO, persist: true }, '*');
+if (parent !== window) parent.postMessage({ type: FRAME_HELLO, persist: true, serial: true }, '*');

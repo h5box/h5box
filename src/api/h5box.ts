@@ -14,6 +14,7 @@ import { BoxAudit } from './audit.ts';
 import { BoxDisplay, type ScreenHost } from './display.ts';
 // --- sound (begin) ---
 import { boxAudio, type AudioControl, type BoxAudio } from './audio.ts';
+import { boxSerial, type BoxSerial } from './serial.ts';
 // --- sound (end) ---
 // --- host commands (begin) ---
 import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCommandInfo } from './hostcmd.ts';
@@ -545,6 +546,8 @@ export class H5Box {
   readonly audio: BoxAudio;
   private readonly sound: AudioControl;
   // --- sound (end) ---
+  /** Serial ports the user grants in the browser, as /dev/ttyUSB<n>: request(), ports(), onChange() (docs/serial.md). */
+  readonly serial: BoxSerial;
   private logListeners: ((level: string, message: string) => void)[] = [];
   /** Maps a listening port to the URL it can be reached at (set by the embedder). */
   portalUrl: ((port: number) => string) | null = null;
@@ -593,6 +596,7 @@ export class H5Box {
     this.sound = boxAudio(link);
     this.audio = this.sound.audio;
     // --- sound (end) ---
+    this.serial = boxSerial(link);
     // --- host commands (begin) ---
     this.hostCommands = new HostCommandHost(link, this);
     // --- host commands (end) ---

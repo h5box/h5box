@@ -56,6 +56,7 @@ export type { AttachOptions, BoxDisplay, DisplayCapture, DisplayInfo, DisplayInp
 export type { AppIcon, AppInfo, AppsOptions, DesktopOptions, DesktopStrings, IconOptions, LaunchOptions, PickAnswer, PickFilter, PickKind, PickOptions, WebLink, WebWindowOptions } from './api/display.ts';
 export type { FileAnswer, FileAsk, FileAskHandler, FileFilter } from './api/display.ts';
 export type { AudioInfo, AudioState, AudioStreamInfo, BoxAudio } from './api/audio.ts'; // sound
+export type { BoxSerial, SerialPortInfo, SerialRequestOptions } from './api/serial.ts';
 // --- host commands (begin) ---
 export type {
   HostCommand,
@@ -289,6 +290,13 @@ export interface BootOptions {
    */
   webcodecs?: boolean;
   // --- webcodecs (end) ---
+  /**
+   * true: the serial ports the user granted this origin before (box.serial.request(), or the desktop's "Connect a
+   * serial device…") are the box's from boot, /dev/ttyUSB<n> (docs/serial.md): the kernel asks the browser for
+   * them as it starts, and loads its serial driver only if there is one. Default: false; nothing looks at
+   * navigator.serial until box.serial is used.
+   */
+  serial?: boolean;
   // --- host commands (begin) ---
   /**
    * Commands of the box that functions of this page carry out
@@ -419,8 +427,8 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
   if (options.frame) {
     const frame = typeof options.frame === 'object' && 'url' in options.frame ? options.frame : { url: options.frame };
     const connect = (frame.connect ?? []).map((u) => new URL(String(u), location.href).href);
-    const { hostname, trace, jsExecutables, workerReuse, fileLeases, memory, limits, audit, webcodecs, fallback, preload } = options;
-    ({ link, portals, screens } = await openFrame(frame, { hostname, trace, network, jsExecutables, workerReuse, fileLeases, memory, limits, audit, webcodecs, connect, fallback, preload }));
+    const { hostname, trace, jsExecutables, workerReuse, fileLeases, memory, limits, audit, webcodecs, serial, fallback, preload } = options;
+    ({ link, portals, screens } = await openFrame(frame, { hostname, trace, network, jsExecutables, workerReuse, fileLeases, memory, limits, audit, webcodecs, serial, connect, fallback, preload }));
   } else {
     // The images' first requests go out with the kernel's worker, which would make them once it had started (docs/images.md).
     firsts = images.map(({ image, sha256 }) => (typeof image === 'string' || image instanceof URL ? prefetchImageHead(new URL(String(image), location.href).href, sha256) : null));
@@ -506,6 +514,7 @@ async function bootMessage(processUrl: URL, network: BootMessage['network'], opt
     limits: options.limits,
     audit: options.audit,
     webcodecs: options.webcodecs,
+    serial: options.serial,
   };
 }
 

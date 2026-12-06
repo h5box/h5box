@@ -24,6 +24,8 @@ export type { BoxAudit } from '../api/audit.ts';
 export type { BoxDisplay, DisplayCapture, DisplayInfo, DisplayInput, DisplayInputOptions, DisplayOperator, DisplayOptions, WindowChange, WindowInfo, WindowState } from '../api/display.ts';
 export type { AppIcon, AppInfo, AppsOptions, IconOptions, LaunchOptions } from '../api/display.ts';
 export type { AudioInfo, AudioState, AudioStreamInfo, BoxAudio } from '../api/audio.ts'; // sound
+export type { BoxSerial, SerialPortInfo } from '../api/serial.ts';
+export type { HostPort, LineOptions, SerialHost } from '../serial/port.ts';
 // --- host commands (begin) ---
 export type {
   HostCommand,

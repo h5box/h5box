@@ -30,6 +30,7 @@ export interface FrameBoot {
   limits?: BoxLimits;
   audit?: boolean | AuditOptions;
   webcodecs?: boolean;
+  serial?: boolean;
   /** More URLs that programs in the box may connect to (FrameOptions.connect). */
   connect: string[];
   /** BootOptions.preload: the frame asks for the display's scripts ahead of the embedder's attach(). */
@@ -38,10 +39,11 @@ export interface FrameBoot {
   fallback?: 'lite';
 }
 
-/** The frame's first message; `persist`: it takes persist requests (a frame.js older than h5box.js does not say so). */
+/** The frame's first message; `persist`, `serial`: it takes those requests (a frame.js older than h5box.js does not say so). */
 export interface FrameHello {
   type: typeof FRAME_HELLO;
   persist?: true;
+  serial?: true;
 }
 
 export interface FrameStart {
@@ -69,6 +71,11 @@ export type FrameRequest =
   /** box.persistStorage(): navigator.storage.persist() in the frame's document, whose origin keeps the box's storage. */
   | { type: 'persist'; id: number }
   /**
+   * box.serial.request(): the frame's document asks the user for a serial port, in a gesture of its own: it shows a
+   * bar with a button (serial.page.js) and opens the browser's chooser from that, with `options`.
+   */
+  | { type: 'serial'; id: number; options?: unknown }
+  /**
    * While the display is shown: the keyboard went to an element of the embedder's page (`page`: web windows' pages may
    * not take it then, docs/desktop.md 网页窗口), or from there into the frame (`frame`: the frame answers `taken` if the
    * screen did not take it since, a page of the box's did). `seq` marks each focus epoch on the embedder's page so early
@@ -89,6 +96,8 @@ export type FrameReply =
    */
   | { type: 'done'; id: number; error?: string; errno?: number; csp?: string; worker?: true; capture?: true }
   /** The frame's service worker adds `csp` (null: none) instead of what box `box` asked for: a later call on its origin gave it. */
+  /** What the port the user chose says of itself (SerialPort.getInfo()), or the chooser's error, its name first (NotFoundError: none chosen). */
+  | { type: 'serial'; id: number; port?: unknown; error?: string; errno?: number }
   | { type: 'replaced'; box: string; csp: string | null }
   /** The kernel worker reported an error (as a Worker's "error" event does). */
   | { type: 'failed'; message: string }

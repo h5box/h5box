@@ -73,9 +73,11 @@ function targets(outdir, entry) {
     // (src/display/notepad.ts), which desktop.js loads with the first;
     // webwin.js: web windows' content (src/display/webwin.ts), which screen.js loads with the first web window.
     // audio.js: the document's side of the sound (src/audio/page.ts, docs/audio.md), loaded when a program first plays.
+    // serial.page.js: the page's side of the serial ports (src/serial/page.ts, docs/serial.md), which the desktop loads with
+    // its "Connect a serial device…" and a frame's document with box.serial.request().
     {
       ...common,
-      entryPoints: { ...entry, lite: 'src/lite/box.ts', screen: 'src/display/page.ts', shell: 'src/display/shell.ts', desktop: 'src/display/desktop.ts', 'desktop.files': 'src/display/files/window.ts', 'desktop.tasks': 'src/display/tasks.ts', 'desktop.notepad': 'src/display/notepad.ts', 'desktop.browser': 'src/display/browser.ts', 'browser.host': 'src/browser/host.ts', webwin: 'src/display/webwin.ts', audio: 'src/audio/page.ts' },
+      entryPoints: { ...entry, lite: 'src/lite/box.ts', screen: 'src/display/page.ts', shell: 'src/display/shell.ts', desktop: 'src/display/desktop.ts', 'desktop.files': 'src/display/files/window.ts', 'desktop.tasks': 'src/display/tasks.ts', 'desktop.notepad': 'src/display/notepad.ts', 'desktop.browser': 'src/display/browser.ts', 'browser.host': 'src/browser/host.ts', webwin: 'src/display/webwin.ts', audio: 'src/audio/page.ts', 'serial.page': 'src/serial/page.ts' },
       outdir,
       format: 'esm',
       plugins: [agentDesktop],

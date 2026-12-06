@@ -410,7 +410,8 @@ async function main(): Promise<void> {
   step(0);
   const { relay, network } = demoNetwork(params, false);
   // preload: the page shows the desktop, so its scripts and painter are asked for while the box starts.
-  const box = await boot({ rootfs: new URL('../desktop.h5img', import.meta.url), network, preload: 'desktop' });
+  // serial: a serial device the user connected before (the launcher's "Connect a serial device…") is /dev/ttyUSB0 again.
+  const box = await boot({ rootfs: new URL('../desktop.h5img', import.meta.url), network, preload: 'desktop', serial: true });
   allowRelayHosts(box, relay);
   box.onLog((level, message) => {
     if (level === 'warn' || level === 'error') console.warn(`[kernel] ${message}`);

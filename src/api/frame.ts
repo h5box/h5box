@@ -48,7 +48,7 @@ export interface FrameOptions {
 }
 
 /** What FrameOptions.allow can list, in the order the iframe's attributes have them. */
-export const FRAME_CAPABILITIES = ['pointer-lock', 'fullscreen', 'screen-wake-lock', 'autoplay', 'clipboard-write'] as const;
+export const FRAME_CAPABILITIES = ['pointer-lock', 'fullscreen', 'screen-wake-lock', 'autoplay', 'clipboard-write', 'serial'] as const;
 export type FrameCapability = (typeof FRAME_CAPABILITIES)[number];
 
 /** The iframe's sandbox and allow attributes with `capabilities` (FrameOptions.allow); EINVAL for one not in FRAME_CAPABILITIES. */
@@ -237,7 +237,8 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   const control = new MessageChannel();
   const pending = new Map<number, { resolve: (capture: boolean) => void; reject: (err: Error) => void; csp?: string }>();
   const displays = new Map<number, { resolve: (reply: Extract<FrameReply, { type: 'display' }>) => void; reject: (err: Error) => void }>();
-  const persisting = new Map<number, { resolve: (persisted: boolean) => void; reject: (err: Error) => void }>();
+  /** Asked of the frame's document: persistStorage(), and a serial port (what the one chosen says of itself). */
+  const persisting = new Map<number, { resolve: (answer: any) => void; reject: (err: Error) => void }>();
   /** While the display is shown in the frame: where the keyboard goes in this page. */
   let keyboard: ReturnType<typeof watchKeyboard> | null = null;
   /**
@@ -294,11 +295,11 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
       const p = displays.get(reply.id);
       displays.delete(reply.id);
       p?.resolve(reply);
-    } else if (reply?.type === 'persisted') {
+    } else if (reply?.type === 'persisted' || reply?.type === 'serial') {
       const p = persisting.get(reply.id);
       persisting.delete(reply.id);
       if (reply.error !== undefined) p?.reject(new H5BoxError(String(reply.error), typeof reply.errno === 'number' ? reply.errno : undefined));
-      else p?.resolve(reply.persisted === true);
+      else p?.resolve(reply.type === 'serial' ? reply.port : reply.persisted === true);
     } else if (reply?.type === 'keyboard' && (reply.is === 'away' || reply.is === 'taken')) {
       keyboard?.said(reply.is, typeof reply.seq === 'number' ? reply.seq : undefined);
     }
@@ -334,12 +335,26 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   };
   // box.persistStorage(): the frame's document asks, its origin keeps the box's storage. No time limit: Firefox asks
   // the user, who may take long. A frame.js older than h5box.js says nothing of it in its hello.
+  const older = (what: string): H5BoxError => new H5BoxError(`EOPNOTSUPP: ${what}: the frame ${url.href} is older than h5box.js`, E.OPNOTSUPP);
+  const asked = <T>(request: FrameRequest & { id: number }): Promise<T> =>
+    new Promise((resolve, reject) => {
+      persisting.set(request.id, { resolve, reject });
+      control.port1.postMessage(request);
+    });
   link.persist = async () => {
-    if (hello.persist !== true) throw new H5BoxError(`EOPNOTSUPP: box.persistStorage(): the frame ${url.href} is older than h5box.js`, E.OPNOTSUPP);
-    const id = nextId++;
-    return new Promise((resolve, reject) => {
-      persisting.set(id, { resolve, reject });
-      control.port1.postMessage({ type: 'persist', id } satisfies FrameRequest);
+    if (hello.persist !== true) throw older('box.persistStorage()');
+    return asked({ type: 'persist', id: nextId++ });
+  };
+  // box.serial.request(): the frame's document asks the user, in a gesture of its own: it shows a bar with a button
+  // (serial.page.js). A frame that is not shown yet is put over this page's top for that long.
+  link.pickSerial = async (options) => {
+    if (hello.serial !== true) throw older('box.serial');
+    const bar = iframe.hidden;
+    if (bar) iframe.style.cssText = 'position:fixed;inset:0 0 auto;width:100%;height:3em;border:0;z-index:99999';
+    iframe.hidden = false;
+    return asked({ type: 'serial', id: nextId++, options }).finally(() => {
+      if (bar) iframe.style.cssText = '';
+      iframe.hidden = bar;
     });
   };
   const watchKeys = (on: boolean): void => {

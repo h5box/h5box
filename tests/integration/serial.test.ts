@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createKernel, type Kernel } from '../../src/node/index.ts';
+import { bootH5Box, createKernel, type Kernel } from '../../src/node/index.ts';
 import type { File } from '../../src/kernel/fs/file.ts';
 import { KernelService, type ServiceEvent } from '../../src/kernel/service.ts';
 import type { SerialPortInfo } from '../../src/serial/port.ts';
@@ -997,6 +997,45 @@ describe('serial ports: unplugged and plugged in', () => {
     r.stop();
     await until(() => !port.isOpen, 'the host\'s port to close');
     f.unref();
+  });
+});
+
+describe('box.serial', () => {
+  it('lists the box\'s ports and tells of their changes; under Node there is no chooser to ask', async () => {
+    const fake = createFakeSerial();
+    const port = fake.grant(CH340);
+    const { box, kernel } = bootH5Box({ serialPorts: fake.serial, log: () => {} });
+    try {
+      assert.equal(box.serial.supported, false, 'no Web Serial in Node');
+      await assert.rejects(() => box.serial.request(), { code: 'EOPNOTSUPP' });
+      assert.equal(kernel.serial, undefined, 'none of that loaded the driver');
+      const heard: string[] = [];
+      const stop = box.serial.onChange((ports) => heard.push(ports.map((p) => `${p.path}${p.open ? ' open' : ''}`).join()));
+      assert.deepEqual(await box.serial.ports(), [{ path: '/dev/ttyUSB0', ...CH340, open: false }]);
+      const file = (await kernel.vfs.open(kernel.hostCtx, kernel.hostCred, kernel.vfs.root, '/dev/ttyUSB0', RDWR, 0, null)).ref();
+      await until(() => heard.includes('/dev/ttyUSB0 open'), 'the port open');
+      file.unref();
+      await until(() => heard.at(-1) === '/dev/ttyUSB0' && heard.length >= 3, 'the port closed');
+      port.unplug();
+      await until(() => heard.at(-1) === '', 'the port gone');
+      stop();
+      port.replug();
+      await until(async () => (await box.serial.ports()).length === 1, 'the port back');
+      assert.equal(heard.at(-1), '', 'a listener that was stopped hears no more');
+      assert.equal(heard[0], '/dev/ttyUSB0', 'the ports as they were when it began to listen');
+    } finally {
+      await box.shutdown();
+    }
+  });
+
+  it('fails with ENODEV in a box whose host has no serial ports', async () => {
+    const { box } = bootH5Box({ log: () => {} });
+    try {
+      await assert.rejects(() => box.serial.ports(), { code: 'ENODEV' });
+      assert.equal(box.serial.supported, false);
+    } finally {
+      await box.shutdown();
+    }
   });
 });
 

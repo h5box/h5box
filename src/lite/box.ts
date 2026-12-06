@@ -14,6 +14,7 @@ import { DEFAULT_MAX_OUTPUT, type ExecOptions, type ExecResult } from '../api/ex
 import type { CommandLimits, FileEntry, FileStat, H5Box, MountInfo, StorageSource } from '../api/h5box.ts';
 import { BoxAudit } from '../api/audit.ts';
 import { boxAudio } from '../api/audio.ts'; // sound
+import type { BoxSerial } from '../api/serial.ts';
 import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCommandInfo } from '../api/hostcmd.ts';
 import { H5BoxError, persistHere, type KernelLink, type WorkerLink } from '../api/link.ts';
 import type { LimitHit } from '../kernel/limits.ts';
@@ -240,6 +241,8 @@ export interface LiteBox extends Refused {}
  * A box without the kernel: a shell emulated in JavaScript over files in
  * memory (docs/lite.md). `mode` tells it from a full box (H5Box).
  */
+const noSerial = (): Promise<never> => Promise.reject(new H5BoxError('ENODEV: box.serial: a lite box has no devices', E.NODEV));
+
 export class LiteBox {
   readonly mode = 'lite' as const;
   /** Identifies this box, as H5Box.id. */
@@ -258,6 +261,8 @@ export class LiteBox {
   /** A lite box has no sound: its state is 'unavailable', resume() changes nothing. */
   readonly audio = boxAudio(null).audio;
   // --- sound (end) ---
+  /** A lite box has no devices: `supported` is false, request() and ports() fail with ENODEV, nothing ever changes. */
+  readonly serial: BoxSerial = { supported: false, request: noSerial, ports: noSerial, onChange: () => () => {} };
   /** A lite box has no portals. */
   readonly portalUrl: null = null;
   /** A lite box mounts no volume: none has changes not committed. */

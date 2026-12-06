@@ -61,7 +61,7 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   bus: { bundles: ['display.bus.js'], source: /\bdisplay\.bus\.js\b|DBUS_SESSION_BUS_ADDRESS|session-bus-cases/ },
   audio: { bundles: ['audio.js', 'audio.worklet.js'], source: /\.audio\.\w|\baudio\.js\b|\/dev\/dsp\b/ },
   // The serial ports' driver, which the kernel's worker loads when a box's serial ports are first asked for.
-  serial: { bundles: ['serial.js'], source: /\.serial\.\w|\bserial\.js\b|\/dev\/ttyUSB/ },
+  serial: { bundles: ['serial.js', 'serial.page.js'], source: /\.serial\.\w|\bserial\.js\b|\/dev\/ttyUSB/ },
   browser: { bundles: ['browser.host.js', 'desktop.browser.js', 'portal.agent.js'], source: /\b(?:browser\.host|desktop\.browser|portal\.agent)\.js\b|\bopenBrowser\b|playwright|display-browser|appwin|pywebview|webview-nodejs/i },
   // The site's front page, the desktop (demo/index.html, demo/desktop.ts): the steps that open it name its script.
   'desktop-page': { bundles: ['computer.js'], source: /\bcomputer\.js\b/ },

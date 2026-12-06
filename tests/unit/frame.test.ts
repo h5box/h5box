@@ -379,10 +379,15 @@ describe('the frame in the embedding page (openFrame)', () => {
       sandbox: 'allow-scripts allow-same-origin allow-downloads allow-forms allow-pointer-lock',
       allow: 'cross-origin-isolated; fullscreen; screen-wake-lock; autoplay; clipboard-write',
     });
-    assert.deepEqual(FRAME_CAPABILITIES, ['pointer-lock', 'fullscreen', 'screen-wake-lock', 'autoplay', 'clipboard-write']);
+    // Web Serial in the frame (box.serial, docs/serial.md): the iframe's allow="serial".
+    assert.deepEqual(frameAttributes(['serial', 'fullscreen']), {
+      sandbox: 'allow-scripts allow-same-origin allow-downloads allow-forms',
+      allow: 'cross-origin-isolated; fullscreen; serial',
+    });
+    assert.deepEqual(FRAME_CAPABILITIES, ['pointer-lock', 'fullscreen', 'screen-wake-lock', 'autoplay', 'clipboard-write', 'serial']);
     assert.throws(() => frameAttributes(['geolocation' as FrameCapability]), {
       code: 'EINVAL',
-      message: 'EINVAL: frame.allow: unknown capability "geolocation": one of pointer-lock, fullscreen, screen-wake-lock, autoplay, clipboard-write',
+      message: 'EINVAL: frame.allow: unknown capability "geolocation": one of pointer-lock, fullscreen, screen-wake-lock, autoplay, clipboard-write, serial',
     });
     assert.throws(() => frameAttributes('fullscreen' as unknown as FrameCapability[]), { code: 'EINVAL', message: 'EINVAL: frame.allow: not a list of capabilities' });
     // A hole or an undefined in the list is no capability either.
@@ -1141,7 +1146,7 @@ describe("the frame's page calls what the frame's side calls (FrameGate)", () =>
     const gate = new FrameGate();
     const methods = Object.getOwnPropertyNames(KernelService.prototype).filter((m) => m !== 'constructor' && typeof Object.getOwnPropertyDescriptor(KernelService.prototype, m)?.value === 'function');
     const others = methods.filter((m) => !(FRAME_CALLS as readonly string[]).includes(m));
-    for (const m of ['open', 'read', 'close', 'writeFile', 'spawn', 'startCommand', 'auditRead', 'auditNote', 'mount', 'unmount', 'snapshot', 'restoreSnapshot', 'fetchReply', 'hostCommandWrite', 'write', 'shutdown']) assert.ok(others.includes(m), m);
+    for (const m of ['open', 'read', 'close', 'writeFile', 'spawn', 'startCommand', 'auditRead', 'auditNote', 'mount', 'unmount', 'snapshot', 'restoreSnapshot', 'fetchReply', 'hostCommandWrite', 'write', 'shutdown', 'serial']) assert.ok(others.includes(m), m);
     for (const m of others) assert.throws(() => gate.check(m, []), refused(E.ACCES), m);
     assert.throws(() => gate.check('no such method', []), refused(E.ACCES));
     for (const m of FRAME_CALLS) assert.ok(methods.includes(m), `${m} is a method of the service`);
@@ -1150,6 +1155,8 @@ describe("the frame's page calls what the frame's side calls (FrameGate)", () =>
   it("display(): the screen's operations; the embedder's, and those of no more, are refused", () => {
     const gate = new FrameGate();
     for (const op of FRAME_DISPLAY_OPS) gate.check('display', [op, {}]);
+    // The desktop's "connect a serial device" is the frame's own (docs/serial.md): the port its document's chooser granted.
+    assert.ok((FRAME_DISPLAY_OPS as readonly string[]).includes('serial'));
     for (const op of [...EMBEDDERS_DISPLAY, 'appFile', 'packageFiles', undefined, 7]) assert.throws(() => gate.check('display', [op]), refused(E.ACCES), String(op));
   });
 

@@ -38,6 +38,8 @@ export interface DesktopStrings {
   /** An application that cannot start: its program could not be downloaded (unfetched); another reason. `{name}`. */
   unfetched: string;
   cannotOpen: string;
+  /** The launcher's entry that asks the browser for a serial port (docs/serial.md), where the browser has Web Serial. */
+  serial: string;
   /** The window frame's buttons. */
   minimize: string;
   maximize: string;
@@ -79,8 +81,8 @@ export interface DesktopOptions {
 
 /** The built-in words: Chinese for a zh language, else English. */
 const STRINGS: Record<'zh' | 'en', DesktopStrings> = {
-  zh: { desktop: '桌面', launcher: '程序', taskbar: '任务栏', empty: '没有程序', starting: '正在启动 {name}…', failed: '{name} 没有打开窗口就退出了（{status}）', unfetched: '“{name}”下载不下来，检查网络后再试', cannotOpen: '打不开“{name}”', minimize: '最小化', maximize: '最大化', restore: '还原', close: '关闭' },
-  en: { desktop: 'Desktop', launcher: 'Applications', taskbar: 'Taskbar', empty: 'No applications', starting: 'Starting {name}…', failed: '{name} quit without opening a window ({status})', unfetched: 'Cannot download {name}. Check the network and try again.', cannotOpen: 'Cannot open {name}', minimize: 'Minimize', maximize: 'Maximize', restore: 'Restore', close: 'Close' },
+  zh: { desktop: '桌面', launcher: '程序', taskbar: '任务栏', empty: '没有程序', starting: '正在启动 {name}…', failed: '{name} 没有打开窗口就退出了（{status}）', unfetched: '“{name}”下载不下来，检查网络后再试', cannotOpen: '打不开“{name}”', serial: '连接串口设备…', minimize: '最小化', maximize: '最大化', restore: '还原', close: '关闭' },
+  en: { desktop: 'Desktop', launcher: 'Applications', taskbar: 'Taskbar', empty: 'No applications', starting: 'Starting {name}…', failed: '{name} quit without opening a window ({status})', unfetched: 'Cannot download {name}. Check the network and try again.', cannotOpen: 'Cannot open {name}', serial: 'Connect a serial device…', minimize: 'Minimize', maximize: 'Maximize', restore: 'Restore', close: 'Close' },
 };
 
 /** What the page (page.ts) gives the desktop: its screen, the shell, the display's calls. */
@@ -499,6 +501,9 @@ export function createDesktop(h: DesktopHost): Desktop {
   // Programs and links (a page of the box's own server opens in a web window); not the launchers in ~/Desktop.
   const listed = (): AppInfo[] =>
     options.apps ? options.apps.map((id) => byId.get(id)).filter((a): a is AppInfo => !!a && !a.desktop) : apps.filter((a) => !a.desktop && !a.noDisplay).sort((a, b) => collator.compare(a.name, b.name));
+  // "Connect a serial device…" (docs/serial.md), where the browser has Web Serial: serial.page.js, loaded with the first
+  // click on it, opens the browser's chooser, the box takes the port chosen, and the desktop says where it is.
+  const loadSerial = fs.script<typeof import('../serial/page.ts')>('serial.page.js', () => '');
   /** Opens it over the launcher, the keyboard on its first entry (`last`: on its last). */
   const openMenu = (last = false): void => {
     const list = listed();
@@ -508,6 +513,8 @@ export function createDesktop(h: DesktopHost): Desktop {
       [
         { label: tasks.taskManager, picture: picture(TASKS_ICON, MENU_ICON), run: () => void openTasks() },
         { label: browserName, picture: picture(BROWSER_ICON, MENU_ICON), run: () => void openBrowser() },
+        // With the picture of an application that has none: one of its own is more than desktop.js has room for.
+        ...('serial' in navigator ? [{ label: words.serial, picture: picture(NO_ICON, MENU_ICON), run: () => void loadSerial().then((m) => m.connect(h.call, say, lang), fs.fail) }] : []),
         null,
         ...(list.length ? list.map((a) => ({ label: a.name, title: a.comment ?? a.genericName ?? a.name, picture: img(a.id, MENU_ICON), run: () => launch(a.id) })) : [{ label: words.empty, disabled: true }]),
       ],

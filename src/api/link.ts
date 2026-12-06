@@ -48,6 +48,11 @@ export interface KernelLink {
    * under Node, true (LocalLink). Without it, this page asks (persistHere()).
    */
   persist?(): Promise<boolean>;
+  /**
+   * box.serial.request() for a box in a frame: the frame's document asks the user, in a gesture of its own
+   * (api/frame.ts); what the port chosen says of itself. Without it, this page asks.
+   */
+  pickSerial?(options: unknown): Promise<unknown>;
 }
 
 /**
@@ -309,6 +314,8 @@ export class WorkerLink implements KernelLink {
   onGpu: ((port: MessagePort) => void) | null = null;
   /** KernelLink.persist: set for a box in a frame (api/frame.ts). */
   persist?: () => Promise<boolean>;
+  /** KernelLink.pickSerial: set for a box in a frame (api/frame.ts). */
+  pickSerial?: (options: unknown) => Promise<unknown>;
   // --- sound (begin) ---
   /** Plays a stream of /dev/dsp (FromKernelWorker 'audio'; api/audio.ts); without one, the kernel takes its samples off unheard. */
   onAudio: ((port: MessagePort) => void) | null = null;
