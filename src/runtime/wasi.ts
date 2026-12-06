@@ -153,6 +153,8 @@ export function createWasiImports(rt: WasiProcess, mem: WasiMemory, argv: string
     const s = lstat(A.AT_FDCWD, `/${path}`);
     return typeof s === 'number' ? [LIBC, path] : [A.AT_FDCWD, `/${path}`, s.mode];
   };
+  /** Whether 5 is the current directory still (fd_renumber may have put another there), and that is not the root. */
+  const libcHere = (): boolean => cwd !== '/' && PREOPENS[preopenOf(LIBC) - 1] === '.';
   /** Where descriptor `fd` is (as the kernel has it) from the current directory, ending in "/" ("" for itself); null outside it. */
   const within = (fd: number): string | null => {
     const real = call(K.readlinkat, A.AT_FDCWD, `/proc/self/fd/${fd}`);
@@ -183,12 +185,12 @@ export function createWasiImports(rt: WasiProcess, mem: WasiMemory, argv: string
     },
     preopen: (id) => PREOPENS[preopenOf(id) - 1] ?? null,
     resolve: (id, path, _lookup, change) =>
-      path.startsWith('/') ? [A.AT_FDCWD, path] : id === LIBC && !change && cwd !== '/' && preopenOf(LIBC) ? either(path) : [id, path],
+      path.startsWith('/') ? [A.AT_FDCWD, path] : id === LIBC && !change && libcHere() ? either(path) : [id, path],
     // A path wasi-libc gives that leads into the current directory from the root ("work/x" for "/work/x", and for "x"
     // after chdir("/work")): there, by way of the current directory. Its directory decides, as the kernel finds it
     // ("..", links), so nothing outside the current directory changes this way.
     instead: ([dir, path]) => {
-      if (dir !== LIBC || cwd === '/' || !preopenOf(LIBC) || path.startsWith('./') || path.startsWith('../')) return null;
+      if (dir !== LIBC || !libcHere() || path.startsWith('./') || path.startsWith('../')) return null;
       const cut = path.replace(/\/+$/, '').lastIndexOf('/');
       const name = path.slice(cut + 1).replace(/\/+$/, '');
       if (cut < 0 || name === '.' || name === '..') return null;

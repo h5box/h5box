@@ -706,6 +706,23 @@ describe('WASI programs run by the kernel', () => {
     assert.match(left.stdout, /^mademademade\n\/proj\/y\n\s*8\nkeep$/);
   });
 
+  it('takes 5 for the current directory only while it is one: after fd_renumber(4, 5) a path from it is from the root', async () => {
+    // The current directory is /w1; /w1/sub/x is not there, /sub/x is.
+    t.kernel.mkdirp('/w1/sub');
+    t.kernel.mkdirp('/sub');
+    t.kernel.writeFile('/sub/x', 'keep');
+    install(
+      'renumbered.wasm',
+      wasi(
+        (h) => `(call $num (call $fd_renumber (i32.const 4) (i32.const 5)))
+        (call $num (call $path_unlink_file (i32.const 5) ${h.s('w1/sub/x')}))`,
+      ),
+    );
+    const r = await t.exec(['/bin/renumbered.wasm'], { cwd: '/w1' });
+    assert.deepEqual([r.code, r.stdout], [0, `0\n${W.NOENT}\n`], r.stderr);
+    assert.equal((await sh('cat /sub/x')).stdout, 'keep');
+  });
+
   it('changes through a directory it opened from the root when that is in the current directory, not otherwise', async () => {
     // The current directory is /work. /work/away leads to /rootdir, outside it.
     t.kernel.mkdirp('/work/rmtree/deep');
