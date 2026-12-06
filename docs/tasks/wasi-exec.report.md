@@ -900,8 +900,8 @@ $ node --test --test-concurrency=1 --test-name-pattern='current directory opened
 # tests 1  # pass 0  # fail 1
 ```
 
-**三、宿主直接起 WALI 程序：这里慢约 1%，是真的；每次 exec 不判断 WASI，落不到哪处代码上，没修，写进 wasi.md。管道重量：调用一样，
-4 次都偏低（均值 2.7%）、区间含 0，原因也没找到。**
+**三、宿主直接起 WALI 程序：这里慢约 1%，是真的；每次 exec 不判断 ABI，但多算一次只有 WASI 用的 `memoryLeft`；落不到哪处代码上，
+没修，写进 wasi.md。管道重量：调用一样，按角色配对低 2.3%、3.0%（工作站 3.14%），原因也没找到。**
 
 - 起进程这条路上改了什么（`b835dbf..2f9f74b`）：
   - 每次 exec 都不判断是不是 WASI：ABI 在编模块时定（`compileImage`），编好的映像按 inode 缓存（`src/kernel/loader.ts:51` 的 `cache`，
@@ -910,6 +910,9 @@ $ node --test --test-concurrency=1 --test-name-pattern='current directory opened
     `allocMemory` 里一次 `abi === 'wasi'` 比较、内存池 `release` 一次 `WeakSet.has`（`5011999`；`76cf9b2` 起换成 `acquire` 一次
     `WeakMap.delete`、`release` 一次 `WeakMap.get`）、`proc.wasiShared` 置 `null`。仓库外单量：
     `memoryLeft` 一次 11.3、16.6、10.4 ns（三遍，盒里 1 个进程），`WeakMap` 那两下连 `buffer.byteLength` 34.8、30.5、19.1 ns。合计不到 0.1 µs。
+  - 所以来信问的“是否每次 exec 都多做了判断 WASI 的事”：判断 ABI 没有；但 `memoryLeft` 的结果只有 WASI 映像用（`allocMemory` 里 `room`
+    只在 `abi === 'wasi'` 时有用），却在 WALI 程序的每次 exec、spawn 也算，没设上限时也把盒里各进程加一遍（`Limits.sum`），进程多时跟着多。
+    挪进 `allocMemory`、只给 WASI 映像算就省掉，是三处调用点的小改；它解释不了上面的 1%（盒里 1 个进程时十几 ns），这次没改，改不改请主会话定。
   - 进程 Worker：`buildImports` 一次 `image.abi === 'wasi'`，每个导入多两次对 `null` 的短路判断；`read`、`readv` 改过（`f5afb8f`、
     `33c7f15`），`/bin/true` 一次起停只 `read` 1 次。
   - 每次起停的内核调用改前改后都是 6 个，都不新建 Worker（下面分段那次的输出）。
@@ -943,7 +946,8 @@ $ node --test --test-concurrency=1 --test-name-pattern='current directory opened
   （+7.03%、+1.99%），后半稳态 1%–5%；这里是热身后的稳态。两处都是改后慢。
 - 往回找（同样的量法，各 4 次，上面那几行）：只动共用核心、不在起停路径上的 `03b5e92` −0.56%；内核直接运行 WASI 的 `9e040cb` +0.52%
   （区间含 0）；`5011999`（WASI 程序受内存上限约束，加了每次 exec 的 `memoryLeft`）+1.24%（0.73%–1.76%）；之后到 `2f9f74b` 持平。
-  `9e040cb` 与 `5011999` 的区间重叠，分不开。
+  `9e040cb` 与 `5011999` 的区间重叠，分不开。`03b5e92`、`9e040cb` 在并入 main 的 `fa54f7c` 之前，树里没有 main 的 `560dd10`、`b835dbf`；
+  那两个不动 `src`（`git diff --stat d06dd84 b835dbf -- src` 是空的），所以对 `b835dbf` 比仍只差本任务的改动。
 - 归因：
   - 进程 Worker 里的 WASI 实现：在 `2f9f74b` 的另一份工作树里把 `src/runtime/process.ts` 的
     `import { createWasiImports } from './wasi.ts';` 换成
@@ -966,10 +970,22 @@ $ node --test --test-concurrency=1 --test-name-pattern='current directory opened
     after vs nowasi (positive: after slower): -1.46 1.70 0.81 0.22 0.45 0.25 0.07 -1.00 0.20 -0.15 mean 0.11 95% -0.52 .. 0.74
     ```
 
-    至多约 0.7% 在它身上，量不出它有份。
+    桩对改前也跑了 2 次（`r3/hostab2-nowasi.log` 的后两次）：
+
+    ```
+    A wt-b835dbf  B wt-nowasi  40 blocks x 100 pairs  boot A first
+    one start, us: A median 1110.0 trimmed 1125.3   B median 1117.5 trimmed 1133.8
+    B/A trimmed 0.76%  95% [-0.55% .. 2.14%]  median 0.68%  blocks B slower 25/40
+    A wt-nowasi  B wt-b835dbf  40 blocks x 100 pairs  boot A first
+    one start, us: A median 848.0 trimmed 870.3   B median 850.4 trimmed 873.4
+    B/A trimmed 0.36%  95% [-0.82% .. 1.57%]  median 0.28%  blocks B slower 22/40
+    ```
+
+    即桩对改前 +0.76%、−0.36%。改后对改前 1.12%，改后对桩 0.11%，桩对改前约 0.2%（2 次）：三者合不上，这样量的分辨率与要找的差差不多大，
+    “至多约 0.7% 在 Worker 的 WASI 实现上”只是改后对桩那 10 次的区间，不比这更紧。
   - 内核这边新加的几步直接计时不到 0.1 µs（上面），与 11 µs 差两个数量级以上。
-  - 分段（stats 打开，`hostphases.mts`，同样逐次交替，各 3000 次，跑了一次）：`start.first` 是从发出启动消息到第一次进内核，
-    含 `start.wait`（Worker 接手前）与 `start.instantiate`：
+  - 分段（stats 打开，`hostphases.mts`，同样逐次交替，各 3000 次，跑了一次）：`start.first` 是从发出启动消息到内核接手它的第一个调用
+    （`src/kernel/kstats.ts:67` 记发出的时刻，`:102` 在第一次 dispatch 时记），含 `start.wait`（Worker 接手前）与 `start.instantiate`：
 
     ```
     wt-b835dbf: whole 1244.0 us (trimmed mean); workers made 0; start.first 526.9 (n 3000), start.wait 221.9 (n 3000), start.instantiate 209.6 (n 3000)
@@ -983,7 +999,7 @@ $ node --test --test-concurrency=1 --test-name-pattern='current directory opened
   - CPU 时间（`hostcpu.mts`，各 4000 次交替；`process.threadCpuUsage()` 是内核所在的主线程，`process.cpuUsage()` 是整个进程）：改后对改前
     4 次主线程 +2.20%、+0.30%、+0.28%、+0.35%，整个进程 +2.24%、−0.71%、+0.24%、+0.44%；同一棵树两份互比两次主线程 +1.05%、+0.68%，
     墙上时间 +1.70%、+1.24%（两次都是后启动的那份慢）。这种量法的抖动有 1% 上下，分不出慢在内核还是 Worker。
-  - 所以这 1% 左右量得出，落不到哪处代码上（±0.6% 内）。没有能指着改的地方，就没改，照来信写进 wasi.md：“数字”加一节“WALI 程序：
+  - 所以这 1% 左右量得出，落不到哪处代码上（这样量的分辨率与这个差差不多大）。没有能指着改的地方，就没改，照来信写进 wasi.md：“数字”加一节“WALI 程序：
     改前改后”，原来“WALI 程序没有变慢”那段与 −1.9% 的表删了，放进工作站的那张表，云端的写这里的数与查过的几条，“量法”那句跟着改；
     本报告第四节引它的那句加了指向。README“性能”一条说进程起停“慢了的不交”；这次照来信“真的就改掉或写进 wasi.md”，写进了 wasi.md。
 - 管道（主会话的数在 `7529d26`，“读满一块看 `poll`”的 `f5afb8f` 在它之后；`2f9f74b` 含它与 `33c7f15`）：`bench` 每次读 64 KiB，到不了
@@ -1025,9 +1041,11 @@ $ node --test --test-concurrency=1 --test-name-pattern='current directory opened
   fork+exit+wait: after worse by 2.41 0.05 2.81 -1.12  mean 1.04%  95% [-1.96 .. 4.04]
   ```
 
-  管道 4 次都是改后低（0.26%–5.21%，均值 2.68%），区间含 0；工作站上 `7529d26` 低 3.14%、区间重叠，同一个方向。调用逐项相同；`read`
-  改成 `readChunks` 后一次 64 KiB 的读多一个闭包与几次比较，管道那段约 260 次读，按每次几十 ns 估合计十几 µs，对约 32 ms 的一段不到
-  0.1%，解释不了。这种量法在这里分不出 3% 上下，没找到原因，没改，wasi.md 照这样写。其余几项 4 次有正有负，区间都含 0。
+  管道 4 次都是改后低：改后当 A 的 4.42%、5.21%，当 B 的 0.26%、0.83%，当 A 的那边吃亏约 2%；n=4 的区间宽（−1.29%–6.65%）主要是这个。
+  按角色配对是 2.34%（100 轮那对）、3.02%（30 轮那对），与工作站上 `7529d26` 的 3.14% 相近：多半是真的。调用逐项相同，内核那边读写管道的
+  代码没动（`b835dbf..HEAD` 里 `src/kernel/sys/fs.ts` 只改了 `lseek`、`getdents64`）；`read` 改成 `readChunks` 后一次 64 KiB 的读多一个闭包
+  与几次比较，管道那段约 260 次读，按每次几十 ns 估合计十几 µs，对约 32 ms 的一段不到 0.1%，解释不了。没找到原因，没改，wasi.md 照这样写。
+  其余几项 4 次有正有负，区间都含 0。
 - 验收：这一条只改文档，代码与 `9738bc8` 起一样；照旧跑了类型检查、单元测试与 WASI 的集成测试：
 
   ```
@@ -1044,7 +1062,8 @@ $ node --test --test-concurrency=1 --test-name-pattern='current directory opened
   1. 两份工作树：改前 `b835dbf`、改后现在的，各自 `npm ci`（或链到同一个 `node_modules`）。
   2. `taskset -c 0-15 node hostab2.mts <改前树> <改后树>`，再加 `swap`、再把两棵树对调，四种组合各 2 次以上；每次的 `B/A trimmed` 换成
      改后对改前（改后当 B 取原值 x，当 A 取 1/(1+x)−1），求均值与 t 区间。
-  3. 差得明显的话，在 `9e040cb` 到 `5011999` 之间逐个提交找；再各做一棵上面那行桩（Worker 不载入 WASI 实现）与把 `allocMemory`、
+  3. 差得明显的话，在 `9e040cb` 到 `5011999` 之间逐个提交找（中间跨过并入 main 的 `fa54f7c`；main 那两个提交不动 `src`，合并前的
+     提交对 `b835dbf` 或对它们自己的起点 `d06dd84` 比都一样）；再各做一棵上面那行桩（Worker 不载入 WASI 实现）与把 `allocMemory`、
      `memoryLeft` 换回改前写法的，分别对改后比。
   4. 管道：照主会话原来的量法在现在的树上多跑几次、两种先后都跑，看两处都有的低约 3% 稳不稳。
 
