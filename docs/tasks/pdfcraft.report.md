@@ -206,3 +206,133 @@ test dialogs::about::tests::about_omits_external_links_and_bundles_license_texts
 - **未改动他人目录与已有程序包**：`~/h5box-toolchain/w68-deckcraft/` 及 `w10/` 下原有全部程序包均未修改；回归上传临时文件已清理。
 - **未向上游提交 issue/PR**：无任何对上游仓库的写操作。
 - **待主会话合入后处理**：与 `task/deckcraft` 合并拼包并按发版流程在 `tools/release/` 登记 `pdfcraft` 与 `pdfcraft-256.png` 图标校验。
+---
+
+## 第三段：复审整改、叠入主干与候选包 `apps-sc3f-pdf.tgz`
+
+本段在工作目录 `~/h5box-toolchain/w76-pdfcraft-fix/` 完成（工具链镜像 `h5box-toolchain-rust:sc3`，`HOST_CC=/opt/llvm/bin/clang HOST_CXX=/opt/llvm/bin/clang++`，全部构建与回归经 `with-lock.mjs` 排队、绑核 `0-15`）。基于 `win/main`（`8d166a46`）开出新分支 `task/pdfcraft-2`，叠入 `task/pdfcraft` 的全部有效改动（丢弃重复的 `CRAFT_WINIT_PATCH` 提交 `c4849e65`），落实复审 3 条必改（M1–M3）与全部建议，合出新程序包 `~/h5box-toolchain/w10/apps-sc3f-pdf.tgz` 并完成工作站全量影响面回归。
+
+### 1. 必改项（M1–M3）与改前败 / 改后过实证
+
+#### M1：去掉表单脚本后，带自定义 Keystroke / Format 脚本字段改坏
+
+- **改法**（`tools/toolchain/rust/patches/pdfcraft-no-boa.patch`）：
+  - `pdfcraft_js` 导出 `pub const ENGINE: bool = cfg!(feature = "boa");`，`pdfcraft_engine` 导出 `pub const JS_ENGINE: bool = pdfcraft_js::ENGINE;`。
+  - 无 `boa` 时引擎直接走上游现成的“关闭 JavaScript”路径：`Session::default()` 将 `js_off` 置为 `!pdfcraft_js::ENGINE`，`Session::set_javascript(on)` 强制 `let on = on && pdfcraft_js::ENGINE;`，`Session::javascript()` 返回 `!self.js_off && pdfcraft_js::ENGINE`。
+  - `crates/ui-egui/src/dialogs/preferences.rs` 仅在 `pdfcraft_engine::JS_ENGINE` 为真时加入 `javascript_page()`（首选项隐藏“JavaScript”页）。
+  - 占位执行函数（`run`、`run_shared`、`run_shared_calculations`、`ScriptSession::run*`）兜底统一改为返回 `Outcome { rc: true, value: event.value, realm_untouched: true, ..Default::default() }`。
+- **测试补强**（`tests/integration/pdfcraft-cases.ts`、`tests/integration/pdfcraft.test.ts`、`tests/e2e/steps/99-display-pdfcraft.mjs`）：
+  - `makeScriptedFormPdf()` 在原有 `qty`/`price`/`total`（`/AA /C`）/`note` 与 `/OpenAction` 基础上，新增带自定义 `/AA /K`（Keystroke）脚本的 `code` 字段与带自定义 `/AA /F`（Format）脚本的 `label` 字段。
+  - CLI 集成测试与浏览器 e2e 均填写 `qty`、`note`、`code`、`label` 并保存，直接解析保存后的 PDF 字节核对 `/V` 与 `/AP /N` 外观流文本均含填入值、且 `total` 仍为 `"30"`；e2e 另打开首选项核对不存在 JavaScript 页。
+- **改前必败实证**（旧产物 `w69` `824f57c5…`）：
+  - CLI（`logs/m1-before-cli.log`）：填写 `code` 直接报错退出码 1：`pdfcraft-cli: step 3 (form_fill): The value entered does not match the format of the field [ code ]`；单独填写 `label`（`"Visible-Label"`）虽写入 `/V (Visible-Label)`，但重画后的 `/AP /N` 外观流为 `1 0 0 1 2 7.934 Tm () Tj`（空串，PDF 内视觉为空白）。
+  - Chromium e2e（`logs/m1-before-e2e.log`）：`8 passed, 1 failed, 33 skipped`，`PdfCraft opens a scripted-calculation form PDF without error, fills and saves a static field silently without running JS` 失败（`code` 拒收输入、`label` 外观为空）。
+- **改后全过实证**（新产物 `d7022529…`）：
+  - CLI（`logs/m1-after-cli.log`）：`tests/integration/pdfcraft.test.ts` **4/4 通过**（6.7 s），`code`（`"OK-42"`）与 `label`（`"Visible-Label"`）的 `/V` 与 `/AP /N` 外观流均含填入字，`total` 保持 `"30"`。
+  - 双浏览器 e2e（`logs/m1-after-e2e-chromium.log`、`logs/m1-after-e2e-firefox.log`）：Chromium 153 **9/0/33**、Firefox 155 **9/0/33** 全过，含 `/V` + `/AP /N` 外观流核对及首选项隐藏 JavaScript 页核对。
+
+#### M2：消除与主干重复的 winit 补丁
+
+- **改法**：叠入 `win/main` 时丢弃加 `CRAFT_WINIT_PATCH` 的提交 `c4849e65`，删除 `tools/toolchain/rust/patches/pdfcraft-winit-no-kwin-blur.patch` 与 `pdfcraft.env` 中对应两行；`docs/toolchain-rust.md` 照实重写。
+- **验证**：清洁 `CRAFT_ACTION=prepare`（`prepare.log:994`）确认主干 `patch-craft-platform.sh` 按 `Cargo.lock` 的 `winit@0dfcec0e` 自动套用 `winit-0.30-no-kwin-blur-0dfcec0e.patch`（`--fuzz=0`）。仅含 M1+M2 的对照构建 `buildA` 与 `w69` 对比：`crates.txt` 523 行逐行一致（0 差异），预处理后体积仅因 M1 差 `-1,311 B`（`59,329,000` 对 `59,330,311`）。
+- 补丁计数演变：原 18 条 → 去 M2 重复 winit 补丁为 17 条 → 去死代码 `pdfcraft-boa-no-cdylib.patch` 为 16 条 → 新增 M3 `pdfcraft-rsa-sign.patch` 与满载选择框修复 `pdfcraft-rfd-wali.patch`、`pdfcraft-craft-dialogs-wali.patch` 共 3 条 → 最终 **19 条 PdfCraft 专用补丁 + 复用 9 条通用 vendor 补丁 + 自动选用的 `winit-0.30-no-kwin-blur-0dfcec0e.patch`**（全部通过清洁 `--fuzz=0` 验证）。
+
+#### M3：盒内纯 Rust RSA 签名与建密钥（在体积门槛内，保留接入）
+
+- **改法**（`tools/toolchain/rust/patches/pdfcraft-rsa-sign.patch` + 更新 `pdfcraft-craft-pkcs7.patch`）：
+  - 不引入 `aws-lc-rs`、不新增任何外部 crate：复用 `Cargo.lock` 里已有的纯 Rust `rsa = "=0.10.0-rc.18"`（启用 `std` + `hazmat`）与 `getrandom`，在 `craft-pkcs7` 的纯 Rust 分支接通 RSA 2048/3072/4096 密钥生成（`RsaPrivateKey::new` + PKCS#8 DER）、PKCS#8/PKCS#12 载入（`BoxedUint::from_be_slice_vartime` 处理任意字节长如 `e = 65537`）与 PKCS#1 v1.5（SHA-256/384/512）签名。
+- **体积门槛实测**（纯 M3 增项 = `buildB − buildA`，预处理后）：
+  - 原始增量：**`+113,548 B`**（+110.9 KB，**≤ +150 KB 门槛**）；
+  - GNU `gzip -n -9` 增量：**`+48,657 B`**（+47.5 KB，**≤ +50 KB 门槛**）；
+  - GNU `gzip -n -6` 增量：`+48,861 B`；`brotli -q 11` 增量：`+38,397 B`；新增 crate 数：**0**（仍为 523 个）。
+  - 两项均低于门槛，按任务书要求**保留接入**。
+- **改前必败 / 改后全过实证**（`logs/m3-rsa-probe.log` 与 `tests/integration/pdfcraft.test.ts` 第 3 项）：
+  - 改前（`buildA`）：`sign_id_create`（`algorithm: "rsa2048"`）报错退出码 1：`step 1 (sign_id_create): not supported: creating RSA keys in the browser (use a P-256 key)`。
+  - 改后（`buildB` 与最终 `buildC`）：盒内一次跑通 `sign_id_create`（RSA 2048 位，生成 `.p12` 与 `.cer`）→ `doc_open` → `sign_document`（`ETSI.CAdES.detached`）→ 重开已签 PDF → `sign_trust` 信任证书 → `sign_list` 验签返回 `all_valid: true`、`status: "valid"`、`algorithm: "RSA 2048-bit with SHA-256"`、`certificate.key: "RSA 2048-bit"`（`pdfcraft.test.ts` 3.4 秒通过）。
+
+### 2. 复审建议逐项落实
+
+1. **删死代码**：删除 `tools/toolchain/rust/patches/pdfcraft-boa-no-cdylib.patch` 及 `pdfcraft.env` 对应行；删除 `pdfcraft-desktop-services.patch` 中已失效的 `crates/js/src/run.rs` 片段。
+2. **`mkrootfs.mjs` 与 `rootfs.test.ts`**：`NAMED_ONLY` 移去不存在的 `'pdfcraft-cli.wasm'`（照 DeckCraft 只保留 `'pdfcraft.wasm'`），`tests/integration/rootfs.test.ts` 旧包测试循环移除 `pdfcraft`。
+3. **`docs/toolchain-rust.md` 勘误与挪位**：`### PdfCraft` 移至 `### DeckCraft` 之后；`egui` 提交号改为 `f5025284`；`ctl` 参数改写为 `--list`、`--pid`、`--out`（无 `--socket`）；`pdfcraft-renderer.patch` 说明不改 `winit` 的 `wayland-dlopen`、`csd-adwaita-notitle`；“复用 8 条”更正为“复用 9 条”；删除 `boa-no-cdylib` 描述；更新全部体积、补丁、导入与 M1–M3 说明。
+4. **`docs/craft-onebin.md`**：补齐 PdfCraft 条目、16 个 CLI 子命令、`ctl --out`，写明盒内拒绝 TCP `--control`（其余三款办公程序保留 TCP）。
+5. **`docs/desktop.md` `zh-TW` 实测**：在 `LANG=zh_TW.UTF-8` 下启动盒内 PdfCraft（`logs/zh-tw-and-prefs.log`），`ui.state.language` 为 `"auto"`，`ui.inspect` 查 `"File"` 命中 5 处、`"All tools"` 命中 6 处、`"文件"` 命中 0 处，确认为**退回英文界面**（与 WordCraft 同口径），已照实写进 `docs/desktop.md` 第 126 行。
+6. **`tests/e2e/office-chooser.mjs`**：第 102 行注释标明 `otherType` 为可选参数。
+7. **`tests/e2e/steps/99-display-pdfcraft.mjs` 稳定化与满载回退选择框超时根因查修**：
+   - 替换全部固定等待：`create.blank` 改为等待 `ui.state` 出现活动文档、`Ctrl+B` 改为等待活动文档 `dirty === true`；静止检测与 DeckCraft 对齐（连续 1 秒换帧计数不变，最多等 15 秒后再测 3 秒 0 换帧）；点表单字段后等待 `ui.inspect` 返回 `focused === true` 再发键入。
+   - **满载回退选择框超时根因实证**（`logs/repro-chooser-timeout.log`，4 并发 Chromium + 16 核满载压测，改前 11/12 在 `[W3 T2]` 稳定复现 `timed out: the page gone: the program draws its own chooser (last: null)`）：
+     - 带时间戳日志锁定：`09:28:31.080Z` 页面 `detach()` → `<= 09:28:31.228Z` 收到 `Ctrl+O` → `rfd` 第 1 次尝试额外起线程向 Wayland 合成器请求 `zxdg_exporter_v2`（h5box 不宣告该协议），满载下线程启动 + 往返耗去 **~388 ms** 至 `09:28:31.616Z`（`Wayland compositor did not reposne with xdg foreign token`）→ `09:28:31.774Z`（+158 ms）`libdbus` 返回 `org.freedesktop.DBus.Error.ServiceUnknown` → `09:28:31.800Z`（+26 ms）zenity 回退 `unsupported`，整次调用耗 **~572 ms ≥ `craft-dialogs` 的 `TOO_QUICK = 300 ms`**。
+     - `craft-dialogs::native::timed()` 将此次 `ServiceUnknown` 误判为用户按 Esc 取消（`Answer::Cancelled`），跳过第 2 次重试，从未弹出程序内置 `FileChooser`。
+   - **根治修法**（`pdfcraft-rfd-wali.patch` + `pdfcraft-craft-dialogs-wali.patch`）：WALI 上直接跳过无用的 `WaylandWindowIdentifier` 线程/往返（顺带缩减产物 15,097 B / 79 个函数）；`rfd` 新增原子计数 `portal_unavailable_seq()`，在 D-Bus 连接/调用报错（`ServiceUnknown`/无总线）或 `OpenFile` 回复后 300 ms 内立即收到 `Response(2)`（剔除线程启动耗时）时自增；`craft-dialogs::native::retried` 在 WALI 上改按 `portal_unavailable_seq()` 判定门户不可用而非靠墙上总耗时 `TOO_QUICK`。
+   - **改后压测验证**（`logs/after-chooser-stress.log`）：同等 4 并发 Chromium + 16 核满载条件下连跑 12 轮完整 `officeChooser`，**12/12 全部通过（0 超时）**。
+8. **进程/线程/信号类完整导入表**：见下节第 4 项（不再只写“零 `SYS_fork`”）。
+9. **`docs/third-party-programs.md` 资产与许可核查**：对最终 `pdfcraft.wasm` 逐字节核对内嵌资产（Inter Regular/SemiBold、JetBrains Mono Regular、Dancing Script Regular、Ubuntu Light、Noto Emoji、Hack Regular、emoji-icon-font、Foxit 14 字体与 Adobe CMap、Lucide、freehand-highlighter、CGATS001/sRGB ICC、ICU4X 32 个 crate、静态链入 `libdbus 1.14.10` AFL-2.1，以及 0 命中的未编入资产），汇总 `wasm32-wali-linux-musl` 实际 523 个普通 crate 许可（0 个静态链接 GPL/LGPL/AGPL/MPL-2.0 单一许可 crate），并按 `tools/release/check.sh` 将 OFL 计作 copyleft 的口径写明发版随附全文与禁止 `omit upstream`/`omit crates` 的要求（不改 `tools/release/`）。
+10. **`tools/userland.mjs` `ON_DEMAND` 统一**：在 `foot`、`wordcraft`、`gridcraft` 后同时列入 `{ app: 'deckcraft' }` 与 `{ app: 'pdfcraft' }`。理由：`ON_DEMAND` 的桌面应用块原本已登记了 `foot`、`wordcraft`、`gridcraft` 三个 `NAMED_ONLY` 程序，`deckcraft` 与 `pdfcraft` 属同级桌面程序，统一补齐两者可保持 `ON_DEMAND` / `onDemandCommands()` 一致（是否打入默认镜像仍由 `mkrootfs.mjs` 的 `NAMED_ONLY` 控制）。
+
+### 3. 体积实测与对照（`w69` 改前 → `buildA` → `buildB` → 最终 `buildC`）
+
+| 阶段 / 产物 | 原始字节 | GNU `gzip -6` | GNU `gzip -9` | `brotli -11` | 函数 / 导入 | 相对改前 (`w69`) |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| 改前 `w69` `pdfcraft.raw.wasm` | 77,998,674 | — | 25,180,634 | 16,493,331 | 99,059 / 172 | 基线 |
+| 改前 `w69` `pdfcraft.wasm`（预处理） | 59,330,311 | 22,886,546 | 22,801,841 | 15,149,242 | 99,059 / 174 | 基线 |
+| `buildA`（M1+M2 无 RSA，预处理） | 59,329,000 | 22,883,309 | 22,803,245 | 15,154,277 | 99,059 / 174 | -1,311 B |
+| `buildB`（M1+M2+M3 含 RSA，预处理） | 59,442,548 | 22,932,170 | 22,851,902 | 15,192,674 | 99,196 / 174 | +112,237 B（纯 M3: +113,548 B / gz9 +48,657 B） |
+| **最终 `buildC` `pdfcraft.raw.wasm`** | **78,095,139** | 25,335,282 | 25,222,036 | 16,537,239 | 99,117 / 172 | +96,465 B |
+| **最终 `buildC` `pdfcraft.wasm`（预处理）** | **59,427,451** | **22,927,284** | **22,849,663** | **15,189,355** | **99,117 / 174** | **+97,140 B / gz6 +40,738 B / gz9 +47,822 B / br11 +40,113 B** |
+
+注：`buildC` 较 `buildB` 因跳过 `rfd` 的 `WaylandWindowIdentifier` 再缩减 `15,097 B` 与 79 个函数；`prepare-wasm.mjs` 在 83,598 处循环插入信号检查（耗时 15,228 ms），`asyncifyImports: []`；`check-upstream-icons.py` 校验 21 个上游图标文件 0 命中，预期 `pdfcraft-256.png`（6,258 B）命中于偏移 `0x2bd7088`。
+
+### 4. 最终产物全部进程 / 线程 / 信号类 Wasm 导入清单
+
+`pdfcraft.wasm` 全部 `WebAssembly.Module.imports` 共 **174** 项（172 个 `wali.*` + `h5box.signal_word` + `h5box.signal_poll`）。其中进程、线程与信号相关导入全部列出如下（共 19 项）：
+
+- 进程退出：`wali.__proc_exit`、`wali.SYS_exit`、`wali.SYS_exit_group`
+- 进程创建与回收：`wali.SYS_execve`、`wali.SYS_wait4`、`wali.SYS_waitid`、`wali.SYS_h5box_spawn`
+- 线程创建：`wali.__wasm_thread_spawn`
+- 信号发送与 pidfd：`wali.SYS_kill`、`wali.SYS_tkill`、`wali.SYS_pidfd_open`、`wali.SYS_pidfd_send_signal`
+- 进程与会话标识：`wali.SYS_getpid`、`wali.SYS_getppid`、`wali.SYS_gettid`、`wali.SYS_setpgid`、`wali.SYS_getpgid`、`wali.SYS_setsid`、`wali.SYS_getsid`
+- **零 `SYS_fork`、零 `SYS_vfork`、零 `SYS_clone`，不走 Asyncify。**
+
+### 5. 新候选程序包 `~/h5box-toolchain/w10/apps-sc3f-pdf.tgz`
+
+- **底包**：`~/h5box-toolchain/w10/apps-sc3e2-deck.tgz`（177,477,306 字节，145 个文件，sha256 `c06f23d47b11a76368acf3a621ba070065b921aa2459d835aeba11599eef1fe3`）。
+- **打法校验**：`tar -xzpf` 解开底包后以 `tar --sort=name --mtime=@0 -cf - . | gzip -n -6` 原样重打，复现底包 sha256 逐字节一致；放入下表 3 个文件（`0644`）连打两次 `cmp` 逐字节一致；`diff -u apps-sc3e2-deck.files.txt apps-sc3f-pdf.files.txt` 仅多出下表 3 行；文本文件 `.desktop`/`.svg` 0 个 CR；`w10/` 原有包均未修改。
+- **新包信息**：
+  - 路径：`~/h5box-toolchain/w10/apps-sc3f-pdf.tgz`（附 `.sha256`、`.files.txt`）
+  - 字节：**`200,402,575`**（较底包 `+22,925,269 B` / `+12.92%`，共 **148** 个文件）
+  - SHA-256：**`78849d39215868ec3df3b7e531f5297545a227bc26e65942a705476b85079ac3`**
+
+| 新增文件 | 字节 | GNU `gzip -9` | SHA-256 |
+| --- | ---: | ---: | --- |
+| `pdfcraft.wasm` | 59,427,451 | 22,849,663 | `d70225298479be86fcc9d8b1f2d55c9bc2f5a9a683c27b7bc160346781b337e3` |
+| `pdfcraft.desktop` | 447 | 352 | `9d2eec1ea94202d00b21da1f72630f99a77a97b6f7918683fba8a75ec8a4618e` |
+| `pdfcraft.svg` | 1,049 | 470 | `9d6eaaf2bcee34835685ba0f58c25f84efdc60dd23601bbe6c44143f9f890752` |
+
+### 6. 工作站回归验收（`regress.sh`，`--since win/main`，`apps-sc3f-pdf.tgz`）
+
+在叠入主干并提交复审整改的 `task/pdfcraft-2` 头 `15f00689` 上，以 `--plan --json --since win/main` 生成完整受影响计划，通过 `~/h5box-toolchain/w11-regress/regress.sh`（经 `with-lock.mjs` 排队、16 核、`H5BOX_APPS=~/h5box-toolchain/w10/apps-sc3f-pdf.tgz`）实跑完成，总耗时 **723 秒**。
+
+- **结果目录**：`~/h5box-toolchain/w11-regress/results/w76-pdfcraft-2-15f00689-1206-181620`（临时上传文件 `upload/src-w76-pdfcraft-2-15f00689.tar.gz` 与 `upload/w76-pdfcraft-2-plan-15f00689.json` 已于回归完成后删除）
+
+| 道（lane） | passed | failed | skipped | groups skipped | 耗时 | 结论 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `typecheck` | 1 | 0 | 0 | 0 | 1.3 s | **ok** |
+| `unit`（5 jobs） | 109 | 0 | 0 | 0 | 6.4 s | **ok** |
+| `integration`（4 jobs，112 文件） | 1,624 | 0 | 3 | 1 | 475 s | **ok** |
+| `e2e:chromium`（2 shards，Chromium 153.0.8010.12） | 547 | 1 | 3 | 0 | 633 s | 仅已知基线 1 败（见下） |
+| `e2e:firefox`（3 shards，Firefox 155.0） | 487 | 0 | 60 | 0 | 397 s | **ok** |
+| `e2e-noapps:chromium`（Chromium 153.0.8010.12） | 3 | 0 | 27 | 0 | 1.1 s | **ok** |
+
+- **`e2e:chromium` 唯一失败核查**：`99-display-pywebview.mjs: pywebview desktop app end-to-end (cross-site frame mode)`（`Error: frame: window closed: timed out (last=false)` at `99-display-pywebview.mjs:352`），属任务书已写明的已知基线失败，与 PdfCraft 无关。
+- **PdfCraft 端到端多片满载实测**：
+  - Chromium（shard 1/2）：全部 6 步通过（页面 8,065 ms、frame 4,192 ms、脚本表单 6,125 ms、门户与回退选择框 17,034 ms［回退 `detached 600 ms` / `noDesktop 402 ms` / `noBus 363 ms`］、双窗口 `ctl` 页面 4,018 ms / frame 5,393 ms）。
+  - Firefox（shard 2/3）：全部 6 步通过（页面 9,543 ms、frame 4,750 ms、脚本表单 6,414 ms、门户与回退选择框 20,670 ms［回退 `detached 560 ms` / `noDesktop 654 ms` / `noBus 548 ms`］、双窗口 `ctl` 页面 5,185 ms / frame 4,080 ms）。
+  - 同包内的 WordCraft、GridCraft、DeckCraft 全部端到端与集成用例在双浏览器下全部通过。
+
+### 7. 红线核对与留存产物
+
+- **红线核查**：`git diff --name-only win/main..HEAD` 对 `src/kernel/`、`src/runtime/`、`src/shared/`、`src/wasm/`、`tools/release/`、`.github/` 修改数均为 **0**；`task/pdfcraft` 未改动；`w69-pdfcraft/` 仅只读；`w10/` 原有包均未触碰。
+- **工作站留存目录**（`~/h5box-toolchain/w76-pdfcraft-fix/`，源码与中间构建树已清）：
+  - `out/{pdfcraft.wasm,pdfcraft.raw.wasm,pdfcraft.crates.txt,pdfcraft.crates.tree,SHA256SUMS}`（`sha256sum -c SHA256SUMS` 全部 OK）
+  - `logs/`（构建、改前/改后实证、RSA 探针、`zh-TW`、满载压测复现与修复日志）
+  - `repo/`（干净工作树，`task/pdfcraft-2`）
