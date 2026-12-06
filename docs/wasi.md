@@ -263,7 +263,8 @@ WASI 程序比 WALI 的多 4 个内核调用（开三个目录、取当前目录
   （多出的是 uvwasi 式的逐级 `readlink` 1072 次）。Node 宿主上这些调用合计约 0.1 秒，其余时间都在 Go 程序自己算。
 
 **体积**：`process.worker.js` 102,996 → 125,485 字节（+22,489；brotli +7,020），`kernel.worker.js` +162；发布包 2,118,279 → 2,137,247 字节。
-WASI 的实现都在进程 Worker 的脚本里，内核与页面一侧不变。
+WASI 的实现都在进程 Worker 的脚本里，内核与页面一侧不变。复审修正之后 `process.worker.js` 是 120,668 字节（brotli 39,085；加了线程的那版
+125,783、40,204）：WASI 的常量在打包时内联成数字（`src/shared/wasi-types/`），只有 node:wasi 用的分支剔掉了（`H5BOX_UVWASI`）。
 
 **WALI 程序没有变慢**。改前（`d06dd84`）与改后两个内核放在同一个 Node 进程里，同一项负载在两边轮流跑 15 轮取中位数：
 
