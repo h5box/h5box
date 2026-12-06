@@ -176,7 +176,6 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
     resolve: (id, path, _lookup, change) =>
       path.startsWith('/') ? [A.AT_FDCWD, path] : id === LIBC && !change && cwd !== '/' && preopenOf(LIBC) ? either(path) : [id, path],
     target: () => W.SUCCESS,
-    dir: (id) => [id, '.'],
     // What is opened from a directory has none of the rights the directory may not hand on; what fell back to the
     // root, none to change anything (nor what is opened from it).
     add: (fd, opened) => {

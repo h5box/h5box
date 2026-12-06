@@ -158,8 +158,8 @@ export interface WasiTable {
   resolve(id: number, path: string, lookup: number, change: boolean): Place | number;
   /** path_symlink's check of the link's contents (`arg`: it as a path argument, or why it is not one): a WASI errno. */
   target(id: number, target: string, arg: string | number): number;
-  /** fd_readdir: the directory `id` is, as resolve() gives places. */
-  dir(id: number): [number, string];
+  /** uvwasi's fd_readdir: the directory `id` is, as resolve() gives places. */
+  dir?(id: number): [number, string];
   /**
    * The WASI descriptor for one the process just opened, or minus a WASI errno (the caller closes it): by
    * path_open (`wantDir`: only a directory will do), or by sock_accept (no `opened`).
@@ -576,42 +576,65 @@ export function createWasi(host: WasiHost): Wasi {
     if (!inBounds(st, ptr, len) || !inBounds(st, usedPtr, 4)) return W.OVERFLOW;
     const fd = st.fds.fd(id, R.FD_READDIR);
     if (fd < 0) return -fd;
-    // As uvwasi does: open the directory anew, skip `cookie` entries.
-    const dots = !st.fds.uvwasi;
-    const [at, path] = st.fds.dir(id);
-    const dir = n(K.openat, at, path, A.O_RDONLY | A.O_DIRECTORY | A.O_CLOEXEC, 0);
-    if (dir < 0) return werr(dir);
-    const entries: KDirent[] = [];
-    let err = 0;
-    for (;;) {
-      const batch = call(K.getdents, dir, 65536) as unknown as KDirent[] | number;
-      if (typeof batch === 'number') {
-        err = werr(batch);
-        break;
-      }
-      if (batch.length === 0) break;
-      for (const d of batch) if (dots || (d.name !== '.' && d.name !== '..')) entries.push(d);
-    }
-    call(K.close, dir);
-    if (err) return err;
     let used = 0;
-    for (let i = Number(cookie > BigInt(entries.length) ? BigInt(entries.length) : cookie); i < entries.length; i++) {
-      const name = host.encode(entries[i].name);
+    /** Writes an entry (as much of its name as fits); false once there is no room: the buffer is then all used. */
+    const put = (d: KDirent, next: bigint, ino: bigint): boolean => {
       if (used + SIZE.dirent > len) {
         used = len;
-        break;
+        return false;
       }
+      const name = host.encode(d.name);
       const ent = ptr + used;
-      st.dv.setBigUint64(ent, BigInt(i + 1), true);
-      st.dv.setBigUint64(ent + 8, dots ? BigInt(entries[i].ino) : 0n, true);
+      st.dv.setBigUint64(ent, next, true);
+      st.dv.setBigUint64(ent + 8, ino, true);
       st.dv.setUint32(ent + 16, name.length, true);
-      st.dv.setUint8(ent + 20, DIRENT_TYPES[entries[i].type] ?? FT.UNKNOWN);
+      st.dv.setUint8(ent + 20, DIRENT_TYPES[d.type] ?? FT.UNKNOWN);
       st.u8.fill(0, ent + 21, ent + 24);
       used += SIZE.dirent;
       const take = Math.min(name.length, len - used);
       st.u8.set(name.subarray(0, take), ptr + used);
       used += take;
-      if (used === len) break;
+      return used < len;
+    };
+    let err = 0;
+    if (st.fds.uvwasi) {
+      // As uvwasi does: open the directory anew by its path, skip `cookie` entries; no "." and "..", no inode numbers.
+      const [at, path] = st.fds.dir!(id);
+      const dir = n(K.openat, at, path, A.O_RDONLY | A.O_DIRECTORY | A.O_CLOEXEC, 0);
+      if (dir < 0) return werr(dir);
+      const entries: KDirent[] = [];
+      for (;;) {
+        const batch = call(K.getdents, dir, 65536) as unknown as KDirent[] | number;
+        if (typeof batch === 'number') err = werr(batch);
+        if (typeof batch === 'number' || batch.length === 0) break;
+        for (const d of batch) if (d.name !== '.' && d.name !== '..') entries.push(d);
+      }
+      call(K.close, dir);
+      if (err) return err;
+      for (let i = Number(cookie > BigInt(entries.length) ? BigInt(entries.length) : cookie); i < entries.length && put(entries[i], BigInt(i + 1), 0n); i++);
+    } else {
+      // The program's own descriptor, from the position the cookie is (an entry's d_off): what is removed meanwhile
+      // moves nothing. A directory opened only as a path (a preopened one the process may not read) is read anew.
+      let dir = fd;
+      const from = Number(cookie > 0x7fffffffn ? 0x7fffffffn : cookie);
+      let r = n(K.lseek, dir, from, A.SEEK_SET);
+      if (r === -E.BADF) {
+        dir = n(K.openat, fd, '.', A.O_RDONLY | A.O_DIRECTORY | A.O_CLOEXEC, 0);
+        if (dir < 0) return werr(dir);
+        r = n(K.lseek, dir, from, A.SEEK_SET);
+      }
+      for (;;) {
+        if (r < 0) {
+          err = werr(r);
+          break;
+        }
+        // About as many entries as fit (a record takes about what a WASI entry does), and never too few for one.
+        const batch = call(K.getdents, dir, Math.max(len - used, 512)) as unknown as KDirent[] | number;
+        if (typeof batch === 'number') r = batch;
+        else if (batch.length === 0 || !batch.every((d) => put(d, BigInt(d.off), BigInt(d.ino)))) break;
+      }
+      if (dir !== fd) call(K.close, dir);
+      if (err) return err;
     }
     st.dv.setUint32(usedPtr, used, true);
     return W.SUCCESS;

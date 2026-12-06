@@ -45,7 +45,7 @@ execve / posix_spawn ─► loader.ts：导入里有 wasi_snapshot_preview1（�
 
 | | `node:wasi`（照 uvwasi） | 内核直接运行 |
 | --- | --- | --- |
-| `fd_readdir` | 不列 `.` 与 `..`，`d_ino` 为 0 | 列出，带 inode 号（同 Linux 的 `readdir`） |
+| `fd_readdir` | 按路径重开目录、整个列一遍再跳过 cookie 项；不列 `.` 与 `..`，`d_ino` 为 0 | 用程序自己的描述符：`lseek` 到 cookie（内核的 `d_off`）再 `getdents`，边读边删不漏项；列出 `.` 与 `..`，带 inode 号（同 Linux 的 `readdir`） |
 | 设时间 | 截到整秒，先读时钟与旧时间 | 毫秒的小数照给，`UTIME_NOW`、`UTIME_OMIT` 交内核 |
 | 符号链接 | 自己逐级 `readlink`，限制在预打开目录内 | 内核跟随；不跟随时带 `O_NOFOLLOW`、`AT_SYMLINK_NOFOLLOW` |
 | `fd_fdstat_get` 的 flags | `F_GETFL` 的原值 | 换成 WASI 的 fdflags |
@@ -278,7 +278,6 @@ WASI 的实现都在进程 Worker 的脚本里，内核与页面一侧不变。
 - `wasi_unstable` 不支持（三处布局不同：`fd_seek` 的 whence、filestat 的 nlink 宽度、时钟订阅多一个字段）；reactor 不能当程序跑。
 - 同时导入 `wali` 与 WASI 的模块照旧按 WALI 跑，WASI 的导入是 `ENOSYS` 的桩（[go-threads.md](go-threads.md) 路线 A 要的混合导入没做）。
 - wasi-libc 程序的当前目录靠上面的规则近似，界限见那张表（改动不回落到根）；`chdir` 不改内核里的当前目录。
-- `fd_readdir` 每次调用重新列整个目录、跳过 cookie 之前的项（照 uvwasi）；很大的目录分多次读时是平方的代价。
 - 没有只读文件的租约，读小文件多的程序每次读都进内核。
 - ^Z 停不住一直在算的 WASI 程序（见“其余”）。
 - 时间戳的分辨率（约 244 ns）是内核的，不只是 WASI 的。

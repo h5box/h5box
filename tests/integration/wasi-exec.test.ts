@@ -266,6 +266,40 @@ describe('WASI programs run by the kernel', () => {
     assert.equal(at, bytes.length, 'the second listing used all 40 bytes');
   });
 
+  it('lists a directory to the end while it removes what it has listed: none is skipped', async () => {
+    // Reads /work/many into 256 bytes at a time from the cookie of the last whole entry, removing each entry as it
+    // comes, as Rust's remove_dir_all does; prints how many it removed.
+    t.kernel.mkdirp('/work/many');
+    for (let i = 0; i < 100; i++) t.kernel.writeFile(`/work/many/f${String(i).padStart(3, '0')}`, '');
+    const [USED, LIST] = [BUF, BUF + 64];
+    install(
+      'drain.wasm',
+      wasi(
+        (h) => `(local $fd i32) (local $p i32) (local $end i32) (local $len i32) (local $count i32) (local $cookie i64)
+        (call $ok ${open(h, 3, 'many', 2, R.FD_READDIR | R.PATH_UNLINK_FILE)})
+        (local.set $fd (i32.load (i32.const 16)))
+        (loop $read
+          (call $ok (call $fd_readdir (local.get $fd) (i32.const ${LIST}) (i32.const 256) (local.get $cookie) (i32.const ${USED})))
+          (local.set $p (i32.const ${LIST}))
+          (local.set $end (i32.add (i32.const ${LIST}) (i32.load (i32.const ${USED}))))
+          (block $parsed (loop $entry
+            (br_if $parsed (i32.gt_u (i32.add (local.get $p) (i32.const 24)) (local.get $end)))
+            (local.set $len (i32.load (i32.add (local.get $p) (i32.const 16))))
+            (br_if $parsed (i32.gt_u (i32.add (i32.add (local.get $p) (i32.const 24)) (local.get $len)) (local.get $end)))
+            (if (i32.eqz (call $path_unlink_file (local.get $fd) (i32.add (local.get $p) (i32.const 24)) (local.get $len)))
+              (then (local.set $count (i32.add (local.get $count) (i32.const 1)))))
+            (local.set $cookie (i64.load (local.get $p)))
+            (local.set $p (i32.add (i32.add (local.get $p) (i32.const 24)) (local.get $len)))
+            (br $entry)))
+          (br_if $read (i32.eq (i32.load (i32.const ${USED})) (i32.const 256))))
+        (call $num (local.get $count))`,
+      ),
+    );
+    const r = await t.exec(['/bin/drain.wasm'], { cwd: '/work' });
+    assert.deepEqual([r.stdout, r.code], ['100\n', 0], r.stderr);
+    assert.match((await sh('ls /work/many | wc -l')).stdout, /^\s*0\n$/);
+  });
+
   it('poll_oneoff waits for a clock, for input, for either', async () => {
     // Sleeps 50 ms: the number of events, whose it is, its type, the errno in it, and the ms it took.
     install(
