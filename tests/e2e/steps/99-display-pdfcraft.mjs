@@ -461,7 +461,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
             await waitFor(ownChooserCount, (n) => n === 0, `${label}: own chooser closes`, 15000, 100);
           };
 
-          // 1. Response(1) = user cancel (immediate, <50 ms): neither Open nor Save As opens the builtin chooser; app stays normal.
+          // 1. Response(1) = user cancel (immediate, <50 ms): neither Open nor Save As opens the builtin chooser or asks the portal again;
+          // app stays normal.
           await p.evaluate(() => {
             window.portalAsks = [];
             window.stopPortalAsk = window.box.display.onFileAsk((a) => {
@@ -475,8 +476,15 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
             assert.equal(r.exitCode, 0, `${label}: ${JSON.stringify(r)}`);
             await waitFor(() => p.evaluate(() => window.portalAsks.length), (n) => n > beforeCount, `${label}: handler received ask`, 15000, 100);
             assert.equal(await p.evaluate(() => window.portalAsks.at(-1)), expectedAsk, label);
-            await p.waitForTimeout(600);
-            assert.equal(await ownChooserCount(), 0, `${label}: must not open builtin chooser`);
+            // Falling back took 424–951 ms in the full regression; watch for 3 s so a slow one under load is still caught.
+            const since = performance.now();
+            await waitFor(async () => {
+              const done = performance.now() - since >= 3000;
+              assert.equal(await ownChooserCount(), 0, `${label}: must not open builtin chooser`);
+              return done;
+            }, Boolean, `${label}: no builtin chooser for 3 s`, 15000, 150);
+            // Save As taking 1 for a retry would ask the portal a second time.
+            assert.equal(await p.evaluate(() => window.portalAsks.length), beforeCount + 1, `${label}: must not ask the portal again`);
             const st = await runCtl(p, ['--pid', String(w.pid), 'ui.state']);
             assert.equal(st.exitCode, 0, `${label}: app unresponsive after cancel`);
             assert.equal(JSON.parse(st.stdout).result.dialog, null, `${label}: unexpected dialog after cancel`);
