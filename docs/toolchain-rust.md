@@ -637,7 +637,7 @@ node tools/prepare-wasm.mjs out/pdfcraft/pdfcraft.wasm out/pdfcraft/prepared/pdf
 - **`pdfcraft-desktop-services.patch`**：WALI 上关闭 `craft-update`、联网检查更新、外链打开、打印与 `xdg-open`；保留 `rfd` + `zbus` 经 portal 的文件选择框与 `arboard` 剪贴板。`CRAFT_SKIP_BROWSER_CFG` 保持 `crates/sign` 走纯 Rust RustCrypto（不选 `aws-lc-rs`）及 `updates.rs` 走禁用分支。
 - **`pdfcraft-fonts-h5box.patch`**：`CRAFT_FONTCONFIG=0`，直接从 `/usr/share/fonts/noto-sans-sc` 与 `/usr/share/fonts/office` 发现字体；无内嵌字体的中文 CID PDF 可直接用 `NotoSansSC-Regular.otf` 渲染与导出 PNG。
 - **`pdfcraft-no-ocr.patch`**：默认关闭文字识别（`ocrs`/`rten` 及 `pdfcraft-ocr-worker`），移除 OCR 依赖，避免联网下载模型与体积开销（约省 1.76 MB 预处理体积）。
-- **`pdfcraft-no-boa.patch`**：12-06 定默认关闭表单脚本（`crates/js` 的 `boa_engine` 改为可选特性 `boa`，默认关，静态 AcroForm 查看、填写与保存照常，预处理体积再省 3.29 MB、gzip 省 0.98 MB）。
+- **`pdfcraft-no-boa.patch`**：表单只能静态填写，自动计算与校验不做（12-06 用户定）；`crates/js` 的 `boa_engine` 改为默认关闭的可选特性 `boa`（无默认开启开关），链接产物零 `boa_*` crate（`pdfcraft_js` 仅剩 3,960 B 无依赖占位类型）。打开含 `/OpenAction` 与 `/AA /C` 计算脚本的 PDF 不崩溃、不弹窗报错，脚本静默不执行，静态字段照常填写、保存并可被其他阅读器（独立 ISO 32000 解析器与 Firefox 内置 PDF.js）正常打开读回。
 - **`pdfcraft-brand.patch`**：界面与窗口标题中英文统一叫 `PDF`，去上游商标、Discord 与外链，重写“关于”并内置纯文本开源许可；窗口图标由 `CRAFT_STAGE_FILES` 换为自绘 `tools/toolchain/desktop/pdfcraft-256.png`（由 `pdfcraft.svg` 经 `resvg` 渲染），桌面条目 `tools/toolchain/desktop/pdfcraft.desktop` 带 `MimeType=application/pdf;` 且 `Exec=pdfcraft %F`（不设环境变量）。
 - **`pdfcraft-one-program.patch`**：合入 `pdfcraft-cli` 与每进程 Unix 套接字控制口 + `ctl` 子命令（`--list`、`--pid`、`--socket`）；WALI 上拒绝 TCP `--control` 并提示改用 `pdfcraft ctl`。
 - **`pdfcraft-box-frame.patch`**：WALI 上 `requires_native_frame` 恒返回 `true`，无论从桌面条目还是命令行启动都由盒子画窗框，避免 `app.ron` 关掉系统标题栏。
@@ -648,10 +648,11 @@ node tools/prepare-wasm.mjs out/pdfcraft/pdfcraft.wasm out/pdfcraft/prepared/pdf
 
 | 产物 | 字节 | gzip -9 | brotli -11 | 函数 / 导入 |
 | --- | ---: | ---: | ---: | --- |
-| 链接产物 `pdfcraft.raw.wasm` | 77,998,674（78.00 MB） | 25,180,634（25.18 MB） | 16,493,331（16.49 MB） | 99,059 / 172 |
-| 预处理后 `pdfcraft.wasm` | 59,330,311（59.33 MB） | 22,801,841（22.80 MB） | 15,149,242（15.15 MB） | 99,059 / 173 |
+| 带表单脚本对照（链接 / 预处理） | 82,331,465 / 62,620,452 | 26,291,944 / 23,779,430 | 17,231,022 / 15,824,981 | 105,582 / 172→173（379 crate） |
+| **当前默认无表单脚本** `pdfcraft.raw.wasm` | 77,998,674（78.00 MB） | 25,180,634（25.18 MB） | 16,493,331（16.49 MB） | 99,059 / 172（353 crate） |
+| **当前默认无表单脚本** `pdfcraft.wasm` | **59,330,311（59.33 MB）** | **22,801,841（22.80 MB）** | **15,149,242（15.15 MB）** | **99,059 / 173** |
 
-链接产物前十大 crate（代码体字节）：`craft_ui_contract` 12.35 MB、`core` 5.33 MB、`pdfcraft_ui_egui` 2.09 MB、`craft_image_codecs` 2.00 MB、`fearless_simd` 1.28 MB、`pdfcraft_automation` 1.26 MB、`alloc` 1.24 MB、`vello_cpu` 1.06 MB、`pdfcraft_engine` 0.70 MB、`hashbrown` 0.69 MB。大块对照实测（预处理后）：关 OCR 省 1,759,497 B（gzip -9 省 551,407 B，brotli -11 省 370,674 B）；再关表单脚本（`boa_engine`）再省 3,290,141 B（gzip -9 省 977,589 B，brotli -11 省 675,739 B）。
+链接产物前十大 crate（代码体字节）：`craft_ui_contract` 12.35 MB、`core` 5.33 MB、`pdfcraft_ui_egui` 2.09 MB、`craft_image_codecs` 2.00 MB、`fearless_simd` 1.28 MB、`pdfcraft_automation` 1.26 MB、`alloc` 1.24 MB、`vello_cpu` 1.06 MB、`pdfcraft_engine` 0.70 MB、`hashbrown` 0.69 MB。大块对照实测（预处理后）：关 OCR 省 1,759,497 B（gzip -9 省 551,407 B，brotli -11 省 370,674 B）；关表单脚本（`boa_engine` 一族 6 个 crate 1.85 MB 及 `pdfcraft_js` 277 KB → 3.96 KB 占位）再省 3,290,141 B（gzip -9 省 977,589 B，brotli -11 省 675,739 B）。
 
 盒内桌面实测（`demo/desktop.h5img`，`lang: 'zh-CN'`，无头 Chromium 153 与 Firefox 155）：
 
