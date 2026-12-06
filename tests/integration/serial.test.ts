@@ -967,6 +967,23 @@ describe('serial ports: reading and writing', () => {
 });
 
 describe('serial ports: unplugged and plugged in', () => {
+  it('leaves the other ports\' ids in /sys when one goes (rfcomm0 and ttyUSB0 have the same minor)', async () => {
+    const r = rig();
+    try {
+      r.fake.grant(CH340);
+      const bt = r.fake.grant({ bluetoothServiceClassId: '00001101-0000-1000-8000-00805f9b34fb' });
+      assert.deepEqual((await r.ports()).map((p) => p.path), ['/dev/ttyUSB0', '/dev/rfcomm0']);
+      const vendor = '/sys/class/tty/ttyUSB0/device/../../idVendor';
+      assert.equal(str(await r.kernel.readFile(vendor)), '1a86\n');
+      bt.unplug();
+      await until(() => !r.exists('/dev/rfcomm0'), 'rfcomm0 to go');
+      assert.equal(str(await r.kernel.readFile(vendor)), '1a86\n');
+      assert.doesNotMatch(r.dmesg(), /USB disconnect/);
+    } finally {
+      r.stop();
+    }
+  });
+
   it('keeps a port whose line has errors, however many come one after the other', async () => {
     const r = rig();
     try {

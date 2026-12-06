@@ -766,25 +766,29 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
     for (const child of [...(node as MemDir).entries.keys()]) remove(node as MemDir, child);
     dir.rmdir(name);
   }
-  /** Where a USB device of the box is on its one bus, by the number of its port. */
-  const usbPath = (line: Line): string => `1-${(line.rdev & 0xff) + 1}`;
+  /**
+   * Where a USB device of the box is on its one bus, by the number of its port; null for a port that is not one (no
+   * USB ids): an rfcomm<n> has the minor of a ttyUSB<n>.
+   */
+  const usbPath = ({ id, rdev }: Line): string | null =>
+    id.usbVendorId === undefined || id.usbProductId === undefined ? null : `1-${(rdev & 0xff) + 1}`;
   function sysAdd(line: Line): void {
     const root = sysfs();
-    const { usbVendorId, usbProductId } = line.id;
-    if (!root || usbVendorId === undefined || usbProductId === undefined) return;
     const usb = usbPath(line);
+    if (!root || !usb) return;
     const device = into(root, `devices/usb1/${usb}`);
-    text(device, 'idVendor', hex4(usbVendorId));
-    text(device, 'idProduct', hex4(usbProductId));
+    text(device, 'idVendor', hex4(line.id.usbVendorId!));
+    text(device, 'idProduct', hex4(line.id.usbProductId!));
     text(device, 'bNumInterfaces', ' 1');
     into(root, 'bus/usb-serial');
     into(device, `${usb}:1.0/${line.name}`).symlink('subsystem', '../../../../../bus/usb-serial', k.hostCred);
     into(root, `class/tty/${line.name}`).symlink('device', `../../../devices/usb1/${usb}/${usb}:1.0/${line.name}`, k.hostCred);
   }
   function sysRemove(line: Line): void {
-    if (!sys) return;
+    const usb = usbPath(line);
+    if (!sys || !usb) return;
     remove(into(sys, 'class/tty'), line.name);
-    remove(into(sys, 'devices/usb1'), usbPath(line));
+    remove(into(sys, 'devices/usb1'), usb);
   }
 
   function attach(sp: HostPort): void {
@@ -808,10 +812,11 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
     } catch {
       // Its ids are then not in /sys.
     }
+    const usb = usbPath(line);
     if (bluetooth) log(`rfcomm: Bluetooth serial port (service ${id.bluetoothServiceClassId}) now attached to ${name}`);
-    else if (id.usbVendorId !== undefined) {
-      log(`usb ${usbPath(line)}: New USB device found, idVendor=${hex4(id.usbVendorId)}, idProduct=${hex4(id.usbProductId ?? 0)}`);
-      log(`usb ${usbPath(line)}: webserial converter now attached to ${name}`);
+    else if (usb) {
+      log(`usb ${usb}: New USB device found, idVendor=${hex4(id.usbVendorId!)}, idProduct=${hex4(id.usbProductId!)}`);
+      log(`usb ${usb}: webserial converter now attached to ${name}`);
     } else log(`webserial: serial port now attached to ${name}`);
     changed();
   }
@@ -833,7 +838,8 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
     } catch {
       // Nothing of it was there.
     }
-    if (line.id.usbVendorId !== undefined) log(`usb ${usbPath(line)}: USB disconnect`);
+    const usb = usbPath(line);
+    if (usb) log(`usb ${usb}: USB disconnect`);
     log(`webserial ${line.name}: converter now disconnected from ${line.name}`);
     line.hangup();
     if (!line.tty.openFiles) freed(line);
