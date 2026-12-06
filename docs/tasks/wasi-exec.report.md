@@ -1131,3 +1131,167 @@ $ node --test --test-concurrency=1 --test-name-pattern='current directory opened
 - 线程一节：数字表下加工作站上 wasi-sdk 25 的 pthread 矩阵乘一句；“内存”一条写上 WebKit 上不给 WASI 程序留 256 MiB 与工作站的验证
   （此前文档里只在提问 4 里有）。提问 4 加“后续”：不恢复预留。go-wasm.md 开头“B 节的基准还没有按直接运行重量”改成重量过、见 wasi.md。
 - 顺带：wasi.md“限制与以后”那句界限也改成“从根算的改动”（`abd46f1`），与路径表一致。
+
+### 9. 复核三（主会话 06:42 的复核）
+
+提交：`1cffb7f`（必改 1）、`2894788`（必改 2）、`0d96cc3`（建议 4）、`5ff8f38`（建议 3）、`da7257b`（建议 3 的文档）、`04d0081`（readv 更狠的测试），
+加这一节。改前的树：内存那几件对 `91c5c6f`，必改 2 对 `16311ef`（`76cf9b2` 之前），建议 3 对 `5ff8f38` 之前，readv 对 `50204f5`（`33c7f15` 之前）。
+`H5Box.run` 早期输出丢失照来信归主会话，没动。
+
+**必改 1：WASI 映像一律按声明的大小给（`1cffb7f`）。**
+
+- `kernel.ts` 的 `allocMemory`：WASI 映像不论封不封顶都走 `'exact'`；不设上限（剩下的额度不小于最大值）时最大值照旧取程序自己的。
+  长过的不回池（`release` 比交出时的大小），没长过的照常回池。
+- 只改这一处不行：WALI 程序（`'small'` 挑最小、要擦的最少的）与 fork 的副本（挑擦得最少的）先拿走 WASI 程序还回的 3 页内存并长大，
+  与 WALI 同最大值（32768 页）的 WASI 程序就每次新建。所以 `mempool.ts` 的 `take` 在排序键里加一项：`'exact'` 以外的取法把 `'exact'`
+  交出过的内存排在同最大值的其余内存之后。这比来信字面多改了一处，同一个根因（WASI 程序要声明大小的内存）的一部分；单元测试钉住。
+- 混跑复用率（仓库外 `exactmix.mts`、`exactsh.mts`；不设上限；每轮依次起 WALI `/bin/true` 与最大值 32768、1024、8192 页的 WASI hello，
+  50 轮、不计头 3 轮；shell 循环是 `busybox ash -c 'i=0; while …; do …; done'` 60 次）。三棵树：改前 `91c5c6f`、只改 `allocMemory`
+  （`HEAD` 上把 `kept` 置 0 的工作树）、改后 `HEAD`：
+
+  ```
+  $ for tree in 改前 只改allocMemory 改后; do node exactmix.mts $tree 0 50; node exactmix.mts $tree 50 50; node exactsh.mts $tree 60; done
+  （每行：WALI true / WASI 32768 / WASI 1024 / WASI 8192 的复用率）
+  改前          间隔 0 ms：100% / 100% / 100% / 100%   间隔 50 ms：100% / 100% / 100% / 100%   Worker 新起 3、结束 0
+  只改 alloc    间隔 0 ms：100% /   6% / 100% / 100%   间隔 50 ms：100% /   0% / 100% / 100%   Worker 新起 9–11、结束 6–8
+  改后          间隔 0 ms：100% / 100% / 100% / 100%   间隔 50 ms：100% / 100% / 100% / 100%   Worker 新起 3、结束 0
+  shell 循环（h32768 单独 / 与 h1024 交替 / 与 true 交替）：改前 100% / 100% / 100%，只改 alloc 54% / 75% / 75%，改后 100% / 100% / 100%
+  ```
+
+  只改 `allocMemory` 的 32768 那列先前另跑一次是 74%（间隔 0 ms），这一列随时序变。原始输出在仓库外 `r4/mix-final.log`。
+- 再加一个先长 16 页的（最大值 32768）：改后它每次拿上一轮 hello 32768 还回的那块并长大、不回池，hello 32768 就每轮新建（47/47），
+  其余 100%；Worker 新起 9–11、结束 6–8。改前全 100%，但长大的那块一直留着、一路长（`pinnedMiB` 51）。
+- 超出池的容量（池留 8 块）：3 个 WALI（`/bin/true`、`busybox true`、`busybox ash -c /bin/true`）与最大值 512–32768 的 7 个 WASI hello
+  轮流：改前全 100%；改后 WALI 100%、WASI 86%（每轮新建 1 块：要 9 块，池留 8 块）。
+- 连起 300 次（`exact300.mts`，不设上限）：
+
+  | 程序 | 改前 `91c5c6f` | 改后 |
+  |---|---|---|
+  | hello | 0.52 ms，3 页，新建 1 | 0.49 ms，3 页，新建 1 |
+  | 先长 16 页 | 6.79 ms，19–1027 页，新建 5，Worker 4/3 | 0.82 ms，19 页，新建 300，Worker 33/32 |
+  | 先长 256 页 | 12.78 ms，259–1027 页，新建 75，Worker 46/45 | 1.14 ms，259 页，新建 300，Worker 37/36 |
+  | WALI true | 1.37 ms，新建 1 | 1.35 ms，新建 1 |
+
+  长过内存的程序每次新建一块（照设计），Worker 跟着新起、结束（持有要丢的内存的 Worker 不回池）；时间反而短：不再在长大的旧内存上整块擦。
+- 测试：`wasi-exec.test.ts` 的 `starts a program that grew its memory the last time with the size it declares, without a limit too`：
+  不设上限连跑两次先长 16 页的程序，两次都从声明的 3 页起，hello 接着 20 次全复用。改前第二次 19 页：
+
+  ```
+  （91c5c6f 的树上）
+  +     '19\n'
+  -     '3\n'
+  # tests 1  # pass 0  # fail 1
+  ```
+
+  `tests/unit/mempool.test.ts` 加 `gives a memory an exact image handed back to another image or a fork only when nothing else fits`
+  （改前的 `take` 上败在 `though larger, and as wiped`），原有一条最后两行照新顺序改（另一种映像先拿不是 exact 还回的）。
+  `tests/integration/reuse.test.ts` 那条“WASI 程序拿到预留过的大内存”的测试按新设计改：WASI 程序拿不到预留的大内存了，改为拿声明的
+  3 页、按整块写过还回，接着的 reuse check 照样过；改前它拿到 2314 页（`expected 3, actual 2314`）。没有删测试、没有放宽断言。
+- `docs/limits.md` 照改：封不封顶，给的内存都正好是声明的初始大小；删去“可能是前一个进程长大的那块…定为接受”。
+
+**必改 2：51-wasi 第 3 步守住回退（`2894788`）。** 加 `workers.ended === 0 && workers.made <= 5`（没加内存池统计的接口）。Chromium 158（云端）：
+
+```
+HEAD 三次：  1.64 / 0.97 / 0.89 ms a program; workers made 3, ended 0            6 passed, 0 failed
+16311ef 两次：workers made 24, ended 21 / made 26, ended 23  AssertionError       5 passed, 1 failed
+```
+
+**建议 3：`cur` 取进程的当前目录（`5ff8f38`、文档 `da7257b`）。** `within()` 比较的 `cur` 原是 `lstat(5, '.')`，每线程头一回用到时才取、之后不变：
+另一线程先 `fd_renumber(4,5)` 把根放到 5 号，`cur` 就成了根，回落打开的目录被当成在当前目录里、带上改动权限。改成 `lstat(AT_FDCWD, '.')`
+（WASI 程序改不了 cwd）。新测 `a directory opened from the root is read-only though another thread puts the root at 5 meanwhile`：
+主线程从 5 号打开 `far`（回落到根，内核的 `openat` 被拦住，等另一线程 `fd_renumber(4,5)` 完再返回），再经它删 `a`：
+
+```
+（改前）+ '0\n'  - '76\n'   + ''  - 'keep'       # tests 1  # pass 0  # fail 1
+（改后）# tests 1  # pass 1  # fail 0；wasi-exec 49 条全过
+```
+
+体积 2,137,921 → 2,137,932 字节（+11）。wasi.md 那段里“5 号（当前目录）”“5 号本身”改成进程的当前目录。
+
+**建议 4：51-wasi 加“先长 16 页”的一步（`0d96cc3`）。** 有上限（1 GiB）与不设上限的 box 各连起 200 个先长 16 页再打印的 WASI 程序，不许有失败；
+起 200 个的循环抽成 `starts()`，第 3 步照用。Chromium 158（云端）：
+
+```
+HEAD（0d96cc3 时）两次：{"memoryBytes":1073741824} 2.86 / 3.10 ms，Worker 新起 23 / 25、结束 20 / 22；{} 2.85 / 2.87 ms，新起 27 / 24、结束 24 / 21   7 passed
+最后的 HEAD 一次：     {"memoryBytes":1073741824} 2.99 ms，新起 26、结束 23；{} 2.82 ms，新起 27、结束 24                                      7 passed, 0 failed
+91c5c6f 两次：         {"memoryBytes":1073741824} 2.78 / 2.56 ms，新起 27 / 27、结束 24 / 24；{} 8.37 / 11.08 ms，新起 3、结束 0          7 passed
+```
+
+改前也过（不设上限时在长大的旧内存上接着长、每次整块擦，所以慢）。Firefox、WebKit 这里没有，要在工作站跑（见下）。
+
+**建议 5：逐级 `fstatat` 的代价（照复核的数记）。** 回落打开目录时 `within()` 逐级往上各一次 `fstatat`：复核实测在当前目录之内的是 d+2 次、以外的
+d+3 次（d 是到当前目录或到根的级数），3–6 级的目录比原来多 3–7 次，约 5 µs 一次；只在回落打开目录时付，合并前不优化。
+
+**复核的判断（照来信记）：**
+
+- ① 51-wasi 第 3 步原来抓不到这次的回退，见必改 2。
+- ② 有上限的 box 里长过的内存不回池，可以接受（与原来的 `'once'` 一样）。
+- ③ 不复现：独立进程轮换 8 轮，1 GiB 与不设上限每轮差 +0.01–0.03 ms，进程间自然差约 ±0.15 ms，0.48 对 0.39 是噪声。`memoryBytes` 会把进程
+  Worker 的老生代上限从 2048 降到 1024 MiB（`node/index.ts:78`），改回去结果一样，不是它。
+- ⑤ Node 上的模拟与 WebKit 走同一条路（只差 `threadReserveBytes`），不用另加浏览器步骤。
+- readv：逐项核过正确（短读、`EAGAIN`、读了一部分后的 `EINTR`、缓冲区边界、`preadv2`、租约那一支）。
+
+**readv 更狠的测试（`04d0081`，只加测试）。** `syscalls.test.ts` 的 `readv puts each byte in its place across five buffers, chunk boundaries inside them,
+and stops where read would`：缓冲区 1、MAX−2、3、7 字节与余下的（MAX 是 `MAX_IO_BYTES`，共 3·MAX+12345 字节），各隔一字节、须保持 0，
+第一块的边界落在第三个、另两块落在第五个；文件第 i 字节是 `i*0x9E3779B1` 的高 8 位，逐字节核。stdin 上 `readv`（1）、`lseek` 回头后
+`preadv2(-1)`（2）、程序自己打开的（租约）`readv`（4）都读满且在位；空的非阻塞管道 `EAGAIN`（8）；阻塞管道里正好一块得一块（16），
+一块加 100 字节得全部（32）；另一个程序在内核第 2 次 `read` 被截成 `EINTR` 时 `readv` 得第一块、在位、余下仍是 0。
+
+```
+（50204f5，33c7f15 之前）  expected: 63  actual: 28        # tests 2  # pass 0  # fail 2（连原有那条）
+（HEAD）连跑 3 次 # pass 1 # fail 0；syscalls 36 条：# tests 36  # pass 36  # fail 0
+```
+
+28 = 4 + 8 + 16：改前 stdin 的 `readv`、`preadv2(-1)`、一块加 100 字节三项不过，与 `33c7f15` 修的一致。`EINTR` 那段改前走不到（先断言了退出码），
+改前 `readv` 本来就只读一块。
+
+**性能。** 这个容器里没有 `with-lock.mjs`，用 `uptime` 看机器空闲再量（开跑前 1 分钟负载 0.3–0.8）。动到的是进程起停（`allocMemory` 多一次比较，
+`take` 每个池里的项多一次 `WeakMap.has`）。
+
+- 照 README 的量法，改前 `91c5c6f`、改后两棵树轮流各跑 5 次（每次一个新 Node 进程，`exact300.mts`，`/bin/true` 300 次、shell 循环 40 次），
+  中位数，两回：
+
+  | | 第一回（必改 1 改完时） | 第二回（`5ff8f38` 时） |
+  |---|---|---|
+  | WALI `/bin/true` | 1.20 → 1.40 ms | 1.23 → 1.35 ms |
+  | shell 循环 | 49.88 → 55.12 ms | 57.31 → 55.52 ms |
+  | WASI hello | 0.59 → 0.56 ms | — |
+  | 先长 16 页 | 8.43 → 1.19 ms | — |
+
+  `/bin/true` 两回都是改后的中位数大，但同一棵树 5 次之间就差 0.94–1.62 ms（每次是新进程），改动只多几十 ns。所以又用同一进程里两个内核
+  逐次交替的量法（`hostab3.mts`，即第 8 小节的 `hostab2.mts` 加了可换程序；热身 300 对，40 块 × 100 对，10% 截尾均值，整块重抽样）：
+
+  ```
+  /bin/true，换成“改后对改前”（正数是改后慢），四种组合（谁当 A、谁先启动），共 6 次：
+  0.01 0.14 0.24 1.31 -0.84 0.95  均值 0.30%  95% [-0.49 .. 1.09]
+  shell 循环 5 次一起（30 块 × 20 对）：-0.34% [-1.52 .. 0.91]，-1.21% [-2.34 .. 0.21]
+  WASI hello：+1.00% [-0.63 .. 2.52]，-2.59% [-4.68 .. -0.46]
+  ```
+
+  区间都含 0 或改后快，判为不慢。5 次独立进程的中位数差是进程间的抖动；两种量法都记在这里，原始输出在仓库外 `r4/alt5.log`、`r4/alt5b.log`、
+  `r4/hostab3.log`、`r4/hostab3b.log`。
+- 体积（`npm run build && node scripts/pack-dist.mjs`）：`91c5c6f` 2,137,971 → `1cffb7f` 2,137,921（−50）→ `5ff8f38` 2,137,932（+11）；其余提交只动测试与文档。
+
+**验收（最后的 HEAD）：**
+
+```
+$ npm run typecheck
+（退出 0）
+$ npm run test:unit
+# tests 1373  # pass 1372  # fail 0  # skipped 1（input() over a web window has a result of its own，原来就跳过）
+$ node --test tests/integration/wasi-exec.test.ts
+# tests 49  # pass 49  # fail 0
+$ node --test tests/integration/syscalls.test.ts
+# tests 36  # pass 36  # fail 0
+$ node scripts/build.mjs && STEP_FILES=51-wasi.mjs node tests/e2e/run.mjs
+chromium 158.0.8127.88: 7 passed, 0 failed, 33 skipped
+```
+
+**要主会话在工作站上做的：**
+
+1. 51-wasi 在 Chromium、Firefox、WebKit 上各跑一次（`STEP_FILES=51-wasi.mjs`），尤其新加的“先长 16 页”那步：每个程序新建一块内存，
+   页面要等垃圾回收才放掉旧的；哪个浏览器在那步得 `ENOMEM` 或别的失败，就说明必改 1 的“长过的不回池、每次新建”在那里要再看。
+   日志行里的 `ms a program` 与 Worker 新起、结束数请一并记下。
+2. 想再核起停：`hostab3.mts` 的量法在工作站上跑 `/bin/true` 四种组合，改前 `91c5c6f`、改后 HEAD。
+
+**提问：** 没有新的；提问文件里没有待答的。
