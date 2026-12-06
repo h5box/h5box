@@ -152,8 +152,8 @@ function demoWheels(appsDir) {
   return DEMO_WHEELS.every((w) => there.has(w)) ? DEMO_WHEELS : [];
 }
 
-/** The applications the desktop page's image has besides the command-line programs: terminal, documents, spreadsheets, presentations. */
-const DESKTOP_APPS = ['foot', 'wordcraft', 'gridcraft', 'deckcraft', 'fonts-noto-sans-sc'];
+/** The applications the desktop page's image has besides the command-line programs: terminal, documents, spreadsheets, presentations, PDF. */
+const DESKTOP_APPS = ['foot', 'wordcraft', 'gridcraft', 'deckcraft', 'pdfcraft', 'fonts-noto-sans-sc'];
 
 /**
  * What the desktop reads while it comes up: the programs' desktop entries (box.display.apps()) and their icons (attach()). They lead the
