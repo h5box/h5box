@@ -85,6 +85,55 @@ const IOV_GATHER_LIMIT = 256 * 1024;
 /** fcntl's record lock commands, F_OFD_* included. */
 const LOCK_CMDS = new Set([A.F_GETLK, A.F_SETLK, A.F_SETLKW, A.F_OFD_GETLK, A.F_OFD_SETLK, A.F_OFD_SETLKW]);
 
+/**
+ * Reads up to `count` bytes at the file's own offset (`at` null) or at `at`, one kernel read per MAX_IO_BYTES, into memory
+ * at `buf`, or with `vecs` into those buffers in turn as one. A short read ends it, and so does a whole one at the file's
+ * own offset when the next would wait (readsOn). An error after some bytes (EAGAIN of an O_NONBLOCK descriptor too) gives
+ * those bytes.
+ */
+function readChunks(
+  call: (nr: number, ...args: KValue[]) => KValue,
+  mem: Mem,
+  fd: number,
+  count: number,
+  at: number | null,
+  buf: number,
+  vecs: { base: number; len: number }[] | null,
+): number {
+  if (count === 0) {
+    const r = at === null ? call(K.read, fd, 0) : call(K.pread, fd, 0, at);
+    return typeof r === 'number' ? r : 0;
+  }
+  let done = 0;
+  while (done < count) {
+    const want = Math.min(count - done, MAX_IO_BYTES);
+    const r = at === null ? call(K.read, fd, want) : call(K.pread, fd, want, at + done);
+    if (typeof r === 'number') return done > 0 ? done : r;
+    const data = r as Uint8Array;
+    if (vecs === null) mem.u8.set(data, buf + done);
+    else scatter(mem, vecs, data, done);
+    done += data.byteLength;
+    if (data.byteLength < want || (at === null && done < count && !readsOn(call, fd))) break;
+  }
+  return done;
+}
+
+/** Puts `data` into the buffers `vecs` taken as one, from `skip` bytes in. */
+function scatter(mem: Mem, vecs: { base: number; len: number }[], data: Uint8Array, skip: number): void {
+  let off = 0;
+  for (const v of vecs) {
+    if (off >= data.byteLength) break;
+    if (skip >= v.len) {
+      skip -= v.len;
+      continue;
+    }
+    const take = Math.min(v.len - skip, data.byteLength - off);
+    mem.u8.set(data.subarray(off, off + take), v.base + skip);
+    off += take;
+    skip = 0;
+  }
+}
+
 export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   const mem = host.mem;
   const sys = host.sys;
@@ -118,30 +167,6 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
 
   // --- reading and writing ---------------------------------------------------
 
-  /**
-   * Reads up to `count` bytes at the file's own offset (`at` null) or at `at`, one kernel read per MAX_IO_BYTES, and gives
-   * each piece to `put` with how much came before it. A short read ends it, and so does a whole one at the file's own
-   * offset when the next would wait (readsOn). An error after some bytes (EAGAIN of an O_NONBLOCK descriptor too) gives
-   * those bytes.
-   */
-  const readChunks = (fd: number, count: number, at: number | null, put: (data: Uint8Array, done: number) => void): number => {
-    if (count === 0) {
-      const r = at === null ? call(K.read, fd, 0) : call(K.pread, fd, 0, at);
-      return typeof r === 'number' ? r : 0;
-    }
-    let done = 0;
-    while (done < count) {
-      const want = Math.min(count - done, MAX_IO_BYTES);
-      const r = at === null ? call(K.read, fd, want) : call(K.pread, fd, want, at + done);
-      if (typeof r === 'number') return done > 0 ? done : r;
-      const data = r as Uint8Array;
-      put(data, done);
-      done += data.byteLength;
-      if (data.byteLength < want || (at === null && done < count && !readsOn(call, fd))) break;
-    }
-    return done;
-  };
-
   const read = (fd: number, buf: number, count: number): number => {
     buf >>>= 0;
     count >>>= 0;
@@ -149,7 +174,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       const r = leases.read(fd, buf, count);
       if (r !== null) return r;
     }
-    return readChunks(fd, count, null, (data, done) => mem.u8.set(data, buf + done));
+    return readChunks(call, mem, fd, count, null, buf, null);
   };
 
   const write = (fd: number, buf: number, count: number): number => {
@@ -174,7 +199,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       const r = leases.pread(fd, buf, count, offset);
       if (r !== null) return r;
     }
-    return readChunks(fd, count, offset, (data, done) => mem.u8.set(data, buf + done));
+    return readChunks(call, mem, fd, count, offset, buf, null);
   };
 
   const pwrite = (fd: number, buf: number, count: number, offset: number): number => {
@@ -252,21 +277,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       const got = leases.readv(fd, vecs);
       if (got !== null) return got;
     }
-    // Into the buffers in turn, as one: each piece from where the last one ended.
-    return readChunks(fd, total, null, (data, at) => {
-      let off = 0;
-      for (const v of vecs) {
-        if (off >= data.byteLength) break;
-        if (at >= v.len) {
-          at -= v.len;
-          continue;
-        }
-        const take = Math.min(v.len - at, data.byteLength - off);
-        mem.u8.set(data.subarray(off, off + take), v.base + at);
-        off += take;
-        at = 0;
-      }
-    });
+    return readChunks(call, mem, fd, total, null, 0, vecs);
   };
 
   const writev = (fd: number, iov: number, cnt: number): number => {
