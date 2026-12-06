@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <!-- h5box's 3D modelling icon (a bracket on a workplane), chosen for the parametric 3D CAD program (docs/status.md). SPDX-License-Identifier: Apache-2.0 -->
+  <clipPath id="modeling-tile"><rect x="4" y="4" width="40" height="40" rx="9"/></clipPath>
+  <rect x="4" y="4" width="40" height="40" rx="9" fill="#0f4c47"/>
+  <path d="M26.67 17.68L1.97 31.94M32.04 20.78L7.34 35.04M37.41 23.88L12.71 38.14M42.78 26.98L18.08 41.24M48.15 30.08L23.45 44.34" stroke="#1d6b64" stroke-width=".8" clip-path="url(#modeling-tile)"/>
+  <rect x="4" y="4" width="40" height="40" rx="9" fill="none" stroke="#0a3431" stroke-width="1.5"/>
+  <polygon points="25.60,5.90 30.97,9.00 20.23,15.20 14.86,12.10" fill="#b8f5ea" stroke="#0a3431" stroke-width="1.2" stroke-linejoin="round"/>
+  <polygon points="30.97,9.00 30.97,21.40 20.23,27.60 20.23,15.20" fill="#1aa395" stroke="#0a3431" stroke-width="1.2" stroke-linejoin="round"/>
+  <polygon points="30.97,21.40 41.71,27.60 30.97,33.80 20.23,27.60" fill="#b8f5ea" stroke="#0a3431" stroke-width="1.2" stroke-linejoin="round"/>
+  <polygon points="41.71,27.60 41.71,33.80 30.97,40.00 30.97,33.80" fill="#1aa395" stroke="#0a3431" stroke-width="1.2" stroke-linejoin="round"/>
+  <polygon points="14.86,30.70 30.97,40.00 30.97,33.80 20.23,27.60 20.23,15.20 14.86,12.10" fill="#5fdcc8" stroke="#0a3431" stroke-width="1.2" stroke-linejoin="round"/>
+  <ellipse cx="31.24" cy="27.75" rx="3.19" ry="1.84" fill="#0a3431"/>
+  <path d="M12.45 10.70L12.45 29.30" stroke="#ffb547" stroke-width="1.3" stroke-linecap="round"/>
+  <circle cx="12.45" cy="10.70" r="1.35" fill="#ffb547"/>
+  <circle cx="12.45" cy="29.30" r="1.35" fill="#ffb547"/>
+</svg>
