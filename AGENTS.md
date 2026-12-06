@@ -187,7 +187,7 @@ flowchart TB
 - `docs/userland.md`：GNU 用户态与按需程序：清单与许可、构建、登记表、与 Debian 的不同、测试。
 - `docs/third-party-programs.md`：release 附带程序包（两个附件）的组件、许可与构建提交，出附件用 `tools/release/`；发版时更新。
 - `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
-- `docs/wasi.md`：内核直接运行 WASI preview1 程序：用法、描述符与路径、与 WALI 的差别、wasi-testsuite、数字、限制。
+- `docs/wasi.md`：内核直接运行 WASI preview1 程序：用法、描述符与路径、与 WALI 的差别、线程、wasi-testsuite、数字。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断、只读文件的租约。
 - `docs/compat/`：各条兼容道的记录（过了多少、修了什么、已知差异）：node-{data,fs,misc,net,proc}、
   npm-{data,pm,tools,web}、python-{fs,net,proc,rest}。

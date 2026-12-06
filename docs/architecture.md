@@ -113,7 +113,7 @@
 4. **Rust 程序**：上游 Rust 的 `wasm32-wali-linux-musl` 目标配上镜像里的 wali-musl，在派生的镜像 `h5box-toolchain-rust` 里编，预处理与运行同 C 程序（[toolchain-rust.md](toolchain-rust.md)）；镜像里的 ripgrep、fd 是这样来的。
 
 5. **WASI preview1 的程序**（`wasm32-wasip1`：wasi-sdk 的 C、Rust、Go、Zig、AssemblyScript 的产物，TypeScript 7 官方的 `tsc.wasm`）：不用本仓库的工具链，也不用预处理，
-   加上执行权限就能直接运行。它们是普通进程，但接口只有 preview1 的 46 个函数：没有 fork、信号处理函数、自己建套接字（[wasi.md](wasi.md)）。
+   加上执行权限就能直接运行。它们是普通进程，但接口只有 preview1 的 46 个函数（加 wasi-threads 起线程的 `thread-spawn`）：没有 fork、信号处理函数、自己建套接字（[wasi.md](wasi.md)）。
 
 按需下载的程序在 `tools/userland.mjs` 一行一个登记，`tools/mkrootfs.mjs` 据此装进镜像、加命令的链接（[userland.md](userland.md)）。
 

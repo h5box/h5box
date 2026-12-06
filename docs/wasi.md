@@ -26,7 +26,7 @@ echo text | ./upper.wasm | wc -c
 ## 实现
 
 ```
-execve / posix_spawn ─► loader.ts：导入里有 wasi_snapshot_preview1、没有 wali ─► abi = 'wasi'
+execve / posix_spawn ─► loader.ts：导入里有 wasi_snapshot_preview1（或 wasi-threads 的 wasi）、没有 wali ─► abi = 'wasi'
                          └ wasm/module.ts：内存改成共享导入（与 WALI 程序同一步），编好的模块按 inode 缓存
 进程 Worker ─► runtime/process.ts buildImports ─► runtime/wasi.ts：preview1 的导入
                                                    └ shared/wasi.ts：46 个函数 ─► 内核调用（K.openat、K.read……）
@@ -140,6 +140,45 @@ execve / posix_spawn ─► loader.ts：导入里有 wasi_snapshot_preview1、�
 | 3、4、5 号描述符 | 随便用 | 固定是三个目录 |
 | 时间戳 | 内核存毫秒（双精度，约 244 ns 一格） | 同，接口是纳秒，来回会差几十到一百多纳秒 |
 
+## 线程（wasi-threads）
+
+`wasm32-wasip1-threads` 的程序（wasi-sdk 加 `-pthread`、Rust 的同名目标）用 wasi-threads 起线程：导入 `wasi`.`thread-spawn`
+（参数是交给新线程的一个 i32，回新线程的号，失败回负数），导出 `wasi_thread_start(tid, arg)`；每个线程是同一个模块在同一块共享内存上的新实例。
+内核这边走的就是 WALI 程序 `pthread_create` 的那条路，没有新的内核调用：
+
+```
+thread-spawn(arg) ─► runtime/process.ts ─► K.thread_spawn ─► kernel.spawnThread：进程里多一个任务，一个 Worker（池里有就复用）
+新线程的 Worker ─► 同一个编好的模块、同一块内存、自己的一份运行时（runtime/wasi.ts，不再开预打开目录）─► wasi_thread_start(tid, arg)
+```
+
+- **线程号**就是内核的任务号：`/proc/<pid>/task/` 下列的那个，在 wasi-threads 要的 1..0x1FFFFFFF 之内。
+- **内存**：模块导入的那块（wasi-sdk 是 `env`.`memory`；别的名字也行，wasi-threads 自己的测试叫 `foo`.`bar`），内核给的是进程的共享内存。
+- **退出**：任何线程 `proc_exit(n)`，整个进程以 `n` 退出；任何线程 trap，整个进程以那个信号结束（同单线程）；`_start` 返回，进程以 0 退出，不等别的线程；
+  `wasi_thread_start` 返回只结束这一个线程。在算的、在 `memory.atomic.wait32` 等的、在 `poll_oneoff` 睡的、在读的线程都一并结束。
+- **信号**只有默认动作，作用于整个进程，同上。
+- **描述符**所有线程共用（WASI 描述符就是进程的），一个线程打开的文件别的线程直接用。权限收窄、预打开目录被关掉这两件事只有做它的那个线程记着（见上文）。
+- 不导入 preview1、只导入 `thread-spawn` 的模块（wasi-threads 的测试里有）也按 WASI 程序跑。
+- `thread-spawn` **回负数**：模块没导出 `wasi_thread_start`（`-ENOSYS`）；模块有主动数据段（`-EOPNOTSUPP`，内核日志一行：新实例会把初始数据再写一遍，
+  盖掉程序改过的；wasi-sdk、Rust 编线程程序时数据段是被动的，由第一个实例写一次）；任务数到了上限（`-EAGAIN`，[limits.md](limits.md)）。
+
+**测试**：`wasi-exec.test.ts` 的 `WASI programs with threads` 一组（4 个线程各加 10 万次原子计数、线程号与 `/proc` 和 `thread-spawn` 的返回一致；
+1、2、4 个线程分算同一个和；一个线程开的文件主线程读；线程里 `proc_exit`、trap，SIGTERM 结束等着的线程；只导入 `thread-spawn` 的模块；两种拒绝）；
+`nodejs-wasi.test.ts` 里 Node 的 `pthread.wasm`（wasi-libc 的 `pthread_create`、`pthread_join`，线程里 `sleep(1)`）从 shell 直接运行，与 `node:wasi` 下相同；
+wasi-testsuite 的 wasi-threads 一组 15/15（见下一节）。
+
+**数字**（1 次不计 + 10 次的中位数，ms）。程序是 `wasi-wat.ts` 的 `SPLIT`：2^29 步的整数散列求和平分给 N 个线程，各自算完原子地加进总和，
+`_start` 只等；几种线程数算出的和相同，跑数脚本逐次核对。“不算”是同样的程序、0 步：起进程、起 N 个线程、退出。
+
+| | 1 个线程 | 2 个 | 4 个 |
+| --- | --: | --: | --: |
+| Node 宿主（v22.23.5）：2^29 步 | 265.8 | 143.3 | 76.0 |
+| Node 宿主：不算 | 2.60 | 2.63 | 3.45 |
+| Chromium 158：2^29 步 | 268.7 | 141.2 | 82.3 |
+| Chromium 158：不算 | 1.00 | 1.30 | 2.89 |
+
+2 个线程快 1.85–1.90 倍，4 个快 3.26–3.50 倍（4 核的云端容器，有别的负载）。量法：`node tests/integration/wasi-bench.ts --only threads`、
+`npm run build && node tests/e2e/wasi-bench.mjs`。体积：线程这部分让 `process.worker.js` 多 298 字节（brotli 多 89）、`kernel.worker.js` 多 278 字节，发布包多 402 字节。
+
 ## wasi-testsuite
 
 [WebAssembly/wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) 的 preview1 三组，用它 `prod/testsuite-base` 分支里编好的程序
@@ -152,6 +191,11 @@ node scripts/wasi-testsuite.ts <那个目录> [--only <正则>] [--verbose]
 ```
 
 用例的 `root` 目录要当程序的 `/`：这样的用例在它的副本里经 BusyBox 的 `chroot` 跑（要 `demo/apps/busybox.wasm`），其余在空目录里直接跑。
+
+wasi-threads 的用例只在另一个分支 `prod/testsuite-all` 上（提交 `3db7f5d1bf71ef31024aa153807e2f243b2e6d24`，同样按 sha256 核对）：
+同样取到仓库外，加 `--threads <那个目录>` 一起跑。它们是 wasi-threads 提案自己的 14 个文本格式用例（主线程或别的线程 `proc_exit`、`_start` 返回时，
+另一个线程分别在算、在 `wait32`、在 `poll_oneoff` 睡、在读）和一个 wasi-sdk 编的 C 程序 `thread_spawn-simple`，**15/15**（12-06）。
+读标准输入的两条要读阻塞住：这一组的程序都拿到一个写端一直开着的管道。
 结果（12-06）：**C 13/14，Rust 39/46，AssemblyScript 9/12**。没过的 11 条都是“盒里的程序是 Linux 进程，不是沙箱里的客人”带来的，列在脚本的
 `EXPECTED_FAILURES` 里，与它有出入（多过了或多挂了）时脚本退出码 1：
 
@@ -232,4 +276,5 @@ WASI 的实现都在进程 Worker 的脚本里，内核与页面一侧不变。
 - 没有只读文件的租约，读小文件多的程序每次读都进内核。
 - ^Z 停不住一直在算的 WASI 程序（见“其余”）。
 - 时间戳的分辨率（约 244 ns）是内核的，不只是 WASI 的。
+- wasi-threads 的线程不能单独收信号（WASI 没有信号处理函数），权限收窄只在本线程生效。
 - preview2（组件模型）、wasi-nn 一类的扩展不在范围内。
