@@ -17,12 +17,14 @@ import {
   PDFCRAFT_CLI,
   PDFCRAFT_ENV,
   RENDERED_PNG,
+  RSA_ID_PATH,
+  RSA_SIGNED_PATH,
   SCRIPTED_FORM_PATH,
   SCRIPTED_FORM_SAVED,
   SPLIT_DIR,
   makeChinesePdf,
   makeScriptedFormPdf,
-  parsePdfFormFields,
+  parsePdfFormDetails,
 } from './pdfcraft-cases.ts';
 
 it(
@@ -124,7 +126,7 @@ it(
       await box.writeFile('/tmp/scripted-form-run.json', JSON.stringify([
         { tool: 'doc_open', args: { path: SCRIPTED_FORM_PATH } },
         { tool: 'form_fields', args: { doc: 1 } },
-        { tool: 'form_fill', args: { doc: 1, values: { qty: '7', note: 'approved-static' } } },
+        { tool: 'form_fill', args: { doc: 1, values: { qty: '7', note: 'approved-static', code: 'ABC-42', label: 'Visible-Label' } } },
         { tool: 'form_fields', args: { doc: 1 } },
         { tool: 'doc_save', args: { doc: 1, path: SCRIPTED_FORM_SAVED } },
       ]));
@@ -135,7 +137,7 @@ it(
       assert.ok(report.steps.every((s) => s.status === 'ok'), run.stdout);
 
       const fillRes = report.steps[2].result[0] as { filled?: number; warnings?: unknown[] };
-      assert.equal(fillRes.filled, 2, run.stdout);
+      assert.equal(fillRes.filled, 4, run.stdout);
       assert.equal(fillRes.warnings, undefined, `unexpected form_fill warnings: ${run.stdout}`);
 
       const afterFields = (report.steps[3].result[0] as { fields: { name: string; value: string; calculate?: { script?: string } }[] }).fields;
@@ -143,6 +145,8 @@ it(
       assert.equal(byName.get('qty')?.value, '7', run.stdout);
       assert.equal(byName.get('price')?.value, '15', run.stdout);
       assert.equal(byName.get('note')?.value, 'approved-static', run.stdout);
+      assert.equal(byName.get('code')?.value, 'ABC-42', run.stdout);
+      assert.equal(byName.get('label')?.value, 'Visible-Label', run.stdout);
       // Form scripting (boa_engine) is disabled: the calculation script is preserved in metadata and silently skipped.
       assert.ok(byName.get('total')?.calculate?.script?.includes('event.value'), run.stdout);
       assert.equal(byName.get('total')?.value, '30', `calculation JS should not run when boa_engine is disabled: ${run.stdout}`);
@@ -151,7 +155,7 @@ it(
       const info = await cli('info', SCRIPTED_FORM_SAVED);
       assert.equal(info.exitCode, 0, JSON.stringify(info));
       const parsed = JSON.parse(info.stdout) as { acroform_fields: number; javascript: boolean; repairs: unknown[]; warnings: unknown[] };
-      assert.equal(parsed.acroform_fields, 4, info.stdout);
+      assert.equal(parsed.acroform_fields, 6, info.stdout);
       assert.equal(parsed.javascript, true, info.stdout);
       assert.deepEqual(parsed.repairs, [], info.stdout);
       assert.deepEqual(parsed.warnings, [], info.stdout);
@@ -159,12 +163,71 @@ it(
       assert.equal(rendered.exitCode, 0, JSON.stringify(rendered));
       assert.ok((await box.readFile('/tmp/scripted-form-saved.png')).byteLength > 2000);
 
-      // Independently parse the saved PDF's ISO 32000 objects/object-streams to confirm other readers see the static edits.
-      const independent = parsePdfFormFields(await box.readFile(SCRIPTED_FORM_SAVED));
+      // Independently parse the saved PDF's ISO 32000 objects and `/AP /N` appearance streams to confirm
+      // both `/V` and the drawn appearance contain the entered text (custom Keystroke and Format fields included).
+      const { values: independent, appearances } = parsePdfFormDetails(await box.readFile(SCRIPTED_FORM_SAVED));
       assert.equal(independent.get('qty'), '7', JSON.stringify([...independent]));
       assert.equal(independent.get('price'), '15', JSON.stringify([...independent]));
       assert.equal(independent.get('total'), '30', JSON.stringify([...independent]));
       assert.equal(independent.get('note'), 'approved-static', JSON.stringify([...independent]));
+      assert.equal(independent.get('code'), 'ABC-42', JSON.stringify([...independent]));
+      assert.equal(independent.get('label'), 'Visible-Label', JSON.stringify([...independent]));
+      assert.ok(appearances.get('code')?.text.includes('ABC-42'), `code appearance missing entered text: ${JSON.stringify(appearances.get('code'))}`);
+      assert.ok(appearances.get('label')?.text.includes('Visible-Label'), `label appearance missing entered text: ${JSON.stringify(appearances.get('label'))}`);
+    } finally {
+      await box.shutdown();
+    }
+  },
+);
+
+it(
+  'pdfcraft-cli generates an RSA 2048-bit digital ID, signs a PDF and verifies the RSA signature in the box',
+  { skip: !hasApp(PDFCRAFT) && !hasApp(PDFCRAFT_CLI) && 'demo/apps has no pdfcraft.wasm' },
+  async () => {
+    const { box } = bootH5Box();
+    try {
+      await box.mountImage(await cachedRootfsImage({ label: PDFCRAFT_CLI, appsDir: APPS_DIR, programs: [PDFCRAFT_CLI], fontCache: false }));
+      const cli = (...args: string[]) => box.exec(['/usr/bin/pdfcraft-cli', ...args], { env: PDFCRAFT_ENV, timeoutMs: 60000 });
+      const password = 'h5box-rsa-test-pass';
+
+      await box.writeFile(DOC_A_PATH, makeChinesePdf([[CHINESE_TITLE, 'RSA 2048 签名验证文档']]));
+      await box.writeFile('/tmp/rsa-sign-verify.json', JSON.stringify([
+        { tool: 'sign_id_create', args: { name: 'H5Box RSA Test', email: 'rsa@h5box.test', key: 'rsa2048', password, path: RSA_ID_PATH } },
+        { tool: 'doc_open', args: { path: DOC_A_PATH } },
+        { tool: 'sign_document', args: { doc: 1, id: RSA_ID_PATH, password, reason: 'RSA signing check', location: 'h5box', out: RSA_SIGNED_PATH } },
+        { tool: 'doc_open', args: { path: RSA_SIGNED_PATH } },
+        { tool: 'sign_list', args: { doc: 2 } },
+        { tool: 'sign_trust', args: { paths: [RSA_ID_PATH], password } },
+        { tool: 'sign_list', args: { doc: 2 } },
+      ]));
+      const run = await cli('run', '--script', '/tmp/rsa-sign-verify.json', '--report');
+      assert.equal(run.exitCode, 0, JSON.stringify(run));
+      const report = JSON.parse(run.stdout) as { ok: boolean; steps: { status: string; result: unknown[] }[] };
+      assert.equal(report.ok, true, run.stdout);
+      assert.ok(report.steps.every((s) => s.status === 'ok'), run.stdout);
+
+      const created = report.steps[0].result[0] as { certificate: { key: string; name: string } };
+      assert.equal(created.certificate.key, 'RSA 2048-bit', run.stdout);
+      assert.equal(created.certificate.name, 'H5Box RSA Test', run.stdout);
+
+      // Before trusting the self-signed cert, the cryptographic signature is intact ("unknown", modification "none").
+      const untrusted = report.steps[4].result[0] as { signed: number; all_valid: boolean; signatures: { status: string; algorithm: string; modification: string; certificate: { key: string } }[] };
+      assert.equal(untrusted.signed, 1, run.stdout);
+      assert.equal(untrusted.all_valid, false, run.stdout);
+      assert.equal(untrusted.signatures[0].status, 'unknown', run.stdout);
+      assert.equal(untrusted.signatures[0].modification, 'none', run.stdout);
+      assert.equal(untrusted.signatures[0].algorithm, 'RSA 2048-bit with SHA-256', run.stdout);
+      assert.equal(untrusted.signatures[0].certificate.key, 'RSA 2048-bit', run.stdout);
+
+      // After trusting the cert from .p12, signature validates cleanly.
+      const trusted = report.steps[6].result[0] as { signed: number; all_valid: boolean; signatures: { status: string; modification: string; reason: string; location: string; sub_filter: string }[] };
+      assert.equal(trusted.signed, 1, run.stdout);
+      assert.equal(trusted.all_valid, true, run.stdout);
+      assert.equal(trusted.signatures[0].status, 'valid', run.stdout);
+      assert.equal(trusted.signatures[0].modification, 'none', run.stdout);
+      assert.equal(trusted.signatures[0].reason, 'RSA signing check', run.stdout);
+      assert.equal(trusted.signatures[0].location, 'h5box', run.stdout);
+      assert.equal(trusted.signatures[0].sub_filter, 'ETSI.CAdES.detached', run.stdout);
     } finally {
       await box.shutdown();
     }

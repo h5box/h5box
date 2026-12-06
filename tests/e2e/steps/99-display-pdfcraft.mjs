@@ -15,7 +15,7 @@ import {
   SCRIPTED_FORM_PATH,
   makeChinesePdf,
   makeScriptedFormPdf,
-  parsePdfFormFields,
+  parsePdfFormDetails,
 } from '../../integration/pdfcraft-cases.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { pointerReaches } from '../frame-focus.mjs';
@@ -65,11 +65,26 @@ const OFFICE = {
     await until('PdfCraft control socket ready', () => p.evaluate((pid) => window.box.exists(`/run/user/0/pdfcraft/control-${pid}.sock`), pid), 20000);
     const created = await runCtl(p, ['--pid', String(pid), 'ui.command', '{"id":"create.blank"}']);
     assert.equal(created.exitCode, 0, JSON.stringify(created));
-    await p.waitForTimeout(400);
+    await until('PdfCraft blank document open', async () => {
+      const r = await runCtl(p, ['--pid', String(pid), 'ui.state']);
+      if (r.exitCode !== 0) return false;
+      const st = JSON.parse(r.stdout).result;
+      return st.documents?.length > 0 && st.active != null;
+    }, 15000);
   },
-  async type({ chord, p }) {
+  async type({ chord, p, until }) {
+    const pid = await p.evaluate(async () => {
+      const ws = await window.box.display.windows();
+      return (ws.find((w) => w.kind !== 'picker' && w.focused) ?? ws.find((w) => w.kind !== 'picker'))?.pid ?? null;
+    });
     await chord(['ControlLeft'], 'KeyB');
-    await p.waitForTimeout(300);
+    await until('PdfCraft document becomes dirty after Ctrl+B', async () => {
+      const args = pid ? ['--pid', String(pid), 'ui.state'] : ['ui.state'];
+      const r = await runCtl(p, args);
+      if (r.exitCode !== 0) return false;
+      const st = JSON.parse(r.stdout).result;
+      return st.documents?.some((d) => d.active && d.dirty === true) === true;
+    }, 15000);
   },
   async saveInPlace({ p, chord, until }, file) {
     const mtime = () => p.evaluate(async (file) => (await window.box.stat(file)).mtimeMs, file);
@@ -266,18 +281,21 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           assert.equal(comments.exitCode, 0, JSON.stringify(comments));
           assert.ok(comments.stdout.includes(CHINESE_NOTE), comments.stdout);
 
-          // Idle check on the page: once settled, zero GPU frame swaps while idle.
+          // Wait until GPU swaps stay unchanged for 1 consecutive second (up to 15 s), then confirm zero swaps while idle.
           if (!frame) {
             const gpu = await waitFor(() => p.workers().find((wk) => wk.url().includes('gpu.worker.js')), Boolean, 'the GPU worker', 15000);
             const swaps = () => gpu.evaluate(() => self.h5boxGpu.swaps);
-            await p.waitForTimeout(1000);
-            let before = await swaps();
-            for (let i = 0; i < 6; i++) {
-              await p.waitForTimeout(400);
+            let last = await swaps();
+            let stableSince = performance.now();
+            await waitFor(async () => {
               const cur = await swaps();
-              if (cur === before) break;
-              before = cur;
-            }
+              if (cur !== last) {
+                last = cur;
+                stableSince = performance.now();
+              }
+              return performance.now() - stableSince >= 1000;
+            }, Boolean, 'PdfCraft startup swaps settle for 1 s', 15000, 200);
+            const before = await swaps();
             await p.waitForTimeout(3000);
             assert.equal((await swaps()) - before, 0, 'PdfCraft must not swap frames while idle');
           }
@@ -311,15 +329,25 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           assert.deepEqual(st1.active.page_errors, [], st1Raw.stdout);
           assert.equal(st1.documents[0]?.pages, 1, st1Raw.stdout);
 
-          // Click the `qty` AcroForm field on page 1 (595x842 MediaBox, rect [160,708,280,730] -> top-left y 112..134),
-          // replace "2" with "7", commit with Tab, and save in place.
+          // Click `qty`, `code` (custom Keystroke /AA /K), and `label` (custom Format /AA /F) on page 1
+          // (595x842 MediaBox), wait for field focus, edit each, commit with Tab, and save in place.
           const pr = st1.active.pages_on_screen[0].rect;
-          const sx = Math.round(pr[0] + (220 / 595) * (pr[2] - pr[0]));
-          const sy = Math.round(pr[1] + (123 / 842) * (pr[3] - pr[1]));
-          assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.click', JSON.stringify({ x: sx, y: sy })])).exitCode, 0);
-          assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.key', '{"key":"a","ctrl":true}'])).exitCode, 0);
-          assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.type', '{"text":"7"}'])).exitCode, 0);
-          assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.key', '{"key":"Tab"}'])).exitCode, 0);
+          const editField = async (name, pdfX, pdfYDown, text) => {
+            const sx = Math.round(pr[0] + (pdfX / 595) * (pr[2] - pr[0]));
+            const sy = Math.round(pr[1] + (pdfYDown / 842) * (pr[3] - pr[1]));
+            assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.click', JSON.stringify({ x: sx, y: sy })])).exitCode, 0);
+            await waitFor(async () => {
+              const r = await runCtl(p, ['--pid', String(w.pid), 'ui.inspect', JSON.stringify({ query: name, limit: 20 })]);
+              if (r.exitCode !== 0) return false;
+              return JSON.parse(r.stdout).result?.widgets?.some((wg) => wg.label === name && wg.focused === true) === true;
+            }, Boolean, `form field ${name} takes focus`, 15000, 100);
+            assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.key', '{"key":"a","ctrl":true}'])).exitCode, 0);
+            assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.type', JSON.stringify({ text })])).exitCode, 0);
+            assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.key', '{"key":"Tab"}'])).exitCode, 0);
+          };
+          await editField('qty', 220, 123, '7'); // qty [160,708,280,730]
+          await editField('code', 250, 283, 'ABC-42'); // code [160,548,340,570] (/AA /K)
+          await editField('label', 250, 323, 'Visible-Label'); // label [160,508,340,530] (/AA /F)
           await waitFor(async () => {
             const r = await runCtl(p, ['--pid', String(w.pid), 'ui.state']);
             return r.exitCode === 0 && JSON.parse(r.stdout).result.documents[0]?.dirty === true;
@@ -336,23 +364,48 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           );
           const st2 = JSON.parse((await runCtl(p, ['--pid', String(w.pid), 'ui.state'])).stdout).result;
           assert.equal(st2.dialog, null, JSON.stringify(st2));
+          assert.ok(st2.notice === null || /^已保存/.test(st2.notice), JSON.stringify(st2));
           assert.equal(st2.documents[0]?.dirty, false, JSON.stringify(st2));
 
-          // Verify saved bytes with independent ISO 32000 parser + pdfcraft-cli: static edit persists, JS calc skipped.
+          // Verify saved bytes with independent ISO 32000 parser + pdfcraft-cli: static edits and
+          // custom Keystroke/Format fields persist in both `/V` and `/AP /N` appearance streams, while JS calc is skipped.
           const savedBytes = new Uint8Array(await p.evaluate(async (f) => Array.from(await window.box.readFile(f)), SCRIPTED_FORM_PATH));
-          const parsedFields = parsePdfFormFields(savedBytes);
+          const { values: parsedFields, appearances } = parsePdfFormDetails(savedBytes);
           assert.equal(parsedFields.get('qty'), '7', JSON.stringify([...parsedFields]));
           assert.equal(parsedFields.get('price'), '15', JSON.stringify([...parsedFields]));
           assert.equal(parsedFields.get('total'), '30', `JS calculation must stay disabled: ${JSON.stringify([...parsedFields])}`);
           assert.equal(parsedFields.get('note'), 'draft', JSON.stringify([...parsedFields]));
+          assert.equal(parsedFields.get('code'), 'ABC-42', JSON.stringify([...parsedFields]));
+          assert.equal(parsedFields.get('label'), 'Visible-Label', JSON.stringify([...parsedFields]));
+          assert.ok(appearances.get('code')?.text.includes('ABC-42'), `code appearance missing entered text: ${JSON.stringify(appearances.get('code'))}`);
+          assert.ok(appearances.get('label')?.text.includes('Visible-Label'), `label appearance missing entered text: ${JSON.stringify(appearances.get('label'))}`);
 
           const info = await runCli(p, ['info', SCRIPTED_FORM_PATH]);
           assert.equal(info.exitCode, 0, JSON.stringify(info));
           const parsedInfo = JSON.parse(info.stdout);
-          assert.equal(parsedInfo.acroform_fields, 4, info.stdout);
+          assert.equal(parsedInfo.acroform_fields, 6, info.stdout);
           assert.equal(parsedInfo.javascript, true, info.stdout);
           assert.deepEqual(parsedInfo.repairs, [], info.stdout);
           assert.deepEqual(parsedInfo.warnings, [], info.stdout);
+
+          // Preferences dialog hides the JavaScript page when boa_engine is not built in.
+          assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.command', '{"id":"app.preferences"}'])).exitCode, 0);
+          await waitFor(async () => {
+            const r = await runCtl(p, ['--pid', String(w.pid), 'ui.state']);
+            return r.exitCode === 0 && JSON.parse(r.stdout).result.dialog === 'preferences';
+          }, Boolean, 'preferences dialog opens', 15000, 100);
+          const jsWidgets = await runCtl(p, ['--pid', String(w.pid), 'ui.inspect', '{"query":"JavaScript","limit":20}']);
+          assert.equal(jsWidgets.exitCode, 0, JSON.stringify(jsWidgets));
+          assert.equal(JSON.parse(jsWidgets.stdout).result.count, 0, jsWidgets.stdout);
+          await p.evaluate(async (mainId) => {
+            for (const win of await window.box.display.windows()) {
+              if (win.id !== mainId) await window.box.display.close(win.id);
+            }
+          }, w.id);
+          await waitFor(async () => {
+            const r = await runCtl(p, ['--pid', String(w.pid), 'ui.state']);
+            return r.exitCode === 0 && JSON.parse(r.stdout).result.dialog === null;
+          }, Boolean, 'preferences dialog closes', 15000, 100);
 
           assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.quit'])).exitCode, 0);
           await launchedPdfCraftGone(p);

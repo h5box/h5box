@@ -99,8 +99,9 @@ const pixels = (p, id) => p.evaluate((id) => window.box.display.screenshot({ win
  * `app`: { name, desktop (the entry's id), cli (command-line program), env (its environment), ext, saveName (a name for Save),
  * saveAsName, make(ctx, file, text), text(ctx, file) (the document's text, by the command-line program), title(file) (the
  * window's title; none: untitled), keys: { open, save, saveAs } as [modifiers, key], typed (what type() adds), type(ctx)
- * (puts it in the focused document), otherType(names) (the type of Save As to change to), savedAsText (what a document
- * saved in that type reads as: a RegExp), typeName(ctx, name) (the program's own chooser: where its File name field is) }.
+ * (puts it in the focused document), otherType(names) (optional: the type of Save As to change to when the app offers more
+ * than one), savedAsText (what a document saved in that type reads as: a RegExp), typeName(ctx, name) (the program's own
+ * chooser: where its File name field is) }.
  */
 export async function officeChooser({ p, assert, app, shot = async () => {} }) {
   const exec = (args) => p.evaluate(([cli, args, env]) => window.box.exec([cli, ...args], { env, timeoutMs: 60000 }), [app.cli, args, app.env]);
