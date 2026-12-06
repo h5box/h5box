@@ -37,9 +37,12 @@ const box2 = await boot({ serial: true });              // 开机时就接上以
   各一条，叠在同一处、后来的盖在上面，最后一条答完才藏；条期间嵌入方接上了屏幕的，不藏）。“取消”同关掉选择框（`NotFoundError`）。
   条出来时拿键盘（接着屏幕时也是：键盘交接认得条，`data-h5box-own`，不当它是盒里的页面抢的；条拿着键盘时屏幕算 away，网页窗口的
   页面自己 `focus()` 也拿不走，拿了交回条上），Tab 在两个按钮间走、回车按下。答了（选择框关了）以后，键盘还在条留下的地方（frame 的
-  body 上）才还，还到条拿它之前最后在的地方：frame 里的元素（屏幕按显示的去处拿，原在网页窗口的页面里的回页面），否则嵌入页面上最后
-  有焦点的元素（嵌入方 `watchKeyboard` 记的，焦点仍在 iframe 上时才回）；选择框开着时用户点了屏幕或嵌入页面的输入框，不抢回来（frame
-  的文档没焦点时等它回来再还，其间在 frame 里按下了就不还）。离开了条再回来：从 iframe 后面 Shift+Tab 倒着进 frame
+  body 上）才还，还到哪由屏幕定：条拿键盘前在屏幕上的回屏幕（按显示的去处拿，原在网页窗口的页面里的回页面）；在嵌入页面上的、或条在时
+  用户去过嵌入页面的（嵌入方说了 `to('page')`），回嵌入页面上最后有焦点的元素（嵌入方 `watchKeyboard` 记的，焦点仍在 iframe 上时才回）。
+  只是离开浏览器窗口（切标签页、Alt+Tab、点地址栏）再回来，或条来时用户在别的窗口，不算去过嵌入页面。几个条叠着时，上面的答完把键盘
+  交给下面的条，最后一条答完再还。选择框开着时用户点了屏幕或嵌入页面的输入框，不抢回来：frame 的文档没焦点时等它回来，回来后再等
+  250 ms（一下按下关了选择框时，窗口回来与这一下谁先不定），其间在 frame 里按下或聚焦了就不还（`src/serial/page.ts` 的 `giveWhen`）；
+  后来的条结束前一个条的等待。离开了条再回来：从 iframe 后面 Shift+Tab 倒着进 frame
   落在条上（顺着 Tab 进去落在屏幕上，屏幕自己收 Tab）。frame 隐藏着时答完 iframe 又藏起来，键盘落在嵌入页面的 body 上、不回发起的
   元素（要回得在常驻的 `h5box.js` 里多 78 字节，没做）。frame 里的桌面入口照常。比 `h5box.js` 旧的 frame（不认这个请求）回 `EOPNOTSUPP`。
 - **frame 不开 `allow: ['serial']` 时**：浏览器的权限策略不许 frame 用 Web Serial（Chromium 里 `navigator.serial` 照样在，
@@ -122,7 +125,7 @@ termios 跨关闭保留（`stty -F /dev/ttyUSB0 115200` 之后再开还是 11520
 | 什么时候 | 做什么 |
 | --- | --- |
 | 页面不碰串口 | 什么都不载；内核 Worker 不读 `navigator.serial`（e2e 数了它读的次数）；页面上只有桌面菜单打开时用 `'serial' in navigator` 看有没有（不取值、不调用），`box.serial.supported` 被读时才取 |
-| 打开桌面的启动器菜单（浏览器有 Web Serial） | 页面或 frame 的文档载 `serial.page.js`（2.5 KB），为的是点入口时赶得上手势；不载驱动 |
+| 打开桌面的启动器菜单（浏览器有 Web Serial） | 页面或 frame 的文档载 `serial.page.js`（3.9 KB），为的是点入口时赶得上手势；不载驱动 |
 | `boot({ serial: true })` | 内核起来时问一次 `getPorts()`（Chromium 的 Worker 里 0.2 ms）；有授权过的口才载 `serial.js` |
 | 第一次调 `box.serial` 的 `ports()`、`onChange()`、`request()` | 内核 Worker 载 `serial.js`（`importScripts`） |
 | 点桌面入口、frame 收到 `request()` | 页面或 frame 的文档载 `serial.page.js`（选择框、提示、条；菜单打开时已载的不再载），内核载 `serial.js` |
@@ -169,7 +172,7 @@ termios 跨关闭保留（`stty -F /dev/ttyUSB0 115200` 之后再开还是 11520
 ## 数字
 
 **体积**（`npm run build && node scripts/pack-dist.mjs`，同一份 node_modules，`--no-build` 打同一份 dist 得一样的数；改前是任务书所在的
-`b835dbf`，改后是条只在键盘还在它留下处时还的 `0012059`）：
+`b835dbf`，改后是串口合入的 `bd8185c`，`screen.js` 与 `serial.page.js` 两行另加了键盘认条）：
 
 | 文件 | 改前 | 改后 | 差（gzip -9 的差） | 什么时候载 |
 | --- | --- | --- | --- | --- |
@@ -177,18 +180,19 @@ termios 跨关闭保留（`stty -F /dev/ttyUSB0 115200` 之后再开还是 11520
 | `kernel.worker.js` | 533,636 | 534,165 | +529（+213） | 常驻 |
 | `process.worker.js` | 102,996 | 103,376 | +380（+159） | 常驻 |
 | `frame.js` | 20,471 | 20,659 | +188（+58） | frame 模式常驻 |
-| `screen.js` | 35,246 | 35,911 | +665（+163） | 接了屏幕才载 |
+| `screen.js` | 35,246 | 36,169 | +923（+242） | 接了屏幕才载 |
 | `desktop.js` | 72,608 | 72,874 | +266（+93） | 接了桌面才载 |
 | `lite.js` | 25,353 | 25,501 | +148（+64） | 精简 box 才载 |
 | `serial.js`（新） | — | 17,331（gzip 7,038） | | 见“按需与开销” |
-| `serial.page.js`（新） | — | 3,487（gzip 1,771） | | 同上 |
-| 包 `h5box-dist-0.8.0.tar.gz` | 2,118,270，65 个文件 | 2,139,638，69 个文件 | +21,368 | |
+| `serial.page.js`（新） | — | 3,921（gzip 1,999） | | 同上 |
+| 包 `h5box-dist-0.8.0.tar.gz` | 65 个文件 | 69 个文件 | +21,981 | |
 
-键盘认条（`a191033` 与 `0012059`，比主干的 `8d166a4`）只动了按需载的 `screen.js`（+665，gzip +163）、`serial.page.js`（+1,013，
-gzip +416）与它们的 .map，包 2,138,484 → 2,139,638（+1,154；只到 `4ca0048` 时 2,138,872，+388）。常驻的四个与它们的 .map 一字节不变：
+键盘认条（`82de9d5`、`789a215`、`77d9417`，比合入前的主干；`8d166a4`、`41b6593` 与 WASI 合入后上面量的一样）只动了按需载的 `screen.js`
+（+923，gzip +242）、`serial.page.js`（+1,447，gzip +644）与它们的 .map，包 +1,767（在 `8d166a4` 上量）。包里记着提交号、条目的日期是提交时间：
+同一提交、同一份依赖逐字节一样，换了提交或依赖绝对数就变，所以只写差。常驻的四个与它们的 .map 一字节不变：
 条的标记与还键盘的事件名在 `src/frame/own.ts`，放进 frame.js 打包的 `src/frame/protocol.ts` 会改动 frame.js 压缩后的变量名。
 
-常驻合计：页面模式 +1,793 字节（gzip +729），frame 模式（嵌入方的 `h5box.js` 加 frame 里的三个）+1,981 字节（gzip +787），键盘认条的两轮前后一样。
+常驻合计：页面模式 +1,793 字节（gzip +729），frame 模式（嵌入方的 `h5box.js` 加 frame 里的三个）+1,981 字节（gzip +787），键盘认条的三轮前后一样。
 
 **时延与吞吐**（经回环假口、不限速；Python 在盒里写 1 字节到读回来 300 次取中位数，灌 1 MiB；同样的量 pty 主从两端对照；各跑 5 遍，
 `node tests/integration/serial-bench.ts`、`node tests/e2e/serial-bench.mjs`；云端容器，4 核）：
@@ -220,10 +224,10 @@ gzip +416）与它们的 .map，包 2,138,484 → 2,139,638（+1,154；只到 `4
 
 | 层 | 文件 | 跑法 |
 | --- | --- | --- |
-| 单元 | `tests/unit/serial-line.test.ts`：termios 与 `open()` 参数的对应、读回的实际值、新 ioctl 的 WALI 编解码；`tests/unit/display-page.test.ts`：frame 的键盘交接认得条（键盘在条上时不答 `taken`，仍是 away） | `npm run test:unit` |
+| 单元 | `tests/unit/serial-line.test.ts`：termios 与 `open()` 参数的对应、读回的实际值、新 ioctl 的 WALI 编解码；`tests/unit/display-page.test.ts`：frame 的键盘交接认得条（键盘在条上时不答 `taken`，仍是 away），条还的键盘回哪（`ScreenKeyboard.back()`：从屏幕、从嵌入页面、离开窗口再回、条来时在别处、去过嵌入页面、点过屏幕、叠条）；`tests/unit/serial-bar.test.ts`：条答完还不还、何时还（`giveWhen`：按下、聚焦、窗口离开与回来、250 ms、下面还有条） | `npm run test:unit` |
 | 集成（Node） | `tests/integration/serial.test.ts`（50 个）：设备、参数、控制线与 break、收发与背压、软件流控、最后一次关闭（后台发完、重开、关不完、CTS 放着）、线路错误、拔插与换身份、`box.serial`；带程序的一组（`stty`、`cat`、`echo`、照 pyserial 调用顺序的 Python、灌 1 MiB、`EAGAIN`、写一部分、信号打断、dialout、SIGHUP） | `node --test tests/integration/serial.test.ts` |
 | pyserial 自带的测试 | `scripts/pyserial-tests.ts`：钉 pyserial 3.5、核 sha256，下到仓库外，在盒里接假口逐个文件跑 | `node scripts/pyserial-tests.ts`（`--dir` 用已解开的） |
-| 浏览器 | `tests/e2e/steps/97-serial.mjs`：给内核 Worker 换上假的 `navigator.serial`（`tests/e2e/serial-fake.mjs`，拦截 Worker 的脚本在前面加一段）；桌面入口、终端收发、拔插、`request()` 与 filters、开机、frame 的入口与条（只用键盘：条拿到键盘，答完回发起的按钮；假选择框停着不答时点屏幕、点嵌入页面的输入框、叠第二个条、条在时点屏幕再按取消：键盘留在用户去的地方）；`99-display-webwin.mjs` 里条盖在网页窗口上的一步（页面自己 `focus()` 拿不走，取消后回页面，用户在嵌入页面的输入框时留在那） | `STEP_FILES=97-serial.mjs npm run test:e2e`（`99-display-webwin.mjs` 同）；`SERIAL_SHOTS=<目录>` 另拍本文的截图 |
+| 浏览器 | `tests/e2e/steps/97-serial.mjs`：给内核 Worker 换上假的 `navigator.serial`（`tests/e2e/serial-fake.mjs`，拦截 Worker 的脚本在前面加一段）；桌面入口、终端收发、拔插、`request()` 与 filters、开机、frame 的入口与条（只用键盘：条拿到键盘，答完回发起的按钮；假选择框停着不答时点屏幕、点嵌入页面的输入框、叠第二个条、条在时点屏幕再按取消：键盘留在用户去的地方；两个条一起来、依次取消：先到下面的条，再回屏幕；离开浏览器窗口（另一个标签页：单开的 Chromium、关掉焦点模拟），条在时与条来前：回屏幕；窗口回来几毫秒后的按下关了选择框：留在屏幕；窗口回来没有按下，答在回来前或后：回发起的按钮）；`99-display-webwin.mjs` 里条盖在网页窗口上的一步（页面自己 `focus()` 拿不走，取消后回页面，用户在嵌入页面的输入框时留在那） | `STEP_FILES=97-serial.mjs npm run test:e2e`（`99-display-webwin.mjs` 同）；`SERIAL_SHOTS=<目录>` 另拍本文的截图 |
 
 假口（`tests/integration/fake-serial.mjs`）只在测试里用：回环插头（写进去的读回来，DTR 接 DSR 与 CD，RTS 接 CTS；打开时抬起 DTR 与 RTS，
 同浏览器），能限速（固定字节每秒，或按打开时的波特率算线速）、按住不收、收下了发不出去（关它的可写流要等发完）、CTS 放着（硬件流控时不发）、
@@ -275,7 +279,8 @@ USB-Serial/JTAG；板上 B 是 BOOT、R 是 RESET）。
    frame 顶上出条；用鼠标点“选择设备…”，浏览器的选择框应开着，选这块板，`request()` 得 `/dev/ttyUSB0`，焦点回到那个按钮。
    再试一次“取消”（`NotFoundError`）。再只用键盘做一遍：Tab 到那个按钮、回车，条上的“选择设备…”应有焦点框，回车开选择框，
    选板、回车；记下选择框开着时与关了以后焦点在哪。再开一次选择框，开着时点一下嵌入页面的输入框（Chrome 的选择框可能随之关上），
-   记下焦点是不是留在输入框里（假选择框上是，真的没看过）。
+   记下焦点是不是留在输入框里（假选择框上是，真的没看过）。再开一次选择框，开着时点一下屏幕，记下焦点是不是留在屏幕上（真选择框关上、
+   窗口回来与这一下谁先不定，假的两种先后都过）；开着条时切到别的标签页再回来，按取消，记下焦点是不是回到屏幕。
 8. **两个标签页开同一个口**：一个标签页里授权这块板，`microcom -s 115200 /dev/ttyUSB0` 开着；另开一个标签页打开同一个页面（开机时接上
    授权过的口，也是 `/dev/ttyUSB0`），在那里 `cat /dev/ttyUSB0`。应是 `EBUSY`，dmesg 有 `in use by another tab or program?`；记下实际的
    （打开成功、两边都收到字或别的）。关掉第一个的 microcom 后再开一次。
