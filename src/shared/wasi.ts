@@ -18,7 +18,7 @@ import { MAX_IO_BYTES } from './channel.ts';
 import { CLOCK_RES_NS, ClockReadings } from './clock.ts';
 import type { KValue } from './codec.ts';
 import { E } from './errno.ts';
-import { K, type KDirent, type KStat } from './kcalls.ts';
+import { K, readsOn, type KDirent, type KStat } from './kcalls.ts';
 import * as CLOCK from './wasi-types/clockid.ts';
 import * as W from './wasi-types/errno.ts';
 import * as EVENTTYPE from './wasi-types/eventtype.ts';
@@ -367,15 +367,9 @@ export function createWasi(host: WasiHost, uvwasi: boolean): Wasi {
       skip = 0;
     }
   };
-  /** Whether reading `fd` never waits: a regular file or a block device, not a pipe, socket or terminal. */
-  const waitless = (fd: number): boolean => {
-    const s = stat(call(K.fstat, fd));
-    const type = typeof s === 'number' ? 0 : s.mode & A.S_IFMT;
-    return type === A.S_IFREG || type === A.S_IFBLK;
-  };
   /**
    * Reads into the buffers (readv / preadv): one kernel read per MAX_IO_BYTES; a short read ends it, and so does a whole one
-   * from what a read may wait on (a pipe gives what it has, and the next read would wait for more).
+   * when the next would wait (readsOn). An error after some bytes (EAGAIN of an O_NONBLOCK descriptor too) gives those bytes.
    */
   const readv = (st: WasiState, fd: number, bufs: number[], pos: number): number => {
     const total = sizeOf(bufs);
@@ -391,7 +385,7 @@ export function createWasi(host: WasiHost, uvwasi: boolean): Wasi {
       const data = r as Uint8Array;
       scatter(st, bufs, data, done);
       done += data.length;
-      if (data.length < want || (pos < 0 && done < total && !waitless(fd))) break;
+      if (data.length < want || (pos < 0 && done < total && !readsOn(call, fd))) break;
     }
     return done;
   };

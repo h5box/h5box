@@ -680,6 +680,31 @@ describe('syscall behaviour', () => {
     assert.equal(r.code, 3, r.stderr);
   });
 
+  it('read gives all 4 MiB it asks of /dev/zero and of /dev/urandom at once, past a chunk', async () => {
+    // Into memory whose last byte is 0xff: 1 when /dev/zero gives all of it and that byte is 0, 2 when /dev/urandom gives
+    // all of it.
+    const SIZE = 4 << 20;
+    t.kernel.writeFile(
+      '/bin/readdev',
+      wat(`(module
+        (import "wali" "SYS_open" (func $open (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_read" (func $read (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))
+        (memory (export "memory") 66)
+        (data (i32.const 16) "/dev/zero\\00/dev/urandom\\00")
+        (func (export "_start") (local $status i32)
+          (i32.store8 (i32.const ${4096 + SIZE - 1}) (i32.const 0xff))
+          (if (i64.eq (call $read (i32.wrap_i64 (call $open (i32.const 16) (i32.const 0) (i32.const 0))) (i32.const 4096) (i32.const ${SIZE})) (i64.const ${SIZE}))
+            (then (if (i32.eqz (i32.load8_u (i32.const ${4096 + SIZE - 1}))) (then (local.set $status (i32.const 1))))))
+          (if (i64.eq (call $read (i32.wrap_i64 (call $open (i32.const 26) (i32.const 0) (i32.const 0))) (i32.const 4096) (i32.const ${SIZE})) (i64.const ${SIZE}))
+            (then (local.set $status (i32.add (local.get $status) (i32.const 2)))))
+          (drop (call $exit (local.get $status)))))`),
+      0o755,
+    );
+    const r = await t.exec(['/bin/readdev'], { timeoutMs: 10000 });
+    assert.equal(r.code, 3, r.stderr);
+  });
+
   it('a crashing program is reported as killed by a signal', async () => {
     const trap = await t.exec(['hello', 'trap']);
     assert.equal(trap.code, null);

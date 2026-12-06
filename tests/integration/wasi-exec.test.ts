@@ -464,6 +464,29 @@ describe('WASI programs run by the kernel', () => {
     assert.equal((await sh('readbig.wasm < /work/big')).stdout, `0\n${2 << 20}\n`);
   });
 
+  it('reads all 4 MiB it asks of /dev/zero and of /dev/urandom at once, past a chunk', async () => {
+    // fd_read into two buffers, of 1 and 3 MiB, the last byte 0xff: the errno and the bytes read; for /dev/zero also
+    // that byte.
+    const SIZE = 4 << 20;
+    const read = (h: Helpers, path: string): string => `
+      (i32.store8 (i32.const ${BUF + SIZE - 1}) (i32.const 0xff))
+      (call $ok ${open(h, 4, path)})
+      (i32.store (i32.const 32) (i32.const ${BUF})) (i32.store (i32.const 36) (i32.const ${1 << 20}))
+      (i32.store (i32.const 40) (i32.const ${BUF + (1 << 20)})) (i32.store (i32.const 44) (i32.const ${3 << 20}))
+      (call $num (call $fd_read (i32.load (i32.const 16)) (i32.const 32) (i32.const 2) (i32.const 48)))
+      (call $num (i32.load (i32.const 48)))`;
+    install(
+      'readdev.wasm',
+      wasi(
+        (h) => `(drop (memory.grow (i32.const 64)))
+        ${read(h, 'dev/zero')} (call $num (i32.load8_u (i32.const ${BUF + SIZE - 1})))
+        ${read(h, 'dev/urandom')}`,
+      ),
+    );
+    const r = await t.exec(['/bin/readdev.wasm']);
+    assert.equal(r.stdout, `0\n${SIZE}\n0\n0\n${SIZE}\n`, r.stderr);
+  });
+
   it('reads nothing at once from an empty pipe whose writer is still there, as on Linux; the shell still waits for the writer', async () => {
     // fd_read into one buffer of no length: the errno, the bytes read, and how many ms it took.
     install(

@@ -6,6 +6,9 @@
 // WASI, ...) is responsible for translating to and from its own memory
 // layouts. Errors come back as a negative errno number.
 
+import { POLLHUP, POLLIN } from './abi.ts';
+import type { KValue } from './codec.ts';
+
 export const K = {
   // --- files -----------------------------------------------------------
   openat: 1,
@@ -284,6 +287,16 @@ export function unpackStat(f: number[], out: KStat): KStat {
   out.mtime = f[11];
   out.ctime = f[12];
   return out;
+}
+
+/**
+ * Whether a read (WALI's read, WASI's fd_read) goes on after a whole MAX_IO_BYTES chunk: only when the next one would not
+ * wait, as poll with no timeout tells (readable, or hung up so that it gives 0). A regular file or /dev/zero always is;
+ * a pipe that held just that chunk is not, and the read gives what it had, as one read on Linux does.
+ */
+export function readsOn(call: (nr: number, ...args: KValue[]) => KValue, fd: number): boolean {
+  const r = call(K.poll, [fd], [POLLIN], 0, null);
+  return typeof r !== 'number' && ((r as number[])[0] & (POLLIN | POLLHUP)) !== 0;
 }
 
 /**

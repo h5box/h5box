@@ -10,7 +10,7 @@ import { CLOCK_RES_NS, ClockReadings } from '../../shared/clock.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { encodeOsBytes, utf8Decode, utf8Encode } from '../../shared/codec.ts';
 import { E } from '../../shared/errno.ts';
-import { K, unpackStat, type KDirent, type KFlock, type KStat } from '../../shared/kcalls.ts';
+import { K, readsOn, unpackStat, type KDirent, type KFlock, type KStat } from '../../shared/kcalls.ts';
 import type { Mem } from '../mem.ts';
 import { createAdminSyscalls } from './admin.ts';
 import { createFileLeases, type LeaseSys } from './lease.ts';
@@ -129,8 +129,8 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       const r = call(K.read, fd, 0);
       return typeof r === 'number' ? r : 0;
     }
-    // One kernel read per MAX_IO_BYTES; a short read ends it, and so does a whole one from what a read may wait on
-    // (a pipe gives what it has, and the next read would wait for more): only a regular file or block device goes on.
+    // One kernel read per MAX_IO_BYTES; a short read ends it, and so does a whole one when the next would wait (readsOn).
+    // An error after some bytes (EAGAIN of an O_NONBLOCK descriptor too) gives those bytes.
     let done = 0;
     while (done < count) {
       const want = Math.min(count - done, MAX_IO_BYTES);
@@ -139,12 +139,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       const data = r as Uint8Array;
       mem.u8.set(data, buf + done);
       done += data.byteLength;
-      if (data.byteLength < want) break;
-      if (done < count) {
-        const s = call(K.fstat_fixed, fd);
-        const type = typeof s === 'number' ? 0 : unpackStat(s as number[], stat).mode & A.S_IFMT;
-        if (type !== A.S_IFREG && type !== A.S_IFBLK) break;
-      }
+      if (data.byteLength < want || (done < count && !readsOn(call, fd))) break;
     }
     return done;
   };
