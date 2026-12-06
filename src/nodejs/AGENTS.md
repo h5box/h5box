@@ -143,9 +143,8 @@ flowchart TB
   替身地址，真实记录只来自内核配置的上游解析器。
 - `host.ts` 删全局对象时连原型链（`WorkerGlobalScope.prototype` 等）上的也删，只留
   `EventTarget.prototype`：程序看到的全局与 Node 一样，可以自己定义 `self` 之类。
-- wasi 照 uvwasi：每个实例自己的描述符表与权限，路径规范化并限制在预打开目录内，最后以绝对
-  路径调内核；与 uvwasi 有意不同的只有 poll_oneoff（任一就绪即返回、普通文件立即就绪）。函数本身在
-  `src/shared/wasi.ts`，内核直接运行的 WASI 程序也用：改它要先重编 node.jsexe 再跑两边的测试（`docs/wasi.md`）。
+- wasi 照 uvwasi：每实例的描述符表与权限，路径规范化、限制在预打开目录内，以绝对路径调内核；有意不同的只有 poll_oneoff（任一就绪即返回、普通文件立即就绪）。
+  函数在 `src/shared/wasi.ts`，内核直接运行的 WASI 程序也用（`docs/wasi.md`）：改它要先重编 node.jsexe 再跑两边的测试。
 - 绑定里的空桩（`() => undefined` 之类）只留给“确实没有信息可给”的查询；lib/ 会拿返回值继续算的
   函数要么照 C++ 实现，要么用 `withStandIns` 在调用时报错。
 - 盒内可见的构造器名（`MessagePort`、`MessageChannel`、`v8.Serializer`……）要显式
