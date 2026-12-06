@@ -599,8 +599,10 @@ describe('WASI programs run by the kernel', () => {
           num(`(call $path_open ${dir(40)} (i32.const 1) ${h.s('a')} (i32.const 8) (i64.const ${R.FD_WRITE}) (i64.const 0) (i32.const 0) (i32.const 16))`),
           num(`(call $path_open ${dir(40)} (i32.const 1) ${h.s('sub')} (i32.const 2) (i64.const ${LOOK}) (i64.const ${LOOK}) (i32.const 0) (i32.const 16))`),
           num(`(call $path_create_directory ${dir(16)} ${h.s('new')})`),
-          // Looking still finds it from the root.
+          // Looking still finds it from the root, and the directory opened from there lists: ".", "..", "a" and "sub".
           num(`(call $path_filestat_get (i32.const 5) (i32.const 0) ${h.s('trunc.txt')} (i32.const ${BUF}))`),
+          num(`(call $fd_readdir ${dir(40)} (i32.const ${BUF}) (i32.const 256) (i64.const 0) (i32.const ${BUF + 512}))`),
+          num(`(i32.load (i32.const ${BUF + 512}))`),
         ].join('\n'),
       ),
     );
@@ -608,7 +610,7 @@ describe('WASI programs run by the kernel', () => {
     const [NOENT, NOTCAPABLE] = [W.NOENT, W.NOTCAPABLE];
     assert.deepEqual(
       [r.code, r.stdout.trim().split('\n').map(Number)],
-      [0, [NOENT, NOENT, NOENT, NOENT, NOENT, NOENT, NOENT, NOENT, NOENT, NOENT, 0, NOTCAPABLE, NOTCAPABLE, NOTCAPABLE, 0, NOTCAPABLE, 0]],
+      [0, [NOENT, NOENT, NOENT, NOENT, NOENT, NOENT, NOENT, NOENT, NOENT, NOENT, 0, NOTCAPABLE, NOTCAPABLE, NOTCAPABLE, 0, NOTCAPABLE, 0, 0, 4 * 24 + 7]],
       r.stderr,
     );
     const left = await sh('cat /victim-file /trunc.txt /ren.txt /tree/a /work/note.txt; cd /victim-dir && cd /tree/sub && echo; ls /data/sub /data/sl /data/hl /data/moved.txt /work/data /tree/sub/new 2>&1 | wc -l');
