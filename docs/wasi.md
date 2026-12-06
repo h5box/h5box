@@ -187,15 +187,10 @@ wasi-testsuite 的 wasi-threads 一组 15/15（见下一节）。
 ```sh
 git init wasi-testsuite && cd wasi-testsuite            # 仓库外的目录
 git fetch --depth 1 https://github.com/WebAssembly/wasi-testsuite de056c60895ff589996da758c91200cda41feebe && git checkout FETCH_HEAD
-node scripts/wasi-testsuite.ts <那个目录> [--only <正则>] [--verbose]
+node scripts/wasi-testsuite.ts <那个目录> [--threads <prod/testsuite-all 的目录>] [--only <正则>] [--verbose]
 ```
 
 用例的 `root` 目录要当程序的 `/`：这样的用例在它的副本里经 BusyBox 的 `chroot` 跑（要 `demo/apps/busybox.wasm`），其余在空目录里直接跑。
-
-wasi-threads 的用例只在另一个分支 `prod/testsuite-all` 上（提交 `3db7f5d1bf71ef31024aa153807e2f243b2e6d24`，同样按 sha256 核对）：
-同样取到仓库外，加 `--threads <那个目录>` 一起跑。它们是 wasi-threads 提案自己的 14 个文本格式用例（主线程或别的线程 `proc_exit`、`_start` 返回时，
-另一个线程分别在算、在 `wait32`、在 `poll_oneoff` 睡、在读）和一个 wasi-sdk 编的 C 程序 `thread_spawn-simple`，**15/15**（12-06）。
-读标准输入的两条要读阻塞住：这一组的程序都拿到一个写端一直开着的管道。
 结果（12-06）：**C 13/14，Rust 39/46，AssemblyScript 9/12**。没过的 11 条都是“盒里的程序是 Linux 进程，不是沙箱里的客人”带来的，列在脚本的
 `EXPECTED_FAILURES` 里，与它有出入（多过了或多挂了）时脚本退出码 1：
 
@@ -211,6 +206,11 @@ wasi-threads 的用例只在另一个分支 `prod/testsuite-all` 上（提交 `3
 逐条核过：把绝对路径、绝对的链接目标临时改成拒绝，`symlink_create` 整条通过，`interesting_paths` 走到下一项（路径末尾带 NUL 要报错，这里照 uvwasi
 当作结束符接受），它后面还有“`..` 越出目录要拒绝”；让目录的 `fd_seek` 失败，`dir_fd_op_failures`、`directory_seek` 整条通过。Rust 用例默认的宽松错误码模式；设 `ERRNO_MODE_UNIX` 时 `path_symlink_trailing_slashes` 也不过：
 它要 `symlink("source", "target/")`（`target` 是已有的文件）得 `ENOTDIR`，内核与真实 Linux（6.18 上验过）都是 `EEXIST`。
+
+**wasi-threads** 的用例只在另一个分支 `prod/testsuite-all` 上（提交 `3db7f5d1bf71ef31024aa153807e2f243b2e6d24`，同样按 sha256 核对），
+同样取到仓库外，加 `--threads <那个目录>` 一起跑：wasi-threads 提案自己的 14 个文本格式用例（12 个是主线程或别的线程 `proc_exit`、`_start` 返回时，
+另一个线程分别在算、在 `wait32`、在 `poll_oneoff` 睡、在读；另两个是起线程本身与最小的程序）和一个 wasi-sdk 编的 C 程序 `thread_spawn-simple`，
+**15/15**（12-06）。读标准输入的两条要读阻塞住：这一组的程序都拿到一个写端一直开着的管道。
 
 Node 自己的 WASI 测试程序（wasi-libc）也直接跑一遍，与 `node:wasi` 下比输出和退出码（`nodejs-wasi.test.ts`）：22 个相同；`readdir`（数出 `.` 与 `..`）、
 `cant_dotdot`、`symlink_escape`（没有沙箱）三个按这里的语义断言。
