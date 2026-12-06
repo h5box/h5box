@@ -132,9 +132,9 @@ describe('WASI programs run by the kernel', () => {
       const [args, vars] = r.stdout.split('--\n');
       return [args.split('\n').slice(0, -1), vars.split('\n').slice(0, -1)];
     };
-    // argv[0] is what the caller says, not the file; the environment as it is.
-    assert.deepEqual(await show(['zero', 'a b', 'é', ''], { A: '1', EMPTY: '' }, '/work'), [['zero', 'a b', 'é', ''], ['A=1', 'EMPTY=']]);
-    // PWD is the one variable looked at: Go trusts it. One that names another directory is put right; a way to the same one stays.
+    // argv[0] is what the caller says, not the file. The environment is the process's, with PWD: Go trusts it for
+    // the current directory, so it is there, and one that names another directory is put right (another way to the same one stays).
+    assert.deepEqual(await show(['zero', 'a b', 'é', ''], { A: '1', EMPTY: '' }, '/work'), [['zero', 'a b', 'é', ''], ['A=1', 'EMPTY=', 'PWD=/work']]);
     assert.deepEqual((await show(['x'], { PWD: '/nowhere', B: '2' }, '/work'))[1], ['PWD=/work', 'B=2']);
     assert.deepEqual((await show(['x'], { PWD: '/link' }, '/work'))[1], ['PWD=/link']);
     assert.deepEqual((await sh('cd /work; show.wasm one "two words"')).stdout.split('--\n')[0], 'show.wasm\none\ntwo words\n');
@@ -227,7 +227,7 @@ describe('WASI programs run by the kernel', () => {
       names.push(new TextDecoder().decode(bytes.subarray(at + 8, at + 8 + len)));
       at += 8 + len;
     }
-    assert.deepEqual(names, ['/work', '/', '.']);
+    assert.deepEqual(names, ['.', '/', '.']);
     // filestat: dev u64 @0, ino u64 @8, filetype u8 @16, nlink u64 @24, size u64 @32, atim, mtim, ctim u64 @40, @48, @56 in ns.
     const filestat = () => ((at += 64), { ino: dv.getBigUint64(at - 56, true), type: dv.getUint8(at - 48), nlink: dv.getBigUint64(at - 40, true), size: dv.getBigUint64(at - 32, true), mtim: dv.getBigUint64(at - 16, true) });
     const [byPath, byFd] = [filestat(), filestat()];

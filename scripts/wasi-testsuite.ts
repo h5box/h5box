@@ -29,7 +29,11 @@ const testDir = (checkout: string, group: string): string => join(checkout, 'tes
 /** Tests that fail, and why (docs/wasi.md, "wasi-testsuite"): where a WASI program is a Linux process, not a sandboxed guest. */
 const LSEEK = 'expects fd_seek on a directory to fail: the kernel allows it, as Linux does (the test notes the divergence from POSIX)';
 const TIMES = 'sets a time 100 ns from another and reads it back: the kernel keeps times as milliseconds in a double (about 244 ns apart)';
+const PWD = 'counts the variables of the environment: here PWD is always one of them (how a Go program learns its current directory)';
 const EXPECTED_FAILURES: Record<string, string> = {
+  'assemblyscript/environ_get-multiple-variables': PWD,
+  'assemblyscript/environ_sizes_get-multiple-variables': PWD,
+  'assemblyscript/environ_sizes_get-no-variables': PWD,
   'c/sock_shutdown-invalid_fd': 'takes descriptor 3 for a closed one: here 3 is always a preopened directory (ENOTSOCK, not EBADF)',
   'rust/dir_fd_op_failures': LSEEK,
   'rust/directory_seek': LSEEK,

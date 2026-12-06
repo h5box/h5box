@@ -9,12 +9,13 @@
 //  * 3, 4 and 5 are directories opened here as the program starts, which is
 //    how a WASI program finds files (what the process inherited at those
 //    numbers moves to 6 and up):
-//      3  the current directory, under its absolute path: the first preopen
-//         is the directory of programs that take one for theirs (Zig,
-//         AssemblyScript), and its name is the current directory of Go
-//         programs that are given no PWD;
-//      4  "/", the root: Go resolves every path from the preopen whose name
-//         it starts with;
+//      3  ".", the current directory: the first preopen is the directory of
+//         programs that take one for theirs (Zig, AssemblyScript);
+//      4  "/", the root: Go makes every path absolute with PWD, which the
+//         program is always given as the kernel has it, and resolves it from
+//         the preopen whose name it starts with (as a string: a name like
+//         "/work/p" would also take "/work/package.json", so there is no
+//         other with an absolute name);
 //      5  ".", the current directory again, for wasi-libc (C, Rust), which
 //         takes the last of the preopens that match as well as any other. It
 //         knows no current directory: it gives "/etc/x" and "etc/x" alike as
@@ -47,7 +48,7 @@ export interface WasiProcess {
   deliverSignals(): boolean;
 }
 
-/** The preopened directories, from descriptor FIRST on: what each opens. */
+/** The preopened directories, from descriptor FIRST on: what each opens and is named. */
 const PREOPENS = ['.', '/', '.'];
 const FIRST = 3;
 /** The one wasi-libc resolves from. */
@@ -113,7 +114,7 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
   const got = call(K.getcwd);
   const cwd = typeof got === 'string' && got.startsWith('/') ? got : '/';
   /** The names of the preopened directories this thread has not seen closed, by descriptor less FIRST. */
-  const preopens: (string | null)[] = [cwd, '/', '.'];
+  const preopens: (string | null)[] = [...PREOPENS];
   const slot = (id: number): number => (id >= FIRST && id < FIRST + PREOPENS.length ? id - FIRST : -1);
   /**
    * The rights of descriptors the program took some from (fd_fdstat_set_rights), which this thread then holds
@@ -189,13 +190,17 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
   const st = new WasiState(table);
   st.memory = memory;
   st.argv = argv.map(encodeOsBytes);
-  // PWD is where a Go program takes its current directory from, without looking: one that names another
-  // directory than the kernel has (Linux programs check) is put right.
+  // PWD is where a Go program takes its current directory from, without looking (a Linux program checks it):
+  // the program always has one, and one that names another directory than the kernel has is put right.
   const same = (a: string, b: string): boolean => {
     const [x, y] = [call(K.fstatat, A.AT_FDCWD, a, 0), call(K.fstatat, A.AT_FDCWD, b, 0)] as unknown as (KStat | number)[];
     return typeof x !== 'number' && typeof y !== 'number' && x.dev === y.dev && x.ino === y.ino;
   };
-  st.env = environ.map((e) => encodeOsBytes(e.startsWith('PWD=') && e !== `PWD=${cwd}` && !same(e.slice(4), '.') ? `PWD=${cwd}` : e));
+  const given = environ.findIndex((e) => e.startsWith('PWD='));
+  const env = [...environ];
+  if (given < 0) env.push(`PWD=${cwd}`);
+  else if (env[given] !== `PWD=${cwd}` && !same(env[given].slice(4), '.')) env[given] = `PWD=${cwd}`;
+  st.env = env.map(encodeOsBytes);
 
   return (name, params, results) => {
     const f = Object.hasOwn(wasi.functions, name) ? wasi.functions[name] : null;
