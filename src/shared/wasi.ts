@@ -84,6 +84,7 @@ export const RIGHTS_CHANGE =
 const O = { CREAT: 1, DIRECTORY: 2, EXCL: 4, TRUNC: 8 };
 const FDFLAG = { APPEND: 1, DSYNC: 2, NONBLOCK: 4, RSYNC: 8, SYNC: 16 };
 const FST = { ATIM: 1, ATIM_NOW: 2, MTIM: 4, MTIM_NOW: 8 };
+const RECV_PEEK = 1;
 export const LOOKUP_SYMLINK_FOLLOW = 1;
 const EVENTTYPE = { CLOCK: 0, FD_READ: 1, FD_WRITE: 2 };
 const SUBSCRIPTION_CLOCK_ABSTIME = 1;
@@ -335,10 +336,29 @@ export function createWasi(host: WasiHost): Wasi {
     }
     return out;
   };
-  /** Reads into the buffers (readv / preadv): one kernel read per MAX_IO_BYTES; a short read ends it. */
-  const readv = (st: WasiState, fd: number, bufs: number[], pos: number): number => {
+  const sizeOf = (bufs: number[]): number => {
     let total = 0;
     for (let i = 0; i < bufs.length; i += 2) total += bufs[i + 1];
+    return total;
+  };
+  /** Puts `data` into the buffers from byte `skip` of them on. */
+  const scatter = (st: WasiState, bufs: number[], data: Uint8Array, skip: number): void => {
+    let from = 0;
+    for (let i = 0; i < bufs.length && from < data.length; i += 2) {
+      const len = bufs[i + 1];
+      if (skip >= len) {
+        skip -= len;
+        continue;
+      }
+      const take = Math.min(len - skip, data.length - from);
+      st.u8.set(data.subarray(from, from + take), bufs[i] + skip);
+      from += take;
+      skip = 0;
+    }
+  };
+  /** Reads into the buffers (readv / preadv): one kernel read per MAX_IO_BYTES; a short read ends it. */
+  const readv = (st: WasiState, fd: number, bufs: number[], pos: number): number => {
+    const total = sizeOf(bufs);
     let done = 0;
     // With nothing to read, the kernel still says whether the descriptor is one to read from (uvwasi's table has said).
     for (let first = !st.fds.uvwasi; first || done < total; first = false) {
@@ -349,20 +369,7 @@ export function createWasi(host: WasiHost): Wasi {
         return -werr(r);
       }
       const data = r as Uint8Array;
-      // Scatter into the buffers from offset `done`.
-      let skip = done;
-      let from = 0;
-      for (let i = 0; i < bufs.length && from < data.length; i += 2) {
-        const len = bufs[i + 1];
-        if (skip >= len) {
-          skip -= len;
-          continue;
-        }
-        const take = Math.min(len - skip, data.length - from);
-        st.u8.set(data.subarray(from, from + take), bufs[i] + skip);
-        from += take;
-        skip = 0;
-      }
+      scatter(st, bufs, data, done);
       done += data.length;
       if (data.length < want) break;
     }
@@ -370,8 +377,7 @@ export function createWasi(host: WasiHost): Wasi {
   };
   /** Writes the buffers (writev / pwritev). */
   const writev = (st: WasiState, fd: number, bufs: number[], pos: number): number => {
-    let total = 0;
-    for (let i = 0; i < bufs.length; i += 2) total += bufs[i + 1];
+    const total = sizeOf(bufs);
     let data: Uint8Array;
     if (bufs.length === 2) data = st.u8.subarray(bufs[0], bufs[0] + total);
     else {
@@ -883,15 +889,17 @@ export function createWasi(host: WasiHost): Wasi {
     if (!inBounds(st, iovs, count * SIZE.iovec) || !inBounds(st, lenPtr, 4) || !inBounds(st, flagsPtr, 4)) return W.OVERFLOW;
     const bufs = iovecs(st, iovs, count);
     if (typeof bufs === 'number') return bufs;
-    if (riFlags !== 0) return W.NOTSUP;
+    // uvwasi reads into the first buffer and takes no flags; the kernel peeks (it does not wait for all, RECV_WAITALL).
+    if (riFlags & ~(st.fds.uvwasi ? 0 : RECV_PEEK)) return W.NOTSUP;
     const fd = st.fds.fd(id, RIGHTS_SOCKET_BASE);
     if (fd < 0) return -fd;
     if (count === 0) return W.INVAL;
-    const r = call(K.recvfrom, fd, bufs[1], 0);
+    const want = st.fds.uvwasi ? bufs[1] : Math.min(sizeOf(bufs), MAX_IO_BYTES);
+    const r = call(K.recvfrom, fd, want, riFlags & RECV_PEEK ? A.MSG_PEEK : 0);
     if (typeof r === 'number') return werr(r);
     const data = (r as { data: Uint8Array }).data;
     if (data.length === 0 && st.fds.uvwasi) return W.AGAIN;
-    st.u8.set(data, bufs[0]);
+    scatter(st, bufs, data, 0);
     st.dv.setUint32(lenPtr, data.length, true);
     if (!st.fds.uvwasi) st.dv.setUint16(flagsPtr, 0, true);
     return W.SUCCESS;

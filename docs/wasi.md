@@ -52,6 +52,9 @@ execve / posix_spawn ─► loader.ts：导入里有 wasi_snapshot_preview1（�
 | 不是预打开目录的描述符 `fd_prestat_get` | `EINVAL` | `EBADF`（wasi-libc、Go 靠它停下，同 wasmtime） |
 | `path_symlink` 的目标 | 绝对路径 `EPERM`，目标也得在沙箱内 | 原样建 |
 | `sock_shutdown` | 只支持写端 | 读端、写端、两端 |
+| `sock_recv` | 只填第一个缓冲区，不收标志，读到 0 字节回 `EAGAIN` | 填满所有缓冲区；`RECV_PEEK` 照 `MSG_PEEK`（`RECV_WAITALL` 不支持：内核的 `recv` 不等满） |
+| `fd_renumber(x, x)` | 不看 `x` 就成功 | `x` 没打开时 `EBADF`（同 wasmtime） |
+| `proc_raise` | 发给进程 | 发给调用它的线程 |
 | 零长度的读写 | 不进内核 | 进内核核对描述符 |
 
 ## 程序看到的世界

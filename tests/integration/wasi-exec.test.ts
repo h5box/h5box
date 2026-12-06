@@ -780,6 +780,43 @@ describe('WASI programs run by the kernel', () => {
     assert.equal(r.stdout, `${W.OVERFLOW}\n0\n`, r.stderr);
   });
 
+  it('sock_recv fills all the buffers it is given, and peeks with RECV_PEEK', async () => {
+    // A WALI program makes a pair of connected sockets (3, 4), writes "hello world" to 4 and becomes recv.wasm (6, 7 there).
+    install(
+      'pair',
+      wat(`(module
+        (import "wali" "SYS_socketpair" (func $socketpair (param i32 i32 i32 i32) (result i64)))
+        (import "wali" "SYS_write" (func $write (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_execve" (func $execve (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))
+        (memory (export "memory") 1)
+        (data (i32.const 64) "hello world")
+        (data (i32.const 128) "/bin/recv.wasm\\00")
+        (data (i32.const 192) "\\80\\00\\00\\00\\00\\00\\00\\00")
+        (func (export "_start")
+          (drop (call $socketpair (i32.const 1) (i32.const 1) (i32.const 0) (i32.const 256)))
+          (drop (call $write (i32.const 4) (i32.const 64) (i32.const 11)))
+          (drop (call $execve (i32.const 128) (i32.const 192) (i32.const 196)))
+          (drop (call $exit (i32.const 99)))))`),
+    );
+    // Into 3 bytes and 8, peeking (RECV_PEEK), then reading: the errno, the length, and the two buffers ("." where nothing went).
+    const recv = (flags: number): string => `
+      ${[0, 8, 16, 24].map((at) => `(i64.store (i32.const ${BUF + at}) (i64.const 0x2e2e2e2e2e2e2e2e))`).join(' ')}
+      (call $num (call $sock_recv (i32.const 6) (i32.const 32) (i32.const 2) (i32.const ${flags}) (i32.const 48) (i32.const 52)))
+      (call $num (i32.load (i32.const 48)))
+      (call $out (i32.const ${BUF}) (i32.const 3)) (call $out (i32.const ${BUF + 16}) (i32.const 8)) (call $out (i32.const 56) (i32.const 1))`;
+    install(
+      'recv.wasm',
+      wasi(
+        () => `(i32.store (i32.const 32) (i32.const ${BUF})) (i32.store (i32.const 36) (i32.const 3))
+        (i32.store (i32.const 40) (i32.const ${BUF + 16})) (i32.store (i32.const 44) (i32.const 8)) (i32.store8 (i32.const 56) (i32.const 10))
+        ${recv(1)} ${recv(0)}`,
+      ),
+    );
+    const r = await t.exec(['/bin/pair']);
+    assert.equal(r.stdout, '0\n11\nhello world\n0\n11\nhello world\n', r.stderr);
+  });
+
   it('refuses what is not a preview1 program, and answers ENOSYS for what preview1 has not', async () => {
     const reactor = wat(`(module
       (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
