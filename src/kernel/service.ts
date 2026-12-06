@@ -20,6 +20,8 @@ import type { Inode } from './fs/inode.ts';
 import { mountVolume, openVolume, volumesOf, watchPending, type Volume, type VolumeOptions, type VolumeStatus } from './fs/volume.ts';
 import { isVolumeStore, localVolumeError, portStore, type LocalVolume, type VolumeStore } from '../shared/volume-store.ts';
 import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
+import { serial } from './serial.ts';
+import type { SerialPortInfo } from '../serial/port.ts';
 import { displayCall, limitTaken, type DropStorage } from './display.ts';
 import type { FileAskEvent, Operator, WebAsk, WindowInfo } from '../display/index.ts';
 // --- sound (begin) ---
@@ -398,6 +400,8 @@ export type ServiceEvent =
   /** The box's sound changed state (box.audio, docs/audio.md). */
   | { type: 'audio'; state: AudioState }
   // --- sound (end) ---
+  /** The box's serial ports: one came, went, or was opened or closed by the box (box.serial, docs/serial.md). */
+  | { type: 'serial'; ports: SerialPortInfo[] }
   | FetchEvent
   // --- host commands (begin) ---
   | HostCommandEvent
@@ -1164,6 +1168,16 @@ export class KernelService {
     return audio.info();
   }
   // --- sound (end) ---
+
+  /**
+   * box.serial (docs/serial.md): `ports`, the box's serial ports; `scan`, after the page's requestPort(), with what
+   * it says of the port chosen: that port. Their changes come as ServiceEvent 'serial'. ENODEV on a host without any.
+   */
+  async serial(op: string, ...args: unknown[]): Promise<unknown> {
+    const driver = await serial(this.kernel);
+    driver.onChange = (ports) => this.emit({ type: 'serial', ports });
+    return driver.call(op, args);
+  }
 
   /** Stops the box, once the volumes have committed what is left. */
   async shutdown(): Promise<void> {

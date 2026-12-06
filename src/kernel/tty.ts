@@ -4,7 +4,8 @@
 // The "hardware" side is the embedder: keystrokes arrive through input() and
 // rendered output leaves through onOutput (xterm.js in a browser, stdout in
 // Node, a test buffer, ...). For a pseudo-terminal slave the far end is the
-// master file instead (pty.ts), which also installs itself as `peer`.
+// master file instead (pty.ts), which also installs itself as `peer`; for a
+// serial line it is the host's port (src/serial/driver.ts).
 
 import * as A from '../shared/abi.ts';
 import type { KValue } from '../shared/codec.ts';
@@ -36,7 +37,7 @@ export interface TtyHost {
   signalIgnoredOrBlocked(task: Task, sig: number): boolean;
 }
 
-/** A far end that is not the embedder: the master of a pseudo-terminal. */
+/** A far end that is not the embedder: the master of a pseudo-terminal, a serial line's port. */
 export interface TtyPeer {
   /** A file is being opened on the terminal; throws to refuse (a locked or orphaned slave). */
   opening(): void;
@@ -560,7 +561,7 @@ export class TtyFile extends File {
     return this.tty.write(task, data, this.nonblock);
   }
 
-  ioctl(task: Task | null, request: number, arg: KValue): KValue {
+  ioctl(task: Task | null, request: number, arg: KValue): KValue | Promise<KValue> {
     return this.tty.ioctl(task, request, arg);
   }
 

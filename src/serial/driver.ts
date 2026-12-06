@@ -1,0 +1,786 @@
+// The serial ports' driver (docs/serial.md): each port of the host's that the user granted and that is plugged in
+// (port.ts: Web Serial in a browser) is a device of the box, /dev/ttyUSB<n> as a Linux USB serial port is (or
+// /dev/rfcomm<n> for a Bluetooth one), with the kernel's own line discipline (kernel/tty.ts) in front of it: the
+// "hardware" side of that terminal is the host's port. The host's port is open only while a process has the
+// device open, so that other tabs and programs can use it in between.
+//
+// Loaded when a box's serial ports are first asked for (kernel/serial.ts), as a bundle of its own (serial.js):
+// what it needs of the kernel's own classes it is given (SerialKit), it has no copy of them.
+
+import * as A from '../shared/abi.ts';
+import type { KValue } from '../shared/codec.ts';
+import type { File } from '../kernel/fs/file.ts';
+import type { MemDir } from '../kernel/fs/memfs.ts';
+import type { SerialKit } from '../kernel/serial.ts';
+import type { Task } from '../kernel/task.ts';
+import type { Termios, TtyPeer } from '../kernel/tty.ts';
+import { lineOf, sameLine, settle } from './line.ts';
+import type { HostPort, InputSignals, LineOptions, PortIdentity, SerialHost, SerialPortInfo } from './port.ts';
+
+/** Linux's majors: USB serial ports, and RFCOMM's terminals. */
+const USB_MAJOR = 188;
+const RFCOMM_MAJOR = 216;
+/** Device numbers have 8 bits of minor (kernel/devices.ts). */
+const MAX_LINES = 256;
+/** dialout, as Debian numbers it: the group of a serial port's node. */
+const DIALOUT = 20;
+/** Output queued for the port above which writers wait, and unread input above which the port is left to wait. */
+const OUT_LIMIT = 65536;
+const IN_LIMIT = 65536;
+/** The most handed to the port at once: TIOCOUTQ goes down as each is taken. */
+const CHUNK = 16384;
+/** What the host buffers each way (SerialOptions.bufferSize; its default is 255 bytes). */
+const BUFFER = 65536;
+/** How long a close waits for what was written to go out: usb-serial's closing_wait, 30 s. */
+const CLOSING_WAIT_MS = 30000;
+/** tcsendbreak()'s break, ms. */
+const BREAK_MS = 250;
+/** How often TIOCMIWAIT looks at the lines: Web Serial has no event for them. */
+const LINES_MS = 50;
+/** How long a write the port does not take (flow control holds it) keeps a change of the line or a close waiting. */
+const STOP_MS = 1000;
+/** Streams of a port that may end in errors one after the other, with no byte between, before the port is taken for lost. */
+const MAX_ERRORS = 16;
+/** How long, and how often, a scan looks again for the port the page said the user just chose. */
+const CHOSEN_MS = 100;
+const CHOSEN_TRIES = 20;
+
+const LINE_BITS = A.CBAUD | A.CSIZE | A.CSTOPB | A.PARENB | A.PARODD | A.CRTSCTS;
+
+/** The driver, as the kernel's service calls it. */
+export interface SerialDriver {
+  /**
+   * `ports`: the box's serial ports; `scan`: looks at the host's ports again (the page's requestPort() granted
+   * one), with what the page knows of the one chosen: that port, or null.
+   */
+  call(op: string, args: unknown[]): Promise<unknown>;
+  /** Hears the ports each time one comes, goes, or is opened or closed by the box. */
+  onChange: ((ports: SerialPortInfo[]) => void) | null;
+}
+
+const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const reason = (err: unknown): string => (err instanceof Error ? `${err.name}: ${err.message}` : String(err));
+const hex4 = (n: number): string => n.toString(16).padStart(4, '0');
+
+export function install(kit: SerialKit, host: SerialHost): SerialDriver {
+  const { k, E, KError, sleepOn } = kit;
+  const log = (text: string, level = 6): void => k.klog.log(level, text);
+
+  /** The terminal of a line: named as its device, and telling the line when its input was taken. */
+  class LineTty extends kit.Tty {
+    line!: Line;
+
+    get name(): string {
+      return `/dev/${this.line.name}`;
+    }
+
+    async read(task: Task | null, len: number, nonblock: boolean): Promise<Uint8Array> {
+      const data = await super.read(task, len, nonblock);
+      this.line.took();
+      return data;
+    }
+  }
+
+  class LineFile extends kit.TtyFile {
+    declare readonly tty: LineTty;
+
+    ioctl(task: Task | null, request: number, arg: KValue): KValue | Promise<KValue> {
+      return this.tty.line.ioctl(task, request >>> 0, arg);
+    }
+  }
+
+  /** A port of the host's as a device of the box. */
+  class Line implements TtyPeer {
+    readonly sp: HostPort;
+    readonly name: string;
+    readonly rdev: number;
+    readonly id: PortIdentity;
+    readonly tty: LineTty;
+    /** Unplugged: its node is gone and its files are hung up; its name is kept until the last of them is closed. */
+    gone = false;
+    /** The host's port is open. */
+    private up = false;
+    /** As it was opened, or will be. */
+    private opts: LineOptions;
+    /** The line's speed: c_ospeed, also while c_cflag says B0. */
+    private speed = 9600;
+    /** What is done to the host's port, one after the other: open, close, a change of the line, its signals. */
+    private turn: Promise<unknown> = Promise.resolve();
+    /** open() calls on their way: the port is not closed under them. */
+    private starting = 0;
+    private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    private writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
+    private receiving: Promise<void> | null = null;
+    private sending: Promise<void> | null = null;
+    /** The port is being closed (to stay closed, or to be opened with another line): nothing more is read or sent. */
+    private halt = true;
+    /** Lets receive() go on, once input was taken. */
+    private kick: (() => void) | null = null;
+    /** What the line discipline wrote and the port has not taken yet. */
+    private readonly out: Uint8Array[] = [];
+    private outBytes = 0;
+    /** While input goes through the line discipline: what it writes then is echo. */
+    private echoing = false;
+    private dtr = false;
+    private rts = false;
+    /** The input lines as last read, for the counts of their changes. */
+    private seen: InputSignals | null = null;
+    /** TIOCEXCL. */
+    private exclusive = false;
+    /** struct serial_icounter_struct. */
+    private readonly count = { cts: 0, dsr: 0, rng: 0, dcd: 0, rx: 0, tx: 0, frame: 0, overrun: 0, parity: 0, brk: 0, bufOverrun: 0 };
+
+    constructor(sp: HostPort, name: string, rdev: number, id: PortIdentity) {
+      this.sp = sp;
+      this.name = name;
+      this.rdev = rdev;
+      this.id = id;
+      const tty = (this.tty = new LineTty(rdev & 0xff, k));
+      tty.line = this;
+      tty.peer = this;
+      // As Linux starts a USB serial port (usb-serial's init_termios): tty_std_termios at 9600 8N1, no modem control.
+      tty.termios.iflag = A.ICRNL | A.IXON;
+      tty.termios.cflag = A.B9600 | A.CS8 | A.CREAD | A.HUPCL | A.CLOCAL;
+      tty.winsize = { rows: 0, cols: 0, xpixel: 0, ypixel: 0 };
+      tty.onOutput = (data) => this.queue(data);
+      this.opts = lineOf(tty.termios.cflag, this.speed);
+    }
+
+    info(): SerialPortInfo {
+      const { usbVendorId, usbProductId, bluetoothServiceClassId } = this.id;
+      return {
+        path: this.tty.name,
+        ...(usbVendorId === undefined ? {} : { usbVendorId }),
+        ...(usbProductId === undefined ? {} : { usbProductId }),
+        ...(bluetoothServiceClassId === undefined ? {} : { bluetoothServiceClassId: String(bluetoothServiceClassId) }),
+        open: this.tty.openFiles > 0,
+      };
+    }
+
+    private run<T>(op: () => Promise<T>): Promise<T> {
+      const done = this.turn.then(op, op);
+      this.turn = done.catch(() => {});
+      return done;
+    }
+
+    // --- TtyPeer -------------------------------------------------------------------------
+
+    opening(): void {}
+
+    outputFull(): boolean {
+      return this.outBytes >= OUT_LIMIT;
+    }
+
+    lastClose(): void {
+      if (this.gone) return freed(this);
+      if (!this.starting) void this.run(() => this.lower());
+    }
+
+    // --- the device ----------------------------------------------------------------------
+
+    /** open(): the host's port is opened with the first. EBUSY if it is in use elsewhere (or TIOCEXCL), ENODEV once unplugged. */
+    async open(flags: number, task: Task | null): Promise<File> {
+      if (this.exclusive && task && task.proc.cred.euid !== 0) throw new KError(E.BUSY);
+      this.starting++;
+      try {
+        await this.run(() => this.raise());
+        // Unplugged while it was opened.
+        if (this.gone) throw new KError(E.NODEV);
+        const file = new LineFile(this.tty, flags);
+        // A session leader without a controlling terminal takes the first terminal it opens, as on Linux (O_NOCTTY: not).
+        const proc = task?.proc;
+        if (proc && !(flags & A.O_NOCTTY) && proc.sid === proc.pid && !proc.ctty && this.tty.session === 0) {
+          proc.ctty = this.tty;
+          this.tty.session = proc.sid;
+          this.tty.fgPgid = proc.pgid;
+        }
+        if (this.tty.openFiles === 1) changed();
+        return file;
+      } finally {
+        // Nobody has it after all (the open failed): what was opened of the port is closed.
+        if (!--this.starting && !this.tty.openFiles && !this.gone) void this.run(() => this.lower());
+      }
+    }
+
+    private async raise(): Promise<void> {
+      if (this.gone) throw new KError(E.NODEV);
+      if (this.up) return;
+      try {
+        await this.sp.open({ ...this.opts, bufferSize: BUFFER });
+      } catch (err) {
+        // InvalidStateError: the page itself has it open; NetworkError: another tab or program has it, or it went.
+        log(`${this.name}: cannot open the port: ${reason(err)} (in use by another tab or program?)`, 3);
+        throw new KError(E.BUSY, `${this.name}: ${reason(err)}`);
+      }
+      this.up = true;
+      this.start();
+      // DTR and RTS go up as a line is opened, unless its speed is B0.
+      if (this.tty.termios.cflag & A.CBAUD) await this.setLines(true, true).catch(() => {});
+    }
+
+    /** Starts reading and sending on the port just opened. */
+    private start(): void {
+      this.halt = false;
+      this.seen = null;
+      this.writer = this.sp.writable ? this.sp.writable.getWriter() : null;
+      this.receiving = this.receive();
+      this.flush();
+    }
+
+    /** Stops both: the reader is cancelled, a write the port is taking is waited for (not for long). */
+    private async stop(): Promise<void> {
+      this.halt = true;
+      this.took();
+      const writer = this.writer;
+      this.writer = null;
+      await this.reader?.cancel().catch(() => {});
+      await this.receiving;
+      this.receiving = null;
+      if (this.sending) await Promise.race([this.sending, pause(STOP_MS)]);
+      // Still at it: flow control holds it. It is given up; what the line discipline queued stays for the next port.
+      if (writer) await (this.sending ? writer.abort() : writer.close()).catch(() => {});
+      await this.sending;
+    }
+
+    /** The last file was closed: what was written goes out (for CLOSING_WAIT_MS at most), then the host's port is closed. */
+    private async lower(): Promise<void> {
+      const idle = (): boolean => !this.tty.openFiles && !this.starting;
+      if (!this.up || !idle()) return;
+      const until = performance.now() + CLOSING_WAIT_MS;
+      while (this.outBytes && !this.gone && idle()) {
+        const left = until - performance.now();
+        if (left <= 0 || (await sleepOn(null, this.tty.writeWait, left))) break;
+      }
+      // Opened again meanwhile: it stays as it is.
+      if (!this.up || !idle()) return;
+      this.exclusive = false;
+      this.tty.flushInput();
+      if (!this.gone && this.tty.termios.cflag & A.HUPCL) await this.setLines(false, false).catch(() => {});
+      await this.down();
+      changed();
+    }
+
+    /** Closes the host's port; what was not sent is dropped. */
+    private async down(): Promise<void> {
+      if (!this.up) return;
+      await this.stop();
+      this.clearOut();
+      await this.sp.close().catch(() => {});
+      this.up = false;
+    }
+
+    /**
+     * The line changed in what a port is opened with: closed, and opened with the new one. False if the port does
+     * not take it: then it has the line it had, as a Linux driver keeps what its hardware does.
+     */
+    private async retune(next: LineOptions): Promise<boolean> {
+      const old = this.opts;
+      this.opts = next;
+      if (!this.up) return true;
+      await this.stop();
+      await this.sp.close().catch(() => {});
+      let ok = true;
+      try {
+        await this.sp.open({ ...next, bufferSize: BUFFER });
+      } catch (err) {
+        ok = false;
+        this.opts = old;
+        log(`${this.name}: the port does not take ${next.baudRate} baud, ${next.dataBits} data bits, parity ${next.parity}: ${reason(err)}`, 4);
+        try {
+          await this.sp.open({ ...old, bufferSize: BUFFER });
+        } catch {
+          // Not with the old one either: it is gone, or another program took it in between.
+          this.up = false;
+          lost(this);
+          return false;
+        }
+      }
+      this.start();
+      // Opening may have raised them: as the program left them.
+      await this.sp.setSignals({ dataTerminalReady: this.dtr, requestToSend: this.rts }).catch(() => {});
+      return ok;
+    }
+
+    private async setLines(dtr: boolean, rts: boolean): Promise<void> {
+      this.dtr = dtr;
+      this.rts = rts;
+      if (this.up) await this.sp.setSignals({ dataTerminalReady: dtr, requestToSend: rts });
+    }
+
+    /** The input lines, counting those that changed since they were last read. */
+    private async inputs(): Promise<InputSignals> {
+      const now = await this.sp.getSignals();
+      const was = this.seen;
+      this.seen = now;
+      if (was) {
+        if (now.clearToSend !== was.clearToSend) this.count.cts++;
+        if (now.dataSetReady !== was.dataSetReady) this.count.dsr++;
+        if (now.dataCarrierDetect !== was.dataCarrierDetect) this.count.dcd++;
+        // As Linux counts the ring indicator: its trailing edge.
+        if (was.ringIndicator && !now.ringIndicator) this.count.rng++;
+      }
+      return now;
+    }
+
+    // --- input -----------------------------------------------------------------------------
+
+    private async receive(): Promise<void> {
+      const sp = this.sp;
+      const tty = this.tty;
+      // After a break or an error of the line the port has a new stream; none once it is lost. Streams that keep
+      // ending in errors without a byte between them are a port that is no use: it is taken for lost.
+      let errors = 0;
+      while (!this.halt && sp.readable && errors < MAX_ERRORS) {
+        const reader = (this.reader = sp.readable.getReader());
+        try {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (!value?.byteLength) continue;
+            errors = 0;
+            this.count.rx += value.byteLength;
+            if (tty.termios.cflag & A.CREAD) {
+              this.echoing = true;
+              try {
+                tty.input(value);
+              } finally {
+                this.echoing = false;
+              }
+            }
+            // The program reads slower than the port brings: the port waits (and what it cannot hold is its overrun).
+            while (!this.halt && !tty.hungUp && (tty.ioctl(null, A.FIONREAD, 0) as number) >= IN_LIMIT) await new Promise<void>((r) => (this.kick = r));
+          }
+        } catch (err) {
+          errors++;
+          this.lineError((err as Error)?.name);
+        } finally {
+          this.reader = null;
+          try {
+            reader.releaseLock();
+          } catch {
+            // Released by its cancel.
+          }
+        }
+      }
+      if (!this.halt && !this.gone) lost(this);
+    }
+
+    /** Input was taken (a read, a flush): receive() may go on. */
+    took(): void {
+      const kick = this.kick;
+      if (!kick) return;
+      this.kick = null;
+      kick();
+    }
+
+    /** What ended a stream of the port's: a break is delivered as the line discipline is set, the others are counted. */
+    private lineError(name: string | undefined): void {
+      const tty = this.tty;
+      const { iflag, lflag } = tty.termios;
+      if (name === 'BreakError') {
+        this.count.brk++;
+        if (iflag & A.IGNBRK) return;
+        if (iflag & A.BRKINT) {
+          if (!(lflag & A.NOFLSH)) tty.flushInput();
+          if (tty.fgPgid) k.signalProcessGroup(tty.fgPgid, A.SIG.INT);
+          return;
+        }
+        tty.input(iflag & A.PARMRK ? Uint8Array.of(0xff, 0, 0) : Uint8Array.of(0));
+      } else if (name === 'FramingError') this.count.frame++;
+      else if (name === 'ParityError') this.count.parity++;
+      else if (name === 'BufferOverrunError') this.count.bufOverrun++;
+    }
+
+    // --- output ----------------------------------------------------------------------------
+
+    /** What the line discipline writes: a program's, or the echo of what came in. */
+    private queue(data: Uint8Array): void {
+      // Echo with no room is dropped, as Linux drops it: a port that takes nothing must not grow the queue.
+      if (this.gone || (this.echoing && this.outBytes >= OUT_LIMIT)) return;
+      this.out.push(data);
+      this.outBytes += data.byteLength;
+      this.flush();
+    }
+
+    private flush(): void {
+      if (this.sending || this.halt || !this.writer || !this.out.length) return;
+      this.sending = this.send(this.writer).finally(() => (this.sending = null));
+    }
+
+    private async send(writer: WritableStreamDefaultWriter<Uint8Array>): Promise<void> {
+      while (this.out.length && !this.halt) {
+        let chunk = this.out[0];
+        if (chunk.byteLength > CHUNK) {
+          this.out[0] = chunk.subarray(CHUNK);
+          chunk = chunk.subarray(0, CHUNK);
+        } else this.out.shift();
+        try {
+          await writer.write(chunk);
+        } catch {
+          // The stream ended in an error (or was given up, stop()). A port still there has a new one; else it is lost.
+          this.outBytes -= chunk.byteLength;
+          if (this.halt) return;
+          this.clearOut();
+          this.writer = this.sp.writable ? this.sp.writable.getWriter() : null;
+          if (!this.writer && !this.gone) lost(this);
+          return;
+        }
+        this.count.tx += chunk.byteLength;
+        this.outBytes -= chunk.byteLength;
+        this.tty.writeWait.wake();
+      }
+    }
+
+    private clearOut(): void {
+      this.out.length = 0;
+      this.outBytes = 0;
+      this.tty.writeWait.wake();
+    }
+
+    /** tcdrain(): until the port took all that was written. */
+    private async drain(task: Task | null): Promise<void> {
+      while (this.outBytes && !this.tty.hungUp) await sleepOn(task, this.tty.writeWait);
+      this.alive();
+    }
+
+    private alive(): void {
+      if (this.tty.hungUp) throw new KError(E.IO);
+    }
+
+    /** A step on the host's port for a program: after those before it; EIO if the port fails it or went meanwhile. */
+    private async step<T>(op: () => Promise<T>): Promise<T> {
+      let result: T;
+      try {
+        result = await this.run(op);
+      } catch (err) {
+        throw err instanceof KError ? err : new KError(E.IO, `${this.name}: ${reason(err)}`);
+      }
+      this.alive();
+      return result;
+    }
+
+    // --- ioctl -----------------------------------------------------------------------------
+
+    ioctl(task: Task | null, req: number, arg: KValue): KValue | Promise<KValue> {
+      const tty = this.tty;
+      // Hung up: EIO, as the terminal says it.
+      if (tty.hungUp) return tty.ioctl(task, req, arg);
+      const n = Number(arg ?? 0);
+      switch (req) {
+        case A.TCGETS2: {
+          // c_ospeed is 0 at B0, as Linux has it.
+          const speed = tty.termios.cflag & A.CBAUD ? this.speed : 0;
+          return { ...(tty.ioctl(task, A.TCGETS, 0) as object), ospeed: speed } as unknown as KValue;
+        }
+        case A.TCSETS:
+        case A.TCSETSW:
+        case A.TCSETSF:
+          return this.setTermios(task, arg, undefined, req !== A.TCSETS, req === A.TCSETSF);
+        case A.TCSETS2:
+        case A.TCSETSW2:
+        case A.TCSETSF2:
+          return this.setTermios(task, arg, Number((arg as { ospeed?: number } | null)?.ospeed), req !== A.TCSETS2, req === A.TCSETSF2);
+        case A.TIOCMGET:
+          return this.step(() => this.inputs()).then(
+            (s) =>
+              (this.dtr ? A.TIOCM_DTR : 0) |
+              (this.rts ? A.TIOCM_RTS : 0) |
+              (s.clearToSend ? A.TIOCM_CTS : 0) |
+              (s.dataCarrierDetect ? A.TIOCM_CAR : 0) |
+              (s.ringIndicator ? A.TIOCM_RNG : 0) |
+              (s.dataSetReady ? A.TIOCM_DSR : 0),
+          );
+        case A.TIOCMSET:
+        case A.TIOCMBIS:
+        case A.TIOCMBIC: {
+          // DTR and RTS in one step, as one call asked: a program's sleep between two calls is the time between them.
+          const on = (bit: number, now: boolean): boolean => (req === A.TIOCMSET ? (n & bit) !== 0 : n & bit ? req === A.TIOCMBIS : now);
+          return this.step(() => this.setLines(on(A.TIOCM_DTR, this.dtr), on(A.TIOCM_RTS, this.rts))).then(() => 0);
+        }
+        case A.TIOCSBRK:
+        case A.TIOCCBRK:
+          return this.step(() => this.sp.setSignals({ break: req === A.TIOCSBRK })).then(() => 0);
+        case A.TCSBRK:
+          // tcdrain() is TCSBRK with an argument; without one, a break once what was written is sent.
+          return this.drain(task).then(() => (n ? 0 : this.sendBreak(task, BREAK_MS)));
+        case A.TCSBRKP:
+          return this.drain(task).then(() => this.sendBreak(task, n ? n * 100 : BREAK_MS));
+        case A.TIOCOUTQ:
+          return this.outBytes;
+        case A.TCFLSH: {
+          const r = tty.ioctl(task, req, arg);
+          if (n === 1 || n === 2) this.clearOut();
+          this.took();
+          return r;
+        }
+        case A.TIOCEXCL:
+        case A.TIOCNXCL:
+          this.exclusive = req === A.TIOCEXCL;
+          return 0;
+        case A.TIOCGICOUNT: {
+          // In struct serial_icounter_struct's order.
+          const c = this.count;
+          return [c.cts, c.dsr, c.rng, c.dcd, c.rx, c.tx, c.frame, c.overrun, c.parity, c.brk, c.bufOverrun];
+        }
+        case A.TIOCMIWAIT:
+          return this.linesChange(task, n);
+        default:
+          return tty.ioctl(task, req, arg);
+      }
+    }
+
+    /**
+     * tcsetattr(): after what was written is sent (`wait`: TCSETSW, TCSETSF), the port is opened anew if the speed,
+     * the framing or the flow control changed; a program reads back what the line then is.
+     */
+    private async setTermios(task: Task | null, arg: KValue, other: number | undefined, wait: boolean, flush: boolean): Promise<KValue> {
+      const t = arg as unknown as Termios | null;
+      if (!t || typeof t !== 'object') throw new KError(E.FAULT);
+      if (wait) await this.drain(task);
+      const tty = this.tty;
+      const before = tty.termios.cflag;
+      let { cflag, speed } = settle(t.cflag >>> 0, other ?? this.speed, before, this.speed);
+      const next = lineOf(cflag, speed);
+      if (!sameLine(next, this.opts) && !(await this.step(() => this.retune(next)))) {
+        cflag = ((cflag & ~LINE_BITS) | (before & LINE_BITS)) >>> 0;
+        speed = this.speed;
+      }
+      this.speed = speed;
+      tty.setTermios({ ...t, cflag }, flush);
+      this.took();
+      // B0 hangs up (DTR and RTS go down); leaving it raises them.
+      const was0 = !(before & A.CBAUD);
+      const is0 = !(cflag & A.CBAUD);
+      if (was0 !== is0) await this.step(() => this.setLines(!is0, !is0));
+      return 0;
+    }
+
+    private async sendBreak(task: Task | null, ms: number): Promise<number> {
+      await this.step(() => this.sp.setSignals({ break: true }));
+      try {
+        const until = performance.now() + ms;
+        for (let left = ms; left > 0; left = until - performance.now()) await sleepOn(task, this.tty.writeWait, left);
+      } finally {
+        await this.run(() => this.sp.setSignals({ break: false })).catch(() => {});
+      }
+      return 0;
+    }
+
+    /** TIOCMIWAIT: until one of the input lines in `mask` changes. */
+    private async linesChange(task: Task | null, mask: number): Promise<number> {
+      let was = await this.step(() => this.inputs());
+      for (;;) {
+        await sleepOn(task, this.tty.writeWait, LINES_MS);
+        const now = await this.step(() => this.inputs());
+        if (
+          (mask & A.TIOCM_CTS && now.clearToSend !== was.clearToSend) ||
+          (mask & A.TIOCM_DSR && now.dataSetReady !== was.dataSetReady) ||
+          (mask & A.TIOCM_CAR && now.dataCarrierDetect !== was.dataCarrierDetect) ||
+          (mask & A.TIOCM_RNG && now.ringIndicator !== was.ringIndicator)
+        )
+          return 0;
+        was = now;
+      }
+    }
+
+    // --- unplugged ---------------------------------------------------------------------------
+
+    /** As a terminal hangs up (pty.ts): its files read end of file and fail writes and ioctls with EIO, its session hears SIGHUP. */
+    hangup(): void {
+      const tty = this.tty;
+      const leader = tty.session ? k.procs.get(tty.session) : undefined;
+      const signalled = leader?.ctty === tty ? leader : undefined;
+      tty.hangup();
+      for (const p of k.procs.values()) if (p.ctty === tty) p.ctty = null;
+      if (signalled) {
+        k.sendSignal(signalled, A.SIG.HUP);
+        k.sendSignal(signalled, A.SIG.CONT);
+      }
+      this.out.length = 0;
+      this.outBytes = 0;
+      void this.run(() => this.down());
+    }
+  }
+
+  // --- the box's ports ---------------------------------------------------------------------------
+
+  /** The ports that are plugged in, as they came. */
+  const lines: Line[] = [];
+  /** Device names in use: of these, and of unplugged ones a process still has open (as Linux keeps the number). */
+  const held = new Set<string>();
+  const driver: SerialDriver = { call, onChange: null };
+
+  function changed(): void {
+    driver.onChange?.(lines.map((l) => l.info()));
+  }
+
+  function freed(line: Line): void {
+    held.delete(line.name);
+  }
+
+  // --- sysfs: what pyserial's list_ports (and so mpremote, esptool) reads of a USB serial port ---------------
+  let sys: MemDir | null | undefined;
+  /** /sys, mounted with the first port (nothing if the box has something there already). */
+  function sysfs(): MemDir | null {
+    if (sys !== undefined) return sys;
+    sys = null;
+    try {
+      k.mkdirp('/sys');
+      if (!k.vfs.listMounts().some((m) => m.path === '/sys')) {
+        const sb = new kit.MemFs(k, 'sysfs');
+        k.vfs.mount('/sys', sb);
+        sys = sb.root as MemDir;
+      }
+    } catch {
+      // A box without it: list_ports then shows the device without its ids.
+    }
+    return sys;
+  }
+  /** The directory at `path` under `dir`, made as needed. */
+  const into = (dir: MemDir, path: string): MemDir => path.split('/').reduce((d, name) => (d.lookup(name) ?? d.mkdir(name, 0o755, k.hostCred)) as MemDir, dir);
+  const text = (dir: MemDir, name: string, value: string): void => {
+    const f = dir.create(name, 0o444, k.hostCred) as unknown as { setContents(bytes: Uint8Array): void };
+    f.setContents(new TextEncoder().encode(value + '\n'));
+  };
+  /** Removes `name` of `dir` with all below it. */
+  function remove(dir: MemDir, name: string): void {
+    const node = dir.lookup(name);
+    if (!node) return;
+    if (!node.isDir) return dir.unlink(name);
+    for (const child of [...(node as MemDir).entries.keys()]) remove(node as MemDir, child);
+    dir.rmdir(name);
+  }
+  /** Where a USB device of the box is on its one bus, by the number of its port. */
+  const usbPath = (line: Line): string => `1-${(line.rdev & 0xff) + 1}`;
+  function sysAdd(line: Line): void {
+    const root = sysfs();
+    const { usbVendorId, usbProductId } = line.id;
+    if (!root || usbVendorId === undefined || usbProductId === undefined) return;
+    const usb = usbPath(line);
+    const device = into(root, `devices/usb1/${usb}`);
+    text(device, 'idVendor', hex4(usbVendorId));
+    text(device, 'idProduct', hex4(usbProductId));
+    text(device, 'bNumInterfaces', ' 1');
+    into(root, 'bus/usb-serial');
+    into(device, `${usb}:1.0/${line.name}`).symlink('subsystem', '../../../../../bus/usb-serial', k.hostCred);
+    into(root, `class/tty/${line.name}`).symlink('device', `../../../devices/usb1/${usb}/${usb}:1.0/${line.name}`, k.hostCred);
+  }
+  function sysRemove(line: Line): void {
+    if (!sys) return;
+    remove(into(sys, 'class/tty'), line.name);
+    remove(into(sys, 'devices/usb1'), usbPath(line));
+  }
+
+  function attach(sp: HostPort): void {
+    const id = sp.getInfo();
+    const bluetooth = id.bluetoothServiceClassId !== undefined;
+    const prefix = bluetooth ? 'rfcomm' : 'ttyUSB';
+    const dev = k.devfs.root;
+    let n = 0;
+    while (held.has(prefix + n) || dev.lookup(prefix + n)) n++;
+    if (n >= MAX_LINES) return log(`serial: no number left for another ${prefix}`, 4);
+    const name = prefix + n;
+    const rdev = (((bluetooth ? RFCOMM_MAJOR : USB_MAJOR) << 8) | n) >>> 0;
+    const line = new Line(sp, name, rdev, id);
+    held.add(name);
+    lines.push(line);
+    // crw-rw---- root dialout, as udev leaves a serial port.
+    dev.mknod(name, A.S_IFCHR | 0o660, rdev, k.hostCred).gid = DIALOUT;
+    k.devices.set(rdev, (_inode, flags, task) => line.open(flags, task));
+    try {
+      sysAdd(line);
+    } catch {
+      // Its ids are then not in /sys.
+    }
+    if (bluetooth) log(`rfcomm: Bluetooth serial port (service ${id.bluetoothServiceClassId}) now attached to ${name}`);
+    else if (id.usbVendorId !== undefined) {
+      log(`usb ${usbPath(line)}: New USB device found, idVendor=${hex4(id.usbVendorId)}, idProduct=${hex4(id.usbProductId ?? 0)}`);
+      log(`usb ${usbPath(line)}: webserial converter now attached to ${name}`);
+    } else log(`webserial: serial port now attached to ${name}`);
+    changed();
+  }
+
+  function detach(line: Line): void {
+    const i = lines.indexOf(line);
+    if (i < 0) return;
+    lines.splice(i, 1);
+    line.gone = true;
+    const dev = k.devfs.root;
+    if (dev.lookup(line.name)?.rdev === line.rdev) dev.unlink(line.name);
+    k.devices.delete(line.rdev);
+    try {
+      sysRemove(line);
+    } catch {
+      // Nothing of it was there.
+    }
+    if (line.id.usbVendorId !== undefined) log(`usb ${usbPath(line)}: USB disconnect`);
+    log(`webserial ${line.name}: converter now disconnected from ${line.name}`);
+    line.hangup();
+    if (!line.tty.openFiles) freed(line);
+    changed();
+  }
+
+  /** A port's stream said the port is gone, or ended for good: unplugged; if the host still has it, it comes back as new. */
+  function lost(line: Line): void {
+    detach(line);
+    void scan().catch(() => {});
+  }
+
+  let scanning: Promise<void> = Promise.resolve();
+  /** Looks at the host's ports: those that went are unplugged, those that came get a device. One at a time. */
+  function scan(): Promise<void> {
+    const once = async (): Promise<void> => {
+      let ports: HostPort[];
+      try {
+        ports = await host.getPorts();
+      } catch (err) {
+        // A frame without allow="serial" (SecurityError).
+        throw new KError(E.ACCES, `serial: ${reason(err)}`);
+      }
+      for (const line of [...lines]) if (!ports.includes(line.sp)) detach(line);
+      for (const sp of ports) if (!lines.some((l) => l.sp === sp)) attach(sp);
+    };
+    const done = scanning.then(once, once);
+    scanning = done.catch(() => {});
+    return done;
+  }
+
+  const onConnect = (): void => void scan().catch(() => {});
+  const onDisconnect = (ev: { target?: unknown }): void => {
+    const line = lines.find((l) => l.sp === ev.target);
+    if (line) detach(line);
+    void scan().catch(() => {});
+  };
+  host.addEventListener('connect', onConnect);
+  host.addEventListener('disconnect', onDisconnect);
+  k.stopped.addEventListener('abort', () => {
+    host.removeEventListener('connect', onConnect);
+    host.removeEventListener('disconnect', onDisconnect);
+    // The kernel's processes are gone: the host's ports are closed for others to use.
+    for (const line of [...lines]) detach(line);
+  });
+  const ready = scan();
+
+  async function call(op: string, args: unknown[]): Promise<unknown> {
+    await ready.catch(() => {});
+    if (op === 'ports') {
+      await scan();
+      return lines.map((l) => l.info());
+    }
+    if (op !== 'scan') throw new KError(E.INVAL, `serial: no ${op}`);
+    // The page's requestPort() resolved: the port it granted is among the host's now, or in a moment.
+    const chosen = (args[0] ?? null) as PortIdentity | null;
+    const is = (l: Line): boolean => !chosen || (l.id.usbVendorId === chosen.usbVendorId && l.id.usbProductId === chosen.usbProductId);
+    const before = new Set(lines);
+    for (let tries = 0; ; tries++) {
+      await scan();
+      const added = lines.filter((l) => !before.has(l));
+      // The new one; else one the box has already that is the same device (the user chose it again).
+      const line = added.find(is) ?? added[0] ?? [...lines].reverse().find(is);
+      if (line || !chosen || tries >= CHOSEN_TRIES) return line ? line.info() : null;
+      await pause(CHOSEN_MS);
+    }
+  }
+
+  return driver;
+}

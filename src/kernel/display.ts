@@ -543,6 +543,7 @@ export interface DisplayBox {
   usage(): unknown;
   ps(): unknown;
   kill(pid: number, signal: number): void;
+  serial(op: string, ...args: unknown[]): Promise<unknown>;
 }
 
 /** One of kernel `k`'s limits took effect (box.onLimit's event): a desktop shown hears of one of the box's. */
@@ -684,6 +685,9 @@ export async function displayCall(
       case 'watchFiles':
         d.watchFiles(args[0]);
         return undefined;
+      case 'serial':
+        // The desktop's "connect a serial device": its document's requestPort() granted a port (docs/serial.md).
+        return await box?.serial('scan', args[0]);
       case 'readClipboard':
         return await d.readClipboard(args[0] as string | undefined);
       case 'writeClipboard':

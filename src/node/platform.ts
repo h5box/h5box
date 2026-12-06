@@ -9,6 +9,7 @@ import { deflateRaw } from 'node:zlib';
 import type { LimitingPlatform, StartMessage, TransferringWorker, WorkerLimits } from '../kernel/platform.ts';
 import { codeCacheHost, isCodeCacheOffer } from '../runtime/codecache.node.ts';
 import { hostDirDriver } from './hostdir.ts';
+import type { SerialHost } from '../serial/port.ts';
 
 export interface NodePlatformOptions {
   /** Receives kernel diagnostics. Defaults to stderr for warnings and errors. */
@@ -24,6 +25,11 @@ export interface NodePlatformOptions {
    * samples are in the ring it is sent. Node has no sound of its own: without this, /dev/dsp fails with ENODEV.
    */
   audio?: (port: MessagePort) => void;
+  /**
+   * The serial ports the box may have (docs/serial.md): what a browser's navigator.serial is (serial/port.ts), as a
+   * test's loopback plug or an adapter of the embedder's gives it. Node has none of its own: without this, no /dev/ttyUSB*.
+   */
+  serialPorts?: SerialHost;
 }
 
 export const DEFAULT_MEMORY_LIMIT_MB = 2048;
@@ -185,6 +191,8 @@ export function createNodePlatform(opts: NodePlatformOptions = {}): LimitingPlat
     loadBus: () => import('../display/portal.ts'),
     loadPng: () => import('../display/png.ts'),
     requestAudio: opts.audio,
+    serial: () => opts.serialPorts,
+    loadSerial: () => import('../serial/driver.ts'),
     // zlib's own threads (libuv's pool), not this one.
     packChunk: (raw) =>
       new Promise((resolve, reject) =>

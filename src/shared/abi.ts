@@ -256,6 +256,35 @@ export const TIOCSPTLCK = 0x40045431;
 export const TIOCGPTLCK = 0x80045439;
 export const TIOCGPTPEER = 0x5441;
 // --- end pty ---
+// --- serial lines (src/serial): termios2, modem control lines, break, the line's own ---
+export const TIOCEXCL = 0x540c;
+export const TIOCNXCL = 0x540d;
+export const TIOCMGET = 0x5415;
+export const TIOCMBIS = 0x5416;
+export const TIOCMBIC = 0x5417;
+export const TIOCMSET = 0x5418;
+export const TIOCGSERIAL = 0x541e;
+export const TIOCSSERIAL = 0x541f;
+export const TCSBRKP = 0x5425;
+export const TIOCSBRK = 0x5427;
+export const TIOCCBRK = 0x5428;
+export const TCGETS2 = 0x802c542a;
+export const TCSETS2 = 0x402c542b;
+export const TCSETSW2 = 0x402c542c;
+export const TCSETSF2 = 0x402c542d;
+export const TIOCGRS485 = 0x542e;
+export const TIOCSRS485 = 0x542f;
+export const TIOCMIWAIT = 0x545c;
+export const TIOCGICOUNT = 0x545d;
+// Modem control lines (TIOCM*)
+export const TIOCM_LE = 0x001;
+export const TIOCM_DTR = 0x002;
+export const TIOCM_RTS = 0x004;
+export const TIOCM_CTS = 0x020;
+export const TIOCM_CAR = 0x040;
+export const TIOCM_RNG = 0x080;
+export const TIOCM_DSR = 0x100;
+// --- end serial lines ---
 // Network interface ioctls (linux/sockios.h)
 export const SIOCGIFNAME = 0x8910;
 export const SIOCGIFINDEX = 0x8933;
@@ -273,6 +302,7 @@ export const SPLICE_F_GIFT = 8;
 export const IGNBRK = 0o1;
 export const BRKINT = 0o2;
 export const IGNPAR = 0o4;
+export const PARMRK = 0o10;
 export const INPCK = 0o20;
 export const ISTRIP = 0o40;
 export const INLCR = 0o100;
@@ -294,6 +324,25 @@ export const CS8 = 0o60;
 export const CREAD = 0o200;
 export const HUPCL = 0o2000;
 export const B38400 = 0o17;
+// --- serial lines (src/serial): the line's speed and framing ---
+export const CBAUD = 0o10017;
+export const B9600 = 0o15;
+/** A speed that is not one of the B* ones: c_ospeed has it (termios2). */
+export const BOTHER = 0o10000;
+/** The input speed's bits (those of CBAUD, shifted by IBSHIFT): B0 there says "as the output's". */
+export const CIBAUD = 0o2003600000;
+export const IBSHIFT = 16;
+export const CSIZE = 0o60;
+export const CS5 = 0;
+export const CS6 = 0o20;
+export const CS7 = 0o40;
+export const CSTOPB = 0o100;
+export const PARENB = 0o400;
+export const PARODD = 0o1000;
+export const CLOCAL = 0o4000;
+export const CMSPAR = 0o10000000000;
+export const CRTSCTS = 0o20000000000;
+// --- end serial lines ---
 // c_lflag
 export const ISIG = 0o1;
 export const ICANON = 0o2;

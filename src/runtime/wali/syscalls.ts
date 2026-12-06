@@ -491,7 +491,9 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     argp >>>= 0;
     const req = request >>> 0;
     switch (req) {
-      case A.TCGETS: {
+      case A.TCGETS:
+      case A.TCGETS2: {
+        // A serial line's struct termios2 (src/serial/driver.ts) has its speeds after struct termios: the kernel gives them.
         const r = call(K.ioctl, fd, req, null);
         if (typeof r === 'number') return r;
         S.writeTermios(mem, argp, r as unknown as S.TermiosValue);
@@ -501,6 +503,18 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       case A.TCSETSW:
       case A.TCSETSF:
         return n(K.ioctl, fd, req, S.readTermios(mem, argp) as unknown as KValue);
+      case A.TCSETS2:
+      case A.TCSETSW2:
+      case A.TCSETSF2:
+        return n(K.ioctl, fd, req, { ...S.readTermios(mem, argp), ospeed: mem.u32(argp + S.TERMIOS2_OSPEED) } as unknown as KValue);
+      case A.TIOCGICOUNT: {
+        // struct serial_icounter_struct: the counts the kernel gives in its order (11 ints), then 9 reserved.
+        const r = call(K.ioctl, fd, req, null);
+        if (typeof r === 'number') return r;
+        mem.u8.fill(0, argp, argp + 80);
+        (r as number[]).forEach((count, i) => mem.setI32(argp + 4 * i, count));
+        return 0;
+      }
       case A.TIOCGWINSZ: {
         const r = call(K.ioctl, fd, req, null);
         if (typeof r === 'number') return r;
@@ -523,6 +537,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       case A.FIONREAD:
       case A.TIOCGPTN: // pty
       case A.TIOCGPTLCK: // pty
+      case A.TIOCMGET: // serial lines
       case A.TIOCOUTQ: {
         const r = n(K.ioctl, fd, req, null);
         if (r < 0) return r;
@@ -531,6 +546,9 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       }
       case A.TIOCSPGRP:
       case A.TIOCSPTLCK: // pty
+      case A.TIOCMSET: // serial lines
+      case A.TIOCMBIS:
+      case A.TIOCMBIC:
       case A.FIONBIO:
         return n(K.ioctl, fd, req, mem.i32at(argp));
       case A.SIOCGIFINDEX:

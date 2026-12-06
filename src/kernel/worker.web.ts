@@ -23,6 +23,7 @@ import { opfsDriver } from './opfs.web.ts';
 import { createPacker } from './packer.web.ts';
 import type { Platform, WorkerLike } from './platform.ts';
 import { KernelService } from './service.ts';
+import type { SerialHost } from '../serial/port.ts';
 // --- webcodecs (begin) ---
 import { createWebCodecsHost } from './webcodecs.web.ts';
 // --- webcodecs (end) ---
@@ -207,19 +208,21 @@ function boot(msg: BootMessage): void {
       }
       return (self as unknown as { h5boxDisplay: Awaited<ReturnType<NonNullable<Platform['loadDisplay']>>> }).h5boxDisplay;
     };
-    // Its session bus, next to it too (an IIFE that sets h5boxBus), when a process first connects to the bus.
-    const busUrl = new URL('display.bus.js', msg.processWorkerUrl).href;
-    platform.loadBus = async () => {
-      importScripts(busUrl);
-      return (self as unknown as { h5boxBus: Awaited<ReturnType<NonNullable<Platform['loadBus']>>> }).h5boxBus;
-    };
-    // PNG encoder for Display.capture() / screenshot() (an IIFE that sets h5boxPng), loaded on first capture.
-    const pngUrl = new URL('display.png.js', msg.processWorkerUrl).href;
-    platform.loadPng = async () => {
-      const g = self as unknown as { h5boxPng?: Awaited<ReturnType<NonNullable<Platform['loadPng']>>> };
-      if (!g.h5boxPng) importScripts(pngUrl);
-      return g.h5boxPng!;
-    };
+    // The kernel's other modules that come when first asked for, next to it too: each an IIFE that sets a global, loaded once.
+    const lazy =
+      <T>(file: string, global: string) =>
+      async (): Promise<T> => {
+        const g = self as unknown as Record<string, T | undefined>;
+        if (!g[global]) importScripts(new URL(file, msg.processWorkerUrl).href);
+        return g[global]!;
+      };
+    // The display's session bus, when a process first connects to it.
+    platform.loadBus = lazy('display.bus.js', 'h5boxBus');
+    // PNG encoder for Display.capture() / screenshot(), loaded on first capture.
+    platform.loadPng = lazy('display.png.js', 'h5boxPng');
+    // The serial ports' driver (docs/serial.md), when the box's are first asked for; navigator.serial is read only then.
+    platform.loadSerial = lazy('serial.js', 'h5boxSerial');
+    platform.serial = () => (self.navigator as { serial?: SerialHost }).serial;
     // GPU workers come from the document that started this worker (a nested worker has no requestAnimationFrame in Chromium).
     platform.requestGpu = (port) => self.postMessage({ type: 'gpu', port } satisfies FromKernelWorker, [port]);
     // --- sound (begin) ---
@@ -243,6 +246,7 @@ function boot(msg: BootMessage): void {
       // --- kernel gaps (end) ---
       limits: msg.limits,
       audit: msg.audit,
+      serial: msg.serial,
     });
     // The page's onRequest (BootOptions.network) hears the kernel's network records.
     if (msg.network?.audit) kernel.net.onRecord((record) => post({ type: 'event', event: { type: 'net', record } }));

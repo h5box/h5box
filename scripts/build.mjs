@@ -108,6 +108,9 @@ function targets(outdir, entry) {
     { ...common, entryPoints: { 'display.bus': 'src/display/portal.ts' }, outdir, format: 'iife', globalName: 'h5boxBus' },
     // display.png.js: PNG encoding for Display.capture() / screenshot() (src/display/png.ts), loaded on first capture.
     { ...common, entryPoints: { 'display.png': 'src/display/png.ts' }, outdir, format: 'iife', globalName: 'h5boxPng' },
+    // serial.js: the serial ports' driver (src/serial/driver.ts, docs/serial.md), which the kernel's worker loads (importScripts)
+    // when a box's serial ports are first asked for.
+    { ...common, entryPoints: { serial: 'src/serial/driver.ts' }, outdir, format: 'iife', globalName: 'h5boxSerial' },
     // gpu.webgpu.js: a GPU worker's webgpu.h (src/gpu/webgpu.ts, docs/webgpu.md), which it loads (importScripts) when a process first asks.
     { ...common, entryPoints: { 'gpu.webgpu': 'src/gpu/webgpu.ts' }, outdir, format: 'iife', globalName: 'h5boxWebGpu' },
     // A lite box's worker: just-bash, whose browser build imports node:zlib for commands it leaves out, with h5box's patches.

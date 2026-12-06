@@ -5,6 +5,7 @@ import type { ThreadStats } from '../shared/kstats.ts';
 import type { ExtDriver } from './fs/extfs.ts';
 import type { ChunkPacker } from './fs/image.ts';
 import type { CodecHost } from './webcodecs.ts';
+import type { SerialHost } from '../serial/port.ts';
 import type { WorkerReuse } from './workerpool.ts';
 
 export interface WorkerLike {
@@ -80,6 +81,13 @@ export interface Platform {
    * (browser.host.js) in the browser page or frame. Without it (headless Node), browser connections fail cleanly.
    */
   requestBrowser?(port: MessagePort): void;
+  /**
+   * The host's serial ports (navigator.serial in a browser), looked at only when the box's are asked for
+   * (kernel/serial.ts); a host without them leaves it out, or gives none.
+   */
+  serial?(): SerialHost | undefined;
+  /** Loads the serial ports' driver (serial.js: src/serial/driver.ts) when the box's are first asked for. */
+  loadSerial?(): Promise<typeof import('../serial/driver.ts')>;
 }
 
 /** Atomics.waitAsync(view, index, value) through the platform's, if it has one. */

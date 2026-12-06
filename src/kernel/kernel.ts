@@ -95,6 +95,8 @@ import { installWebCodecs } from './webcodecs.ts';
 import { installGpu, type Gpu } from './gpu.ts';
 // --- sound (begin) ---
 import { installDsp, type Audio } from './dsp.ts';
+import type { SerialDriver } from '../serial/driver.ts';
+import { serialAtBoot } from './serial.ts';
 import { installBrowserBridge, type BrowserBridge } from './browser.ts';
 // --- sound (end) ---
 // --- limits (begin) ---
@@ -168,6 +170,11 @@ export interface KernelOptions {
   /** What the box may use: memory, processes and threads, file data (limits.ts). */
   limits?: BoxLimits;
   // --- limits (end) ---
+  /**
+   * The host's serial ports the user granted before become the box's as it boots (serial.ts, docs/serial.md).
+   * Default: off; they come when the box's serial ports are first asked for.
+   */
+  serial?: boolean;
   /** Keep an audit record of what happens in the box (audit.ts, docs/audit.md); read with `audit.read()`. Default: off. */
   audit?: boolean | AuditOptions;
 }
@@ -318,8 +325,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /** Process 1 (see init.ts). */
   readonly init: Process;
   readonly ipc: IpcNamespace;
-  /** Character devices that openDevice() does not know itself, by device number. */
-  readonly devices = new Map<number, (inode: Inode, flags: number, task: Task | null) => File>();
+  /** Character devices that openDevice() does not know itself, by device number (one that opens later: a serial line's port). */
+  readonly devices = new Map<number, (inode: Inode, flags: number, task: Task | null) => File | Promise<File>>();
   /** Called when fork() has created the child's thread, and when a process exits. */
   readonly forkHooks: ((parent: Task, child: Task) => void)[] = [];
   readonly exitHooks: ((proc: Process) => void)[] = [];
@@ -344,6 +351,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   readonly audio: Audio;
   private browser: BrowserBridge | null = null;
   // --- sound (end) ---
+  /** The serial ports' driver, once it was asked for (serial.ts). */
+  serial?: Promise<SerialDriver>;
   // --- limits (begin) ---
   readonly limits: Limits;
   /** CPU time (acct.ts). */
@@ -441,6 +450,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     if (opts.audit) this.vfs.audit = this.audit = new Audit(this, opts.audit === true ? {} : opts.audit);
     // What every boot makes the same: snapshots are written as their difference from it.
     markBaseSystem(this);
+    if (opts.serial) serialAtBoot(this);
   }
 
   /** Routes every call through `stats`; with statistics off, dispatch() and complete() run as they are. */
@@ -468,7 +478,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.chmodPath('/var/tmp', 0o1777);
     this.chmodPath('/root', 0o700);
     this.writeFile('/etc/passwd', 'root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:user:/home/user:/bin/sh\nnobody:x:65534:65534:nobody:/nonexistent:/bin/false\n');
-    this.writeFile('/etc/group', 'root:x:0:\nuser:x:1000:\nnogroup:x:65534:\n');
+    this.writeFile('/etc/group', 'root:x:0:\ndialout:x:20:\nuser:x:1000:\nnogroup:x:65534:\n');
     this.writeFile('/etc/hostname', this.hostname + '\n');
     this.writeFile('/etc/hosts', `127.0.0.1\tlocalhost ${this.hostname}\n::1\tlocalhost\n`);
     this.writeFile(
@@ -515,7 +525,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   // --- FsHost ------------------------------------------------------------------
 
-  openDevice(inode: Inode, flags: number, task: Task | null): File {
+  openDevice(inode: Inode, flags: number, task: Task | null): File | Promise<File> {
     const rdev = inode.rdev;
     switch (rdev) {
       case DEV_NULL:
