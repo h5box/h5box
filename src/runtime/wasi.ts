@@ -37,7 +37,7 @@ import { hostNow, type SyscallClient } from '../shared/channel.ts';
 import { decodeOsBytes, encodeOsBytes, type KValue } from '../shared/codec.ts';
 import { E } from '../shared/errno.ts';
 import { K, type KStat } from '../shared/kcalls.ts';
-import { RIGHTS_ALL, RIGHTS_CHANGE, WasiState, createWasi, werr, type Place, type WasiFdstat, type WasiTable } from '../shared/wasi.ts';
+import { RIGHTS_ALL, RIGHTS_CHANGE, WasiState, createWasi, fdflagsOf, werr, type Place, type WasiFdstat, type WasiTable } from '../shared/wasi.ts';
 import * as W from '../shared/wasi-types/errno.ts';
 import { VAL_I32, VAL_I64, WASI_FDS } from '../wasm/module.ts';
 
@@ -57,8 +57,6 @@ const PREOPENS = ['.', '/', '.'];
 const FIRST = 3;
 /** The one wasi-libc resolves from. */
 const LIBC = FIRST + 2;
-
-const FDFLAGS: [number, number][] = [[A.O_APPEND, 1], [A.O_DSYNC, 2], [A.O_NONBLOCK, 4], [A.O_SYNC & ~A.O_DSYNC, 16]];
 
 /** An import of module wasi_snapshot_preview1 for a program with these parameters and results; null for one preview1 does not have. */
 export type WasiImports = (name: string, params: number[], results: number[]) => ((...args: (number | bigint)[]) => number) | null;
@@ -159,9 +157,7 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
     if (fl < 0) return werr(fl);
     const [base, inheriting] = wasi.rightsOf(id, fl & A.O_ACCMODE, type);
     const [b, i] = taken(id);
-    let flags = 0;
-    for (const [linux, wasiFlag] of FDFLAGS) if ((fl & linux) === linux) flags |= wasiFlag;
-    return { type, flags, base: base & ~b, inheriting: inheriting & ~i };
+    return { type, flags: fdflagsOf(fl), base: base & ~b, inheriting: inheriting & ~i };
   };
   const table: WasiTable = {
     fd: (id, base, inheriting = 0n) => {

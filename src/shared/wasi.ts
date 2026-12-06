@@ -66,6 +66,22 @@ export const RIGHTS_CHANGE =
   R.PATH_CREATE_FILE | R.PATH_LINK_TARGET | R.PATH_RENAME_SOURCE | R.PATH_RENAME_TARGET | R.PATH_FILESTAT_SET_SIZE |
   R.PATH_FILESTAT_SET_TIMES | R.PATH_SYMLINK | R.PATH_REMOVE_DIRECTORY | R.PATH_UNLINK_FILE;
 
+/** Each fdflag but RSYNC and its bit of Linux's open flags: SYNC's is the bit O_SYNC has besides O_DSYNC's. */
+const FDFLAGS: [number, number][] = [[FDFLAG.APPEND, A.O_APPEND], [FDFLAG.DSYNC, A.O_DSYNC], [FDFLAG.NONBLOCK, A.O_NONBLOCK], [FDFLAG.SYNC, A.O_SYNC & ~A.O_DSYNC]];
+/** Linux's open flags for these fdflags: RSYNC is SYNC (O_RSYNC is O_SYNC), and SYNC is DSYNC as well. */
+const openFlags = (fdflags: number): number => {
+  if (fdflags & (FDFLAG.RSYNC | FDFLAG.SYNC)) fdflags |= FDFLAG.DSYNC | FDFLAG.SYNC;
+  let flags = 0;
+  for (const [wasi, linux] of FDFLAGS) if (fdflags & wasi) flags |= linux;
+  return flags;
+};
+/** The fdflags of Linux's open flags (F_GETFL's): O_SYNC is DSYNC | SYNC. */
+export const fdflagsOf = (flags: number): number => {
+  let fdflags = 0;
+  for (const [wasi, linux] of FDFLAGS) if (flags & linux) fdflags |= wasi;
+  return fdflags;
+};
+
 const RECV_PEEK = 1;
 export const LOOKUP_SYMLINK_FOLLOW = 1;
 const SUBSCRIPTION_CLOCK_ABSTIME = 1;
@@ -507,13 +523,7 @@ export function createWasi(host: WasiHost, uvwasi: boolean): Wasi {
   def('fd_fdstat_set_flags', 'ii', (st, id: number, flags: number) => {
     const fd = st.fds.fd(id, R.FD_FDSTAT_SET_FLAGS);
     if (fd < 0) return -fd;
-    let mapped = 0;
-    if (flags & FDFLAG.APPEND) mapped |= A.O_APPEND;
-    if (flags & FDFLAG.DSYNC) mapped |= A.O_DSYNC;
-    if (flags & FDFLAG.NONBLOCK) mapped |= A.O_NONBLOCK;
-    if (flags & FDFLAG.RSYNC) mapped |= A.O_SYNC;
-    if (flags & FDFLAG.SYNC) mapped |= A.O_SYNC;
-    return result(call(K.fcntl, fd, A.F_SETFL, mapped));
+    return result(call(K.fcntl, fd, A.F_SETFL, openFlags(flags)));
   });
   def('fd_fdstat_set_rights', 'iII', (st, id: number, base: bigint, inheriting: bigint) => st.fds.setRights(id, base, inheriting));
   def('fd_filestat_get', 'ii', (st, id: number, ptr: number) => {
@@ -741,16 +751,9 @@ export function createWasi(host: WasiHost, uvwasi: boolean): Wasi {
       flags |= A.O_TRUNC;
       neededBase |= R.PATH_FILESTAT_SET_SIZE;
     }
-    if (fdflags & FDFLAG.APPEND) flags |= A.O_APPEND;
-    if (fdflags & FDFLAG.DSYNC) {
-      flags |= A.O_DSYNC;
-      neededInheriting |= BigInt(R.FD_DATASYNC);
-    }
-    if (fdflags & FDFLAG.NONBLOCK) flags |= A.O_NONBLOCK;
-    if (fdflags & (FDFLAG.RSYNC | FDFLAG.SYNC)) {
-      flags |= A.O_SYNC;
-      neededInheriting |= BigInt(R.FD_SYNC);
-    }
+    flags |= openFlags(fdflags);
+    if (fdflags & FDFLAG.DSYNC) neededInheriting |= BigInt(R.FD_DATASYNC);
+    if (fdflags & (FDFLAG.RSYNC | FDFLAG.SYNC)) neededInheriting |= BigInt(R.FD_SYNC);
     if (wantWrite && (flags & (A.O_APPEND | A.O_TRUNC)) === 0) neededInheriting |= BigInt(R.FD_SEEK);
     const dir = st.fds.fd(dirId, neededBase, neededInheriting);
     if (dir < 0) return -dir;
