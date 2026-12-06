@@ -4,7 +4,9 @@
 - 提交：
   - `6a027e71`：`build:统一 Craft 共用 vendor 补丁命名并合并 craft-window 补丁`
   - `2abcb96f`：`docs:同步 Craft 共用补丁新名并补充新程序补丁清单`
-  - 本报告随后续提交加入，合入时按 `docs/tasks/README.md` 删除
+  - `ea8c5a88`：`docs:补充 Craft 共用补丁整理与 PhotoCraft/CADCraft 摸底报告`
+  - `5fcac578`：`docs:修正历史构建记录补丁名并完善 Craft 新程序清单`（复审修正）
+  - 本报告复审修订随后续提交加入，合入时按 `docs/tasks/README.md` 删除
 - 未改动禁止路径：`src/`、`tests/`、`tools/release/`、`.github/`、`w10/` 均未改动
 
 ---
@@ -26,7 +28,7 @@
 | `craft-ui-shell-no-wgpu-x11.patch`（原 `wordcraft-craft-ui-shell.patch`） | `craft-ui-shell-0.1.0` | ✓ | ✓ | ✓ | ✓ | 共用改名，内容未改 |
 | `craft-print-no-spool.patch`（原 `wordcraft-craft-print.patch`） | `craft-print-0.1.0` | ✓ | ✓ | — | ✓ | 共用改名，内容未改 |
 | `craft-ui-contract-no-fc-match.patch`（原 `wordcraft-craft-ui-contract.patch`） | `craft-ui-contract-0.1.0` | ✓ | ✓ | ✓ | ✓ | 共用改名，内容未改 |
-| `craft-ui-contract-dialog-focus.patch`（原 `wordcraft-craft-dialog-focus.patch`） | `craft-ui-contract-0.1.0` | ✓ | ✓ | — | ✓ | 共用改名，内容未改（DeckCraft `82ae5969` 上游已修） |
+| `craft-ui-contract-dialog-focus.patch`（原 `wordcraft-craft-dialog-focus.patch`） | `craft-ui-contract-0.1.0` | ✓ | ✓ | — | ✓ | 共用改名，内容未改（DeckCraft `82ae5969` 已修；PdfCraft `9888a585` 非其后代，仍需本补丁） |
 | `craft-window-no-gsettings.patch`（原 `wordcraft-craft-window.patch` + `deckcraft-craft-window.patch`） | `craft-window-0.1.0` | ✓ | ✓ | ✓ | ✓ | 合并为单份（见第 2 节） |
 | `craft-latex-written-by.patch` | `craft-latex-0.1.0` | ✓ | — | — | — | 单程序用，已无程序前缀 |
 | `deckcraft-craft-ui-contract-fonts.patch` | `craft-ui-contract-0.1.0` | — | — | ✓ | — | DeckCraft 专用（含 `preload_for_ui`、`stack.rs` 与 XDG/HOME 路径） |
@@ -137,21 +139,37 @@
   - `winit-0.30-no-kwin-blur.patch` 与 `winit-0.30-no-kwin-blur-0dfcec0e.patch` 属 `patch-craft-platform.sh` 既有按提交挑补丁机制（多处删除行与邻行 `PointerGesturesState` 不同，无法以 `--fuzz=0` 合并），保持原状。
 - **配方更新**：同步更新 `tools/toolchain/rust/craft/{wordcraft,gridcraft,deckcraft,pdfcraft}.env`。
 
-### 2.2 文档更新（提交 `2abcb96f`）
+### 2.2 文档更新（提交 `2abcb96f`、`5fcac578`）
 
-- `docs/toolchain-rust.md`：更新四程序小节中引用到的 6 份旧补丁名，并在“ArtCraft 应用”末尾新增 `### 给新程序要做的补丁` 清单（复用 vendor 补丁说明 + 8 类工作区/翻译/取依赖前补丁对照表）。
-- `docs/portal-chooser.md`、`docs/third-party-programs.md`、`docs/gridcraft-explore.md`、`docs/status.md`（第 507 行）：同步替换所有旧补丁名。全仓 `grep` 核对除 `tools/release/THIRD-PARTY.md.in` 外 0 残留。
+- `docs/toolchain-rust.md`：更新当前配方/现状处的共用补丁新名；在“ArtCraft 应用”末尾新增 `### 给新程序要做的补丁` 清单（含命名规矩、共用 vendor 补丁说明、旧名 → 现名对照表、`build-craft.sh` 对 `rustix-1.1.6` 精确匹配限制、发版清单与 `PATCHES_COMMIT` 先后顺序，以及 8 类工作区/翻译/取依赖前补丁对照表）；GridCraft、DeckCraft、PdfCraft 小节去掉重复的共用补丁列举，只保留各程序专用补丁并链至新清单。
+- `docs/third-party-programs.md`、`docs/status.md`、`docs/gridcraft-explore.md`、`docs/portal-chooser.md`：历史构建与探索记录保留当时的旧补丁名与历史事实（含 `docs/third-party-programs.md` 第 969 行“复用 6 份并新增 `deckcraft-craft-window.patch`”、`docs/gridcraft-explore.md` 第 343 行 `src/service.rs 偏移 +113`），并在各文件首次出现旧名处注“（现名 `…`）”。
 
-### 2.3 `tools/release/THIRD-PARTY.md.in` 待主会话修改的行（本分支未改 `tools/release/`）
+### 2.3 `tools/release/THIRD-PARTY.md.in` 与 `PATCHES_COMMIT` 更新先后（本分支未改 `tools/release/`）
 
-`tools/release/` 下仅 `tools/release/THIRD-PARTY.md.in` 有两处旧补丁名（第 195 行与第 204 行）：
+#### 先后顺序与 `check.sh` 约束
 
-- **第 195 行**（`craft-libs` `b436ae99`）：
-  - 现：`` `wordcraft-craft-dialogs.patch`、`wordcraft-craft-ui-shell.patch`、`wordcraft-craft-print.patch`、`wordcraft-craft-ui-contract.patch`、`wordcraft-craft-dialog-focus.patch`、`wordcraft-craft-window.patch`、`craft-theme-default-name.patch`、`craft-latex-written-by.patch`、`craft-proof-no-language-data.patch` ``
-  - 改为：`` `craft-dialogs-no-zenity-probe.patch`、`craft-ui-shell-no-wgpu-x11.patch`、`craft-print-no-spool.patch`、`craft-ui-contract-no-fc-match.patch`、`craft-ui-contract-dialog-focus.patch`、`craft-window-no-gsettings.patch`、`craft-theme-default-name.patch`、`craft-latex-written-by.patch`、`craft-proof-no-language-data.patch` ``
-- **第 204 行**（`craft-libs` `8fa4db64`，GridCraft）：
-  - 现：`` `wordcraft-craft-dialogs.patch`、`wordcraft-craft-ui-shell.patch`、`wordcraft-craft-print.patch`、`wordcraft-craft-ui-contract.patch`、`wordcraft-craft-dialog-focus.patch`、`wordcraft-craft-window.patch`、`craft-theme-default-name.patch` ``
-  - 改为：`` `craft-dialogs-no-zenity-probe.patch`、`craft-ui-shell-no-wgpu-x11.patch`、`craft-print-no-spool.patch`、`craft-ui-contract-no-fc-match.patch`、`craft-ui-contract-dialog-focus.patch`、`craft-window-no-gsettings.patch`、`craft-theme-default-name.patch` ``
+`tools/release/check.sh` 会拿每个程序构建提交（`h5box/toolchain-<commit>.tar.gz`）里的补丁文件，与源码附件按 `PATCHES_COMMIT` 打包出的 `patches/` 逐个比对，并核对 `THIRD-PARTY.md` 列出的补丁文件名均存在于 `patches/`：
+
+- **只改 `THIRD-PARTY.md.in` 补丁名、不挪 `PATCHES_COMMIT`**：`patches/` 里仍是改名前的文件，`check.sh` 第 401 行会报新名补丁缺文件；
+- **只挪 `PATCHES_COMMIT` 到改名后、四个程序的构建提交仍是改名前的旧提交**：各程序构建提交的 `rust/patches/` 里仍是旧名补丁，`check.sh` 第 175、195 行会报旧名补丁缺文件。
+
+因此：**下一版（v0.9.0）仍保留旧补丁名，`PATCHES_COMMIT` 不动。** 必须等四个办公程序全部从改名后的树重编、四个程序的构建提交都换到改名提交之后，再把 `tools/release/THIRD-PARTY.md.in` 的下面 4 行与 `PATCHES_COMMIT` **一并修改**。
+
+#### 待全部重编后一并修改的 4 行（`release-prep-2` 分支）
+
+`release-prep-2` 分支的 `tools/release/THIRD-PARTY.md.in` 中共有 **4 行**引用旧补丁名（第 **199、208、212、217** 行；当前 `win/main` 尚未合入 DeckCraft 与 PdfCraft，仅有第 195、204 两行）：
+
+- **第 199 行**（`win/main` 第 195 行，WordCraft 所钉 `craft-libs` `b436ae99`）：
+  - 6 份旧名 `wordcraft-craft-dialogs.patch`、`wordcraft-craft-ui-shell.patch`、`wordcraft-craft-print.patch`、`wordcraft-craft-ui-contract.patch`、`wordcraft-craft-dialog-focus.patch`、`wordcraft-craft-window.patch`
+  - 重编后改为：`craft-dialogs-no-zenity-probe.patch`、`craft-ui-shell-no-wgpu-x11.patch`、`craft-print-no-spool.patch`、`craft-ui-contract-no-fc-match.patch`、`craft-ui-contract-dialog-focus.patch`、`craft-window-no-gsettings.patch`（其余 `craft-theme-default-name.patch`、`craft-latex-written-by.patch`、`craft-proof-no-language-data.patch` 不变）
+- **第 208 行**（`win/main` 第 204 行，GridCraft 所钉 `craft-libs` `8fa4db64`）：
+  - 同上 6 份旧名改为对应的 6 份新名（`craft-theme-default-name.patch` 不变）
+- **第 212 行**（`release-prep-2` 新增，DeckCraft 所钉 `craft-libs` `82ae5969`）：
+  - 4 份旧名 `wordcraft-craft-dialogs.patch`、`wordcraft-craft-ui-shell.patch`、`wordcraft-craft-ui-contract.patch`、`deckcraft-craft-window.patch`
+  - 重编后改为：`craft-dialogs-no-zenity-probe.patch`、`craft-ui-shell-no-wgpu-x11.patch`、`craft-ui-contract-no-fc-match.patch`、`craft-window-no-gsettings.patch`（其余 `craft-theme-default-name.patch`、`deckcraft-craft-ui-contract-fonts.patch`、`deckcraft-craft-host-pool.patch` 等不变）
+- **第 217 行**（`release-prep-2` 新增，PdfCraft 所钉 `craft-libs` `9888a585`）：
+  - 6 份旧名 `wordcraft-craft-dialogs.patch`、`wordcraft-craft-ui-shell.patch`、`wordcraft-craft-print.patch`、`wordcraft-craft-ui-contract.patch`、`wordcraft-craft-dialog-focus.patch`、`wordcraft-craft-window.patch`
+  - 重编后改为对应的 6 份新名（其余 `craft-dialogs-wali-portal.patch`、`craft-theme-default-name.patch` 与 `pdfcraft-craft-*` 专用补丁不变）
 
 ---
 
@@ -328,9 +346,9 @@ OK   deckcraft.wasm: IDENTICAL (40670936 bytes, sha256=361231f3be3fee6a4cb0685f5
 ## 5. 没做成的 / 拿不准的 / 偏差说明
 
 - **没做成的**：无。
-- **拿不准的**：无待拍板阻塞项；提请主会话合入审查时留意两处实现细节：
-  1. `craft-window-no-gsettings.patch` 仅以唯一的后置上下文行 `let mut child = Command::new("gsettings")` 锚定，已验证在四款办公程序与 CADCraft 上 `patch --fuzz=0` 与 `git apply --check` 均无警告通过且产物逐字节相同。
-  2. `docs/status.md` 第 507 行按任务书“docs/ 下用到旧补丁名的文档一并改”一并替换了 `wordcraft-craft-dialog-focus.patch`（按 `docs/tasks/README.md`“两处不一致以任务书为准”）。
+- **拿不准的**：无待拍板阻塞项；提请主会话合入审查时留意一处实现细节：
+  1. `craft-window-no-gsettings.patch` 仅以唯一的后置上下文行 `let mut child = Command::new("gsettings")` 锚定，已验证在四款办公程序与 CADCraft 上 `patch --fuzz=0` 与 `git apply --check` 均无警告通过且产物逐字节相同（复审已确认通过）。
+  （原说明中 `docs/status.md` 第 507 行已按复审意见恢复旧名并注现名，见第 7 节。）
 - **环境说明**：首次运行 `build-wayland.sh` 时，`gitlab.freedesktop.org` 拉取 `wayland-protocols-1.45.tar.xz` 停滞在 12 KB；取消后从只读旧目录复制经脚本 sha256 校验的上游源码包至本任务 `wayland-src/`，仍在本任务目录内基于当前树全量重编 `wayland-root` 与 `libEGL`/`libGLESv2`，并确保改前/改后 DeckCraft 使用完全同一份前缀。
 
 ---
@@ -343,3 +361,32 @@ OK   deckcraft.wasm: IDENTICAL (40670936 bytes, sha256=361231f3be3fee6a4cb0685f5
 - `logs/`（2.2 MB）：改前/改后四程序 `prepare` 日志、两次 DeckCraft 构建日志与 PhotoCraft/CADCraft 摸底日志；
 - `checksums/`（91 MB）：改前/改后四程序 `summary.txt`、`manifest-{workspace,vendor,all,aux}.sha256`、`{raw,patched}-vendor-crates.sha256`、`deckcraft-binaries.sha256` 及 `survey/{photocraft,cadcraft}/{meta.txt,patch-dryrun.txt,vendor-crates.txt}`；
 - `SHA256SUMS`（8.0 KB）：覆盖 `logs/` 与 `checksums/` 全部 73 个留存文件的 sha256 清单。
+
+---
+
+## 7. 复审修正
+
+按复审意见在 `task/craft-shared-patches`（`ea8c5a88` 之上追加提交，未变基、未强推，仅改文档与报告，未改配方、补丁与脚本，未重编）逐条修正如下：
+
+1. **必改 1 — 历史构建/探索记录保留旧名并加对照表**（提交 `5fcac578`）：
+   - `docs/third-party-programs.md`：第 561、575、969、1006 行恢复当时构建所用的旧补丁名，各旧名在文件内首次出现处注“（现名 `…`）”；第 969 行恢复当时的事实“复用 6 份并新增 `deckcraft-craft-window.patch`（现已合并入 `craft-window-no-gsettings.patch`）”，不再写“复用 7 份”。
+   - `docs/status.md`：第 507 行（11-27 记录）恢复 `wordcraft-craft-dialog-focus.patch`（现名 `craft-ui-contract-dialog-focus.patch`）。
+   - `docs/gridcraft-explore.md`（2026-11-27 探索报告）：全篇恢复当时的 `wordcraft-craft-*` 旧名，首次出现处（第 9、134–138 行）注现名，第 174、343 行原样保留 `src/service.rs 偏移 +113`。
+   - `docs/portal-chooser.md`（2026-11-29 调研与 11-30 `apps-sc1j-chooser.tgz` 记录）：全篇（第 27、68、236 行）恢复 `wordcraft-craft-dialogs.patch`，首次出现处（第 27 行）注现名。
+   - `docs/toolchain-rust.md`：`### 给新程序要做的补丁` 新增 7 项旧名 → 6 项现名对照表；当前配方与现状处（第 486、632 行及新清单）继续使用新名。
+   - 全仓扫描 `docs/` 下全部旧名/新名引用，确认除上述历史记录外无其他写有提交号或日期的构建记录被误改。
+2. **必改 2 — 改写报告 2.3 并补 `toolchain-rust.md` 先后说明**（提交 `5fcac578` + 本报告修订）：
+   - 重写本报告 §2.3：写明 `release-prep-2` 分支 `tools/release/THIRD-PARTY.md.in` 有 4 行旧名（第 199、208、212、217 行，而 `win/main` 只有 195、204 两行），写明 `check.sh`（第 175、195、401 行）对程序构建提交与 `PATCHES_COMMIT` 的双向校验约束，明确下一版保持旧名与 `PATCHES_COMMIT` 不动、待四个程序都从改名后的树重编后再把 4 行与 `PATCHES_COMMIT` 一并修改；`tools/release/` 照旧未改。
+   - `docs/toolchain-rust.md` `### 给新程序要做的补丁` 补一句说明上述先后顺序，不写行号。
+3. **建议 3 — 修正 `craft-ui-contract-dialog-focus.patch` 上游修复说明**（提交 `5fcac578` + 本报告 §1.1）：
+   - 删去易误导的“`craft-libs@82ae5969` 起上游已修”，改为说明 `craft-libs` 不同分支提交不构成线性先后（PdfCraft 的 `9888a585` 虽晚于 `82ae5969`，但不是其后代，仍未修），是否需要以 `src/runtime/overlay.rs` 的 `end_stack_dialog` 或 `patch --dry-run --fuzz=0` 为准。
+4. **建议 4 — 写明 `build-craft.sh` 对 `rustix-1.1.6` 的精确匹配限制**（提交 `5fcac578`）：
+   - 在 `docs/toolchain-rust.md` `### 给新程序要做的补丁` 明确写出 `build-craft.sh` 对 `rustix-1.1-wali-syscall.patch` 当前按精确目录名只认 `rustix-1.1.6`（`cap-primitives-4.0.3`、`dirs-sys-0.5.0`、`ring-0.17.14` 同理），别的 `rustix 1.1.x`（如 PhotoCraft 的 `rustix-1.1.5`）会被静默跳过，留待正式移植时一并修改脚本；本轮未改脚本。
+5. **建议 5 — 消除 `docs/toolchain-rust.md` 各程序小节共用补丁重复列举**（提交 `5fcac578`）：
+   - 精简 GridCraft（原第 569 行）、DeckCraft（原第 700 行）、PdfCraft（原第 763 行）小节的 vendor 补丁说明，共用补丁统一链至 `[给新程序要做的补丁](#给新程序要做的补丁)`，各小节只写本程序专用补丁及复用范围/门户差异。
+6. **建议 6 — 补写补丁命名规矩**（提交 `5fcac578`）：
+   - 在 `docs/toolchain-rust.md` `### 给新程序要做的补丁` 写明三条规矩：共用补丁不带程序前缀（`craft-<crate>-<做什么>.patch`）、单程序补丁带程序前缀、同一件事因 `craft-libs` 版本不同留两份时附对应提交号前 8 位。
+7. **验证**：
+   - `git diff ea8c5a88 -- tools/` 为空；
+   - `git diff --name-only win/main..HEAD` 仅含 `tools/toolchain/rust/{craft,patches}/`（来自首轮提交 `6a027e71`）与 `docs/`；
+   - 本轮修改的全部 6 个 Markdown 文件均为 LF 换行（0 处 CRLF），未改动 `AGENTS.md`、`src/`、`tests/`、`tools/release/`、`.github/`、`w10/`。
