@@ -705,6 +705,65 @@ describe('syscall behaviour', () => {
     assert.equal(r.code, 3, r.stderr);
   });
 
+  it('readv and preadv give all 4 MiB they ask of a regular file at once, past a chunk, into the buffers in turn', async () => {
+    // A file of 5 MiB whose every 4-byte word holds its own offset, read into two buffers apart, the first a little more
+    // than a chunk: 1 when readv of stdin (the file, through the kernel) gives 4 MiB, each word in its place; 2 when preadv
+    // from 4096 does; 4 when readv of the file the program opens itself (read-only: its lease) does. 8 when readv of a
+    // pipe that holds just a chunk, its writer open, gives that chunk without waiting for more.
+    const SIZE = 4 << 20;
+    const L0 = MAX_IO_BYTES + 12288;
+    const B1 = 4096 + L0 + 4096;
+    t.kernel.writeFile(
+      '/bin/readvbig',
+      wat(`(module
+        (import "wali" "SYS_open" (func $open (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_pipe2" (func $pipe2 (param i32 i32) (result i64)))
+        (import "wali" "SYS_fcntl" (func $fcntl (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_write" (func $write (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_readv" (func $readv (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_preadv" (func $preadv (param i32 i32 i32 i64) (result i64)))
+        (import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))
+        (memory (export "memory") 66)
+        (data (i32.const 16) "/tmp/words\\00")
+        (func $words (param $base i32) (param $len i32) (param $from i32) (result i32) (local $i i32)
+          (loop $next
+            (if (i32.lt_u (local.get $i) (local.get $len))
+              (then
+                (if (i32.ne (i32.load (i32.add (local.get $base) (local.get $i))) (i32.add (local.get $from) (local.get $i)))
+                  (then (return (i32.const 0))))
+                (local.set $i (i32.add (local.get $i) (i32.const 4)))
+                (br $next))))
+          (i32.const 1))
+        (func $holds (param $from i32) (result i32)
+          (i32.and
+            (call $words (i32.const 4096) (i32.const ${L0}) (local.get $from))
+            (call $words (i32.const ${B1}) (i32.const ${SIZE - L0}) (i32.add (local.get $from) (i32.const ${L0})))))
+        (func (export "_start") (local $status i32)
+          (i32.store (i32.const 256) (i32.const 4096))
+          (i32.store (i32.const 260) (i32.const ${L0}))
+          (i32.store (i32.const 264) (i32.const ${B1}))
+          (i32.store (i32.const 268) (i32.const ${SIZE - L0}))
+          (if (i64.eq (call $readv (i32.const 0) (i32.const 256) (i32.const 2)) (i64.const ${SIZE}))
+            (then (if (call $holds (i32.const 0)) (then (local.set $status (i32.const 1))))))
+          (if (i64.eq (call $preadv (i32.const 0) (i32.const 256) (i32.const 2) (i64.const 4096)) (i64.const ${SIZE}))
+            (then (if (call $holds (i32.const 4096)) (then (local.set $status (i32.or (local.get $status) (i32.const 2)))))))
+          (if (i64.eq (call $readv (i32.wrap_i64 (call $open (i32.const 16) (i32.const 0) (i32.const 0))) (i32.const 256) (i32.const 2)) (i64.const ${SIZE}))
+            (then (if (call $holds (i32.const 0)) (then (local.set $status (i32.or (local.get $status) (i32.const 4)))))))
+          (drop (call $pipe2 (i32.const 512) (i32.const 0)))
+          (drop (call $fcntl (i32.load (i32.const 516)) (i32.const ${A.F_SETPIPE_SZ}) (i32.const ${1 << 20})))
+          (drop (call $write (i32.load (i32.const 516)) (i32.const 4096) (i32.const ${MAX_IO_BYTES})))
+          (if (i64.eq (call $readv (i32.load (i32.const 512)) (i32.const 256) (i32.const 2)) (i64.const ${MAX_IO_BYTES}))
+            (then (local.set $status (i32.or (local.get $status) (i32.const 8)))))
+          (drop (call $exit (local.get $status)))))`),
+      0o755,
+    );
+    const words = new Uint32Array((5 << 20) / 4);
+    for (let i = 0; i < words.length; i++) words[i] = i * 4;
+    t.kernel.writeFile('/tmp/words', new Uint8Array(words.buffer));
+    const r = await t.exec(['/bin/sh', '-c', 'readvbig < /tmp/words'], { timeoutMs: 10000 });
+    assert.equal(r.code, 15, r.stderr);
+  });
+
   it('a crashing program is reported as killed by a signal', async () => {
     const trap = await t.exec(['hello', 'trap']);
     assert.equal(trap.code, null);
