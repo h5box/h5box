@@ -6,7 +6,8 @@
 > 起点是任务书所在的提交 `b835dbf`（开发分支），不是 `origin/main`。用法、ioctl 表、差别、数字、真设备清单都在 [serial.md](../serial.md)；
 > 这里写做了什么、怎么验的、拿不准的、要主会话安排的。
 > **还要人做的**：Firefox、WebKit 的道（工作站）；真设备（照 serial.md 的“真设备清单”，主会话说放在合入后的线上演示上做）。
-> **整道回归**在最后的代码上重跑过：剩下的失败都不是本任务的（6 条 e2e、1 条 integration 改前就失败，1 条 integration 是测试里的偶发竞争），见“回归”的末尾。
+> **整道回归**在复审修正之后的代码上又跑过（`--since 7487c12`）：剩下的失败只有改前就失败的 7 条（6 条 e2e、1 条 integration），
+> 见“复审修正”的“复跑”；第三段的见“回归”的末尾。
 
 ## 提交
 
@@ -41,7 +42,8 @@
 | `3ac0c21` fix | frame 里两个 `request()` 重叠时，最后一个答完才藏 iframe |
 | `c77ae4d` fix | 桌面菜单打开时就载 `serial.page.js`，点入口赶得上手势 |
 | `96185ba` refactor | TCSETS 六个合一支、删 `TIOCM_LE`、导入挪出 sound 块、`port.close` 的说明改对 |
-| （本提交）docs | 复审的文档三条与手册的数字、本报告的“复审修正” |
+| `2fe76bd` docs | 复审的文档三条与手册的数字、本报告的“复审修正” |
+| （本提交）docs | 复审修正之后的整道回归与复跑的结果 |
 
 没动 `src/kernel/loader.ts`、`src/runtime/process.ts`、`src/nodejs/bindings/wasi.ts`（另一个对话在改的三处），也没动 `tools/release/`、`.github/`
 （`git diff --stat b835dbf..HEAD -- <这五处>` 无输出）。动了的运行时文件只有 `src/runtime/wali/syscalls.ts`（ioctl 分支）与 `structs.ts`（`writeTermios`）。
@@ -376,7 +378,7 @@ pty 的读写路径没变（进程 Worker 里改的是 ioctl 分支，不在读�
 
 ## 复审修正（第四段）
 
-主会话转来的复审（必改 4 条、一起改的一串、文档三条），在 `7487c12` 之后接着做，没有 rebase；提交见“提交”表 `fbe0f1d`–`96185ba` 与本提交。
+主会话转来的复审（必改 4 条、一起改的一串、文档三条），在 `7487c12` 之后接着做，没有 rebase；提交见“提交”表 `fbe0f1d`–`96185ba`、`2fe76bd` 与本提交。
 **改前**的做法：把那个提交的测试（连同假口）放到它的父提交上，`node --test --test-name-pattern=<新测试> tests/integration/serial.test.ts`；
 浏览器的那条用旧的 `frame.ts` 重建后跑 `97-serial.mjs`。**常驻**指 `h5box.js`、`kernel.worker.js`、`process.worker.js`、`frame.js`：
 只改 `src/serial/driver.ts` 的提交不动常驻（这四个包的 source map 里没有它，串口的只有 `src/api/serial.ts`、`src/kernel/serial.ts`）。
@@ -463,7 +465,7 @@ pty 的读写路径没变（进程 Worker 里改的是 ioctl 分支，不在读�
   - `supported` 改成 `'serial' in navigator`：量了，`h5box.js` 反而 +15，没改。TIOCGICOUNT 的解码照复审留着。
 - **没做**：“接着屏幕时键盘到不了条”，照主会话说的等用户定。
 
-### 文档（本提交）
+### 文档（`2fe76bd`）
 
 - `docs/serial.md` 加“安全边界”一节：盒里程序给的网页（页面模式在嵌入方的源上、frame 模式在 frame 的源上）能不经内核直接用
   `navigator.serial` 打开授权过的口，绕过 `0660` 与 `TIOCEXCL`；授权按源记，同页几个 box、共用一个 frame 源的几个嵌入方看得见、
@@ -505,7 +507,53 @@ a37bb97 tsc exit 0  serial exit 0  # tests 48 # pass 48 # fail 0
 b703a4a tsc exit 0  serial exit 0  # tests 50 # pass 50 # fail 0
 ```
 
-在最后的代码上的整道回归、pyserial 的测试与串口用例连跑还在跑，结果补在下一个提交。
+`fbe0f1d`–`45d2710` 没有逐个检出复跑。下面都在最后的代码上（代码即 `96185ba`，`2fe76bd` 只多了文档与 `port.ts` 的一处注释）。
+
+**回归**：`npm run regress -- --since 7487c12 --lane typecheck,unit,integration,e2e:chromium,e2e-noapps:chromium`（规划器按复审改过的
+14 个路径选：单元 49 个文件、集成 110 个文件、e2e 全部；`e2e:firefox` 这里跑不了）：
+
+```
+lane                    passed  failed  skipped  groups skipped     time  result
+typecheck                    1       0        0               0    2.9 s  ok
+unit                       949       0        0               0     45 s  ok (3 jobs)
+integration               1615       1        3               1   1275 s  FAILED (3 jobs)
+e2e:chromium               531       6        3               0   1390 s  FAILED (chromium 153.0.8010.12)
+e2e-noapps:chromium          3       0       27               0    2.1 s  ok (chromium 153.0.8010.12)
+```
+
+- 失败的 7 条都是“回归”一节里改前就失败的：integration 的 `desktop.test.ts` office 一条（`AssertionError [ERR_ASSERTION]: gridcraft`），
+  e2e 的 GridCraft 3 条、pywebview 跨站 frame、WordCraft ctl 2 条，报错同前（`GridCraft drew its own title bar`、四条 ctl 都是
+  `"sock":false`、`frame: window closed: timed out (last=false)`）。integration 的 3 个跳过与 1 组跳过同前（`H5BOX_BIGFILE_GIB`、
+  pip 的 wheel、`portal-demo.wasm`）；e2e:chromium 的 3 个是步骤按条件跳的（宿主的墙钟在页面载入后没设过、没给 `H5BOX_PORTAL_DEMO`、
+  网页窗口的注入输入要等应用包那一步）。
+- 串口的 7 个浏览器步骤、桌面菜单的那 6 条都过了；`serial.test.ts` 在集成里 50 个全过；上回偶发的 `listen-backlog.test.ts` 这回 17 个全过。
+
+**串口用例连跑**：`node --test --test-concurrency=1 tests/integration/serial.test.ts`，3 遍：
+
+```
+run 1: # tests 50 # pass 50 # fail 0 # duration_ms 21531.015751
+run 2: # tests 50 # pass 50 # fail 0 # duration_ms 22322.271744
+run 3: # tests 50 # pass 50 # fail 0 # duration_ms 21342.166291
+```
+
+**pyserial 3.5 自带测试**：`node scripts/pyserial-tests.ts --dir <第一段下载、核过 sha256 后解开的目录>`（sdist 的 sha256 本段又核了一次，
+`3c77e014…5cddb`）：17 个文件同第一段，`all 17 test files passed`（`test.py` 15 个 16.7 秒，`test_cancel.py` 2 个 2.0 秒，
+`test_exclusive.py` 4 个、跳 1 个）。
+
+**浏览器步骤**：`STEP_FILES=97-serial.mjs STEP_TIMEOUT=600 node tests/e2e/run.mjs`（Playwright 的 Chromium 158）：
+
+```
+ok   serial: the driver over the browser's own Web Serial, where it has one (nothing is granted here) (584 ms)
+ok   serial (page): the desktop's entry connects a device, a program talks through it, unplugged it is gone (3094 ms)
+ok   serial (page): box.serial.request() in a click, with its filters (2250 ms)
+ok   serial (page): a port granted before is there from boot with serial: true, and only then is anything loaded (1252 ms)
+ok   serial (frame): the entry in the frame's desktop, and the bar for the embedding page's request() (917 ms)
+ok   serial (frame): a frame that is not shown comes over the page's top for the bar, and goes again (2503 ms)
+ok   serial (frame): not given allow: ['serial'], the desktop's entry and request() say so without asking the user (585 ms)
+chromium 158.0.8127.88: 10 passed, 0 failed, 33 skipped
+```
+
+Firefox、WebKit 的道照旧没跑（这里没有那两个浏览器，见“给主会话”）。
 
 ## 测试查出来的
 
