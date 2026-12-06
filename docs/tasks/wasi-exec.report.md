@@ -620,9 +620,10 @@ WebKit 的线程预留、池子里更大的内存、WALI 的 `read` 也有同样
   错误（含 `O_NONBLOCK` 的 `EAGAIN`）返回已读的，原来就是这样。WALI 的 `read` 与 WASI 的 `fd_read` 共用 `kcalls.ts` 的 `readsOn`。测试
   `read gives all 4 MiB it asks of /dev/zero and of /dev/urandom at once, past a chunk`（WALI）与 `reads all 4 MiB it asks of /dev/zero and of
   /dev/urandom at once, past a chunk`（WASI，分进 1 MiB 与 3 MiB 两个缓冲区）改前失败：WALI 退出码 0（期望 3），WASI 得 1,044,416、末字节 255；
-  管道里正好一块的两条照旧过。WALI 读写中位数（改前 `7e3c801`、改后 `f5afb8f`，交替 5 轮，ms）：起停 0.89 / 1.10，读时钟 35.21 / 35.61，
-  `cat` 64 MiB 98.92 / 110.08，拷贝 286.05 / 312.65，每次读 4 MiB 70.44 / 66.34；单跑 8 轮、每轮 15 次复核每次读 4 MiB 是 69.64 / 67.23（−3.5%）。
-  开内核调用统计看：两个 `cat` 改前改后都只有 `read` 2 次、`poll` 0 次，到不了改的分支，那两项的差别是噪声（各轮 86–164、253–377 ms）；
+  管道里正好一块的两条照旧过。WALI 读写中位数（改前 `7e3c801`、改后 `f5afb8f`，两棵同样配置的工作树，每轮轮换先后，6 轮，ms）：起停 0.87 / 0.91，
+  读时钟 35.27 / 34.65，`cat` 64 MiB 106.92 / 93.18，拷贝 318.14 / 264.13，每次读 4 MiB 68.80 / 66.62；单跑 8 轮、每轮 15 次复核每次读 4 MiB
+  是 69.88 / 66.14（−5.4%）。头一回拿主检出当改后、总是改前先跑，起停差两成，换成这样就持平了。
+  开内核调用统计看：两个 `cat` 改前改后都只有 `read` 2 次、`poll` 0 次，到不了改的分支，那两项的差别是噪声（各轮 82–149、236–371 ms）；
   每次读 4 MiB 读完 64 MiB 是 `read` 82 次，改前另有 `fstat` 64 次、改后换成 `poll` 64 次（一块比 1 MiB 少 4 KiB 多，读 4 MiB 要 5 次、读满 4 块）。
   `process.worker.js` 121,835 → 121,704（brotli 39,524 → 39,438）。WALI 的 `readv` 一直只读一块（改前就这样），没动。
 - 第 3、5 条写清在 docs/limits.md（`633c5ee`），第 7 条记进 docs/compat.md 的内核缺口（`9d4b4d2`：盒内 Unix 与 TCP 流式套接字读 0 字节
