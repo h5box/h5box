@@ -319,6 +319,8 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
       this.halt = false;
       this.seen = null;
       this.sent = false;
+      // A tcflush() of the stream before is over with it.
+      this.discarding = null;
       this.writer = this.sp.writable ? this.sp.writable.getWriter() : null;
       this.receiving = this.receive();
       this.flush();

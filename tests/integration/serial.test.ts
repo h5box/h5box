@@ -840,6 +840,38 @@ describe('serial ports: reading and writing', () => {
     }
   });
 
+  it('sends as before on a line opened again after a tcflush() of what the port was taking, and its last close', async () => {
+    const r = rig();
+    try {
+      const port = r.fake.grant({ ...CH340, loopback: false });
+      await r.ports();
+      let f = await r.open();
+      await raw(f);
+      port.held = true;
+      await f.write(null, text('stuck'));
+      await f.ioctl(null, A.TCFLSH, 1);
+      f.unref();
+      await until(() => !port.isOpen, 'the port to close');
+      f = await r.open();
+      const sent: number[] = [];
+      port.onData = (bytes) => void sent.push(...bytes);
+      for (const word of ['one', 'two', 'three']) {
+        await f.write(null, text(word));
+        await sleep(20);
+      }
+      await until(() => sent.length === 11, 'what was written to go out');
+      assert.equal(str(Uint8Array.from(sent)), 'onetwothree');
+      // And a tcflush() now gives up what the port is taking, as the first did.
+      port.held = true;
+      await f.write(null, text('held'));
+      await f.ioctl(null, A.TCFLSH, 1);
+      assert.equal(await num(f, A.TIOCOUTQ), 0);
+      f.unref();
+    } finally {
+      r.stop();
+    }
+  });
+
   it('holds the port back when the program reads slower than the port brings', async () => {
     const r = rig();
     try {
