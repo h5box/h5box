@@ -310,7 +310,7 @@ export class ProcessRuntime implements WaliHost {
     slot(image.memoryImport.module)[image.memoryImport.name] = msg.memory;
 
     // A WASI program's system interface is preview1 (wasi.ts); every other program's is WALI.
-    const wasi = image.abi === 'wasi' ? createWasiImports(this, msg.memory, msg.argv, msg.env, msg.type !== 'thread', msg.wasiShared!) : null;
+    const wasi = image.abi === 'wasi' ? createWasiImports(this, this.mem, msg.argv, msg.env, msg.type !== 'thread', msg.wasiShared!) : null;
     const wali = wasi ? {} : createWaliSyscalls(this);
     // --- dynamic loading (begin) ---
     this.wali = wali;

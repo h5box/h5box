@@ -167,32 +167,36 @@ export interface WasiTable {
 /** Where a path leads: a directory descriptor and a path for the kernel; `true` when it fell back to the root. */
 export type Place = [dir: number, path: string, fallback?: boolean];
 
+/** The program's memory: views of it that refresh() makes anew once it has grown (the runtime's Mem). */
+export interface WasiMemory {
+  readonly u8: Uint8Array;
+  readonly dv: DataView;
+  refresh(): void;
+}
+
 /** A WASI instance's state: uvwasi_t. */
 export class WasiState {
   readonly fds: WasiTable;
-  memory: WebAssembly.Memory | null = null;
+  /** Null until the program's memory is known. */
+  mem: WasiMemory | null = null;
   argv: Uint8Array[] = [];
   env: Uint8Array[] = [];
-  /** The last buffer seen and its views; a grown memory has a new buffer. */
-  private buffer: ArrayBufferLike | null = null;
-  u8 = new Uint8Array(0);
-  dv = new DataView(new ArrayBuffer(0));
 
   constructor(fds: WasiTable) {
     this.fds = fds;
   }
 
-  /** The memory's current views; false before there is a memory. */
+  get u8(): Uint8Array {
+    return this.mem!.u8;
+  }
+  get dv(): DataView {
+    return this.mem!.dv;
+  }
+
+  /** Makes the memory's views current; false before there is a memory. */
   views(): boolean {
-    const m = this.memory;
-    if (!m) return false;
-    const buffer = m.buffer;
-    if (buffer !== this.buffer) {
-      this.buffer = buffer;
-      this.u8 = new Uint8Array(buffer);
-      this.dv = new DataView(buffer);
-    }
-    return true;
+    this.mem?.refresh();
+    return this.mem !== null;
   }
 }
 

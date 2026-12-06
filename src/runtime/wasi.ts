@@ -37,7 +37,7 @@ import { hostNow, type SyscallClient } from '../shared/channel.ts';
 import { decodeOsBytes, encodeOsBytes, type KValue } from '../shared/codec.ts';
 import { E } from '../shared/errno.ts';
 import { K, type KStat } from '../shared/kcalls.ts';
-import { RIGHTS_ALL, RIGHTS_CHANGE, WasiState, createWasi, fdflagsOf, werr, type Place, type WasiFdstat, type WasiTable } from '../shared/wasi.ts';
+import { RIGHTS_ALL, RIGHTS_CHANGE, WasiState, createWasi, fdflagsOf, werr, type Place, type WasiFdstat, type WasiMemory, type WasiTable } from '../shared/wasi.ts';
 import * as W from '../shared/wasi-types/errno.ts';
 import { VAL_I32, VAL_I64, WASI_FDS } from '../wasm/module.ts';
 
@@ -65,7 +65,7 @@ export type WasiImports = (name: string, params: number[], results: number[]) =>
  * The preview1 imports of the image a thread is about to run: `start` for the
  * first thread of a program, which puts the preopened directories in place.
  */
-export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, argv: string[], environ: string[], start: boolean, shared: SharedArrayBuffer): WasiImports {
+export function createWasiImports(rt: WasiProcess, mem: WasiMemory, argv: string[], environ: string[], start: boolean, shared: SharedArrayBuffer): WasiImports {
   const sys = rt.sys;
   /** A kernel call; taken again when what interrupted it was not the program's to see (a stop and its continue). */
   const call = (nr: number, ...args: KValue[]): KValue => {
@@ -202,7 +202,7 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
   };
 
   const st = new WasiState(table);
-  st.memory = memory;
+  st.mem = mem;
   st.argv = argv.map(encodeOsBytes);
   // PWD is where a Go program takes its current directory from, without looking (a Linux program checks it):
   // the program always has one, and one that is not a path from the root to the directory the kernel has is put right.

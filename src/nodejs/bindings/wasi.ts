@@ -19,6 +19,7 @@
 // fit the binding's type checks (count, uint32 as a number, 64-bit values as
 // BigInts) get EINVAL, as the C++ slow path gives them.
 
+import { Mem } from '../../runtime/mem.ts';
 import * as A from '../../shared/abi.ts';
 import { E } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
@@ -304,7 +305,7 @@ export function createWasiBinding(rt: Runtime): Binding {
       if (!(memory instanceof WebAssembly.Memory)) {
         throw Object.assign(new TypeError('"instance.exports.memory" property must be a WebAssembly.Memory object'), { code: 'ERR_INVALID_ARG_TYPE' });
       }
-      s.memory = memory;
+      s.mem = new Mem(memory);
     };
   }
   // The functions are enumerable prototype properties, as a FunctionTemplate's are: lib/wasi.js binds each with for-in.
