@@ -68,7 +68,7 @@ pdfcraft ctl --pid 18 ui.set '{"key":"page","value":"2"}'
 
 ## 与上游的兼容与差异
 
-- **上游 TCP `--control <port>`**：WordCraft、GridCraft、DeckCraft 三个程序原样保留上游 TCP `--control <port>`（及 `WORDCRAFT_CONTROL_PORT` / `GRIDCRAFT_CONTROL_PORT` / `DECKCRAFT_CONTROL_PORT`），显式传入时 TCP 监听与 token 文件认证照常工作，并与常驻 Unix 域套接字复用同一条 `ControlRequest` 通道；**PdfCraft 在盒内（WALI）显式拒绝 TCP `--control`（以及 `--control-token` / `--control-token-file` / `PDFCRAFT_CONTROL_*`）**，直接退出非零并提示改用 `pdfcraft ctl` 走 Unix 控制套接字（原生构建不受影响）。
+- **上游 TCP `--control <port>`**：WordCraft、GridCraft、DeckCraft 三个程序原样保留上游 TCP `--control <port>`（及 `WORDCRAFT_CONTROL_PORT` / `GRIDCRAFT_CONTROL_PORT` / `DECKCRAFT_CONTROL_PORT`），显式传入时 TCP 监听与 token 文件认证照常工作，并与常驻 Unix 域套接字复用同一条 `ControlRequest` 通道；**PdfCraft 在盒内（WALI）显式拒绝 `--control`、`--control-token`、`--control-token-file` 三个命令行参数**（直接退出非零并提示改用 `pdfcraft ctl` 走 Unix 控制套接字），并**忽略 `PDFCRAFT_CONTROL_*` 环境变量**（WALI 上 `control_options` 被条件编译裁剪，不读这些环境变量、也不会监听 TCP 端口；原生构建不受影响）。
 - **上游 CLI 子命令原样保留**：`wordcraft mcp`、`gridcraft mcp`、`deckcraft mcp`、`pdfcraft mcp`、`gridcraft send <port>`、`deckcraft app`、`pdfcraft ui` 行为不变。
 - **镜像与链接**：`tools/mkrootfs.mjs` 在程序目录缺少独立 `wordcraft-cli.wasm` / `gridcraft-cli.wasm` 时，安装桌面版并自动在镜像内建立 `/usr/bin/wordcraft-cli -> wordcraft`、`/usr/bin/gridcraft-cli -> gridcraft`；DeckCraft 与 PdfCraft 自接入起即为单一 `deckcraft.wasm`、`pdfcraft.wasm`，同样建立 `/usr/bin/deckcraft-cli -> deckcraft`、`/usr/bin/pdfcraft-cli -> pdfcraft`；`--programs` 点名 `*-cli` 时自动映射到对应桌面程序（旧程序包对 WordCraft/GridCraft 仍按独立文件安装，见 [images.md](images.md)）。
 - **无 `SYS_fork` 导入**：四个合并二进制均不导入 `wali.SYS_fork`，`tools/prepare-wasm.mjs` 只插信号检查、不过 Asyncify。

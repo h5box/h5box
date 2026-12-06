@@ -223,13 +223,13 @@ test dialogs::about::tests::about_omits_external_links_and_bundles_license_texts
   - 占位执行函数（`run`、`run_shared`、`run_shared_calculations`、`ScriptSession::run*`）兜底统一改为返回 `Outcome { rc: true, value: event.value, realm_untouched: true, ..Default::default() }`。
 - **测试补强**（`tests/integration/pdfcraft-cases.ts`、`tests/integration/pdfcraft.test.ts`、`tests/e2e/steps/99-display-pdfcraft.mjs`）：
   - `makeScriptedFormPdf()` 在原有 `qty`/`price`/`total`（`/AA /C`）/`note` 与 `/OpenAction` 基础上，新增带自定义 `/AA /K`（Keystroke）脚本的 `code` 字段与带自定义 `/AA /F`（Format）脚本的 `label` 字段。
-  - CLI 集成测试与浏览器 e2e 均填写 `qty`、`note`、`code`、`label` 并保存，直接解析保存后的 PDF 字节核对 `/V` 与 `/AP /N` 外观流文本均含填入值、且 `total` 仍为 `"30"`；e2e 另打开首选项核对不存在 JavaScript 页。
+  - CLI 集成测试与浏览器 e2e 均填写 `qty`、`note`、`code`、`label` 并保存，直接解析保存后的 PDF 字节核对 `/V` 与 `/AP /N` 外观流文本均含填入值、且 `total` 仍为 `"30"`。（注：本段原在 e2e 中调用未指定视口的 `ui.inspect` 查首选项隐藏 JavaScript，实际只查了主窗口 `ViewportId::ROOT` 而未落到首选项独立子视口；第四段已改为 `ui.inspect {"viewport":"focused"}` 并补正对照后实测核对。）
 - **改前必败实证**（旧产物 `w69` `824f57c5…`）：
   - CLI（`logs/m1-before-cli.log`）：填写 `code` 直接报错退出码 1：`pdfcraft-cli: step 3 (form_fill): The value entered does not match the format of the field [ code ]`；单独填写 `label`（`"Visible-Label"`）虽写入 `/V (Visible-Label)`，但重画后的 `/AP /N` 外观流为 `1 0 0 1 2 7.934 Tm () Tj`（空串，PDF 内视觉为空白）。
   - Chromium e2e（`logs/m1-before-e2e.log`）：`8 passed, 1 failed, 33 skipped`，`PdfCraft opens a scripted-calculation form PDF without error, fills and saves a static field silently without running JS` 失败（`code` 拒收输入、`label` 外观为空）。
 - **改后全过实证**（新产物 `d7022529…`）：
   - CLI（`logs/m1-after-cli.log`）：`tests/integration/pdfcraft.test.ts` **4/4 通过**（6.7 s），`code`（`"OK-42"`）与 `label`（`"Visible-Label"`）的 `/V` 与 `/AP /N` 外观流均含填入字，`total` 保持 `"30"`。
-  - 双浏览器 e2e（`logs/m1-after-e2e-chromium.log`、`logs/m1-after-e2e-firefox.log`）：Chromium 153 **9/0/33**、Firefox 155 **9/0/33** 全过，含 `/V` + `/AP /N` 外观流核对及首选项隐藏 JavaScript 页核对。
+  - 双浏览器 e2e（`logs/m1-after-e2e-chromium.log`、`logs/m1-after-e2e-firefox.log`）：Chromium 153 **9/0/33**、Firefox 155 **9/0/33** 全过，含 `/V` + `/AP /N` 外观流核对（首选项隐藏 JavaScript 页的真子视口核对见第四段）。
 
 #### M2：消除与主干重复的 winit 补丁
 
@@ -239,8 +239,8 @@ test dialogs::about::tests::about_omits_external_links_and_bundles_license_texts
 
 #### M3：盒内纯 Rust RSA 签名与建密钥（在体积门槛内，保留接入）
 
-- **改法**（`tools/toolchain/rust/patches/pdfcraft-rsa-sign.patch` + 更新 `pdfcraft-craft-pkcs7.patch`）：
-  - 不引入 `aws-lc-rs`、不新增任何外部 crate：复用 `Cargo.lock` 里已有的纯 Rust `rsa = "=0.10.0-rc.18"`（启用 `std` + `hazmat`）与 `getrandom`，在 `craft-pkcs7` 的纯 Rust 分支接通 RSA 2048/3072/4096 密钥生成（`RsaPrivateKey::new` + PKCS#8 DER）、PKCS#8/PKCS#12 载入（`BoxedUint::from_be_slice_vartime` 处理任意字节长如 `e = 65537`）与 PKCS#1 v1.5（SHA-256/384/512）签名。
+- **改法**（`tools/toolchain/rust/patches/pdfcraft-rsa-sign.patch`；本段曾误一并在 `pdfcraft-craft-pkcs7.patch` 添加未被引用的 RSA 实现，第四段经检索与编译期核实后已将 `pdfcraft-craft-pkcs7.patch` 退回首版）：
+  - 不引入 `aws-lc-rs`、不新增任何外部 crate：复用 `Cargo.lock` 里已有的纯 Rust `rsa = "=0.10.0-rc.18"`（启用 `std` + `hazmat`）与 `getrandom`，在 `pdfcraft-sign`（`crates/sign/src/keys.rs`）的 WALI 分支接通 RSA 2048/3072/4096 密钥生成（`RsaPrivateKey::new` + PKCS#8 DER）、PKCS#8/PKCS#12 载入（`BoxedUint::from_be_slice_vartime` 处理任意字节长如 `e = 65537`）与 PKCS#1 v1.5（SHA-256/384/512）签名。
 - **体积门槛实测**（纯 M3 增项 = `buildB − buildA`，预处理后）：
   - 原始增量：**`+113,548 B`**（+110.9 KB，**≤ +150 KB 门槛**）；
   - GNU `gzip -n -9` 增量：**`+48,657 B`**（+47.5 KB，**≤ +50 KB 门槛**）；
@@ -284,13 +284,13 @@ test dialogs::about::tests::about_omits_external_links_and_bundles_license_texts
 
 ### 4. 最终产物全部进程 / 线程 / 信号类 Wasm 导入清单
 
-`pdfcraft.wasm` 全部 `WebAssembly.Module.imports` 共 **174** 项（172 个 `wali.*` + `h5box.signal_word` + `h5box.signal_poll`）。其中进程、线程与信号相关导入全部列出如下（共 19 项）：
+`pdfcraft.wasm` 全部 `WebAssembly.Module.imports` 共 **174** 项（172 个 `wali.*` + `h5box.signal_word` + `h5box.signal_poll`）。其中进程、线程与信号类相关导入全部列出如下（共 **38 项** = 36 个 `wali.*` + 2 个 `h5box.signal_*`；本段原按窄正则漏列了 `rt_sig*`/`sigaltstack`/`pause`/`futex`/`set_tid_address`/`set_robust_list`/`sched_*`/`prctl`，现照真实导入表补全）：
 
-- 进程退出：`wali.__proc_exit`、`wali.SYS_exit`、`wali.SYS_exit_group`
-- 进程创建与回收：`wali.SYS_execve`、`wali.SYS_wait4`、`wali.SYS_waitid`、`wali.SYS_h5box_spawn`
-- 线程创建：`wali.__wasm_thread_spawn`
-- 信号发送与 pidfd：`wali.SYS_kill`、`wali.SYS_tkill`、`wali.SYS_pidfd_open`、`wali.SYS_pidfd_send_signal`
-- 进程与会话标识：`wali.SYS_getpid`、`wali.SYS_getppid`、`wali.SYS_gettid`、`wali.SYS_setpgid`、`wali.SYS_getpgid`、`wali.SYS_setsid`、`wali.SYS_getsid`
+- 进程退出（3）：`wali.__proc_exit`、`wali.SYS_exit`、`wali.SYS_exit_group`
+- 进程创建与回收（4）：`wali.SYS_execve`、`wali.SYS_wait4`、`wali.SYS_waitid`、`wali.SYS_h5box_spawn`
+- 进程与会话标识及控制（8）：`wali.SYS_getpid`、`wali.SYS_getppid`、`wali.SYS_gettid`、`wali.SYS_setpgid`、`wali.SYS_getpgid`、`wali.SYS_setsid`、`wali.SYS_getsid`、`wali.SYS_prctl`
+- 线程创建、同步与调度（10）：`wali.__wasm_thread_spawn`、`wali.SYS_set_tid_address`、`wali.SYS_set_robust_list`、`wali.SYS_futex`、`wali.SYS_sched_yield`、`wali.SYS_sched_getaffinity`、`wali.SYS_sched_getparam`、`wali.SYS_sched_setparam`、`wali.SYS_sched_getscheduler`、`wali.SYS_sched_setscheduler`
+- 信号（11 + 2）：`wali.SYS_rt_sigaction`、`wali.SYS_rt_sigprocmask`、`wali.SYS_rt_sigreturn`、`wali.SYS_rt_sigpending`、`wali.SYS_rt_sigsuspend`、`wali.SYS_sigaltstack`、`wali.SYS_kill`、`wali.SYS_tkill`、`wali.SYS_pidfd_open`、`wali.SYS_pidfd_send_signal`、`wali.SYS_pause`，另预处理插入 `h5box.signal_word`（global）与 `h5box.signal_poll`（function）
 - **零 `SYS_fork`、零 `SYS_vfork`、零 `SYS_clone`，不走 Asyncify。**
 
 ### 5. 新候选程序包 `~/h5box-toolchain/w10/apps-sc3f-pdf.tgz`
