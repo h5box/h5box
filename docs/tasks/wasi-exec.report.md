@@ -835,10 +835,14 @@ $ node --test --test-concurrency=1 tests/integration/limits.test.ts
 $ npm run regress -- --lane typecheck,unit --out <临时目录>
 typecheck                    1       0        0               0    2.3 s  ok
 unit                       505       0        0               0     25 s  ok (3 jobs)
+$ npm run regress -- --lane integration --out <临时目录>
+[integration] FAILED: 1618 passed, 1 failed, 3 skipped in 949 s
 ```
 
-syscalls 比上一回多 1 条，就是第 6 条的测试；bigfile 跳过的那条要设 `H5BOX_BIGFILE_GIB` 才跑。这条没重跑 wasi-testsuite 与 e2e：WASI
-程序的读不走 WALI 的 `readv`，浏览器里跑的是同一份进程 Worker 的代码。
+syscalls 比上一回多 1 条，就是第 6 条的测试；bigfile 跳过的那条要设 `H5BOX_BIGFILE_GIB` 才跑。integration 的 110 个文件过了 109 个，
+没过的 1 条是 `desktop.test.ts` 的 `the office programs' own entries and icons`，同第一段第三节说的那条，与本任务无关；跳过的 3 条
+是 bigfile 那条、要 `demo/apps` 里有 python3 与 pip 包的那条、要工作站上建的 `portal-demo.wasm` 的那组。这条没重跑 wasi-testsuite 与
+e2e：WASI 程序的读不走 WALI 的 `readv`，浏览器里跑的是同一份进程 Worker 的代码。
 
 **要主会话在工作站上做的**：Firefox、WebKit 上跑 `STEP_FILES=51-wasi.mjs`（含新加的连起 200 个那步）。第 1 条的情形只在有线程预留的
 WebKit 上出现，这里只在 Node 上设了预留模拟，浏览器里没有步骤覆盖它。
