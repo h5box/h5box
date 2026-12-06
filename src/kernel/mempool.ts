@@ -56,6 +56,8 @@ export interface Pooled {
   maxPages: number;
   /** For a copy: past its first `dirty` bytes the memory is all zero; the caller overwrites or clears those. */
   dirty?: number;
+  /** Handed out 'exact' (acquire): the bytes it had then, to give back with it (release). */
+  exact?: number;
 }
 
 /**
@@ -82,8 +84,6 @@ export class MemoryPool {
   private readonly pool: Entry[] = [];
   /** The maximum asked for, of the memories made with a smaller one. */
   private readonly asked = new WeakMap<WebAssembly.Memory, number>();
-  /** The bytes a memory had when handed out 'exact' (acquire): kept for reuse only as large, and for such an image first (take). */
-  private readonly exact = new WeakMap<WebAssembly.Memory, number>();
   private bytes = 0;
   private readonly retryMs: number;
   private readonly onRefused: (() => void) | undefined;
@@ -112,16 +112,15 @@ export class MemoryPool {
    * `fit` for a new image: 'large' if it may start threads, which get a
    * reserve (Mm.reserve), so the largest suits it; 'exact' for exactly
    * `pages` pages (a WASI program, Kernel.allocMemory: it could not use
-   * pages it did not grow itself), kept for reuse once released only if no
-   * larger then, and given to other images and copies only when nothing
-   * else fits; other images take memories larger than the pool keeps when
-   * written all over only when nothing else fits.
+   * pages it did not grow itself), with Pooled.exact; other images take
+   * memories larger than the pool keeps when written all over only when
+   * nothing else fits.
    */
   async acquire(pages: number, maxPages: number, copy: boolean, fit: 'small' | 'large' | 'exact' = 'small'): Promise<Pooled> {
     const deadline = performance.now() + this.retryMs;
     for (let delay = 5; ; delay = Math.min(delay * 2, 100)) {
       const got = this.take(pages, maxPages, copy, fit) ?? this.create(pages, maxPages);
-      if (got && fit === 'exact') this.exact.set(got.memory, got.memory.buffer.byteLength);
+      if (got && fit === 'exact') got.exact = pages * WASM_PAGE_SIZE;
       if (got) return got;
       // Out of memories for now: the garbage collector frees those of
       // exited processes sooner or later, and exits may refill the pool.
@@ -155,17 +154,19 @@ export class MemoryPool {
    * Takes back the memory of an image that has finished. `safe` says that
    * no thread can still run on it; otherwise it is left to the garbage
    * collector. Past `dirty` bytes it is all zero still (Mm.dirtyBytes).
+   * `exact`: its Pooled.exact; it is kept only if no larger now (grown, it
+   * is of no use to the next such image), and given to such an image first.
    */
-  release(memory: WebAssembly.Memory, maxPages: number, safe: boolean, dirty = memory.buffer.byteLength): void {
+  release(memory: WebAssembly.Memory, maxPages: number, safe: boolean, dirty = memory.buffer.byteLength, exact?: number): void {
     if (!safe) {
       this.stats.unsafe++;
       return;
     }
-    const handed = this.exact.get(memory);
-    if (memory.buffer.byteLength > (handed ?? Infinity)) return;
-    dirty = Math.min(dirty, memory.buffer.byteLength);
+    const size = memory.buffer.byteLength;
+    if (exact !== undefined && size > exact) return;
+    dirty = Math.min(dirty, size);
     if (dirty > POOL_MAX_MEMORY_BYTES) return;
-    this.pool.push({ memory, maxPages, asked: this.asked.get(memory) ?? maxPages, dirty, wiped: 0, kept: handed !== undefined });
+    this.pool.push({ memory, maxPages, asked: this.asked.get(memory) ?? maxPages, dirty, wiped: 0, kept: exact !== undefined });
     this.bytes += dirty;
     this.stats.pooled++;
     // Over budget: let the largest go first.
@@ -228,8 +229,7 @@ export class MemoryPool {
       }
     }
     if (pick < 0) return null;
-    const { memory, maxPages: max, dirty, wiped, kept } = this.remove(pick);
-    if (kept && fit !== 'exact') this.exact.delete(memory);
+    const { memory, maxPages: max, dirty, wiped } = this.remove(pick);
     const size = memory.buffer.byteLength;
     if (!copy && wiped < dirty) {
       // What the previous owner may have written and is not wiped yet.

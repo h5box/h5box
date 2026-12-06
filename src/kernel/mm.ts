@@ -70,6 +70,8 @@ export class Mm {
    * code: the memory must then not be reused once the image is gone.
    */
   reusable = true;
+  /** Pooled.exact of the memory, for MemoryPool.release; set by the kernel. */
+  exact: number | undefined = undefined;
   /** Users of the memory outside the process's threads (the display's painter reading buffers in it, a copy the browser makes into it): see hold(). */
   private holds = 0;
   /** How many times the memory has grown, and how many of those every thread of the process has seen (sigpoll.ts). */

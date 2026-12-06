@@ -1021,7 +1021,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private retireMemory(mm: Mm | null, quiet = true): void {
     if (!mm) return;
     const safe = quiet && mm.reusable && !mm.held && this.workers.mayShare(mm.memory);
-    this.memoryPool.release(mm.memory, mm.maxBytes / A.WASM_PAGE_SIZE, safe, mm.dirtyBytes);
+    this.memoryPool.release(mm.memory, mm.maxBytes / A.WASM_PAGE_SIZE, safe, mm.dirtyBytes, mm.exact);
   }
 
   private setImage(proc: Process, image: ExecImage, memory: Pooled | null, argv: string[], env: string[]): void {
@@ -1036,6 +1036,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     if (proc.mm) {
       proc.mm.limit = (bytes) => this.limits.grow(proc, bytes);
       proc.mm.mayChange = (sb) => !sb.ungranted(proc, proc.cred);
+      proc.mm.exact = memory!.exact;
     }
     // With thread reserves (WebKit), a memory larger than the pool keeps when written all over is an earlier
     // image's (spawnThread): this image holds the rest as one too, and gives it back written only as far as it went.
@@ -1147,7 +1148,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     }
     const channel = this.newChannel(() => {
       release();
-      if (memory) this.memoryPool.release(memory.memory, memory.maxPages, true);
+      if (memory) this.memoryPool.release(memory.memory, memory.maxPages, true, undefined, memory.exact);
     });
 
     const proc = new Process(this.allocPid(), ctx, cred);
@@ -1215,7 +1216,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.limits.checkMemory(proc, proc.group, imageBytes(loaded.image) - held);
     const memory = await this.allocMemory(loaded.image, this.limits.rlimit(proc, A.RLIMIT_AS).max, proc.group, held);
     if (task.exited) {
-      if (memory) this.memoryPool.release(memory.memory, memory.maxPages, true);
+      if (memory) this.memoryPool.release(memory.memory, memory.maxPages, true, undefined, memory.exact);
       return NO_REPLY;
     }
 
@@ -1413,7 +1414,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     }
     const giveBack = (): void => {
       release();
-      if (memory) this.memoryPool.release(memory.memory, memory.maxPages, true);
+      if (memory) this.memoryPool.release(memory.memory, memory.maxPages, true, undefined, memory.exact);
     };
     if (task.exited) {
       giveBack();
