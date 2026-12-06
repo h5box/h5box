@@ -644,7 +644,7 @@ export function createWasi(host: WasiHost): Wasi {
     st.dv.setUint32(usedPtr, used, true);
     return W.SUCCESS;
   });
-  def('fd_renumber', 'ii', (st, from: number, to: number) => (from === to ? W.SUCCESS : st.fds.renumber(from, to)));
+  def('fd_renumber', 'ii', (st, from: number, to: number) => st.fds.renumber(from, to));
   const seek = (st: WasiState, id: number, right: number, offset: bigint, whence: number, ptr: number): number => {
     if (!inBounds(st, ptr, 8)) return W.OVERFLOW;
     const fd = st.fds.fd(id, right);

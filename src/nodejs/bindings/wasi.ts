@@ -215,6 +215,8 @@ class Table implements WasiTable {
   }
 
   renumber(from: number, to: number): number {
+    // uvwasi_fd_table_renumber: the same number is done before it is looked at.
+    if (from === to) return W.SUCCESS;
     const src = this.entries[from];
     const dst = this.entries[to];
     if (!src || !dst) return W.BADF;

@@ -191,6 +191,7 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
     },
     renumber: (from, to) => {
       if (n(K.fcntl, to, A.F_GETFD, 0) < 0) return W.BADF;
+      if (from === to) return W.SUCCESS;
       const [b, i] = taken(from);
       if (to >= WASI_FDS && (b | i) !== 0) return W.NOTSUP;
       const r = n(K.dup3, from, to, 0);

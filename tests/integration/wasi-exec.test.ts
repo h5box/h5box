@@ -168,6 +168,8 @@ describe('WASI programs run by the kernel', () => {
   it('answers with WASI errnos', async () => {
     const calls: [string, (h: Helpers) => string, number][] = [
       ['a descriptor that is not open', () => '(call $fd_close (i32.const 99))', W.BADF],
+      ['renumbering one that is not open to itself', () => '(call $fd_renumber (i32.const 99) (i32.const 99))', W.BADF],
+      ['renumbering one that is open to itself', () => '(call $fd_renumber (i32.const 1) (i32.const 1))', W.SUCCESS],
       ['a file that is not there', (h) => open(h, 3, 'nope'), W.NOENT],
       ['a directory wanted, a file found', (h) => open(h, 3, 'file', 2), W.NOTDIR],
       ['a file as a directory on the way', (h) => open(h, 3, 'file/x'), W.NOTDIR],
