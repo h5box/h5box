@@ -42,8 +42,9 @@
   结果在 [go-wasm.md](go-wasm.md)，脚本与 Go 基准在 `prototypes/go-wasm/`，原始数据在工作站 `w67-go-measure/out/`（带 `SHA256SUMS`），任务书已删。
   Go 多线程的只读摸底（读 Go 1.27.4 与上游主干的源码）12-06 交回，审过入库 [go-threads.md](go-threads.md)：出处抽查都对得上；
   TypeScript 7 一节读的是 typescript-go 仓库关闭前的最后一版，与实测的 7.1 没对照，已在文中注明。
-  内核直接运行 WASI 程序：12-06 用户定先做，开了新的云端对话（标签 `wasi-exec`，任务书 [tasks/wasi-exec.md](tasks/wasi-exec.md)，
-  分支 `task/wasi-exec`）；隔两小时左右看一次分支与会话状态。交回后：审（高档子代理复审），跑门槛（Firefox 在工作站），合入。
+  内核直接运行 WASI 程序 12-06 合入主干（[wasi.md](wasi.md)）：云端对话三段加两轮复审修正，复核后再补了测试、注释、文档 5 处；
+  分支 `task/wasi-exec` 的 104 个提交统一身份重放（并入主干的那个合并提交不要，它顺手改的 status.md Go 一行另补）；
+  工作站复量改后起进程与管道都没量出变慢；任务书与报告已删。
   串口（Web Serial 做成按需加载的 `/dev/ttyUSB<n>`）12-06 合入主干：云端对话三段加复审修正（复审的必改 4 条，主会话用复审的探针核过），
   分支 `task/serial` 的 31 个提交统一身份重放，另加合并才露出的 WebKit 分片上限一处；门槛 `serial-329f90e`（testing.md）；手册 [serial.md](serial.md)。
   **真设备请用户照手册的“真设备清单”测**（ESP32-S3 已接在用户电脑上）；“接着屏幕时键盘到不了 frame 里的授权条”12-06 15:05 用户改定修，交回串口的云端对话（分支 `task/serial-keys`，第 3 节）。
