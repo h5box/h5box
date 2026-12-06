@@ -23,8 +23,10 @@
 #     only with a licence of permissive identifiers (lib.sh: spdx); every source file of the previous release
 #     ($RELEASE_PREV) and of this one's inputs is in one of the two; and no file that THIRD-PARTY.md's 文件 says an
 #     omitted component goes into has a copyleft licence or component, as far as the two tables tell.
-#   - wordcraft.wasm and gridcraft.wasm embed h5box's window icons and no upstream app icon (check-upstream-icons.py);
-#   - the desktop entries and icons in apps/ (foot's, WordCraft's, GridCraft's among them) are desktop.mjs's.
+#   - wordcraft.wasm, gridcraft.wasm, deckcraft.wasm and pdfcraft.wasm embed h5box's window icons and no upstream
+#     app icon (check-upstream-icons.py);
+#   - the desktop entries and icons in apps/ (foot's, WordCraft's, GridCraft's, DeckCraft's and PdfCraft's among
+#     them) are desktop.mjs's.
 # It prints FAIL and what for each problem it finds, and fails when there is one. Needs unzip, python3 and node besides tar.
 set -eu
 [ $# -eq 1 ] || { echo "usage: check.sh <version>" >&2; exit 2; }
@@ -183,12 +185,39 @@ cmp -s "$gridcraft_tc/desktop/gridcraft.svg" "$B/apps/gridcraft.svg" ||
 for p in "$gridcraft_tc"/rust/patches/gridcraft-*.patch; do
   cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $gridcraft_commit's"
 done
-# components.tsv names no licence of the upstream app icons: both programs embed h5box's window icon, none of those.
-for app in wordcraft gridcraft; do
+# DeckCraft's and PdfCraft's the same way: desktop entries, h5box SVG icons and patches.
+deckcraft_commit=$(rows cargo | awk -F '\t' '$1 == "deckcraft" {print $2}')
+deckcraft_tc=$(tc "$S/h5box" "$deckcraft_commit")
+cmp -s "$deckcraft_tc/desktop/deckcraft.desktop" "$B/apps/deckcraft.desktop" ||
+  fail "apps/deckcraft.desktop is not $deckcraft_commit's"
+cmp -s "$deckcraft_tc/desktop/deckcraft.svg" "$B/apps/deckcraft.svg" ||
+  fail "apps/deckcraft.svg is not $deckcraft_commit's"
+for p in "$deckcraft_tc"/rust/patches/deckcraft-*.patch "$deckcraft_tc"/rust/patches/winit-0.30-no-kwin-blur-0dfcec0e.patch; do
+  cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $deckcraft_commit's"
+done
+pdfcraft_commit=$(rows cargo | awk -F '\t' '$1 == "pdfcraft" {print $2}')
+pdfcraft_tc=$(tc "$S/h5box" "$pdfcraft_commit")
+cmp -s "$pdfcraft_tc/desktop/pdfcraft.desktop" "$B/apps/pdfcraft.desktop" ||
+  fail "apps/pdfcraft.desktop is not $pdfcraft_commit's"
+cmp -s "$pdfcraft_tc/desktop/pdfcraft.svg" "$B/apps/pdfcraft.svg" ||
+  fail "apps/pdfcraft.svg is not $pdfcraft_commit's"
+for p in "$pdfcraft_tc"/rust/patches/pdfcraft-*.patch \
+  "$pdfcraft_tc"/rust/patches/craft-dialogs-wali-portal.patch \
+  "$pdfcraft_tc"/rust/patches/rfd-0.17-wali-portal.patch \
+  "$pdfcraft_tc"/rust/patches/winit-0.30-no-kwin-blur-0dfcec0e.patch; do
+  cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $pdfcraft_commit's"
+done
+# components.tsv names no licence of the upstream app icons: all four office programs embed h5box's window icon, none of those.
+for app in wordcraft gridcraft deckcraft pdfcraft; do
   a=$(at "$(rows git-src | awk -F '\t' -v c="$app" '$1 == c {print "upstream/" $1 "/" $2}')")
   mkdir -p "$TMPD/$app-icons"
   tar -xf "$a" -C "$TMPD/$app-icons" --strip-components=3 "$(top "$a")/assets/app-icon"
-  if [ "$app" = wordcraft ]; then t=$wordcraft_tc; else t=$gridcraft_tc; fi
+  case $app in
+    wordcraft) t=$wordcraft_tc ;;
+    gridcraft) t=$gridcraft_tc ;;
+    deckcraft) t=$deckcraft_tc ;;
+    pdfcraft) t=$pdfcraft_tc ;;
+  esac
   python3 "$here/check-upstream-icons.py" "$B/apps/$app.wasm" "$TMPD/$app-icons" --expect "$t/desktop/$app-256.png" >/dev/null ||
     fail "apps/$app.wasm: holds an upstream app icon or not $app-256.png (check-upstream-icons.py)"
 done
@@ -196,7 +225,7 @@ done
 mkdir "$TMPD/desktop"
 for w in "$B"/apps/*.wasm; do : > "$TMPD/desktop/${w##*/}"; done
 node "$here/../toolchain/desktop.mjs" "$TMPD/desktop" > /dev/null
-for f in foot.desktop foot.svg foot.png wordcraft.desktop wordcraft.svg gridcraft.desktop gridcraft.svg; do
+for f in foot.desktop foot.svg foot.png wordcraft.desktop wordcraft.svg gridcraft.desktop gridcraft.svg deckcraft.desktop deckcraft.svg pdfcraft.desktop pdfcraft.svg; do
   [ -f "$TMPD/desktop/$f" ] || fail "desktop.mjs puts no $f (is its program in apps/?)"
 done
 for f in "$TMPD"/desktop/*; do

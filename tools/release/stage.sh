@@ -15,11 +15,12 @@
 # attachments. Light: links, small copies, sha256sum.
 #
 # As it is, it stages the release after 0.8.0 on 0.8.0 (its stage/, and the archive/ next to it), with the package
-# apps-sc3d-frame.tgz: wordcraft.wasm and gridcraft.wasm rebuilt as unified desktop+CLI binaries with Unix-socket
+# apps-sc3g-deck-pdf.tgz: wordcraft.wasm and gridcraft.wasm rebuilt as unified desktop+CLI binaries with Unix-socket
 # control (standalone wordcraft-cli.wasm and gridcraft-cli.wasm removed), 11 programs (sqlite3, make, zip, sed,
 # patch, tput, xz, pgrep, rg, fd, wl-paste) rebuilt on sc3 without SYS_fork/Asyncify (9 using wali.SYS_h5box_spawn),
-# gridcraft.wasm rebuilt with box-drawn window frames and gridcraft.desktop updated; node.jsexe and node-amaro.js
-# the regression's. The version number is the argument.
+# gridcraft.wasm rebuilt with box-drawn window frames and gridcraft.desktop updated, DeckCraft (deckcraft.wasm,
+# desktop entry and icon, with its rework) and PdfCraft (pdfcraft.wasm, desktop entry and icon) added; node.jsexe
+# and node-amaro.js the regression's. The version number is the argument.
 set -eu
 [ $# -eq 1 ] || { echo "usage: stage.sh <version>" >&2; exit 2; }
 V=$1
@@ -43,12 +44,12 @@ H=$IN/h5box-src
 # The tree node.jsexe was built from (the whole repository, h5box-src/h5box-<commit>.tar.gz), and its sha256: those of
 # the release regression's of this tree, whose package is RELEASE_APPS. Set again when a later commit changes what
 # tools/nodejs/build.mjs reads (src/nodejs, the lock file, the build script) and the regression is run on that one.
-# For this dry run, 560dd10 is that change-based regression run (docs/testing.md gate table, row 560dd10);
-# NODE_INPUTS has not changed since 84a4860. Re-pin after the release's full regression.
-NODE_COMMIT=560dd10
-NODE_SHA256=4ac07f1ced82aacdaa09a82fae6216886b3e63e24199ec51c4b72f552afa9757
+# For this dry run, 389b60b is that change-based regression run (docs/testing.md gate table, row 389b60b);
+# NODE_INPUTS has not changed since 642632f. Re-pin after the release's full regression.
+NODE_COMMIT=389b60b
+NODE_SHA256=fdb06f9f794a126eb50e2ac0151e9da92b6b0e604d3ca313cbc558b248e369f5
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
-PATCHES_COMMIT=560dd10
+PATCHES_COMMIT=389b60b
 # What the previous release's source attachment has that this release makes anew or that nothing in this package was
 # built from any more: 0.8.0's trees of node.jsexe, WordCraft and GridCraft (366d3dc, 85545e2, d005a88; NODE_COMMIT,
 # WORDCRAFT_COMMIT and GRIDCRAFT_COMMIT add this release's), the crate lists of the removed standalone CLI programs
@@ -63,6 +64,8 @@ TMPD=$W/tmp
 . "$here/lib.sh"
 WORDCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "wordcraft" {print $2}')
 GRIDCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "gridcraft" {print $2}')
+DECKCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "deckcraft" {print $2}')
+PDFCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "pdfcraft" {print $2}')
 
 # --- binary: apps/ ---------------------------------------------------------------------------------
 tar -xzf "$APPS" -C tmp/apps
@@ -169,11 +172,11 @@ rows part | while IFS="$tab" read -r comp file h dir u f; do
     [ -e "$to" ] || { mkdir -p "$(dirname "$to")" && licence "$IN/dl/$file" "$m" > "$to"; }
   done
 done
-# The toolchains of the commits that built what is new, and the trees of node.jsexe, WordCraft and GridCraft.
+# The toolchains of the commits that built what is new, and the trees of node.jsexe and the four office programs.
 for c in $(commits) "$PATCHES_COMMIT"; do
   [ -e "$SRC/h5box/toolchain-$c.tar.gz" ] || ln "$H/toolchain-$c.tar.gz" "$SRC/h5box/"
 done
-for c in "$NODE_COMMIT" "$WORDCRAFT_COMMIT" "$GRIDCRAFT_COMMIT"; do
+for c in "$NODE_COMMIT" "$WORDCRAFT_COMMIT" "$GRIDCRAFT_COMMIT" "$DECKCRAFT_COMMIT" "$PDFCRAFT_COMMIT"; do
   [ -e "$SRC/h5box/h5box-$c.tar.gz" ] || ln "$H/h5box-$c.tar.gz" "$SRC/h5box/"
 done
 mkdir "$SRC/patches"
@@ -331,9 +334,9 @@ while IFS="$tab" read -r comp file h u n l r; do
   printf '| %s | %s | %s | <%s> | %s | %s | `LICENSES/%s/` |\n' "$n" "$(verof "$file")" "$l" "$u" "$where" "${p:-—}" "$comp"
 done < new.tsv > WHEEL_COMPONENTS.md
 rust=$({ awk -F '\t' '$4 == "rust" { print $1 }' wheels.tsv; rows cargo | cut -f1; } | awk '{ printf "%s%s", sep, $1; sep = "、" }')
-[ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 宽松许可（各 crate 一行，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | rust/crates/*.crate（各自链接的见 `rust/<名字>.crates.txt`）；只进宽松许可程序的不附：<https://static.crates.io/crates/>，名字、版本与 sha256 见 `rust/crates/crates.tsv` | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md
+[ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 各 crate 各自许可（宽松许可为主，deckcraft 另含 MPL-2.0 的 symphonia 族 16 个 crate，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | rust/crates/*.crate（各自链接的见 `rust/<名字>.crates.txt`）；只进宽松许可程序的不附：<https://static.crates.io/crates/>，名字、版本与 sha256 见 `rust/crates/crates.tsv` | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md
 for d in THIRD-PARTY README-bin README-src; do
-  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" -e "s/@PATCHES_COMMIT@/$PATCHES_COMMIT/g" -e "s/@WORDCRAFT_COMMIT@/$WORDCRAFT_COMMIT/g" -e "s/@GRIDCRAFT_COMMIT@/$GRIDCRAFT_COMMIT/g" "$here/$d.md.in" |
+  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" -e "s/@PATCHES_COMMIT@/$PATCHES_COMMIT/g" -e "s/@WORDCRAFT_COMMIT@/$WORDCRAFT_COMMIT/g" -e "s/@GRIDCRAFT_COMMIT@/$GRIDCRAFT_COMMIT/g" -e "s/@DECKCRAFT_COMMIT@/$DECKCRAFT_COMMIT/g" -e "s/@PDFCRAFT_COMMIT@/$PDFCRAFT_COMMIT/g" "$here/$d.md.in" |
     awk '/^@[A-Z_]+@$/ { f = substr($0, 2, length($0) - 2) ".md"; while ((getline l < f) > 0) print l; close(f); next } { print }' > "$d.md"
   ! grep -n '@[A-Z_]*@' "$d.md" || { echo "$d.md: placeholder left" >&2; exit 1; }
 done
