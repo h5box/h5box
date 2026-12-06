@@ -390,7 +390,7 @@ describe('lite box: what it has not', () => {
     const methods = Object.getOwnPropertyNames(H5Box.prototype).filter((n) => n !== 'constructor' && typeof (H5Box.prototype as never)[n] === 'function');
     const own = Object.getOwnPropertyNames(LiteBox.prototype);
     // H5Box's private methods are not part of its API.
-    const missing = methods.filter((n) => !own.includes(n) && !['onEvent', 'mountDirectory', 'mountVolume', 'serveVolume', 'watchLeaving', 'watchVolumes'].includes(n));
+    const missing = methods.filter((n) => !own.includes(n) && !['onEvent', 'earlyOf', 'mountDirectory', 'mountVolume', 'serveVolume', 'watchLeaving', 'watchVolumes'].includes(n));
     assert.deepEqual(missing, []);
     for (const name of LITE_UNSUPPORTED) {
       const method = (box as unknown as Record<string, () => unknown>)[name];

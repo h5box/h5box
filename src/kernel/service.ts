@@ -538,7 +538,11 @@ export class KernelService {
   async spawn(req: SpawnRequest): Promise<number> {
     const k = this.kernel;
     const grants = grantsFor(k, req.writable);
-    let pid = 0;
+    // Output of what the process started can outlive it: none goes out after its exit (nobody claims it then).
+    let exited = false;
+    const sink = (fd: 1 | 2) => (data: Uint8Array, pid: number) => {
+      if (!exited) this.emit({ type: 'stdio', pid, fd, data });
+    };
     let stdinPipe: Pipe | undefined;
     let writer: PipeEnd | undefined;
     if (req.openStdin && req.tty === undefined) {
@@ -555,8 +559,8 @@ export class KernelService {
         tty: req.tty !== undefined ? this.tty(req.tty) : undefined,
         stdin: req.stdin,
         stdinPipe,
-        stdout: (data) => this.emit({ type: 'stdio', pid, fd: 1, data }),
-        stderr: (data) => this.emit({ type: 'stdio', pid, fd: 2, data }),
+        stdout: sink(1),
+        stderr: sink(2),
         limits: req.limits,
         grants,
       })
@@ -564,7 +568,7 @@ export class KernelService {
         writer?.unref();
         throw err;
       });
-    pid = proc.pid;
+    const pid = proc.pid;
     this.procs.set(pid, proc);
     if (writer) this.stdins.set(pid, writer);
     void k.waitExit(proc).then(async (status) => {
@@ -574,6 +578,7 @@ export class KernelService {
       this.exitLimits.delete(pid);
       // Its grants went with it (limits.ts leave): it has ended once what it wrote is with the storage.
       const writeBack = (await proc.group?.revoked) ?? [];
+      exited = true;
       this.emit({ type: 'exit', pid, status, limits, ...(writeBack.length ? { writeBack } : {}) });
     });
     return pid;

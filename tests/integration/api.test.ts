@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { bootH5Box, installFile, type Kernel, type H5Box } from '../../src/node/index.ts';
-import { PROGRAMS_DIR, USERLAND_DIR } from './helpers.ts';
+import { bootH5Box, createKernel, installFile, type Kernel, type H5Box } from '../../src/node/index.ts';
+import { KernelService, type ServiceEvent } from '../../src/kernel/service.ts';
+import { APPS_DIR, PROGRAMS_DIR, USERLAND_DIR, hasApp } from './helpers.ts';
 
 function install(kernel: Kernel): void {
   installFile(kernel, join(USERLAND_DIR, 'bin', 'toolbox.wasm'), '/bin/toolbox');
@@ -32,6 +33,25 @@ describe('public API', () => {
     assert.equal(await p, 0);
     assert.match(out, /argc=3/);
     assert.deepEqual(await p.exited, { code: 0, signal: null });
+  });
+
+  it('output written before the kernel hands the process over still reaches exec()', async () => {
+    // Kernel.spawn() starts the program, then resolves; the pump runs on microtasks, so it may serve the
+    // program's first write before the caller has the process. Here it is held until that write was served.
+    const real = kernel.spawn;
+    kernel.spawn = async (opts) => {
+      let served!: () => void;
+      const written = new Promise<void>((resolve) => (served = resolve));
+      const proc = await real.call(kernel, { ...opts, stdout: (d, pid) => (opts.stdout?.(d, pid), served()) });
+      await written;
+      return proc;
+    };
+    try {
+      const r = await box.exec(['/bin/echo', 'first words']);
+      assert.deepEqual([r.stdout, r.exitCode], ['first words\n', 0]);
+    } finally {
+      kernel.spawn = real;
+    }
   });
 
   it('persistStorage(): true under Node, whose storage nothing evicts', async () => {
@@ -106,5 +126,25 @@ describe('public API', () => {
     await server.kill();
     await server;
     await assert.rejects(() => box.fetch(8088, { path: '/' }), { code: 'ECONNREFUSED' });
+  });
+});
+
+describe("the kernel service: a spawned process's output", { skip: !hasApp('busybox') && 'demo/apps/busybox.wasm is not there' }, () => {
+  it('none goes out after its exit, though what it started writes on (nobody would claim it)', async () => {
+    const kernel = createKernel();
+    installFile(kernel, join(APPS_DIR, 'busybox.wasm'), '/bin/busybox');
+    const events: ServiceEvent[] = [];
+    const service = new KernelService(kernel, (event) => void events.push(event));
+    try {
+      const script = 'echo now; (sleep 0.1; echo late; echo > /tmp/late) &';
+      const pid = await service.spawn({ path: '/bin/busybox', argv: ['sh', '-c', script], env: [] });
+      for (let i = 0; i < 500 && !service.exists('/tmp/late'); i++) await new Promise((r) => setTimeout(r, 10));
+      assert.ok(service.exists('/tmp/late'), 'the background job did not run');
+      const text = new TextDecoder();
+      const seen = events.flatMap((e) => (e.type === 'stdio' && e.pid === pid ? [text.decode(e.data)] : e.type === 'exit' && e.pid === pid ? ['exit'] : []));
+      assert.deepEqual(seen, ['now\n', 'exit']);
+    } finally {
+      kernel.stop();
+    }
   });
 });

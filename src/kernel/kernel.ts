@@ -186,9 +186,9 @@ export interface SpawnOptions {
   cwd?: string;
   /** Terminal to attach as the controlling tty and stdio. */
   tty?: Tty;
-  /** Without a tty: sinks for stdout / stderr. */
-  stdout?: (data: Uint8Array) => void;
-  stderr?: (data: Uint8Array) => void;
+  /** Without a tty: sinks for stdout / stderr, told the pid spawned (they may hear from it before spawn() returns it). */
+  stdout?: (data: Uint8Array, pid: number) => void;
+  stderr?: (data: Uint8Array, pid: number) => void;
   /** Without a tty: bytes available on stdin (default: empty). */
   stdin?: Uint8Array;
   /** Without a tty: the pipe stdin reads from; its writer is the caller's (`stdin` is put into it first). */
@@ -1163,8 +1163,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       const stdin = opts.stdinPipe ?? new Pipe(Math.max(65536, opts.stdin?.byteLength ?? 0));
       if (opts.stdin) stdin.put(opts.stdin);
       proc.fds.install(0, new PipeEnd(stdin, A.O_RDONLY, () => {}));
-      proc.fds.install(1, new HostSinkFile(A.O_WRONLY, opts.stdout ?? (() => {})));
-      proc.fds.install(2, new HostSinkFile(A.O_WRONLY, opts.stderr ?? (() => {})));
+      proc.fds.install(1, new HostSinkFile(A.O_WRONLY, (data) => opts.stdout?.(data, proc.pid)));
+      proc.fds.install(2, new HostSinkFile(A.O_WRONLY, (data) => opts.stderr?.(data, proc.pid)));
     }
 
     this.setImage(proc, loaded.image, memory, loaded.argv, env);

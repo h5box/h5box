@@ -526,7 +526,12 @@ export class H5Box {
   private readonly terminals = new Map<number, Terminal>();
   private readonly waiters = new Map<number, { exit: (status: number, limits: LimitHit[], writeBack?: string[]) => void; fail: (err: Error) => void }>();
   private readonly stdio = new Map<number, { out?: (d: Uint8Array) => void; err?: (d: Uint8Array) => void }>();
-  private readonly earlyExit = new Map<number, [number, LimitHit[], string[]?]>();
+  /**
+   * What came for a pid before the answer to its spawn did (the kernel serves calls between the two): its output
+   * in order, its exit. Kept while a spawn is unanswered (`spawning`); what no answer claimed goes once none is.
+   */
+  private readonly early = new Map<number, { out: [1 | 2, Uint8Array][]; exit?: [number, LimitHit[], string[]?] }>();
+  private spawning = 0;
   private limitListeners: ((event: LimitEvent) => void)[] = [];
   private portalListeners: ((portal: PortalInfo) => void)[] = [];
   private portalCloseListeners: ((port: number) => void)[] = [];
@@ -648,6 +653,7 @@ export class H5Box {
       case 'stdio': {
         const s = this.stdio.get(event.pid);
         if (s) (event.fd === 1 ? s.out : s.err)?.(event.data);
+        else this.earlyOf(event.pid)?.out.push([event.fd, event.data]);
         break;
       }
       case 'exit': {
@@ -656,8 +662,8 @@ export class H5Box {
           this.waiters.delete(event.pid);
           waiter.exit(event.status, event.limits, event.writeBack);
         } else {
-          // The exit arrived before spawn() returned the pid to us.
-          this.earlyExit.set(event.pid, [event.status, event.limits, event.writeBack]);
+          const early = this.earlyOf(event.pid);
+          if (early) early.exit = [event.status, event.limits, event.writeBack];
         }
         this.stdio.delete(event.pid);
         break;
@@ -737,6 +743,14 @@ export class H5Box {
     }
   }
 
+  /** Where what comes for `pid` before the answer to its spawn is kept; none while no spawn is unanswered. */
+  private earlyOf(pid: number) {
+    if (this.spawning === 0) return null;
+    let early = this.early.get(pid);
+    if (!early) this.early.set(pid, (early = { out: [] }));
+    return early;
+  }
+
   // --- terminals ---------------------------------------------------------------------
 
   /** Creates a terminal whose output is delivered to `onOutput`. */
@@ -776,7 +790,11 @@ export class H5Box {
       limits: options.limits,
       writable: options.writable,
     };
+    this.spawning++;
     const started = this.link.call<number>('spawn', req);
+    const answered = (): void => {
+      if (--this.spawning === 0) this.early.clear();
+    };
     const exited = started.then(
       (pid) =>
         new Promise<ExitStatus>((resolve, reject) => {
@@ -786,15 +804,18 @@ export class H5Box {
             const failed = writeBackErrors?.length ? { writeBackErrors } : {};
             resolve({ code, signal: signal === 0 ? null : signal, ...(limitsHit.length > 0 ? { limitsHit } : {}), ...failed });
           };
-          const early = this.earlyExit.get(pid);
-          if (early !== undefined) {
-            this.earlyExit.delete(pid);
-            finish(...early);
-            return;
-          }
+          const early = this.early.get(pid);
+          this.early.delete(pid);
+          answered();
+          for (const [fd, data] of early?.out ?? []) (fd === 1 ? options.onStdout : options.onStderr)?.(data);
+          if (early?.exit) return finish(...early.exit);
           this.stdio.set(pid, { out: options.onStdout, err: options.onStderr });
           this.waiters.set(pid, { exit: finish, fail: reject });
         }),
+      (err) => {
+        answered();
+        throw err;
+      },
     );
     return new Process(this.link, started, exited);
   }
