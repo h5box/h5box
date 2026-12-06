@@ -391,6 +391,29 @@ describe('WASI programs run by the kernel', () => {
     assert.equal((await t.exec(['/bin/clocks.wasm'])).stdout, '0\n1000\n'.repeat(4));
   });
 
+  it('reads nothing at once from an empty pipe whose writer is still there, as on Linux; the shell still waits for the writer', async () => {
+    // fd_read into one buffer of no length: the errno, the bytes read, and how many ms it took.
+    install(
+      'read0.wasm',
+      wasi(
+        () => `(local $t0 i64)
+        (call $ok (call $clock_time_get (i32.const 1) (i64.const 1) (i32.const 24)))
+        (local.set $t0 (i64.load (i32.const 24)))
+        (i32.store (i32.const 32) (i32.const ${BUF}))
+        (i32.store (i32.const 36) (i32.const 0))
+        (call $num (call $fd_read (i32.const 0) (i32.const 32) (i32.const 1) (i32.const 40)))
+        (call $num (i32.load (i32.const 40)))
+        (call $ok (call $clock_time_get (i32.const 1) (i64.const 1) (i32.const 24)))
+        (call $num (i32.wrap_i64 (i64.div_u (i64.sub (i64.load (i32.const 24)) (local.get $t0)) (i64.const 1000000))))`,
+      ),
+    );
+    const started = performance.now();
+    const [errno, got, ms] = (await sh('sleep 1 | read0.wasm')).stdout.trim().split('\n').map(Number);
+    assert.deepEqual([errno, got], [0, 0]);
+    assert.ok(ms < 500, `read for ${ms} ms`);
+    assert.ok(performance.now() - started >= 1000, 'the pipeline ends when sleep does');
+  });
+
   it('ends with the status a WALI program ends with: proc_exit, traps', async () => {
     const wali = (body: string): Uint8Array => wat(`(module (memory (export "memory") 1) (func (export "_start") ${body}))`);
     const cases: [string, string, number][] = [
