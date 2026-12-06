@@ -1,6 +1,6 @@
 # PhotoCraft / CADCraft / SolidCraft 显卡摸底
 
-> 状态：2026-12-07。PhotoCraft 0.23.1 与 CADCraft 0.21.0 已完成源码清单与盒内实测；SolidCraft 随后补齐。
+> 状态：2026-12-07。PhotoCraft 0.23.1、CADCraft 0.21.0、SolidCraft 0.57.0 三个程序均已完成源码清单、盒内实测与对照结论。
 > 渲染通路、WebGPU/GLES 限制与量法见 [webgpu.md](webgpu.md) 与 [gui.md](gui.md)，本文不重复；原型配方与脚本在 [`prototypes/craft-gpu/`](../prototypes/craft-gpu/README.md)。
 
 ## 1. PhotoCraft 0.23.1
@@ -123,6 +123,113 @@
 
 ---
 
-## 3. SolidCraft
+## 3. SolidCraft 0.57.0
 
-（待测）
+- 上游：`https://github.com/tangency-labs/solidcraft`，标签 `v0.57.0`，提交 `7e2995b7b28dc8bde00ff9159c191839a95634f6`（代码 `MIT OR Apache-2.0`；品牌与部分图标另受 `LICENSE-BRAND` / `LicenseRef-SolidCraft-Brand` 约束，见 3.4）。几何内核 `solidcore` 同仓在 `solidcore/`；`vendor/occt-capi`（LGPL）仅在 `backend-occt` 特性下启用，未开启。
+- 图形栈：crates.io 原版 `wgpu` / `wgpu-core` / `wgpu-hal` / `naga` **30.0.2**（未魔改 `wgpu`/`wgpu-hal`）；自带经 `[patch.crates-io]` 接入的修改版 `vendor/egui` 0.37.0（主要改动：`egui-wgpu` 先取 drawable 再 prepare 回调、限制超大表面尺寸、支持 `FrameCompositor` 与 `Callback::downcast_ref`，`egui` 嵌套读锁与 `repaint_on_pointer_move`，详见 `vendor/README.md`）与 `vendor/winit` 0.30.13（回移 Wayland 触控板捏合/旋转手势 `zwp_pointer_gestures_v1`、Windows 静默拖拽与多按键等）。窗口默认跑自有 `solidcraft-window-gpu` 运行器（`SOLIDCRAFT_WINDOW_RUNNER=eframe` 切回 `eframe`，二者共用 `WgpuConfiguration`）。
+- Adapter / Device 选择（`apps/solidcraft/src/main.rs:2839`、`apps/solidcraft/src/startup.rs`、`crates/viewport-gpu/src/lib.rs:45-85`、`apps/solidcraft-web/src/main.rs:1676-1688`）：
+  - `required_features`：全部按 `adapter.features() & ...` **条件请求**——有则开 `DEPTH32FLOAT_STENCIL8`（32 位浮点反向深度+模板）、`INDIRECT_FIRST_INSTANCE`（间接实例绘制）、`TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`（wgpu 原生扩展，仅用于在原生后端查询 2×/8× MSAA，WebGPU 与 WebGL 2 不广告即自动跳过）、`TIMESTAMP_QUERY`（仅用于性能统计）。无任何强制的 WebGPU 核心外原生特性（0 处 `POLYGON_MODE_LINE`，所有 `immediate_size` 均为 `0`）。
+  - `required_limits`：沿用 `egui-wgpu` 默认，经 `window_device_request` 仅对低于默认上限的老驱动下调。独立路径追踪设备（`crates/gpu/src/path/mod.rs:166-190`）另要求 `max_storage_buffers_per_shader_stage >= 6`。
+  - **窗口与离屏分离 + MSAA 策略**：egui 窗口自身 `depth_buffer: 0, stencil_buffer: 0, multisampling: 1`（因此**不踩** CADCraft 的 `Stencil8` 交换链坑）；三维视口渲染到离屏纹理后再 blit。`crates/ui-egui/src/gpu.rs:134-135` 显式规定 `Backend::Gl`（OpenGL/WebGL 2）恒用 **1× MSAA**（规避 Mesa/llvmpipe 多重采样 resolve 黑屏），软件渲染器（`DeviceType::Cpu`）默认也用 1×，WebGPU 真显卡最高 4×（原生带扩展最高 8×）。
+  - **后端退路**：桌面版启动失败会切软件渲染并退回 `eframe` 运行器；网页版 `apps/solidcraft-web` 先 WebGPU，按需 `?webgl` 走 WebGL 2。
+- 计算管线 / 存储缓冲 / 存储纹理：共有 3 组计算管线与 1 处顶点存储缓冲，**每一组都在能力探测或误差作用域捕获失败后自动回退到 CPU 或普通绘制**：
+  1. 渲染工作区路径追踪（`crates/gpu/src/path/{path,denoise,denoise_guides,photons,adaptive_preview,shadows,textures}.wgsl`：compute + 6 个 storage buffer）→ 退回默认开启的完整 CPU 光线追踪器（`raytrace-cpu` / `CpuHost`）。
+  2. 视口曲面 GPU 细分（`crates/viewport-gpu/shaders/tess.wgsl`：compute + storage buffer）→ 退回 CPU `solidcore-tess`（`TessPlan::evaluate`）。
+  3. 大装配 GPU 视锥与 Hi-Z 遮挡剔除（`crates/viewport-gpu/src/view/{cull.wgsl,gpu_cull.rs,hiz.rs}`：compute + storage buffer + `texture_storage_2d<r32float>` + `INDIRECT_FIRST_INSTANCE`）→ 退回 CPU 视锥剔除与常规绘制。
+  4. 重复零件共享边线（`crates/viewport-gpu/src/view/edges.rs`：顶点着色器 `var<storage, read>` + `INDIRECT_FIRST_INSTANCE`）→ 退回 CPU 展开成常规顶点缓冲。
+  5. 插件计算着色器（`crates/ui-egui/src/plugin_tint.rs`、`crates/craft-plugin/src/shader.rs`）→ 查 `DownlevelFlags::COMPUTE_SHADERS`，无则跳过。
+
+### 3.1 功能与显卡能力清单
+
+| 功能 | 要不要计算着色器或原生特性 | WebGL 2 能不能画 | 有没有 CPU 退路 |
+| --- | --- | --- | --- |
+| 主界面与窗口（`solidcraft-window-gpu` / `eframe`） | 不要（0 深度、0 模板、1× MSAA） | 修 `wgpu-hal` `is_webgl` 后能（未修时因视口管线失败拖垮整帧提交而空白） | 无（窗口需 wgpu adapter；WebKit 无法开窗） |
+| 三维建模视口主着色（`viewport.wgsl`：实体/PBR/剖切帽 `Depth32FloatStencil8` 或 `Depth24PlusStencil8`、边线、草图、高亮、点云、阴影、环境贴图 `Rgba16Float`、运动表 `Rgba32Float`） | 不要（纯顶点+片元，无存储缓冲/计算） | **能**（需 1 行 `wgpu-hal` `is_webgl` 补丁去掉片元 `invariant gl_FragCoord;`；MSAA 恒 1×） | 有离屏截图/缩略图 CPU 光栅化器（`solidcraft_viewport::render_picture`），交互视口需 GPU |
+| 透明体顺序无关混合（OIT，`view/oit.rs`：`Rgba16Float` + `R8Unorm` MRT 双独立混合） | 不要计算着色器（但需多目标独立混合 `INDEPENDENT_BLEND`） | **不能走 OIT**（WebGL 2 无独立 MRT 混合，实测 `oit: false`，自动降级） | 有（自动退回 CPU 排序透明绘制，透明材质仍可显示） |
+| 三维拾取 / 选面选边（`crates/ui-egui/src/viewport.rs:5887`） | 不要（100% CPU 射线求交） | 不涉及显卡（完全一致） | 本身即 CPU |
+| 曲面 GPU 细分（`tess.wgsl`） | **要计算着色器 + storage buffer** | 不能（WebGL 2 无 compute） | 有（自动退回 CPU `solidcore-tess`；Chromium WebGPU 上实测成功启用） |
+| 大装配 GPU 视锥 / Hi-Z 遮挡剔除（`cull.wgsl` + `hiz.rs`） | **要计算着色器 + storage buffer + `texture_storage_2d<r32float>` + `INDIRECT_FIRST_INSTANCE`** | 不能（WebGL 2 无 compute / storage texture） | 有（自动退回 CPU 视锥剔除 + 常规绘制） |
+| 重复零件共享边线（`view/edges.rs`） | **要顶点阶段 `var<storage, read>` + `INDIRECT_FIRST_INSTANCE`** | 不能（WebGL 2 顶点阶段无 storage buffer，实测 `edges: false`） | 有（`InstancedMesh::expand_edges_into` 展开到普通顶点缓冲） |
+| 渲染工作区路径追踪出图与降噪（`crates/gpu/src/path/*.wgsl`） | **要计算着色器 + 6 个 storage buffer** | 不能走 GPU 路径追踪 | 有（默认编入完整 CPU 光线追踪器 `raytrace-cpu` / `CpuHost`；交互预览走视口光栅化） |
+| 面板背景磨砂模糊（`ui-kit/src/blur_native.rs`，`Rgba16Float`） | 不要计算着色器（纯片元；`DeviceType::Cpu` 自动跳过） | 真 GPU 上能（软件渲染器自动关） | 有（直接回退不透明/半透明面板底色） |
+| 插件自定义着色器（`plugin_tint.rs`、`craft-plugin/src/shader.rs`） | 要计算着色器（按 `DownlevelFlags::COMPUTE_SHADERS` 判断） | 不能 | 有（跳过着色器特效） |
+| 视口 Pass GPU 耗时统计（`pass_times.rs`） | 要 `TIMESTAMP_QUERY` | 不能（按能力跳过） | 有（省略计时项） |
+
+### 3.2 盒内通路结论与 WebGL 2 差异
+
+- **走得通的通路**：
+  - **Chromium（带 WebGPU 开关）**：走 `h5box-wgpu`（`BrowserWebGpu`），**开箱即用**。实测启用了 `Depth32FloatStencil8`、OIT 透明（`oit: true`）、共享边线（`edges: true`）与异步 GPU 曲面细分（`GPU tessellation ready`），`Sample Plate` 渲染、旋转高亮与参数修改重建（`thickness 8→22 mm`、`width 80→115 mm`）全部正常。
+  - **Chromium（无开关）与 Firefox 155（Xvfb）**：`h5box_wgpu::pick` 自动回退 `wgpu/gles`（WebGL 2）。
+    - **未补 `wgpu-hal` 前**：两条 GLES 通路**整窗完全空白**。根因是 `wgpu-hal-30.0.2/src/gles/adapter.rs:292` 用 `is_webgl: cfg!(any(webgl, Emscripten))` 判断是否面向 WebGL 2，在 WALI（`target_arch = "wasm32", target_os = "linux"`）上为 `false`；于是 `naga` 见到 `viewport.wgsl` 的 `@invariant @builtin(position)` 后在片元着色器里输出了 WebGL 2 禁止的 `invariant gl_FragCoord;`（见 `naga/src/back/glsl/writer.rs:1065-1078`），导致所有 `sc_tris_*` 管线编译失败并令整帧 `CommandEncoder` 被拒。
+    - **给 `wgpu-hal` 补上 1 行 `is_webgl`（对 WALI 置 `true`）后**：**Chromium GLES 与 Firefox GLES 均零报错完整渲染**，3D 零件着色、轮廓边线、悬停高亮、旋转与参数重建全部正常。这是一处影响所有用 `@invariant` 的 wgpu 程序在 h5box GLES 通路运行的共性问题，正式移植时值得放进公共补丁。
+  - **WebKit 26.6**：起不来（同前两程序，`FailedToCreateSurfaceForAnyBackend({})`，主备两轮尝试后均以退出码 1 退出）。
+- **走 WebGL 2 少了什么**：
+  - **核心 3D 建模、浏览、拾取、参数化重建全部可用**，缺失项均为画质/性能加速层且都有退路：
+    1. **无 MSAA**（恒 1×；WebGPU 在真 GPU 上支持 4×）；
+    2. **无 OIT 顺序无关透明**（`oit: false`，退回 CPU 排序透明，复杂多层透明体可能有穿插排序瑕疵）；
+    3. **无 GPU 细分、GPU 视锥/Hi-Z 剔除与共享边线**（`tess: false`、`edges: false`，均自动退回 CPU 细分、CPU 剔除与 CPU 展开边线，大装配体帧率差距会比小零件显著得多）；
+    4. **无 GPU 路径追踪出图与插件计算着色器**（出图自动退回 CPU 光线追踪 `raytrace-cpu`，耗时明显更长）。
+  - 命令环开销同样显著：同一 `Sample Plate` 旋转场景，WebGL 2 为 **4,814–4,831 条/帧**（约 99–109 KB/帧），是 WebGPU（**1,070–1,073 条/帧**，约 60 KB/帧）的 **4.5 倍**。
+- **盒内移植发现的额外平台点**：
+  1. SolidCraft 的 `vendor/winit`（path 依赖，无 git 提交号）在 `Cargo.toml` 和 `wayland/state.rs` 上有本地手势改动，`patch-craft-platform.sh` 自带的 `winit-0.30-no-kwin-blur*.patch` 两份都会冲突失败；需跳过其内建 winit 补丁、单手移掉 `kwin_blur` 与 `rustix/system`。同理 `vendor/egui/crates/egui-winit/Cargo.toml` 是未规范化的单行 `clipboard = [...]`，需手移 `"arboard"`。
+  2. 需对 `chrono-0.4.45` 跑 `patch-craft-platform.sh` 去掉 `wasm-bindgen`/`js-sys`，并对 `keyring` 带入的 `zbus-4.4.0` 补上禁 `Command::new`（与 `zbus-5.19-no-spawn.patch` 同理）才能保持 0 个 `fork` 导入。另需在 WALI 上跳过启动期派生子进程的 `watchdog::supervise()` 与 `gpu_probe::run_for_launch()`。
+
+### 3.3 构建、体积与实测数字
+
+构建环境同前两程序（`h5box-toolchain-rust:sc3`，16 核，`opt-level=z` + fat LTO + `codegen-units=1` + `debug=false` + `strip=symbols` + `+simd128`；上游 `[profile.release]` 默认开 `debug = "line-tables-only"`，构建时已显式关闭），普通依赖 **576** 个（0 个 `aws-lc-rs`、`ash`、`occt`、`hidapi`、`wasm-bindgen`）；`prepare-wasm.mjs` 不加 `-O`，0 个 `wali.SYS_fork` 导入。体积含默认开启的 `solidcore`、`solidcraft-cli`、`raytrace-cpu`、`bundled-render-library` 及 559 个内嵌图标。
+
+| 项 | 数值 |
+| --- | --- |
+| 干净全量构建耗时 / 峰值 RSS | **1,570.66 s**（26m 10s）/ **40.37 GiB**（42,326,356 KiB） |
+| `prepare-wasm` 耗时 / 峰值 RSS / 循环插桩 | 49.36 s / 2.88 GiB（3,022,804 KiB）/ 215,037 循环 / 176 导入 |
+| 链接原始 `.wasm` | **213,453,388 B（203.57 MiB）** |
+| 预处理后 `.wasm` | **173,196,862 B（165.17 MiB）** |
+| `gzip -n -9` | **67,733,122 B（64.60 MiB）** |
+
+实测场景：以 `--sample` 启动内置 `Sample Plate` 参数化零件，等待首帧与后台着色器管线就绪（`pipelinesReadyMs`），先 Shift+中键拖拽并按住右方向键连续旋转 3D 视口约 4.5–5.8 秒，再通过控制口执行 `parameters.change` 把 `thickness` 从 `8 mm` 改为 `22 mm`、`width` 从 `80 mm` 改为 `115 mm` 并等待 `solidcore` 重建与重绘。空闲主机（load 0.97），带 `wgpu-hal` `is_webgl` 1 行修正，两遍交换次序：
+
+| 通路 | 状态 | 首帧 (ms) | 管线就绪 (ms) | 3D 旋转帧间隔 (ms) | 进程 CPU (ms/帧) | GPU Worker 忙 (ms/帧) | 命令/帧 | 参数修改重建 (ms) | 启用的视口特性 | 峰值线性内存 (MiB) | 峰值线程 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| **Chromium 153 WebGPU**（SwiftShader） | **正常**（开箱即用） | 1,805.6–1,817.3 | 10,845–10,950 | 146.34–156.94 | 10.75–11.89 | 0.75–0.87（异步） | 1,070–1,073 | 955–1,183（含重绘 1,765–1,993） | `Depth32FloatStencil8`, `oit`, `edges`, **GPU `tess`** | 229–234 | 33 |
+| **Chromium 153 GLES**（自动回退，ANGLE SwiftShader） | 未修 `is_webgl` 空白；**补 1 行后正常** | 1,899.8–1,952.9 | 6,745–6,813 | 155.82–156.55 | 10.00–10.34 | 146.21–147.47 | 4,820–4,831 | 988–1,035（含重绘 1,791–1,838） | `Depth32FloatStencil8`, 1× MSAA, CPU `tess`/透明/边线 | 237–244 | 33 |
+| **Firefox 155 GLES**（Xvfb 自动回退，llvmpipe） | 未修 `is_webgl` 空白；**补 1 行后正常** | 2,171.3–2,189.7 | 5,352–6,948 | 43.58–44.87 | 11.70–12.02 | 32.15–33.68 | 4,814 | 778–900（含重绘 1,584–1,705） | 同 Chromium GLES | 300–308 | 41 |
+| **WebKit 26.6** | 起不来 | — | — | — | — | — | — | — | — | — | — |
+
+### 3.4 品牌许可清点（只记录，未改动）
+
+SolidCraft 仓库的 `LICENSE-BRAND`（SPDX：`LicenseRef-SolidCraft-Brand`）第 3 条规定：**未经维护者书面许可，不得以 SolidCraft 名称、标志或应用图标分发修改版/派生构建，也不得在其他产品中复用归该许可的界面图标原稿**。本次只记录出现位置与数量，未做去品牌处理：
+
+1. **`ATTRIBUTION.md` 中归 `LicenseRef-SolidCraft-Brand` 的界面图标**：
+   - 合计 **497 个** SVG 原稿（全部位于 `crates/look/icons/design/svg/`，由 `crates/look/build.rs` 编译进二进制）：
+     - `crates/look/icons/design/svg/model/`：**380 个**
+     - `crates/look/icons/design/svg/flat/`：**103 个**
+     - `crates/look/icons/design/svg/small/`：**10 个**
+     - `crates/look/icons/design/svg/workspace/`：**4 个**
+   - （表中表述分为两类但都指同一份 `LICENSE-BRAND`：428 项标 `SolidCraft Brand Licence (LICENSE-BRAND)`，69 项标 `SolidCraft Brand and Interface Licence (LICENSE-BRAND)`。）
+   - 同目录其余 62 个 SVG：**60 个**为 `MIT OR Apache-2.0`，另 **2 个**为第三方商标（`discord.svg`、`kofi.svg`，分别受 Discord 与 Ko-fi 品牌条款约束，不属 `LICENSE-BRAND` 也不属 MIT/Apache-2.0）。
+2. **`ATTRIBUTION.md` 中归 `LicenseRef-SolidCraft-Brand` 的品牌与应用图标文件（非界面图标，27 个）**：
+   - `assets/branding/logo/`（8 个：`solidcraft-mark*.svg/png`、`solidcraft-wordmark.svg`、`solidcraft-lockup-horizontal.svg`）与 `assets/branding/web/source/og.png`（1 个）；
+   - `assets/icons/app/`（17 个：macOS `SolidCraft.icon/*`、`Assets.car`、`icon.icns`；Linux hicolor 16–512 px `io.tangencylabs.solidcraft.png` 8 个；Windows `solidcraft.ico`、`solidcraft-executable.ico`、`windows_ico.rs`）；
+   - `crates/viewport/src/app_icon.rs`（1 个：矢量绘制代码版应用图标，**直接编入桌面二进制**并在 `apps/solidcraft/src/main.rs:1790` 作窗口图标）。
+3. **界面与产物中出现 SolidCraft 名称、标志、应用图标的主要位置**：
+   - **顶部标题栏 / 应用栏与启动页**：`crates/look/src/glyphs.rs`（`brand_mark`、`brand_mark_silhouette`，绘制立方体标志）、`crates/ui-egui/src/toolbar.rs:310-311`（左上角标志 + `"SolidCraft"`）、`crates/ui-egui/src/view_windows.rs:1445,1853`（弹出视口栏标志与窗口标题）、`crates/ui-egui/src/documents.rs:3477-3479`（主窗口标题 `"{name} — SolidCraft"`）、`crates/ui-egui/src/starting.rs:142`（启动页大字 `"SolidCraft"`）、`crates/ui-kit/src/preferences_figures.rs:248`（偏好设置示意图标剪影）。
+   - **关于、帮助、对话框、匿名统计与剪贴板/提示文案**：`crates/ui-egui/src/help.rs`（`About SolidCraft` 弹窗与诊断版本行）、`crates/ui-egui/src/home.rs:931`、`crates/ui-egui/src/recovery_ui.rs:407`、`crates/ui-egui/src/crash_ui.rs`、`crates/ui-egui/src/issue_report/`、`crates/ui-egui/src/prefs/general.rs:73`、`crates/ui-egui/src/edit_clipboard.rs`、`crates/ui-egui/src/keymap.rs`、`crates/ui-egui/src/agent_chat/`、底部统计弹窗（见截图）及顶部栏 Donate（Ko-fi）/ Discord 按钮。
+   - **应用图标、二进制与打包产物**：`apps/solidcraft/src/main.rs:1790`（`app_icon::rgba(64)` 窗口图标）、`apps/solidcraft/build.rs:24`（Windows `solidcraft.ico`）、`apps/solidcraft/src/space_mouse/lcd.rs:14`（`include_str!(".../solidcraft-mark.svg")`）、`apps/solidcraft-web/index.html`（`<title>SolidCraft</title>`、`loading-logo.svg`、`io.tangencylabs.solidcraft.png`）、`crates/io/src/legacy_dir.rs:9`（`APP_ID = "io.tangencylabs.solidcraft"`）、以及 `packaging/{linux,macos,windows,web,docker}/` 全部桌面条目/包元数据。
+
+---
+
+## 4. 三个程序对照与建议
+
+| 维度 | PhotoCraft 0.23.1 | CADCraft 0.21.0 | SolidCraft 0.57.0 |
+| --- | --- | --- | --- |
+| 盒内可行通路 | **Chromium WebGPU / Chromium GLES / Firefox GLES**（WebKit 不可） | **Chromium WebGPU**；加 `CADCRAFT_STENCIL=0` 后 **Chromium GLES / Firefox GLES** 也通（WebKit 不可） | **Chromium WebGPU**；给 `wgpu-hal` 补 1 行 `is_webgl` 后 **Chromium GLES / Firefox GLES** 也通（WebKit 不可） |
+| 有无仅 Chromium（WebGPU）独享功能 | **无不可替代功能**（仅 Camera Raw 预览 GPU 加速在 WebGL 2 退 CPU，且改 5 处 WGSL 可修） | **无不可替代功能**（0.21.0 尚无 3D 视图；关 `CADCRAFT_STENCIL=0` 后仅 MSPACE 裁剪视口实时平移失去免重建快捷路径，或改 `Depth24PlusStencil8` 保留） | **无不可替代建模功能，但 GPU 加速项全在 WebGPU**：4× MSAA、OIT 透明、GPU 曲面细分、大装配 GPU/Hi-Z 剔除、共享边线、GPU 路径追踪出图（WebGL 2 全自动退 CPU/1× MSAA） |
+| 关键前置/坑 | `cgroup_limits()` fail-closed 拒开图片；`DeviceType::Cpu` 跳过 GPU；`rustix-1.1.5` | `eframe` 默认 `Stencil8` 致 WebGL 2 整窗空白；`craft-dwg/build.rs`；根 `egui-wgpu` 默认特性 | `wgpu-hal` `is_webgl=false` 致 WebGL 2 整窗空白；**`LICENSE-BRAND` 覆盖 497 个界面 SVG + 全部品牌/应用图标**；体积极大、编译吃 40 GiB 内存 |
+| 干净全量构建（16 核） | 344.9 s / 11.26 GiB RSS | 299.3 s / 10.17 GiB RSS | **1,570.7 s（26m 10s）/ 40.37 GiB RSS** |
+| wasm 原始 / 预处理 / `gzip -9` | 59.08 / 46.27 / **18.83 MiB** | 47.80 / 36.69 / **13.78 MiB** | 203.57 / 165.17 / **64.60 MiB** |
+| 首帧（WebGPU / Cr-GLES / FF-GLES） | 848–1,190 / 1,206–1,239 / 831–1,294 ms | 715–756 / 838–859 / 778–836 ms | 1,806–1,817 / 1,900–1,953 / 2,171–2,190 ms（管线 5.4–11.0 s） |
+| 主场景帧间隔（WebGPU / Cr-GLES / FF-GLES） | 46.5–49.3 / 56.2–57.1 / 24.5–25.4 ms | 56.1–59.3 / 66.3 / 32.8 ms | 146.3–156.9 / 155.8–156.6 / 43.6–44.9 ms |
+| 命令/帧（WebGPU vs GLES） | 786 vs 3,330（4.2×） | 273 vs 1,048（3.8×） | 1,071 vs 4,820（4.5×） |
+| 峰值线性内存 / 峰值线程 | 617–761 MiB / 27–58 | 35–36 MiB / 9–10 | 229–308 MiB / 33–41 |
+
+**建议**：三个程序都不必限定“仅 Chromium”——统一按 `webgpu + gles`（先 WebGPU、无 adapter 退 GLES）出包即可同时支持 Chromium 与 Firefox（WebKit 均因 Worker 无显卡接口不可用）；优先正式移植体量小且许可干净的 **CADCraft** 与 **PhotoCraft**，**SolidCraft** 在立项前需先过 `LICENSE-BRAND`（497 个界面图标与品牌标识）的合规/替换关，并评估 64.6 MiB `gzip` 体积（可先裁剪 `bundled-render-library` / `solidcraft-cli` 等特性）与 40 GiB 构建内存开销。

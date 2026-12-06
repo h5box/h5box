@@ -1,0 +1,24 @@
+diff -ruN za/src/abstractions/process.rs zb/src/abstractions/process.rs
+--- a/src/abstractions/process.rs	2026-12-07 03:29:10.538493322 +0800
++++ b/src/abstractions/process.rs	2026-12-07 03:29:10.538493322 +0800
+@@ -6,13 +6,18 @@
+     I: IntoIterator<Item = S>,
+     S: AsRef<OsStr>,
+ {
+-    #[cfg(not(feature = "tokio"))]
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    {
++        let _ = (program, args);
++        return Err(Error::from(std::io::ErrorKind::Unsupported));
++    }
++    #[cfg(all(not(feature = "tokio"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+     return async_process::Command::new(program)
+         .args(args)
+         .output()
+         .await;
+ 
+-    #[cfg(feature = "tokio")]
++    #[cfg(all(feature = "tokio", not(all(target_arch = "wasm32", target_os = "linux"))))]
+     return tokio::process::Command::new(program)
+         .args(args)
+         .output()

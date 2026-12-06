@@ -14,6 +14,12 @@
   - `cadcraft-gpu-probe.patch`：根 `Cargo.toml` 关 `egui-wgpu` 默认特性、`apps/cadcraft` 切 `eframe/wgpu_no_default_features` 并接 `h5box_wgpu::pick`、对 WALI 条件禁用 `hidapi`（SpaceMouse）与 `winit/x11`。
   - `build.sh`：在 `h5box-toolchain-rust:sc3` 里拉取、vendor、打平台补丁（含 `craft-dwg-0.1.0/build.rs` 条件修正）与原型补丁并构建 `cadcraft.raw.wasm` 与 `ctl.raw.wasm`。
   - `bench.mjs`：在 `h5box-playwright:1.63-all` 里跑四条浏览器通路（GLES 通路传 `CADCRAFT_STENCIL=0` 规避 WebGL 2 `Stencil8` 纹理问题），记录模型空间缩放平移与 `Layout1` 多边形裁剪视口指标及截图。
+- `solidcraft/`：SolidCraft 0.57.0（`7e2995b7`）
+  - `solidcraft-gpu-probe.patch`：关 `egui-wgpu` 默认特性、`crates/{gpu,viewport-gpu,window-gpu}` 去掉 `metal`/`vulkan`/`dx12`/`x11`/`accesskit`、手改 `vendor/winit`（去 `kwin_blur` 与 `rustix/system`）和 `vendor/egui/crates/egui-winit`（去 `arboard`）、`apps/solidcraft` 接 `h5box_wgpu::pick` 并对 WALI 跳过子进程 `watchdog`/`gpu_probe`。
+  - `zbus-4.4-no-spawn.patch`：屏蔽 `keyring` 带入的 `zbus-4.4.0` 中 `async_process::Command::new`，保持 0 `fork` 导入。
+  - `wgpu-hal-gles-is-webgl.patch`：在 `wgpu-hal-30.0.2/src/gles/adapter.rs` 对 WALI 置 `is_webgl: true`，让 `naga` 面向 WebGL 2 省略片元着色器 `invariant gl_FragCoord;`。
+  - `build.sh`：在 `h5box-toolchain-rust:sc3` 里拉取、vendor、打平台补丁（含 `chrono-0.4.45`）与上述原型补丁并构建 `solidcraft.raw.wasm` 与 `ctl.raw.wasm`。
+  - `bench.mjs`：在 `h5box-playwright:1.63-all` 里以 `--sample` 跑四条浏览器通路，记录首帧、管线就绪、3D 旋转与 `parameters.change` 参数重建指标及截图。
 
 ## 重做方式（以 PhotoCraft 为例）
 

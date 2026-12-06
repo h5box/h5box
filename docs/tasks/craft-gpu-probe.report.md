@@ -1,7 +1,7 @@
 # PhotoCraft / CADCraft / SolidCraft 显卡摸底报告
 
 - 分支：`task/craft-gpu-probe`（基于 `win/main` `009918ab1c28d6491751e6144bf1662aaa05c7fb`）
-- 当前进度：**已完成 PhotoCraft 0.23.1 与 CADCraft 0.21.0**（源码清单、盒内编译与四浏览器实测）；接下来做 SolidCraft。
+- 当前进度：**全部完成**（PhotoCraft 0.23.1、CADCraft 0.21.0、SolidCraft 0.57.0 均完成只读清单、盒内编译与四浏览器实测，含 SolidCraft 品牌许可清点与三程序对照建议）。
 - 未改动禁止路径：`src/`、`tests/`、`tools/release/`、`.github/`、`tools/toolchain/rust/craft/`、`tools/toolchain/rust/patches/`、`w10/` 均未改动。
 
 ---
@@ -47,6 +47,27 @@
 
 ---
 
-## 4. SolidCraft
+## 4. SolidCraft 0.57.0 过程与结果
 
-（待测）
+- 钉定：`https://github.com/tangency-labs/solidcraft`，标签 `v0.57.0`（摸底启动时已发布，按要求用最新版），提交 `7e2995b7b28dc8bde00ff9159c191839a95634f6`。未开启 `backend-occt`（LGPL）。
+- 耗时：约 1 小时 10 分钟（在 2 小时时间盒内完成，含一次全量构建 26 分钟与一次加 `wgpu-hal` `is_webgl` 补丁后的 19 分钟增量重编）。
+- 关键过程与踩坑：
+  1. `h5box-wgpu` 本身已是 `wgpu 30.0.2`，与 SolidCraft `Cargo.lock` 一致。根 `Cargo.toml` 关 `egui-wgpu` 默认特性；`crates/{gpu,viewport-gpu,window-gpu}` 去掉 `metal`/`vulkan`/`dx12`/`x11`/`accesskit`/`links`（`crates/window-gpu/src/runner.rs` 3 处 AccessKit 调用加 `#[cfg(not(target_arch = "wasm32"))]`）。
+  2. `vendor/winit`（path 依赖、无 git 提交号，且带本地 Wayland 手势补丁）与 `vendor/egui/crates/egui-winit`（单行 `clipboard` 特性）不能直接用 `patch-craft-platform.sh` 内建特判；传入非特判标签仅重写 `cfg` 后，由原型补丁手移 `kwin_blur`、`rustix/system` 与 `arboard`。
+  3. 首次 `cargo tree` 检出 `gerber-types` 经 `chrono-0.4.45` 拉入 `wasm-bindgen`/`js-sys`，以及 `keyring` 经 `zbus-4.4.0` 拉入 `async_process::Command::new`（`fork`）；对 `chrono-0.4.45` 跑 `patch-craft-platform.sh` 并给 `zbus-4.4.0` 补上禁 `Command::new`（另在 `apps/solidcraft/src/main.rs` 跳过 `watchdog::supervise()` 与 `gpu_probe::run_for_launch()`）后，普通依赖 576 个，176 个导入中 0 个 `fork`、0 个外来模块。
+  4. 上游 `[profile.release]` 默认设 `debug = "line-tables-only"`；为与其他 Craft 程序同口径，构建显式设 `CARGO_PROFILE_RELEASE_DEBUG=false` 与 `STRIP=symbols`。干净全量构建 1,570.66 s（26m 10s），峰值 RSS 40.37 GiB；wasm 原始 203.57 MiB / 预处理 165.17 MiB / `gzip -9` 64.60 MiB。
+  5. **重要实测发现**：首轮 `diag` 时 Chromium WebGPU 开箱即用（`Sample Plate`、`Depth32FloatStencil8`、OIT、共享边线、GPU 细分计算着色器与参数修改重建全部正常），但 Chromium GLES 与 Firefox GLES 均整窗空白且全部 `sc_tris_*` 管线报 `ERROR: 0:61/81: 'invariant' : Cannot be qualified as invariant.`。定位到 `wgpu-hal-30.0.2/src/gles/adapter.rs:292` 把 `is_webgl` 写为 `cfg!(any(webgl, Emscripten))`，在 WALI 上为 `false`，导致 `naga` 给片元着色器输出了 WebGL 2 禁止的 `invariant gl_FragCoord;`。对 WALI 补上 1 行 `is_webgl: true` 增量重编后，两条 GLES 通路零报错完整渲染，随后在空闲宿主机（load 0.97）完成两遍交换次序正式量数与 WebKit 检查。
+  6. 品牌许可清点结果见 [`docs/craft-gpu.md`](../craft-gpu.md) 第 3.4 节：`ATTRIBUTION.md` 中归 `LicenseRef-SolidCraft-Brand` 的界面 SVG 图标共 **497 个**（`model/` 380、`flat/` 103、`small/` 10、`workspace/` 4），另有 27 个品牌/应用图标文件（含直接编入二进制的 `crates/viewport/src/app_icon.rs`）及 2 个第三方商标图标（Discord、Ko-fi）。
+- 偏差说明：
+  - 实测使用内置 `--sample`（`Sample Plate`）完成旋转与参数修改重建（`thickness 8→22 mm`、`width 80→115 mm`）；未单测大型多零件装配体下的大装配 GPU 剔除/共享边线差距（已在清单表中按源码逻辑与实测 `GpuTarget` 标明 WebGL 2 退回 CPU）。
+  - 三个程序均未动任何禁止路径，原型的 `wgpu-hal` 1 行补丁仅存于 `prototypes/craft-gpu/solidcraft/wgpu-hal-gles-is-webgl.patch`，未改动 `tools/toolchain/rust/patches/`。
+
+---
+
+## 5. 工作站留存文件与收尾核对
+
+- 工作目录 `~/h5box-toolchain/w84-gpu-probe/` 已删除 `work/`、`wayland-src/`、`base-apps/`、`scripts/`、`repo/node_modules`、`repo/dist`，最终可用空间 **35 GiB**。
+- 留存文件合计 **67 个**（`logs/` 1.2 MiB、`screenshots/` 11 MiB），校验和清单已写入 `~/h5box-toolchain/w84-gpu-probe/SHA256SUMS`（`sha256sum -c SHA256SUMS` 全通过），包含：
+  - 三个程序的构建、打包、检查日志、依赖列表 `crates.txt`、`static-dl.log` 与原始两轮量数 JSON（`logs/{photocraft,cadcraft,solidcraft}/`）；
+  - 三个程序在 Chromium WebGPU、Chromium GLES、Firefox GLES 下各场景截图及 CADCraft `Stencil8` / SolidCraft `invariant` 未修前空白对照截图（`screenshots/{photocraft,cadcraft,solidcraft}-*.png`，共 30 张）。
+- 未做成的项：无。三个程序均在各自时间盒内完成源码清单、盒内编译与四浏览器实测。
