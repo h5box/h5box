@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
-import { ownFocus, ScreenKeyboard } from '../../src/display/page.ts';
+import { ScreenKeyboard } from '../../src/display/page.ts';
 import { listenDrops } from '../../src/display/page-drop.ts';
 import type { FromPage } from '../../src/display/screen.ts';
 import { ScreenWake } from '../../src/display/wake.ts';
@@ -466,7 +466,7 @@ describe('display on a page: frame keyboard handoff (ScreenKeyboard)', () => {
     kb.stop();
   });
 
-  it("the keyboard come from the embedder's page to the frame's own element (the serial bar) stays there: not taken, still away", () => {
+  it("the keyboard comes from the embedder's page to the frame's own element (the serial bar) stays there: not taken, still away", () => {
     const { kb, state, sent } = setup(false);
     kb.to('page', 1);
     assert.deepEqual(sent.splice(0), [['away', 1]]);
@@ -487,17 +487,6 @@ describe('display on a page: frame keyboard handoff (ScreenKeyboard)', () => {
     kb.to('frame', 2);
     assert.deepEqual(sent.splice(0), [['taken', 2]]);
     kb.stop();
-  });
-
-  it("ownFocus(): the focus on an element of the frame's own, not on none (body), the screen or a page's iframe", () => {
-    const body = { localName: 'body' };
-    const host = { localName: 'div' };
-    const on = (activeElement: object | null): boolean => ownFocus({ activeElement, body } as unknown as Document, host as unknown as Element);
-    assert.equal(on({ localName: 'button' }), true, 'the bar');
-    assert.equal(on(null), false);
-    assert.equal(on(body), false);
-    assert.equal(on(host), false, 'the screen, or what is in its shadow root');
-    assert.equal(on({ localName: 'iframe' }), false, "a web window's page, a headless tab's");
   });
 });
 

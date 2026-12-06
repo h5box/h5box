@@ -2,6 +2,7 @@
 // desktop's "Connect a serial device…" does once the user has chosen a port, and the bar a frame's document shows
 // to get the user's click for box.serial.request() of the embedding page (whose own click does not reach it).
 
+import { FRAME_OWN, KEYBOARD_BACK } from '../frame/own.ts';
 import type { FrameReply } from '../frame/protocol.ts';
 import type { PortIdentity, SerialPortInfo } from './port.ts';
 
@@ -50,8 +51,8 @@ interface PickRequest {
  * In a frame's document: a bar over its top that asks the user to choose a port, for the embedding page's
  * box.serial.request(), whose own click does not reach this document. Answers on `reply` with what the port chosen
  * says of itself, or with the chooser's error (NotFoundError if the user chose none, or pressed Cancel). The bar takes
- * the keyboard; answered with it there, it gives it back where it was, once the chooser is closed: to the element of
- * this document that had it, else to the embedding page (`taken`, without an epoch: display/page.ts ownFocus()).
+ * the keyboard (FRAME_OWN); answered with it there, it gives it back (give()) where it last was before the bar had it,
+ * as long as the bar is there: an element of this document, else the embedding page (once this document lost it).
  */
 export function pick(request: PickRequest, reply: { postMessage(message: unknown): void }): void {
   const w = words(navigator.language);
@@ -62,11 +63,23 @@ export function pick(request: PickRequest, reply: { postMessage(message: unknown
   if (!allowed()) return answer(null, "NotAllowedError: the frame may not use Web Serial: boot it with frame: { allow: ['serial'] }");
   const bar = document.createElement('div');
   bar.setAttribute('role', 'alertdialog');
+  bar.setAttribute(FRAME_OWN, '');
   bar.style.cssText =
     'position:fixed;inset:0 0 auto 0;z-index:2147483647;box-sizing:border-box;min-height:3em;padding:6px 12px;display:flex;gap:10px;align-items:center;justify-content:center;' +
     'background:#1f2126;color:#f1f3f6;font:14px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;box-shadow:0 2px 8px rgb(0 0 0 / 40%)';
-  let back = document.hasFocus() ? document.activeElement : null;
-  while (back?.shadowRoot?.activeElement) back = back.shadowRoot.activeElement;
+  /** An element with the keyboard, in its shadow root the one there; none for the document's body. */
+  const deep = (at: Element | null): Element | null => {
+    while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+    return at === document.body ? null : at;
+  };
+  let back = document.hasFocus() ? deep(document.activeElement) : null;
+  const watching = new AbortController();
+  document.addEventListener('focusin', (ev) => {
+    const at = ev.composedPath()[0];
+    if (at instanceof Element && !bar.contains(at)) back = deep(at);
+  }, { capture: true, signal: watching.signal });
+  // The document lost it (not for a page's iframe in it).
+  addEventListener('blur', () => document.hasFocus() || (back = null), { signal: watching.signal });
   const button = (label: string, run: () => unknown): HTMLButtonElement => {
     const b = document.createElement('button');
     b.textContent = label;
@@ -74,7 +87,8 @@ export function pick(request: PickRequest, reply: { postMessage(message: unknown
     b.addEventListener('click', () => {
       const had = bar.contains(document.activeElement);
       bar.remove();
-      void Promise.resolve(run()).finally(() => had && (back ? (back as HTMLElement).focus({ preventScroll: true }) : reply.postMessage({ type: 'keyboard', is: 'taken' } satisfies FrameReply)));
+      watching.abort();
+      void Promise.resolve(run()).finally(() => had && give(back, reply));
     });
     return b;
   };
@@ -90,4 +104,22 @@ export function pick(request: PickRequest, reply: { postMessage(message: unknown
   bar.append(w.ask, choose, button(w.cancel, () => answer(null, 'NotFoundError: No port selected by the user.')));
   document.body.append(bar);
   choose.focus();
+}
+
+/**
+ * The keyboard back from an answered bar (the chooser closed), if it is still where the bar left it (on no element:
+ * the user took it nowhere meanwhile): to `to`, which a screen it is in takes where the display has it (KEYBOARD_BACK);
+ * without `to`, to the embedding page (`taken`, without an epoch). While this document has not the focus (the browser's
+ * chooser still has it, or the user went to the embedding page): once it has it again, unless the user pressed in it.
+ */
+function give(to: Element | null, reply: { postMessage(message: unknown): void }): void {
+  if (document.activeElement !== document.body) return;
+  if (!document.hasFocus()) {
+    const later = new AbortController();
+    addEventListener('pointerdown', () => later.abort(), { capture: true, signal: later.signal });
+    addEventListener('focus', () => setTimeout(() => later.signal.aborted || (later.abort(), give(to, reply))), { signal: later.signal });
+    return;
+  }
+  if (!to?.isConnected) reply.postMessage({ type: 'keyboard', is: 'taken' } satisfies FrameReply);
+  else if (to.dispatchEvent(new Event(KEYBOARD_BACK, { bubbles: true, composed: true, cancelable: true }))) (to as HTMLElement).focus({ preventScroll: true });
 }

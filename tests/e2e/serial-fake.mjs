@@ -52,6 +52,9 @@ function inPage(channelName) {
   const control = {
     /** What the chooser's user does next: the port chosen, or 'cancel'. */
     choice: { usbVendorId: 0x1a86, usbProductId: 0x7523 },
+    /** true: the chooser stays open (requestPort() does not settle) until release(), which settles it by `choice`. */
+    hold: false,
+    release: () => {},
     /** The options of each requestPort(), and how often navigator.serial was read here. */
     requests: [],
     touched: 0,
@@ -72,6 +75,7 @@ function inPage(channelName) {
     async requestPort(options) {
       if (!navigator.userActivation.isActive) throw new DOMException('Must be handling a user gesture to show a permission request.', 'SecurityError');
       control.requests.push(options ?? null);
+      if (control.hold) await new Promise((resolve) => (control.release = resolve));
       if (control.choice === 'cancel') throw new DOMException('No port selected by the user.', 'NotFoundError');
       const chosen = { ...control.choice };
       channel.postMessage({ grant: chosen });

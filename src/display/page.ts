@@ -10,6 +10,7 @@
 // user's gesture lasts.
 
 import type { FrameDisplayOp } from '../api/link.ts';
+import { FRAME_OWN, KEYBOARD_BACK } from '../frame/own.ts';
 import type { BrowserHostApi } from '../browser/host.ts';
 import { agentMark, noticeText, type AgentMark } from './agent-mark.ts';
 import type { Operator } from './arbiter.ts';
@@ -185,19 +186,9 @@ export async function attachScreen(container: Element, call: DisplayCall, painte
 }
 
 /**
- * Whether the element with the focus in a frame's document is one of the frame's own, outside the screen (`host`): not
- * the screen, not a page's iframe (a web window's, a headless tab's), not none (body). Only the serial bar
- * (serial/page.ts) is such an element. A document that lost the focus keeps its active element.
- */
-export function ownFocus(doc: Document, host: Element): boolean {
-  const at = doc.activeElement;
-  return !!at && at !== doc.body && at !== host && at.localName !== 'iframe';
-}
-
-/**
  * Tracks whether the keyboard is on the embedder's page (`away`) vs in this screen, coordinating frame-mode handoff
  * against MessagePort/Input IPC reordering (a delayed 'page' arriving after a click, or pointerdown arriving ahead of
- * an already-queued Chromium OOPIF blur IPC). `own`: an element of the frame's own has the keyboard (ownFocus()).
+ * an already-queued Chromium OOPIF blur IPC). `own`: an element of the frame's own has the keyboard (FRAME_OWN).
  */
 export class ScreenKeyboard {
   away = true;
@@ -319,7 +310,7 @@ export class ScreenKeyboard {
         if (this.away) this.setAway(false);
         return;
       }
-      // Not a page of the box's: an element of the frame's own (the serial bar), which keeps it.
+      // Not a page of the box's: an element of the frame's own (the serial bar), which has it for a while.
       if (this.away && !this.own()) this.embedder?.('taken', seq ?? this.pageSeq);
       return;
     }
@@ -458,6 +449,13 @@ class PageScreen implements Screen {
   private outside: HTMLElement | null = null;
   private readonly inFrame: boolean;
   /**
+   * In a frame: the element of the frame's own over the screen (FRAME_OWN, the serial bar) that took the keyboard last,
+   * until the document loses it or another of its elements takes it (a web window's page that does gets it taken back
+   * there, giveBack()); `ownHas`: it has it still.
+   */
+  private ownAt: Element | null = null;
+  private ownHas = false;
+  /**
    * Elements of the desktop's own in the screen (its icons' view, its file windows: desktop.ts): presses, moves and wheels
    * on them are theirs, not the screen's (the display hears only that the user did something); and the one of them that
    * last took the keyboard through the screen (takeKeyboard(el)), which a frame's document takes back to.
@@ -494,7 +492,7 @@ class PageScreen implements Screen {
       () => this.takeKeyboard(this.kept?.isConnected ? this.kept : undefined),
       embedder,
       undefined,
-      () => ownFocus(this.root.ownerDocument, this.host),
+      () => this.ownHas,
     );
   }
 
@@ -838,6 +836,9 @@ class PageScreen implements Screen {
 
   /** The keyboard back to the embedder's page, from a page of the box's that took it while it was away there. */
   private giveBack(): void {
+    // To a frame's own element it was taken from (the serial bar), once out of the page's focus event.
+    const own = this.ownAt;
+    if (own?.isConnected) return void setTimeout(() => own.ownerDocument.hasFocus() && (own as HTMLElement).focus({ preventScroll: true }));
     if (this.kb.giveBack()) return;
     const outside = this.outside;
     if (!outside?.isConnected) return void (this.shadow.activeElement as HTMLElement | null)?.blur();
@@ -993,25 +994,47 @@ class PageScreen implements Screen {
       this.shadow.addEventListener(type, chrome, { capture: true, passive: true });
       this.off.push(() => this.shadow.removeEventListener(type, chrome, { capture: true }));
     }
-    // Where the keyboard is: the screen (focusin in its host, not in a web window's page: its element, the input method's
-    // textarea, the shell's buttons), or an element of the page outside it. Away until the screen has it. A frame's own
-    // element (the serial bar) has it only for a while, and gives it back where it was: away stays as it was.
+    // Where the keyboard is: the screen (focusin in its host, not in a web window's page: its element, the input
+    // method's textarea, the shell's buttons), or an element of the page outside it, a frame's own one too (ownAt).
+    // Away until the screen has it.
     const doc = root.ownerDocument;
     const focusIn = (ev: FocusEvent): void => {
       const path = ev.composedPath();
-      if (path.includes(this.host)) return void (path[0] instanceof HTMLIFrameElement || this.kb.entered());
-      if (this.inFrame && ownFocus(doc, this.host)) return;
-      this.outside = path[0] instanceof HTMLElement ? path[0] : null;
+      const at = path[0];
+      this.ownHas = false;
+      if (path.includes(this.host)) {
+        if (at instanceof HTMLIFrameElement) return;
+        this.ownAt = null;
+        return this.kb.entered();
+      }
+      this.ownHas = this.inFrame && at instanceof Element && at.closest(`[${FRAME_OWN}]`) !== null;
+      this.ownAt = this.ownHas ? (at as Element) : null;
+      this.outside = at instanceof HTMLElement ? at : null;
       this.kb.setAway(true);
     };
-    const onWinBlur = (): void => this.kb.blurred();
+    // The keyboard a frame's own element gives back to one of the screen's (KEYBOARD_BACK): where the display has it.
+    const onBack = (ev: Event): void => {
+      ev.preventDefault();
+      this.takeKeyboard(this.kept?.isConnected ? this.kept : undefined);
+      if (this.webwin && !(this.webwin instanceof Promise)) this.webwin.keyboard();
+    };
+    const onWinBlur = (): void => {
+      // The focus left this document (not for a web window's iframe in it).
+      if (!doc.hasFocus()) {
+        this.ownAt = null;
+        this.ownHas = false;
+      }
+      this.kb.blurred();
+    };
     const onPress = (ev: PointerEvent): void => {
       if (ev.isTrusted) this.kb.pressed(ev.timeStamp);
     };
     doc.addEventListener('focusin', focusIn, true);
     doc.addEventListener('pointerdown', onPress, true);
     doc.defaultView?.addEventListener('blur', onWinBlur);
+    this.shadow.addEventListener(KEYBOARD_BACK, onBack);
     this.off.push(() => {
+      this.shadow.removeEventListener(KEYBOARD_BACK, onBack);
       doc.removeEventListener('focusin', focusIn, true);
       doc.removeEventListener('pointerdown', onPress, true);
       doc.defaultView?.removeEventListener('blur', onWinBlur);

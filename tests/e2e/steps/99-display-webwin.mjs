@@ -15,6 +15,7 @@ import path from 'node:path';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn, pointerReaches, pressesReach } from '../frame-focus.mjs';
+import { installFakeSerial } from '../serial-fake.mjs';
 
 const PROGRAMS = ['busybox', 'bash', 'foot'];
 const NEEDS = ['foot.wasm', 'foot-data.tar.gz', 'foot.desktop', 'busybox.wasm', 'bash.wasm'];
@@ -96,9 +97,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       for (const c of opened.splice(0)) await c.close().catch(() => {});
     }
   };
-  const open = async (options = { viewport: { width: 1000, height: 700 } }) => {
+  /** A page of its own context; `serial`: with the tests' Web Serial (../serial-fake.mjs). */
+  const open = async (options = { viewport: { width: 1000, height: 700 } }, serial = false) => {
     const context = await browser.newContext(options);
     opened.push(context);
+    if (serial) await installFakeSerial(context);
     const p = await context.newPage();
     // Errors of the step's own pages (run.mjs hears only its page's).
     p.on('pageerror', (e) => console.log(`    page error: ${e}`));
@@ -130,17 +133,17 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       ([options, links]) => window.box.display.attach(window.g.container(1000, 700), links ? { ...options, web: { links: () => links === 'all' } } : options),
       [options, links],
     );
-  /** boot(), enable(), attach(): in this page, or in a frame on another origin. */
-  const start = async (p, frame, options, links) => {
+  /** boot(), enable(), attach(): in this page, or in a frame on another origin (that may use `allow`). */
+  const start = async (p, frame, options, links, allow) => {
     const movable = await p.evaluate(() => typeof Element.prototype.moveBefore === 'function');
     await p.evaluate(
-      async ([url, movable, image]) => {
+      async ([url, movable, image, allow]) => {
         const container = window.g.container(1000, 700);
-        const frame = url && (movable ? url : { url, parent: container });
+        const frame = url && (allow ? { url, allow, ...(movable ? {} : { parent: container }) } : movable ? url : { url, parent: container });
         window.box = await window.g.boot(frame ? { frame, rootfs: new URL(`/${image}`, url).href } : {});
         await window.box.display.enable();
       },
-      [frame ? frameUrl : null, movable, IMAGE],
+      [frame ? frameUrl : null, movable, IMAGE, allow],
     );
     // Every press of the mouse into the frame waits for the frame to have the pointer there (pointerReaches()).
     if (frame && browserName !== 'firefox') pressesReach(p, () => screenOf(p, frame));
@@ -733,6 +736,88 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   };
 
   /**
+   * The serial bar over a frame's screen (box.serial.request(), docs/serial.md) while a web window's page has the
+   * keyboard: the bar takes it; the page focusing itself then gets it not (no key), the bar keeps it; answered, the bar
+   * gives it back to the web window's page (a key goes there). Then the bar again, the user goes to the embedder's input,
+   * and the page focuses itself: the keyboard stays in the input (the frame tells the embedder that a page took it).
+   */
+  const serialBar = async (p, label) => {
+    await p.evaluate(() => {
+      const input = Object.assign(document.createElement('input'), { id: 'mine' });
+      input.style.cssText = 'position: fixed; left: 10px; top: 715px; width: 300px';
+      document.body.append(input);
+    });
+    await start(p, true, {}, undefined, ['serial']);
+    await serve(p, true);
+    const id = `${label}-sb`;
+    await link(p, id, { url: `http://localhost:${PORT}/index.html?id=${id}&focus=none` });
+    await call(p, 'launch', `${id}.desktop`);
+    const ran = await until(p, 'the page ran', async () => (await said(p)).find((m) => m.webwin === id && m.ran), 20000);
+    const w = await until(p, 'its window', async () => (await windows(p)).find((x) => x.appId !== 'foot' && x.width > 0));
+    const web = () => p.frames().find((f) => f.url().includes(`id=${id}`));
+    const has = async () => (await said(p)).filter((m) => m.webwin === id && (m.focus || m.blur)).pop()?.focus === true;
+    const keysIn = async () => (await said(p)).filter((m) => m.webwin === id && m.key).map((m) => m.key).join('');
+    /** Where the keyboard is: the embedder's element (id, or tag), and in the frame: a bar's button (its text), the screen, a web window's iframe. */
+    const where = async () => ({
+      page: await p.evaluate(() => document.activeElement?.id || document.activeElement?.localName),
+      frame: await screenOf(p, true).evaluate(() => {
+        if (!document.hasFocus()) return null;
+        const at = document.activeElement;
+        if (at?.closest('[role="alertdialog"]')) return at.textContent;
+        return at?.shadowRoot?.activeElement?.localName ?? at?.localName;
+      }),
+    });
+    const stays = async (what, want) => {
+      let last;
+      await until(p, what, async () => ((last = await where()), last.page === want.page && last.frame === want.frame)).catch((err) => {
+        throw new Error(`${err.message}: the keyboard is at ${JSON.stringify(last)}`);
+      });
+      await p.waitForTimeout(300);
+      assert.deepEqual(await where(), want, `${what}, and it stays there`);
+    };
+    const BAR = { page: 'iframe', frame: 'Choose a device…' };
+    const ask = () =>
+      p.evaluate(() => {
+        window.asked = window.box.serial.request().then(() => 'port', (e) => String(e));
+      });
+    // The keyboard in the web window's page (a click on it).
+    await clickIn(p, w.x + w.width / 2, w.y + w.height / 2);
+    await until(p, 'the page has the keyboard', has);
+    await stays('the keyboard in the web window', { page: 'iframe', frame: 'iframe' });
+    // The bar takes it; the page focuses itself: no key there, the bar keeps it.
+    await ask();
+    await stays('the keyboard on the bar', BAR);
+    await web().evaluate(() => document.getElementById('i').focus());
+    await stays('the keyboard on the bar after the page focused itself', BAR);
+    await p.keyboard.press('x');
+    await p.waitForTimeout(200);
+    const stolen = await keysIn();
+    // Answered (Cancel): back in the web window's page.
+    await p.keyboard.press('Tab');
+    await p.keyboard.press('Enter');
+    assert.match(await until(p, 'answered', () => p.evaluate(() => window.asked)), /NotFoundError/);
+    await until(p, 'the page has the keyboard again', has);
+    await stays('the keyboard back in the web window', { page: 'iframe', frame: 'iframe' });
+    await p.keyboard.press('k');
+    await until(p, 'the key in the page', async () => (await keysIn()).endsWith('k'), 3000).catch(() => {});
+    const back = await keysIn();
+    // The bar again; the user goes to the embedder's input; the page focuses itself: the input keeps the keyboard.
+    await ask();
+    await stays('the keyboard on the bar again', BAR);
+    await p.mouse.click(100, 725);
+    await stays("the keyboard in the embedder's input", { page: 'mine', frame: null });
+    await web().evaluate(() => document.getElementById('i').focus());
+    await stays("the keyboard in the embedder's input after the page focused itself", { page: 'mine', frame: null });
+    await p.keyboard.type('yz');
+    await p.waitForTimeout(200);
+    const got = { stolen, back, after: await keysIn(), input: await p.evaluate(() => document.getElementById('mine').value) };
+    const line = `${label} (${browserName}): the serial bar over a web window (its page ${ran.parentAccess}): ${JSON.stringify(got)}`;
+    console.log(`    ${line}`);
+    numbers.push(line);
+    assert.deepEqual(got, { stolen: '', back: 'k', after: 'k', input: 'yz' }, `the bar kept the keyboard, gave it back to the page, the input kept it (${line})`);
+  };
+
+  /**
    * The user types into foot without a pause long enough to end their quiet time (a key every 40 ms) while the agent's
    * tools start three programs: one launched (an entry's foot, which writes what it gets as it gets it), one run (a job's
    * foot, the same), a web window. Each opens under foot, without the keyboard, and the tools say so; foot gets every
@@ -1038,6 +1123,13 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         await step(`web windows (${label}): the screen's document busy from before a press until the user went to the embedder's input: the keyboard stays there`, async () => {
           const p = await open({ viewport: { width: 1000, height: 760 } });
           await busyScreen(p, frame, label);
+          await p.evaluate(() => window.box.shutdown());
+        });
+
+      if (frame && reach)
+        await step(`web windows (${label}): the serial bar over a web window has the keyboard, its page focusing itself gets it not; answered, back in the page; with the user in the embedder's input, there`, async () => {
+          const p = await open({ viewport: { width: 1000, height: 760 } }, true);
+          await serialBar(p, label);
           await p.evaluate(() => window.box.shutdown());
         });
 
