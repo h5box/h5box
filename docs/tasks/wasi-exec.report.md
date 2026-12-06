@@ -1,6 +1,6 @@
 # 报告：内核直接运行 WASI 程序
 
-> 分支 `task/wasi-exec`。第一段（单线程的 WASI 程序直接运行）做完，本文是第一段的报告；第二段（wasi-threads）做完后续在文末。
+> 分支 `task/wasi-exec`。两段都做完：第一到第七节是第一段（单线程的 WASI 程序直接运行），第二段（wasi-threads）在文末第八节。
 > 手册是 [docs/wasi.md](../wasi.md)，这里只写验收、数字、没做成的、拿不准的、与任务书不同的。
 
 ## 一、做了什么
@@ -251,3 +251,103 @@ e2e-noapps:chromium: passed
 | `tsc.wasm` 取中位数（go-wasm.md 是 5 次） | 10 次 | 5 次没热完，会把两列量成一样 |
 | WALI 性能两棵树轮流各 5 次 | 照做了，又加了同进程轮流 15 轮 | 照做的那份区间太宽，下不了结论 |
 | Go 基准“能下到就编” | 下到了，没编 | 见第五节第 1 条 |
+| 第二段：编 pthread 小程序，量 1、2、4 线程 | 没编；1、2、4 线程用文本格式写的分算程序 `SPLIT` 量，真程序用现成的两个 | 见第八节第 5 条 |
+| 第二段的测试 | 另加 wasi-threads 提案自己的 15 个用例（wasi-testsuite 的 `prod/testsuite-all`） | 退出语义有现成的独立测试，查出了只导入 `thread-spawn` 的模块没被认出 |
+
+## 八、第二段：wasi-threads
+
+### 1. 做了什么
+
+| 提交 | 内容 |
+| --- | --- |
+| `feat:WASI 程序的线程（wasi-threads）` | `runtime/process.ts`：`wasi`.`thread-spawn` 走内核现有的 `K.thread_spawn`，新线程的入口是 `wasi_thread_start(tid, arg)`；`loader.ts`、`kernel.ts`、`sys/process.ts`、`wasm/module.ts` 各几行 |
+| `test:wasi-threads 的测试` | `wasi-exec.test.ts` 加一组 6 条、`nodejs-wasi.test.ts` 加 1 条、`wasi-wat.ts` 的线程帮手与 `SPLIT`、`scripts/wasi-testsuite.ts` 加 `--threads` |
+| `test:跑数脚本加 1、2、4 线程` | `wasi-bench.ts --only threads` 与页面里的 `wasi-bench.mjs` |
+| `docs:线程一节与各处的跟进` | `docs/wasi.md`“线程（wasi-threads）”一节、wasi-testsuite 一节；status、architecture、AGENTS 导航行 |
+
+源码 5 个文件 +31 −4 行，没有新的内核调用。
+
+### 2. 定的几件事
+
+1. **线程走 WALI 线程的那条路**：`thread-spawn(arg)` 就是 `K.thread_spawn(0, arg)`，内核照旧起一个任务、一个 Worker；运行时按映像的 ABI 决定入口，
+   WASI 的调 `wasi_thread_start(tid, arg)`。线程号就是任务号，`/proc/<pid>/task`、内核日志里的都是它。
+2. **描述符本来就一一对应**（第一段第二节第 2 条），所以线程间共用描述符不用另做；新线程的运行时不再开 3、4、5 号。
+3. **有主动数据段的模块起线程回 `-EOPNOTSUPP`**（内核日志一行）：每个线程是模块的新实例，实例化会把主动数据段再写一遍，盖掉程序已改的数据。
+   wasi-sdk 与 Rust 的线程目标都把数据段做成被动的，由第一个实例写一次，不受影响。另一种做法是内核在 exec 时写一次、实例化时跳过
+   （go-threads.md 路线 A 里给 Go 设想的），WASI 的工具链用不着，没做。
+4. **只导入 `thread-spawn` 的模块也是 WASI 程序**：wasi-threads 自己的测试里有 4 个这样的（不导入 preview1 的任何函数）。第一遍跑它们时
+   被当成 WALI 程序，`thread-spawn` 成了 `ENOSYS` 的桩，`_start` 见负数就 trap；改了 `loader.ts` 一行，并加了一条测试（不改时那条测试不过，已验）。
+5. **`thread-spawn` 失败回负的 Linux 错误码**（`-ENOSYS`、`-EOPNOTSUPP`、`-EAGAIN`）：wasi-threads 只规定“负数”。
+
+### 3. 验收
+
+```
+$ node --test --test-concurrency=1 tests/integration/wasi-exec.test.ts        （连跑 3 次）
+# pass 20 # fail 0      （三次都是：第一段的 14 条 + 线程一组 6 条）
+$ node --test --test-concurrency=1 tests/integration/nodejs-wasi.test.ts
+# pass 9 # fail 0       （第一段的 8 条 + pthread.wasm 直接运行 1 条）
+$ node scripts/wasi-testsuite.ts <prod/testsuite-base 的检出> --threads <prod/testsuite-all 的检出>
+c: 13 of 14 pass
+rust: 39 of 46 pass
+assemblyscript: 9 of 12 pass
+wasi-threads: 15 of 15 pass
+11 known failures, nothing unexpected          （退出码 0；11 条同第一段）
+```
+
+| 任务书的要求 | 怎么验的 |
+| --- | --- |
+| 接上 `thread-spawn` 与 `wasi_thread_start`，走内核现有的路 | 上面三处全部；`wasi-exec.test.ts` 的 `four threads add to one counter…` |
+| 任何线程 `proc_exit` 或 trap，整个进程退出 | `proc_exit or a trap in any thread ends the process…`（线程里 `proc_exit(7)` 得 7、`unreachable` 得 SIGILL，等着的线程被 SIGTERM 一并结束）；wasi-testsuite 的 `wasi_threads_exit_nonmain_*` 4 条（另一线程在算、在 `wait32`、在 `poll_oneoff` 睡、在读）都得 99 |
+| 线程号与 `/proc/<pid>/task` 一致 | `four threads…`：`thread-spawn` 回的 4 个号、线程自己拿到的 4 个号、`ls /proc/<pid>/task` 去掉主线程，三者相同 |
+| 内存共享，用模块导入的那块 | 测试程序导入 `env`.`memory`；wasi-threads 的 14 个导入 `foo`.`bar`，也对 |
+| Node 测试程序里起线程的那个直接运行要对 | `nodejs-wasi.test.ts` 的 `runs the program with threads straight from a shell, as under node:wasi`：`pthread.wasm` 退出 0、输出与 `node:wasi` 下相同，用时 ≥1 s（线程里 `sleep(1)`，`pthread_join` 等到了） |
+| WAT 写的 4 个线程各加一个原子计数器 | `four threads…`：各加 10 万次，和 400000 |
+
+wasi-testsuite 的 wasi-threads 用例只在 `prod/testsuite-all` 分支上，钉在 `3db7f5d1bf71ef31024aa153807e2f243b2e6d24`，脚本按这一组文件算的
+sha256 汇总（`058475c8…750649`，我在取到的那份上算出来写进脚本的）核对。那个分支上的 preview1 三组与第一段钉的不是同一份（汇总不同），所以两份检出各钉各的。
+
+**回归**
+
+```
+$ npm run regress -- --lane typecheck,unit,integration,e2e:chromium,e2e-noapps:chromium --out <临时目录>
+[typecheck] passed: 1 passed, 0 failed, 0 skipped
+[unit] passed: 269 passed, 0 failed, 0 skipped
+[integration] FAILED: 1587 passed, 1 failed, 3 skipped
+[e2e:chromium] chromium 153.0.8010.12: 526 passed, 6 failed, 3 skipped
+[e2e-noapps:chromium] passed: 5 passed, 0 failed, 26 skipped
+```
+
+`e2e:firefox` 与 WebKit 同第一段，没跑。integration 比第一段多过 7 条（新加的 6 + 1）；没过的 1 条和 e2e 的 6 条与第一段第三节第 5 条是同样的 7 条，名字、报错都相同，在不含本任务的 main 上也失败。
+
+### 4. 数字
+
+1 次不计 + 10 次的中位数，ms。程序是 `wasi-wat.ts` 的 `SPLIT`：2^29 步的整数散列求和平分给 N 个线程，`_start` 只等；几种线程数算出的和相同，脚本逐次核对。
+“不算”是同样的程序、0 步（起进程、起 N 个线程、退出）。
+
+| | 1 个线程 | 2 个 | 4 个 |
+| --- | --: | --: | --: |
+| Node 宿主：2^29 步 | 265.8 | 143.3 | 76.0 |
+| Node 宿主：不算 | 2.60 | 2.63 | 3.45 |
+| Chromium 158：2^29 步 | 268.7 | 141.2 | 82.3 |
+| Chromium 158：不算 | 1.00 | 1.30 | 2.89 |
+
+命令：`node tests/integration/wasi-bench.ts --only threads`；`npm run build && node tests/e2e/wasi-bench.mjs`（同时量了 hello，这次 WASI 2.84 / 2.12、WALI 1.73 / 2.01、
+经 `node:wasi` 110.9 ms，与第一段的数同一档）。机器同第一段（4 核、有别的负载）。2 个线程快 1.85–1.90 倍，4 个 3.26–3.50 倍。
+
+体积（与第一段的末尾 `70ae00e` 比，`npm run build && node scripts/pack-dist.mjs`）：`process.worker.js` 125,485 → 125,783（+298，brotli +89），
+`kernel.worker.js` 533,798 → 534,076（+278），发布包 2,137,420 → 2,137,822（+402）。
+
+### 5. 没做成的、要主会话补的
+
+1. **pthread 小程序没有自己编**：同第五节第 1、2 条，本会话不能运行下载来的工具链（wasi-sdk、Rust 都没有），所以任务书里“编一个用 pthread 的小程序，
+   在盒里跑对，量 1、2、4 线程”没照原样做。代替的：Node 仓库里编好的 `pthread.wasm`（wasi-libc 的 `pthread_create`、`pthread_join`）直接运行对；
+   wasi-testsuite 里 wasi-sdk 编好的 `thread_spawn-simple`（wasi-libc 加直接调 `thread-spawn`，3 个线程）过；1、2、4 线程的耗时用文本格式写的 `SPLIT` 量。
+   建议工作站上用 wasi-sdk（`--target=wasm32-wasip1-threads -pthread`）或 Rust 的 `wasm32-wasip1-threads` 编一个分算的 pthread 程序，在盒里跑并量 1、2、4 线程。
+2. Firefox、WebKit 没跑（同第一段）。
+3. e2e 没有为线程另加一步（任务书没要）；页面里的线程是 `wasi-bench.mjs` 在 Chromium 里跑的，它逐次核对了程序算出的和。
+
+### 6. 拿不准的
+
+1. 线程里 `fd_fdstat_set_rights` 收窄、关掉预打开目录，只有做这件事的线程记着（第一段第六节第 4 条的延续）；真程序几乎不碰。
+2. 起了线程的程序 `_start` 一返回，整个进程就以 0 结束，不等别的线程。这是 wasi-threads 的规定（它的 `return_main_*` 4 条测的就是这个），
+   运行时原本就这样（主线程的入口返回即 `exit_group`），我没有改；只是提一句，免得以为线程会被等。
