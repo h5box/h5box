@@ -74,6 +74,11 @@ export const RIGHTS_DIRECTORY_INHERITING = RIGHTS_DIRECTORY_BASE | RIGHTS_REGULA
 export const RIGHTS_SOCKET_BASE =
   R.FD_READ | R.FD_FDSTAT_SET_FLAGS | R.FD_WRITE | R.FD_FILESTAT_GET | R.POLL_FD_READWRITE | R.SOCK_SHUTDOWN | R.SOCK_ACCEPT;
 const RIGHTS_TTY_BASE = R.FD_READ | R.FD_FDSTAT_SET_FLAGS | R.FD_WRITE | R.FD_FILESTAT_GET | R.POLL_FD_READWRITE;
+/** The rights to change the file system: to write, to make, link, rename and remove, to set sizes and times. */
+export const RIGHTS_CHANGE =
+  R.FD_DATASYNC | R.FD_WRITE | R.FD_ALLOCATE | R.FD_FILESTAT_SET_SIZE | R.FD_FILESTAT_SET_TIMES | R.PATH_CREATE_DIRECTORY |
+  R.PATH_CREATE_FILE | R.PATH_LINK_TARGET | R.PATH_RENAME_SOURCE | R.PATH_RENAME_TARGET | R.PATH_FILESTAT_SET_SIZE |
+  R.PATH_FILESTAT_SET_TIMES | R.PATH_SYMLINK | R.PATH_REMOVE_DIRECTORY | R.PATH_UNLINK_FILE;
 
 const O = { CREAT: 1, DIRECTORY: 2, EXCL: 4, TRUNC: 8 };
 const FDFLAG = { APPEND: 1, DSYNC: 2, NONBLOCK: 4, RSYNC: 8, SYNC: 16 };
@@ -145,8 +150,12 @@ export interface WasiTable {
   setRights(id: number, base: bigint, inheriting: bigint): number;
   /** The name `id` was preopened under; null when it is not a preopened directory. */
   preopen(id: number): string | null;
-  /** Where `path`, given with `id`, leads: a directory descriptor and a path for the kernel, or a WASI errno. */
-  resolve(id: number, path: string, lookup: number): [number, string] | number;
+  /**
+   * Where `path`, given with `id`, leads: a directory descriptor and a path for the kernel, and whether it fell back
+   * to the root (a WASI program's wasi-libc paths, runtime/wasi.ts); or a WASI errno. `change`: for a call that changes
+   * the file system there, which never falls back.
+   */
+  resolve(id: number, path: string, lookup: number, change: boolean): Place | number;
   /** path_symlink's check of the link's contents (`arg`: it as a path argument, or why it is not one): a WASI errno. */
   target(id: number, target: string, arg: string | number): number;
   /** fd_readdir: the directory `id` is, as resolve() gives places. */
@@ -155,12 +164,15 @@ export interface WasiTable {
    * The WASI descriptor for one the process just opened, or minus a WASI errno (the caller closes it): by
    * path_open (`wantDir`: only a directory will do), or by sock_accept (no `opened`).
    */
-  add(fd: number, opened?: { path: string; wantDir: boolean; accmode: number; base: bigint; inheriting: bigint }): number;
+  add(fd: number, opened?: { path: string; wantDir: boolean; accmode: number; base: bigint; inheriting: bigint; dir: number; fallback: boolean }): number;
   /** fd_close closed the descriptor `id` was. */
   closed(id: number): void;
   /** fd_renumber: a WASI errno. */
   renumber(from: number, to: number): number;
 }
+
+/** Where a path leads: a directory descriptor and a path for the kernel; `true` when it fell back to the root. */
+export type Place = [dir: number, path: string, fallback?: boolean];
 
 /** A WASI instance's state: uvwasi_t. */
 export class WasiState {
@@ -622,12 +634,12 @@ export function createWasi(host: WasiHost): Wasi {
 
   // --- paths ---
   /** Where the path of a path call leads (a directory descriptor and a path for the kernel), or a WASI errno. */
-  const at = (st: WasiState, id: number, right: number, ptr: number, len: number, flags: number): [number, string] | number => {
+  const at = (st: WasiState, id: number, right: number, ptr: number, len: number, flags: number): Place | number => {
     if (!inBounds(st, ptr, len)) return W.OVERFLOW;
     const fd = st.fds.fd(id, right);
     if (fd < 0) return -fd;
     const p = pathArg(st, ptr, len);
-    return typeof p === 'number' ? p : st.fds.resolve(id, p, flags);
+    return typeof p === 'number' ? p : st.fds.resolve(id, p, flags, (right & RIGHTS_CHANGE) !== 0);
   };
   /** AT_SYMLINK_NOFOLLOW, unless the kernel is to follow the link the lookup flags say to follow. */
   const nofollow = (st: WasiState, flags: number): number => (st.fds.uvwasi || !(flags & LOOKUP_SYMLINK_FOLLOW) ? A.AT_SYMLINK_NOFOLLOW : 0);
@@ -713,12 +725,12 @@ export function createWasi(host: WasiHost): Wasi {
     if (dir < 0) return -dir;
     const p = pathArg(st, ptr, len);
     if (typeof p === 'number') return p;
-    const where = st.fds.resolve(dirId, p, dirflags);
+    const where = st.fds.resolve(dirId, p, dirflags, wantWrite || (oflags & (O.CREAT | O.EXCL | O.TRUNC)) !== 0);
     if (typeof where === 'number') return where;
     if (!st.fds.uvwasi && !(dirflags & LOOKUP_SYMLINK_FOLLOW)) flags |= A.O_NOFOLLOW;
     const fd = n(K.openat, where[0], where[1], flags | A.O_CLOEXEC, 0o666);
     if (fd < 0) return werr(fd);
-    const id = st.fds.add(fd, { path: where[1], wantDir, accmode, base, inheriting });
+    const id = st.fds.add(fd, { path: where[1], wantDir, accmode, base, inheriting, dir: dirId, fallback: where[2] === true });
     if (id < 0) {
       call(K.close, fd);
       return -id;

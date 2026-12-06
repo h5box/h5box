@@ -9,7 +9,7 @@ import { after, before, describe, it } from 'node:test';
 import { run } from '../../src/node/index.ts';
 import type { Process } from '../../src/kernel/task.ts';
 import { E } from '../../src/shared/errno.ts';
-import { W } from '../../src/shared/wasi.ts';
+import { R, W } from '../../src/shared/wasi.ts';
 import { boot, hasApp, type TestKernel } from './helpers.ts';
 import { BUF, CAT, HELLO, SPIN, SPLIT, UNTIL, bump, splitSum, wasi, wat, type Helpers } from './wasi-wat.ts';
 
@@ -24,6 +24,14 @@ const SIGILL = 4;
 /** path_open(dir, path) with these oflags (1 CREAT, 2 DIRECTORY, 4 EXCL, 8 TRUNC) and rights; the descriptor goes to address 16. */
 const open = (h: Helpers, dir: number, path: string, oflags = 0, rights = 2, lookup = 1): string =>
   `(call $path_open (i32.const ${dir}) (i32.const ${lookup}) ${h.s(path)} (i32.const ${oflags}) (i64.const ${rights}) (i64.const 0) (i32.const 0) (i32.const 16))`;
+
+/** The rights Rust's std asks for a directory it opens to read (OpenOptions::rights_base), and rights only to look. */
+const RUST_DIR =
+  R.FD_READ | R.FD_READDIR | R.FD_ADVISE | R.FD_FDSTAT_SET_FLAGS | R.FD_FILESTAT_GET | R.FD_FILESTAT_SET_TIMES | R.FD_SEEK |
+  R.FD_SYNC | R.FD_TELL | R.PATH_CREATE_DIRECTORY | R.PATH_CREATE_FILE | R.PATH_FILESTAT_GET | R.PATH_LINK_SOURCE |
+  R.PATH_LINK_TARGET | R.PATH_OPEN | R.PATH_READLINK | R.PATH_REMOVE_DIRECTORY | R.PATH_RENAME_SOURCE |
+  R.PATH_RENAME_TARGET | R.PATH_SYMLINK | R.PATH_UNLINK_FILE | R.POLL_FD_READWRITE;
+const LOOK = R.PATH_OPEN | R.FD_READDIR | R.PATH_FILESTAT_GET;
 
 /** $cat (dir, path, len): the contents of the file a path leads to and a newline, or "!" and the errno of opening it. */
 const CAT_PATH = `
@@ -350,9 +358,9 @@ describe('WASI programs run by the kernel', () => {
             cat(h, 5, 'shadow/both.txt'),
             cat(h, 5, '../shadow/both.txt'),
             cat(h, 5, 'nowhere/x'),
-            // New files: where their directory is, the current directory first.
+            // New files: in the current directory, never from the root (data/ is only there).
             `(call $ok ${open(h, 5, 'made.txt', 1 | 4, 1 << 6)})`,
-            `(call $ok ${open(h, 5, 'data/made.txt', 1 | 4, 1 << 6)})`,
+            `(call $num ${open(h, 5, 'data/made.txt', 1 | 4, 1 << 6)})`,
             `(call $ok ${open(h, 5, 'shadow/made.txt', 1 | 4, 1 << 6)})`,
             `(call $ok (call $path_create_directory (i32.const 5) ${h.s('newdir')}))`,
             `(call $ok ${open(h, 5, 'newdir/made.txt', 1 | 4, 1 << 6)})`,
@@ -377,12 +385,69 @@ describe('WASI programs run by the kernel', () => {
       'the current directory wins',
       'the root loses',
       `!${W.NOENT}`,
+      `${W.NOENT}`,
     ]);
-    const made = await sh('ls /work/made.txt /data/made.txt /work/shadow/made.txt /work/newdir/made.txt; ls /made.txt /work/data /newdir 2>&1 | wc -l');
-    assert.match(made.stdout, /^\/work\/made\.txt\n\/data\/made\.txt\n\/work\/shadow\/made\.txt\n\/work\/newdir\/made\.txt\n/);
+    const made = await sh('ls /work/made.txt /work/shadow/made.txt /work/newdir/made.txt; ls /data/made.txt /made.txt /work/data /newdir 2>&1 | wc -l');
+    assert.match(made.stdout, /^\/work\/made\.txt\n\/work\/shadow\/made\.txt\n\/work\/newdir\/made\.txt\n\s*4\n$/);
     // From the root, the two are one: nothing to choose between.
     const root = await t.exec(['/bin/paths.wasm'], { cwd: '/' });
     assert.deepEqual(root.stdout.trim().split('\n').slice(8, 12), [`!${W.NOENT}`, 'from the root', 'in the current directory', 'the root loses']);
+  });
+
+  it('changes nothing from the root by a path wasi-libc gives: such a call stays in the current directory', async () => {
+    // Only under the root (the current directory is /work): what the calls would change if they fell back.
+    t.kernel.writeFile('/victim-file', 'keep');
+    t.kernel.mkdirp('/victim-dir');
+    t.kernel.writeFile('/trunc.txt', 'keep');
+    t.kernel.writeFile('/ren.txt', 'keep');
+    t.kernel.mkdirp('/tree/sub');
+    t.kernel.writeFile('/tree/a', 'keep');
+    const num = (call: string): string => `(call $num ${call})`;
+    const dir = (at: number): string => `(i32.load (i32.const ${at}))`;
+    install(
+      'nochange.wasm',
+      wasi((h) =>
+        [
+          num(`(call $path_unlink_file (i32.const 5) ${h.s('victim-file')})`),
+          num(`(call $path_remove_directory (i32.const 5) ${h.s('victim-dir')})`),
+          num(open(h, 5, 'trunc.txt', 8, R.FD_WRITE)),
+          num(open(h, 5, 'trunc.txt', 0, R.FD_WRITE)),
+          num(`(call $path_rename (i32.const 5) ${h.s('ren.txt')} (i32.const 5) ${h.s('ren2.txt')})`),
+          num(`(call $path_rename (i32.const 5) ${h.s('note.txt')} (i32.const 5) ${h.s('data/moved.txt')})`),
+          num(`(call $path_filestat_set_times (i32.const 5) (i32.const 0) ${h.s('trunc.txt')} (i64.const 0) (i64.const 0) (i32.const 2))`),
+          num(`(call $path_create_directory (i32.const 5) ${h.s('data/sub')})`),
+          num(`(call $path_symlink ${h.s('x')} (i32.const 5) ${h.s('data/sl')})`),
+          num(`(call $path_link (i32.const 5) (i32.const 0) ${h.s('note.txt')} (i32.const 5) ${h.s('data/hl')})`),
+          // A directory opened from the root is one to read, with whatever rights it was asked with (Rust's std asks
+          // for these and opens so to remove a tree): nothing changes through it, nor through what is opened from it.
+          num(open(h, 5, 'tree', 2, RUST_DIR)),
+          `(i32.store (i32.const 40) ${dir(16)})`,
+          num(`(call $path_unlink_file ${dir(40)} ${h.s('a')})`),
+          num(`(call $path_remove_directory ${dir(40)} ${h.s('sub')})`),
+          num(`(call $path_open ${dir(40)} (i32.const 1) ${h.s('a')} (i32.const 8) (i64.const ${R.FD_WRITE}) (i64.const 0) (i32.const 0) (i32.const 16))`),
+          num(`(call $path_open ${dir(40)} (i32.const 1) ${h.s('sub')} (i32.const 2) (i64.const ${LOOK}) (i64.const ${LOOK}) (i32.const 0) (i32.const 16))`),
+          num(`(call $path_create_directory ${dir(16)} ${h.s('new')})`),
+          // Looking still finds it from the root.
+          num(`(call $path_filestat_get (i32.const 5) (i32.const 0) ${h.s('trunc.txt')} (i32.const ${BUF}))`),
+        ].join('\n'),
+      ),
+    );
+    const r = await t.exec(['/bin/nochange.wasm'], { cwd: '/work' });
+    const [NOENT, NOTCAPABLE] = [W.NOENT, W.NOTCAPABLE];
+    assert.deepEqual(
+      [r.code, r.stdout.trim().split('\n').map(Number)],
+      [0, [NOENT, NOENT, NOENT, NOENT, NOENT, NOENT, NOENT, NOENT, NOENT, NOENT, 0, NOTCAPABLE, NOTCAPABLE, NOTCAPABLE, 0, NOTCAPABLE, 0]],
+      r.stderr,
+    );
+    const left = await sh('cat /victim-file /trunc.txt /ren.txt /tree/a /work/note.txt; cd /victim-dir && cd /tree/sub && echo; ls /data/sub /data/sl /data/hl /data/moved.txt /work/data /tree/sub/new 2>&1 | wc -l');
+    assert.match(left.stdout, /^keepkeepkeepkeepin the current directory\n\s*6\n$/);
+  });
+
+  it('makes a file wasi-libc names from the root in the current directory (it cannot tell "/x" from "x")', async () => {
+    install('mkroot.wasm', wasi((h) => `(call $num ${open(h, 5, 'newroot.txt', 1 | 4, R.FD_WRITE)})`));
+    const r = await t.exec(['/bin/mkroot.wasm'], { cwd: '/work' });
+    assert.deepEqual([r.stdout, r.code], ['0\n', 0], r.stderr);
+    assert.match((await sh('ls /work/newroot.txt; ls /newroot.txt 2>&1 | wc -l')).stdout, /^\/work\/newroot\.txt\n\s*1\n$/);
   });
 
   it('keeps its directories at 3, 4 and 5 whatever the process inherited there', async () => {
@@ -682,6 +747,28 @@ describe('WASI programs with threads (wasi-threads)', () => {
     );
     const r = await t.exec(['/bin/narrow.wasm'], { cwd: '/work' });
     assert.deepEqual([r.stdout, r.code], [`${W.BADF}\n${W.NOTCAPABLE}\n`, 0], r.stderr);
+  });
+
+  it('a directory one thread opened from the root is read-only in the others too', async () => {
+    t.kernel.mkdirp('/tree');
+    t.kernel.writeFile('/tree/a', 'keep');
+    install(
+      'fallback.wasm',
+      wasi(
+        (h) => `(drop (call $thread_spawn (i32.const 0)))
+        (call $until (i32.const ${DONE}) (i32.const 1))
+        (call $num (call $path_unlink_file (i32.load (i32.const ${WORD})) ${h.s('a')}))`,
+        {
+          shared: true,
+          more: UNTIL,
+          thread: (h) =>
+            `(call $ok (call $path_open (i32.const 5) (i32.const 1) ${h.s('tree')} (i32.const 2) (i64.const ${RUST_DIR}) (i64.const 0) (i32.const 0) (i32.const ${WORD}))) ${bump(DONE)}`,
+        },
+      ),
+    );
+    const r = await t.exec(['/bin/fallback.wasm'], { cwd: '/work' });
+    assert.deepEqual([r.stdout, r.code], [`${W.NOTCAPABLE}\n`, 0], r.stderr);
+    assert.equal((await t.exec(['/bin/cat', '/tree/a'])).stdout, 'keep');
   });
 
   it('proc_exit or a trap in any thread ends the process; so does a signal while they wait', async () => {

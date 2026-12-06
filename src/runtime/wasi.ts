@@ -20,7 +20,9 @@
 //         takes the last of the preopens that match as well as any other. It
 //         knows no current directory: it gives "/etc/x" and "etc/x" alike as
 //         "etc/x" from here, so a path from here leads into the current
-//         directory or, for what is not there, from the root (either()).
+//         directory or, for what is not there, from the root (either()); but
+//         only to look: a call that changes the file system stays in the
+//         current directory, and what is opened from the root is read-only.
 //  * A path leads where it would lead openat(): an absolute one from the root
 //    whatever the descriptor, ".." out of a directory, symbolic links
 //    anywhere. There is nothing to keep the program inside: the whole box is
@@ -35,7 +37,7 @@ import { hostNow, type SyscallClient } from '../shared/channel.ts';
 import { decodeOsBytes, encodeOsBytes, type KValue } from '../shared/codec.ts';
 import { E } from '../shared/errno.ts';
 import { K, type KStat } from '../shared/kcalls.ts';
-import { RIGHTS_ALL, W, WasiState, createWasi, werr, type WasiFdstat, type WasiTable } from '../shared/wasi.ts';
+import { RIGHTS_ALL, RIGHTS_CHANGE, W, WasiState, createWasi, werr, type Place, type WasiFdstat, type WasiTable } from '../shared/wasi.ts';
 import { VAL_I32, VAL_I64, WASI_FDS } from '../wasm/module.ts';
 
 /** What the personality needs of the process runtime. */
@@ -137,17 +139,12 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
 
   const exists = (dir: number, path: string): boolean => typeof call(K.fstatat, dir, path, A.AT_SYMLINK_NOFOLLOW) !== 'number';
   /**
-   * Where a path wasi-libc gives leads: into the current directory if it is
-   * there, else from the root if it is there; one that is nowhere yet (a file
-   * to make) goes where its directory is, the current directory first.
+   * Where a path wasi-libc gives leads, for a call that only looks: into the current directory if it is there, else
+   * from the root if it is there. What it opens from the root may change nothing (add()).
    */
-  const either = (path: string): [number, string] => {
-    const here: [number, string] = [LIBC, path];
-    if (path === '.' || path.startsWith('./') || path === '..' || path.startsWith('../') || exists(LIBC, path)) return here;
-    const there: [number, string] = [A.AT_FDCWD, `/${path}`];
-    if (exists(...there)) return there;
-    const cut = path.replace(/\/+$/, '').lastIndexOf('/');
-    return cut > 0 && !exists(LIBC, path.slice(0, cut)) && exists(A.AT_FDCWD, `/${path.slice(0, cut)}`) ? there : here;
+  const either = (path: string): Place => {
+    if (path === '.' || path.startsWith('./') || path === '..' || path.startsWith('../') || exists(LIBC, path)) return [LIBC, path];
+    return exists(A.AT_FDCWD, `/${path}`) ? [A.AT_FDCWD, `/${path}`, true] : [LIBC, path];
   };
 
   const fdstat = (id: number): WasiFdstat | number => {
@@ -176,10 +173,16 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
       return take(id, RIGHTS_ALL & ~Number(base), RIGHTS_ALL & ~Number(inheriting)) ? W.SUCCESS : W.NOTSUP;
     },
     preopen: (id) => PREOPENS[preopenOf(id) - 1] ?? null,
-    resolve: (id, path) => (path.startsWith('/') ? [A.AT_FDCWD, path] : id === LIBC && cwd !== '/' && preopenOf(LIBC) ? either(path) : [id, path]),
+    resolve: (id, path, _lookup, change) =>
+      path.startsWith('/') ? [A.AT_FDCWD, path] : id === LIBC && !change && cwd !== '/' && preopenOf(LIBC) ? either(path) : [id, path],
     target: () => W.SUCCESS,
     dir: (id) => [id, '.'],
-    add: (fd) => (take(fd, 0, 0), fd),
+    // What is opened from a directory has none of the rights the directory may not hand on; what fell back to the
+    // root, none to change anything (nor what is opened from it).
+    add: (fd, opened) => {
+      const off = (opened ? taken(opened.dir)[1] : 0) | (opened?.fallback ? RIGHTS_CHANGE : 0);
+      return take(fd, off, off) ? fd : -W.MFILE;
+    },
     closed: (id) => {
       setPreopen(id, 0);
       take(id, 0, 0);
