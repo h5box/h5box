@@ -506,7 +506,8 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       case A.TCSETS2:
       case A.TCSETSW2:
       case A.TCSETSF2:
-        return n(K.ioctl, fd, req, { ...S.readTermios(mem, argp), ospeed: mem.u32(argp + S.TERMIOS2_OSPEED) } as unknown as KValue);
+        // struct termios2: c_ospeed at 40 (S.writeTermios).
+        return n(K.ioctl, fd, req, { ...S.readTermios(mem, argp), ospeed: mem.u32(argp + 40) } as unknown as KValue);
       case A.TIOCGICOUNT: {
         // struct serial_icounter_struct is ints all through: the kernel gives them in its order.
         const r = call(K.ioctl, fd, req, null);

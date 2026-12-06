@@ -68,12 +68,11 @@ const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 const reason = (err: unknown): string => (err instanceof Error ? `${err.name}: ${err.message}` : String(err));
 const hex4 = (n: number): string => n.toString(16).padStart(4, '0');
 
-export function install(kit: SerialKit, host: SerialHost): SerialDriver {
-  const { k, E, KError, sleepOn } = kit;
+export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit, host: SerialHost): SerialDriver {
   const log = (text: string, level = 6): void => k.klog.log(level, text);
 
   /** The terminal of a line: named as its device, and telling the line when its input was taken. */
-  class LineTty extends kit.Tty {
+  class LineTty extends Tty {
     line!: Line;
 
     get name(): string {
@@ -105,7 +104,7 @@ export function install(kit: SerialKit, host: SerialHost): SerialDriver {
     }
   }
 
-  class LineFile extends kit.TtyFile {
+  class LineFile extends TtyFile {
     declare readonly tty: LineTty;
 
     ioctl(task: Task | null, request: number, arg: KValue): KValue | Promise<KValue> {
@@ -742,7 +741,7 @@ export function install(kit: SerialKit, host: SerialHost): SerialDriver {
     try {
       k.mkdirp('/sys');
       if (!k.vfs.listMounts().some((m) => m.path === '/sys')) {
-        const sb = new kit.MemFs(k, 'sysfs');
+        const sb = new MemFs(k, 'sysfs');
         k.vfs.mount('/sys', sb);
         sys = sb.root as MemDir;
       }

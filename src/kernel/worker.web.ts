@@ -222,7 +222,7 @@ function boot(msg: BootMessage): void {
     platform.loadPng = lazy('display.png.js', 'h5boxPng');
     // The serial ports' driver (docs/serial.md), when the box's are first asked for; navigator.serial is read only then.
     platform.loadSerial = lazy('serial.js', 'h5boxSerial');
-    platform.serial = () => (self.navigator as { serial?: SerialHost }).serial;
+    platform.serial = () => (navigator as unknown as { serial?: SerialHost }).serial;
     // GPU workers come from the document that started this worker (a nested worker has no requestAnimationFrame in Chromium).
     platform.requestGpu = (port) => self.postMessage({ type: 'gpu', port } satisfies FromKernelWorker, [port]);
     // --- sound (begin) ---

@@ -45,7 +45,8 @@ type WebSerial = { requestPort(options?: SerialRequestOptions): Promise<{ getInf
 /** box.serial over `link`. The box's word of its ports comes as ServiceEvent 'serial'. */
 export function boxSerial(link: KernelLink): BoxSerial {
   const listeners = new Set<(ports: SerialPortInfo[]) => void>();
-  const web = (): WebSerial | undefined => (globalThis.navigator as { serial?: WebSerial } | undefined)?.serial;
+  // Node.js has a navigator too (22 and on), without serial.
+  const web = (): WebSerial | undefined => (navigator as unknown as { serial?: WebSerial }).serial;
   const call = <T>(op: string, arg?: unknown): Promise<T> => link.call<T>('serial', op, arg);
   link.onEvent((event) => event.type === 'serial' && listeners.forEach((l) => l(event.ports)));
   return {

@@ -96,9 +96,9 @@ export type FrameReply =
    */
   | { type: 'done'; id: number; error?: string; errno?: number; csp?: string; worker?: true; capture?: true }
   /** The frame's service worker adds `csp` (null: none) instead of what box `box` asked for: a later call on its origin gave it. */
+  | { type: 'replaced'; box: string; csp: string | null }
   /** What the port the user chose says of itself (SerialPort.getInfo()), or the chooser's error, its name first (NotFoundError: none chosen). */
   | { type: 'serial'; id: number; port?: unknown; error?: string; errno?: number }
-  | { type: 'replaced'; box: string; csp: string | null }
   /** The kernel worker reported an error (as a Worker's "error" event does). */
   | { type: 'failed'; message: string }
   | { type: 'pong' }

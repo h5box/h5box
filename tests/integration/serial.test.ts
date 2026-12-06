@@ -11,6 +11,7 @@ import { bootH5Box, createKernel, type Kernel } from '../../src/node/index.ts';
 import type { File } from '../../src/kernel/fs/file.ts';
 import { KernelService, type ServiceEvent } from '../../src/kernel/service.ts';
 import type { SerialPortInfo } from '../../src/serial/port.ts';
+import { serialAtBoot } from '../../src/kernel/serial.ts';
 import * as A from '../../src/shared/abi.ts';
 import { E } from '../../src/shared/errno.ts';
 import { createFakeSerial, type FakePort, type FakePortOptions, type FakeSerial } from './fake-serial.mjs';
@@ -191,6 +192,29 @@ describe('serial ports: the device', () => {
       } finally {
         again.stop();
       }
+    } finally {
+      r.stop();
+    }
+  });
+
+  it('loads the driver again when it did not load (serial.js not fetched), at a call or at boot', async () => {
+    const r = rig();
+    try {
+      r.fake.grant(CH340);
+      const platform = r.kernel.platform;
+      const load = platform.loadSerial!;
+      let loads = 0;
+      platform.loadSerial = () => (++loads <= 2 ? Promise.reject(new Error('NetworkError: serial.js')) : load());
+      await assert.rejects(r.ports(), /NetworkError/);
+      assert.equal(r.kernel.serial, undefined, 'a load that failed is not kept');
+      // At boot the failure goes nowhere (an unhandled rejection would fail this file); the next call loads it.
+      serialAtBoot(r.kernel);
+      await until(() => loads === 2, 'the boot\'s try');
+      await sleep(20);
+      assert.equal(r.kernel.serial, undefined);
+      assert.deepEqual(await r.ports(), [{ path: '/dev/ttyUSB0', ...CH340, open: false }]);
+      assert.equal(loads, 3);
+      assert.ok(r.exists('/dev/ttyUSB0'));
     } finally {
       r.stop();
     }

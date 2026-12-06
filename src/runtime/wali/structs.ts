@@ -168,9 +168,6 @@ export function readTermios(mem: Mem, ptr: number): TermiosValue {
   };
 }
 
-/** struct termios2: struct termios (36 bytes), then c_ispeed and c_ospeed. */
-export const TERMIOS2_OSPEED = 40;
-
 export function writeTermios(mem: Mem, ptr: number, t: TermiosValue): void {
   mem.setU32(ptr, t.iflag);
   mem.setU32(ptr + 4, t.oflag);
@@ -178,10 +175,10 @@ export function writeTermios(mem: Mem, ptr: number, t: TermiosValue): void {
   mem.setU32(ptr + 12, t.lflag);
   mem.setU8(ptr + 16, t.line);
   mem.u8.set(t.cc.subarray(0, A.NCCS_KERNEL), ptr + 17);
-  // A struct termios2 (TCGETS2): a serial line has one speed both ways.
+  // A struct termios2 (TCGETS2): struct termios (36 bytes), then c_ispeed and c_ospeed; a serial line has one speed both ways.
   if (t.ospeed !== undefined) {
     mem.setU32(ptr + 36, t.ospeed);
-    mem.setU32(ptr + TERMIOS2_OSPEED, t.ospeed);
+    mem.setU32(ptr + 40, t.ospeed);
   }
 }
 
