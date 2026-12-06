@@ -23,10 +23,10 @@ index cd892df..8c3db2a 100644
              static LANES: OnceLock<usize> = OnceLock::new();
              *LANES.get_or_init(|| thread::available_parallelism().map_or(4, |n| n.get().saturating_sub(1).clamp(2, 8)))
 diff --git a/src/services.rs b/src/services.rs
-index 8803442..75bac0d 100644
+index 8803442..12f1921 100644
 --- a/src/services.rs
 +++ b/src/services.rs
-@@ -103,15 +103,115 @@ pub trait Jobs: Send + Sync {
+@@ -103,15 +103,249 @@ pub trait Jobs: Send + Sync {
      fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>);
  }
  
@@ -35,10 +35,12 @@ index 8803442..75bac0d 100644
  #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
  pub struct ThreadJobs;
  
-+#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++#[cfg(any(test, all(target_arch = "wasm32", target_os = "linux")))]
 +mod wali_pool {
 +    use std::collections::VecDeque;
-+    use std::sync::{Arc, Condvar, Mutex, OnceLock};
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    use std::sync::OnceLock;
++    use std::sync::{Arc, Condvar, Mutex};
 +    use std::time::Duration;
 +
 +    type Job = Box<dyn FnOnce() + Send>;
@@ -57,60 +59,96 @@ index 8803442..75bac0d 100644
 +        ready: Condvar,
 +    }
 +
++    struct WorkerGuard<'a> {
++        pool: &'a Pool,
++        counted: bool,
++    }
++
++    impl Drop for WorkerGuard<'_> {
++        fn drop(&mut self) {
++            if self.counted {
++                let mut state = self.pool.state.lock().unwrap_or_else(|e| e.into_inner());
++                state.threads = state.threads.saturating_sub(1);
++            }
++        }
++    }
++
 +    impl Pool {
-+        fn get() -> &'static Arc<Self> {
-+            static POOL: OnceLock<Arc<Pool>> = OnceLock::new();
-+            POOL.get_or_init(|| {
-+                Arc::new(Pool {
-+                    state: Mutex::new(State { queue: VecDeque::new(), idle: 0, threads: 0 }),
-+                    ready: Condvar::new(),
-+                })
++        fn new() -> Arc<Self> {
++            Arc::new(Pool {
++                state: Mutex::new(State { queue: VecDeque::new(), idle: 0, threads: 0 }),
++                ready: Condvar::new(),
 +            })
 +        }
 +
-+        fn submit(name: &str, job: Job) {
-+            let pool = Self::get();
-+            let need_thread = {
-+                let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-+                state.queue.push_back(job);
-+                if state.idle >= state.queue.len() {
-+                    false
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        fn get() -> &'static Arc<Self> {
++            static POOL: OnceLock<Arc<Pool>> = OnceLock::new();
++            POOL.get_or_init(Self::new)
++        }
++
++        fn submit_with<S>(self: &Arc<Self>, name: &str, job: Job, spawn_thread: S)
++        where
++            S: FnOnce(&str, Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
++        {
++            let direct_job = {
++                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
++                if state.idle > state.queue.len() {
++                    state.queue.push_back(job);
++                    None
 +                } else {
 +                    state.threads += 1;
-+                    true
++                    Some(job)
 +                }
 +            };
-+            if need_thread {
-+                let worker_pool = Arc::clone(pool);
-+                if std::thread::Builder::new().name(name.to_owned()).spawn(move || worker_pool.run()).is_err() {
-+                    let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
++            if let Some(job) = direct_job {
++                let worker_pool = Arc::clone(self);
++                // Move `job` directly into the spawned thread closure so a failed spawn drops `job`
++                // immediately (matching upstream `ThreadJobs`), releasing `JobQueue`'s `LaneGuard`
++                // rather than stranding `job` in `queue`.
++                let entry: Box<dyn FnOnce() + Send> = Box::new(move || worker_pool.run(Some(job)));
++                if spawn_thread(name, entry).is_err() {
++                    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
 +                    state.threads = state.threads.saturating_sub(1);
 +                }
 +            } else {
-+                pool.ready.notify_one();
++                self.ready.notify_one();
 +            }
 +        }
 +
-+        fn run(self: Arc<Self>) {
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        fn submit(name: &str, job: Job) {
++            Self::get().submit_with(name, job, |n, f| {
++                std::thread::Builder::new().name(n.to_owned()).spawn(f).map(|_| ())
++            });
++        }
++
++        fn run(self: Arc<Self>, mut first: Option<Job>) {
++            let mut guard = WorkerGuard { pool: &self, counted: true };
 +            loop {
-+                let job = {
-+                    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-+                    loop {
-+                        if let Some(job) = state.queue.pop_front() {
-+                            break Some(job);
-+                        }
-+                        state.idle += 1;
-+                        if state.threads > KEEP_WARM {
-+                            let (next, waited) = self.ready.wait_timeout(state, IDLE_TIMEOUT).unwrap_or_else(|e| e.into_inner());
-+                            state = next;
-+                            state.idle = state.idle.saturating_sub(1);
-+                            if waited.timed_out() && state.queue.is_empty() && state.threads > KEEP_WARM {
-+                                state.threads = state.threads.saturating_sub(1);
-+                                break None;
++                let job = match first.take() {
++                    Some(job) => Some(job),
++                    None => {
++                        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
++                        loop {
++                            if let Some(job) = state.queue.pop_front() {
++                                break Some(job);
 +                            }
-+                        } else {
-+                            state = self.ready.wait(state).unwrap_or_else(|e| e.into_inner());
-+                            state.idle = state.idle.saturating_sub(1);
++                            state.idle += 1;
++                            if state.threads > KEEP_WARM {
++                                let (next, waited) =
++                                    self.ready.wait_timeout(state, IDLE_TIMEOUT).unwrap_or_else(|e| e.into_inner());
++                                state = next;
++                                state.idle = state.idle.saturating_sub(1);
++                                if waited.timed_out() && state.queue.is_empty() && state.threads > KEEP_WARM {
++                                    state.threads = state.threads.saturating_sub(1);
++                                    guard.counted = false;
++                                    break None;
++                                }
++                            } else {
++                                state = self.ready.wait(state).unwrap_or_else(|e| e.into_inner());
++                                state.idle = state.idle.saturating_sub(1);
++                            }
 +                        }
 +                    }
 +                };
@@ -122,8 +160,104 @@ index 8803442..75bac0d 100644
 +        }
 +    }
 +
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
 +    pub(super) fn spawn(name: &str, job: Job) {
 +        Pool::submit(name, job);
++    }
++
++    #[cfg(test)]
++    mod tests {
++        use super::*;
++        use crate::queue::{JobQueue, Priority, QueueOptions};
++        use crate::services::{Jobs, Wake};
++        use std::sync::atomic::{AtomicBool, Ordering};
++        use std::time::Instant;
++
++        struct DropFlag(Arc<AtomicBool>);
++        impl Drop for DropFlag {
++            fn drop(&mut self) {
++                self.0.store(true, Ordering::SeqCst);
++            }
++        }
++
++        struct TestPoolJobs {
++            pool: Arc<Pool>,
++            allow_spawn: AtomicBool,
++        }
++
++        impl Jobs for TestPoolJobs {
++            fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>) {
++                let ok = self.allow_spawn.load(Ordering::SeqCst);
++                self.pool.submit_with(name, job, |n, f| {
++                    if !ok {
++                        return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "spawn refused"));
++                    }
++                    std::thread::Builder::new().name(n.to_owned()).spawn(f).map(|_| ())
++                });
++            }
++        }
++
++        #[test]
++        fn failed_spawn_drops_job_immediately_and_does_not_stall_finish() {
++            let pool = Pool::new();
++            let dropped = Arc::new(AtomicBool::new(false));
++            let flag = DropFlag(Arc::clone(&dropped));
++            pool.submit_with(
++                "fail",
++                Box::new(move || {
++                    let _keep = flag;
++                }),
++                |_, _| Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "spawn refused")),
++            );
++            assert!(dropped.load(Ordering::SeqCst), "failed spawn must drop the job immediately");
++            {
++                let state = pool.state.lock().unwrap();
++                assert!(state.queue.is_empty(), "failed spawn must not strand the job in queue");
++                assert_eq!(state.threads, 0, "failed spawn must restore thread count");
++            }
++
++            // Plugged into JobQueue: when spawning a lane fails, LaneGuard is dropped immediately
++            // so finish(5s) runs the waiting job inline right away instead of stalling 5 s.
++            let jobs = Arc::new(TestPoolJobs { pool: Pool::new(), allow_spawn: AtomicBool::new(false) });
++            let queue = JobQueue::new(
++                jobs,
++                Wake::none(),
++                QueueOptions { name: "test-fail", lanes: 1, ..Default::default() },
++            );
++            queue.submit(1u32, Priority(1), |_| 42u32);
++            let t0 = Instant::now();
++            assert!(queue.finish(Duration::from_secs(5)), "finish must complete inline when spawn failed");
++            assert!(t0.elapsed() < Duration::from_millis(500), "finish must not stall on a failed spawn");
++            let done = queue.try_recv().expect("job result available");
++            assert_eq!(done.result, 42);
++        }
++
++        #[test]
++        fn idle_worker_is_reused_across_jobs() {
++            let jobs = Arc::new(TestPoolJobs { pool: Pool::new(), allow_spawn: AtomicBool::new(true) });
++            let queue = JobQueue::new(
++                Arc::clone(&jobs) as Arc<dyn Jobs>,
++                Wake::none(),
++                QueueOptions { name: "test-reuse", lanes: 1, ..Default::default() },
++            );
++            queue.submit(1u32, Priority(1), |_| std::thread::current().id());
++            assert!(queue.finish(Duration::from_secs(2)));
++            let tid1 = queue.try_recv().expect("first job result").result;
++
++            // Wait briefly for the worker to park in idle state before submitting the second job.
++            for _ in 0..100 {
++                if jobs.pool.state.lock().unwrap().idle >= 1 {
++                    break;
++                }
++                std::thread::sleep(Duration::from_millis(2));
++            }
++            queue.submit(2u32, Priority(1), |_| std::thread::current().id());
++            assert!(queue.finish(Duration::from_secs(2)));
++            let tid2 = queue.try_recv().expect("second job result").result;
++
++            assert_eq!(tid1, tid2, "warm worker thread should be reused");
++            assert_eq!(jobs.pool.state.lock().unwrap().threads, 1);
++        }
 +    }
 +}
 +

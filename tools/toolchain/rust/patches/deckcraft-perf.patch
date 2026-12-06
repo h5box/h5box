@@ -18,38 +18,6 @@ index 5a6cab2..c5fbcf3 100644
  [patch.crates-io]
  # BEGIN port-kit framework overrides
  krilla = { git = "https://github.com/storytold/craft-libs", rev = "82ae5969349f2f70175011e01983eea32e4ae905", version = "=0.8.2" }
-diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
-index 2b0e1b6..343a672 100644
---- a/crates/ui-egui/src/app.rs
-+++ b/crates/ui-egui/src/app.rs
-@@ -157,6 +157,9 @@ impl SlideApp {
-             palette_state: Default::default(),
-             guide_selection: Default::default(),
-             catalog,
-+            command_states: Tracked::new(craft::ui::runtime::commands::CommandStates::new()),
-+            command_states_key: None,
-+            thumbs_drag_doc: None,
-             injected_target: None,
-             twist_frame: None,
-             clock: Default::default(),
-@@ -356,10 +359,15 @@ impl SlideApp {
-             for fired in &output.fired {
-                 self.fire(ctx, fired);
-             }
--            let states = Tracked::new(catalog::command_states(self));
-+            let key = catalog::command_states_key(self);
-+            if self.command_states_key != Some(key) {
-+                let next = catalog::command_states(self);
-+                *self.command_states = next;
-+                self.command_states_key = Some(key);
-+            }
-             let commands = CommandInput::new()
-                 .catalog(self.catalog.clone())
--                .states(&states)
-+                .states(&self.command_states)
-                 .gate(CommandGate::new(self.session.active().is_some(), |has_doc, command| {
-                     *has_doc
-                         || *command == craft::ui::runtime::commands::CommandRef::from(craft::menu::ribbon::BackstageCommands::Back)
 diff --git a/crates/ui-egui/src/app/catalog.rs b/crates/ui-egui/src/app/catalog.rs
 index d668875..58507b6 100644
 --- a/crates/ui-egui/src/app/catalog.rs
@@ -132,6 +100,51 @@ index d668875..58507b6 100644
  /// Publishes enabled states and the ribbon command states.
  pub(crate) fn command_states(app: &mut SlideApp) -> CommandStates {
      let mut states = CommandStates::new();
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index 2b0e1b6..70af3a2 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -157,6 +157,9 @@ impl SlideApp {
+             palette_state: Default::default(),
+             guide_selection: Default::default(),
+             catalog,
++            command_states: Tracked::new(craft::ui::runtime::commands::CommandStates::new()),
++            command_states_key: None,
++            thumbs_drag_doc: None,
+             injected_target: None,
+             twist_frame: None,
+             clock: Default::default(),
+@@ -356,10 +359,15 @@ impl SlideApp {
+             for fired in &output.fired {
+                 self.fire(ctx, fired);
+             }
+-            let states = Tracked::new(catalog::command_states(self));
++            let key = catalog::command_states_key(self);
++            if self.command_states_key != Some(key) {
++                let next = catalog::command_states(self);
++                *self.command_states = next;
++                self.command_states_key = Some(key);
++            }
+             let commands = CommandInput::new()
+                 .catalog(self.catalog.clone())
+-                .states(&states)
++                .states(&self.command_states)
+                 .gate(CommandGate::new(self.session.active().is_some(), |has_doc, command| {
+                     *has_doc
+                         || *command == craft::ui::runtime::commands::CommandRef::from(craft::menu::ribbon::BackstageCommands::Back)
+@@ -474,6 +482,12 @@ impl SlideApp {
+                 app.shell_body_end(ui);
+             })
+             .show(ui, self);
++        if !self.session.tool.dragging()
++            && let Some((uid, saved)) = self.thumbs_drag_doc.take()
++            && self.session.active().is_some_and(|s| s.uid == uid && !std::sync::Arc::ptr_eq(&saved, &s.doc))
++        {
++            ctx.request_repaint();
++        }
+         self.perf.frame_ms = craft::platform::clock::monotonic_ms() - started;
+         self.issue_captures(ui);
+     }
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
 index faacfa3..2ff1ca9 100644
 --- a/crates/ui-egui/src/lib.rs
@@ -193,29 +206,8 @@ index 549428b..be3921f 100644
      let aspect = ThumbAspect::from_ratio((doc.slide_size.width / doc.slide_size.height) as f32);
      let mut rows = Vec::new();
      for (mi, master) in doc.masters.iter().enumerate() {
-diff --git a/crates/ui-egui/src/show.rs b/crates/ui-egui/src/show.rs
-index f91eb34..5e15655 100644
---- a/crates/ui-egui/src/show.rs
-+++ b/crates/ui-egui/src/show.rs
-@@ -78,6 +78,8 @@ pub struct Show {
-     goto: String,
-     goto_at: f64,
-     started: bool,
-+    /// The cumulative frame when the show first ran visibly, so a fullscreen request flushes before rendering.
-+    first_frame: Option<u64>,
-     show_start: f64,
-     /// Elapsed time in presenter view. Pausing it does not pause the show.
-     timer: PresenterTimer,
-@@ -236,6 +238,7 @@ impl Show {
-             goto: String::new(),
-             goto_at: 0.0,
-             started: false,
-+            first_frame: None,
-             show_start: 0.0,
-             timer: PresenterTimer::start(0.0),
-             notes_px: NOTES_DEFAULT,
 diff --git a/crates/ui-egui/src/show/frames.rs b/crates/ui-egui/src/show/frames.rs
-index 8084a68..353e2ca 100644
+index 8084a68..bb9c2aa 100644
 --- a/crates/ui-egui/src/show/frames.rs
 +++ b/crates/ui-egui/src/show/frames.rs
 @@ -120,6 +120,8 @@ pub(crate) struct ShowFrames {
@@ -264,7 +256,7 @@ index 8084a68..353e2ca 100644
          show.frames.run_inline(1);
      }
 -    show.frames.receive(ctx, doc);
-+    let retain_source = cfg!(test) || show.presenter;
++    let retain_source = show.presenter;
 +    show.frames.receive(ctx, doc, retain_source);
      show.frames.receive_backdrops(ctx, doc);
      let store = show.frames.store(ctx);
@@ -296,6 +288,15 @@ index 8084a68..353e2ca 100644
      });
      show.frames.current = Some((frame_key, texture));
      show.frames.shown = Some(slide);
+@@ -458,7 +470,7 @@ pub(crate) fn prepare(
+         Some(overlay)
+     };
+     let mut prepared = PaintFrame { key: key.clone(), hidden, overlay, morph: None, old: None, parts: [None, None, None, None], layers: vec![] };
+-    prepare_transition(show, doc, ctx, now, &tl, &store, &mut prepared);
++    prepare_transition(show, doc, ctx, now, &tl, &store, &mut prepared, retain_source);
+     show.frames.prepared = Some(prepared);
+     if !animating && !tl.is_empty() {
+         show.frames.prefetch_backdrop(ctx, doc, back_key);
 @@ -471,13 +483,38 @@ pub(crate) fn prepare(
          if let Some(wanted) = wanted {
              let frame = FrameKey::Frame(wanted.clone());
@@ -342,15 +343,106 @@ index 8084a68..353e2ca 100644
              }
          }
      }
-@@ -561,7 +598,7 @@ fn prepare_transition(
+@@ -492,6 +529,7 @@ fn prepare_transition(
+     tl: &super::Timeline,
+     store: &TextureStore<FrameKey>,
+     frame: &mut PaintFrame,
++    retain_source: bool,
+ ) {
+     let Some(tr) = &mut show.trans else { return };
+     let p = tr.progress(now);
+@@ -561,7 +599,11 @@ fn prepare_transition(
              let key = FrameKey::Frame(key);
              if store.state(ctx, &key, key.revision()).shown().is_none() {
                  let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None);
 -                put_frame(store, ctx, key.clone(), doc.clone(), image);
-+                put_picture(store, ctx, key.clone(), doc, image);
++                if retain_source {
++                    put_frame(store, ctx, key.clone(), doc.clone(), image);
++                } else {
++                    put_picture(store, ctx, key.clone(), doc, image);
++                }
              }
              frame.old = Some(key);
          }
+diff --git a/crates/ui-egui/src/show/tests.rs b/crates/ui-egui/src/show/tests.rs
+index e60412f..455392b 100644
+--- a/crates/ui-egui/src/show/tests.rs
++++ b/crates/ui-egui/src/show/tests.rs
+@@ -486,6 +486,7 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
+     let h = harness(s, Services::default());
+     let ctx = &h.ctx;
+     let mut show = Show::new(&doc, 0, false, false);
++    show.presenter = true;
+     initialize_inline_frames(&mut show, ctx, &h.state().host);
+     let media = crate::media::MediaHost::default();
+     let room = vec2(size.0 as f32, size.1 as f32) / ctx.pixels_per_point();
+@@ -502,6 +503,66 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
+     assert_eq!(got.pixels, want.pixels);
+ }
+ 
++#[test]
++fn non_presenter_show_skips_cpu_source_retention_and_respects_retain_source_on_transitions() {
++    let mut s = deckcraft_engine::Session::with_new();
++    s.execute("slide.new", &json!({"title": "Second"})).unwrap();
++    s.execute("transition.set", &json!({"kind": "fade", "index": 1})).unwrap();
++    let doc = s.active().unwrap().doc.clone();
++    let size = (96, 54);
++    let h = harness(s, Services::default());
++    let ctx = &h.ctx;
++    let media = crate::media::MediaHost::default();
++    let room = vec2(size.0 as f32, size.1 as f32) / ctx.pixels_per_point();
++
++    // Non-presenter path: current frame, prefetched frame, and transition's old frame all upload to GPU
++    // without retaining the CPU ColorImage FrameSource.
++    let mut show = Show::new(&doc, 0, false, false);
++    assert!(!show.presenter);
++    initialize_inline_frames(&mut show, ctx, &h.state().host);
++    let _ = prepare(&mut show, &doc, &media, ctx, 0.0, &[], room);
++    assert_eq!(show.frames.shown_slide(), Some(0));
++    assert!(show.frames.current_texture().is_some(), "slide 0 texture uploaded");
++    assert!(show.frames.current_source(ctx).is_none(), "non-presenter skips CPU FrameSource");
++
++    show.frames.run_inline(16);
++    let enter = show.state.goto(&doc, 1);
++    assert!(show.apply(enter, &doc, 1.0));
++    let _ = prepare(&mut show, &doc, &media, ctx, 1.1, &[], room);
++    assert_eq!(show.frames.shown_slide(), Some(1));
++    assert!(show.frames.current_texture().is_some(), "prefetched slide 1 texture shown");
++    assert!(show.frames.current_source(ctx).is_none(), "prefetched non-presenter skips CPU FrameSource");
++
++    // Returning to slide 0 during/after transition also finds the texture without CPU FrameSource.
++    let back = show.state.goto(&doc, 0);
++    assert!(show.apply(back, &doc, 2.0));
++    let _ = prepare(&mut show, &doc, &media, ctx, 2.0, &[], room);
++    assert!(show.frames.current_texture().is_some(), "slide 0 texture retained");
++    assert!(show.frames.current_source(ctx).is_none(), "transition old frame did not retain CPU FrameSource");
++
++    // Presenter path: prepare_transition must retain CPU FrameSource for `from` so navigating back
++    // still supplies current_source() for the presenter preview.
++    let mut s2 = deckcraft_engine::Session::with_new();
++    s2.execute("slide.new", &json!({"title": "Second"})).unwrap();
++    s2.execute("transition.set", &json!({"kind": "fade", "index": 1})).unwrap();
++    let doc2 = s2.active().unwrap().doc.clone();
++    let h2 = harness(s2, Services::default());
++    let ctx2 = &h2.ctx;
++    let room2 = vec2(size.0 as f32, size.1 as f32) / ctx2.pixels_per_point();
++    let mut pshow = Show::new(&doc2, 0, false, false);
++    pshow.presenter = true;
++    initialize_inline_frames(&mut pshow, ctx2, &h2.state().host);
++    // Jump directly to slide 1 BEFORE rendering slide 0 so prepare_transition renders `from = 0`.
++    let enter2 = pshow.state.goto(&doc2, 1);
++    assert!(pshow.apply(enter2, &doc2, 0.0));
++    let _ = prepare(&mut pshow, &doc2, &media, ctx2, 0.1, &[], room2);
++    assert!(pshow.frames.current_source(ctx2).is_some(), "presenter slide 1 retains FrameSource");
++    let back2 = pshow.state.goto(&doc2, 0);
++    assert!(pshow.apply(back2, &doc2, 1.0));
++    let _ = prepare(&mut pshow, &doc2, &media, ctx2, 1.0, &[], room2);
++    assert!(pshow.frames.current_source(ctx2).is_some(), "presenter transition old frame retains FrameSource");
++}
++
+ fn initialize_inline_frames(show: &mut Show, ctx: &egui::Context, host: &craft::host::Host) {
+     use craft::host::queue::QueueOptions;
+ 
 diff --git a/crates/ui-egui/src/show/tool.rs b/crates/ui-egui/src/show/tool.rs
 index b7d8e85..b36d28b 100644
 --- a/crates/ui-egui/src/show/tool.rs
@@ -399,6 +491,27 @@ index dd7b603..972fa2c 100644
                      space.set_view(show.view);
                      if show.ended {
                          // The end screen is the black letterbox with its notice; the bar stays over it.
+diff --git a/crates/ui-egui/src/show.rs b/crates/ui-egui/src/show.rs
+index f91eb34..5e15655 100644
+--- a/crates/ui-egui/src/show.rs
++++ b/crates/ui-egui/src/show.rs
+@@ -78,6 +78,8 @@ pub struct Show {
+     goto: String,
+     goto_at: f64,
+     started: bool,
++    /// The cumulative frame when the show first ran visibly, so a fullscreen request flushes before rendering.
++    first_frame: Option<u64>,
+     show_start: f64,
+     /// Elapsed time in presenter view. Pausing it does not pause the show.
+     timer: PresenterTimer,
+@@ -236,6 +238,7 @@ impl Show {
+             goto: String::new(),
+             goto_at: 0.0,
+             started: false,
++            first_frame: None,
+             show_start: 0.0,
+             timer: PresenterTimer::start(0.0),
+             notes_px: NOTES_DEFAULT,
 diff --git a/crates/ui-egui/src/textures.rs b/crates/ui-egui/src/textures.rs
 index 146c046..ee3ba5a 100644
 --- a/crates/ui-egui/src/textures.rs
