@@ -119,6 +119,44 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
       return this.tty.line.ioctl(task, request >>> 0, arg);
     }
 
+    /**
+     * As Linux's line discipline writes to a USB serial driver: what fits in what it queues (OUT_LIMIT) goes now, the
+     * rest as the port takes it; O_NONBLOCK, a signal or a hangup ends the write with the count written, if any.
+     * The kernel's own (no task) goes at once, as to any terminal.
+     */
+    write(task: Task | null, data: Uint8Array): number | Promise<number> {
+      const n = task ? this.room(data, 0) : data.byteLength;
+      return n === data.byteLength ? super.write(task, data) : this.writeOn(task!, data.slice(), n);
+    }
+
+    /** Each piece through the terminal's write, even an empty one: it fails once hung up, and stops a background writer (TOSTOP). */
+    private async writeOn(task: Task, data: Uint8Array, n: number): Promise<number> {
+      let done = 0;
+      try {
+        for (;;) {
+          done += await super.write(task, data.subarray(done, done + n));
+          if (done === data.byteLength) return done;
+          if (this.nonblock) throw new KError(E.AGAIN);
+          await sleepOn(task, this.tty.writeWait);
+          n = this.room(data, done);
+        }
+      } catch (err) {
+        if (done) return done;
+        throw err;
+      }
+    }
+
+    /** How much of `data` from `at` the line takes now: its output (with OPOST and ONLCR a newline is two) in the room left. */
+    private room(data: Uint8Array, at: number): number {
+      const line = this.tty.line;
+      if (line.outputFull()) return 0;
+      const { oflag } = this.tty.termios;
+      const nl = oflag & A.OPOST && oflag & A.ONLCR ? 2 : 1;
+      let i = at;
+      for (let left = OUT_LIMIT - line.unsent(); i < data.length && (left -= data[i] === 10 ? nl : 1) >= 0; ) i++;
+      return i - at;
+    }
+
     /** Writable as Linux's line discipline says it of a terminal: with fewer than WAKEUP_CHARS characters still to send. */
     poll(): number {
       const mask = super.poll();

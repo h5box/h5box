@@ -1737,6 +1737,45 @@ os.close(fd)
     }
   });
 
+  it('a write takes what the line queues: O_NONBLOCK says how much, a signal ends a blocking one with the count written', async () => {
+    // 1000 bytes a second: what the line hands the port (4 KiB at once) stays in it for 4 s.
+    const { tk, sh } = await boxed({ ...CH340, loopback: false, rate: 1000 });
+    try {
+      const r = await sh(
+        py(`
+import errno, fcntl, os, signal, struct, termios, time
+def outq():
+    return struct.unpack('I', fcntl.ioctl(fd, termios.TIOCOUTQ, struct.pack('I', 0)))[0]
+fd = os.open('/dev/ttyUSB0', os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+a = termios.tcgetattr(fd)
+a[1] = termios.OPOST | termios.ONLCR
+termios.tcsetattr(fd, termios.TCSANOW, a)
+print('newlines', os.write(fd, b'\\n' * 3000), outq())
+termios.tcflush(fd, termios.TCOFLUSH)
+a[1] = 0
+termios.tcsetattr(fd, termios.TCSANOW, a)
+print('nonblock', os.write(fd, bytes(200000)), outq())
+try:
+    os.write(fd, b'x')
+except OSError as e:
+    print('then', errno.errorcode[e.errno])
+termios.tcflush(fd, termios.TCOFLUSH)
+fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) & ~os.O_NONBLOCK)
+signal.signal(signal.SIGALRM, lambda *_: None)
+signal.setitimer(signal.ITIMER_REAL, 0.3)
+t0 = time.time()
+print('blocking', os.write(fd, bytes(10000)), outq(), 0.2 < time.time() - t0 < 3)
+termios.tcflush(fd, termios.TCOFLUSH)
+os.close(fd)
+`),
+        15000,
+      );
+      assert.equal(r.stdout, 'newlines 2048 4096\nnonblock 4096 4096\nthen EAGAIN\nblocking 4096 4096 True\n', r.stderr);
+    } finally {
+      tk.stop();
+    }
+  });
+
   it('a signal ends an open that waits for the port, as Ctrl-C does', async () => {
     const { tk, port, sh } = await boxed({ ...CH340, loopback: false });
     try {
