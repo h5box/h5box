@@ -30,6 +30,8 @@ export interface FakePort extends HostPort {
   receive(bytes: Uint8Array): Promise<void>;
   /** The stream of what comes ends in `name` (BreakError, FramingError, ParityError, BufferOverrunError). */
   lineError(name: string): void;
+  /** Its read fails as a lost device's, and it has no readable until opened again; the host still lists it. */
+  lose(): void;
   release(): void;
   unplug(): void;
   replug(): void;

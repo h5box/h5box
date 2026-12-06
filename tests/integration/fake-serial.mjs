@@ -1,7 +1,7 @@
 // A serial host for tests (src/serial/port.ts SerialHost): what a browser's navigator.serial is to the kernel, with
 // ports that are loopback plugs. What is written to a port is read back from it; DTR is wired to DSR and DCD, RTS
 // to CTS. A port can be slow, held (it takes no more, as flow control would), busy (another program has it),
-// unplugged and plugged in again, and can raise a break or a line error. Tests only: nothing of the product loads it.
+// unplugged and plugged in again, lost before the host says so, and can raise a break or a line error. Tests only: nothing of the product loads it.
 //
 // createFakeSerial() refers to nothing outside itself, so that a browser test can put its source in front of the
 // kernel worker's script (tests/e2e/steps/97-serial.mjs); Node's tests import it (tests/integration/serial.test.ts).
@@ -51,6 +51,7 @@ export function createFakeSerial() {
       this._controller = null;
       this._room = null;
       this._release = null;
+      this._lost = false;
     }
 
     getInfo() {
@@ -63,6 +64,7 @@ export function createFakeSerial() {
       if (!this.plugged || this.busy) throw fail('Failed to open serial port.', 'NetworkError');
       if (!(options && options.baudRate > 0)) throw new TypeError('baudRate is required and must be positive');
       this.isOpen = true;
+      this._lost = false;
       this.opened.push({ ...options });
       this._readable = null;
       this._writable = null;
@@ -78,7 +80,7 @@ export function createFakeSerial() {
     }
 
     get readable() {
-      if (!this.isOpen || !this.plugged) return null;
+      if (!this.isOpen || !this.plugged || this._lost) return null;
       if (!this._readable) {
         const port = this;
         this._readable = new ReadableStream(
@@ -174,6 +176,15 @@ export function createFakeSerial() {
       this._controller = null;
       controller?.error(fail(name, name));
       this._wake();
+    }
+
+    /**
+     * Its read fails as a lost device's (NetworkError) and it has no readable until it is opened again, while the host
+     * still lists it: a browser's order when a device is pulled out, whose disconnect (unplug()) comes a moment later.
+     */
+    lose() {
+      this._lost = true;
+      this.lineError('NetworkError');
     }
 
     /** Lets held writes go on. */

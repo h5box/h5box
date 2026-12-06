@@ -967,6 +967,65 @@ describe('serial ports: reading and writing', () => {
 });
 
 describe('serial ports: unplugged and plugged in', () => {
+  it('keeps a port whose line has errors, however many come one after the other', async () => {
+    const r = rig();
+    try {
+      const port = r.fake.grant({ ...CH340, loopback: false });
+      await r.ports();
+      const f = await r.open();
+      await raw(f);
+      // Each ends the port's stream, which then has a new one (Web Serial): twenty with no byte between them.
+      const names = ['FramingError', 'ParityError', 'BufferOverrunError', 'BreakError'];
+      const counted = async (): Promise<number> => {
+        const c = (await f.ioctl(null, A.TIOCGICOUNT, 0)) as number[];
+        return c[6] + c[8] + c[9] + c[10];
+      };
+      for (let i = 0; i < 20; i++) {
+        port.lineError(names[i % 4]);
+        await until(async () => (await counted()) === i + 1, `line error ${i + 1}`, 2000);
+      }
+      assert.deepEqual(((await f.ioctl(null, A.TIOCGICOUNT, 0)) as number[]).slice(6, 11), [5, 0, 5, 5, 5]);
+      assert.ok(r.exists('/dev/ttyUSB0'));
+      await port.receive(text('ok'));
+      // The five breaks are NULs (no IGNBRK, no BRKINT), then what came.
+      assert.deepEqual([...(await readN(f, 7, 2000))], [0, 0, 0, 0, 0, 0x6f, 0x6b]);
+      f.unref();
+    } finally {
+      r.stop();
+    }
+  });
+
+  it('takes a port whose read failed for lost, and does not bring it back before the host says it is gone', async () => {
+    const r = rig();
+    try {
+      const port = r.fake.grant(CH340);
+      await r.ports();
+      const f = await r.open();
+      // A browser fails the read first and says disconnect a moment later: meanwhile the host still lists the port.
+      const from = r.events.length;
+      port.lose();
+      await until(() => !r.exists('/dev/ttyUSB0'), 'the node to go');
+      await fails(() => f.write(null, text('x')), E.IO, 'a write to a port that is lost');
+      await sleep(50);
+      port.unplug();
+      await sleep(50);
+      const after = r.events.slice(from);
+      assert.ok(!after.some((ports) => ports.length), `it came back for a moment: ${JSON.stringify(after)}`);
+      assert.doesNotMatch(r.dmesg(), /ttyUSB1/);
+      // Plugged in again: a new device (the open file holds ttyUSB0's number), which works.
+      port.replug();
+      await until(() => r.exists('/dev/ttyUSB1'), 'the port to come back');
+      const g = await r.open('/dev/ttyUSB1');
+      await raw(g);
+      await g.write(null, text('back'));
+      assert.equal(str(await readN(g, 4, 2000)), 'back');
+      f.unref();
+      g.unref();
+    } finally {
+      r.stop();
+    }
+  });
+
   it('hangs up the open files, removes the node, and says so', async () => {
     const r = rig();
     try {

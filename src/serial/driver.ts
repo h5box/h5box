@@ -45,8 +45,6 @@ const BREAK_MS = 250;
 const LINES_MS = 50;
 /** How long a write the port does not take (flow control holds it) keeps a change of the line or a close waiting. */
 const STOP_MS = 1000;
-/** Streams of a port that may end in errors one after the other, with no byte between, before the port is taken for lost. */
-const MAX_ERRORS = 16;
 /** How long, and how often, a scan looks again for the port the page said the user just chose. */
 const CHOSEN_MS = 100;
 const CHOSEN_TRIES = 20;
@@ -333,7 +331,7 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
         } catch {
           // Not with the old one either: it is gone, or another program took it in between.
           this.up = false;
-          lost(this);
+          detach(this);
           return false;
         }
       }
@@ -369,17 +367,14 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
     private async receive(): Promise<void> {
       const sp = this.sp;
       const tty = this.tty;
-      // After a break or an error of the line the port has a new stream; none once it is lost. Streams that keep
-      // ending in errors without a byte between them are a port that is no use: it is taken for lost.
-      let errors = 0;
-      while (!this.halt && sp.readable && errors < MAX_ERRORS) {
+      // After a break or an error of the line the port has a new stream; none once it is lost.
+      while (!this.halt && sp.readable) {
         const reader = (this.reader = sp.readable.getReader());
         try {
           for (;;) {
             const { value, done } = await reader.read();
             if (done) break;
             if (!value?.byteLength) continue;
-            errors = 0;
             this.count.rx += value.byteLength;
             if (tty.termios.cflag & A.CREAD) {
               this.echoing = true;
@@ -397,7 +392,6 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
             this.throttle(false);
           }
         } catch (err) {
-          errors++;
           this.lineError((err as Error)?.name);
         } finally {
           this.reader = null;
@@ -408,7 +402,7 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
           }
         }
       }
-      if (!this.halt && !this.gone) lost(this);
+      if (!this.halt) detach(this);
     }
 
     /** Input was taken (a read, a flush): receive() may go on. */
@@ -493,7 +487,7 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
             const next = this.sp.writable ? this.sp.writable.getWriter() : null;
             this.writer = next;
             if (!next) {
-              if (!this.gone) lost(this);
+              detach(this);
               return;
             }
             writer = next;
@@ -822,6 +816,10 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
     changed();
   }
 
+  /**
+   * Unplugged: as the host says (disconnect), or as the port's stream says it is lost, a moment before the host does.
+   * A port the host still lists then is not looked for again at once: it comes back as new with the next scan.
+   */
   function detach(line: Line): void {
     const i = lines.indexOf(line);
     if (i < 0) return;
@@ -840,12 +838,6 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
     line.hangup();
     if (!line.tty.openFiles) freed(line);
     changed();
-  }
-
-  /** A port's stream said the port is gone, or ended for good: unplugged; if the host still has it, it comes back as new. */
-  function lost(line: Line): void {
-    detach(line);
-    void scan().catch(() => {});
   }
 
   let scanning: Promise<void> = Promise.resolve();
