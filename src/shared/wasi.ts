@@ -154,6 +154,11 @@ export interface WasiTable {
   /** uvwasi's fd_readdir: the directory `id` is, as resolve() gives places. */
   dir?(id: number): [number, string];
   /**
+   * For a call that changes the file system and found nothing at `place`: another place its path names (a WASI
+   * program's wasi-libc paths from the root, runtime/wasi.ts), or null.
+   */
+  instead?(place: Place): Place | null;
+  /**
    * The WASI descriptor for one the process just opened, or minus a WASI errno (the caller closes it): by
    * path_open (`wantDir`: only a directory will do), or by sock_accept (no `opened`).
    */
@@ -686,11 +691,26 @@ export function createWasi(host: WasiHost, uvwasi: boolean): Wasi {
     const p = pathArg(st, ptr, len);
     return typeof p === 'number' ? p : st.fds.resolve(id, p, flags, (right & RIGHTS_CHANGE) !== 0);
   };
+  /**
+   * run() at `places`, for a call that changes the file system there. When it finds nothing (ENOENT), it runs again
+   * with the other place a path names (WasiTable.instead): one path that way, then the next, then all; so a path
+   * found where it was given stays there.
+   */
+  const change = (st: WasiState, places: Place[], run: (...at: Place[]) => KValue): KValue => {
+    let r = run(...places);
+    if (r !== -E.NOENT || !st.fds.instead) return r;
+    const other = places.map((p) => st.fds.instead!(p));
+    for (let m = 1; m < 1 << places.length && r === -E.NOENT; m++) {
+      const at = places.map((p, i) => (m & (1 << i) ? other[i] : p));
+      if (at.every((p) => p)) r = run(...(at as Place[]));
+    }
+    return r;
+  };
   /** AT_SYMLINK_NOFOLLOW, unless the kernel is to follow the link the lookup flags say to follow. */
   const nofollow = (flags: number): number => (uv || !(flags & LOOKUP_SYMLINK_FOLLOW) ? A.AT_SYMLINK_NOFOLLOW : 0);
   def('path_create_directory', 'iii', (st, id: number, ptr: number, len: number) => {
     const p = at(st, id, R.PATH_CREATE_DIRECTORY, ptr, len, 0);
-    return typeof p === 'number' ? p : result(call(K.mkdirat, p[0], p[1], 0o777));
+    return typeof p === 'number' ? p : result(change(st, [p], (q) => call(K.mkdirat, q[0], q[1], 0o777)));
   });
   def('path_filestat_get', 'iiiii', (st, id: number, flags: number, ptr: number, len: number, buf: number) => {
     if (!inBounds(st, ptr, len) || !inBounds(st, buf, SIZE.filestat)) return W.OVERFLOW;
@@ -711,10 +731,10 @@ export function createWasi(host: WasiHost, uvwasi: boolean): Wasi {
     const follow = nofollow(flags);
     const times = setTimes(atim, mtim, fst, () => stat(call(K.fstatat, p[0], p[1], follow)));
     if (typeof times === 'number') return times;
-    return result(call(K.utimensat, p[0], p[1], times, follow));
+    return result(change(st, [p], (q) => call(K.utimensat, q[0], q[1], times, follow)));
   });
   /** Two paths, as path_link and path_rename take them: the rights of both, on one descriptor when they are the same. */
-  const two = (st: WasiState, oldId: number, oldRight: number, oldPtr: number, oldLen: number, oldFlags: number, newId: number, newRight: number, newPtr: number, newLen: number): [number, string, number, string] | number => {
+  const two = (st: WasiState, oldId: number, oldRight: number, oldPtr: number, oldLen: number, oldFlags: number, newId: number, newRight: number, newPtr: number, newLen: number): [Place, Place] | number => {
     if (!inBounds(st, oldPtr, oldLen) || !inBounds(st, newPtr, newLen)) return W.OVERFLOW;
     const check = oldId === newId ? st.fds.fd(oldId, oldRight | newRight) : st.fds.fd(oldId, oldRight);
     if (check < 0) return -check;
@@ -726,15 +746,18 @@ export function createWasi(host: WasiHost, uvwasi: boolean): Wasi {
     if (typeof a === 'number') return a;
     const b = at(st, newId, newRight, newPtr, newLen, 0);
     if (typeof b === 'number') return b;
-    return [a[0], a[1], b[0], b[1]];
+    return [a, b];
   };
   def('path_link', 'iiiiiii', (st, oldId: number, oldFlags: number, oldPtr: number, oldLen: number, newId: number, newPtr: number, newLen: number) => {
     const p = two(st, oldId, R.PATH_LINK_SOURCE, oldPtr, oldLen, oldFlags, newId, R.PATH_LINK_TARGET, newPtr, newLen);
-    return typeof p === 'number' ? p : result(call(K.linkat, ...p, nofollow(oldFlags) ? 0 : A.AT_SYMLINK_FOLLOW));
+    if (typeof p === 'number') return p;
+    // Only the new name changes anything: the file is looked for as any is.
+    const [a, b] = p;
+    return result(change(st, [b], (q) => call(K.linkat, a[0], a[1], q[0], q[1], nofollow(oldFlags) ? 0 : A.AT_SYMLINK_FOLLOW)));
   });
   def('path_rename', 'iiiiii', (st, oldId: number, oldPtr: number, oldLen: number, newId: number, newPtr: number, newLen: number) => {
     const p = two(st, oldId, R.PATH_RENAME_SOURCE, oldPtr, oldLen, 0, newId, R.PATH_RENAME_TARGET, newPtr, newLen);
-    return typeof p === 'number' ? p : result(call(K.renameat, ...p, 0));
+    return typeof p === 'number' ? p : result(change(st, p, (a, b) => call(K.renameat, a[0], a[1], b[0], b[1], 0)));
   });
   def('path_open', 'iiiiiIIii', (st, dirId: number, dirflags: number, ptr: number, len: number, oflags: number, base: bigint, inheriting: bigint, fdflags: number, fdPtr: number) => {
     if (!inBounds(st, ptr, len) || !inBounds(st, fdPtr, 4)) return W.OVERFLOW;
@@ -763,12 +786,15 @@ export function createWasi(host: WasiHost, uvwasi: boolean): Wasi {
     if (dir < 0) return -dir;
     const p = pathArg(st, ptr, len);
     if (typeof p === 'number') return p;
-    const where = st.fds.resolve(dirId, p, dirflags, wantWrite || (oflags & (O.CREAT | O.EXCL | O.TRUNC)) !== 0);
+    const changes = wantWrite || (oflags & (O.CREAT | O.EXCL | O.TRUNC)) !== 0;
+    const where = st.fds.resolve(dirId, p, dirflags, changes);
     if (typeof where === 'number') return where;
     if (!uv && !(dirflags & LOOKUP_SYMLINK_FOLLOW)) flags |= A.O_NOFOLLOW;
-    const fd = n(K.openat, where[0], where[1], flags | A.O_CLOEXEC, 0o666);
+    let used = where;
+    const open = (q: Place): number => n(K.openat, (used = q)[0], q[1], flags | A.O_CLOEXEC, 0o666);
+    const fd = changes ? (change(st, [where], open) as number) : open(where);
     if (fd < 0) return werr(fd);
-    const id = st.fds.add(fd, { path: where[1], wantDir, accmode, base, inheriting, dir: dirId, fallback: where[2] === true });
+    const id = st.fds.add(fd, { path: used[1], wantDir, accmode, base, inheriting, dir: dirId, fallback: used[2] === true });
     if (id < 0) {
       call(K.close, fd);
       return -id;
@@ -795,11 +821,11 @@ export function createWasi(host: WasiHost, uvwasi: boolean): Wasi {
   });
   def('path_remove_directory', 'iii', (st, id: number, ptr: number, len: number) => {
     const p = at(st, id, R.PATH_REMOVE_DIRECTORY, ptr, len, 0);
-    return typeof p === 'number' ? p : result(call(K.unlinkat, p[0], p[1], A.AT_REMOVEDIR));
+    return typeof p === 'number' ? p : result(change(st, [p], (q) => call(K.unlinkat, q[0], q[1], A.AT_REMOVEDIR)));
   });
   def('path_unlink_file', 'iii', (st, id: number, ptr: number, len: number) => {
     const p = at(st, id, R.PATH_UNLINK_FILE, ptr, len, 0);
-    return typeof p === 'number' ? p : result(call(K.unlinkat, p[0], p[1], 0));
+    return typeof p === 'number' ? p : result(change(st, [p], (q) => call(K.unlinkat, q[0], q[1], 0)));
   });
   def('path_symlink', 'iiiii', (st, oldPtr: number, oldLen: number, id: number, newPtr: number, newLen: number) => {
     if (!inBounds(st, oldPtr, oldLen) || !inBounds(st, newPtr, newLen)) return W.OVERFLOW;
@@ -813,7 +839,7 @@ export function createWasi(host: WasiHost, uvwasi: boolean): Wasi {
       if (refused) return refused;
     }
     const p = at(st, id, R.PATH_SYMLINK, newPtr, newLen, 0);
-    return typeof p === 'number' ? p : result(call(K.symlinkat, target, p[0], p[1]));
+    return typeof p === 'number' ? p : result(change(st, [p], (q) => call(K.symlinkat, target, q[0], q[1])));
   });
 
   // --- poll_oneoff ---

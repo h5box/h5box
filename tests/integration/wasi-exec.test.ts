@@ -624,6 +624,89 @@ describe('WASI programs run by the kernel', () => {
     assert.match((await sh('ls /work/newroot.txt; ls /newroot.txt 2>&1 | wc -l')).stdout, /^\/work\/newroot\.txt\n\s*1\n$/);
   });
 
+  it('changes what a path wasi-libc gives from the root leads to in the current directory, and nothing outside it', async () => {
+    // The current directory is /proj: wasi-libc gives "/proj/x", and "x" after chdir("/proj"), as "proj/x" from 5, and
+    // "../y" after chdir("/proj/sub") as "proj/sub/../y". /outside, and where /proj/out-link leads, are not in it.
+    t.kernel.mkdirp('/proj/sub');
+    t.kernel.mkdirp('/outside');
+    t.kernel.writeFile('/outside/x', 'keep');
+    await sh('ln -s /outside /proj/out-link');
+    const num = (call: string): string => `(call $num ${call})`;
+    const close = '(call $ok (call $fd_close (i32.load (i32.const 16))))';
+    const put = (h: Helpers, text: string): string =>
+      `(i32.store (i32.const ${BUF}) (i32.const ${h.p(text)})) (i32.store (i32.const ${BUF + 4}) (i32.const ${text.length}))` +
+      num(`(call $fd_write (i32.load (i32.const 16)) (i32.const ${BUF}) (i32.const 1) (i32.const ${BUF + 8}))`) +
+      close;
+    install(
+      'inside.wasm',
+      wasi((h) =>
+        [
+          // Made and written, cut short and written again, renamed; another made and removed; a directory, a link to the
+          // file and another name for it, its times; a directory made and removed.
+          num(open(h, 5, 'proj/out.o', 1 | 4, R.FD_WRITE)) + put(h, 'built'),
+          num(open(h, 5, 'proj/out.o', 8, R.FD_WRITE)) + put(h, 'made'),
+          num(`(call $path_rename (i32.const 5) ${h.s('proj/out.o')} (i32.const 5) ${h.s('proj/made.o')})`),
+          num(open(h, 5, 'proj/tmp.o', 1, R.FD_WRITE)) + close,
+          num(`(call $path_unlink_file (i32.const 5) ${h.s('proj/tmp.o')})`),
+          num(`(call $path_create_directory (i32.const 5) ${h.s('proj/newdir')})`),
+          num(`(call $path_symlink ${h.s('../made.o')} (i32.const 5) ${h.s('proj/newdir/ln')})`),
+          num(`(call $path_link (i32.const 5) (i32.const 0) ${h.s('proj/made.o')} (i32.const 5) ${h.s('proj/newdir/hl')})`),
+          num(`(call $path_filestat_set_times (i32.const 5) (i32.const 0) ${h.s('proj/made.o')} (i64.const 0) (i64.const 0) (i32.const 2))`),
+          num(`(call $path_create_directory (i32.const 5) ${h.s('proj/gone')})`),
+          num(`(call $path_remove_directory (i32.const 5) ${h.s('proj/gone')})`),
+          // After chdir("/proj/sub"): "x" and "../y".
+          num(open(h, 5, 'proj/sub/x', 1, R.FD_WRITE)),
+          num(open(h, 5, 'proj/sub/../y', 1, R.FD_WRITE)),
+          // Outside: from the root, out of it by "..", by a link.
+          num(open(h, 5, 'outside/new', 1, R.FD_WRITE)),
+          num(`(call $path_unlink_file (i32.const 5) ${h.s('outside/x')})`),
+          num(open(h, 5, 'proj/../outside/esc', 1, R.FD_WRITE)),
+          num(`(call $path_unlink_file (i32.const 5) ${h.s('proj/../outside/x')})`),
+          num(open(h, 5, 'proj/out-link/z', 1, R.FD_WRITE)),
+          // A directory opened by its path from the root is one to read, here too.
+          num(open(h, 5, 'proj/sub', 2, RUST_DIR)),
+          num(`(call $path_unlink_file (i32.load (i32.const 16)) ${h.s('x')})`),
+        ].join('\n'),
+      ),
+    );
+    const r = await t.exec(['/bin/inside.wasm'], { cwd: '/proj' });
+    const [NOENT, NOTCAPABLE] = [W.NOENT, W.NOTCAPABLE];
+    assert.deepEqual(
+      [r.code, r.stdout.trim().split('\n').map(Number)],
+      [0, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NOENT, NOENT, NOENT, NOENT, NOENT, 0, NOTCAPABLE]],
+      r.stderr,
+    );
+    const left = await sh(
+      'cat /proj/made.o /proj/newdir/hl /proj/newdir/ln; echo; ls /proj/sub/x /proj/y; ' +
+        'ls /proj/out.o /proj/tmp.o /proj/gone /proj/proj /outside/new /outside/esc /outside/z 2>&1 | wc -l; cat /outside/x',
+    );
+    assert.match(left.stdout, /^mademademade\n\/proj\/sub\/x\n\/proj\/y\n\s*7\nkeep$/);
+  });
+
+  it('takes each path wasi-libc gives as from the current directory first, also the two of a rename', async () => {
+    // The current directory /twice has a directory "twice" too, with s.txt and x.txt in it as in /twice; only /twice
+    // has sub/.
+    t.kernel.mkdirp('/twice/twice');
+    t.kernel.mkdirp('/twice/sub');
+    for (const [path, text] of [['/twice/twice/s.txt', 'inner'], ['/twice/s.txt', 'outer'], ['/twice/twice/x.txt', 'inner x'], ['/twice/x.txt', 'outer x']]) {
+      t.kernel.writeFile(path, text);
+    }
+    install(
+      'twice.wasm',
+      wasi((h) =>
+        [
+          `(call $num (call $path_unlink_file (i32.const 5) ${h.s('twice/x.txt')}))`,
+          // twice/s.txt is in the current directory, twice/sub/ is not: the file moves from there, to /twice/sub/.
+          `(call $num (call $path_rename (i32.const 5) ${h.s('twice/s.txt')} (i32.const 5) ${h.s('twice/sub/moved.txt')}))`,
+          `(call $num ${open(h, 5, 'twice/new.txt', 1, R.FD_WRITE)})`,
+        ].join('\n'),
+      ),
+    );
+    const r = await t.exec(['/bin/twice.wasm'], { cwd: '/twice' });
+    assert.deepEqual([r.code, r.stdout], [0, '0\n0\n0\n'], r.stderr);
+    assert.equal((await sh('cat /twice/sub/moved.txt /twice/s.txt /twice/x.txt; echo; ls /twice/twice')).stdout, 'innerouterouter x\nnew.txt\n');
+  });
+
   it('keeps its directories at 3, 4 and 5 whatever the process inherited there', async () => {
     // Lists the preopened directories as wasi-libc looks for them, then reads what descriptor 6 has.
     install(

@@ -22,7 +22,9 @@
 //         "etc/x" from here, so a path from here leads into the current
 //         directory or, for what is not there, from the root (either()); but
 //         only to look: a call that changes the file system stays in the
-//         current directory, and what is opened from the root is read-only.
+//         current directory (finding nothing there, it may take the path
+//         from the root only into it: instead()), and what is opened from
+//         the root is read-only.
 //  * A path leads where it would lead openat(): an absolute one from the root
 //    whatever the descriptor, ".." out of a directory, symbolic links
 //    anywhere. There is nothing to keep the program inside: the whole box is
@@ -175,6 +177,20 @@ export function createWasiImports(rt: WasiProcess, mem: WasiMemory, argv: string
     preopen: (id) => PREOPENS[preopenOf(id) - 1] ?? null,
     resolve: (id, path, _lookup, change) =>
       path.startsWith('/') ? [A.AT_FDCWD, path] : id === LIBC && !change && cwd !== '/' && preopenOf(LIBC) ? either(path) : [id, path],
+    // A path wasi-libc gives that leads into the current directory from the root ("work/x" for "/work/x", and for "x"
+    // after chdir("/work")): there, by way of the current directory. Its directory decides, as the kernel finds it
+    // ("..", links), so nothing outside the current directory changes this way.
+    instead: ([dir, path]) => {
+      if (dir !== LIBC || cwd === '/' || !preopenOf(LIBC) || path.startsWith('./') || path.startsWith('../')) return null;
+      const cut = path.replace(/\/+$/, '').lastIndexOf('/');
+      const name = path.slice(cut + 1).replace(/\/+$/, '');
+      if (cut < 0 || name === '.' || name === '..') return null;
+      const at = n(K.openat, A.AT_FDCWD, `/${path.slice(0, cut)}`, A.O_PATH | A.O_DIRECTORY | A.O_CLOEXEC, 0);
+      if (at < 0) return null;
+      const real = call(K.readlinkat, A.AT_FDCWD, `/proc/self/fd/${at}`);
+      call(K.close, at);
+      return typeof real === 'string' && `${real}/`.startsWith(`${cwd}/`) ? [LIBC, `${real}/${path.slice(cut + 1)}`.slice(cwd.length + 1)] : null;
+    },
     // What is opened from a directory has none of the rights the directory may not hand on; what fell back to the
     // root, none to change anything (nor what is opened from it).
     add: (fd, opened) => {
