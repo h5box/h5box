@@ -11,7 +11,12 @@
  * bindings so real wali-musl pthreads and WALI SYS_futex run inside the h5box kernel without needing
  * a browser WebGL worker.
  *
- * Rebuild tests/programs/bin/gles-ring.wasm inside h5box-toolchain:sc3 after build-wayland.sh & build-gles.sh:
+ * The prepared binary is committed as tests/programs/bin/gles-ring.wasm, which tests/integration/gles-ring.test.ts
+ * runs: it tests ring.c and egl.c as they were when it was built, so rebuild it with any change to them or to the
+ * headers they include. wali-cc runs in the toolchain image (h5box-toolchain:sc3, tools/toolchain/run.sh), from the
+ * repository's root, with the $WAYLAND_SRC that build-wayland.sh and then build-gles.sh filled (Khronos's headers,
+ * Wayland's, and the generated h5box-gpu-v1-client-protocol.h in gles-build/); nothing else is linked:
+ *
  *   wali-cc -O2 -Wall -Wextra -Werror -DWL_EGL_PLATFORM \
  *     -I$WAYLAND_SRC/khronos -I$WAYLAND_SRC/wayland-root/usr/include -I$WAYLAND_SRC/gles-build \
  *     -Itools/toolchain/gles -o gles-ring.wasm tools/toolchain/gles/ring-test.c
@@ -379,14 +384,6 @@ struct wl_proxy *wl_proxy_marshal_flags(struct wl_proxy *proxy, uint32_t opcode,
 
 /* --- helpers -------------------------------------------------------------------------------------------- */
 
-#ifdef TEST_BEFORE_FIX
-#define CALL_WAIT_TAIL(rid, pos) ((void)(rid), h5_wait_tail(pos))
-#define GET_RING_ID() (1ULL)
-#else
-#define CALL_WAIT_TAIL(rid, pos) h5_wait_tail((rid), (pos))
-#define GET_RING_ID() h5_ring_id()
-#endif
-
 static int checks, failed;
 
 static void check(const char *name, int ok, const char *fmt, ...) {
@@ -466,7 +463,7 @@ static void test_window(void) {
   check("window.init", w != NULL, "h5_begin failed");
   h5_end();
   h5_flush();
-  uint64_t rid = GET_RING_ID();
+  uint64_t rid = h5_ring_id();
 
   /* Pause mock worker so TAIL never moves unless we move it explicitly. */
   worker_set_paused(1);
@@ -476,7 +473,7 @@ static void test_window(void) {
   for (size_t i = 0; i < sizeof exact_cases / sizeof exact_cases[0]; i++) {
     jump_ring_to(exact_cases[i]);
     uint64_t t0 = now_ms();
-    int ok = CALL_WAIT_TAIL(rid, exact_cases[i]);
+    int ok = h5_wait_tail(rid, exact_cases[i]);
     check("window.exact", ok == 1 && (now_ms() - t0) < 100, "case %zu ok=%d dt=%llu", i, ok, (unsigned long long)(now_ms() - t0));
   }
 
@@ -492,7 +489,7 @@ static void test_window(void) {
   pthread_t t;
   pthread_create(&t, NULL, async_tail_thread, NULL);
   uint64_t t0 = now_ms();
-  int ok = CALL_WAIT_TAIL(rid, 0x00000040u);
+  int ok = h5_wait_tail(rid, 0x00000040u);
   uint64_t dt = now_ms() - t0;
   pthread_join(t, NULL);
   check("window.wrap-inside-waits", ok == 1 && dt >= 20, "ok=%d dt=%llu", ok, (unsigned long long)dt);
@@ -503,7 +500,7 @@ static void test_window(void) {
   ring->next = 0x80000300u;
   __atomic_store_n(&ring->h[H5_W_HEAD], ring->next, __ATOMIC_SEQ_CST);
   t0 = now_ms();
-  ok = CALL_WAIT_TAIL(rid, 0x00000100u);
+  ok = h5_wait_tail(rid, 0x00000100u);
   dt = now_ms() - t0;
   check("window.behind-2gib-no-hang", ok == 1 && dt < 100, "ok=%d dt=%llu", ok, (unsigned long long)dt);
 
@@ -512,7 +509,7 @@ static void test_window(void) {
   ring->next = 0xfffff300u;
   __atomic_store_n(&ring->h[H5_W_HEAD], ring->next, __ATOMIC_SEQ_CST);
   t0 = now_ms();
-  ok = CALL_WAIT_TAIL(rid, 0x7ffff100u);
+  ok = h5_wait_tail(rid, 0x7ffff100u);
   dt = now_ms() - t0;
   check("window.wrap-behind-2gib-no-hang", ok == 1 && dt < 100, "ok=%d dt=%llu", ok, (unsigned long long)dt);
 
@@ -521,7 +518,7 @@ static void test_window(void) {
   ring->next = 0x00001200u;
   __atomic_store_n(&ring->h[H5_W_HEAD], ring->next, __ATOMIC_SEQ_CST);
   t0 = now_ms();
-  ok = CALL_WAIT_TAIL(rid, 0x00001400u);
+  ok = h5_wait_tail(rid, 0x00001400u);
   dt = now_ms() - t0;
   check("window.ahead-of-next-no-hang", ok == 1 && dt < 100, "ok=%d dt=%llu", ok, (unsigned long long)dt);
 
@@ -551,7 +548,7 @@ static void *rc_thread1(void *arg) {
   /* Advance ring to a large position so a fresh thread's ring (at tail=0) has tail < old_pos. */
   for (int i = 0; i < 64; i++) emit_dummy_cmd(63); /* 64 * 256 B = 16 KiB */
   if (!eglSwapBuffers(st->dpy, st->surf)) return (void *)2;
-  st->old_ring_id = GET_RING_ID();
+  st->old_ring_id = h5_ring_id();
   st->old_pos = h5_pos();
   /* Release context cleanly, then intentionally leave a stale prev_swap record on the surface
    * as if a thread exited without releasing or switched rings. */
@@ -559,11 +556,7 @@ static void *rc_thread1(void *arg) {
   struct surface *s = (struct surface *)st->surf;
   s->prev_swap = st->old_pos;
   s->has_prev_swap = 1;
-#ifdef TEST_BEFORE_FIX
-  s->swap_thread = st->t1_id;
-#else
   s->swap_ring = st->old_ring_id;
-#endif
   /* Thread exit invokes ring_gone -> h5_close_ring(). */
   return NULL;
 }
@@ -579,23 +572,17 @@ static void *rc_thread2(void *arg) {
 
   /* Also test direct ring-id mismatch: even if a stale surface record kept old_ring_id and old_pos
    * while TAIL is paused at a lower value, h5_wait_tail / eglSwapBuffers must NOT wait! */
-#ifndef TEST_BEFORE_FIX
-  uint64_t new_rid = GET_RING_ID();
+  uint64_t new_rid = h5_ring_id();
   check("ring-change.new-ring-id", new_rid != 0 && new_rid != st->old_ring_id, "old=%llu new=%llu",
         (unsigned long long)st->old_ring_id, (unsigned long long)new_rid);
-#endif
   /* Pause worker with tail < old_pos; simulate stale prev_swap pointing to old_pos on old_ring_id. */
   worker_set_paused(1);
   s->prev_swap = st->old_pos;
   s->has_prev_swap = 1;
-#ifdef TEST_BEFORE_FIX
-  s->swap_thread = pthread_self(); /* same thread / reused pthread_t */
-#else
   s->swap_ring = st->old_ring_id;
-#endif
   /* Direct h5_wait_tail with old_ring_id must return immediately without hanging. */
   uint64_t t0 = now_ms();
-  int ok_wait = CALL_WAIT_TAIL(st->old_ring_id, st->old_pos);
+  int ok_wait = h5_wait_tail(st->old_ring_id, st->old_pos);
   check("ring-change.wait-old-ring-no-hang", ok_wait == 1 && (now_ms() - t0) < 100, "ok=%d dt=%llu", ok_wait,
         (unsigned long long)(now_ms() - t0));
 
@@ -751,7 +738,7 @@ static void test_lost(void) {
   EGLSurface s1 = eglCreateWindowSurface(dpy, cfg, (EGLNativeWindowType)&w1, NULL);
   eglMakeCurrent(dpy, s1, s1, ctx);
   eglSwapBuffers(dpy, s1);
-  uint64_t rid = GET_RING_ID();
+  uint64_t rid = h5_ring_id();
 
   /* 4a: Mid-wait LOST (worker paused so h5_wait_tail blocks in sleep_on, helper thread marks LOST). */
   worker_set_paused(1);
@@ -763,14 +750,14 @@ static void test_lost(void) {
   pthread_t t;
   pthread_create(&t, NULL, async_tail_thread, NULL);
   uint64_t t0 = now_ms();
-  int ok_mid = CALL_WAIT_TAIL(rid, target);
+  int ok_mid = h5_wait_tail(rid, target);
   uint64_t dt = now_ms() - t0;
   pthread_join(t, NULL);
   check("lost.mid-wait", ok_mid == 0 && dt >= 15 && dt < 500, "ok=%d dt=%llu", ok_mid, (unsigned long long)dt);
 
   /* 4b: Already LOST before h5_wait_tail and eglSwapBuffers -> returns 0 / EGL_CONTEXT_LOST immediately. */
   t0 = now_ms();
-  int ok_pre = CALL_WAIT_TAIL(rid, target);
+  int ok_pre = h5_wait_tail(rid, target);
   check("lost.pre-wait", ok_pre == 0 && (now_ms() - t0) < 50, "ok=%d", ok_pre);
 
   t0 = now_ms();

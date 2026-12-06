@@ -531,8 +531,9 @@ E5 各模式一轮）。WebKit 的 Worker 里没有 WebGL，标“2D”的是只
   Worker 里的帧缓冲对象（WebGL 的上下文必须挂在某块 canvas 上，pbuffer 不能是独立的 drawable）。
 - `eglSwapBuffers`：把环推给 GPU Worker 并记一个“出帧”标记；交换间隔 1 时既等显示 Worker 的帧回调（页面 rAF），也经 `h5_wait_tail` 等 GPU
   Worker 读过同一条环上的上一帧（按环代号与“已写未读”窗口判，至多 1 帧在途，防止慢 GPU 在环里堆积），间隔 0 时两样都不等；`eglMakeCurrent`
-  绑定或解绑表面时清掉上一帧记录。“文档”“表格”“PDF”等既有的 GL 程序要重编才带上这一背压。`wl_egl_window_resize` 改 OffscreenCanvas 的宽高。
-  `eglMakeCurrent` 按线程记当前上下文，换线程时同步一次保证次序。
+  绑定或解绑表面时清掉上一帧记录。“文档”“表格”“PDF”等既有的 GL 程序要重编才带上这一背压。改 `ring.c`、`egl.c` 要重编
+  `tests/programs/bin/gles-ring.wasm`（`ring-test.c` 编成，编法在它的文件头）：`tests/integration/gles-ring.test.ts` 跑的是这个提交进仓库的
+  二进制，不重编仍过，测的是旧代码。`wl_egl_window_resize` 改 OffscreenCanvas 的宽高。`eglMakeCurrent` 按线程记当前上下文，换线程时同步一次保证次序。
 
 ### 3.4 预期性能
 

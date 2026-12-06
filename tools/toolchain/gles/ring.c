@@ -9,6 +9,9 @@
  * thread that puts one after another thread did first has the worker read the other's up to where its last command
  * ended (follow()). OpenGL ES's are a context's, and EGL orders a context's change of thread itself (eglMakeCurrent).
  *
+ * ring-test.c tests this file and egl.c through the committed tests/programs/bin/gles-ring.wasm: a change to either
+ * needs that binary rebuilt (ring-test.c says how), or tests/integration/gles-ring.test.ts runs the old code.
+ *
  * h5box's own (SPDX-License-Identifier: Apache-2.0 OR MIT).
  */
 #include <errno.h>

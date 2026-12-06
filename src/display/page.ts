@@ -93,7 +93,8 @@ const STEP = [100, 3, 1];
 const TIMINGS = 64;
 /**
  * How long after the user's press on the screen what a program asks of the browser (a pointer lock, fullscreen) is
- * still asked for in that gesture: while the screen still has focus (`focused()`), when `navigator.userActivation`
+ * still asked for in that gesture: while the screen still has the keyboard (`focused()`, and not `away`: in a frame the
+ * embedder's page tells when the user went there, ScreenKeyboard.to('page')), when `navigator.userActivation`
  * exists its transient activation decides (bounded to `ACTIVATION_MS`, 5 s, matching Chromium, Firefox and WebKit);
  * without it, `GESTURE_MS` (1 s) is the fallback. Moving focus elsewhere on the page keeps clicks or typing there
  * from granting fullscreen or a pointer lock until the next press on the screen.
@@ -1120,7 +1121,7 @@ class PageScreen implements Screen {
     const doc = this.root.ownerDocument;
     if (on) {
       this.watch();
-      if (this.focused() && withinGesture(this.pressed, performance.now(), navigator.userActivation)) this.grant();
+      if (this.focused() && !this.kb.away && withinGesture(this.pressed, performance.now(), navigator.userActivation)) this.grant();
     } else if (what === 'pointer-lock' && this.locked) doc.exitPointerLock();
     else if (what === 'fullscreen' && this.fullscreen) this.leaveFullscreen();
   }

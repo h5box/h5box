@@ -771,8 +771,10 @@ await box.display.input([{ type: 'drop', x: 50, y: 40, text: '一段文字' }]);
   程序已经要了，就在那次按下里），或者屏幕仍有焦点（`focused()`，与剪贴板复制相同）且程序在一次屏幕按下之后、浏览器的瞬时用户激活
   （`navigator.userActivation.isActive`）仍有效且未超过 `ACTIVATION_MS`（5 秒，Chromium 153 / Firefox 155 / WebKit 26.6 三家实测
   100–4800 ms 均 `isActive=true` 且 `requestFullscreen()` 成功，5500 ms 均 `isActive=false` 且拒绝）时当场要；没有
-  `navigator.userActivation` 时退回 `GESTURE_MS`（1 秒）。若按过屏幕后焦点已移到页面别处（例如去嵌入方的输入框打字或点按续上了
-  整页的瞬时激活），不当场要，留到下一次按下屏幕再请求。GLFW 在指针进到窗口时才要锁，所以通常是进窗口之后的第一次点击锁住，与网页游戏“点一下开始”一样。
+  `navigator.userActivation` 时退回 `GESTURE_MS`（1 秒）。按过屏幕后焦点移到页面别处（例如去嵌入方的输入框打字或点按续上了
+  整页的瞬时激活），页面模式与 frame 模式都不当场要，留到下一次按下屏幕再请求：页面模式下屏幕已失焦；frame 模式下 iframe
+  文档的焦点仍在屏幕上，靠嵌入方发来的 `to('page')` 判（`ScreenKeyboard` 置 `away`，按下屏幕时先清掉）。GLFW 在指针进到窗口时
+  才要锁，所以通常是进窗口之后的第一次点击锁住，与网页游戏“点一下开始”一样。
 - `requestPointerLock({ unadjustedMovement: true })` 先试，`NotSupportedError` 就不带再要（同一个手势里；实测三家在 Linux 的无头里都不
   支持不加速的移动，Chromium、Firefox 第二次要都成；以后这个页面直接不带）；一次只要一个。锁在屏幕元素上，锁着时 `pointermove` 等事件的
   `movementX/Y`（乘缩放）成为 `relative` 输入，不再送位置，`pointerleave` 不算离开，按下时不 `setPointerCapture`。
