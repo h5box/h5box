@@ -233,8 +233,8 @@ describe('WASI programs run by the kernel', () => {
     const [byPath, byFd] = [filestat(), filestat()];
     assert.deepEqual(byPath, byFd);
     assert.deepEqual([byPath.type, byPath.nlink, byPath.size], [4, 1n, 6n]);
-    const ms = Number(byPath.mtim / 1_000_000n);
-    assert.ok(Math.abs(ms - Date.now()) < 3_600_000, `the file's mtime is in ns: ${byPath.mtim}`);
+    const age = Date.now() - Number(byPath.mtim / 1_000_000n); // wall clock: the file's time is the box's CLOCK_REALTIME
+    assert.ok(Math.abs(age) < 3_600_000, `the file's mtime is in ns: ${byPath.mtim}`);
     // dirent: d_next u64 @0, d_ino u64 @8, d_namlen u32 @16, d_type u8 @20, then the name.
     const listing = (): { next: bigint; ino: bigint; type: number; name: string }[] => {
       const used = dv.getUint32(at, true);
