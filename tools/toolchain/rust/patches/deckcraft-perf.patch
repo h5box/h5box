@@ -1,0 +1,415 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 5a6cab2..c5fbcf3 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -130,6 +130,15 @@ lto = "thin"
+ codegen-units = 16
+ debug = 0
+ 
++[profile.release.package.vello_cpu]
++opt-level = 3
++
++[profile.release.package.vello_common]
++opt-level = 3
++
++[profile.release.package.fearless_simd]
++opt-level = 3
++
+ [patch.crates-io]
+ # BEGIN port-kit framework overrides
+ krilla = { git = "https://github.com/storytold/craft-libs", rev = "82ae5969349f2f70175011e01983eea32e4ae905", version = "=0.8.2" }
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index 2b0e1b6..343a672 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -157,6 +157,9 @@ impl SlideApp {
+             palette_state: Default::default(),
+             guide_selection: Default::default(),
+             catalog,
++            command_states: Tracked::new(craft::ui::runtime::commands::CommandStates::new()),
++            command_states_key: None,
++            thumbs_drag_doc: None,
+             injected_target: None,
+             twist_frame: None,
+             clock: Default::default(),
+@@ -356,10 +359,15 @@ impl SlideApp {
+             for fired in &output.fired {
+                 self.fire(ctx, fired);
+             }
+-            let states = Tracked::new(catalog::command_states(self));
++            let key = catalog::command_states_key(self);
++            if self.command_states_key != Some(key) {
++                let next = catalog::command_states(self);
++                *self.command_states = next;
++                self.command_states_key = Some(key);
++            }
+             let commands = CommandInput::new()
+                 .catalog(self.catalog.clone())
+-                .states(&states)
++                .states(&self.command_states)
+                 .gate(CommandGate::new(self.session.active().is_some(), |has_doc, command| {
+                     *has_doc
+                         || *command == craft::ui::runtime::commands::CommandRef::from(craft::menu::ribbon::BackstageCommands::Back)
+diff --git a/crates/ui-egui/src/app/catalog.rs b/crates/ui-egui/src/app/catalog.rs
+index d668875..58507b6 100644
+--- a/crates/ui-egui/src/app/catalog.rs
++++ b/crates/ui-egui/src/app/catalog.rs
+@@ -224,6 +224,77 @@ pub(crate) fn edit_command_of(id: &str) -> &str {
+     EDIT_IDS.iter().find(|(framework, _)| *framework == id).map_or(id, |(_, engine)| *engine)
+ }
+ 
++/// Fast fingerprint of every input read by [`command_states`], so idle frames reuse `Tracked<CommandStates>`.
++pub(crate) fn command_states_key(app: &SlideApp) -> u64 {
++    use std::hash::{DefaultHasher, Hash, Hasher};
++    let mut h = DefaultHasher::new();
++    app.session.active_index().hash(&mut h);
++    app.session.documents().len().hash(&mut h);
++    if let Some(d) = app.session.active() {
++        d.uid.hash(&mut h);
++        d.revision.hash(&mut h);
++        (std::sync::Arc::as_ptr(&d.doc) as usize).hash(&mut h);
++        (std::sync::Arc::as_ptr(&d.saved_doc) as usize).hash(&mut h);
++        d.history.undo.len().hash(&mut h);
++        d.history.redo.len().hash(&mut h);
++        d.selection.slide.hash(&mut h);
++        d.selection.slides.hash(&mut h);
++        d.selection.shapes.hash(&mut h);
++        if let Some(t) = &d.selection.text {
++            true.hash(&mut h);
++            t.shape.hash(&mut h);
++            t.anchor.hash(&mut h);
++            t.caret.hash(&mut h);
++            t.cell.hash(&mut h);
++            t.notes.hash(&mut h);
++        } else {
++            false.hash(&mut h);
++        }
++        d.selection.cells.hash(&mut h);
++        std::mem::discriminant(&d.selection.target).hash(&mut h);
++        match d.selection.target {
++            deckcraft_engine::Target::Master { master } => master.hash(&mut h),
++            deckcraft_engine::Target::Layout { master, layout } => (master, layout).hash(&mut h),
++            _ => {}
++        }
++        d.compare.is_some().hash(&mut h);
++        d.composition.is_some().hash(&mut h);
++    }
++    app.session.painter.is_some().hash(&mut h);
++    app.session.anim_painter.is_some().hash(&mut h);
++    match &app.session.tool.kind {
++        deckcraft_engine::ToolKind::Select => 0u8.hash(&mut h),
++        deckcraft_engine::ToolKind::Shape { preset } => {
++            1u8.hash(&mut h);
++            preset.hash(&mut h);
++        }
++        deckcraft_engine::ToolKind::TextBox => 2u8.hash(&mut h),
++        deckcraft_engine::ToolKind::Ink { mode, color, width } => {
++            3u8.hash(&mut h);
++            mode.hash(&mut h);
++            (color.r, color.g, color.b, color.a, width.to_bits()).hash(&mut h);
++        }
++    }
++    app.session.tool.edit_points.hash(&mut h);
++    std::mem::discriminant(&app.ui.view).hash(&mut h);
++    app.ui.presenter_view.hash(&mut h);
++    app.ui.ruler.hash(&mut h);
++    app.ui.gridlines.hash(&mut h);
++    app.ui.guides.hash(&mut h);
++    app.ui.notes.hash(&mut h);
++    app.ui.grayscale.hash(&mut h);
++    std::mem::discriminant(&app.ui.brightness).hash(&mut h);
++    app.ui.handout_per_page.hash(&mut h);
++    app.ui.pane.hash(&mut h);
++    app.backstage_open().hash(&mut h);
++    app.anim_preview_active().hash(&mut h);
++    app.doc_window.is_some().hash(&mut h);
++    crate::i18n::current().code().hash(&mut h);
++    app.ui.language.hash(&mut h);
++    app.catalog.defs().len().hash(&mut h);
++    h.finish()
++}
++
+ /// Publishes enabled states and the ribbon command states.
+ pub(crate) fn command_states(app: &mut SlideApp) -> CommandStates {
+     let mut states = CommandStates::new();
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index faacfa3..2ff1ca9 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -147,6 +147,9 @@ pub struct SlideApp {
+     /// Guide selection scoped to the active document and its guide list.
+     pub(crate) guide_selection: canvas::guides::GuideSelection,
+     catalog: craft::ui::runtime::commands::AppCatalog,
++    command_states: craft::ui::contract::Tracked<craft::ui::runtime::commands::CommandStates>,
++    command_states_key: Option<u64>,
++    pub(crate) thumbs_drag_doc: Option<(u64, std::sync::Arc<deckcraft_model::Presentation>)>,
+     injected_target: Option<InputTarget>,
+     /// The frame a trackpad twist last turned the selection in; a repeat pass of that frame carries no
+     /// twist and must not end the gesture.
+diff --git a/crates/ui-egui/src/panels/thumbs.rs b/crates/ui-egui/src/panels/thumbs.rs
+index 549428b..be3921f 100644
+--- a/crates/ui-egui/src/panels/thumbs.rs
++++ b/crates/ui-egui/src/panels/thumbs.rs
+@@ -49,6 +49,24 @@ craft::ui::words! {
+     }
+ }
+ 
++/// Freezes thumbnail snapshots while a canvas drag is active, refreshing immediately on drop.
++fn thumb_doc(app: &mut SlideApp, uid: u64, doc: &std::sync::Arc<deckcraft_model::Presentation>) -> std::sync::Arc<deckcraft_model::Presentation> {
++    if app.session.tool.dragging() {
++        if let Some((saved_uid, saved_doc)) = &app.thumbs_drag_doc
++            && *saved_uid == uid
++            && saved_doc.slides.len() == doc.slides.len()
++            && saved_doc.masters.len() == doc.masters.len()
++        {
++            return saved_doc.clone();
++        }
++        app.thumbs_drag_doc = Some((uid, doc.clone()));
++        doc.clone()
++    } else {
++        app.thumbs_drag_doc = None;
++        doc.clone()
++    }
++}
++
+ /// Shows the slide grid or master tree inside the editor's thumbnail pane.
+ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+     let Some(state) = app.session.active() else { return };
+@@ -68,7 +86,7 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+     let mut selection = Selection::new(selected, current, current);
+     let words = cx.words::<ThumbWords>();
+     let store = thumb_source::thumbnails(ui.ctx());
+-    let pictures = DeckThumbs::new(doc.clone(), app.ui.grayscale);
++    let pictures = DeckThumbs::new(thumb_doc(app, uid, &doc), app.ui.grayscale);
+     let aspect = ThumbAspect::from_ratio((doc.slide_size.width / doc.slide_size.height) as f32);
+     let index: HashMap<_, _> = doc.slides.iter().enumerate().map(|(at, slide)| (u64::from(slide.id.0), at)).collect();
+     let mut starts = BTreeMap::new();
+@@ -303,7 +321,7 @@ fn master_list(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+     let target = state.selection.target;
+     let words = cx.words::<ThumbWords>();
+     let store = thumb_source::thumbnails(ui.ctx());
+-    let pictures = DeckThumbs::new(doc.clone(), app.ui.grayscale);
++    let pictures = DeckThumbs::new(thumb_doc(app, uid, &doc), app.ui.grayscale);
+     let aspect = ThumbAspect::from_ratio((doc.slide_size.width / doc.slide_size.height) as f32);
+     let mut rows = Vec::new();
+     for (mi, master) in doc.masters.iter().enumerate() {
+diff --git a/crates/ui-egui/src/show.rs b/crates/ui-egui/src/show.rs
+index f91eb34..5e15655 100644
+--- a/crates/ui-egui/src/show.rs
++++ b/crates/ui-egui/src/show.rs
+@@ -78,6 +78,8 @@ pub struct Show {
+     goto: String,
+     goto_at: f64,
+     started: bool,
++    /// The cumulative frame when the show first ran visibly, so a fullscreen request flushes before rendering.
++    first_frame: Option<u64>,
+     show_start: f64,
+     /// Elapsed time in presenter view. Pausing it does not pause the show.
+     timer: PresenterTimer,
+@@ -236,6 +238,7 @@ impl Show {
+             goto: String::new(),
+             goto_at: 0.0,
+             started: false,
++            first_frame: None,
+             show_start: 0.0,
+             timer: PresenterTimer::start(0.0),
+             notes_px: NOTES_DEFAULT,
+diff --git a/crates/ui-egui/src/show/frames.rs b/crates/ui-egui/src/show/frames.rs
+index 8084a68..353e2ca 100644
+--- a/crates/ui-egui/src/show/frames.rs
++++ b/crates/ui-egui/src/show/frames.rs
+@@ -120,6 +120,8 @@ pub(crate) struct ShowFrames {
+     next: Option<(FrameKey, CachedTexture)>,
+     prepared: Option<PaintFrame>,
+     shown: Option<usize>,
++    /// Earliest frame clock at which a background prefetch for `(slide, size)` may start on WALI.
++    prefetch_at: Option<(usize, (u32, u32), f64)>,
+ }
+ 
+ /// Scheduling options for the independent frame, backdrop and preview queues.
+@@ -202,13 +204,18 @@ impl ShowFrames {
+         }
+     }
+ 
+-    fn receive(&mut self, ctx: &Context, doc: &Arc<Presentation>) {
++    fn receive(&mut self, ctx: &Context, doc: &Arc<Presentation>, retain_source: bool) {
+         let store = self.store(ctx);
+         let Some(queues) = &self.queues else { return };
+         // Results are independent of input: each pass drains only what has landed by that pass.
+         while let Some(done) = queues.next.try_recv() {
+             if Arc::ptr_eq(&done.result.doc, doc) && done.key.doc == Arc::as_ptr(doc) as usize {
+-                put_frame(&store, ctx, FrameKey::Frame(done.key), done.result.doc, done.result.image);
++                let key = FrameKey::Frame(done.key);
++                if retain_source {
++                    put_frame(&store, ctx, key, done.result.doc, done.result.image);
++                } else {
++                    put_picture(&store, ctx, key, &done.result.doc, done.result.image);
++                }
+             }
+         }
+         while let Some(done) = queues.previews.try_recv() {
+@@ -335,8 +342,8 @@ fn put_backdrop(store: &TextureStore<FrameKey>, ctx: &Context, key: BackKey, sou
+     store.put_with_source(ctx, key.clone(), key.revision(), image, Arc::new(source), bytes);
+ }
+ 
+-fn put_picture(store: &TextureStore<FrameKey>, ctx: &Context, key: FrameKey, doc: &Arc<Presentation>, image: ColorImage) {
+-    store.put_with_source(ctx, key.clone(), key.revision(), image, doc.clone(), 0);
++fn put_picture(store: &TextureStore<FrameKey>, ctx: &Context, key: FrameKey, doc: &Arc<Presentation>, image: ColorImage) -> CachedTexture {
++    store.put_with_source(ctx, key.clone(), key.revision(), image, doc.clone(), 0)
+ }
+ 
+ fn slide_aspect(doc: &Presentation) -> f32 {
+@@ -383,11 +390,12 @@ pub(crate) fn prepare(
+     if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) {
+         show.frames.run_inline(1);
+     }
+-    show.frames.receive(ctx, doc);
++    let retain_source = cfg!(test) || show.presenter;
++    show.frames.receive(ctx, doc, retain_source);
+     show.frames.receive_backdrops(ctx, doc);
+     let store = show.frames.store(ctx);
+     let slide = show.state.slide;
+-    let wake = gifs.iter().filter(|gif| !gif.paused).map(|gif| gif.next).reduce(f64::min);
++    let mut wake = gifs.iter().filter(|gif| !gif.paused).map(|gif| gif.next).reduce(f64::min);
+     if slide >= doc.slides.len() {
+         show.frames.current = None;
+         show.frames.shown = None;
+@@ -425,7 +433,7 @@ pub(crate) fn prepare(
+     {
+         // The preview queue is independent, so this wait cannot wait for a presenter render.
+         queues.next.finish(Duration::from_secs(5));
+-        show.frames.receive(ctx, doc);
++        show.frames.receive(ctx, doc, retain_source);
+         texture = store.state(ctx, &frame_key, frame_key.revision()).shown();
+     }
+     let tl = show.timeline(doc).clone();
+@@ -435,7 +443,11 @@ pub(crate) fn prepare(
+         let backdrop = animating.then(|| show.frames.backdrop(ctx, doc, back_key));
+         let image =
+             render_frame(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &times, render_threads(), &plays, &stamps, backdrop.as_deref());
+-        put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
++        if retain_source {
++            put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
++        } else {
++            put_picture(&store, ctx, frame_key.clone(), doc, image)
++        }
+     });
+     show.frames.current = Some((frame_key, texture));
+     show.frames.shown = Some(slide);
+@@ -471,13 +483,38 @@ pub(crate) fn prepare(
+         if let Some(wanted) = wanted {
+             let frame = FrameKey::Frame(wanted.clone());
+             if store.state(ctx, &frame, frame.revision()).shown().is_none() && !queues.next.contains(&wanted) {
+-                let doc = doc.clone();
+-                let next = wanted.slide;
+-                queues.next.submit(wanted, Priority::BACKGROUND, move |cancel| {
+-                    let image = prefetch_job(doc.clone(), next, size)(cancel);
+-                    Prefetch { doc, image }
+-                });
+-                ctx.request_repaint();
++                let defer_due = if cfg!(all(target_arch = "wasm32", target_os = "linux")) && show.hold.is_none() && now.is_finite() {
++                    if rendered {
++                        let due = now + 0.12;
++                        show.frames.prefetch_at = Some((wanted.slide, size, due));
++                        Some(due)
++                    } else if let Some((s, sz, due)) = show.frames.prefetch_at
++                        && s == wanted.slide
++                        && sz == size
++                        && now < due
++                    {
++                        Some(due)
++                    } else {
++                        show.frames.prefetch_at = None;
++                        None
++                    }
++                } else {
++                    show.frames.prefetch_at = None;
++                    None
++                };
++                if let Some(due) = defer_due {
++                    wake = Some(wake.map_or(due, |old| old.min(due)));
++                } else {
++                    let doc = doc.clone();
++                    let next = wanted.slide;
++                    queues.next.submit(wanted, Priority::BACKGROUND, move |cancel| {
++                        let image = prefetch_job(doc.clone(), next, size)(cancel);
++                        Prefetch { doc, image }
++                    });
++                    if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) {
++                        ctx.request_repaint();
++                    }
++                }
+             }
+         }
+     }
+@@ -561,7 +598,7 @@ fn prepare_transition(
+             let key = FrameKey::Frame(key);
+             if store.state(ctx, &key, key.revision()).shown().is_none() {
+                 let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None);
+-                put_frame(store, ctx, key.clone(), doc.clone(), image);
++                put_picture(store, ctx, key.clone(), doc, image);
+             }
+             frame.old = Some(key);
+         }
+diff --git a/crates/ui-egui/src/show/tool.rs b/crates/ui-egui/src/show/tool.rs
+index b7d8e85..b36d28b 100644
+--- a/crates/ui-egui/src/show/tool.rs
++++ b/crates/ui-egui/src/show/tool.rs
+@@ -109,7 +109,9 @@ impl CanvasTool for ShowTool<'_> {
+             let armed = self.show.zoom_arm;
+             self.show.dismiss_zoom(&inputs);
+             self.show.zoom_arm = armed;
+-            cx.set_view(self.show.view);
++            if self.show.view != space.view {
++                cx.set_view(self.show.view);
++            }
+         }
+         if !self.show.zoomed
+             && !self.show.pen
+diff --git a/crates/ui-egui/src/show/ui.rs b/crates/ui-egui/src/show/ui.rs
+index dd7b603..972fa2c 100644
+--- a/crates/ui-egui/src/show/ui.rs
++++ b/crates/ui-egui/src/show/ui.rs
+@@ -56,6 +56,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
+     let now = show.clock(frame::clock(&ctx));
+     show.observe_visible_frame(now, web_time::Instant::now());
+     if !show.started {
++        show.first_frame = Some(ctx.cumulative_frame_nr());
+         show.presenter = match show.presenter_start {
+             PresenterStart::Off => false,
+             PresenterStart::Forced => true,
+@@ -195,7 +196,19 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
+                         show.view.rect = pass.rect;
+                         ViewCommands::FitOnScreen.apply(&mut show.view, &target, None, p.zoom.pixels_per_point, p.zoom.scheme);
+                     }
+-                    media_wake = prepare(app, show, p.doc, p.doc_uid, &ctx, p.now, pass.rect);
++                    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++                    let defer_fullscreen = show.first_frame == Some(ctx.cumulative_frame_nr())
++                        && show.page_kind(p.doc, app.services.presenter.is_some()) == craft::ui::shell::PageKind::Presentation
++                        && craft::ui::runtime::windows::WindowHost::of(&ctx)
++                            .facts(egui::ViewportId::ROOT)
++                            .is_some_and(|facts| facts.state != craft::host::target::WindowState::Fullscreen);
++                    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++                    let defer_fullscreen = false;
++                    if defer_fullscreen {
++                        frame::request_repaint_after(&ctx, 0.05);
++                    } else {
++                        media_wake = prepare(app, show, p.doc, p.doc_uid, &ctx, p.now, pass.rect);
++                    }
+                     space.set_view(show.view);
+                     if show.ended {
+                         // The end screen is the black letterbox with its notice; the bar stays over it.
+diff --git a/crates/ui-egui/src/textures.rs b/crates/ui-egui/src/textures.rs
+index 146c046..ee3ba5a 100644
+--- a/crates/ui-egui/src/textures.rs
++++ b/crates/ui-egui/src/textures.rs
+@@ -43,6 +43,9 @@ pub fn editor_texture_options() -> TextureOptions {
+ pub fn to_color_image(img: &Image, grayscale: bool) -> ColorImage {
+     let w = img.width as usize;
+     let h = img.height as usize;
++    if !grayscale && img.pixels.len() == w.saturating_mul(h).saturating_mul(4) {
++        return ColorImage::from_rgba_premultiplied([w, h], &img.pixels);
++    }
+     let mut px = Vec::with_capacity(w * h);
+     for c in img.pixels.as_chunks::<4>().0 {
+         let (r, g, b, a) = (c[0], c[1], c[2], c[3]);

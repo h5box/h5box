@@ -342,6 +342,165 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         }));
     }
 
+    await step('DeckCraft slideshow enters fullscreen on F5, stays idle with 0 swaps, advances slides, and restores window on Escape', () =>
+      withPage(false, async (p) => {
+        const showDeck = '/tmp/deckcraft-slideshow.pptx';
+        const mk = await runCli(p, [
+          'run',
+          '--cmd', `slide.new=${JSON.stringify({ layout: 'title', title: '放映首页' })}`,
+          '--cmd', 'slide.delete={"index":0}',
+          '--cmd', 'shape.insert={"preset":"rect","rect":[60,180,360,260]}',
+          '--cmd', `slide.new=${JSON.stringify({ layout: 'title', title: '放映第二页' })}`,
+          '--cmd', 'shape.insert={"preset":"rect","rect":[500,180,360,260]}',
+          '--cmd', `slide.new=${JSON.stringify({ layout: 'title', title: '放映第三页' })}`,
+          '--cmd', 'slide.go={"index":0}',
+          '--save', showDeck,
+        ]);
+        assert.equal(mk.exitCode, 0, JSON.stringify(mk));
+
+        // Spy on browser fullscreen requests on the page (same pattern as 97-display-lock.mjs).
+        await p.evaluate(() => {
+          const calls = (window.h5calls = []);
+          const orig = Element.prototype.requestFullscreen;
+          if (typeof orig === 'function') {
+            Element.prototype.requestFullscreen = function (...args) {
+              calls.push(`requestFullscreen ${JSON.stringify(args[0] ?? null)}`);
+              return orig.apply(this, args);
+            };
+          }
+          window.h5screen = () => {
+            const host = [...document.querySelectorAll('div')].find((d) => d.shadowRoot?.querySelector('.screen'));
+            return { fullscreen: !!host && host.getRootNode().fullscreenElement === host };
+          };
+        });
+
+        await startDeckCraft(p, showDeck, false);
+        const w0 = await paintedWindow(p, 'deckcraft-slideshow');
+        const pid = w0.pid;
+        const gpu = await waitFor(() => p.workers().find((wk) => wk.url().includes('gpu.worker.js')), Boolean, 'DeckCraft GPU worker', 15000);
+        const swaps = () => gpu.evaluate(() => self.h5boxGpu.swaps);
+
+        // Wait for startup swaps to settle before capturing the pre-slideshow window geometry.
+        let last = await swaps();
+        let stableSince = performance.now();
+        await waitFor(async () => {
+          const cur = await swaps();
+          if (cur !== last) {
+            last = cur;
+            stableSince = performance.now();
+          }
+          return performance.now() - stableSince >= 800;
+        }, Boolean, 'DeckCraft editor swaps settle before slideshow', 15000, 150);
+
+        const beforeWin = await p.evaluate(async (id) => (await window.box.display.windows()).find((w) => w.id === id), w0.id);
+        assert.ok(beforeWin && beforeWin.state !== 'fullscreen', `expected non-fullscreen window before show: ${JSON.stringify(beforeWin)}`);
+
+        // Click inside the window to give the screen focus, then press F5 (a real user gesture) to start slideshow.
+        await p.mouse.click(Math.round(beforeWin.x + beforeWin.width / 2), Math.round(beforeWin.y + beforeWin.height / 2));
+        await p.waitForTimeout(150);
+        const tStart = performance.now();
+        await p.keyboard.press('F5');
+
+        // Program must request fullscreen and the page must enter browser fullscreen on that same F5 gesture.
+        await waitFor(async () => {
+          const [ui, state] = await Promise.all([
+            ctlJson(p, pid, 'ui.inspect'),
+            p.evaluate(async (id) => ({
+              win: (await window.box.display.windows()).find((w) => w.id === id),
+              screen: window.h5screen(),
+              calls: window.h5calls.slice(),
+            }), w0.id),
+          ]);
+          return ui?.showing?.slide === 0
+            && state.win?.state === 'fullscreen'
+            && state.screen.fullscreen === true
+            && state.calls.some((c) => c.startsWith('requestFullscreen'));
+        }, Boolean, 'DeckCraft slideshow enters fullscreen on F5 gesture', 15000, 150);
+
+        // Past the 2.5 s idle-cursor hide timer, slideshow swaps must settle to 0 (no infinite repaint loop).
+        const remain = 2700 - (performance.now() - tStart);
+        if (remain > 0) await p.waitForTimeout(remain);
+        last = await swaps();
+        stableSince = performance.now();
+        await waitFor(async () => {
+          const cur = await swaps();
+          if (cur !== last) {
+            last = cur;
+            stableSince = performance.now();
+          }
+          return performance.now() - stableSince >= 1000;
+        }, Boolean, 'DeckCraft slideshow swaps settle to 0 while idle', 12000, 150);
+        const idleBefore = await swaps();
+        await p.waitForTimeout(1500);
+        const idleDelta = await swaps() - idleBefore;
+        if (idleDelta > 0) {
+          // A one-shot missing-fonts notice or cursor-hide timer may fire once; the next idle window must be 0.
+          assert.ok(idleDelta <= 1, `DeckCraft slideshow kept swapping while idle (${idleDelta} swaps in 1.5 s)`);
+          const idleBefore2 = await swaps();
+          await p.waitForTimeout(1500);
+          assert.equal(await swaps() - idleBefore2, 0, 'DeckCraft slideshow must not swap frames while idle');
+        }
+
+        const slide0Png = await p.evaluate(async (id) => Array.from(await window.box.display.screenshot({ window: id })), w0.id);
+        assert.ok(slide0Png.length > 0, 'slide 0 screenshot is non-empty');
+
+        // Advance to slide 1 and verify both ctl slide index and visible pixels change while staying fullscreen.
+        await p.keyboard.press('ArrowRight');
+        await waitFor(async () => {
+          const ui = await ctlJson(p, pid, 'ui.inspect');
+          return ui?.showing?.slide === 1;
+        }, Boolean, 'ArrowRight advances slideshow to slide 1', 10000, 150);
+
+        const diffPixels = await waitFor(() => p.evaluate(async ([id, before]) => {
+          const after = await window.box.display.screenshot({ window: id });
+          if (!after?.length) return 0;
+          const decode = async (bytes) => {
+            const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+            const c = new OffscreenCanvas(160, 90);
+            const ctx = c.getContext('2d');
+            ctx.drawImage(bmp, 0, 0, 160, 90);
+            bmp.close();
+            return ctx.getImageData(0, 0, 160, 90).data;
+          };
+          const a = await decode(new Uint8Array(before));
+          const b = await decode(after);
+          let diff = 0;
+          for (let i = 0; i < a.length; i += 4) {
+            if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 30) diff++;
+          }
+          return diff;
+        }, [w0.id, slide0Png]), (n) => n > 500, 'slide 1 paints distinct pixels in fullscreen', 10000, 150);
+        assert.ok(diffPixels > 500, `expected >500 changed pixels on slide advance, got ${diffPixels}`);
+
+        const midState = await p.evaluate(async (id) => ({
+          win: (await window.box.display.windows()).find((w) => w.id === id),
+          screen: window.h5screen(),
+        }), w0.id);
+        assert.equal(midState.win?.state, 'fullscreen', JSON.stringify(midState));
+        assert.equal(midState.screen.fullscreen, true, JSON.stringify(midState));
+
+        // Escape must exit slideshow, leave browser fullscreen, and restore the original window geometry.
+        await p.keyboard.press('Escape');
+        await waitFor(async () => {
+          const [ui, state] = await Promise.all([
+            ctlJson(p, pid, 'ui.inspect'),
+            p.evaluate(async (id) => ({
+              win: (await window.box.display.windows()).find((w) => w.id === id),
+              screen: window.h5screen(),
+            }), w0.id),
+          ]);
+          return ui?.showing == null
+            && state.screen.fullscreen === false
+            && state.win?.state === beforeWin.state
+            && state.win?.width === beforeWin.width
+            && state.win?.height === beforeWin.height;
+        }, Boolean, 'Escape exits slideshow and restores original window size', 15000, 150);
+
+        await p.evaluate((id) => window.box.display.close(id), w0.id);
+        const result = await deckCraftResult(p);
+        assert.equal(result.exitCode, 0, JSON.stringify(result));
+      }));
+
     if (browserName !== 'webkit') {
       await step("DeckCraft's Open, Save and Save As are the desktop's chooser (the portal): the file it gives, format change, cancel; its own chooser once the page is gone or there is no bus", async () => {
         const context = await browser.newContext({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 1, locale: 'zh-CN' });

@@ -1,0 +1,147 @@
+diff --git a/src/queue.rs b/src/queue.rs
+index cd892df..8c3db2a 100644
+--- a/src/queue.rs
++++ b/src/queue.rs
+@@ -19,7 +19,7 @@
+ use std::cmp::Reverse;
+ use std::collections::VecDeque;
+ use std::hash::Hash;
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ use std::sync::OnceLock;
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+@@ -133,7 +133,9 @@ impl QueueOptions {
+     pub fn default_lanes() -> usize {
+         #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
+         return 0;
+-        #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        return 2;
++        #[cfg(not(target_arch = "wasm32"))]
+         {
+             static LANES: OnceLock<usize> = OnceLock::new();
+             *LANES.get_or_init(|| thread::available_parallelism().map_or(4, |n| n.get().saturating_sub(1).clamp(2, 8)))
+diff --git a/src/services.rs b/src/services.rs
+index 8803442..75bac0d 100644
+--- a/src/services.rs
++++ b/src/services.rs
+@@ -103,15 +103,115 @@ pub trait Jobs: Send + Sync {
+     fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>);
+ }
+ 
+-/// Spawns a thread per job.
++/// Spawns a thread per job (reuses a cached worker pool on WALI).
+ #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+ pub struct ThreadJobs;
+ 
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++mod wali_pool {
++    use std::collections::VecDeque;
++    use std::sync::{Arc, Condvar, Mutex, OnceLock};
++    use std::time::Duration;
++
++    type Job = Box<dyn FnOnce() + Send>;
++
++    const KEEP_WARM: usize = 4;
++    const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
++
++    struct State {
++        queue: VecDeque<Job>,
++        idle: usize,
++        threads: usize,
++    }
++
++    struct Pool {
++        state: Mutex<State>,
++        ready: Condvar,
++    }
++
++    impl Pool {
++        fn get() -> &'static Arc<Self> {
++            static POOL: OnceLock<Arc<Pool>> = OnceLock::new();
++            POOL.get_or_init(|| {
++                Arc::new(Pool {
++                    state: Mutex::new(State { queue: VecDeque::new(), idle: 0, threads: 0 }),
++                    ready: Condvar::new(),
++                })
++            })
++        }
++
++        fn submit(name: &str, job: Job) {
++            let pool = Self::get();
++            let need_thread = {
++                let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
++                state.queue.push_back(job);
++                if state.idle >= state.queue.len() {
++                    false
++                } else {
++                    state.threads += 1;
++                    true
++                }
++            };
++            if need_thread {
++                let worker_pool = Arc::clone(pool);
++                if std::thread::Builder::new().name(name.to_owned()).spawn(move || worker_pool.run()).is_err() {
++                    let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
++                    state.threads = state.threads.saturating_sub(1);
++                }
++            } else {
++                pool.ready.notify_one();
++            }
++        }
++
++        fn run(self: Arc<Self>) {
++            loop {
++                let job = {
++                    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
++                    loop {
++                        if let Some(job) = state.queue.pop_front() {
++                            break Some(job);
++                        }
++                        state.idle += 1;
++                        if state.threads > KEEP_WARM {
++                            let (next, waited) = self.ready.wait_timeout(state, IDLE_TIMEOUT).unwrap_or_else(|e| e.into_inner());
++                            state = next;
++                            state.idle = state.idle.saturating_sub(1);
++                            if waited.timed_out() && state.queue.is_empty() && state.threads > KEEP_WARM {
++                                state.threads = state.threads.saturating_sub(1);
++                                break None;
++                            }
++                        } else {
++                            state = self.ready.wait(state).unwrap_or_else(|e| e.into_inner());
++                            state.idle = state.idle.saturating_sub(1);
++                        }
++                    }
++                };
++                match job {
++                    Some(job) => job(),
++                    None => return,
++                }
++            }
++        }
++    }
++
++    pub(super) fn spawn(name: &str, job: Job) {
++        Pool::submit(name, job);
++    }
++}
++
+ #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+ impl Jobs for ThreadJobs {
+     fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>) {
+-        // A failed spawn drops the job: background work is never required for correctness.
+-        let _ = std::thread::Builder::new().name(name.to_owned()).spawn(job);
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        {
++            wali_pool::spawn(name, job);
++            return;
++        }
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++        {
++            // A failed spawn drops the job: background work is never required for correctness.
++            let _ = std::thread::Builder::new().name(name.to_owned()).spawn(job);
++        }
+     }
+ }
+ 
