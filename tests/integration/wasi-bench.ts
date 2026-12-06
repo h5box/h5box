@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 // What it costs to run a WASI program as a process of the box, on the Node host (docs/wasi.md has the numbers):
 //
-//   node tests/integration/wasi-bench.ts [--ts <dir> [--reps N]] [--only <hello|tsc>]
+//   node tests/integration/wasi-bench.ts [--ts <dir> [--reps N]] [--only <hello|threads|tsc>]
 //
 //  * start to exit of a WASI hello run by the kernel, of the same hello as a WALI program, and of the WASI one
 //    under the box's node:wasi (prototypes/go-wasm/run-wasi.mjs): each started from the host, one after another;
 //  * with --ts <the unpacked @typescript/typescript-wasip1-wasm package>: its tsc.wasm (Go, wasip1) run directly
 //    and under node:wasi on the workloads of docs/go-wasm.md: T1 (the react-ts fixture, tsc -b) and T2 (two
-//    projects with a reference: a cold build, nothing to do, one file changed).
+//    projects with a reference: a cold build, nothing to do, one file changed);
+//  * threads (wasi-threads): a computation shared out among 1, 2 and 4 threads (SPLIT of wasi-wat.ts, 2^29
+//    steps), start to exit, and the same programs with nothing to compute: what starting the threads costs.
 //
-// The hellos run 1 + 30 times, tsc 1 + reps times (10): the first run and the median of the rest. tsc gets faster
-// from run to run for a while (the engine goes on compiling its 53 MB as it runs), so fewer runs say less.
+// The hellos run 1 + 30 times, the threads and tsc 1 + reps times (10): the first run and the median of the rest.
+// tsc gets faster from run to run for a while (the engine goes on compiling its 53 MB as it runs), so fewer runs
+// say less.
 
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -18,7 +21,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { installFile, installTree } from '../../src/node/index.ts';
 import { boot, hasNode } from './helpers.ts';
-import { HELLO, wat } from './wasi-wat.ts';
+import { HELLO, SPLIT, splitSum, wat } from './wasi-wat.ts';
 
 const { values: opts } = parseArgs({ options: { reps: { type: 'string' }, ts: { type: 'string' }, only: { type: 'string' } } });
 const only = new RegExp(opts.only ?? '');
@@ -85,6 +88,20 @@ if (only.test('hello')) {
     const times: number[] = [];
     for (let i = 0; i <= reps; i++) times.push(await hello(viaNode('/bin/hello.wasm', [])));
     report('hello, WASI, under node:wasi in the box', [times[0], median(times.slice(1))]);
+  }
+}
+
+if (only.test('threads')) {
+  const reps = Number(opts.reps ?? 10);
+  for (const steps of [0, 2 ** 29]) {
+    const sum = `${splitSum(steps)}\n`;
+    for (const threads of [1, 2, 4]) {
+      const path = `/bin/split-${threads}-${steps}.wasm`;
+      t.kernel.writeFile(path, SPLIT(threads, steps), 0o755);
+      const r = await t.exec([path]);
+      if (r.stdout !== sum) throw new Error(`${path}: ${JSON.stringify(r)}, expected ${sum}`);
+      report(`${steps ? '2^29 steps' : 'nothing to compute'}, ${threads} thread${threads > 1 ? 's' : ''}`, ...(await time([path], reps)));
+    }
   }
 }
 

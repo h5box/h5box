@@ -6,10 +6,11 @@
 //
 //  * start to exit of a WASI hello run by the kernel, of the same hello as a WALI program, and of the WASI one
 //    under the box's node:wasi (prototypes/go-wasm/run-wasi.mjs);
+//  * a computation shared out among 1, 2 and 4 threads (wasi-threads), and the same with nothing to compute;
 //  * with --ts <the unpacked @typescript/typescript-wasip1-wasm package>: its tsc.wasm run directly and under
 //    node:wasi on T1 (the react-ts fixture, tsc -b) and T2 (two projects with a reference) of docs/go-wasm.md.
 //
-// The hellos run 1 + 30 times, tsc 1 + reps times (10): the first run and the median of the rest. tsc gets faster
+// The hellos run 1 + 30 times, the threads and tsc 1 + reps times (10): the first run and the median of the rest. tsc gets faster
 // from run to run for a while (the engine goes on compiling its 53 MB as it runs), so fewer runs say less. The box
 // is a fresh one (jsExecutables on); the directories go in as one tar each (BusyBox unpacks it).
 
@@ -21,7 +22,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createServer } from '../../scripts/serve.mjs';
-import { HELLO, wat } from '../integration/wasi-wat.ts';
+import { HELLO, SPLIT, splitSum, wat } from '../integration/wasi-wat.ts';
 import { serveHostFiles } from './host-files.mjs';
 
 const { values: opts } = parseArgs({ options: { reps: { type: 'string' }, ts: { type: 'string' } } });
@@ -121,6 +122,23 @@ try {
     await time(`hello, WALI${round ? ' (again)' : ''}`, ['/bin/hello-wali'], helloReps);
   }
   await time('hello, WASI, under node:wasi in the box', viaNode('/bin/hello.wasm', []), helloReps);
+
+  // The same programs as tests/integration/wasi-bench.ts times.
+  for (const steps of [0, 2 ** 29]) {
+    const sum = `${splitSum(steps)}\n`;
+    for (const threads of [1, 2, 4]) {
+      const path = `/bin/split-${threads}-${steps}.wasm`;
+      const out = await page.evaluate(
+        async ({ path, bytes }) => {
+          await window.mbox.writeFile(path, new Uint8Array(bytes), { mode: 0o755 });
+          return (await window.mbox.exec([path])).stdout;
+        },
+        { path, bytes: [...SPLIT(threads, steps)] },
+      );
+      if (out !== sum) throw new Error(`${path}: ${JSON.stringify(out)}, expected ${sum}`);
+      await time(`${steps ? '2^29 steps' : 'nothing to compute'}, ${threads} thread${threads > 1 ? 's' : ''}`, [path], Number(opts.reps ?? 10));
+    }
+  }
 
   if (opts.ts) {
     const reps = Number(opts.reps ?? 10);
