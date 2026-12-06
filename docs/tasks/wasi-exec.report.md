@@ -380,6 +380,7 @@ $ npm run regress -- --lane typecheck,unit,integration,e2e:chromium,e2e-noapps:c
 - 改了原有测试的一个期望：`finds absolute paths from the root and relative ones from the current directory` 里的 `data/made.txt`（`data/`
   只在根下有）原先期望建到 `/data`，现在是 `ENOENT`。理由：复审定了新建不回落。
 - docs/wasi.md 的规则与表格写了两种情形（改动的、只看的）；`chdir` 到绝对路径后写会 `ENOENT`，写进了界限（提问第 2 条）。
+  答复选 B 后改了：落点在当前目录之内的写得成，见本节第 6 小节。
 
 **必改 2：WASI 程序不受 box、组、命令的内存上限约束，用量也不计**（`5011999`）
 
@@ -581,9 +582,52 @@ wasi-threads: 15 of 15 pass
 ### 4. 要主会话在工作站上做的
 
 复审说这几件由主会话安排，本段没做：Go 的基准、wasi-sdk 编的小程序（含 pthread 分算与 1、2、4 线程）、Firefox 与 WebKit、门槛。
-WebKit 上请顺带看一眼提问第 4 条（WASI 程序起了线程再长内存）。
+WebKit 上请顺带看一眼提问第 4 条（WASI 程序起了线程再长内存）。wasi-sdk 的小程序里请加一个 `chdir("/work")` 后按相对路径新建、写、删的：
+第 6 小节里提问第 2 条的那两条测试是按 wasi-libc 交来的字符串写的，真的 wasi-libc 没在这里跑过。
 
 ### 5. 拿不准的
 
 都写进了 [wasi-exec.questions.md](wasi-exec.questions.md)，共 8 条：零长度读没复现、`chdir` 到绝对路径后写 `ENOENT`、内存封顶事后不收紧、
 WebKit 的线程预留、池子里更大的内存、WALI 的 `read` 也有同样的问题、流式套接字 `recv(len 0)`、“uvwasi 专用的路径沙箱”指哪段。
+8 条都已答复，答复写在那个文件各条末尾，没有待答的。
+
+### 6. 答复之后
+
+- **第 2 条，选 B**（`dc0652e`）：改动类调用在当前目录下得 `ENOENT` 后，看路径从根算的所在目录（内核解析，`..`、符号链接都算上，经
+  `/proc/self/fd` 读真实路径），是当前目录或其下的就在那里再做一次，以外照旧 `ENOENT`；改名两头各自换，`link` 只换新名。正常路径不多调用，
+  `ENOENT` 之后每个路径多 3 次（`openat`、`readlinkat`、`close`）。测试 `changes what a path wasi-libc gives from the root leads to in the
+  current directory, and nothing outside it`（新建、写、截断、改名、删，建删目录、两种链接、改时间；`chdir` 到子目录后的 `x` 与 `../y`；
+  当前目录以外、经 `..`、经符号链接出去的）与 `takes each path wasi-libc gives as from the current directory first, also the two of a rename`
+  （同名路径取当前目录的，含改名两头）改前都失败（前者第一个新建得 44、程序以 100 退出；后者改名得 44）；把判断换成字符串前缀，前者经 `..`
+  与符号链接出去的三项得 0，失败。回落到根打开的目录在当前目录之内也只读（`opendir("/work/sub")` 后经它删不动），写进界限。
+  `process.worker.js` 120,774 → 121,670（brotli 39,175 → 39,470）。
+- **第 6 条，选 A**（`6fbf0b8`）：WALI 的 `read` 读满一块后只有普通文件、块设备接着读（看类型多一次 `fstat`）。测试 `syscalls.test.ts` 的
+  `read gives what a pipe has, a whole chunk of it, without waiting for more; a file has the rest at once` 改前 10 秒超时失败。
+  WALI 读写中位数（改前 `40498ed`、改后 `6fbf0b8`，交替 5 轮，ms）：起停 1.034 / 0.988，读时钟 38.20 / 34.78，`cat` 64 MiB 112.64 / 100.42，
+  拷贝 301.21 / 271.49，这几项每次读不满一块或走租约，到不了改的分支，差别是噪声；每次读 4 MiB（`bigread < /tmp/big`，64 MiB）
+  61.89 / 71.83，单跑 8 轮、每轮 15 次复核是 68.50 / 70.03（+2.2%，64 MiB 多 48 次 `fstat`）。
+- 第 3、5 条写清在 docs/limits.md（`633c5ee`），第 7 条记进 docs/compat.md 的内核缺口（`9d4b4d2`：盒内 Unix 与 TCP 流式套接字读 0 字节
+  都立即返回，本机 Linux 6.18 的都等）；第 1、4、8 条照倾向，没有改动。
+
+在 `dc0652e`（其后只改文档）上跑的：
+
+```
+$ npx tsc --noEmit -p .                                                    （退出码 0）
+$ node --test --test-concurrency=1 tests/integration/wasi-exec.test.ts
+# tests 39  # pass 39  # fail 0
+$ node --test --test-concurrency=1 tests/integration/syscalls.test.ts
+# tests 33  # pass 33  # fail 0
+$ npm run build:node && node --test --test-concurrency=1 tests/integration/nodejs-wasi.test.ts
+# tests 9  # pass 9  # fail 0
+$ node --test tests/unit/wasi-bundle.test.ts
+# tests 1  # pass 1  # fail 0
+$ npm run regress -- --lane typecheck,unit --out <临时目录>
+typecheck                    1       0        0               0    2.2 s  ok
+unit                       477       0        0               0     27 s  ok (3 jobs)
+$ node scripts/wasi-testsuite.ts <prod/testsuite-base 的检出> --threads <prod/testsuite-all 的检出>
+c: 13 of 14 pass
+rust: 39 of 46 pass
+assemblyscript: 9 of 12 pass
+wasi-threads: 15 of 15 pass
+11 known failures, nothing unexpected
+```
