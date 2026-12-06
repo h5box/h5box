@@ -1,0 +1,342 @@
+// Serial ports in a browser (docs/serial.md): the desktop's "Connect a serial device…", box.serial, a port granted
+// before a boot, and a box in a frame on another origin. Web Serial itself is not there to test with (no device, and
+// its chooser is the browser's own): the kernel's worker and the pages get the tests' loopback plug as their
+// navigator.serial (../serial-fake.mjs), so what runs is the product's own code from the click to /dev/ttyUSB0 and
+// back: the entry, serial.page.js, the display's call, serial.js in the kernel's worker, BusyBox's stty, cat and echo.
+// tests/integration/serial.test.ts has the driver itself, under Node.
+//
+// SERIAL_SHOTS=<directory>: also writes pictures of the entry and of what it says there (for docs/serial.md).
+import fs from 'node:fs';
+import path from 'node:path';
+import { hasApp } from '../../integration/helpers.ts';
+import { linkCachedImage } from '../../integration/image-cache.ts';
+import { serveEmbedders } from '../embedders.mjs';
+import { clickIn, pressesReach } from '../frame-focus.mjs';
+import { installFakeSerial } from '../serial-fake.mjs';
+
+const W = 900;
+const H = 600;
+const CH340 = { usbVendorId: 0x1a86, usbProductId: 0x7523 };
+const CP2102 = { usbVendorId: 0x10c4, usbProductId: 0xea60 };
+
+/** In the page: boot() with `image`, a fixed container for the screen, and a button whose click asks for a port. */
+async function setup(image) {
+  const { boot } = await import('/dist/h5box.js');
+  document.body.style.margin = '0';
+  window.g = {
+    boot: (options = {}) => {
+      const frame = typeof options.frame === 'string' ? options.frame : options.frame?.url;
+      return boot({ rootfs: new URL(`/${image}`, frame ?? location.href).href, ...options });
+    },
+    container(w, h) {
+      const d = document.createElement('div');
+      d.id = 'screen';
+      d.style.cssText = `position: fixed; left: 0; top: 0; width: ${w}px; height: ${h}px`;
+      document.body.append(d);
+      return d;
+    },
+    /** A button of the embedding page: its click (a user's gesture) calls box.serial.request(options); what came of it is `asked`. */
+    button(options) {
+      const b = document.createElement('button');
+      b.id = 'ask';
+      b.textContent = 'ask';
+      b.style.cssText = 'position: fixed; right: 0; bottom: 0; width: 60px; height: 30px; z-index: 5';
+      b.onclick = () => {
+        window.asked = window.box.serial.request(options).then(
+          (port) => ({ port }),
+          (err) => ({ error: String(err), name: err?.name, code: err?.code }),
+        );
+      };
+      document.body.append(b);
+    },
+  };
+}
+
+/** In the document the screen is in: the launcher, its menu, the word in the corner; the frame's bar. */
+function look() {
+  const host = document.querySelector('#screen > div') ?? document.body.lastElementChild;
+  const root = host?.shadowRoot;
+  const middle = (e) => {
+    const r = e.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  };
+  const bar = document.querySelector('[role="alertdialog"]');
+  const toast = root?.querySelector('.toast');
+  return {
+    launcher: root?.querySelector('.launcher') ? middle(root.querySelector('.launcher')) : null,
+    menu: [...(root?.querySelectorAll('[role="menuitem"]') ?? [])].map((m) => ({ text: m.textContent, ...middle(m) })),
+    toast: toast && !toast.hidden ? toast.textContent : null,
+    bar: bar && { text: bar.firstChild.textContent, buttons: [...bar.querySelectorAll('button')].map((b) => ({ text: b.textContent, ...middle(b) })) },
+  };
+}
+
+export default async function ({ page, step: run, skip, assert, root, browserName }) {
+  if (browserName === 'webkit') return skip('serial', 'WebKit has no Web Serial: the entry is not shown there, and nothing else differs by the engine');
+  if (!hasApp('busybox')) return skip('serial', 'no BusyBox in demo/apps (stty, cat and echo are its)');
+  const browser = page.context().browser();
+  const { image: IMAGE, cleanup: cleanupImage } = await linkCachedImage(root, 'serial', { appsDir: path.join(root, 'demo/apps'), programs: ['busybox'], fontCache: false });
+  const pages = await serveEmbedders(root);
+  const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
+  const shots = process.env.SERIAL_SHOTS;
+  if (shots) fs.mkdirSync(shots, { recursive: true });
+  const opened = [];
+  /** The ports the user "granted before": what each kernel that boots finds. */
+  let granted = [];
+  const step = async (name, fn) => {
+    try {
+      await run(name, fn);
+    } finally {
+      for (const c of opened.splice(0)) await c.close().catch(() => {});
+      granted = [];
+    }
+  };
+  /** A page of its own context; `fake` false: with the browser's own navigator.serial, if it has one. */
+  const open = async (lang = 'en-US', fake = true) => {
+    const context = await browser.newContext({ viewport: { width: W, height: H + 40 }, locale: lang });
+    opened.push(context);
+    if (fake) await installFakeSerial(context, () => granted);
+    const p = await context.newPage();
+    p.on('pageerror', (e) => console.log(`    page error: ${e}`));
+    await p.goto(pages.pageAt());
+    await p.evaluate(setup, IMAGE);
+    return p;
+  };
+  const screenOf = (p, frame) => (frame ? p.frames().find((f) => f.url().startsWith(frameUrl)) : p);
+  const until = async (p, what, test, ms = 20000) => {
+    let last;
+    for (const end = performance.now() + ms; performance.now() < end; await p.waitForTimeout(10)) {
+      last = await test();
+      if (last) return last;
+    }
+    throw new Error(`timed out: ${what}`);
+  };
+  const shows = (p, frame, what, test, ms) =>
+    until(p, what, async () => {
+      const s = await screenOf(p, frame)?.evaluate(look);
+      return s && test(s) ? s : null;
+    }, ms).catch(async (err) => {
+      throw new Error(`${err.message}: ${JSON.stringify(await screenOf(p, frame)?.evaluate(look).catch(() => null))}`);
+    });
+  /** boot() (in a frame for `frame`, with allow: ['serial']), and unless `display` is false the desktop shown. */
+  const start = async (p, frame, { serial, display = true, lang = 'en' } = {}) => {
+    const movable = await p.evaluate(() => typeof Element.prototype.moveBefore === 'function');
+    await p.evaluate(
+      async ([url, movable, w, h, lang, serial, display]) => {
+        const container = window.g.container(w, h);
+        const frame = url && { url, allow: ['serial'], ...(movable ? {} : { parent: container }) };
+        const box = (window.box = await window.g.boot({ ...(frame && { frame }), ...(serial === undefined ? {} : { serial }) }));
+        window.changes = [];
+        if (!display) return;
+        await box.display.enable();
+        await box.display.attach(container, { desktop: { lang } });
+      },
+      [frame ? frameUrl : null, movable, W, H, lang, serial, display],
+    );
+    if (frame && display && browserName !== 'firefox') pressesReach(p, () => screenOf(p, frame));
+  };
+  const sh = (p, command) => p.evaluate((c) => window.box.exec(c).then((r) => ({ code: r.exitCode ?? r.code, out: r.stdout, err: r.stderr })), command);
+  /** The kernel worker's side of the fake: its ports, and how often the kernel read navigator.serial. */
+  const host = (p, frame) => screenOf(p, frame).evaluate(() => window.fakeSerial.ask());
+  const asked = (name) => pages.requested.filter((u) => u.split('?')[0].endsWith(`/dist/${name}`)).length;
+  const click = (p, at) => clickIn(p, at.x, at.y);
+  /** The launcher's menu opened, and the entry named `name` in it clicked. */
+  const choose = async (p, frame, name) => {
+    let s = await shows(p, frame, 'the launcher', (x) => !!x.launcher);
+    await click(p, s.launcher);
+    s = await shows(p, frame, `${name} in the launcher's menu`, (x) => x.menu.some((m) => m.text === name));
+    return { menu: s.menu, at: s.menu.find((m) => m.text === name) };
+  };
+  const ENTRY = 'Connect a serial device…';
+  const UNREACHABLE = "Playwright's Firefox cannot reach into a cross-origin iframe (no evaluation, no input)";
+
+  /** The desktop's entry, from the click to the device and back, on the page or in a frame. */
+  const entry = async (p, frame, label) => {
+    await start(p, frame);
+    const scripts = [asked('serial.js'), asked('serial.page.js')];
+    // Not asked for: nothing of it is loaded, the kernel has not looked at navigator.serial, and there is no device.
+    assert.equal((await host(p, frame)).touched, 0, 'the kernel has not read navigator.serial');
+    assert.notEqual((await sh(p, 'ls /dev/ttyUSB0')).code, 0);
+    let { menu, at } = await choose(p, frame, ENTRY);
+    assert.deepEqual(menu.slice(0, 3).map((m) => m.text), ['Task Manager', 'Browser', ENTRY], 'after the desktop\'s own, before the applications');
+    assert.deepEqual([asked('serial.js'), asked('serial.page.js')], scripts, 'opening the menu loads nothing');
+    if (shots && !frame) await p.screenshot({ path: path.join(shots, 'serial-entry.png'), clip: { x: 0, y: H - 260, width: 420, height: 260 } });
+    // The user closes the chooser: nothing is said, nothing comes.
+    await screenOf(p, frame).evaluate(() => (window.fakeSerial.choice = 'cancel'));
+    await click(p, at);
+    await until(p, 'the chooser', () => screenOf(p, frame).evaluate(() => window.fakeSerial.requests.length === 1));
+    await p.waitForTimeout(200);
+    assert.equal((await screenOf(p, frame).evaluate(look)).toast, null);
+    assert.deepEqual(await p.evaluate(() => window.box.serial.ports()), []);
+    // The user chooses a device: it is the box's, and the desktop says where.
+    await p.evaluate(() => window.box.serial.onChange((ports) => window.changes.push(ports)));
+    await screenOf(p, frame).evaluate((choice) => (window.fakeSerial.choice = choice), CH340);
+    ({ at } = await choose(p, frame, ENTRY));
+    await click(p, at);
+    const s = await shows(p, frame, 'the word of the device', (x) => !!x.toast);
+    assert.equal(s.toast, 'Serial device connected: /dev/ttyUSB0\nUSB 1a86:7523');
+    if (shots && !frame) await p.screenshot({ path: path.join(shots, 'serial-connected.png'), clip: { x: W - 420, y: H - 200, width: 420, height: 200 } });
+    assert.equal(asked('serial.js') - scripts[0], 1, 'the driver was loaded once');
+    assert.equal(asked('serial.page.js') - scripts[1], 1);
+    let r = await sh(p, 'stat -c "%A %U %G %t,%T" /dev/ttyUSB0; dmesg | grep -c "idVendor=1a86, idProduct=7523"');
+    assert.equal(r.out, 'crw-rw---- root dialout bc,0\n1\n', r.err);
+    assert.deepEqual(await p.evaluate(() => window.box.serial.ports()), [{ path: '/dev/ttyUSB0', ...CH340, open: false }]);
+    // A terminal's work: set the line, send, receive (the plug sends back what it is sent).
+    r = await sh(
+      p,
+      'stty -F /dev/ttyUSB0 115200 raw -echo; cat /dev/ttyUSB0 > /tmp/got & ' +
+        'until ls -l /proc/$!/fd | grep -q ttyUSB0; do sleep 0.05; done; echo "hello, port" > /dev/ttyUSB0; ' +
+        'until [ "$(wc -c < /tmp/got)" -ge 12 ]; do sleep 0.05; done; kill $!; wait; cat /tmp/got',
+    );
+    assert.equal(r.out, 'hello, port\n', r.err);
+    let state = await host(p, frame);
+    assert.equal(state.ports[0].opened.at(-1).baudRate, 115200, 'the browser\'s port was opened at the speed stty set');
+    assert.equal(state.ports[0].written, 12);
+    await until(p, 'the browser\'s port closed again', async () => !(await host(p, frame)).ports[0].isOpen);
+    // Unplugged: the device is gone; plugged in again: back, without a word from the user.
+    await screenOf(p, frame).evaluate(() => window.fakeSerial.unplug());
+    await until(p, 'the device gone', async () => (await sh(p, 'ls /dev/ttyUSB0')).code !== 0);
+    assert.deepEqual(await p.evaluate(() => window.box.serial.ports()), []);
+    assert.match((await sh(p, 'dmesg | tail -2')).out, /USB disconnect\n.*converter now disconnected from ttyUSB0\n$/);
+    await screenOf(p, frame).evaluate(() => window.fakeSerial.replug());
+    await until(p, 'the device back', async () => (await sh(p, 'ls /dev/ttyUSB0')).code === 0);
+    // The embedder heard each: there, open and closed again (as often as it was opened), gone, there.
+    const changes = (await p.evaluate(() => window.changes)).map((ports) => ports.map((x) => `${x.path}${x.open ? ' open' : ''}`).join());
+    assert.equal(changes[0], '', `what the embedder heard (${label})`);
+    assert.deepEqual([changes[1], changes.at(-2), changes.at(-1)], ['/dev/ttyUSB0', '', '/dev/ttyUSB0']);
+    assert.ok(changes.includes('/dev/ttyUSB0 open'));
+  };
+
+  await step('serial: the driver over the browser\'s own Web Serial, where it has one (nothing is granted here)', async () => {
+    const p = await open('en-US', false);
+    const scripts = asked('serial.js');
+    await start(p, false, { serial: true, display: false });
+    const has = await p.evaluate(() => 'serial' in navigator);
+    assert.equal(await p.evaluate(() => window.box.serial.supported), has);
+    if (!has) {
+      // No Web Serial (Playwright's Firefox): no ports to have, nothing loaded.
+      assert.equal(await p.evaluate(() => window.box.serial.ports().then(() => null, (err) => err.code)), 'ENODEV');
+      assert.equal(asked('serial.js'), scripts);
+      return;
+    }
+    await p.waitForTimeout(300);
+    assert.equal(asked('serial.js'), scripts, 'nothing granted: the boot loads no driver');
+    // The driver starts on the real thing: its getPorts(), its connect and disconnect events.
+    assert.deepEqual(await p.evaluate(() => window.box.serial.ports()), []);
+    assert.equal(asked('serial.js') - scripts, 1);
+    assert.equal((await sh(p, 'ls /dev | grep -c ttyUSB')).out, '0\n');
+  });
+
+  await step('serial (page): the desktop\'s entry connects a device, a program talks through it, unplugged it is gone', async () => {
+    const p = await open();
+    await entry(p, false, 'page');
+    // In Chinese the entry and its word are Chinese.
+    const zh = await open('zh-CN');
+    await start(zh, false, { lang: 'zh' });
+    const { at } = await choose(zh, false, '连接串口设备…');
+    await click(zh, at);
+    assert.equal((await shows(zh, false, 'the word of the device', (x) => !!x.toast)).toast, '串口设备已连接：/dev/ttyUSB0\nUSB 1a86:7523');
+  });
+
+  await step('serial (page): box.serial.request() in a click, with its filters', async () => {
+    const p = await open();
+    await start(p, false, { display: false });
+    assert.equal(await p.evaluate(() => window.box.serial.supported), true);
+    const filters = [{ usbVendorId: CP2102.usbVendorId }];
+    await p.evaluate(({ filters, choice }) => {
+      window.g.button({ filters });
+      window.fakeSerial.choice = choice;
+    }, { filters, choice: CP2102 });
+    await p.mouse.click(W - 30, H + 40 - 15);
+    assert.deepEqual(await p.evaluate(() => window.asked), { port: { path: '/dev/ttyUSB0', ...CP2102, open: false } });
+    assert.deepEqual(await p.evaluate(() => window.fakeSerial.requests), [{ filters }], 'the chooser got the filters');
+    // The user closes the chooser: the browser's NotFoundError.
+    await p.evaluate(() => (window.fakeSerial.choice = 'cancel'));
+    await p.mouse.click(W - 30, H + 40 - 15);
+    assert.equal((await p.evaluate(() => window.asked)).name, 'NotFoundError');
+  });
+
+  await step('serial (page): a port granted before is there from boot with serial: true, and only then is anything loaded', async () => {
+    // Nothing granted: the kernel asks the browser once and loads nothing.
+    let p = await open();
+    let scripts = asked('serial.js');
+    await start(p, false, { serial: true, display: false });
+    await until(p, 'the kernel\'s look at the granted ports', async () => (await host(p, false)).touched > 0);
+    await p.waitForTimeout(300);
+    assert.equal(asked('serial.js'), scripts, 'nothing granted: the driver is not loaded');
+    assert.notEqual((await sh(p, 'ls /dev/ttyUSB0')).code, 0);
+    // Granted before: the device is there without a word from the page.
+    granted = [CH340, CP2102];
+    p = await open();
+    scripts = asked('serial.js');
+    await start(p, false, { serial: true, display: false });
+    await until(p, 'the devices', async () => (await sh(p, 'ls /dev/ttyUSB0 /dev/ttyUSB1')).code === 0);
+    assert.equal(asked('serial.js') - scripts, 1);
+    assert.equal((await sh(p, 'cat /sys/class/tty/ttyUSB1/device/../../idVendor')).out, '10c4\n');
+    // Without the option: not until the page asks for the box's ports.
+    p = await open();
+    scripts = asked('serial.js');
+    await start(p, false, { display: false });
+    await p.waitForTimeout(300);
+    assert.equal((await host(p, false)).touched, 0);
+    assert.equal(asked('serial.js'), scripts);
+    assert.deepEqual((await p.evaluate(() => window.box.serial.ports())).map((x) => x.path), ['/dev/ttyUSB0', '/dev/ttyUSB1']);
+  });
+
+  await step('serial (frame): the entry in the frame\'s desktop, and the bar for the embedding page\'s request()', async () => {
+    const p = await open();
+    const allowed = async () => assert.match(await p.evaluate(() => document.querySelector('iframe').allow), /(^|; )serial($|;)/, 'allow="serial"');
+    if (browserName === 'firefox') {
+      await start(p, true);
+      await allowed();
+      return skip('serial (frame): the entry and the bar', UNREACHABLE);
+    }
+    await entry(p, true, 'frame');
+    await allowed();
+    // The embedding page's own request(): its click is not the frame's, so the frame shows a bar over its display.
+    await p.evaluate((choice) => window.g.button({ filters: [{ usbVendorId: choice.usbVendorId }] }), CP2102);
+    await screenOf(p, true).evaluate((choice) => {
+      window.fakeSerial.choice = choice;
+      window.fakeSerial.requests.length = 0;
+    }, CP2102);
+    await p.mouse.click(W - 30, H + 40 - 15);
+    let s = await shows(p, true, 'the bar in the frame', (x) => !!x.bar);
+    assert.equal(s.bar.text, 'This page wants to connect a serial device');
+    assert.deepEqual(s.bar.buttons.map((b) => b.text), ['Choose a device…', 'Cancel']);
+    if (shots) await p.screenshot({ path: path.join(shots, 'serial-frame-bar.png'), clip: { x: 0, y: 0, width: W, height: 120 } });
+    await click(p, s.bar.buttons[0]);
+    assert.deepEqual(await p.evaluate(() => window.asked), { port: { path: '/dev/ttyUSB1', ...CP2102, open: false } });
+    assert.deepEqual(await screenOf(p, true).evaluate(() => window.fakeSerial.requests), [{ filters: [{ usbVendorId: CP2102.usbVendorId }] }]);
+    assert.equal((await screenOf(p, true).evaluate(look)).bar, null, 'the bar is gone');
+    // Cancel: as the chooser closed.
+    await p.mouse.click(W - 30, H + 40 - 15);
+    s = await shows(p, true, 'the bar again', (x) => !!x.bar);
+    await click(p, s.bar.buttons[1]);
+    const cancelled = await p.evaluate(() => window.asked);
+    assert.match(cancelled.error, /NotFoundError/);
+  });
+
+  await step('serial (frame): a frame that is not shown comes over the page\'s top for the bar, and goes again', async () => {
+    const p = await open();
+    await start(p, true, { display: false });
+    if (browserName === 'firefox') return skip('serial (frame): the bar of a frame that is not shown', UNREACHABLE);
+    assert.equal(await p.evaluate(() => document.querySelector('iframe').hidden), true);
+    await p.evaluate(() => window.g.button());
+    await p.mouse.click(W - 30, H + 40 - 15);
+    const s = await shows(p, true, 'the bar in the frame', (x) => !!x.bar);
+    const box = await p.evaluate(() => {
+      const r = document.querySelector('iframe').getBoundingClientRect();
+      return { hidden: document.querySelector('iframe').hidden, x: r.x, y: r.y, w: r.width, h: r.height };
+    });
+    assert.equal(box.hidden, false);
+    assert.deepEqual([box.x, box.y, box.w], [0, 0, W], 'over the page\'s top, as wide as it');
+    assert.ok(box.h >= 30 && box.h <= 80, `${box.h}px high`);
+    // The button is in the frame, which is at the page's top left.
+    await p.mouse.click(s.bar.buttons[0].x, s.bar.buttons[0].y);
+    assert.deepEqual(await p.evaluate(() => window.asked), { port: { path: '/dev/ttyUSB0', ...CH340, open: false } });
+    assert.equal(await p.evaluate(() => document.querySelector('iframe').hidden), true, 'hidden again');
+    assert.equal((await sh(p, 'ls /dev/ttyUSB0')).code, 0);
+  });
+
+  await pages.close();
+  cleanupImage();
+}
