@@ -29,6 +29,9 @@ interface Termios {
 
 const CH340 = { usbVendorId: 0x1a86, usbProductId: 0x7523 };
 const CP2102 = { usbVendorId: 0x10c4, usbProductId: 0xea60 };
+/** An ESP32-S3 board on its own USB: its firmware's CDC port, and the ROM's (USB-Serial/JTAG) it is in download mode. */
+const ESP_APP = { usbVendorId: 0x303a, usbProductId: 0x4001 };
+const ESP_ROM = { usbVendorId: 0x303a, usbProductId: 0x1001 };
 const RDWR = A.O_RDWR | A.O_NOCTTY;
 const B115200 = 0o10002;
 const text = (s: string): Uint8Array => new TextEncoder().encode(s);
@@ -960,6 +963,57 @@ describe('serial ports: unplugged and plugged in', () => {
       const h = await r.open('/dev/ttyUSB1');
       assert.equal(other.isOpen, true);
       h.unref();
+    } finally {
+      r.stop();
+    }
+  });
+
+  it('follows a board that comes back as another device (into its bootloader and out) while a program has the old port open', async () => {
+    const r = rig();
+    try {
+      const app = r.fake.grant(ESP_APP);
+      assert.deepEqual(await r.service.serial('scan', ESP_APP), { path: '/dev/ttyUSB0', ...ESP_APP, open: false });
+      const monitor = await r.open();
+      await raw(monitor);
+      // BOOT held and RESET pressed: the firmware's port goes; the ROM's is a device the user has not granted yet.
+      app.unplug();
+      await until(() => !r.exists('/dev/ttyUSB0'), 'the firmware\'s node to go');
+      assert.deepEqual(await r.ports(), []);
+      const rom = r.fake.grant(ESP_ROM);
+      // Granted: the next number, as the monitor still holds ttyUSB0.
+      assert.deepEqual(await r.service.serial('scan', ESP_ROM), { path: '/dev/ttyUSB1', ...ESP_ROM, open: false });
+      assert.ok(!r.exists('/dev/ttyUSB0'), 'the old node does not come back with it');
+      const flasher = await r.open('/dev/ttyUSB1');
+      await raw(flasher);
+      await flasher.write(null, text('sync'));
+      assert.equal(str(await readN(flasher, 4)), 'sync');
+      assert.equal((await monitor.read(null, 10)).byteLength, 0, 'the monitor stays hung up');
+      await fails(() => monitor.write(null, text('x')), E.IO, 'the monitor\'s write');
+      flasher.unref();
+      // RESET: the ROM's port goes and the firmware's is back, granted as it was: nobody is asked.
+      rom.unplug();
+      app.replug();
+      await until(async () => (await r.ports()).length === 1, 'the firmware\'s port to come back');
+      assert.deepEqual(await r.ports(), [{ path: '/dev/ttyUSB1', ...ESP_APP, open: false }]);
+      assert.deepEqual(r.events.at(-1), [{ path: '/dev/ttyUSB1', ...ESP_APP, open: false }]);
+      assert.equal(str(await r.kernel.readFile('/sys/class/tty/ttyUSB1/device/../../idProduct')), '4001\n');
+      // The monitor ends: its number is free for what comes next.
+      monitor.unref();
+      r.fake.grant(CH340);
+      assert.deepEqual((await r.ports()).map((p) => p.path), ['/dev/ttyUSB1', '/dev/ttyUSB0']);
+      const said = r.dmesg().split('\n').filter((l) => /New USB device|now attached|now disconnected/.test(l)).map((l) => l.replace(/^.*?\] /, ''));
+      assert.deepEqual(said, [
+        'usb 1-1: New USB device found, idVendor=303a, idProduct=4001',
+        'usb 1-1: webserial converter now attached to ttyUSB0',
+        'webserial ttyUSB0: converter now disconnected from ttyUSB0',
+        'usb 1-2: New USB device found, idVendor=303a, idProduct=1001',
+        'usb 1-2: webserial converter now attached to ttyUSB1',
+        'webserial ttyUSB1: converter now disconnected from ttyUSB1',
+        'usb 1-2: New USB device found, idVendor=303a, idProduct=4001',
+        'usb 1-2: webserial converter now attached to ttyUSB1',
+        'usb 1-1: New USB device found, idVendor=1a86, idProduct=7523',
+        'usb 1-1: webserial converter now attached to ttyUSB0',
+      ]);
     } finally {
       r.stop();
     }
