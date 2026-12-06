@@ -566,7 +566,7 @@ node tools/prepare-wasm.mjs out/gridcraft/gridcraft.wasm out/gridcraft/prepared/
 - **`gridcraft-brand.patch`**（不分平台）：可见名称与初始标题改为简中“表格”/其余 18 种语言 `Spreadsheets`（稳定版打开文件后的窗口标题仍仅显示文件名），去掉 macOS 菜单及翻译里的 Discord 与官网项，重写“关于”首屏（保留上游版本与版权行、说明基于开源项目 GridCraft）并新增程序内“许可”页（纯文本上游源码地址与 `NOTICE`/`LICENSE-MIT`/`LICENSE-APACHE` 原文）。
 - **`gridcraft-box-frame.patch`**：WALI 上不论怎么起都用系统标题栏（等于一直设着 `GRIDCRAFT_SYSTEM_TITLEBAR=1`），由盒子画框，只有一套窗口按钮。12-06 前这个变量只写在桌面条目里，从命令行起的（例如 agent 起的）自己画标题行与按钮，与从图标起的并存。
 - **`gridcraft-one-program.patch`**（不分平台）：将 `gridcraft-cli` 以库方式链入桌面二进制，在 `main()` 最开头按 `argv[0]` 与子命令分流；桌面模式常驻每进程 Unix 域套接字控制通道（`$XDG_RUNTIME_DIR/gridcraft/control-<pid>.sock`，目录 `0700`、套接字 `0600`），新增纯标准库 `ctl` 子命令并保留上游 `--control <port>`、`send` 与 `mcp`（WordCraft 对应补丁为 `wordcraft-one-program.patch`，细节与实测见 [craft-onebin.md](craft-onebin.md)）。
-- **复用的 6 条共用 vendor 补丁**：`craft-dialogs-no-zenity-probe.patch`（11-30 起只剩消息框与探测两处，见下“选择框经 portal”）、`craft-ui-shell-no-wgpu-x11.patch`、`craft-print-no-spool.patch`、`craft-ui-contract-no-fc-match.patch`、`craft-ui-contract-dialog-focus.patch`（`src/runtime/overlay.rs` 偏移 +76）、`craft-window-no-gsettings.patch`，加上共用基础补丁（`patch-craft-platform.sh`、`patch-rustix.sh --vendor`、`dirs-sys-0.5-no-option-ext.patch`、`libc-0.2-wali-cmsg.patch`）。
+- **vendor 补丁**：无 GridCraft 专用 vendor 补丁；复用 [给新程序要做的补丁](#给新程序要做的补丁) 中的 9 份共用补丁（不含两份 WALI 门户补丁；`craft-ui-contract-dialog-focus.patch` 在 `src/runtime/overlay.rs` 偏移 +76）以及脚本内置基础补丁。
 
 与 WordCraft 的主要差别：
 
@@ -697,7 +697,7 @@ node tools/toolchain/desktop.mjs demo/apps
   - `deckcraft-i18n.patch`：在 `LANGUAGES` 加入 `zh-hans`；为 `AppShell` 设置 OS 窗口标题（`演示`、`<文档名>`、`<文档名> — 已编辑`）；为画布与切换预览的占位提示（“单击此处添加标题/副标题/文本”）接入本地化回调；补齐母版按钮（含 `Menu::new(tl!("Slides Per Page"))`）、主题/模板名与相册对话框主题显示名（`dialogs/photo_album.rs:272` 走 `theme_display_name`，保留内部主题 ID `"DeckCraft"`）、形状分类、状态栏校对语言与“切换/切出”上下文区分。
   - `deckcraft-perf.patch`：为 `vello_cpu`、`vello_common`、`fearless_simd` 三个光栅化热路径 crate 设 `opt-level = 3`（即使在 fat LTO + `codegen-units = 1` 下仍省略 LLVM 的 `minsize`/`optsize` 函数属性，使 SIMD128 循环可展开与向量化；4K-150% Chromium ABBA 单独对照测得拖动/切页/放映 CPU 降 6%–18%，`brotli -q 11` 仅 +7.3 KiB / +0.07%，`gzip -n -9` +16.9 KiB / +0.11%）；按状态哈希缓存 `CommandStates`；拖动画布期间冻结缩略图快照，拖动结束且文档变更时在 `AppShell::show` 后补一次 `ctx.request_repaint()` 确保松手零后续输入也能刷新缩略图；`!grayscale` 走 `ColorImage::from_rgba_premultiplied`；放映首帧未进 `Fullscreen` 前推迟一帧 `frames::prepare()`（先刷出 `set_fullscreen`）、`ShowTool::update` 仅在视图变化时调 `set_view`、非演讲者视图走 `put_picture`（`retain_source = show.presenter`，`prepare_transition` 亦按 `retain_source` 区分，避免 4K 下克隆 33.2 MiB 帧与双倍计费；`show::tests` 45/45 覆盖两路）、WALI 后台预取延后 0.12 s。
 - **翻译补丁**（`CRAFT_I18N_PATCHES`）：`deckcraft-i18n-zh-hans.patch` 打在钉住的 `craft-i18n`（`bfed1eb8df6f6fa9afe6e1c6b4683e110fd9560d`）上，补齐 `locales/zh-hans/deckcraft.tsv`（1,984 条，含 46 条覆盖）与 `locales/zh-hans/common.tsv`（1,568 条），缺条数为 0，启动日志零 `interface catalogs:` 缺失警告；术语用中文办公软件的通行说法，与 `wordcraft.tsv` 和上游 `GLOSSARY.md` 一致。
-- **依赖（vendor）补丁**（共 10 份：`CRAFT_VENDOR_PATCHES` 9 份 + `patch-craft-platform.sh` 1 份）：复用 `craft-dialogs-no-zenity-probe.patch`、`rfd-0.17-no-zenity.patch`、`zbus-5.19-no-spawn.patch`、`craft-theme-default-name.patch`、`craft-ui-shell-no-wgpu-x11.patch`、`craft-ui-contract-no-fc-match.patch`、`craft-window-no-gsettings.patch`（WALI 下跳过 `gsettings` 子进程），以及 `deckcraft-craft-ui-contract-fonts.patch`（往 `OnDemandFonts` 的简繁字体列表加 `/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf` 及用户目录回退路径，并在中文界面时由 `preload_for_ui` 预读一份与按需加载共用、非中文界面不预读）、`deckcraft-craft-host-pool.patch`（WALI 上 `QueueOptions::default_lanes() = 2`，`ThreadJobs` 改用常驻线程池 `KEEP_WARM = 4`、超出部分闲置 30 s 退出；无空闲线程时直接把任务移入 `Builder::spawn` 闭包，建线程失败立即丢弃任务释放 `LaneGuard`，不让 `JobQueue::finish(5s)` 干等；`craft-host` 单测 16/16 通过）、`winit-0.30-no-kwin-blur-0dfcec0e.patch`（`patch-craft-platform.sh` 按 `Cargo.lock` 里 `winit` 的提交号选择并打印所用补丁）。
+- **依赖（vendor）补丁**：共用部分见 [给新程序要做的补丁](#给新程序要做的补丁)（复用 7 份，不需 `craft-print-no-spool.patch`、`craft-ui-contract-dialog-focus.patch` 与两份 WALI 门户补丁，另由 `patch-craft-platform.sh` 按 `winit@0dfcec0e` 自动选用 `winit-0.30-no-kwin-blur-0dfcec0e.patch`）；DeckCraft 专用 2 份：`deckcraft-craft-ui-contract-fonts.patch`（往 `OnDemandFonts` 的简繁字体列表加 `/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf` 及用户目录回退路径，并在中文界面时由 `preload_for_ui` 预读一份与按需加载共用、非中文界面不预读）、`deckcraft-craft-host-pool.patch`（WALI 上 `QueueOptions::default_lanes() = 2`，`ThreadJobs` 改用常驻线程池 `KEEP_WARM = 4`、超出部分闲置 30 s 退出；无空闲线程时直接把任务移入 `Builder::spawn` 闭包，建线程失败立即丢弃任务释放 `LaneGuard`，不让 `JobQueue::finish(5s)` 干等；`craft-host` 单测 16/16 通过）。
 - **目标特性与单线程光栅化**（`tools/toolchain/rust/craft/deckcraft.env`）：
   - 启用 `-C target-feature=+simd128` 使 `vello_cpu` / `fearless_simd` 走 Wasm SIMD128 向量化光栅化，**浏览器最低要求 Chrome 91、Firefox 89、Safari 16.4**（同步见 [browser-capabilities.md](browser-capabilities.md)）。
   - 通过 `CRAFT_SKIP_BROWSER_CFG` 跳过 4 个文件（`crates/render/Cargo.toml`、`crates/render/src/renderer.rs`、`crates/ui-egui/src/canvas/picture.rs`、`crates/ui-egui/src/show/render.rs`）的 `wasm32` 条件改写，使 WALI 上保持单线程 `vello_cpu`（不启用 `vello_cpu/multithreading`，避免每次渲染建毁 rayon Web Worker 池并剥离 `rayon`/`rayon-core` 依赖）。
@@ -760,7 +760,7 @@ node tools/toolchain/desktop.mjs demo/apps
 - **`pdfcraft-one-program.patch`**：合入 `pdfcraft-cli` 与每进程 Unix 套接字控制口 + `ctl` 子命令（`--list`、`--pid`、`--out`；详见 [craft-onebin.md](craft-onebin.md)）；WALI 上拒绝 `--control`、`--control-token`、`--control-token-file` 命令行参数并忽略 `PDFCRAFT_CONTROL_*` 环境变量（不监听 TCP）；`ui.inspect` 支持可选参数 `"viewport": "focused"` 以查询当前聚焦的子视口（如“首选项”独立窗口）。
 - **`pdfcraft-box-frame.patch`**：WALI 上 `requires_native_frame` 恒返回 `true`，无论从桌面条目还是命令行启动都由盒子画窗框，避免 `app.ron` 关掉系统标题栏。
 - **`pdfcraft-i18n-zh-hans.patch`**（`CRAFT_I18N_PATCHES`）：补齐 `v0.23.2` 简体中文缺失与框架词条（`translation_gaps_report`：5,109 条英文里 0 条缺失、0 行跳过、18 条专有缩写/格式词保留英文），原生 Linux 无头环境 9 个界面视图截图验收。
-- **vendor 补丁**：复用 **11** 条通用 vendor 补丁——原有 9 条（`craft-dialogs-no-zenity-probe`、`rfd-0.17-no-zenity`、`zbus-5.19-no-spawn`、`craft-theme-default-name`、`craft-ui-shell-no-wgpu-x11`、`craft-print-no-spool`、`craft-ui-contract-no-fc-match`、`craft-ui-contract-dialog-focus`、`craft-window-no-gsettings`）加 2 条通用 WALI 门户补丁（当前仅 `pdfcraft.env` 启用）：**`rfd-0.17-wali-portal.patch`** 与 **`craft-dialogs-wali-portal.patch`**（WALI 上跳过无用的 `WaylandWindowIdentifier` `zxdg_exporter_v2` 线程/往返，彻底去掉墙钟 `TOO_QUICK`/300 ms 判定与进程全局计数器，改为逐次请求按门户回复码区分：`Response(1)` 一律是用户取消不弹内置框，`Response(2)` 或 D-Bus 错一律是门户不可用——`rfd` 暴露按次返回 `Result<Option<_>, ()>` 的 `AsyncFileDialog::{pick_file,pick_files,pick_folder,save_file}_portal()`，`craft-dialogs` 的 `portal.rs` zbus `SaveFile` 路径在 WALI 上亦无条件将 `2` 判为 `Retry -> UseRfd`）；另含 **6** 条 PdfCraft 专用 vendor 补丁：`pdfcraft-craft-ui-contract-cjk.patch`、`pdfcraft-craft-pkcs7.patch`（只改 `aws-lc-rs` 的 cfg，保留 `Inner::Rsa` 单元变体）、`pdfcraft-craft-font-{store,manager,catalog}.patch`、`pdfcraft-rustix-1.1-statx.patch`；以及 `patch-craft-platform.sh` 自动选用的 `winit-0.30-no-kwin-blur-0dfcec0e.patch`。
+- **vendor 补丁**：共用部分见 [给新程序要做的补丁](#给新程序要做的补丁)（全部 11 份共用补丁均启用，含当前仅 `pdfcraft.env` 启用的 2 条通用 WALI 门户补丁 **`rfd-0.17-wali-portal.patch`** 与 **`craft-dialogs-wali-portal.patch`**——WALI 上跳过无用的 `WaylandWindowIdentifier` `zxdg_exporter_v2` 线程/往返，彻底去掉墙钟 `TOO_QUICK`/300 ms 判定与进程全局计数器，改为逐次请求按门户回复码区分：`Response(1)` 一律是用户取消不弹内置框，`Response(2)` 或 D-Bus 错一律是门户不可用，`rfd` 暴露按次返回 `Result<Option<_>, ()>` 的 `AsyncFileDialog::{pick_file,pick_files,pick_folder,save_file}_portal()`，`craft-dialogs` 的 `portal.rs` zbus `SaveFile` 路径在 WALI 上亦无条件将 `2` 判为 `Retry -> UseRfd`；另由 `patch-craft-platform.sh` 自动选用 `winit-0.30-no-kwin-blur-0dfcec0e.patch`）；PdfCraft 专用 **6** 份：`pdfcraft-craft-ui-contract-cjk.patch`、`pdfcraft-craft-pkcs7.patch`（只改 `aws-lc-rs` 的 cfg，保留 `Inner::Rsa` 单元变体）、`pdfcraft-craft-font-{store,manager,catalog}.patch`、`pdfcraft-rustix-1.1-statx.patch`。
 
 工作站 `h5box-toolchain-rust:sc3`（16 核）实编（`cargo tree` 普通依赖 **523** 个，与无 RSA 版逐行一致；零 `boa_*`、`aws-lc-sys`、`ring`、`pipewire-sys`、`libspa-sys`、`clang-sys`、`drm-sys`、`gbm-sys`、`fontconfig`、`renderdoc`、`wgpu`、`ocrs`、`rten`、`ureq`、`rustls`、`accesskit_winit`、`atspi`；**0 个 `wali.SYS_fork`/`SYS_vfork`/`SYS_clone` 导入**，`prepare-wasm.mjs` 只在 83,586 处循环插信号检查、不走 Asyncify，耗时 14.8 秒）：
 
@@ -786,7 +786,29 @@ node tools/toolchain/desktop.mjs demo/apps
 
 ### 给新程序要做的补丁
 
-移植新的 ArtCraft 应用时，先在配方的 `CRAFT_VENDOR_PATCHES` 里按依赖复用共用 vendor 补丁（均在 `tools/toolchain/rust/patches/`）：`craft-dialogs-no-zenity-probe.patch`、`craft-dialogs-wali-portal.patch`、`rfd-0.17-no-zenity.patch`、`rfd-0.17-wali-portal.patch`、`zbus-5.19-no-spawn.patch`、`craft-theme-default-name.patch`、`craft-ui-shell-no-wgpu-x11.patch`、`craft-print-no-spool.patch`、`craft-ui-contract-no-fc-match.patch`、`craft-ui-contract-dialog-focus.patch`（`craft-libs@82ae5969` 起上游已修，无需再用）、`craft-window-no-gsettings.patch`（单份同时覆盖 `gsettings_button_layout` 与 `gsettings_wm_preference`）。其余基础 vendor 补丁由 `build-craft.sh`、`patch-craft-platform.sh` 与 `patch-rustix.sh --vendor` 自动按 crate 版本或 `winit` 提交号应用。
+补丁均在 `tools/toolchain/rust/patches/`，命名规矩：
+
+- 多个程序共用的 vendor 补丁不带程序前缀：`craft-libs` 系命名为 `craft-<crate>-<做什么>.patch`（例如 `craft-dialogs-no-zenity-probe.patch`，外部 crate 如 `rfd-0.17-no-zenity.patch`）；
+- 只供单个程序使用的补丁（工作区补丁与单程序专用 vendor 补丁）带程序前缀（`<程序>-…`）；
+- 同一件事因 `craft-libs` 版本不同、无法以 `patch --fuzz=0` 合并而需留两份时，文件名带对应 `craft-libs` 提交号的前 8 位（同 `winit-0.30-no-kwin-blur-0dfcec0e.patch`）。
+
+移植新的 ArtCraft 应用时，先在配方的 `CRAFT_VENDOR_PATCHES` 里按依赖复用共用 vendor 补丁：`craft-dialogs-no-zenity-probe.patch`、`craft-dialogs-wali-portal.patch`、`rfd-0.17-no-zenity.patch`、`rfd-0.17-wali-portal.patch`、`zbus-5.19-no-spawn.patch`、`craft-theme-default-name.patch`、`craft-ui-shell-no-wgpu-x11.patch`、`craft-print-no-spool.patch`、`craft-ui-contract-no-fc-match.patch`、`craft-ui-contract-dialog-focus.patch`（`craft-libs` 不同分支提交不构成线性先后——例如 PdfCraft 钉的 `9888a585` 虽晚于 DeckCraft 的 `82ae5969`，但不是它的后代，仍未包含该修复；是否需要应核对 `craft-ui-contract/src/runtime/overlay.rs` 的 `end_stack_dialog` 或直接以 `patch --dry-run --fuzz=0` 验证，不能按提交时间判断）、`craft-window-no-gsettings.patch`（单份同时覆盖 `gsettings_button_layout` 与 `gsettings_wm_preference`）。
+
+其余基础 vendor 补丁由 `build-craft.sh`、`patch-craft-platform.sh` 与 `patch-rustix.sh --vendor` 自动应用；注意 `build-craft.sh` 对 `rustix-1.1-wali-syscall.patch` 当前按精确目录名只认 `rustix-1.1.6`（`cap-primitives-4.0.3`、`dirs-sys-0.5.0`、`ring-0.17.14` 同理），遇到别的 `rustix 1.1.x`（如 PhotoCraft 的 `rustix-1.1.5`）会被静默跳过，正式移植时需一并调整脚本匹配逻辑。
+
+旧名与现名对照（历史构建记录和提交中保留当时的旧名）：
+
+| 旧名 | 现名 | 变化 |
+| --- | --- | --- |
+| `wordcraft-craft-dialogs.patch` | `craft-dialogs-no-zenity-probe.patch` | 改名，内容未改 |
+| `wordcraft-craft-ui-shell.patch` | `craft-ui-shell-no-wgpu-x11.patch` | 改名，内容未改 |
+| `wordcraft-craft-print.patch` | `craft-print-no-spool.patch` | 改名，内容未改 |
+| `wordcraft-craft-ui-contract.patch` | `craft-ui-contract-no-fc-match.patch` | 改名，内容未改 |
+| `wordcraft-craft-dialog-focus.patch` | `craft-ui-contract-dialog-focus.patch` | 改名，内容未改 |
+| `wordcraft-craft-window.patch` | `craft-window-no-gsettings.patch` | 与下一行合并为单份 |
+| `deckcraft-craft-window.patch` | `craft-window-no-gsettings.patch` | 与上一行合并为单份 |
+
+发版清单（`tools/release/THIRD-PARTY.md.in`）与 `PATCHES_COMMIT` 的更新须在重编之后：`tools/release/check.sh` 会拿每个程序构建提交里的补丁与 `PATCHES_COMMIT` 打包出的 `patches/` 逐个核对，因此须等四个办公程序全部从改名后的提交重编并更新构建提交，再把 `THIRD-PARTY.md.in` 里的补丁名与 `PATCHES_COMMIT` 一同修改。
 
 工作区补丁改各程序自己的目录（`apps/<程序>/`、`crates/ui-egui/` 等），不合并也不做模板；按类别照下面清单逐项编写（各补丁的细则见上文对应程序小节）：
 

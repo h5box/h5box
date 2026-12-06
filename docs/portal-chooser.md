@@ -24,7 +24,7 @@ static-dl 回答；rfd 与 zbus 的执行器 crate 把 `wasm32` 当网页，要�
 | 6 zenity 命令 | 值得配一个小的：rfd 的**消息框**在 Linux 上只走 zenity（portal 没有消息框），SDL3、tinyfiledialogs 只认 zenity 一类；但只做选择框的话 portal 已够，zenity 是第二优先 | 第 6 节 |
 
 **建议的分步**（第 7 节有验收）：②a 内核一侧的总线与 FileChooser，先无头（不占名字）（已做）；②b 接页面（`fileAsk`／`fileAnswer`），
-接上 ① 的选择框；③ WordCraft 去掉 `craft-dialogs-no-zenity-probe.patch` 的桩、带上 libdbus；GridCraft 还回 rfd 与主题轮询（要 Settings）。
+接上 ① 的选择框；③ WordCraft 去掉 `wordcraft-craft-dialogs.patch`（现名 `craft-dialogs-no-zenity-probe.patch`）的桩、带上 libdbus；GridCraft 还回 rfd 与主题轮询（要 Settings）。
 **最大的风险**是 rfd 与 libdbus 都带着起子进程的代码（zenity 回退、autolaunch），程序重新导入 `SYS_fork`，WordCraft 会再过 Asyncify
 （第 8 节）。
 
@@ -65,7 +65,7 @@ C: call #3 → org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop Fi
 
 ### 1.2 zbus 5.19.0：WordCraft 的探测与保存
 
-WordCraft 的 `craft-dialogs` 在 Linux 上三条路（读源码；它的 Cargo 依赖与 h5box 补丁见 `craft-dialogs-no-zenity-probe.patch`）：
+WordCraft 的 `craft-dialogs` 在 Linux 上三条路（读源码；它的 Cargo 依赖与 h5box 补丁见 `wordcraft-craft-dialogs.patch`）：
 
 1. **启动时探测**（`probe.rs`，后台线程一次）：`ldconfig -p` 里有没有 `libdbus-1.so.3`（起子进程；读不到算“有”）、会话总线上
    `org.freedesktop.portal.Desktop` 的 `/org/freedesktop/portal/desktop` 的 `Introspect` 里有没有 `<interface name="org.freedesktop.portal.FileChooser">`
@@ -233,7 +233,7 @@ S: (o) 路径；…  S: Response [0, {uris:<as>[…], current_filter:<(sa(us))>[
      `zbus-5.19-no-spawn.patch`——这条是第一次链出来才发现的：zbus 为 `unixexec:`、`ibus:` 地址带着 async-process，`Transport::connect` →
      `async_process::Child::new` → `posix_spawnp`／`fork`，第一次的 WordCraft 与 GridCraft 都因此导入 `SYS_fork`（binaryen 的 `--print-call-graph` 反查到的）；
      craft-dialogs 的探测（`ldconfig -p` 是个进程）在盒里关掉。
-   - **WordCraft**：`craft-dialogs-no-zenity-probe.patch` 从 148 行删到 40 行：只剩两处——消息框（rfd 在 Linux 上只走 zenity）答 `Unavailable`，由程序自己的框接；探测不跑。
+   - **WordCraft**：`wordcraft-craft-dialogs.patch` 从 148 行删到 40 行：只剩两处——消息框（rfd 在 Linux 上只走 zenity）答 `Unavailable`，由程序自己的框接；探测不跑。
      不再有“原生后端一律不可用”的桩，`FileService` 的原生路径照上游走。桌面条目不再设 `WORDCRAFT_FILE_DIALOG=builtin`（环境变量还认，测试里用它）。
    - **GridCraft**：`gridcraft-file-chooser.patch` 里的请求原来都带 `fallback(true)`（只用内置的），改成只有 `GRIDCRAFT_FILE_DIALOG=builtin` 时才带：先问系统的框（portal），
      框开不出来（`Unavailable`）才画内置的；没有照原来还给 rfd 的直接调用（那条会在界面线程里阻塞，不适合盒里）。条目不再设这个变量。
