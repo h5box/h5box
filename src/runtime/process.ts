@@ -332,9 +332,11 @@ export class ProcessRuntime implements WaliHost {
             mod[imp.name] = f;
             continue;
           }
-          // Not a function of preview1, or not declared as the one it is: WASI's ENOSYS.
+          // Not a function of preview1, or not declared as the one it is: WASI's ENOSYS. The closure takes `full`, not
+          // `imp`: a loop variable a closure takes gets a context of its own on every turn, a WALI program's too.
+          const full = `${imp.module}.${imp.name}`;
           impl = () => {
-            this.warnOnce(`wasi.${imp.name}`, `unimplemented import ${imp.module}.${imp.name} (returning ENOSYS)`);
+            this.warnOnce(full, `unimplemented import ${full} (returning ENOSYS)`);
             return W.NOSYS;
           };
         }
