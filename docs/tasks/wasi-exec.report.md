@@ -355,7 +355,7 @@ $ npm run regress -- --lane typecheck,unit,integration,e2e:chromium,e2e-noapps:c
 
 ## 九、第三段：复审修正
 
-复审（第一段 `b835dbf..70ae00e` 与第二段）提的 9 条与体积 3 件，接在第二段的报告 `a7cb97e` 之后做，26 个提交（含这份报告）。每条写改了什么、测试名、改前是否失败：
+复审（第一段 `b835dbf..70ae00e` 与第二段）提的 9 条与体积 3 件，接在第二段的报告 `a7cb97e` 之后做，提交从 `ce3a668` 起。每条写改了什么、测试名、改前是否失败：
 “改前失败”是在改动的前一个提交上跑同一条测试看到的，括号里是那时的输出；“钉住”是改前改后都过、用来固定现状的测试。测试都在
 `tests/integration/wasi-exec.test.ts`，另注的除外。
 
@@ -519,14 +519,31 @@ $ npm run regress -- --lane typecheck,unit,integration,e2e:chromium,e2e-noapps:c
 [typecheck] passed: 1 passed, 0 failed, 0 skipped
 [unit] passed: 477 passed, 0 failed, 0 skipped
 [integration] FAILED: 1604 passed, 2 failed, 3 skipped
+[e2e:chromium] chromium 153.0.8010.12: 526 passed, 6 failed, 3 skipped
+[e2e-noapps:chromium] passed: 5 passed, 0 failed, 26 skipped
 ```
 
-e2e 两道写这一节时还在跑，跑完补上。integration 没过的 2 条：
+- unit 这次规划选了 28 个文件（第二段 14 个：这一段改到内核的 `mempool.ts`、`limits.ts` 等，选得多），条数不能与第二段比。
+- integration 选的 110 个文件与第二段相同。这一段新加 18 条（`wasi-exec.test.ts` 17、`syscalls.test.ts` 1），通过的比第二段多 17 条，
+  没过的多 1 条，就是下面第二条。没过的 2 条：
+  - `desktop.test.ts` 的 `the office programs' own entries and icons`：同第一段第三节说的那条，与本任务无关。
+  - `nodejs-tools.test.ts` 的 `runs tsc --watch on 1100 files and tsc -b --watch on Project References without EMFILE`：
+    `tsc -b --watch did not propagate pkg-a error to pkg-b`（15 秒内没等到 `TS2345`）。计时类的：机器空下来后在最后一个提交上单跑这一条
+    3 次都过（每次 5.6–6.2 s），整个文件跑一次 17 条全过；这一段的改动只碰 WASI 映像、`O_PATH` 描述符与装载的判断，盒内 Node 的
+    `tsc --watch` 不经过这些。归为回归时负载大、等超时。
+- e2e:chromium 没过的 6 条与第一段第三节第 5 条是同样的 6 条，报错也相同（gridcraft 自己画标题栏、ctl 的 `"sock":false`，
+  pywebview 的 `frame: window closed: timed out`）。
 
-- `desktop.test.ts` 的 `the office programs' own entries and icons`：同第一段第三节说的那条，与本任务无关。
-- `nodejs-tools.test.ts` 的 `runs tsc --watch on 1100 files and tsc -b --watch on Project References without EMFILE`：
-  `tsc -b --watch did not propagate pkg-a error to pkg-b`（15 秒内没等到 `TS2345`）。是计时类的，第二段的回归里它过了；
-  这一段的改动只碰 WASI 映像、`O_PATH` 描述符与装载的判断，盒内 Node 的 `tsc --watch` 不经过这些。照 README，等机器空下来单跑复核，结果补在这里。
+回归之后，在最后一个提交上单独整份跑了一遍 WASI 的几组测试（`nodejs-wasi.test.ts` 用的 `node.jsexe` 是回归按这棵树重编的）：
+
+```
+$ node --test --test-concurrency=1 tests/integration/wasi-exec.test.ts
+# tests 37 # pass 37 # fail 0
+$ node --test --test-concurrency=1 tests/integration/nodejs-wasi.test.ts
+# tests 9 # pass 9 # fail 0
+$ node --test tests/unit/wasi-bundle.test.ts
+# tests 1 # pass 1 # fail 0
+```
 
 ```
 $ node scripts/wasi-testsuite.ts <prod/testsuite-base 的检出> --threads <prod/testsuite-all 的检出>     （代码同最后一个提交）
