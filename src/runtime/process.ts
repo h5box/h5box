@@ -18,6 +18,9 @@ import { SIGNAL_POLL_IMPORT, SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../w
 // --- signal poll (end) ---
 import { Mem } from './mem.ts';
 import { RESTARTABLE, createWaliSyscalls, type WaliHost, type WaliImpl } from './wali/syscalls.ts';
+import { W } from '../shared/wasi.ts';
+import { WASI_MODULES } from '../wasm/module.ts';
+import { createWasiImports } from './wasi.ts';
 // --- dynamic loading (begin) ---
 import { DynamicLinker, receiveModules, type DlHost, type ForkDl } from './dl.ts';
 import { VAL_I32 } from '../wasm/module.ts';
@@ -306,12 +309,23 @@ export class ProcessRuntime implements WaliHost {
     const slot = (module: string): Record<string, any> => (imports[module] ??= Object.create(null));
     slot(image.memoryImport.module)[image.memoryImport.name] = msg.memory;
 
-    const wali = createWaliSyscalls(this);
+    // A WASI program's system interface is preview1 (wasi.ts); every other program's is WALI.
+    const wasi = image.abi === 'wasi' ? createWasiImports(this, msg.memory, msg.argv, msg.env, msg.type !== 'thread') : null;
+    const wali = wasi ? {} : createWaliSyscalls(this);
     // --- dynamic loading (begin) ---
     this.wali = wali;
     // --- dynamic loading (end) ---
     for (const imp of image.funcImports) {
       const mod = slot(imp.module);
+      if (wasi && WASI_MODULES.includes(imp.module)) {
+        mod[imp.name] =
+          wasi(imp.name, imp.params, imp.results) ??
+          (() => {
+            this.warnOnce(`wasi.${imp.name}`, `unimplemented import ${imp.module}.${imp.name} (returning ENOSYS)`);
+            return W.NOSYS;
+          });
+        continue;
+      }
       let impl: WaliImpl | undefined;
       if (imp.module === 'wali') impl = wali[imp.name];
       if (!impl) {

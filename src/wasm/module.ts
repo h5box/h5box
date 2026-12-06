@@ -408,6 +408,8 @@ export const SIGNAL_POLL_MODULE = 'h5box';
 export const SIGNAL_WORD_IMPORT = 'signal_word';
 export const SIGNAL_POLL_IMPORT = 'signal_poll';
 // --- signal poll (end) ---
+/** The import modules of WASI preview1: a program that imports from one, and nothing from `wali`, is a WASI program. */
+export const WASI_MODULES = ['wasi_snapshot_preview1'];
 const DEFAULT_MAX_PAGES = 32768; // 2 GiB
 
 export interface PreparedModule {

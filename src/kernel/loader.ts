@@ -9,7 +9,7 @@
 import { O_RDONLY, X_OK } from '../shared/abi.ts';
 import { utf8Decode } from '../shared/codec.ts';
 import { E, KError } from '../shared/errno.ts';
-import { isWasm, prepareModule, type WasmInfo } from '../wasm/module.ts';
+import { WASI_MODULES, isWasm, prepareModule, type WasmInfo } from '../wasm/module.ts';
 // --- signal poll (begin) ---
 import { SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../wasm/module.ts';
 // --- signal poll (end) ---
@@ -129,19 +129,18 @@ async function compileImage(bytes: Uint8Array): Promise<ExecImage> {
       abi = 'wali';
       break;
     }
-    if (imp.module === 'wasi_snapshot_preview1' || imp.module === 'wasi_unstable') abi = 'wasi';
+    if (WASI_MODULES.includes(imp.module)) abi = 'wasi';
+    // The interface before preview1, with other layouts under the same names: not run as what it is not.
+    else if (imp.module === 'wasi_unstable') throw new KError(E.NOEXEC, 'a program for wasi_unstable, the interface before WASI preview1: not supported');
   }
   if (!abi) {
     // A module with no system imports at all: run it as a WALI program.
     abi = 'wali';
   }
-  if (abi === 'wasi') {
-    // Recognised, but there is no WASI personality yet: fail the exec
-    // instead of running the program with every import stubbed out.
-    throw new KError(E.NOEXEC, 'WASI modules are not supported yet');
-  }
-  if (!info.exports.some((e) => e.kind === 'func' && e.name === '_start')) {
-    throw new KError(E.NOEXEC, 'no _start export');
+  const exported = (name: string): boolean => info.exports.some((e) => e.kind === 'func' && e.name === name);
+  if (!exported('_start')) {
+    // A WASI reactor is a library for an embedder to call into: there is nothing in it to run.
+    throw new KError(E.NOEXEC, exported('_initialize') ? 'a WASI reactor (it exports _initialize, not _start): a library, not a program' : 'no _start export');
   }
   let module: WebAssembly.Module;
   try {
