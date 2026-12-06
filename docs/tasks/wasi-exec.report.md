@@ -599,22 +599,29 @@ WebKit 的线程预留、池子里更大的内存、WALI 的 `read` 也有同样
   current directory, and nothing outside it`（新建、写、截断、改名、删，建删目录、两种链接、改时间；`chdir` 到子目录后的 `x` 与 `../y`；
   当前目录以外、经 `..`、经符号链接出去的）与 `takes each path wasi-libc gives as from the current directory first, also the two of a rename`
   （同名路径取当前目录的，含改名两头）改前都失败（前者第一个新建得 44、程序以 100 退出；后者改名得 44）；把判断换成字符串前缀，前者经 `..`
-  与符号链接出去的三项得 0，失败。回落到根打开的目录在当前目录之内也只读（`opendir("/work/sub")` 后经它删不动），写进界限。
+  与符号链接出去的三项得 0，失败。回落到根打开的目录在当前目录之内也只读，当时写进了界限，后来放开了（本小节第 3 条）。
   `process.worker.js` 120,774 → 121,670（brotli 39,175 → 39,470）。
 - **第 6 条，选 A**（`6fbf0b8`）：WALI 的 `read` 读满一块后只有普通文件、块设备接着读（看类型多一次 `fstat`）。测试 `syscalls.test.ts` 的
   `read gives what a pipe has, a whole chunk of it, without waiting for more; a file has the rest at once` 改前 10 秒超时失败。
   WALI 读写中位数（改前 `40498ed`、改后 `6fbf0b8`，交替 5 轮，ms）：起停 1.034 / 0.988，读时钟 38.20 / 34.78，`cat` 64 MiB 112.64 / 100.42，
   拷贝 301.21 / 271.49，这几项每次读不满一块或走租约，到不了改的分支，差别是噪声；每次读 4 MiB（`bigread < /tmp/big`，64 MiB）
   61.89 / 71.83，单跑 8 轮、每轮 15 次复核是 68.50 / 70.03（+2.2%，64 MiB 多 48 次 `fstat`）。
+- **回落打开的目录**（`df0ae03`，主会话看了 `7529d26` 后定的，只对目录）：回落到根打开的若是目录（带 `O_DIRECTORY`，或从根 `lstat`
+  时就是目录），看已打开描述符的真实路径（多 1 次 `readlinkat`），在当前目录之内的不收改动权限，以外的照旧只读；普通文件不看。
+  测试 `changes through a directory it opened from the root when that is in the current directory, not otherwise`（照 Rust 的
+  `remove_dir_all` 删 `/work/rmtree`、不带 `O_DIRECTORY` 打开的目录、根下的与经符号链接出去的目录、回落打开的文件）改前失败：经目录删得 76，
+  删目录本身得 55。`opens a file from the root with no call more, and a directory with one` 开内核调用统计：回落打开普通文件 10 次多
+  `fstatat` 20、`openat` 10、`close` 10，改前改后相同；目录另多 `readlinkat` 10（改前失败在这一项）。上一条测试的最后一项期望跟着改了
+  （经回落打开的 `proj/sub` 删 `x`：76 → 0），因为这条界限放开了。`process.worker.js` 121,670 → 121,835（brotli 39,470 → 39,524）。
 - 第 3、5 条写清在 docs/limits.md（`633c5ee`），第 7 条记进 docs/compat.md 的内核缺口（`9d4b4d2`：盒内 Unix 与 TCP 流式套接字读 0 字节
   都立即返回，本机 Linux 6.18 的都等）；第 1、4、8 条照倾向，没有改动。
 
-在 `dc0652e`（其后只改文档）上跑的：
+在 `df0ae03`（其后只改文档）上跑的：
 
 ```
 $ npx tsc --noEmit -p .                                                    （退出码 0）
 $ node --test --test-concurrency=1 tests/integration/wasi-exec.test.ts
-# tests 39  # pass 39  # fail 0
+# tests 41  # pass 41  # fail 0
 $ node --test --test-concurrency=1 tests/integration/syscalls.test.ts
 # tests 33  # pass 33  # fail 0
 $ npm run build:node && node --test --test-concurrency=1 tests/integration/nodejs-wasi.test.ts
@@ -623,7 +630,7 @@ $ node --test tests/unit/wasi-bundle.test.ts
 # tests 1  # pass 1  # fail 0
 $ npm run regress -- --lane typecheck,unit --out <临时目录>
 typecheck                    1       0        0               0    2.2 s  ok
-unit                       477       0        0               0     27 s  ok (3 jobs)
+unit                       477       0        0               0     25 s  ok (3 jobs)
 $ node scripts/wasi-testsuite.ts <prod/testsuite-base 的检出> --threads <prod/testsuite-all 的检出>
 c: 13 of 14 pass
 rust: 39 of 46 pass
