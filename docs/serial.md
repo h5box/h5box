@@ -1,6 +1,6 @@
 # 串口：Web Serial 到 /dev/ttyUSB<n>
 
-> 状态（2026-12-06，任务书 [tasks/serial.md](tasks/serial.md)，报告 [tasks/serial.report.md](tasks/serial.report.md)）：做完，
+> 状态（2026-12-06 合入主干）：做完，
 > 真设备待测（见“真设备清单”）。用户在浏览器里授权一个串口设备（USB 转串口、开发板），盒里就有 `/dev/ttyUSB0`，拔掉就没有；
 > 盒里的程序照 Linux 的写法用它：`stty`、`cat`、`echo`、BusyBox 的 `microcom`，Python 的 `termios`、`fcntl`、`select`，pyserial 与
 > 基于它的 miniterm、mpremote、esptool（esptool 的装法见“真设备清单”）。驱动是按需加载的包，不用串口的页面不碰 `navigator.serial`。
@@ -158,7 +158,7 @@ termios 跨关闭保留（`stty -F /dev/ttyUSB0 115200` 之后再开还是 11520
 - **浏览器**：Web Serial 在 Chromium 系 89 起有（Chrome、Edge）；Firefox 151 起有，要装它自动生成的站点权限附加组件；Safari 没有。
   只在安全上下文（HTTPS、localhost）里；frame 里要 `allow: ['serial']`。Playwright 的 Firefox 与 WebKit 没有（不装假口时入口不显示、`supported` 是 false）。
 - **BusyBox 的 `stty` 打出来的速度是乱数**（`speed 494780232614400 baud`，pty 上一样，改前的树也是）：设置照样生效，读要用 coreutils 的 `stty`
-  （装了 GNU 用户态的镜像里 `stty` 就是它）或 Python。要重编 BusyBox 才修得了，记在报告里。
+  （装了 GNU 用户态的镜像里 `stty` 就是它）或 Python。要重编 BusyBox 才修得了，没排期（[handover.md](handover.md) 第 9 节）。
 
 ## 数字
 
