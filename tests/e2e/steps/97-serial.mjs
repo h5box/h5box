@@ -132,7 +132,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       },
       [frame ? frameUrl : null, movable, W, H, lang, serial, display],
     );
-    if (frame && display && browserName !== 'firefox') pressesReach(p, () => screenOf(p, frame));
+    // Also for a frame that is not shown: the bar it comes up with is pressed a moment after its layer appeared.
+    if (frame && browserName !== 'firefox') pressesReach(p, () => screenOf(p, frame));
   };
   const sh = (p, command) => p.evaluate((c) => window.box.exec(c).then((r) => ({ code: r.exitCode ?? r.code, out: r.stdout, err: r.stderr })), command);
   /** The kernel worker's side of the fake: its ports, and how often the kernel read navigator.serial. */
@@ -159,7 +160,6 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     let { menu, at } = await choose(p, frame, ENTRY);
     assert.deepEqual(menu.slice(0, 3).map((m) => m.text), ['Task Manager', 'Browser', ENTRY], 'after the desktop\'s own, before the applications');
     assert.deepEqual([asked('serial.js'), asked('serial.page.js')], scripts, 'opening the menu loads nothing');
-    if (shots && !frame) await p.screenshot({ path: path.join(shots, 'serial-entry.png'), clip: { x: 0, y: H - 260, width: 420, height: 260 } });
     // The user closes the chooser: nothing is said, nothing comes.
     await screenOf(p, frame).evaluate(() => (window.fakeSerial.choice = 'cancel'));
     await click(p, at);
@@ -174,7 +174,6 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await click(p, at);
     const s = await shows(p, frame, 'the word of the device', (x) => !!x.toast);
     assert.equal(s.toast, 'Serial device connected: /dev/ttyUSB0\nUSB 1a86:7523');
-    if (shots && !frame) await p.screenshot({ path: path.join(shots, 'serial-connected.png'), clip: { x: W - 420, y: H - 200, width: 420, height: 200 } });
     assert.equal(asked('serial.js') - scripts[0], 1, 'the driver was loaded once');
     assert.equal(asked('serial.page.js') - scripts[1], 1);
     let r = await sh(p, 'stat -c "%A %U %G %t,%T" /dev/ttyUSB0; dmesg | grep -c "idVendor=1a86, idProduct=7523"');
@@ -233,8 +232,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     const zh = await open('zh-CN');
     await start(zh, false, { lang: 'zh' });
     const { at } = await choose(zh, false, '连接串口设备…');
+    if (shots) await zh.screenshot({ path: path.join(shots, 'serial-entry.png'), clip: { x: 0, y: H - 260, width: 420, height: 260 } });
     await click(zh, at);
     assert.equal((await shows(zh, false, 'the word of the device', (x) => !!x.toast)).toast, '串口设备已连接：/dev/ttyUSB0\nUSB 1a86:7523');
+    if (shots) await zh.screenshot({ path: path.join(shots, 'serial-connected.png'), clip: { x: W - 420, y: H - 200, width: 420, height: 200 } });
   });
 
   await step('serial (page): box.serial.request() in a click, with its filters', async () => {
@@ -302,7 +303,6 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     let s = await shows(p, true, 'the bar in the frame', (x) => !!x.bar);
     assert.equal(s.bar.text, 'This page wants to connect a serial device');
     assert.deepEqual(s.bar.buttons.map((b) => b.text), ['Choose a device…', 'Cancel']);
-    if (shots) await p.screenshot({ path: path.join(shots, 'serial-frame-bar.png'), clip: { x: 0, y: 0, width: W, height: 120 } });
     await click(p, s.bar.buttons[0]);
     assert.deepEqual(await p.evaluate(() => window.asked), { port: { path: '/dev/ttyUSB1', ...CP2102, open: false } });
     assert.deepEqual(await screenOf(p, true).evaluate(() => window.fakeSerial.requests), [{ filters: [{ usbVendorId: CP2102.usbVendorId }] }]);
@@ -313,6 +313,15 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await click(p, s.bar.buttons[1]);
     const cancelled = await p.evaluate(() => window.asked);
     assert.match(cancelled.error, /NotFoundError/);
+    if (!shots) return;
+    // The bar as a Chinese reader's browser shows it.
+    const zh = await open('zh-CN');
+    await start(zh, true, { lang: 'zh' });
+    await zh.evaluate(() => window.g.button());
+    await zh.mouse.click(W - 30, H + 40 - 15);
+    s = await shows(zh, true, 'the bar in the frame', (x) => !!x.bar);
+    assert.equal(s.bar.text, '这个页面要连接一个串口设备');
+    await zh.screenshot({ path: path.join(shots, 'serial-frame-bar.png'), clip: { x: 0, y: 0, width: W, height: 120 } });
   });
 
   await step('serial (frame): a frame that is not shown comes over the page\'s top for the bar, and goes again', async () => {
