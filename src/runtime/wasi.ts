@@ -35,8 +35,8 @@ import { hostNow, type SyscallClient } from '../shared/channel.ts';
 import { decodeOsBytes, encodeOsBytes, type KValue } from '../shared/codec.ts';
 import { E } from '../shared/errno.ts';
 import { K, type KStat } from '../shared/kcalls.ts';
-import { W, WasiState, createWasi, werr, type WasiFdstat, type WasiTable } from '../shared/wasi.ts';
-import { VAL_I32, VAL_I64 } from '../wasm/module.ts';
+import { RIGHTS_ALL, W, WasiState, createWasi, werr, type WasiFdstat, type WasiTable } from '../shared/wasi.ts';
+import { VAL_I32, VAL_I64, WASI_FDS } from '../wasm/module.ts';
 
 /** What the personality needs of the process runtime. */
 export interface WasiProcess {
@@ -63,7 +63,7 @@ export type WasiImports = (name: string, params: number[], results: number[]) =>
  * The preview1 imports of the image a thread is about to run: `start` for the
  * first thread of a program, which puts the preopened directories in place.
  */
-export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, argv: string[], environ: string[], start: boolean): WasiImports {
+export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, argv: string[], environ: string[], start: boolean, shared: SharedArrayBuffer): WasiImports {
   const sys = rt.sys;
   /** A kernel call; taken again when what interrupted it was not the program's to see (a stop and its continue). */
   const call = (nr: number, ...args: KValue[]): KValue => {
@@ -97,6 +97,26 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
     pid: rt.pid,
   });
 
+  // What the threads share (StartMessage.wasiShared): word 0 says which preopened directories are still where they
+  // were put, 2 bits each (0: none, k + 1: PREOPENS[k]); words 1 + 2 fd and 2 + 2 fd are the base and inheriting
+  // rights taken from descriptor fd. Rights are no part of what a descriptor is to the kernel.
+  const words = new Int32Array(shared);
+  const slot = (id: number): number => (id >= FIRST && id < FIRST + PREOPENS.length ? 2 * (id - FIRST) : -1);
+  const preopenOf = (id: number): number => (slot(id) < 0 ? 0 : (Atomics.load(words, 0) >> slot(id)) & 3);
+  const setPreopen = (id: number, code: number): void => {
+    if (slot(id) < 0) return;
+    Atomics.and(words, 0, ~(3 << slot(id)));
+    if (code) Atomics.or(words, 0, code << slot(id));
+  };
+  const taken = (id: number): [number, number] => (id < WASI_FDS ? [words[1 + 2 * id], words[2 + 2 * id]] : [0, 0]);
+  /** Records the rights taken from `id`: false for a descriptor past those the words have room for. */
+  const take = (id: number, base: number, inheriting: number): boolean => {
+    if (id >= WASI_FDS) return (base | inheriting) === 0;
+    Atomics.store(words, 1 + 2 * id, base);
+    Atomics.store(words, 2 + 2 * id, inheriting);
+    return true;
+  };
+
   const dirFlags = A.O_RDONLY | A.O_DIRECTORY | A.O_CLOEXEC;
   if (start) {
     for (let i = 0; i < PREOPENS.length; i++) {
@@ -104,6 +124,7 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
       let fd = n(K.openat, A.AT_FDCWD, PREOPENS[i], dirFlags, 0);
       // A current directory that is gone, or not the process's to read: the root in its place.
       if (fd < 0) fd = n(K.openat, A.AT_FDCWD, '/', dirFlags, 0);
+      setPreopen(want, i + 1);
       if (fd < 0 || fd === want) continue;
       // What the process inherited at this number moves out of the way: the program looks for directories from 3 up.
       call(K.fcntl, want, A.F_DUPFD, FIRST + PREOPENS.length);
@@ -113,14 +134,6 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
   }
   const got = call(K.getcwd);
   const cwd = typeof got === 'string' && got.startsWith('/') ? got : '/';
-  /** The names of the preopened directories this thread has not seen closed, by descriptor less FIRST. */
-  const preopens: (string | null)[] = [...PREOPENS];
-  const slot = (id: number): number => (id >= FIRST && id < FIRST + PREOPENS.length ? id - FIRST : -1);
-  /**
-   * The rights of descriptors the program took some from (fd_fdstat_set_rights), which this thread then holds
-   * them to: [base, inheriting]. Rights are no part of what a descriptor is to the kernel.
-   */
-  const narrowed = new Map<number, [bigint, bigint]>();
 
   const exists = (dir: number, path: string): boolean => typeof call(K.fstatat, dir, path, A.AT_SYMLINK_NOFOLLOW) !== 'number';
   /**
@@ -142,47 +155,46 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
     if (type < 0) return -type;
     const fl = n(K.fcntl, id, A.F_GETFL, 0);
     if (fl < 0) return werr(fl);
-    let [base, inheriting] = wasi.rightsOf(id, fl & A.O_ACCMODE, type);
-    const left = narrowed.get(id);
-    if (left) [base, inheriting] = [base & Number(left[0]), inheriting & Number(left[1])];
+    const [base, inheriting] = wasi.rightsOf(id, fl & A.O_ACCMODE, type);
+    const [b, i] = taken(id);
     let flags = 0;
     for (const [linux, wasiFlag] of FDFLAGS) if ((fl & linux) === linux) flags |= wasiFlag;
-    return { type, flags, base, inheriting };
+    return { type, flags, base: base & ~b, inheriting: inheriting & ~i };
   };
   const table: WasiTable = {
     uvwasi: false,
     fd: (id, base, inheriting = 0n) => {
-      const left = narrowed.size > 0 && narrowed.get(id);
-      return left && ((BigInt(base) & ~left[0]) !== 0n || (inheriting & ~left[1]) !== 0n) ? -W.NOTCAPABLE : id;
+      if (id >= WASI_FDS) return id;
+      const i = words[2 + 2 * id];
+      return (words[1 + 2 * id] & base) !== 0 || (i !== 0 && (BigInt(i) & inheriting) !== 0n) ? -W.NOTCAPABLE : id;
     },
     fdstat,
     setRights: (id, base, inheriting) => {
       const s = fdstat(id);
       if (typeof s === 'number') return s;
       if ((base & ~BigInt(s.base)) !== 0n || (inheriting & ~BigInt(s.inheriting)) !== 0n) return W.NOTCAPABLE;
-      narrowed.set(id, [base, inheriting]);
-      return W.SUCCESS;
+      return take(id, RIGHTS_ALL & ~Number(base), RIGHTS_ALL & ~Number(inheriting)) ? W.SUCCESS : W.NOTSUP;
     },
-    preopen: (id) => preopens[slot(id)] ?? null,
-    resolve: (id, path) => (path.startsWith('/') ? [A.AT_FDCWD, path] : id === LIBC && cwd !== '/' && preopens[LIBC - FIRST] ? either(path) : [id, path]),
+    preopen: (id) => PREOPENS[preopenOf(id) - 1] ?? null,
+    resolve: (id, path) => (path.startsWith('/') ? [A.AT_FDCWD, path] : id === LIBC && cwd !== '/' && preopenOf(LIBC) ? either(path) : [id, path]),
     target: () => W.SUCCESS,
     dir: (id) => [id, '.'],
-    add: (fd) => fd,
+    add: (fd) => (take(fd, 0, 0), fd),
     closed: (id) => {
-      if (slot(id) >= 0) preopens[slot(id)] = null;
-      narrowed.delete(id);
+      setPreopen(id, 0);
+      take(id, 0, 0);
     },
     renumber: (from, to) => {
       if (n(K.fcntl, to, A.F_GETFD, 0) < 0) return W.BADF;
+      const [b, i] = taken(from);
+      if (to >= WASI_FDS && (b | i) !== 0) return W.NOTSUP;
       const r = n(K.dup3, from, to, 0);
       if (r < 0) return werr(r);
       call(K.close, from);
-      if (slot(to) >= 0) preopens[slot(to)] = preopens[slot(from)] ?? null;
-      if (slot(from) >= 0) preopens[slot(from)] = null;
-      const left = narrowed.get(from);
-      if (left) narrowed.set(to, left);
-      else narrowed.delete(to);
-      narrowed.delete(from);
+      setPreopen(to, preopenOf(from));
+      setPreopen(from, 0);
+      take(to, b, i);
+      take(from, 0, 0);
       return W.SUCCESS;
     },
   };

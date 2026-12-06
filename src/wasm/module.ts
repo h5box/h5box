@@ -418,6 +418,13 @@ export const WASI_MODULES = ['wasi_snapshot_preview1'];
 export const WASI_THREADS_MODULE = 'wasi';
 export const WASI_THREAD_SPAWN = 'thread-spawn';
 export const WASI_THREAD_START = 'wasi_thread_start';
+/**
+ * What the threads of a WASI program share besides its memory (runtime/wasi.ts), which the kernel gives each WASI
+ * image with every thread it starts: a word for the preopened directories, then two for each descriptor below
+ * WASI_FDS, the rights taken from it.
+ */
+export const WASI_FDS = 4096;
+export const WASI_SHARED_BYTES = 4 * (1 + 2 * WASI_FDS);
 const DEFAULT_MAX_PAGES = 32768; // 2 GiB
 
 export interface PreparedModule {

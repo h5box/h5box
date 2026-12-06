@@ -150,6 +150,8 @@ export interface StartMessage {
   /** thread: entry point and argument. */
   threadFn?: number;
   threadArg?: number;
+  /** A WASI image's: what its threads share (wasm/module.ts, WASI_SHARED_BYTES). */
+  wasiShared?: SharedArrayBuffer;
   /** Wall-clock time (ms) the kernel booted: the origin of CLOCK_MONOTONIC. */
   bootTime: number;
   /** The kernel's wallAhead() as it sent this: a worker whose own differs asks it for its clock (shared/channel.ts). */

@@ -65,8 +65,9 @@ execve / posix_spawn ─► loader.ts：导入里有 wasi_snapshot_preview1（�
 - `/proc/<pid>/fd`、`/dev/fd/N` 与程序自己的编号一致；路径相对一个目录描述符时由内核的 `openat` 解析，目录改名后也对。
 - 每次调用少一层查表，状态少一份。
 
-代价是 WASI 的“权限”（rights）没有地方存：`fd_fdstat_get` 报的权限按描述符的类型与打开方式现算；`fd_fdstat_set_rights` 收窄的权限
-由调用它的那个线程记着、之后照它检查（别的线程不知道）。
+WASI 的“权限”（rights）不是内核描述符的一部分：`fd_fdstat_get` 报的权限按描述符的类型与打开方式现算，再减去收走的。收走的
+（`fd_fdstat_set_rights`）记在内核给每个 WASI 映像的一块共享内存里（`StartMessage.wasiShared`，32 KiB：一个字记预打开目录还在不在，
+每个描述符两个字记收走的权限），所有线程照它检查；4096 号起的描述符不能收窄（`ENOTSUP`）。
 
 **0、1、2** 是进程的标准输入输出。终端报成字符设备且没有 seek、tell 两项权限（wasi-libc 的 `isatty()` 靠这个认），管道报成流套接字（同 uvwasi）。
 
@@ -80,7 +81,7 @@ execve / posix_spawn ─► loader.ts：导入里有 wasi_snapshot_preview1（�
 
 - 从父进程继承来的 3、4、5 号描述符挪到 6 号以后（顺序不变），不挡程序找目录；`prog 3<file` 这样传进来的文件因此在 6 号。
 - 只有 `/` 一个绝对路径的名字：Go 挑预打开目录时按字符串前缀比（`/work/p` 也是 `/work/package.json` 的前缀），再有一个就会挑错。
-- 程序自己关掉或换掉（`fd_close`、`fd_renumber`）这三个之一后，那个号不再报成预打开目录（本线程记着）。
+- 程序自己关掉或换掉（`fd_close`、`fd_renumber`）这三个之一后，那个号不再报成预打开目录（记在同一块共享内存里，所有线程一致）。
 
 **路径**照 `openat()`：
 
@@ -156,13 +157,13 @@ thread-spawn(arg) ─► runtime/process.ts ─► K.thread_spawn ─► kernel.
 - **退出**：任何线程 `proc_exit(n)`，整个进程以 `n` 退出；任何线程 trap，整个进程以那个信号结束（同单线程）；`_start` 返回，进程以 0 退出，不等别的线程；
   `wasi_thread_start` 返回只结束这一个线程。在算的、在 `memory.atomic.wait32` 等的、在 `poll_oneoff` 睡的、在读的线程都一并结束。
 - **信号**只有默认动作，作用于整个进程，同上。
-- **描述符**所有线程共用（WASI 描述符就是进程的），一个线程打开的文件别的线程直接用。权限收窄、预打开目录被关掉这两件事只有做它的那个线程记着（见上文）。
+- **描述符**所有线程共用（WASI 描述符就是进程的），一个线程打开的文件别的线程直接用；收窄的权限、关掉的预打开目录也是全进程的（见上文）。
 - 不导入 preview1、只导入 `thread-spawn` 的模块（wasi-threads 的测试里有）也按 WASI 程序跑。
 - `thread-spawn` **回负数**：模块没导出 `wasi_thread_start`（`-ENOSYS`）；模块有主动数据段（`-EOPNOTSUPP`，内核日志一行：新实例会把初始数据再写一遍，
   盖掉程序改过的；wasi-sdk、Rust 编线程程序时数据段是被动的，由第一个实例写一次）；任务数到了上限（`-EAGAIN`，[limits.md](limits.md)）。
 
 **测试**：`wasi-exec.test.ts` 的 `WASI programs with threads` 一组（4 个线程各加 10 万次原子计数、线程号与 `/proc` 和 `thread-spawn` 的返回一致；
-1、2、4 个线程分算同一个和；一个线程开的文件主线程读；线程里 `proc_exit`、trap，SIGTERM 结束等着的线程；只导入 `thread-spawn` 的模块；两种拒绝）；
+1、2、4 个线程分算同一个和；一个线程开的文件主线程读；一个线程关掉预打开目录、收走权限，主线程照样看到；线程里 `proc_exit`、trap，SIGTERM 结束等着的线程；只导入 `thread-spawn` 的模块；两种拒绝）；
 `nodejs-wasi.test.ts` 里 Node 的 `pthread.wasm`（wasi-libc 的 `pthread_create`、`pthread_join`，线程里 `sleep(1)`）从 shell 直接运行，与 `node:wasi` 下相同；
 wasi-testsuite 的 wasi-threads 一组 15/15（见下一节）。
 
@@ -276,5 +277,5 @@ WASI 的实现都在进程 Worker 的脚本里，内核与页面一侧不变。
 - 没有只读文件的租约，读小文件多的程序每次读都进内核。
 - ^Z 停不住一直在算的 WASI 程序（见“其余”）。
 - 时间戳的分辨率（约 244 ns）是内核的，不只是 WASI 的。
-- wasi-threads 的线程不能单独收信号（WASI 没有信号处理函数），权限收窄只在本线程生效。
+- wasi-threads 的线程不能单独收信号（WASI 没有信号处理函数）。
 - preview2（组件模型）、wasi-nn 一类的扩展不在范围内。

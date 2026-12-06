@@ -662,6 +662,28 @@ describe('WASI programs with threads (wasi-threads)', () => {
     assert.deepEqual([r.stdout, r.code], ['opened by a thread', 0], r.stderr);
   });
 
+  it('a preopened directory one thread closes, and rights it takes, are so for the others', async () => {
+    // The thread closes 4 (the root) and takes every right from 3; then _start asks after both.
+    install(
+      'narrow.wasm',
+      wasi(
+        (h) => `(drop (call $thread_spawn (i32.const 0)))
+        (call $until (i32.const ${DONE}) (i32.const 1))
+        (call $num (call $fd_prestat_get (i32.const 4) (i32.const 24)))
+        (call $num ${open(h, 3, 'note.txt')})`,
+        {
+          shared: true,
+          more: UNTIL,
+          thread: () => `(call $ok (call $fd_close (i32.const 4)))
+            (call $ok (call $fd_fdstat_set_rights (i32.const 3) (i64.const 0) (i64.const 0)))
+            ${bump(DONE)}`,
+        },
+      ),
+    );
+    const r = await t.exec(['/bin/narrow.wasm'], { cwd: '/work' });
+    assert.deepEqual([r.stdout, r.code], [`${W.BADF}\n${W.NOTCAPABLE}\n`, 0], r.stderr);
+  });
+
   it('proc_exit or a trap in any thread ends the process; so does a signal while they wait', async () => {
     const waiting = (thread: string): Uint8Array => wasi(() => `(drop (call $thread_spawn (i32.const 0))) ${forever}`, { shared: true, thread: () => thread });
     install('thread-exit.wasm', waiting('(call $proc_exit (i32.const 7))'));

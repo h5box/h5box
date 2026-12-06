@@ -227,6 +227,8 @@ export class Process {
   mm: Mm | null = null;
   memory: WebAssembly.Memory | null = null;
   image: ExecImage | null = null;
+  /** A WASI image's: what its threads share (StartMessage.wasiShared). */
+  wasiShared: SharedArrayBuffer | null = null;
   exe = '';
   argv: string[] = [];
   env: string[] = [];

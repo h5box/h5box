@@ -11,7 +11,7 @@ import { BoxRealtime, CH_NR, Channel, SyscallServer, createDoorbell, hostNow, wa
 import { CodecOverflow, type KValue } from '../shared/codec.ts';
 import { E, KError, errnoName, restarting } from '../shared/errno.ts';
 import { kcallName } from '../shared/kcalls.ts';
-import { WASI_THREADS_MODULE, WASI_THREAD_SPAWN } from '../wasm/module.ts';
+import { WASI_SHARED_BYTES, WASI_THREADS_MODULE, WASI_THREAD_SPAWN } from '../wasm/module.ts';
 import {
   DEV_CONSOLE,
   DEV_FULL,
@@ -1031,6 +1031,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const large = (proc.mm?.memory.buffer.byteLength ?? 0) > POOL_MAX_MEMORY_BYTES;
     if (proc.mm && large && this.threadReserveBytes) proc.mm.reserve(0);
     proc.image = image;
+    proc.wasiShared = image.descriptor.abi === 'wasi' ? new SharedArrayBuffer(WASI_SHARED_BYTES) : null;
     proc.exe = image.path;
     proc.argv = argv;
     proc.env = env;
@@ -1063,6 +1064,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       argv: proc.argv,
       env: proc.env,
       envFile: `/proc/${proc.pid}/environ.wali`,
+      wasiShared: proc.wasiShared ?? undefined,
       bootTime: this.bootTime,
       wallAhead: wallAhead(hostNow),
       debug: this.trace,
