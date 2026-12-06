@@ -551,13 +551,16 @@ export class Desktop {
     return { content: [did, this.changes(before, after, v) || 'No window changed yet (its program may take a moment).'].join('\n'), isError: false };
   }
 
-  /** Starts a graphical program in the background (with the display's variables), and says which window it opened, or how it ended. */
+  /**
+   * Starts a graphical program in the background (with the display's variables, and the desktop's LANG as launch() gives
+   * it), and says which window it opened, or how it ended.
+   */
   async run(command: string, timeoutMs = RUN_MS, signal?: AbortSignal): Promise<ToolOutput> {
     if (typeof command !== 'string' || !command.trim()) throw new ToolError('run needs command: the program to start, such as "foot" or "python3 app.py"');
     const v = this.screen ?? (await this.look());
     const info = await this.call('the desktop', () => this.display.info());
     const before = await this.display.windows();
-    const job = await this.host.jobs.start(command, { env: info.env, source: 'agent' });
+    const job = await this.host.jobs.start(command, { env: info.lang ? { ...info.env, LANG: info.lang } : info.env, source: 'agent' });
     const ms = Math.min(Math.max(0, timeoutMs), WAIT_MAX_MS);
     const stop = new AbortController();
     const signals = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
@@ -581,14 +584,20 @@ export class Desktop {
     return { content: `Started ${JSON.stringify(command)} in the background (job ${job.id}): it is still running, and no window appeared within ${ms / 1000} s. Wait for one (desktop_look, action wait) or list the windows.`, isError: false };
   }
 
-  /** Starts a program the box lists (apps) by its id, as the desktop's launcher would, and says which window it opened. */
-  async launch(id: string, timeoutMs = RUN_MS, signal?: AbortSignal): Promise<ToolOutput> {
+  /**
+   * Starts a program the box lists (apps) by its id, as the desktop's launcher would, with `files` (absolute paths in the
+   * box) for its entry's %f or %F, and says which window it opened.
+   */
+  async launch(id: string, timeoutMs = RUN_MS, signal?: AbortSignal, files: string[] = []): Promise<ToolOutput> {
     if (typeof id !== 'string' || !id) throw new ToolError('launch needs app: the id of a program (desktop_look, action apps)');
+    if (!Array.isArray(files) || files.some((p) => typeof p !== 'string' || !p.startsWith('/'))) {
+      throw new ToolError('files must be a list of absolute paths in the sandbox, such as ["/root/report.docx"]');
+    }
     const v = this.screen ?? (await this.look());
     const before = await this.call('the windows', () => this.display.windows());
     try {
       // What it answers is a process's number, or a web window's (docs/desktop.md): the new windows say what came.
-      await this.display.launch(id, { source: 'agent' });
+      await this.display.launch(id, { source: 'agent', ...(files.length && { files }) });
     } catch (err) {
       if (isH5BoxError(err) && err.code !== 'ENODEV') {
         throw new ToolError(`launch ${JSON.stringify(id)}: ${err.message.replace(/^E[A-Z]+: /, '')}${err.code === 'ENOENT' ? ' (list the programs: desktop_look, action apps)' : ''}`);

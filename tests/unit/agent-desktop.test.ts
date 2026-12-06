@@ -52,7 +52,7 @@ function fakeDisplay(output = { width: 3136, height: 1600, scale: 2 }) {
     apps: async () => state.apps,
     async launch(id, options) {
       if (!state.apps.some((a) => a.id === id)) throw new H5BoxError(`ENOENT: no application ${id}`, 2);
-      state.launched.push(`${id} ${options.source}`);
+      state.launched.push(`${id} ${options.source}${options.files ? ` ${JSON.stringify(options.files)}` : ''}`);
       if (id === 'foot.desktop') state.windows.push(win(7, { title: 'foot', appId: 'foot', pid: 42, app: id }));
       return 42;
     },
@@ -177,8 +177,30 @@ describe('agent: the desktop tools', () => {
     const none = await runTool(kit, 'desktop_manage', { action: 'launch', app: 'nothing.desktop' });
     assert.deepEqual([none.isError, none.content], [true, 'Error: launch "nothing.desktop": no application nothing.desktop (list the programs: desktop_look, action apps)']);
     assert.match((await runTool(kit, 'desktop_manage', { action: 'launch' })).content, /app/);
+    // Files for its %f or %F: absolute paths, handed on as they are; else nothing is started.
+    assert.equal((await runTool(kit, 'desktop_manage', { action: 'launch', app: 'top.desktop', files: ['/root/a b.txt'], timeout_ms: 0 })).isError, false);
+    assert.equal(state.launched.at(-1), 'top.desktop agent ["/root/a b.txt"]');
+    for (const files of ['/root/a.txt', ['a.txt'], [1]]) {
+      const bad = await runTool(kit, 'desktop_manage', { action: 'launch', app: 'top.desktop', files });
+      assert.deepEqual([bad.isError, bad.content], [true, 'Error: files must be a list of absolute paths in the sandbox, such as ["/root/report.docx"]'], JSON.stringify(files));
+    }
+    assert.equal(state.launched.length, 3);
     state.apps = [];
     assert.match((await runTool(kit, 'desktop_look', { action: 'apps' })).content, /^The sandbox lists no programs: start one with desktop_manage, action run/);
+  });
+
+  it("runs a command line with the display's variables and the desktop's LANG where it has one, as launch gives programs (docs/desktop.md 环境)", async () => {
+    const { ops } = fakeDisplay();
+    for (const lang of [undefined, 'zh_CN.UTF-8']) {
+      const kit = new FakeKit({ ...ops, info: async () => ({ ...(await ops.info()), ...(lang && { lang }) }) });
+      const env: Record<string, string>[] = [];
+      Object.assign(kit.jobs as object, {
+        start: async (_: string, o: { env: Record<string, string> }) => (env.push(o.env), { id: 1 }),
+        read: async () => ({ running: false, exitCode: 0, signal: null, stdout: '', stderr: '' }),
+      });
+      assert.equal((await runTool(kit, 'desktop_manage', { action: 'run', command: 'true' })).content, '"true" ended (exit code 0) without showing a window.');
+      assert.deepEqual(env, [{ XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0', ...(lang && { LANG: lang }) }], String(lang));
+    }
   });
 
   it("says when the program it started opened without the keyboard, and why: the user is using the desktop (docs/display.md)", async () => {

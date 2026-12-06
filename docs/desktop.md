@@ -102,7 +102,7 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
 `files`、`uris` 给了而 `Exec` 没有对应的码、`%f`/`%u` 给了两个以上、`%f` 给了不是 `file://` 的地址：`EINVAL`（不像规范说的为每个文件各起一个：
 一次 `launch()` 回一个进程号，要几个就调几次）。程序名不是绝对路径时在 PATH（`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`）里找。
 
-**环境**：基础环境是 `PATH`、`HOME=/root`、`USER=root`、`LANG=C.UTF-8`，再叠上显示的两个变量（`XDG_RUNTIME_DIR`、`WAYLAND_DISPLAY`）与桌面语言对应的 `LANG`（显示接着桌面模式的页面时），最上层是 `launch()` 的 `env`（不设 `LC_ALL`、`LANGUAGE`）。于是次序固定为：**调用方 `launch()` 的 `env` > 桌面的语言 > `C.UTF-8`**；不读 `box.env`（`box.exec()`/`box.run()` 仍保持 `C.UTF-8`，不受桌面影响）。双击、启动器、嵌入方直接调 `launch()`、agent 的 `desktop_manage launch` 走同一处；桌面模式的 `env` 选项由外壳传给 `launch()`，因此其中的 `LANG`（或 `LC_ALL`）同样最优先。标准输入是空的，标准输出不要，标准错误留最后一行（没出窗口就退出时用）。
+**环境**：基础环境是 `PATH`、`HOME=/root`、`USER=root`、`LANG=C.UTF-8`，再叠上显示的两个变量（`XDG_RUNTIME_DIR`、`WAYLAND_DISPLAY`）与桌面语言对应的 `LANG`（显示接着桌面模式的页面时），最上层是 `launch()` 的 `env`（不设 `LC_ALL`、`LANGUAGE`）。于是次序固定为：**调用方 `launch()` 的 `env` > 桌面的语言 > `C.UTF-8`**；不读 `box.env`（`box.exec()`/`box.run()` 仍保持 `C.UTF-8`，不受桌面影响）。双击、启动器、嵌入方直接调 `launch()`、agent 的 `desktop_manage launch` 走同一处（agent 的 `run` 从 `info().lang` 带同一个 `LANG`）；桌面模式的 `env` 选项由外壳传给 `launch()`，因此其中的 `LANG`（或 `LC_ALL`）同样最优先。标准输入是空的，标准输出不要，标准错误留最后一行（没出窗口就退出时用）。
 
 桌面语言转 `LANG`（`src/display/desktop-entry.ts` 的 `posixLocale()`，结果总是 `语言[_地区].UTF-8` 或 `C.UTF-8`，不带 `@modifier`）：空、`C`、`POSIX`、`und` 或 `Intl.Locale` 拒绝的标签给 `C.UTF-8`；已是 POSIX 形式（`ll_CC[.codeset][@mod]`）的保留 `ll_CC`、字符集统一换成 `UTF-8` 并去掉 `@mod`；BCP 47 用 `new Intl.Locale(tag).maximize()` 取语言与地区（地区不是两个字母如 `419` 时改用 `new Intl.Locale(language).maximize().region`；文字子标签与扩展不进结果，只经 `maximize()` 影响地区）；不合 `^[a-z]{2,3}(_[A-Z]{2})?\.UTF-8$` 时退回 `C.UTF-8`。`ScreenInit.lang` 经 `attach()` 进内核时校验为至多 64 个字符的字符串（否则 `EINVAL`）。
 

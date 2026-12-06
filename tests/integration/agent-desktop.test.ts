@@ -256,6 +256,13 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
       await same('desktop_input', { actions: [{ type: 'move', x: 5, y: 5 }] });
       await same('desktop_look', { action: 'wait', until: 'appears', window: 1, timeout_ms: 1000 });
       await same('desktop_input', { actions: [{ type: 'click', x: 9999, y: 1 }] });
+      // Files for an entry's %F, handed on here and across the connection alike.
+      await box.writeFile('/tmp/args.sh', '#!/bin/sh\necho "$@" >> /tmp/args\n');
+      assert.equal((await box.exec('chmod 755 /tmp/args.sh')).exitCode, 0);
+      await box.writeFile('/usr/share/applications/org.test.Args.desktop', '[Desktop Entry]\nType=Application\nName=Args\nExec=/tmp/args.sh %F\n');
+      await same('desktop_manage', { action: 'launch', app: 'org.test.Args.desktop', files: ['/root/a b.txt', '/root/c'], timeout_ms: 0 });
+      for (const end = performance.now() + 20000; (await box.exec('cat /tmp/args')).stdout.split('\n').length < 3 && performance.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+      assert.equal((await box.exec('cat /tmp/args')).stdout, '/root/a b.txt /root/c\n/root/a b.txt /root/c\n');
       // MCP: the desktop tools listed for a toolkit that offers them (the remote one: the page allows them), the screenshot as an image.
       const [a, b] = InMemoryTransport.createLinkedPair();
       await createMcpServer(remote).connect(a);

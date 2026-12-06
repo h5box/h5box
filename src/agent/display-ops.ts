@@ -41,9 +41,9 @@ export interface DisplayOps {
   operator(): Promise<Operator>;
   readClipboard(): Promise<string | null>;
   writeClipboard(text: string): Promise<void>;
-  /** The box's programs (box.display.apps(), docs/desktop.md), and starting one by its id: its process's number. */
+  /** The box's programs (box.display.apps(), docs/desktop.md), and starting one by its id (with files for %f, %F): its process's number. */
   apps(): Promise<AppInfo[]>;
-  launch(id: string, options: { source: 'agent' }): Promise<number>;
+  launch(id: string, options: { source: 'agent'; files?: string[] }): Promise<number>;
   /** Waits until windows matching `match` appear, are all closed, or change (the list, if `match` names none): at most `timeoutMs`. */
   wait(until: WaitUntil, match: WindowMatch, timeoutMs: number, signal?: AbortSignal): Promise<{ met: boolean; windows: WindowInfo[]; ms: number }>;
 }

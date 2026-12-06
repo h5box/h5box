@@ -881,8 +881,8 @@ export class RemoteDisplay implements DisplayOps {
   apps(): Promise<AppInfo[]> {
     return this.kit.call('display.apps');
   }
-  launch(id: string): Promise<number> {
-    return this.kit.call('display.launch', { app: id });
+  launch(id: string, options: { files?: string[] }): Promise<number> {
+    return this.kit.call('display.launch', { app: id, ...(options.files && { files: options.files }) });
   }
   wait(until: WaitUntil, match: WindowMatch, timeoutMs: number, signal?: AbortSignal): Promise<{ met: boolean; windows: WindowInfo[]; ms: number }> {
     return this.kit.call('display.wait', { until, match, timeoutMs }, { signal, waitOnAbort: true, timeoutMs: timeoutMs + 30000 });

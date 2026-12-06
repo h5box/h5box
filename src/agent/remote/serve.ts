@@ -840,7 +840,14 @@ const OPS: Record<string, Op> = {
   'display.writeClipboard': { group: 'display', run: (c, a) => displayOf(c).writeClipboard(str(a, 'text')) },
   // The box's programs (docs/desktop.md): starting one runs what its entry says, as the desktop's launcher would.
   'display.apps': { group: 'display', run: (c) => displayOf(c).apps() },
-  'display.launch': { group: 'display', run: (c, a) => displayOf(c).launch(str(a, 'app'), { source: 'agent' }) },
+  'display.launch': {
+    group: 'display',
+    run: (c, a) => {
+      const files = opt<unknown>(a, 'files');
+      if (files !== undefined && (!Array.isArray(files) || files.some((p) => typeof p !== 'string'))) throw new RemoteError('invalid', 'files must be a list of strings');
+      return displayOf(c).launch(str(a, 'app'), { source: 'agent', ...(files && { files: files as string[] }) });
+    },
+  },
   'display.wait': {
     group: 'display',
     abortable: true,

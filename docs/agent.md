@@ -446,9 +446,9 @@ kit.offersDesktop;                                       // true：options.deskt
 | | `read_clipboard` | 剪贴板的文本 |
 | | `apps` | 能起的程序（`box.display.apps()` 里 `type` 是 `Application`、不是 `noDisplay`、不是 `~/Desktop` 的启动器的）：id、名字、通用名、说明（盒里来的字一律加引号）、要不要终端 |
 | `desktop_input` | `actions`：`move`、`click`、`double_click`、`triple_click`、`mouse_down`、`mouse_up`、`drag`（`x, y` 到 `to_x, to_y`）、`scroll`（`dx`、`dy` 格数）、`key`（`keys`：`"ctrl+s"`、`"Return"`；`repeat`）、`type`（`text`，任何文字：键盘在一个程序上、整段是可见 ASCII（0x20–0x7E）时由合成器逐键按（照顾 CapsLock），与键盘打字一样；含别的字符（中文、`\t`、`\n` 等）时程序启用了输入法就经输入法提交，否则只能 ASCII）、`wait`（`ms`）；`button`；`keys` 在 click、drag、scroll 上是按着的修饰键。`window`：坐标是那个窗口截图的像素；`screenshot: true`：做完再给一张图 | 依次做，一个动作是一批或几批（拖动：按下、四步、松开，间隔 15 ms）；非 `move`/`wait` 且后面还跟着非 `wait` 动作时带 `sync: true`：等程序应答并提交一帧（至多 500 ms）再发下一个，免得前后动作落进同一帧、被程序不按先后处理；经输入法提交了文字的等两次提交（GridCraft、WordCraft 用的 craft-libs 在输入法提交后的下一遍里吞掉回车、Esc、退格、Delete、空格）；动作后不重画的程序每个动作多等这 500 ms |
-| `desktop_manage` | `launch`（`app`：`apps` 列的 id）、`run`（`command`）、`activate`、`close`、`maximize`、`minimize`、`restore`、`fullscreen`、`move`（`x, y`）、`resize`（`width, height`）、`write_clipboard`（`text`） | 起图形程序、窗口操作、写剪贴板 |
+| `desktop_manage` | `launch`（`app`：`apps` 列的 id；`files`：给它打开的文件，盒里的绝对路径）、`run`（`command`）、`activate`、`close`、`maximize`、`minimize`、`restore`、`fullscreen`、`move`（`x, y`）、`resize`（`width, height`）、`write_clipboard`（`text`） | 起图形程序、窗口操作、写剪贴板 |
 
-程序见 [desktop.md](desktop.md)：`apps` 在只读的 `desktop_look` 里，`launch` 只给 id（不给 `files`、`uris`、`env`）。
+程序见 [desktop.md](desktop.md)：`apps` 在只读的 `desktop_look` 里，`launch` 给 id 与可选的 `files`（条目的 `%f`、`%F`；不给 `uris`、`env`）。
 
 **网页窗口**（盒自己的服务给的页面的窗口，`Type=Link` 的条目开它，见 [desktop.md](desktop.md)“网页窗口”）：清单里叫 `web window`，没有
 app_id、进程号是 0；截图里是一块占位，内容不在图里，单截它时回答显示的原话；注入的键鼠进不去（落到它下面的窗口或空处）。工具的说明里写了这一句。
@@ -499,7 +499,7 @@ API 再缩一次、坐标就对不上；1568 与 115 万像素在两档里都原
 **起图形程序**：`desktop_manage` 的 `launch` 按 `apps` 列的 id 经 `box.display.launch()` 起（同用户双击桌面图标：环境一样，任务栏有
 “正在启动”，窗口带 `app`），等新窗口出现（至多 `timeout_ms`），回答新窗口（不报 `launch()` 回的数：程序的是进程号，网页的程序是窗口号）；没出窗口时照实说（没有给嵌入方的“退出了”事件，不等它）；
 没有这个 id、是链接、要终端而盒里没有 foot 等，回答显示的原话（没有的 id 还叫模型先列程序）。`run` 经后台任务起一条命令（`kit.jobs`，环境带
-`box.display.info()` 的两个变量），等新窗口出现或程序退出，回答新窗口或它的退出码与输出。会话的 shell 早于 `enable()` 起来时没有这两个
+`box.display.info()` 的两个变量，桌面有语言时加上它的 `LANG`（`info().lang`，同 `launch`）），等新窗口出现或程序退出，回答新窗口或它的退出码与输出。会话的 shell 早于 `enable()` 起来时没有这两个
 变量（`box.env` 只影响此后起的进程），`run` 不受影响；工具的说明也叫模型用 `launch`、`run` 而不是 bash。起程序不是键鼠，不被用户的输入拒绝
 （见 display.md“输入的来源与仲裁”）。
 

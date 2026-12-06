@@ -219,6 +219,7 @@ export const DESKTOP_TOOLS: readonly FunctionTool[] = [
         action: oneOf(['launch', 'run', 'activate', 'close', 'maximize', 'tile_left', 'tile_right', 'minimize', 'restore', 'fullscreen', 'move', 'resize', 'write_clipboard'], 'What to do.'),
         window: int('The window (its number in the list).'),
         app: s('launch: the id of the program, as desktop_look (action apps) lists it, such as "foot.desktop".'),
+        files: { type: 'array', items: { type: 'string' }, description: 'launch: files for it to open, absolute paths in the sandbox, such as ["/root/report.docx"].' },
         command: s('run: the command line of the program, such as "foot" or "python3 /root/app.py".'),
         x: int('move: where its top left goes.'),
         y: int('move: where its top left goes.'),
@@ -342,7 +343,7 @@ export function runDesktopTool(kit: Toolkit, name: string, rawArgs: unknown, opt
       return d.wait(until as WaitUntil, match, opt<number>(a, 'timeout_ms', 'number') ?? 10000, signal);
     }
     if (name !== 'desktop_manage') throw new ToolError(`unknown tool ${name}`);
-    if (action === 'launch') return d.launch(req<string>(a, 'app', 'string'), opt<number>(a, 'timeout_ms', 'number'), signal);
+    if (action === 'launch') return d.launch(req<string>(a, 'app', 'string'), opt<number>(a, 'timeout_ms', 'number'), signal, a.files === undefined || a.files === null ? undefined : (a.files as string[]));
     if (action === 'run') return d.run(req<string>(a, 'command', 'string'), opt<number>(a, 'timeout_ms', 'number'), signal);
     if (action === 'write_clipboard') return d.writeClipboard(req<string>(a, 'text', 'string'));
     return d.manage(action, req<number>(a, 'window', 'number'), { x: opt(a, 'x', 'number'), y: opt(a, 'y', 'number'), width: opt(a, 'width', 'number'), height: opt(a, 'height', 'number') }, signal);

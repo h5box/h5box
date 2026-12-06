@@ -69,6 +69,11 @@ export interface DisplayInfo {
   socket: string;
   /** What a client's environment needs to find it. */
   env: Record<string, string>;
+  /**
+   * The desktop's LANG while attached to a page with a language (posixLocale of its lang): what launch() gives programs
+   * (docs/desktop.md 环境). Not in `env`, which box.exec() gets; absent otherwise.
+   */
+  lang?: string;
 }
 
 export interface WindowInfo {
@@ -928,6 +933,7 @@ export class Display implements ClientHost {
       frameRate: this.frameRate,
       socket: `${RUNTIME_DIR}/${SOCKET}`,
       env: { XDG_RUNTIME_DIR: RUNTIME_DIR, WAYLAND_DISPLAY: SOCKET, DBUS_SESSION_BUS_ADDRESS: `unix:path=${RUNTIME_DIR}/${BUS}` },
+      ...(this.screen?.lang && { lang: this.screen.lang }),
     };
   }
 
@@ -3223,7 +3229,7 @@ export class Display implements ClientHost {
     const toPage = (m: ToPage): void => {
       if (this.screen?.desktop) this.screen.page.postMessage(m);
     };
-    const r: Apps = new Apps(files, spawn.bind(this.host), () => ({ ...this.info().env, ...(this.screen?.lang && { LANG: this.screen.lang }) }), {
+    const r: Apps = new Apps(files, spawn.bind(this.host), () => { const { env, lang } = this.info(); return lang ? { ...env, LANG: lang } : env; }, {
       changed: () => {
         this.appsWatcher?.();
         toPage({ type: 'apps' });
