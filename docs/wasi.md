@@ -288,6 +288,7 @@ WASI 程序比 WALI 的多 4 个内核调用（开三个目录、取当前目录
 
 **体积**（`npm run build && node scripts/pack-dist.mjs`，改前 `d06dd84`，改后 `bcdb997`）：`process.worker.js` 102,996 → 121,730 字节
 （+18,734；brotli 33,002 → 39,477），`kernel.worker.js` 533,636 → 535,158（+1,522），发布包 2,118,279 → 2,137,801（+19,522）。
+其后 `33c7f15`（WALI 的 `readv` 读满）让 `process.worker.js` 小 105 字节（brotli 小 5），没重打发布包。
 WASI 的实现在进程 Worker 的脚本里（`src/shared/wasi.ts`、`src/runtime/wasi.ts` 与只有它们用的，共 17,811 字节、brotli 6,146），页面一侧不变；
 WASI 的常量在打包时内联成数字（`src/shared/wasi-types/`），只有 node:wasi 用的分支剔掉了（`H5BOX_UVWASI`）。
 这两个文件改成进程 Worker 按需载入评估过，可行，这次不做：每个进程 Worker 的脚本少上面那些字节，载入后的堆少约 32 KB（Node 上量的，
@@ -308,8 +309,9 @@ gc 后的已用堆）；代价是第一次起 WASI 程序多取一次脚本，�
 
 有正有负，都在这台机器的抖动之内：把两个内核启动的先后换一下再跑 20 轮，读写几项的符号跟着反过来（`dd` 一项改后快 7.6%，写 1 字节慢 23%，
 管道快 14%）。第一段没有碰 WALI 的调用路径：`buildImports` 里多一次“是不是 WASI 映像”的判断。要更紧的界，得在工作站上空闲时重量。
-之后的修正也碰到了 WALI 程序走的几处（读时钟、`O_PATH` 上的 `lseek` 与 `getdents64`、exec 时装载与取内存，`read` 读满一块后看 `poll`），
-每次都重量了起停、读时钟与读写的中位数，改前改后同一档（报告第九节第 2、6、7 小节）。
+之后的修正也碰到了 WALI 程序走的几处（读时钟、`O_PATH` 上的 `lseek` 与 `getdents64`、exec 时装载与取内存，`read` 读满一块后看 `poll`，
+`readv` 也这样读满），每次都重量了起停、读时钟与读写的中位数，改前改后同一档；只有一次 `readv` 超过一块的，改后多了读满要的那几次调用，
+与一次 `read` 同样大小的同档（报告第九节第 2、6、7 小节）。
 
 **量法**：`node tests/integration/wasi-bench.ts [--ts <解开的包目录>]`（Node 宿主）、`npm run build && node tests/e2e/wasi-bench.mjs [--ts …]`（页面里）。
 机器是 4 核的云端容器，有别的负载，几个百分点的差别量不出来。

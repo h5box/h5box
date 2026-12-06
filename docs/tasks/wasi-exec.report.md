@@ -625,7 +625,8 @@ WebKit 的线程预留、池子里更大的内存、WALI 的 `read` 也有同样
   是 69.88 / 66.14（−5.4%）。头一回拿主检出当改后、总是改前先跑，起停差两成，换成这样就持平了。
   开内核调用统计看：两个 `cat` 改前改后都只有 `read` 2 次、`poll` 0 次，到不了改的分支，那两项的差别是噪声（各轮 82–149、236–371 ms）；
   每次读 4 MiB 读完 64 MiB 是 `read` 82 次，改前另有 `fstat` 64 次、改后换成 `poll` 64 次（一块比 1 MiB 少 4 KiB 多，读 4 MiB 要 5 次、读满 4 块）。
-  `process.worker.js` 121,835 → 121,704（brotli 39,524 → 39,438）。WALI 的 `readv` 一直只读一块（改前就这样），没动。
+  `process.worker.js` 121,835 → 121,704（brotli 39,524 → 39,438）。WALI 的 `readv` 当时一直只读一块（改前就这样），没动；复审二时
+  照同样的办法改了（第 7 小节第 6 条）。
 - 第 3、5 条写清在 docs/limits.md（`633c5ee`），第 7 条记进 docs/compat.md 的内核缺口（`9d4b4d2`：盒内 Unix 与 TCP 流式套接字读 0 字节
   都立即返回，本机 Linux 6.18 的都等）；第 1、4、8 条照倾向，没有改动。
 
@@ -656,7 +657,8 @@ wasi-threads: 15 of 15 pass
 
 ### 7. 复审二
 
-主会话转来的第三段复审：必改 3 条、建议改 2 条、文档 4 件、一件不做。一件一个提交；补的测试都在改前的提交上跑过、失败，改后通过。
+主会话转来的第三段复审：必改 3 条、建议改 2 条、文档 4 件、一件不做；之后主会话追加 1 条（第 6 条）。一件一个提交；补的测试都在改前的
+提交上跑过、失败，改后通过。
 
 **必改**
 
@@ -724,6 +726,37 @@ wasi-threads: 15 of 15 pass
    - Node 上回落打开一个目录再关的耗时（µs；每轮 2000 次，改前 `ca554b9`、改后两棵工作树轮换先后 9 轮取中位数）：`/w/sub`（之内）
      24.8 → 22.1，`/etc2` 26.3 → 22.0，`/usr/lib/x/y`（以外、四级深）27.2 → 33.3。
 
+**追加**（主会话收到 `d281159` 后提的，放进复审二）
+
+6. **WALI 的 `readv` 读满一块后照 `readsOn` 接着读**（`33c7f15`）。原来 `readv` 只向内核读一块（`MAX_IO_BYTES`）：盒里普通文件一次
+   `readv` 4 MiB 得 1,044,416 字节，`preadv2` 偏移 −1 走同一处，也只得一块。改成 `read`、`pread`、`readv` 共用 `readChunks`：每块一次
+   内核读，短读即停；按文件自己的偏移读的，读满一块且还要读时 `readsOn` 可读或挂断才接着读；`readv` 按已读的字节数把每块分进各个
+   缓冲区。`preadv` 有意不看 `readsOn`：按位置读的在管道、套接字上得 `ESPIPE`，能读的那些下一块不会等，`pread` 一直就是读满一块接着读、
+   短读才停；`preadv` 原来就逐个缓冲区这样 `pread`（经租约的也是），改前已经读满（下面测试的第 2 项改前就过），没动。租约答的 `readv`
+   本来就读满，也没动。
+   - 测试 `syscalls.test.ts` 的 `readv and preadv give all 4 MiB they ask of a regular file at once, past a chunk, into the buffers in turn`：
+     5 MiB 的普通文件每 4 字节存自己的偏移，分进两个隔开的缓冲区（第一个比一块多 12 KiB）；stdin 上 `readv`、从 4096 起 `preadv`、程序
+     自己只读打开的（租约答）`readv` 各得 4 MiB、逐字在原位，管道里正好一块、写端开着时 `readv` 给出那一块、不等。改前退出码 14（期望 15，
+     差在 stdin 上的 `readv`）。改后 `preadv2` 偏移 −1 也得 4 MiB（盒里量的）。
+   - 内核调用（开内核调用统计，读完 64 MiB）：每次 `readv` 4 MiB 改前 `read` 67 次、`poll` 0 次，改后 82 次、64 次，与每次 `read` 4 MiB
+     的相同（改前改后都是 82、64）；每次 `readv` 5 KiB（musl 的 stdio 读文件，`__stdio_read`，是程序的缓冲区加 `FILE` 自己的 1 KiB 一起 `readv`；盒里的 busybox
+     导入了 `SYS_readv`）两边都是
+     `read` 13,110 次、`poll` 0 次。
+   - 读的中位数（ms，改前 `50204f5`、改后 `33c7f15` 两棵同样配置的工作树）。同一进程里两个内核逐次交替，各 30 次，3 回：每次 `read` 4 MiB
+     68.59 / 69.87、65.63 / 66.40、71.56 / 71.78，每次 `readv` 5 KiB 99.74 / 101.69、80.90 / 81.95、133.01 / 131.78，持平；每次 `readv`
+     4 MiB 64.27 / 69.86、64.01 / 64.63、69.34 / 71.60，改后多的是上面多出的 15 次 `read`、64 次 `poll`，与每次 `read` 4 MiB 同档。分开进程、
+     每轮轮换先后 6 轮：起停 1.03 / 0.84，读时钟 33.94 / 33.83，`cat` 64 MiB 117.13 / 126.63，拷贝 293.34 / 297.10，`read` 4 MiB
+     71.74 / 69.77，`readv` 4 MiB 62.83 / 69.38，`readv` 5 KiB 106.30 / 102.44；前四项几乎不经过改的地方（起停、读时钟不读文件，两个 `cat`
+     读文件走租约：改后各是 `lease_pread` 2,048 次、内核 `read` 2 次），差别是分进程时的噪声。
+   - 代价：交内核的 `readv` 超过一块时分几次读，与 `read` 一样，同一个打开的文件同时另有人经内核在读，块与块之间可能插进别人读走的。
+     两个进程共用一个打开的 64 MiB 文件（每 4 字节存自己的偏移），各自每次 `readv` 4 MiB，看每次填进的是不是文件里连着的一段，5 回：
+     改前每个进程 15 次以上（计数封顶 15）全是，每次只得一块；改后每个进程 8–9 次里 8–9 次不是。同样两个进程每次 `read` 4 MiB，改前
+     改后都是 7–10 次里 7–9 次不是。Linux 上普通文件整次读持着偏移锁，都是连着的。两样都要得让内核给一次读先占住一段偏移、再按位置
+     分块读，没做。docs/compat.md 租约一节“一次 `readv` 填进去的字节总是连着的”那句改成只说租约答的，跟上这一条。
+   - 体积：`process.worker.js` 121,730 → 121,625（brotli 39,477 → 39,472；照 `scripts/build.mjs` 的配置在内存里打包量的，`50204f5`
+     这样量得的与 `bcdb997` 的 dist 相同），`kernel.worker.js` 535,158 不变。下面的体积表、wasi.md 与 status.md 仍是 `bcdb997` 的，
+     没为这 105 字节重打发布包。
+
 **文档**（都在盒里或本机跑过再写）
 
 - `path_link` 的旧名：wasi.md 规则 2 后加一句，表里加一行（`link("/data/a.txt", "hl")` 后截断、写 `hl`，改的是 `/data/a.txt`）。
@@ -746,7 +779,7 @@ wasi-threads: 15 of 15 pass
 换成空桩再打包，`process.worker.js` 121,687 → 103,876 字节（不带 source map 那行；brotli 39,501 → 33,355，少 6,146）；在 Node 的 Worker
 里载入这两种脚本、gc 后看已用堆，512,312 对 479,688 字节，少约 32 KB。
 
-**验收**（代码在 `bcdb997`，其后只改文档）：
+**验收**（第 1–5 条，代码在 `bcdb997`；第 6 条的在下面另列）：
 
 ```
 $ npx tsc --noEmit -p .                                                    （退出码 0）
@@ -778,6 +811,34 @@ chromium 158.0.8127.88: 6 passed, 0 failed, 33 skipped
 ```
 
 单元比上一回多 1 条（`stepDown` 那条；`'once'` 那条换掉了）。wasi-exec 多 4 条：第 2、3、4、5 条各 1 条。
+
+第 6 条（代码在 `33c7f15`，其后只改文档）上跑的：
+
+```
+$ npx tsc --noEmit -p .                                                    （退出码 0）
+$ node --test --test-concurrency=1 tests/integration/syscalls.test.ts
+# tests 35  # pass 35  # fail 0
+$ node --test --test-concurrency=1 tests/integration/lease.test.ts
+# tests 10  # pass 10  # fail 0
+$ node --test --test-concurrency=1 tests/integration/musl.test.ts
+# tests 6  # pass 6  # fail 0
+$ node --test --test-concurrency=1 tests/integration/python-fs.test.ts
+# tests 16  # pass 16  # fail 0
+$ node --test --test-concurrency=1 tests/integration/bigfile.test.ts
+# tests 13  # pass 12  # fail 0  # skipped 1
+$ node --test --test-concurrency=1 tests/integration/wasi-exec.test.ts
+# tests 46  # pass 46  # fail 0
+$ node --test --test-concurrency=1 tests/integration/reuse.test.ts
+# tests 15  # pass 15  # fail 0
+$ node --test --test-concurrency=1 tests/integration/limits.test.ts
+# tests 24  # pass 24  # fail 0
+$ npm run regress -- --lane typecheck,unit --out <临时目录>
+typecheck                    1       0        0               0    2.3 s  ok
+unit                       505       0        0               0     25 s  ok (3 jobs)
+```
+
+syscalls 比上一回多 1 条，就是第 6 条的测试；bigfile 跳过的那条要设 `H5BOX_BIGFILE_GIB` 才跑。这条没重跑 wasi-testsuite 与 e2e：WASI
+程序的读不走 WALI 的 `readv`，浏览器里跑的是同一份进程 Worker 的代码。
 
 **要主会话在工作站上做的**：Firefox、WebKit 上跑 `STEP_FILES=51-wasi.mjs`（含新加的连起 200 个那步）。第 1 条的情形只在有线程预留的
 WebKit 上出现，这里只在 Node 上设了预留模拟，浏览器里没有步骤覆盖它。
