@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { it } from 'node:test';
 import { bootH5Box } from '../../src/node/index.ts';
 import { APPS_DIR, hasApp } from './helpers.ts';
@@ -228,6 +229,9 @@ it(
       assert.equal(trusted.signatures[0].reason, 'RSA signing check', run.stdout);
       assert.equal(trusted.signatures[0].location, 'h5box', run.stdout);
       assert.equal(trusted.signatures[0].sub_filter, 'ETSI.CAdES.detached', run.stdout);
+
+      // Independently verify the embedded PDF CMS RSA-SHA256 signature with Node's crypto (OpenSSL).
+      verifyPdfCmsRsaSha256(await box.readFile(RSA_SIGNED_PATH), 'H5Box RSA Test', 2048);
     } finally {
       await box.shutdown();
     }
@@ -253,3 +257,118 @@ it(
     }
   },
 );
+
+interface DerNode {
+  tag: number;
+  raw: Buffer;
+  value: Buffer;
+  end: number;
+}
+
+function readDer(buf: Buffer, offset: number): DerNode {
+  assert.ok(offset + 2 <= buf.length, `truncated DER at ${offset}`);
+  const tag = buf[offset];
+  const lb = buf[offset + 1];
+  let len = 0;
+  let hdr = 2;
+  if (lb < 0x80) {
+    len = lb;
+  } else {
+    const n = lb & 0x7f;
+    assert.ok(n >= 1 && n <= 4 && offset + 2 + n <= buf.length, `unsupported DER length byte 0x${lb.toString(16)}`);
+    for (let i = 0; i < n; i++) len = (len << 8) | buf[offset + 2 + i];
+    hdr = 2 + n;
+  }
+  const end = offset + hdr + len;
+  assert.ok(end <= buf.length, `DER element past end (${end} > ${buf.length})`);
+  return { tag, raw: buf.subarray(offset, end), value: buf.subarray(offset + hdr, end), end };
+}
+
+function derChildren(node: DerNode): DerNode[] {
+  const out: DerNode[] = [];
+  let pos = 0;
+  while (pos < node.value.length) {
+    const child = readDer(node.value, pos);
+    out.push(child);
+    pos = child.end;
+  }
+  return out;
+}
+
+function decodeOid(buf: Buffer): string {
+  assert.ok(buf.length >= 1, 'empty OID');
+  const arcs = [Math.floor(buf[0] / 40), buf[0] % 40];
+  let acc = 0;
+  for (let i = 1; i < buf.length; i++) {
+    acc = (acc << 7) | (buf[i] & 0x7f);
+    if ((buf[i] & 0x80) === 0) {
+      arcs.push(acc);
+      acc = 0;
+    }
+  }
+  return arcs.join('.');
+}
+
+function verifyPdfCmsRsaSha256(pdfBytes: Uint8Array, expectedCN: string, expectedBits: number): void {
+  const pdf = Buffer.from(pdfBytes);
+  const text = pdf.toString('latin1');
+  const brMatch = /\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/.exec(text);
+  assert.ok(brMatch, 'signed PDF missing /ByteRange');
+  const [a, b, c, d] = brMatch.slice(1).map(Number);
+  assert.equal(a, 0, `/ByteRange must start at 0: ${brMatch[0]}`);
+  assert.ok(c > a + b && c + d === pdf.length, `/ByteRange must cover entire PDF except /Contents: ${brMatch[0]} (len=${pdf.length})`);
+
+  const gap = pdf.subarray(a + b, c).toString('latin1').trim();
+  assert.ok(gap.startsWith('<') && gap.endsWith('>'), 'signed PDF gap must hold hex /Contents');
+  const hex = gap.slice(1, -1).replace(/\s+/g, '');
+  const cmsBuf = Buffer.from(hex, 'hex');
+
+  const contentInfo = readDer(cmsBuf, 0);
+  assert.equal(contentInfo.tag, 0x30, 'ContentInfo must be SEQUENCE');
+  const [contentType, contentWrap] = derChildren(contentInfo);
+  assert.equal(decodeOid(contentType.value), '1.2.840.113549.1.7.2', 'expected CMS SignedData OID');
+  assert.equal(contentWrap.tag, 0xa0, 'SignedData must be [0] EXPLICIT');
+
+  const signedData = readDer(contentWrap.value, 0);
+  assert.equal(signedData.tag, 0x30, 'SignedData must be SEQUENCE');
+  const sdChildren = derChildren(signedData);
+  const certsNode = sdChildren.find((n) => n.tag === 0xa0);
+  assert.ok(certsNode, 'SignedData missing certificates [0]');
+  const signerInfosNode = sdChildren.at(-1);
+  assert.ok(signerInfosNode && signerInfosNode.tag === 0x31, 'SignedData missing SignerInfos SET');
+
+  const certDer = derChildren(certsNode)[0];
+  const cert = new crypto.X509Certificate(certDer.raw);
+  assert.ok(cert.subject.includes(expectedCN), `unexpected cert subject: ${cert.subject}`);
+  assert.equal(cert.publicKey.asymmetricKeyType, 'rsa');
+  assert.equal(cert.publicKey.asymmetricKeyDetails?.modulusLength, expectedBits);
+  assert.equal(cert.verify(cert.publicKey), true, 'self-signed X.509 certificate signature failed OpenSSL verify');
+
+  const signerInfo = derChildren(signerInfosNode)[0];
+  assert.equal(signerInfo.tag, 0x30, 'SignerInfo must be SEQUENCE');
+  const siChildren = derChildren(signerInfo);
+  const digestAlgOid = decodeOid(derChildren(siChildren[2])[0].value);
+  assert.equal(digestAlgOid, '2.16.840.1.101.3.4.2.1', `expected SHA-256 digestAlgorithm, got ${digestAlgOid}`);
+  const signedAttrs = siChildren.find((n) => n.tag === 0xa0);
+  assert.ok(signedAttrs, 'SignerInfo missing signedAttrs [0]');
+  const sigOctets = siChildren.find((n, idx) => idx > 3 && n.tag === 0x04);
+  assert.ok(sigOctets, 'SignerInfo missing signature OCTET STRING');
+
+  let cmsDigest: Buffer | null = null;
+  for (const attr of derChildren(signedAttrs)) {
+    const [oidNode, setNode] = derChildren(attr);
+    if (decodeOid(oidNode.value) === '1.2.840.113549.1.9.4') {
+      cmsDigest = derChildren(setNode)[0].value;
+    }
+  }
+  assert.ok(cmsDigest, 'signedAttrs missing messageDigest');
+  const expectedDigest = crypto.createHash('sha256').update(pdf.subarray(a, a + b)).update(pdf.subarray(c, c + d)).digest();
+  assert.deepEqual(cmsDigest, expectedDigest, 'CMS messageDigest does not match PDF /ByteRange SHA-256');
+
+  // RFC 5652 §5.4: verify over signedAttrs re-tagged from IMPLICIT [0] (0xA0) to EXPLICIT SET OF (0x31).
+  const signedAttrsSet = Buffer.concat([Buffer.from([0x31]), signedAttrs.raw.subarray(1)]);
+  assert.equal(crypto.verify('sha256', signedAttrsSet, cert.publicKey, sigOctets.value), true, 'OpenSSL RSA-SHA256 CMS verify failed');
+  const tampered = Buffer.from(signedAttrsSet);
+  tampered[tampered.length - 1] ^= 0x01;
+  assert.equal(crypto.verify('sha256', tampered, cert.publicKey, sigOctets.value), false, 'tampered signedAttrs must fail verify');
+}

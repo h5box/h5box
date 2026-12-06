@@ -227,7 +227,11 @@ export async function officeChooser({ p, assert, app, shot = async () => {} }) {
     throw new Error(`${e.message}: was ${calm}, windows ${JSON.stringify((await windows(p)).map((x) => [x.pid, x.kind, x.title, x.focused]))}`);
   });
   await p.evaluate(() => window.stopAsk());
-  await p.waitForTimeout(1000);
+  if (app.dismissFallback) {
+    await app.dismissFallback(ctx, pid);
+  } else {
+    await p.waitForTimeout(1000);
+  }
   await ask('open', pid);
   await chooser(p, 'Open again once the handler is gone');
   await p.waitForTimeout(500);

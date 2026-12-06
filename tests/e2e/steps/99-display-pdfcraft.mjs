@@ -98,6 +98,18 @@ const OFFICE = {
       throw new Error(`${error.message}: ${JSON.stringify((await p.evaluate(() => window.box.display.windows())).map((w) => [w.pid, w.kind, w.title]))}`);
     });
   },
+  async dismissFallback({ p, assert, until }, pid) {
+    await until('Response(2) opens PdfCraft own chooser after 3 s wait', async () => {
+      const r = await runCtl(p, ['--pid', String(pid), 'ui.inspect', '{"query":"文件名","limit":10}']);
+      return r.exitCode === 0 && JSON.parse(r.stdout).result?.count > 0;
+    }, 15000);
+    const esc = await runCtl(p, ['--pid', String(pid), 'ui.key', '{"key":"Escape"}']);
+    assert.equal(esc.exitCode, 0, JSON.stringify(esc));
+    await until('PdfCraft own chooser closes on Escape', async () => {
+      const r = await runCtl(p, ['--pid', String(pid), 'ui.inspect', '{"query":"文件名","limit":10}']);
+      return r.exitCode === 0 && JSON.parse(r.stdout).result?.count === 0;
+    }, 15000);
+  },
 };
 
 async function startPdfCraft(p, file, launch = false) {
@@ -388,15 +400,34 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           assert.deepEqual(parsedInfo.repairs, [], info.stdout);
           assert.deepEqual(parsedInfo.warnings, [], info.stdout);
 
-          // Preferences dialog hides the JavaScript page when boa_engine is not built in.
+          // Preferences opens in its own child viewport: inspect that viewport with a positive control
+          // ("填写与签名" page exists) and confirm the JavaScript page is hidden when boa_engine is not built in.
           assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.command', '{"id":"app.preferences"}'])).exitCode, 0);
           await waitFor(async () => {
             const r = await runCtl(p, ['--pid', String(w.pid), 'ui.state']);
             return r.exitCode === 0 && JSON.parse(r.stdout).result.dialog === 'preferences';
           }, Boolean, 'preferences dialog opens', 15000, 100);
-          const jsWidgets = await runCtl(p, ['--pid', String(w.pid), 'ui.inspect', '{"query":"JavaScript","limit":20}']);
+          const prefsWin = await waitFor(
+            () => p.evaluate(async (mainId) => (await window.box.display.windows()).find((x) => x.id !== mainId && x.title === '首选项'), w.id),
+            Boolean,
+            'preferences child window appears',
+            15000,
+            100,
+          );
+          await p.evaluate((id) => window.box.display.update(id, { focused: true }), prefsWin.id);
+          const posControl = await waitFor(async () => {
+            const r = await runCtl(p, ['--pid', String(w.pid), 'ui.inspect', '{"viewport":"focused","query":"填写与签名","limit":20}']);
+            if (r.exitCode !== 0) return null;
+            const res = JSON.parse(r.stdout).result;
+            return res?.viewport === 'child' && res.count > 0 ? res : null;
+          }, Boolean, 'preferences child viewport inspect positive control finds 填写与签名', 15000, 100);
+          assert.equal(posControl.viewport, 'child', JSON.stringify(posControl));
+          assert.ok(posControl.count > 0, JSON.stringify(posControl));
+          const jsWidgets = await runCtl(p, ['--pid', String(w.pid), 'ui.inspect', '{"viewport":"focused","query":"JavaScript","limit":20}']);
           assert.equal(jsWidgets.exitCode, 0, JSON.stringify(jsWidgets));
-          assert.equal(JSON.parse(jsWidgets.stdout).result.count, 0, jsWidgets.stdout);
+          const jsRes = JSON.parse(jsWidgets.stdout).result;
+          assert.equal(jsRes.viewport, 'child', jsWidgets.stdout);
+          assert.equal(jsRes.count, 0, jsWidgets.stdout);
           await p.evaluate(async (mainId) => {
             for (const win of await window.box.display.windows()) {
               if (win.id !== mainId) await window.box.display.close(win.id);
@@ -406,6 +437,75 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
             const r = await runCtl(p, ['--pid', String(w.pid), 'ui.state']);
             return r.exitCode === 0 && JSON.parse(r.stdout).result.dialog === null;
           }, Boolean, 'preferences dialog closes', 15000, 100);
+
+          assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.quit'])).exitCode, 0);
+          await launchedPdfCraftGone(p);
+        }));
+
+      await step('PdfCraft distinguishes portal Response(2) fallback from Response(1) user cancel for both Open and Save As without wall-clock cutoffs', () =>
+        withPage(false, async (p) => {
+          await writePdf(p, DOC_PATH, [[CHINESE_TITLE, '门户回复码区分测试']]);
+          await startPdfCraft(p, DOC_PATH, true);
+          const w = await paintedWindow(p, `${DOC_NAME} — PDF`);
+          const sock = `/run/user/0/pdfcraft/control-${w.pid}.sock`;
+          await waitFor(() => p.evaluate((s) => window.box.exists(s), sock), Boolean, 'PdfCraft control socket (portal codes)', 20000);
+
+          const ownChooserCount = async () => {
+            const r = await runCtl(p, ['--pid', String(w.pid), 'ui.inspect', '{"query":"文件名","limit":10}']);
+            assert.equal(r.exitCode, 0, JSON.stringify(r));
+            return JSON.parse(r.stdout).result.count;
+          };
+          const dismissOwnChooser = async (label) => {
+            const esc = await runCtl(p, ['--pid', String(w.pid), 'ui.key', '{"key":"Escape"}']);
+            assert.equal(esc.exitCode, 0, `${label}: ${JSON.stringify(esc)}`);
+            await waitFor(ownChooserCount, (n) => n === 0, `${label}: own chooser closes`, 15000, 100);
+          };
+
+          // 1. Response(1) = user cancel (immediate, <50 ms): neither Open nor Save As opens the builtin chooser; app stays normal.
+          await p.evaluate(() => {
+            window.portalAsks = [];
+            window.stopPortalAsk = window.box.display.onFileAsk((a) => {
+              window.portalAsks.push(a.kind);
+              return { cancel: true };
+            });
+          });
+          for (const [label, cmd, expectedAsk] of [['Open Response(1)', 'file.open', 'open'], ['Save As Response(1)', 'file.save_as', 'save']]) {
+            const beforeCount = await p.evaluate(() => window.portalAsks.length);
+            const r = await runCtl(p, ['--pid', String(w.pid), 'ui.command', JSON.stringify({ id: cmd })]);
+            assert.equal(r.exitCode, 0, `${label}: ${JSON.stringify(r)}`);
+            await waitFor(() => p.evaluate(() => window.portalAsks.length), (n) => n > beforeCount, `${label}: handler received ask`, 15000, 100);
+            assert.equal(await p.evaluate(() => window.portalAsks.at(-1)), expectedAsk, label);
+            await p.waitForTimeout(600);
+            assert.equal(await ownChooserCount(), 0, `${label}: must not open builtin chooser`);
+            const st = await runCtl(p, ['--pid', String(w.pid), 'ui.state']);
+            assert.equal(st.exitCode, 0, `${label}: app unresponsive after cancel`);
+            assert.equal(JSON.parse(st.stdout).result.dialog, null, `${label}: unexpected dialog after cancel`);
+          }
+          await p.evaluate(() => window.stopPortalAsk());
+
+          // 2. Response(2) = portal unavailable (both immediate no-handler and delayed 500 ms after >300 ms): Open and Save As both fall back to builtin chooser.
+          for (const [label, cmd] of [['Open Response(2) immediate', 'file.open'], ['Save As Response(2) immediate', 'file.save_as']]) {
+            const r = await runCtl(p, ['--pid', String(w.pid), 'ui.command', JSON.stringify({ id: cmd })]);
+            assert.equal(r.exitCode, 0, `${label}: ${JSON.stringify(r)}`);
+            await waitFor(ownChooserCount, (n) => n > 0, `${label}: opens builtin chooser`, 15000, 100);
+            await dismissOwnChooser(label);
+          }
+          for (const [label, cmd] of [['Open Response(2) delayed 500ms', 'file.open'], ['Save As Response(2) delayed 500ms', 'file.save_as']]) {
+            await p.evaluate(() => {
+              window.portalAsks = [];
+              window.stopPortalAsk = window.box.display.onFileAsk((a) => {
+                window.portalAsks.push(a.kind);
+                return new Promise(() => {});
+              });
+            });
+            const r = await runCtl(p, ['--pid', String(w.pid), 'ui.command', JSON.stringify({ id: cmd })]);
+            assert.equal(r.exitCode, 0, `${label}: ${JSON.stringify(r)}`);
+            await waitFor(() => p.evaluate(() => window.portalAsks.length), (n) => n >= 1, `${label}: handler held ask`, 15000, 100);
+            await p.waitForTimeout(500);
+            await p.evaluate(() => window.stopPortalAsk());
+            await waitFor(ownChooserCount, (n) => n > 0, `${label}: opens builtin chooser even after >300ms`, 15000, 100);
+            await dismissOwnChooser(label);
+          }
 
           assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.quit'])).exitCode, 0);
           await launchedPdfCraftGone(p);
