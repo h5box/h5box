@@ -213,7 +213,7 @@ CHECK-FAILED: 2 problems
 
 - **`tools/release/release.sh`**：文件头默认程序包示例由 `apps-sc3d-frame.tgz` 更新为 `apps-sc3g-deck-pdf.tgz`。
 - **`tools/release/stage.sh`**：
-  - `NODE_COMMIT=389b60b`、`NODE_SHA256=fdb06f9f794a126eb50e2ac0151e9da92b6b0e604d3ca313cbc558b248e369f5`（`8,298,942` 字节）：核查 `git log 642632f..71ce5cc -- <NODE_INPUTS>` 为空（最近改到 `NODE_INPUTS` 是 WASI 直接运行合入的 `642632f`），取 `389b60b` 合入门槛 `office-1c3c3ae` 回归缓存 `e5f1f0d017a3b21c-8adf19cb5fc0c0ad` 的 `node.jsexe`（`node-amaro.js` 与 `npm.tar.gz` 与 0.8.0 逐字节相同）。
+  - `NODE_COMMIT=389b60b`、`NODE_SHA256=fdb06f9f794a126eb50e2ac0151e9da92b6b0e604d3ca313cbc558b248e369f5`（`8,298,942` 字节）：核查 `git log 1d13b10..009918ab -- <NODE_INPUTS>` 为空（最近改到 `NODE_INPUTS` 是同一批 WASI 合入里的 `1d13b10`，在 `642632f` 之前 22 个提交），取 `389b60b` 合入门槛 `office-1c3c3ae` 回归缓存 `e5f1f0d017a3b21c-8adf19cb5fc0c0ad` 的 `node.jsexe`（`node-amaro.js` 与 `npm.tar.gz` 与 0.8.0 逐字节相同）。
   - 新增 `DECKCRAFT_COMMIT=389b60b`、`PDFCRAFT_COMMIT=8a28436`，接入整树归档 `h5box-$c.tar.gz` 循环与 `@DECKCRAFT_COMMIT@`、`@PDFCRAFT_COMMIT@` 模板替换。`PDFCRAFT_COMMIT` 钉 `8a28436`（PdfCraft `tools/toolchain/` 定型提交，与门槛 `db65e15` 同树且在 `d46e702` GLES 背压前，与 `pdfcraft.wasm` 匹配）；`DECKCRAFT_COMMIT` 钉 `389b60b`（返工合入门槛提交，`tools/toolchain/` 与构建提交 `1a57765` 仅差 `gles/ring.c` 3 行注释与 `gles/ring-test.c`，已写明于 `THIRD-PARTY.md.in`）。
   - `PATCHES_COMMIT=389b60b`（共 125 个补丁，较第一段 94 个新增 31 个“演示”/“PDF”/门户补丁，较 0.8.0 新增 35 个；未改动任何既有 Craft 补丁文件名）。
   - `WHEEL_COMPONENTS.md` 中 crate 许可说明补充标明 `deckcraft` 链接的 16 个 `MPL-2.0` `symphonia` crate。
@@ -302,3 +302,51 @@ CHECK-FAILED: 7 problems
 - **磁盘空间（`df -h ~`）**：第二段开工前 `32G` → 取输入与第 1 遍后 `27G` → 第 2 遍后 `23G` → 清理旧输出与第 2 遍输出后 `29G`（全程 ≥ 10G）。
 - **未做项**：未触碰 `src/`、`.github/`、Windows 检出工作区、`w10/`、`w55-rel080/`、`w83-craft-patches/` 或其他任务目录；未改既有补丁文件名；未发版、未打标签、未推 `main`。
 - **工作站留存**：`~/h5box-toolchain/w72-rel-prep/` 仅保留 `inputs/`、`out-1/`（第二段第 1 遍产出，`SHA256SUMS` 与 `archive/SHA256SUMS` 均核对通过）、`record/`（草稿、运行脚本、一二两段日志与前后基线摘要）；`repo/`、`scratch/` 与多余输出均在推送完成后清理。
+
+### 7.5 第二段复审修正
+
+基于已推提交 `272d1d5e` 追加新提交，不改写已推历史。时间：2026-12-07 00:43 CST（两遍预演 00:30–00:41 CST，日期参数沿用 UTC `2026-12-06`，版本号 `0.9.0`）。
+
+#### 逐条修改与核实
+
+1. **`tools/release/THIRD-PARTY.md.in` `deckcraft` 构建记录（必改）**：
+   - 核实 `tools/toolchain/build-gles.sh`（第 100–104、137 行）：`ring.c` 以 `-O2` 编成 `ring.o` 并归档进 `libGLESv2.a` 由 DeckCraft 链接，不参与构建的只有 `gles/ring-test.c`。
+   - 核实 `git diff 389b60b..009918ab -- tools/toolchain/` 为空（`009918a` 的 `tools/toolchain/` 与 `@DECKCRAFT_COMMIT@` 逐文件相同）。
+   - 只读核实 `~/h5box-toolchain/w83-craft-patches/logs/deckcraft-build-before.log`：在同一镜像 `h5box-toolchain-rust:sc3`、主干 `009918a` 上重编 DeckCraft，`deckcraft.raw.wasm` 为 `56,456,967` 字节（sha256 `02026942…`，55,132 处信号检查），`deckcraft.wasm` 为 `40,670,936` 字节（sha256 `361231f3be3fee6a4cb0685f52721cd01e8c2abc0972e674673cd8ade4537de1`），与程序包里的逐字节相同。
+   - 已将 `THIRD-PARTY.md.in` 的 `deckcraft` 行改为照实描述并附上上述重编实证。
+2. **`tools/release/README-src.md.in` 第 16 行（必改）**：
+   - 去掉 `@NODE_COMMIT@` 旁的“（亦为 DeckCraft 配方树）”，改为单列 `@DECKCRAFT_COMMIT@：DeckCraft`。
+   - `stage.sh` 解耦核实：`DECKCRAFT_COMMIT` 在第 67 行独立读自 `components.tsv` 的 `cargo deckcraft` 行，第 179–181 行整树归档循环为 `for c in "$NODE_COMMIT" "$WORDCRAFT_COMMIT" "$GRIDCRAFT_COMMIT" "$DECKCRAFT_COMMIT" "$PDFCRAFT_COMMIT"`，第 339 行 `sed` 也分别替换 `@NODE_COMMIT@` 与 `@DECKCRAFT_COMMIT@`。在临时目录中将 `NODE_COMMIT` 改为 `deadbee` 实跑该段循环与模板替换，`SRC/h5box/` 同时生成 `h5box-deadbee.tar.gz` 与 `h5box-389b60b.tar.gz`（连同另三款办公程序共 5 个归档），`README-src.md` 亦独立展开为 `deadbee：node.jsexe…；…389b60b：DeckCraft`。
+3. **`tools/release/check.sh` 统一四款办公程序补丁核对**：
+   - 先核实 `git diff --diff-filter=MD`：`05a16fb`（42 个）、`560dd10`（44 个）、`8a28436`（73 个）相对 `PATCHES_COMMIT` `389b60b`（75 个）在 `tools/toolchain/rust/patches/*.patch` 上均只增不改。
+   - 将 `gridcraft`、`deckcraft`、`pdfcraft` 三段补丁核对全部统一为照 `wordcraft` 那样逐文件比对各自提交的整个 `rust/patches/*.patch` 目录（覆及全部共用补丁）。
+4. **`docs/third-party-programs.md` 补留第一段 `inputs/` 增减**：在第一段压短行下增补 1 行写明第一段相对 `w55-rel080/inputs/` 的 `node/`、`h5box-src/` 与 `wheels/` 增改，使第二段“在第一段 `inputs/` 基础上增改”在报告删除后仍自洽。
+5. **订正 `NODE_INPUTS` 最后修改提交**：核实 `git log 1d13b10^..009918ab -- package-lock.json src/nodejs src/runtime/mem.ts src/runtime/wali src/shared tools/nodejs/build.mjs tsconfig.json` 仅命中 `1d13b10c`（`src/runtime/wali/syscalls.ts`，同一批 WASI 合入，在 `642632f` 之前 22 个提交）。已同步订正 `stage.sh`、`docs/third-party-programs.md` 与本报告 7.1 节。
+6. **`tools/release/stage.sh` `DROPPED` 注释**：补上 `DECKCRAFT_COMMIT` 与 `PDFCRAFT_COMMIT`。
+7. **`docs/handover.md`**：按复审要求未改动。
+
+#### 修正后两遍预演与对比
+
+| 遍次 | 日志 | stage | finalize | check | 总耗时 | `ok` 行 | `FAIL` | 退出码 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 复审第 1 遍（保留为 `out-1`） | `record/run-s2r-1.log` | 96 s | 26 s | 177 s | **299 s** | 176 | **0** | 0 |
+| 复审第 2 遍（验完已删） | `record/run-s2r-2.log` | 90 s | 27 s | 175 s | **292 s** | 176 | **0** | 0 |
+
+- **两遍逐字节一致**：`cmp` 核对 `h5box-apps-0.9.0.tar.gz`、`h5box-apps-0.9.0-source.tar`、`SHA256SUMS`、`archive/SHA256SUMS` 与 `archive/` 全部 173 个文件均逐字节相同。
+- **新附件大小与 sha256（现留存 `~/h5box-toolchain/w72-rel-prep/out-1/`）**：
+  - `h5box-apps-0.9.0.tar.gz`：`204,544,612` 字节，sha256 `fc27ed8e08f9cfce0153381aa74b822603ab3962fa8099f704f842c4c11166bd`（2,034 文件成员）
+  - `h5box-apps-0.9.0-source.tar`：`1,400,340,480` 字节，sha256 `4c220e87346f8f72c14c1d48f2638e2afffb65586b8b300451d159912b50ce84`（950 文件成员）
+  - `archive/SHA256SUMS`：173 个文件，sha256 `2d81b363a428ce7d533f5e5ed8a493fb6d52fb93662370564c795727dce1b3aa`（与修正前完全相同）
+- **相对第二段前次产出的变化**：程序包 2,032 项中仅 `THIRD-PARTY.md` 1 项变化，源码包 949 项中仅 `README.md` 1 项变化，`archive/` 173 项零变化。
+- **共用补丁负例验证**：删除第 2 遍输出前，在临时副本中仅向源码包内的 `patches/wordcraft-craft-window.patch` 末尾追加 1 字节并重算源码包内 `SHA256SUMS` 重打，单独运行 `check.sh` 退出码 `1`，四款办公程序的提交均准确报出 `FAIL`（首行 `apps/ differs from work/apps.sha256` 因临时目录未带 `work/apps.sha256`）：
+
+```text
+FAIL apps/ differs from work/apps.sha256
+FAIL patches/wordcraft-craft-window.patch is not 05a16fb's
+FAIL patches/wordcraft-craft-window.patch is not 560dd10's
+FAIL patches/wordcraft-craft-window.patch is not 389b60b's
+FAIL patches/wordcraft-craft-window.patch is not 8a28436's
+CHECK-FAILED: 5 problems
+```
+
+- **基线与磁盘**：`w55-rel080/` 前后摘要仍逐字节一致（`2763` 文件、`c99e5413…`，两个 0.8.0 附件 sha256 不变）；磁盘剩余空间开工前 `33G` → 第 1 遍后 `31G` → 清理旧 `out-1` 后 `32G` → 第 2 遍后 `31G` → 清理 `out-s2r-2/` 后 `32G`（全程 ≥ 10G）。
