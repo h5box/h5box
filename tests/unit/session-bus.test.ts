@@ -728,6 +728,47 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
     assert.deepEqual((await response(c, r5)).body, [2, new Map()]);
   });
 
+  it('the page gone, while a Response still waits to go: calls are answered ServiceUnknown at once, nothing is kept; the page back, the Response goes at once', async () => {
+    const { bus, portal, events, tell } = portalSetup();
+    const { requests, asks, held, mine } = portal as unknown as Record<'requests' | 'asks' | 'held' | 'mine', Map<unknown, unknown>>;
+    const left = () => requests.size + asks.size + held.size + mine.size;
+    portal.attach();
+    portal.watch(tell);
+    // d adds no rule: its Response is held RULE_WAIT_MS, and the portal leaves the bus only after.
+    const d = await join(bus, 8);
+    const c = await join(bus, 7);
+    const r1 = (await open(d, 'OpenFile', [], 'T', false)).body[0] as string;
+    const r2 = (await open(c)).body[0] as string;
+    await until(() => events.length === 2, 'asks 1 and 2');
+    portal.detach();
+    assert.deepEqual((await response(c, r2)).body, [2, new Map()]);
+    // As a program does on that 2: it asks again (zbus's SaveFile, then rfd's OpenFile), and falls back to its own dialog.
+    const t = performance.now();
+    const again = await Promise.all([open(c, 'SaveFile'), open(c)]);
+    assert.ok(performance.now() - t < 250, 'at once');
+    assert.deepEqual(again.map((m) => m.error), Array(2).fill('org.freedesktop.DBus.Error.ServiceUnknown'));
+    assert.deepEqual([requests.size, asks.size, held.size, mine.size], [0, 0, 1, 1], "d's Response alone, still held");
+    assert.deepEqual((await response(d, r1)).body, [2, new Map()]);
+    assert.deepEqual((await c.bus('NameHasOwner', 's', [PORTAL])).body, [false]);
+    assert.deepEqual([events.length, left()], [4, 0]);
+    // Again; the page comes back before the Response went: it goes at once, and the new portal answers.
+    portal.attach();
+    const r3 = (await open(d, 'OpenFile', [], 'T', false)).body[0] as string;
+    await until(() => events.length === 5, 'ask 3');
+    portal.detach();
+    assert.equal((await open(c)).error, 'org.freedesktop.DBus.Error.ServiceUnknown');
+    assert.equal(held.size, 1);
+    const t2 = performance.now();
+    portal.attach();
+    assert.deepEqual((await response(d, r3)).body, [2, new Map()]);
+    assert.ok(performance.now() - t2 < 250, 'at once');
+    const r4 = (await open(c)).body[0] as string;
+    await until(() => events.length === 7, 'ask 4');
+    portal.answer(4, { paths: ['/tmp/a'] });
+    assert.equal((await response(c, r4)).body[0], 0);
+    assert.equal(left(), 0);
+  });
+
   it('version, Introspect along the path, Properties, Ping; methods and objects it has not', async () => {
     const { bus, portal } = portalSetup();
     portal.attach();

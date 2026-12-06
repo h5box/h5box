@@ -202,8 +202,9 @@ export class FilePortal {
   attach(): void {
     if (this.service) return;
     this.leaving?.();
-    this.service = this.bus.service((msg) => this.receive(msg), FILE_ASK_LIMITS.text);
-    this.service.requestName(PORTAL);
+    const service = this.bus.service((msg) => this.receive(msg, service), FILE_ASK_LIMITS.text);
+    this.service = service;
+    service.requestName(PORTAL);
   }
 
   /** The page went: each request waiting is answered 2, then the portal leaves the bus. */
@@ -314,12 +315,14 @@ export class FilePortal {
     if (!(call.flags & NO_REPLY_EXPECTED)) this.service?.send({ type: RETURN, replySerial: call.serial, dest: call.sender, sig, body });
   }
 
-  private fail(call: Message, name: string, text: string): void {
-    if (!(call.flags & NO_REPLY_EXPECTED)) this.service?.send({ type: ERROR, replySerial: call.serial, dest: call.sender, error: ERR(name), sig: 's', body: [text] });
+  private fail(call: Message, name: string, text: string, service = this.service): void {
+    if (!(call.flags & NO_REPLY_EXPECTED)) service?.send({ type: ERROR, replySerial: call.serial, dest: call.sender, error: ERR(name), sig: 's', body: [text] });
   }
 
-  private receive(msg: Message): void {
+  private receive(msg: Message, service: Service): void {
     if (msg.type !== CALL || msg.sender === DRIVER) return;
+    // The portal of the page that went, on the bus until its Responses are out: a call is answered as once it has left.
+    if (service !== this.service) return this.fail(msg, 'ServiceUnknown', `The name ${msg.dest} was not provided by any .service files`, service);
     const call = `${msg.iface ?? ''}.${msg.member}`;
     const request = this.requests.get(msg.path!);
     if (msg.path === PORTAL_PATH) {
