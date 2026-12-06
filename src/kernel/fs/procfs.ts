@@ -413,7 +413,8 @@ export class ProcFs extends SuperBlock {
     return m;
   }
 
-  private pidEntries(proc: Process, thread?: Task): Map<string, () => Inode> {
+  /** /proc/<pid>, or with `task` its task/<tid> directory for `task.thread` (none for init's), which has no task/ of its own, as Linux's. */
+  private pidEntries(proc: Process, task?: { thread: Task | undefined }): Map<string, () => Inode> {
     const k = this.k;
     const m = new Map<string, () => Inode>();
     const zero = (strs: string[]): Uint8Array => encodeOsBytes(strs.map((s) => s + '\0').join(''));
@@ -468,7 +469,7 @@ export class ProcFs extends SuperBlock {
         if (h === A.SIG_IGN) ign |= 1n << BigInt(sig - 1);
         else if (h !== A.SIG_DFL) cgt |= 1n << BigInt(sig - 1);
       }
-      const who = thread ?? proc.mainTask;
+      const who = task?.thread ?? proc.mainTask;
       // SigQ: the signals pending for the process's real user (all its processes and threads), as Linux counts them,
       // out of RLIMIT_SIGPENDING; signals do not queue in the box, so each pending one (a bit of a set) counts once.
       const bits = (v: bigint): number => {
@@ -512,15 +513,17 @@ export class ProcFs extends SuperBlock {
       }
       return fds;
     }), 0o500));
-    m.set('task', () => new ProcDir(this, () => {
-      const tasks = new Map<string, () => Inode>();
-      // init (pid 1) runs no thread but still shows itself, as its main thread.
-      const tids = proc.threads.size > 0 ? [...proc.threads.keys()] : [proc.pid];
-      for (const tid of tids) {
-        tasks.set(String(tid), () => new ProcDir(this, () => this.pidEntries(proc, proc.threads.get(tid))));
-      }
-      return tasks;
-    }));
+    if (!task) {
+      m.set('task', () => new ProcDir(this, () => {
+        const tasks = new Map<string, () => Inode>();
+        // init (pid 1) runs no thread but still shows itself, as its main thread.
+        const tids = proc.threads.size > 0 ? [...proc.threads.keys()] : [proc.pid];
+        for (const tid of tids) {
+          tasks.set(String(tid), () => new ProcDir(this, () => this.pidEntries(proc, { thread: proc.threads.get(tid) })));
+        }
+        return tasks;
+      }));
+    }
     // Everything of it is its (effective) user's and group's, as Linux shows it.
     for (const [name, make] of m) {
       m.set(name, () => {

@@ -80,6 +80,28 @@ describe('syscall behaviour', () => {
     );
   });
 
+  it("/proc ends: a thread's task/<tid> directory has no task/ of its own, as Linux's (find /proc used to go on for ever)", () => {
+    const { vfs, hostCtx } = t.kernel;
+    const entries = (path: string) => vfs.resolveInode(hostCtx, vfs.root, path, false, null).readdir(null).filter((e) => e.name !== '.' && e.name !== '..');
+    // init (pid 1) runs no thread and lists itself as its main thread; processes with threads list each.
+    const pids = entries('/proc').map((e) => e.name).filter((n) => /^\d+$/.test(n));
+    assert.ok(pids.includes('1'), pids.join(' '));
+    for (const pid of pids) {
+      const tids = entries(`/proc/${pid}/task`).map((e) => e.name);
+      assert.ok(tids.length > 0, `/proc/${pid}/task`);
+      for (const tid of tids) assert.ok(!entries(`/proc/${pid}/task/${tid}`).some((e) => e.name === 'task'), `/proc/${pid}/task/${tid}/task`);
+    }
+    // Everything under it, as find walks it (directories only, links not followed): no deeper than /proc/<pid>/task/<tid>/fd.
+    let deepest = 0;
+    const walk = (path: string, depth: number): void => {
+      deepest = Math.max(deepest, depth);
+      assert.ok(depth <= 6, path);
+      for (const e of entries(path)) if (e.inode.isDir) walk(`${path}/${e.name}`, depth + 1);
+    };
+    walk('/proc', 1);
+    assert.ok(deepest >= 4, `deepest ${deepest}`);
+  });
+
   it("/proc/<pid>: another user's environment, directories and open files are its own and root's to see; an open through an fd link is checked as any open (K19)", async () => {
     const k = t.kernel;
     const { vfs } = k;

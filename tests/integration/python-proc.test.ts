@@ -210,6 +210,9 @@ mine = masks(open("/proc/self/status").read())
 theirs = masks(open(f"/proc/self/task/{tids[0]}/status").read())
 assert theirs["SigBlk"] & usr2 and theirs["SigPnd"] & usr2, (hex(theirs["SigBlk"]), hex(theirs["SigPnd"]))
 assert not (mine["SigBlk"] & usr2) and not (mine["SigPnd"] & usr2), (hex(mine["SigBlk"]), hex(mine["SigPnd"]))
+# A thread's directory has no task/ of its own, as Linux's (a walk of /proc ends)
+inner = os.listdir(f"/proc/self/task/{tids[0]}")
+assert "task" not in inner and "status" in inner, inner
 done.set()
 th.join()
 
