@@ -12,6 +12,7 @@ import { AT_FDCWD, F_SETPIPE_SZ, RLIMIT_NOFILE } from '../../src/shared/abi.ts';
 import { MAX_IO_BYTES } from '../../src/shared/channel.ts';
 import { E } from '../../src/shared/errno.ts';
 import { K } from '../../src/shared/kcalls.ts';
+import { RIGHTS_ALL } from '../../src/shared/wasi.ts';
 import * as W from '../../src/shared/wasi-types/errno.ts';
 import * as R from '../../src/shared/wasi-types/rights.ts';
 import { boot, hasApp, type TestKernel } from './helpers.ts';
@@ -832,6 +833,27 @@ describe('WASI programs run by the kernel', () => {
     );
     const left = await sh('ls /work/plain; cat /rootdir/d; echo; ls /work/rmtree /work/plain/c 2>&1 | wc -l');
     assert.match(left.stdout, /^keep\n\s*2\n$/);
+  });
+
+  it('changes through the current directory opened from the root by its name, and makes "../x" up out of it: wasi-libc after chdir', async () => {
+    // After chdir("/work") wasi-libc's opendir(".") opens "work" (from the root: /work/work is not there) with all rights
+    // but those of writing, and unlinkat goes through it. After chdir("..") it gives a new file "x" as "../x": from /work.
+    t.kernel.writeFile('/work/gone.txt', 'gone');
+    const LIBC_DIR = RIGHTS_ALL & ~(R.FD_DATASYNC | R.FD_WRITE | R.FD_ALLOCATE | R.FD_FILESTAT_SET_SIZE);
+    install(
+      'chdirs.wasm',
+      wasi((h) =>
+        [
+          `(call $num ${open(h, 5, 'work', 2, LIBC_DIR)})`,
+          `(call $num (call $path_unlink_file (i32.load (i32.const 16)) ${h.s('gone.txt')}))`,
+          `(call $num ${open(h, 5, '../up-from-work.txt', 1 | 4, R.FD_WRITE)})`,
+        ].join('\n'),
+      ),
+    );
+    const r = await t.exec(['/bin/chdirs.wasm'], { cwd: '/work' });
+    assert.deepEqual([r.code, r.stdout.trim().split('\n').map(Number)], [0, [0, 0, 0]], r.stderr);
+    const left = await sh('ls /up-from-work.txt; ls /work/gone.txt /work/up-from-work.txt 2>&1 | wc -l');
+    assert.match(left.stdout, /^\/up-from-work\.txt\n\s*2\n$/);
   });
 
   it('opens a file from the root with no call more, and a directory with one for each directory above it', async () => {
