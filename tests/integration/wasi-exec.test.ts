@@ -290,6 +290,30 @@ describe('WASI programs run by the kernel', () => {
     assert.equal(at, bytes.length, 'the second listing used all 40 bytes');
   });
 
+  it('reads back the fdflags path_open and fd_fdstat_set_flags set as Linux keeps them', async () => {
+    // APPEND, DSYNC, NONBLOCK, RSYNC, SYNC and all five: each opens "file" with them and prints the flags fd_fdstat_get
+    // gives, then sets each on one descriptor and prints them again.
+    const FLAGS = [1, 2, 4, 8, 16, 31];
+    const rights = R.FD_READ | R.FD_WRITE | R.FD_FDSTAT_SET_FLAGS;
+    const flags = (fd: string): string => `(call $ok (call $fd_fdstat_get ${fd} (i32.const ${BUF}))) (call $num (i32.load16_u (i32.const ${BUF + 2})))`;
+    install(
+      'fdflags.wasm',
+      wasi((h) => {
+        const open = (fdflags: number): string =>
+          `(call $ok (call $path_open (i32.const 3) (i32.const 1) ${h.s('file')} (i32.const 0) (i64.const ${rights}) (i64.const 0) (i32.const ${fdflags}) (i32.const 16)))`;
+        return (
+          FLAGS.map((f) => `${open(f)} ${flags('(i32.load (i32.const 16))')} (call $ok (call $fd_close (i32.load (i32.const 16))))`).join('\n') +
+          `${open(0)} ${FLAGS.map((f) => `(call $ok (call $fd_fdstat_set_flags (i32.load (i32.const 16)) (i32.const ${f}))) ${flags('(i32.load (i32.const 16))')}`).join('\n')}`
+        );
+      }),
+    );
+    const r = await sh('cd /work; fdflags.wasm');
+    assert.equal(r.code, 0, r.stderr);
+    // Linux has O_RSYNC as O_SYNC, and O_SYNC as O_DSYNC with one more bit: RSYNC and SYNC read back as DSYNC | SYNC.
+    // fcntl's F_SETFL changes only APPEND and NONBLOCK of these, as on Linux; each call sets them anew.
+    assert.deepEqual(r.stdout.trim().split('\n').map(Number), [1, 2, 4, 18, 18, 23, 1, 0, 4, 0, 0, 5]);
+  });
+
   it('lists a directory to the end while it removes what it has listed: none is skipped', async () => {
     // Reads /work/many into 256 bytes at a time from the cookie of the last whole entry, removing each entry as it
     // comes, as Rust's remove_dir_all does; prints how many it removed.
