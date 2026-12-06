@@ -366,6 +366,31 @@ describe('WASI programs run by the kernel', () => {
     assert.equal((await sh('writable.wasm | cat')).stdout, '3\n2\n');
   });
 
+  it('reads each clock later than the time before, 20000 times in a row, as a WALI program does', async () => {
+    // For each clock: how many of 20000 readings in a row were not after the one before, and clock_res_get's answer.
+    install(
+      'clocks.wasm',
+      wasi(
+        () => `(local $id i32) (local $i i32) (local $last i64) (local $same i32)
+        (loop $clocks
+          (call $ok (call $clock_time_get (local.get $id) (i64.const 1) (i32.const 24)))
+          (local.set $last (i64.load (i32.const 24)))
+          (local.set $i (i32.const 0))
+          (local.set $same (i32.const 0))
+          (loop $reads
+            (call $ok (call $clock_time_get (local.get $id) (i64.const 1) (i32.const 24)))
+            (if (i64.le_u (i64.load (i32.const 24)) (local.get $last)) (then (local.set $same (i32.add (local.get $same) (i32.const 1)))))
+            (local.set $last (i64.load (i32.const 24)))
+            (br_if $reads (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 20000))))
+          (call $num (local.get $same))
+          (call $ok (call $clock_res_get (local.get $id) (i32.const 24)))
+          (call $num (i32.wrap_i64 (i64.load (i32.const 24))))
+          (br_if $clocks (i32.lt_u (local.tee $id (i32.add (local.get $id) (i32.const 1))) (i32.const 4))))`,
+      ),
+    );
+    assert.equal((await t.exec(['/bin/clocks.wasm'])).stdout, '0\n1000\n'.repeat(4));
+  });
+
   it('ends with the status a WALI program ends with: proc_exit, traps', async () => {
     const wali = (body: string): Uint8Array => wat(`(module (memory (export "memory") 1) (func (export "_start") ${body}))`);
     const cases: [string, string, number][] = [

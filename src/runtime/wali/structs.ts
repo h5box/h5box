@@ -3,6 +3,7 @@
 // size_t are 32 bits wide.
 
 import * as A from '../../shared/abi.ts';
+import { splitMs } from '../../shared/clock.ts';
 import { decodeOsBytes, encodeOsBytes, utf8Encode } from '../../shared/codec.ts';
 import { FDOP_CHDIR, FDOP_DUP2, FDOP_OPEN, SPAWN_MAX_ACTIONS, type KDirent, type KStat } from '../../shared/kcalls.ts';
 import type { Mem } from '../mem.ts';
@@ -19,17 +20,6 @@ export const SIZEOF_POLLFD = 8;
 export const SIZEOF_IOVEC = 8;
 export const SIZEOF_TERMIOS_KERNEL = 36;
 export const UTS_FIELD = 65;
-
-/** Milliseconds as seconds and nanoseconds. */
-export function splitMs(ms: number): [number, number] {
-  let sec = Math.floor(ms / 1000);
-  let nsec = Math.round((ms - sec * 1000) * 1e6);
-  if (nsec >= 1e9) {
-    sec += 1;
-    nsec -= 1e9;
-  }
-  return [sec, nsec];
-}
 
 export function writeTimespec(mem: Mem, ptr: number, ms: number): void {
   const [sec, nsec] = splitMs(ms);

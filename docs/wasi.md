@@ -127,7 +127,9 @@ WASI 的“权限”（rights）不是内核描述符的一部分：`fd_fdstat_g
 **其余**：
 
 - 参数照 `execve` 给的，含 `argv[0]`。
-- 时钟：realtime、monotonic 同 WALI 程序；两个 CPU 时钟是内核采样的进程 CPU 时间。随机数取宿主的。
+- 时钟：读法与 WALI 程序的是同一份（`src/shared/clock.ts`）：每个线程里、每个时钟的读数至少比上一次多 1 ns；`clock_res_get` 同
+  WALI 的 `clock_getres`，各时钟都答 1 µs（宿主的时钟在浏览器里 5 或 20 µs 一走，Node 里更细）。两个 CPU 时钟是内核采样的进程
+  CPU 时间。随机数取宿主的。
 - 退出：`proc_exit(n)` 结束整个进程，状态 `n & 0xff`；`_start` 返回是 0；trap 的状态与 WALI 程序相同（`unreachable`、除零是 SIGILL，
   越界访问是 SIGSEGV，终端与内核日志里有一行 `fatal:`）。
 - 信号：WASI 没有信号处理函数，所有信号都走默认动作，由内核执行，所以在算的程序也能被 ^C、SIGTERM、SIGKILL 结束（Worker 被结束，

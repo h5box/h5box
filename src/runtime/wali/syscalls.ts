@@ -6,6 +6,7 @@
 
 import * as A from '../../shared/abi.ts';
 import { MAX_IO_BYTES, hostNow, type SyscallClient } from '../../shared/channel.ts';
+import { CLOCK_RES_NS, ClockReadings } from '../../shared/clock.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { encodeOsBytes, utf8Decode, utf8Encode } from '../../shared/codec.ts';
 import { E } from '../../shared/errno.ts';
@@ -296,17 +297,8 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
 
   // --- time --------------------------------------------------------------------
 
-  /**
-   * This thread's last reading of each clock (the ids clockNow() knows), seconds and nanoseconds.
-   * A clock's readings rise by at least a nanosecond from one to the next, as they do on Linux in
-   * practice: the host's clock is coarse (browsers round it to 5 or 20 microseconds, the wall
-   * clock in a double to a quarter of one), so two readings in a row would be equal, and programs
-   * count on them not to be. musl's res_mkquery() makes a DNS query's id of the nanoseconds:
-   * BusyBox nslookup then takes the answer to its AAAA query, with the id of its A query, for a
-   * repeat of the first answer.
-   */
-  const lastSec = new Float64Array(8);
-  const lastNsec = new Float64Array(8);
+  /** This thread's readings of the clocks clockNow() knows. */
+  const clocks = new ClockReadings();
   const clockNow = (clk: number): number | null => {
     switch (clk) {
       case A.CLOCK_REALTIME:
@@ -1250,29 +1242,16 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
         S.writeTimespec(mem, ts >>> 0, dt);
         return 0;
       }
-      let [sec, nsec] = S.splitMs(t);
-      // Not after the last reading, by less than a millisecond: the host's clock has not moved
-      // (more than that behind is the clock set back, and is what the program gets).
-      const behind = (lastSec[clk] - sec) * 1e9 + (lastNsec[clk] - nsec);
-      if (behind >= 0 && behind < 1e6) {
-        sec = lastSec[clk];
-        nsec = lastNsec[clk] + 1;
-        if (nsec >= 1e9) {
-          sec += 1;
-          nsec = 0;
-        }
-      }
-      lastSec[clk] = sec;
-      lastNsec[clk] = nsec;
-      mem.setI64(ts >>> 0, sec);
-      mem.setI64((ts >>> 0) + 8, nsec);
+      clocks.read(clk, t);
+      mem.setI64(ts >>> 0, clocks.sec);
+      mem.setI64((ts >>> 0) + 8, clocks.nsec);
       return 0;
     },
     SYS_clock_getres: (clk, ts) => {
       if (clockNow(clk) === null && dynCpuClock(clk) === null) return -E.INVAL;
       if (ts >>> 0 !== 0) {
         mem.setI64(ts >>> 0, 0);
-        mem.setI64((ts >>> 0) + 8, 1000);
+        mem.setI64((ts >>> 0) + 8, CLOCK_RES_NS);
       }
       return 0;
     },

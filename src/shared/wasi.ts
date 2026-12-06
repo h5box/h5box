@@ -14,6 +14,7 @@
 
 import * as A from './abi.ts';
 import { MAX_IO_BYTES } from './channel.ts';
+import { CLOCK_RES_NS, ClockReadings } from './clock.ts';
 import type { KValue } from './codec.ts';
 import { E } from './errno.ts';
 import { K, type KDirent, type KStat } from './kcalls.ts';
@@ -90,6 +91,7 @@ const EVENT_FD_READWRITE_HANGUP = 1;
 const CLOCK = { REALTIME: 0, MONOTONIC: 1, PROCESS_CPUTIME_ID: 2, THREAD_CPUTIME_ID: 3 };
 const SIZE = { iovec: 8, dirent: 24, fdstat: 24, filestat: 64, prestat: 8, event: 32, subscription: 48 };
 const NS_PER_MS = 1_000_000;
+const NS_PER_S = 1_000_000_000n;
 
 /** WASI signal -> Linux signal (uvwasi__translate_to_uv_signal); the rest are ENOSYS. */
 const SIGNALS: Record<number, number> = {
@@ -223,6 +225,8 @@ export function createWasi(host: WasiHost): Wasi {
   /** For calls whose only successful result is a number. */
   const n = (nr: number, ...args: KValue[]): number => host.call(nr, ...args) as number;
   const ns = (ms: number): bigint => BigInt(Math.round(ms * NS_PER_MS));
+  /** This thread's readings of the clocks. */
+  const clocks = new ClockReadings();
   let scratch: Uint8Array | null = null;
 
   const stat = (r: unknown): KStat | number => (typeof r === 'number' ? werr(r) : (r as KStat));
@@ -424,7 +428,7 @@ export function createWasi(host: WasiHost): Wasi {
   def('clock_res_get', 'ii', (st, id: number, ptr: number) => {
     if (!inBounds(st, ptr, 8)) return W.OVERFLOW;
     if (id > CLOCK.THREAD_CPUTIME_ID) return W.INVAL;
-    st.dv.setBigUint64(ptr, 1n, true);
+    st.dv.setBigUint64(ptr, BigInt(CLOCK_RES_NS), true);
     return W.SUCCESS;
   });
   def('clock_time_get', 'iIi', (st, id: number, _precision: bigint, ptr: number) => {
@@ -434,7 +438,8 @@ export function createWasi(host: WasiHost): Wasi {
     else if (id === CLOCK.REALTIME) t = host.realtime();
     else if (id === CLOCK.PROCESS_CPUTIME_ID || id === CLOCK.THREAD_CPUTIME_ID) t = host.cputime();
     else return W.INVAL;
-    st.dv.setBigUint64(ptr, ns(t), true);
+    clocks.read(id, t);
+    st.dv.setBigUint64(ptr, BigInt(clocks.sec) * NS_PER_S + BigInt(clocks.nsec), true);
     return W.SUCCESS;
   });
   def('random_get', 'ii', (st, ptr: number, len: number) => {
