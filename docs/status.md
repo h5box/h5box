@@ -403,6 +403,11 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   窗口载入完才显示；点网页窗口的第一下只激活；还键盘时嵌入方的输入框收到一对 blur/focus）与应用包的现状（开不开的门仍叫 `web.links`、没有目录
   索引页与单页回退、包的 WebSocket 不连盒里的服务；应用包这一层之后删了）都接受；再做一轮就先发 v0.5.0。
   源码附件照常生成、核对，但先不传 release，留在所有者的电脑上（目前仍是内部版本）。
+- **v0.9.0 已发布**（12-07 01:42，东八；标签 v0.9.0 在 c086812，[release](https://github.com/h5box/h5box/releases/tag/v0.9.0)）：带 dist 发布件、程序包
+  与 `SHA256SUMS`；过整套回归的是版本号的提交 517c89a（上文“回归与各浏览器”，[testing.md](testing.md) 门槛表），其后两个提交只动发版脚本里钉 `node.jsexe` 的几行与文档。
+  程序包 `apps/` 的 150 个文件：发版回归所用的 `apps-sc3g-deck-pdf.tgz` 的 148 个逐个相同，加那一轮编出的 `node.jsexe`、`node-amaro.js`；相对 v0.8.0 新增 6 个、去掉 2 个、换了 14 个文件
+  （[third-party-programs.md](third-party-programs.md#v090-相对-v080-的改动)）。对应源码附件 `h5box-apps-0.9.0-source.tar`（1,411,942,400 字节，sha256 `ab670772037565b6e551da27a9bfb654e3a1caf9b118eb690008758f4abb24fc`）
+  没有上传，留在出附件的机器上（工作站 `w85-rel090/out-1`）。演示站 12-07 01:31 换成了这一版的树的构建。发版说明的“已知问题”三条记在上面的已知限制里。
 - **v0.8.0 已发布**（12-01 18:05，东八；标签 v0.8.0 在 10ce817，[release](https://github.com/h5box/h5box/releases/tag/v0.8.0)）：带 dist 发布件、程序包
   与 `SHA256SUMS`；过整套回归的是版本号的提交 366d3dc（上文“回归与各浏览器”），其后两个提交只动发版脚本里钉 `node.jsexe` 的几行与文档。
   程序包 `apps/` 的 146 个文件：发版回归所用的 `apps-sc2b.tgz` 的 144 个逐个相同，加那一轮编出的 `node.jsexe`、`node-amaro.js`；相对 v0.7.0 换了 12 个文件
@@ -442,6 +447,11 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   `build-craft.sh` 三处泛化（WordCraft 不变），6 条补丁，内置选择框用 craft-libs 的 `craft-dialogs`。sc1 上预处理后桌面版 25.1 MB（gzip 9.4 MB）、
   CLI 10.1 MB，都不导入 fork、不过 Asyncify；首帧 Chromium 0.77–0.97 s、Firefox 0.76–0.96 s，空闲 0 CPU，线性内存 27–29 MiB。
   进程序包 `w10/apps-sc1g.tgz`，回归默认改用它（门槛 1bf7458 全过之后），已随 v0.6.0 的程序包发出。
+- **随 v0.9.0 发出的**（12-01 至 12-06 合入；做了什么、行为变化、已知限制见 [release 说明](https://github.com/h5box/h5box/releases/tag/v0.9.0)）：
+  盒里浏览器、桌面应用窗口与 Portal 的 DIP 隔离（[browser.md](browser.md)、[desktop.md](desktop.md)）；办公程序合一与控制通道（[craft-onebin.md](craft-onebin.md)），
+  表格一律由盒子画框；`posix_spawn` 不经 `fork`、11 个程序在 sc3 上去 Asyncify 重编（[process-start.md](process-start.md)）；内核监听队列、盒里 Node 与 npm、CPython 的兼容道；
+  内核直接运行 WASI 程序（[wasi.md](wasi.md)）；串口 `/dev/ttyUSB<n>`（[serial.md](serial.md)）；新程序“演示”与“PDF”（[toolchain-rust.md](toolchain-rust.md)）；
+  发布件的 source map 不再内嵌源码；`box.run` 不丢早到的输出。程序包 `apps-sc3g-deck-pdf`（[third-party-programs.md](third-party-programs.md#v090-相对-v080-的改动)）。
 - **随 v0.8.0 发出的**（11-30 至 12-01 合入；做了什么、行为变化、已知限制见 [release 说明](https://github.com/h5box/h5box/releases/tag/v0.8.0)）：
   启动更快（上文“嵌入方启动成本”，`boot({ preload })`）；“文档”“表格”的打开／保存框经 portal 走桌面的选择框（[portal-chooser.md](portal-chooser.md)）；
   重编程序包的一批与盒里 Node 的 WebCrypto“甲”一档（下文“要在工作站重编才能修的问题”）；“文档”导出 LaTeX 的头一行；Node 兼容道

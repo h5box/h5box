@@ -5,23 +5,16 @@
 
 ## 1. 现在停在哪
 
-<!-- 状态：接手后先核对这一节，再往下做（写于 12-07 01:33） -->
-- **v0.9.0 在发**（12-07 01:02 用户：“跑完直接发”）：版本号的提交 `517c89a3`，在它上面跑的整套就是发版回归（`rel090-517c89a3-1207-005827`，
-  六道拦截道第一遍全过）；`tools/release/` 的 `NODE_COMMIT` 钉到 `517c89a`（`node.jsexe` 与 389b60b 那份逐字节相同）；正式附件在工作站
-  `w85-rel090/out-1` 出了（两遍逐字节相同、照 README 核过，第三方清单“v0.9.0 的两个附件”）；剩打发布件、冒烟、发布。
-- **12-05 合入 posix_spawn 三段**（用户定“甲”）：Wasm 程序的 `posix_spawn`（`system()`、`popen()`、Rust 的 `Command` 都经它）
-  经内核一次起子进程、不 fork（architecture.md“posix_spawn”）；工具链镜像换成 `h5box-toolchain:sc3`、`-rust:sc3`，程序包里只因起子进程
-  才导入 fork 的 11 个程序在上面重编，新包 `w10/apps-sc3a-spawn.tgz`（11 个程序预处理后合计 -30%，整包小 1.5 MB；第三方清单同名一节，
-  起子进程的数字在 process-start.md“posix_spawn”）。门槛：旧包 `w48-09dedad`、新包 `w66-sc3a` 都只败已知的 pywebview（testing.md 门槛表）。
-- **v0.8.0 已发布**（12-01 18:05；[release](https://github.com/h5box/h5box/releases/tag/v0.8.0)，标签在 `10ce817f`）：`dist` 发布件、程序包、`SHA256SUMS` 三个附件，
-  源码附件照旧不上传，留在工作站 `w55-rel080/out-1`。**主干 `main` 与开发分支是同一个头**，标签之后只有文档提交与开发依赖的一处修正（`875d9e33`，不动产物，第 2 节第 2 项）
+<!-- 状态：接手后先核对这一节，再往下做（写于 12-07 01:44） -->
+- **v0.9.0 已发布**（12-07 01:42；[release](https://github.com/h5box/h5box/releases/tag/v0.9.0)，标签在 `c0868128`）：`dist` 发布件、程序包、`SHA256SUMS` 三个附件，
+  源码附件照旧不上传，留在工作站 `w85-rel090/out-1`（经过在 `w85-rel090/record/release.txt`）。**主干 `main` 与开发分支是同一个头**，标签之后只有发布后的文档
   （`git log --format='%h %s' -3 origin/main` 核对；开发分支随会话换名，这一个会话用 `claude/dreamy-fermat-l735gw`）。
-  产品代码停在 `034b91a1`；版本号的提交是 `366d3dcc`，发版回归就是在它上面跑的整套（`rel080-366d3dcc-1201-164600`，六道拦截道第一遍全过）。
-  这一版带了什么：release 说明与 `docs/status.md`“随 v0.8.0 发出的”。**手上没有在做的批，也没有没合入的改动。**
+  产品代码停在 `389b60b`；版本号的提交是 `517c89a3`，发版回归就是在它上面跑的整套（`rel090-517c89a3-1207-005827`，六道拦截道第一遍全过）。
+  这一版带了什么：release 说明与 `docs/status.md`“随 v0.9.0 发出的”。v0.8.0（12-01，标签在 `10ce817f`）及更早的见各标签与 status.md。
 - **程序包是 `w10/apps-sc3g-deck-pdf.tgz`**（12-06 “演示”返工合入起：`apps-sc3f2-pdf.tgz` 只换了“演示”的程序；sc3f2 是 `apps-sc3e2-deck.tgz` 加“PDF”的三个文件；
   sc3e2 是 `apps-sc3d-frame.tgz` 加“演示”的程序与桌面条目；sc3d 是 `apps-sc3a-spawn.tgz` 只换了表格的程序与桌面条目；sc3a 是 `apps-sc2d-onebin.tgz` 里
   那 11 个程序换成 sc3 重编的；sc2d 是 v0.8.0 的 `apps-sc2b.tgz`
-  换上合一的两个办公程序、去掉两个独立的 CLI；`third-party-programs.md` 四节“候选包”；v0.8.0 发出的是 `apps-sc2b.tgz` 加发版回归编出的
+  换上合一的两个办公程序、去掉两个独立的 CLI；`third-party-programs.md` 四节“候选包”；v0.9.0 发出的是它加发版回归编出的
   `node.jsexe`、`node-amaro.js`）：仓库里终端、Python、盒里 Node 的密码学与四个办公程序的测试要配它；工作站回归与预览站默认的包就是它
   （改前的脚本是 `regress.sh.bak-sc3f2`、`preview.sh.bak-sc3f2`，更早的 `.bak-sc3e2`、`.bak-sc3d` 等），本机的 `demo/apps` 也要是这个包的。环境的停止检查要求未推的提交都推上去，所以没过门槛的提交也会先在开发分支上，`main` 只快进到过了门槛的那个提交。
 - **门槛的近况**：v0.7.0 之后每一批的门槛、败的归类与根因都在 `docs/testing.md`（门槛表 `46b1125` 起的各行、偶发清单 11-30 与 12-01 的条目、“失败的归类”），逐批的经过见 `10ce817f` 上本节的旧版。
@@ -33,32 +26,14 @@
   回退位 `demo-src-prev` 是 `71ce5cc` 的构建；`demo-src-v030` 任何时候都不动。
   `preview.sh` 默认的程序包是 `apps-sc3g-deck-pdf.tgz`（改前的脚本 `preview.sh.bak-sc3f2`、`.bak-sc3e2` 等）。此后每批改了代码的提交进主干，照第 6 节跟着换，
   **12-05 05:24 用户定：预览站全过就直接换线上，不再先问**（换完在回话里说一声）。
-- **在外面的任务**：“演示”（DeckCraft 做成盒里的“演示”并做简体中文）12-06 合入主干：工作站分支 `task/deckcraft` 的 3 个提交统一身份并成一个，
-  门槛 `deck-64b1748-1206-094341` 只败已知的 pywebview；任务书与报告已删，结论在 toolchain-rust.md、第三方清单候选包 `apps-sc3e2-deck.tgz` 一节与 status.md。
-  “PDF”（PdfCraft 做成盒里的“PDF”，表单脚本不留：12-06 用户定）12-06 合入主干：工作站分支 `task/pdfcraft-3` 的 35 个提交统一身份重放，
-  三轮复审后补一条测试加强与文档照实，与主干门户的一处竞态修正同过门槛 `pdf-db65e15-1206-225037`（[testing.md](testing.md)）；
-  默认包换成 `apps-sc3f2-pdf.tgz`（`apps-sc3e2-deck.tgz` 加 PDF 的三个文件）；任务书与报告已删，结论在 toolchain-rust.md、第三方清单与 status.md。
-  “演示”卡顿与放映的返工 12-06 合入主干：工作站分支 `task/deck-perf-2` 的 10 个提交统一身份重放，加复审后的修正一个（frame 模式下屏幕失了键盘就不当场要全屏与指针锁、GLES 测试程序写明重编），
-  门槛 `office-1c3c3ae`（[testing.md](testing.md)）；同一量法新旧对照 20 页 `.pptx` 冷打开快两到三成，热打开按 10 ms 时间线快约四分之一（现表的脚本每 120 ms 查一次换帧，热打开只分得出两档）；
-  默认包换成 `apps-sc3g-deck-pdf.tgz`（“PDF”的包换上返工后的“演示”程序）；报告已删，结论在 toolchain-rust.md、gui.md、display.md 与第三方清单。
-  12-06 23:37 用户在自己的 Chrome 里试过线上演示的编辑与放映：流畅多了，没发现问题（卡顿与放映两件由用户提出，到此了结）。
-  12-06 “表格”一律由盒子画框已单独合入（`560dd10`，门槛 `w70-560dd10`；用户截图里 AI 从命令行起的窗口自己画标题栏，
-  因为变量只写在桌面条目里）；单元测试禁止仓库里的桌面条目经 `env` 设变量，“PDF”有同类写法会被它拦下。
-  `22-go-wasm-measure`（Go 路线图第一步，只量）12-06 02:03 交回，审过：倍数都由原始数复算过，几处讲原因的说法改成“没查实”或“推测”；
-  结果在 [go-wasm.md](go-wasm.md)，脚本与 Go 基准在 `prototypes/go-wasm/`，原始数据在工作站 `w67-go-measure/out/`（带 `SHA256SUMS`），任务书已删。
-  Go 多线程的只读摸底（读 Go 1.27.4 与上游主干的源码）12-06 交回，审过入库 [go-threads.md](go-threads.md)：出处抽查都对得上；
-  TypeScript 7 一节读的是 typescript-go 仓库关闭前的最后一版，与实测的 7.1 没对照，已在文中注明。
-  内核直接运行 WASI 程序 12-06 合入主干（[wasi.md](wasi.md)）：云端对话三段加两轮复审修正，复核后再补了测试、注释、文档 5 处；
-  分支 `task/wasi-exec` 的 104 个提交统一身份重放（并入主干的那个合并提交不要，它顺手改的 status.md Go 一行另补）；
-  工作站复量改后起进程与管道都没量出变慢；门槛 `wasi-keys-642632f`（与串口授权条同一道，testing.md）；任务书与报告已删。
-  串口（Web Serial 做成按需加载的 `/dev/ttyUSB<n>`）12-06 合入主干：云端对话三段加复审修正（复审的必改 4 条，主会话用复审的探针核过），
-  分支 `task/serial` 的 31 个提交统一身份重放，另加合并才露出的 WebKit 分片上限一处；门槛 `serial-329f90e`（testing.md）；手册 [serial.md](serial.md)。
-  **真设备请用户照手册的“真设备清单”测**（ESP32-S3 已接在用户电脑上）；“接着屏幕时键盘到不了 frame 里的授权条”12-06 15:05 用户改定修，12-06 合入主干（分支 `task/serial-keys` 复审三轮后统一身份重放，与 WASI 同一道门槛）。
-  发版准备：12-06 交工作站 `26-release-prep`（任务书 [tasks/release-prep.md](tasks/release-prep.md)，`w72-rel-prep`）：
-  第一段已合入主干（`c59a0f2`，分支 `task/release-prep`），第二段 12-07 也已合入（`f553d0b`–`84f54f0`，分支 `task/release-prep-2`；加入“演示”“PDF”、换合并包 `apps-sc3g-deck-pdf.tgz` 预演两遍逐字节相同、v0.9.0 发版说明草稿补齐四件），待用户定发版时间后按第 7 节跑整套回归与重钉 `NODE_COMMIT`/`NODE_SHA256`。
+- **在外面的任务**：12-01 到 12-06 合入、已随 v0.9.0 发出的各批（“演示”“PDF”与“演示”的返工、表格一律由盒子画框、WASI、串口与授权条、
+  发版准备两段）的门槛在 testing.md，结论在各自的手册、toolchain-rust.md、第三方清单与 status.md，任务书与报告都已删；12-06 23:37 用户在自己的
+  Chrome 里试过“演示”的编辑与放映，没发现问题。Go 的两份只读摸底在 [go-wasm.md](go-wasm.md)、[go-threads.md](go-threads.md)。
+  还在外面的：Craft 共用补丁改名（分支 `task/craft-shared-patches`，复审的修正在做，v0.9.0 之后才合）；PhotoCraft、CADCraft、SolidCraft 的显卡摸底
+  （分支 `task/craft-gpu-probe`，第 2 节“12-06 定了的”）。**串口真设备请用户照 [serial.md](serial.md)“真设备清单”测**（ESP32-S3 已接在用户电脑上）。
 - **授权**：工作站的 ssh 授权是按会话给的，接手的会话要请用户重新授权（经用户配的 SSH 连接器申请：给用户授权页的链接，
   批了才能用，一次一天；到期时间记在 `AGENTS.md`“项目记忆”的环境一条）；用户的 Windows 主机（发版用）每次单独授权。
-  发 v0.8.0 用的那次主机授权 12-01 18:58 到期，主机上的临时文件发完就删了。
+  发 v0.9.0 用的那次主机授权到 12-12 03:27，主机上的临时文件发完就删了。
 - 12-05 合入浏览器的标签页移进窗口标题栏（`520c2fa`；门槛在工作站，`docs/testing.md` 门槛表 520c2fa 一行与偶发清单 12-05 的两条）。
   同日修了它首跑露出的偶发：盒里浏览器的首个空白页在路上时不再另赋地址（`8cc291b`，门槛表同名一行）；办公程序合一的原型合入（`a39e59d`，结论 [craft-onebin.md](craft-onebin.md)，等用户定，第 3 节）。
 - 12-04 合入盒里浏览器第 1、2 段（[browser.md](browser.md)）；12-04 又合入命令提速与第 3 段（应用窗口的底层能力），任务书的四段都做完了（任务书 [tasks/browser.md](tasks/browser.md)），交来照第 5 节审、过门槛、合入。
@@ -92,8 +67,7 @@ v0.8.0 发完之后，用户说下一批不着急（12-01 18:51；往下怎么�
 盒里 Node 的 WebCrypto 乙、丙两档（Ed448、X448、KMAC、Argon2、AES-OCB、ML-KEM、ML-DSA，`process.versions.openssl` 不改；`docs/compat/node-misc.md`“C 侧问题清单”）；
 手机端的附加键栏与只移动选区的光标操作；可挂载的 `.h5img`。
 
-下一个版本是 v0.9.0（12-06 06:57 用户定），发布时间请用户定；发版脚本两段都已合入主干
-（工作站 `w72-rel-prep/`，已加入“演示”“PDF”并对准 `apps-sc3g-deck-pdf.tgz` 预演两遍；第 7 节）。
+v0.9.0 已于 12-07 01:42 发布（第 1 节）；下一个版本的号与时间等用户定。
 
 v0.8.0 这一轮的备查：
 
@@ -126,11 +100,8 @@ v0.8.0 这一轮的备查：
 - **12-05 05:59 定了的**：发布件的 source map 不再内嵌源码（12-04 提的余量那一问的②）：`h5box-dist` 压缩包 4,190,406 → 2,111,310 字节；
   `pack-dist.test.ts` 的上限由主会话从 4 MiB 收到 2.5 MiB（留约 500 KB）。没选的：① map 拆成单独的附件；③ 上限提到 6 MiB。
 
-- **12-06 定了的：下一版的范围**——内核直接运行 WASI 程序、串口、“演示”、“PDF”四件做完就准备发版（第 7 节的流程；四件与“演示”卡顿、放映的返工 12-06 都已合入，第 1 节）；
-  版本号 v0.9.0（12-06 06:57 用户定；新程序包要配新的 dist，见第 1 节“下次发版说明要写的不兼容改动”），发布时间到时再请用户定。
-  发版准备（脚本叠到 0.8.0 上、预演、发版说明底稿）两段都已合入主干（工作站 `w72-rel-prep/`，
-  已加入“演示”“PDF”、对准 `apps-sc3g-deck-pdf.tgz` 预演两遍并补齐四件草稿）；本节其余没定的几件默认不进这一版。
-- **下一批做什么**（v0.8.0 之后的方向）：用户 12-01 18:51 说不着急，没有定；能自己推的在第 2 节（当时在查的那一批 12-01 晚上做完了，之后没有另开新的批）。
+- **12-06 定了的：下一版的范围**——WASI、串口、“演示”、“PDF”四件做完就发 v0.9.0：12-07 01:02 用户“跑完直接发”，01:42 发布（第 1 节）。
+- **下一批做什么**（v0.9.0 之后）：PhotoCraft、CADCraft、SolidCraft 照第 2 节“12-06 定了的”排；别的用户 12-01 18:51 说不着急，没有定；能自己推的在第 2 节（当时在查的那一批 12-01 晚上做完了，之后没有另开新的批）。
 - **WebKit 里内核会停在建共享内存里，怎么办**（12-01 晚上报给用户，等答复，不急；第 2 节第 1 项）。可选的：
   甲、产品不动，只把 `99-display-shell-tasks` 这一步在 WebKit 里改成它起得来的规模、一个个起（记录道不再白等 300 秒），限制已写进已知限制；
   乙、WebKit 里默认关掉进程 Worker 的复用（实验里 0/55 卡；起进程慢 2.6–4.4 倍，每个约多 3.6 ms、三段管道约多 14 ms）；
@@ -234,19 +205,17 @@ v0.8.0 这一轮的备查：
 
 - 脚本与步骤在 `tools/release/`（`release.sh <版本> [日期]`）、[第三方清单](third-party-programs.md)“出附件”（末尾“发版当天要人工做的”）与 `AGENTS.md`“项目记忆”的发版一条；
   `dist` 包、程序包、`SHA256SUMS` 三个附件，源码附件用户定暂不上传。整套回归（`full`）过了才发；版本号与时间要用户定。
-- v0.8.0 是这样走的（12-01，下一版照着做）：版本号的提交（`package.json`、`package-lock.json`、README 里的包名）→ 在它上面跑整套（发版回归）→ 把回归重编的 `node.jsexe` 重钉进
+- v0.9.0 是这样走的（12-07，下一版照着做；v0.8.0 同）：版本号的提交（`package.json`、`package-lock.json`、README 里的包名）→ 在它上面跑整套（发版回归）→ 把回归重编的 `node.jsexe` 重钉进
   `NODE_COMMIT`／`NODE_SHA256`（只动 `tools/release/` 与文档，不用再过门槛）→ 工作站上出附件两遍比对、照 README 的装法核一遍 → 发版的提交上 `npm run pack:dist` 两遍比对，解开在浏览器里冒烟
-  → release 的 `SHA256SUMS`（`pack:dist` 的那份加程序包一行）→ 发版说明 → 发布 → 文档（清单的表、状态、本文件、`AGENTS.md`）。记录在工作站 `w55-rel080/record/`。
-- 发布经用户 Windows 主机上的 `gh`（容器推不了标签；主机每次单独授权，这次给了一小时）：文件先从 WSL 复制到主机的临时目录（主机上的 SSH 会话看不到 `\\wsl.localhost`，
+  → release 的 `SHA256SUMS`（`pack:dist` 的那份加程序包一行）→ 发版说明 → 发布 → 文档（清单的表、状态、本文件、`AGENTS.md`）。记录在工作站 `w85-rel090/record/`（`release.txt` 逐步写了数）。
+- 发布经用户 Windows 主机上的 `gh`（容器推不了标签；主机每次单独授权）：文件先从 WSL 复制到主机的临时目录（主机上的 SSH 会话看不到 `\\wsl.localhost`，
   用 `wsl -d ubuntu -u admin -- cp`），核对摘要；`gh release create <标签> --draft --target <全哈希> --title "h5box <标签>" --notes-file <说明> <三个附件>`
-  （180 MB 的程序包传了约两分半，命令会转到后台，等它完，别重跑）；核对草稿：标签名、目标提交、三个附件的字节数与 GitHub 给的 sha256、正文与说明文件逐字节相同；
+  （200 MB 的程序包传了约三分钟，命令会转到后台，等它完，别重跑；读 release 的 JSON 用 `cmd /c "gh api … > 文件"` 存下再在 WSL 里解析，免得 PowerShell 改编码）；核对草稿：标签名、目标提交、三个附件的字节数与 GitHub 给的 sha256、正文与说明文件逐字节相同；
   `gh release edit <标签> --draft=false`；再核对标签指向的提交与 latest；删主机上的临时目录。
-- 发版说明照上一版的节来（工作站 `w55-rel080/record/release-notes-0.8.0.md`）：上一个标签之后的提交逐条回到文档或代码核实，不凭提交标题写；附件与验证两节的数字最后填。
+- 发版说明照上一版的节来（工作站 `w85-rel090/record/release-notes-0.9.0.md`）：上一个标签之后的提交逐条回到文档或代码核实，不凭提交标题写；附件与验证两节的数字最后填。
   凡是会随时间变的结论（`npm audit` 的条数、浏览器版本）发布当天重跑再写：v0.8.0 的“依赖审计”一条沿用了前一天的结果，发布后就对不上了。
-- 下一个版本的脚本准备（两段都已合入主干，工作站 `w72-rel-prep/`）：`tools/release/` 已叠到 0.8.0 上、
-  加入“演示”（DeckCraft，保留 Symphonia MPL-2.0 源码与全文）与“PDF”（PdfCraft，不略去且附齐字体与图标集许可），
-  对准 `w10/apps-sc3g-deck-pdf.tgz` 完成两遍逐字节一致预演（`out-1/`），v0.9.0 发版说明草稿（截至 `009918ab`，已补齐 WASI、串口、“演示”、“PDF”四件）在
-  `w72-rel-prep/record/release-notes-draft.md`（不入库）；发版当天跑完 `full` 回归后按第三方清单“出附件”的“发版当天要人工做的”重钉 `NODE_COMMIT`/`NODE_SHA256`、重出两遍正式附件并填齐草稿数字。
+- 下一个版本开始准备时：`RELEASE_PREV` 给 `w85-rel090/out-1/stage`、`RELEASE_PREV_VERSION` 改成 0.9.0，`inputs/` 从 `w85-rel090/inputs` 硬链接过去再增改；
+  Craft 共用补丁改了名之后，`THIRD-PARTY.md.in` 里的旧补丁名与 `PATCHES_COMMIT` 要等四个办公程序都从改名后的树重编了才一起改（toolchain-rust.md）。
 
 ## 8. 红线
 
@@ -273,7 +242,9 @@ v0.8.0 这一轮的备查：
   （`50-signal-poll`、`45-python` 各见一次；`architecture.md` 缺口 16 里还在的那一条）。
   每批门槛要不要带上 WebKit 记录道，等用户定（按改动的门槛不含它，上面三类是整套才看到的）。
 - **手机端**：只移动选区的光标操作到不了程序、没有附加键栏（用户 11-30 定暂不考虑）；程序没启用 text-input 时不弹软键盘。
-- **下次重编程序包时**：没有攒着的项（原先记的都做了，随 v0.8.0 发出）。
+- **下次重编程序包时**（复审里不挡合入的建议）：PdfCraft——私钥分量的清零避开不清零的中间副本、`ui.inspect` 回视口 id、验签用例核 SignerInfo 的 sid
+  与签名算法、Firefox 量一轮 RSA 建密钥；DeckCraft——`retain_source` 的单测要走到 `put_picture` 分支、“放映”按钮改用 `ui.inspect` 的矩形定位、
+  放映的新断言在旧代码上证明会败、缩略图松手刷新写进 e2e。
 - **其余**：显示缩放（估 1–2 天）；记事本最小宽 360 在窄屏上超出；任务栏按钮右键没有“关闭”；启动占位不认子进程的载入；
   README 的 `boot({ frame })` 一句只写了核实过的做法；
   `docs/compat/node-proc.md` 把 4 个 JSStream 测试列为不支持而 `js_stream.ts` 已有；`docs/architecture.md` 的 Node 表里几行过时；
