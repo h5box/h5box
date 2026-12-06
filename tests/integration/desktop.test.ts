@@ -390,3 +390,27 @@ describe("DeckCraft's own entry and icon", { skip: !DECKCRAFT_APP && 'needs deck
     assert.deepEqual([svg?.type, Buffer.from(svg?.data ?? []).equals(own('deckcraft.svg'))], ['image/svg+xml', true]);
   });
 });
+
+const PDFCRAFT = ['wasm', 'desktop', 'svg'].every((x) => existsSync(join(APPS_DIR, `pdfcraft.${x}`)));
+
+describe("pdfcraft's own entry and icon", { skip: !PDFCRAFT && 'needs pdfcraft with its desktop entry and icon in demo/apps (apps-sc3f-pdf)' }, () => {
+  let box: H5Box;
+  before(async () => {
+    ({ box } = bootH5Box());
+    await box.mountImage(await cachedRootfsImage({ label: 'pdfcraft-desktop', appsDir: APPS_DIR, programs: ['busybox', 'pdfcraft'] }));
+    await box.display.enable();
+  });
+  after(() => box?.shutdown());
+
+  it("is h5box's, under the interface name PDF with application/pdf MIME association", async () => {
+    const own = (f: string): Buffer => readFileSync(new URL(`../../tools/toolchain/desktop/${f}`, import.meta.url));
+    const plain = (await box.display.apps()).find((a) => a.id === 'pdfcraft.desktop');
+    const zh = (await box.display.apps({ lang: 'zh-CN' })).find((a) => a.id === 'pdfcraft.desktop');
+    assert.deepEqual([plain?.name, zh?.name], ['PDF', 'PDF']);
+    assert.deepEqual(plain?.mimeTypes, ['application/pdf']);
+    assert.equal(Buffer.from(await box.readFile('/usr/share/applications/pdfcraft.desktop')).equals(own('pdfcraft.desktop')), true);
+    assert.equal(Buffer.from(await box.readFile('/usr/share/icons/hicolor/scalable/apps/pdfcraft.svg')).equals(own('pdfcraft.svg')), true);
+    const svg = await box.display.icon('pdfcraft', { size: 96 });
+    assert.deepEqual([svg?.type, Buffer.from(svg?.data ?? []).equals(own('pdfcraft.svg'))], ['image/svg+xml', true]);
+  });
+});
