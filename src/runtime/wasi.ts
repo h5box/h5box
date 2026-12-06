@@ -37,7 +37,8 @@ import { hostNow, type SyscallClient } from '../shared/channel.ts';
 import { decodeOsBytes, encodeOsBytes, type KValue } from '../shared/codec.ts';
 import { E } from '../shared/errno.ts';
 import { K, type KStat } from '../shared/kcalls.ts';
-import { RIGHTS_ALL, RIGHTS_CHANGE, W, WasiState, createWasi, werr, type Place, type WasiFdstat, type WasiTable } from '../shared/wasi.ts';
+import { RIGHTS_ALL, RIGHTS_CHANGE, WasiState, createWasi, werr, type Place, type WasiFdstat, type WasiTable } from '../shared/wasi.ts';
+import * as W from '../shared/wasi-types/errno.ts';
 import { VAL_I32, VAL_I64, WASI_FDS } from '../wasm/module.ts';
 
 /** What the personality needs of the process runtime. */

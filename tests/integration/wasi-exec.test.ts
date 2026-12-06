@@ -11,7 +11,8 @@ import type { Process } from '../../src/kernel/task.ts';
 import { F_SETPIPE_SZ, RLIMIT_NOFILE } from '../../src/shared/abi.ts';
 import { MAX_IO_BYTES } from '../../src/shared/channel.ts';
 import { E } from '../../src/shared/errno.ts';
-import { R, W } from '../../src/shared/wasi.ts';
+import * as W from '../../src/shared/wasi-types/errno.ts';
+import * as R from '../../src/shared/wasi-types/rights.ts';
 import { boot, hasApp, type TestKernel } from './helpers.ts';
 import { BUF, CAT, HELLO, SPIN, SPLIT, UNTIL, bump, splitSum, wasi, wat, type Helpers } from './wasi-wat.ts';
 

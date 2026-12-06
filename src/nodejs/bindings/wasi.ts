@@ -29,7 +29,6 @@ import {
   RIGHTS_DIRECTORY_BASE,
   RIGHTS_DIRECTORY_INHERITING,
   RIGHTS_SOCKET_BASE,
-  W,
   WasiState,
   createWasi,
   werr,
@@ -37,6 +36,7 @@ import {
   type WasiFdstat,
   type WasiTable,
 } from '../../shared/wasi.ts';
+import * as W from '../../shared/wasi-types/errno.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import type { Sys } from '../sys.ts';
 import { utf8Decode, utf8Encode } from './buffer.ts';

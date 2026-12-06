@@ -18,7 +18,7 @@ import { SIGNAL_POLL_IMPORT, SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../w
 // --- signal poll (end) ---
 import { Mem } from './mem.ts';
 import { RESTARTABLE, createWaliSyscalls, type WaliHost, type WaliImpl } from './wali/syscalls.ts';
-import { W } from '../shared/wasi.ts';
+import * as W from '../shared/wasi-types/errno.ts';
 import { WASI_MODULES, WASI_THREADS_MODULE, WASI_THREAD_SPAWN, WASI_THREAD_START } from '../wasm/module.ts';
 import { createWasiImports } from './wasi.ts';
 // --- dynamic loading (begin) ---
