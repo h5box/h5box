@@ -43,7 +43,10 @@ export interface HostPort {
   getInfo(): PortIdentity;
   /** Rejects with a DOMException: InvalidStateError (open already), NetworkError (in use elsewhere, or gone). */
   open(options: LineOptions): Promise<void>;
-  /** With both streams unlocked: what was written is sent first. */
+  /**
+   * With both streams unlocked: it gives them up, and what the writable took and did not send is dropped. A close of
+   * the writable (its writer's close()) is what waits for that to go out.
+   */
   close(): Promise<void>;
   /**
    * The bytes that come. It ends in an error for a break, a framing or parity error or an overrun (BreakError,

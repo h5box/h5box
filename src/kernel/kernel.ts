@@ -95,10 +95,10 @@ import { installWebCodecs } from './webcodecs.ts';
 import { installGpu, type Gpu } from './gpu.ts';
 // --- sound (begin) ---
 import { installDsp, type Audio } from './dsp.ts';
-import type { SerialDriver } from '../serial/driver.ts';
-import { serialAtBoot } from './serial.ts';
 import { installBrowserBridge, type BrowserBridge } from './browser.ts';
 // --- sound (end) ---
+import type { SerialDriver } from '../serial/driver.ts';
+import { serialAtBoot } from './serial.ts';
 // --- limits (begin) ---
 import { CpuAccounting } from './acct.ts';
 import { Limits, type BoxLimits, type Grant, type GroupLimits, type ResourceGroup } from './limits.ts';

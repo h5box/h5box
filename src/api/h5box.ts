@@ -14,8 +14,8 @@ import { BoxAudit } from './audit.ts';
 import { BoxDisplay, type ScreenHost } from './display.ts';
 // --- sound (begin) ---
 import { boxAudio, type AudioControl, type BoxAudio } from './audio.ts';
-import { boxSerial, type BoxSerial } from './serial.ts';
 // --- sound (end) ---
+import { boxSerial, type BoxSerial } from './serial.ts';
 // --- host commands (begin) ---
 import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCommandInfo } from './hostcmd.ts';
 // --- host commands (end) ---

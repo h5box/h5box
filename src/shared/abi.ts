@@ -277,7 +277,6 @@ export const TIOCSRS485 = 0x542f;
 export const TIOCMIWAIT = 0x545c;
 export const TIOCGICOUNT = 0x545d;
 // Modem control lines (TIOCM*)
-export const TIOCM_LE = 0x001;
 export const TIOCM_DTR = 0x002;
 export const TIOCM_RTS = 0x004;
 export const TIOCM_CTS = 0x020;

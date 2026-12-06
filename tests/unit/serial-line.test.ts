@@ -164,10 +164,14 @@ describe('WALI adapter for a serial line\'s ioctls', () => {
     }
   });
 
-  it('gives a plain termios no speed', () => {
-    const { calls, ioctl } = adapter(() => 0);
-    assert.equal(ioctl(3, A.TCSETS, P), 0);
-    assert.equal((calls[0].arg as { ospeed?: number }).ospeed, undefined);
+  it('gives a plain termios no speed: it reads nothing after its 36 bytes, which may be where the memory ends', () => {
+    const { mem, calls, ioctl } = adapter(() => 0);
+    mem.setU32(P + 40, 74880);
+    for (const req of [A.TCSETS, A.TCSETSW, A.TCSETSF]) {
+      assert.equal(ioctl(3, req, P), 0);
+      assert.equal(ioctl(3, req, mem.size - 36), 0);
+    }
+    assert.deepEqual(calls.map((c) => (c.arg as { ospeed?: number }).ospeed), [0, 0, 0, 0, 0, 0]);
   });
 
   it('passes the modem lines as an int in, and out', () => {
