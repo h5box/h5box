@@ -93,10 +93,16 @@ const STEP = [100, 3, 1];
 const TIMINGS = 64;
 /**
  * How long after the user's press on the screen what a program asks of the browser (a pointer lock, fullscreen) is
- * still asked for in that gesture: the program's request comes a few round trips after the press; later, it waits for
- * the next press (the browsers' activation lasts longer: fullscreen 3 s after a press worked in all three).
+ * still asked for in that gesture: when `navigator.userActivation` exists, its transient activation decides (bounded
+ * to `ACTIVATION_MS`, 5 s, matching Chromium, Firefox and WebKit, while `this.pressed` keeps requests scoped to
+ * presses on the screen rather than elsewhere on the page); without it, `GESTURE_MS` (1 s) is the fallback.
  */
 const GESTURE_MS = 1000;
+const ACTIVATION_MS = 5000;
+
+/** Whether a program request at `now` still belongs to the user's press on the screen at `pressed`. */
+export const withinGesture = (pressed: number, now: number, activation?: { readonly isActive?: boolean } | null): boolean =>
+  now - pressed < (activation ? ACTIVATION_MS : GESTURE_MS) && activation?.isActive !== false;
 
 /** What a program may want of the browser (ToPage lock, fullscreen), as the display's log names them (FromPage refused). */
 type Want = 'pointer-lock' | 'fullscreen';
@@ -1113,7 +1119,7 @@ class PageScreen implements Screen {
     const doc = this.root.ownerDocument;
     if (on) {
       this.watch();
-      if (performance.now() - this.pressed < GESTURE_MS && navigator.userActivation?.isActive !== false) this.grant();
+      if (withinGesture(this.pressed, performance.now(), navigator.userActivation)) this.grant();
     } else if (what === 'pointer-lock' && this.locked) doc.exitPointerLock();
     else if (what === 'fullscreen' && this.fullscreen) this.leaveFullscreen();
   }

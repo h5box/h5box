@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
-import { ScreenKeyboard } from '../../src/display/page.ts';
+import { ScreenKeyboard, withinGesture } from '../../src/display/page.ts';
 import { listenDrops } from '../../src/display/page-drop.ts';
 import type { FromPage } from '../../src/display/screen.ts';
 import { ScreenWake } from '../../src/display/wake.ts';
@@ -737,5 +737,23 @@ describe('display on a page: frame keyboard handoff by the user\'s order (Screen
     mock.timers.tick(0);
     assert.equal(state.retakes, 1);
     kb.stop();
+  });
+});
+
+describe('display on a page: gesture window for fullscreen and pointer lock (withinGesture)', () => {
+  it('follows navigator.userActivation up to 5 s for presses on the screen, and falls back to 1 s without it', () => {
+    // With navigator.userActivation: honors isActive up to 5 s (all three browsers keep transient activation for 5 s).
+    assert.equal(withinGesture(1000, 1100, { isActive: true }), true);
+    assert.equal(withinGesture(1000, 2500, { isActive: true }), true);
+    assert.equal(withinGesture(1000, 5800, { isActive: true }), true);
+    assert.equal(withinGesture(1000, 6000, { isActive: true }), false);
+    assert.equal(withinGesture(1000, 1100, { isActive: false }), false);
+    // A press elsewhere on the page (never on the screen) must not grant even if document activation is active.
+    assert.equal(withinGesture(-Infinity, 1100, { isActive: true }), false);
+    // Without navigator.userActivation: keeps the 1 s GESTURE_MS fallback.
+    assert.equal(withinGesture(1000, 1999, undefined), true);
+    assert.equal(withinGesture(1000, 2000, undefined), false);
+    assert.equal(withinGesture(1000, 1999, null), true);
+    assert.equal(withinGesture(1000, 2000, null), false);
   });
 });

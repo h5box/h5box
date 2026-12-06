@@ -767,9 +767,11 @@ await box.display.input([{ type: 'drop', x: 50, y: 40, text: '一段文字' }]);
 
 **页面上的指针锁**（`src/display/page.ts`）：
 
-- 有程序的锁可以生效（条件同上，只差浏览器）时，合成器告诉页面；页面在人的手势里请求：在屏幕上按下按钮或键的那一刻（若此前 1 秒内
-  程序已经要了，就在那次按下里），或者程序是在一次按下之后 1 秒内要的，当场要（`GESTURE_MS`；程序收到按下、要锁、页面收到“要锁”是几个
-  往返，几毫秒）。GLFW 在指针进到窗口时才要锁，所以通常是进窗口之后的第一次点击锁住，与网页游戏“点一下开始”一样。
+- 有程序的锁可以生效（条件同上，只差浏览器）时，合成器告诉页面；页面在人的手势里请求：在屏幕上按下按钮或键的那一刻（若此前
+  程序已经要了，就在那次按下里），或者程序在一次屏幕按下之后、浏览器的瞬时用户激活（`navigator.userActivation.isActive`）仍有效且
+  未超过 `ACTIVATION_MS`（5 秒，Chromium 153 / Firefox 155 / WebKit 26.6 三家实测 100–4800 ms 均 `isActive=true` 且 `requestFullscreen()`
+  成功，5500 ms 均 `isActive=false` 且拒绝；同时以屏幕最后一次按下时刻限定，避免页面别处的点击误触发）时当场要；没有
+  `navigator.userActivation` 时退回 `GESTURE_MS`（1 秒）。GLFW 在指针进到窗口时才要锁，所以通常是进窗口之后的第一次点击锁住，与网页游戏“点一下开始”一样。
 - `requestPointerLock({ unadjustedMovement: true })` 先试，`NotSupportedError` 就不带再要（同一个手势里；实测三家在 Linux 的无头里都不
   支持不加速的移动，Chromium、Firefox 第二次要都成；以后这个页面直接不带）；一次只要一个。锁在屏幕元素上，锁着时 `pointermove` 等事件的
   `movementX/Y`（乘缩放）成为 `relative` 输入，不再送位置，`pointerleave` 不算离开，按下时不 `setPointerCapture`。
