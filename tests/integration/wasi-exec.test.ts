@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { run } from '../../src/node/index.ts';
 import type { Process } from '../../src/kernel/task.ts';
-import { RLIMIT_NOFILE } from '../../src/shared/abi.ts';
+import { F_SETPIPE_SZ, RLIMIT_NOFILE } from '../../src/shared/abi.ts';
+import { MAX_IO_BYTES } from '../../src/shared/channel.ts';
 import { E } from '../../src/shared/errno.ts';
 import { R, W } from '../../src/shared/wasi.ts';
 import { boot, hasApp, type TestKernel } from './helpers.ts';
@@ -394,6 +395,48 @@ describe('WASI programs run by the kernel', () => {
       ),
     );
     assert.equal((await t.exec(['/bin/clocks.wasm'])).stdout, '0\n1000\n'.repeat(4));
+  });
+
+  it('reads what a pipe has, a whole chunk of it, without waiting for more', async () => {
+    // A WALI program makes a pipe of 1 MiB, writes MAX_IO_BYTES to it and becomes readbig.wasm with the pipe as stdin,
+    // keeping the end it writes to: no more comes, and no end of file.
+    install(
+      'pipebig',
+      wat(`(module
+        (import "wali" "SYS_pipe2" (func $pipe2 (param i32 i32) (result i64)))
+        (import "wali" "SYS_fcntl" (func $fcntl (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_write" (func $write (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_dup2" (func $dup2 (param i32 i32) (result i64)))
+        (import "wali" "SYS_execve" (func $execve (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))
+        (memory (export "memory") 17)
+        (data (i32.const 128) "/bin/readbig.wasm\\00")
+        (data (i32.const 192) "\\80\\00\\00\\00\\00\\00\\00\\00")
+        (func (export "_start")
+          (drop (call $pipe2 (i32.const 256) (i32.const 0)))
+          (drop (call $fcntl (i32.const 4) (i32.const ${F_SETPIPE_SZ}) (i32.const ${1 << 20})))
+          (drop (call $write (i32.const 4) (i32.const 4096) (i32.const ${MAX_IO_BYTES})))
+          (drop (call $dup2 (i32.const 3) (i32.const 0)))
+          (drop (call $execve (i32.const 128) (i32.const 192) (i32.const 196)))
+          (drop (call $exit (i32.const 99)))))`),
+    );
+    // Into one buffer of 2 MiB: the errno and the bytes read.
+    install(
+      'readbig.wasm',
+      wasi(
+        () => `(drop (memory.grow (i32.const 32)))
+        (i32.store (i32.const 32) (i32.const ${BUF})) (i32.store (i32.const 36) (i32.const ${2 << 20}))
+        (call $num (call $fd_read (i32.const 0) (i32.const 32) (i32.const 1) (i32.const 40)))
+        (call $num (i32.load (i32.const 40)))`,
+      ),
+    );
+    const p = await start(['pipebig']);
+    await until('the read', () => p.out().split('\n').length > 2);
+    assert.equal(p.out(), `0\n${MAX_IO_BYTES}\n`);
+    assert.equal(await p.status, 0);
+    // A file has the rest at once: all 2 MiB, in chunks.
+    t.kernel.writeFile('/work/big', new Uint8Array(2 << 20));
+    assert.equal((await sh('readbig.wasm < /work/big')).stdout, `0\n${2 << 20}\n`);
   });
 
   it('reads nothing at once from an empty pipe whose writer is still there, as on Linux; the shell still waits for the writer', async () => {
