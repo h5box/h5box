@@ -198,7 +198,9 @@ thread-spawn(arg) ─► runtime/process.ts ─► K.thread_spawn ─► kernel.
 
 - **线程号**就是内核的任务号：`/proc/<pid>/task/` 下列的那个，在 wasi-threads 要的 1..0x1FFFFFFF 之内。
 - **内存**：模块导入的那块（wasi-sdk 是 `env`.`memory`；别的名字也行，wasi-threads 自己的测试叫 `foo`.`bar`），内核给的是进程的共享内存。
-  V8 上一个线程新长出的内存，别的线程要过一阵才能对它做原子操作，见“限制与以后”。
+  V8 上一个线程新长出的内存，别的线程要过一阵才能对它做原子操作，见“限制与以后”。WebKit 上进程起第一个线程时内核让它的内存在末尾之后
+  留 256 MiB（[architecture.md](architecture.md) 的缺口 2）；WASI 程序不留：它从内存末尾自己长，留了用不上。主会话在工作站上验过：
+  起线程后再长内存（不含另一个线程自旋着碰新地址的那步），WebKit 26.6、Firefox 各 21 次全过，`wasi-bench.mjs` 在 WebKit 26.6 整个跑通。
 - **退出**：任何线程 `proc_exit(n)`，整个进程以 `n` 退出；任何线程 trap，整个进程以那个信号结束（同单线程）；`_start` 返回，进程以 0 退出，不等别的线程；
   `wasi_thread_start` 返回只结束这一个线程。在算的、在 `memory.atomic.wait32` 等的、在 `poll_oneoff` 睡的、在读的线程都一并结束。
 - **信号**只有默认动作，作用于整个进程，同上。
@@ -223,7 +225,9 @@ wasi-testsuite 的 wasi-threads 一组 15/15（见下一节）。
 | Chromium 158：不算 | 1.00 | 1.30 | 2.89 |
 
 2 个线程快 1.85–1.90 倍，4 个快 3.26–3.50 倍（4 核的云端容器，有别的负载）。量法：`node tests/integration/wasi-bench.ts --only threads`、
-`npm run build && node tests/e2e/wasi-bench.mjs`。体积：线程这部分让 `process.worker.js` 多 298 字节（brotli 多 89）、`kernel.worker.js` 多 278 字节，发布包多 402 字节。
+`npm run build && node tests/e2e/wasi-bench.mjs`。工作站上（主会话量的，16 线程、空闲）：wasi-sdk 25 编的 C 程序，pthread 的矩阵乘（N=768），
+1、2、4 个线程 Node 宿主 201.8、107.8、62.9 ms，Chromium 153 203.9、106.1、62.9 ms；4 个线程快 3.21 倍，扣掉主线程的串行段 3.86 倍；
+算出的与本机 gcc 编的逐位相同。体积：线程这部分让 `process.worker.js` 多 298 字节（brotli 多 89）、`kernel.worker.js` 多 278 字节，发布包多 402 字节。
 
 ## wasi-testsuite
 
@@ -262,6 +266,35 @@ Node 自己的 WASI 测试程序（wasi-libc）也直接跑一遍，与 `node:wa
 `cant_dotdot`、`symlink_escape`（没有沙箱）三个按这里的语义断言。
 
 ## 数字
+
+两处量的：**工作站**（主会话量的；16 线程、空闲，Node 宿主 v22.23.5、Chromium 153，与 [go-wasm.md](go-wasm.md) 是同一台）与**云端容器**
+（4 核、有别的负载，Node 宿主 v22.23.5、Chromium 158）。一张表里的几列是同一处量的，可比；两处的数不放在一起比。
+
+### 工作站上
+
+**Go 程序**（go-wasm.md B3 的那几个，`go1.27.4` 编的 wasip1 程序；1 次不计、5 次取中位数，ms）：
+
+| 程序 | Node 宿主：直接运行 | Node 宿主：经盒里 `node:wasi` | Chromium 153：直接运行 | Chromium 153：经 `node:wasi` |
+| --- | --: | --: | --: | --: |
+| `hello` | 2.75 | 45.52 | 1.15 | 67.51 |
+| `walk`（20,200 个文件） | 705.9 | 1152.4 | 523.7 | 891.2 |
+
+直接运行 `hello` 快 16.6 倍（Chromium 58.7 倍），`walk` 快 1.63 倍（Chromium 1.70 倍，与 go-wasm.md 盒外原生 Node 跑的 527.6 持平）；
+纯计算的几个持平（`chan` 直接运行慢 1.4%–1.9%，其余快 0.2%–6.5%）。`caps` 的 13 项两种跑法逐行相同；直接运行的程序 `SIGINT` 后 69.6 ms 结束。
+
+**`tsc.wasm`** 直接运行（`@typescript/typescript-wasip1-wasm@7.1.1-rc`；1 次不计、10 次取中位数，ms），对盒里现在的 TS 6 替身
+（go-wasm.md 的 `e`，在这台工作站上另一次量的，1 次不计、5 次取中位数）：
+
+| 负载 | Node：直接 | Node：TS 6 替身 | Chromium 153：直接 | Chromium：TS 6 替身 |
+| --- | --: | --: | --: | --: |
+| T1：react-ts 模板 `tsc -b` | 433.2 | 775.4 | 378.8 | 762.6 |
+| T2：两个带引用的工程，冷构建 | 865.5 | 1072.9 | 859.4 | 893.3 |
+| T2：没有改动 | 15.0 | 164.5 | 13.6 | 185.9 |
+| T2：改了上游一个文件 | 120.1 | 403.7 | 123.7 | 361.8 |
+
+四项在 Node、Chromium 里都快过 TS 6 替身；T2 冷构建的 6 个产物两种跑法逐字节相同。线程的数字见“线程”一节。
+
+### 云端容器上
 
 **起停**（从起进程到它退出，同一个盒子里连跑 30 次的中位数，毫秒）。hello 是文本格式写的最小程序：WASI 的写一行、`proc_exit`；WALI 的是同样两个调用。
 

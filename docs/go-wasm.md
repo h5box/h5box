@@ -2,7 +2,8 @@
 
 > 2026-12-06（Go 路线图第一步，只量不改产品；已完成 A 节、B 节 Node 宿主与 Chromium 153 页面全部实测）。
 > 量完之后内核已能直接运行 `wasip1` 程序（[wasi.md](wasi.md)）：本文“盒内 WASI”“`f`”各列都是经盒内 `node:wasi` 跑的，
-> 直接运行省掉 Node 进程的启动与每次的编译（`hello` 约 1 ms 对 52 ms，`tsc.wasm` 的对比见 wasi.md“数字”）；B 节的基准还没有按直接运行重量。
+> 直接运行省掉 Node 进程的启动与每次的编译（`hello` 约 1 ms 对 52 ms，`tsc.wasm` 的对比见 wasi.md“数字”）；B 节的基准由主会话在这台工作站上
+> 按直接运行重量过（`hello`、`walk` 与纯计算的几个），也见 wasi.md“数字”。
 > 测试版本：Go `go1.27.4`、`typescript@7.1.1-rc`（开工时 7.1 正式版尚未发布）、`@typescript/typescript-wasip1-wasm@7.1.1-rc`、`typescript@6.0.3`、`esbuild@0.28.2`、`esbuild-wasm@0.28.2`、原生对照与盒子的宿主都是 Node `v22.23.5`，盒内 `node` 报 `v26.13.1`（盒子实现的接口版本，代码跑在宿主的 V8 上；演示镜像 `demo/rootfs.h5img`，程序包 `apps-sc3a-spawn.tgz`）、Chromium `153.0.8010.12`（`h5box-playwright:1.63-all`）。
 
 ## 四个问题的一句话结论

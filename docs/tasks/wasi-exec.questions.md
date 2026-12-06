@@ -35,6 +35,8 @@
 - 选项：A（倾向）先这样，请工作站在 WebKit 上跑一个起了线程、再长内存的 WASI 程序（`wasi-exec.test.ts` 里 `counts the memory its threads share once`
   那个程序，或 `wasi-bench.mjs` 的线程项）；要是卡死或崩掉，WASI 程序也给预留。B. 不验，现在就恢复预留。
 - **答：A**。先这样；WebKit 上起线程再长内存的验证由主会话排到工作站，卡死或崩就恢复预留。
+- **后续**（主会话在工作站上验的）：起线程后再长内存（不含另一个线程自旋着碰新地址的那步）WebKit 26.6、Firefox 各 21 次全过，`wasi-bench.mjs`
+  在 WebKit 26.6 整个跑通：WASI 程序不恢复预留。wasi.md“线程”一节写了。
 
 ## 5. 不封顶的 WASI 程序可能拿到池子里更大的内存，用量偏高
 
