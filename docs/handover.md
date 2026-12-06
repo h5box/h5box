@@ -23,9 +23,9 @@
   最近四轮都是整套（`full`），六道拦截道第一遍全过：`d005a88d`、`5f9bdc83`、`034b91a1` 与发版回归 `366d3dcc`；WebKit 记录道后两轮都是 429 过、3 败、23 跳过，败的三条登记在第 9 节。
   发版之后的 `875d9e33`（开发依赖）按改动跑了五道的全部文件，第一遍全过（`w56-875d9e33-1201-182816`）。
   11-30 18:07 重启过 WSL（第 6 节），机器快了约四分之一：此后各轮的用时不要和 11-21 到 11-30 之间的直接比。
-- **演示站**：线上跑的是 v0.9.0 的树 `c5355b9` 的构建（程序包 `apps-sc3g-deck-pdf.tgz`），
-  12-07 01:31 换的：预览站自检、浏览器检查全过，替换后的验证两遍 `verify: ok`。预览站 current＝`site-c5355b9`、previous＝`site-71ce5cc`；
-  回退位 `demo-src-prev` 是 `71ce5cc` 的构建；`demo-src-v030` 任何时候都不动。
+- **演示站**：线上跑的是主干 `58baf3b` 的构建（程序包 `apps-sc3g-deck-pdf.tgz`，/proc 与 agent 桌面工具的修复在内），
+  12-07 04:21 换的：预览站自检、浏览器检查全过，替换后的验证两遍 `verify: ok`。预览站 current＝`site-58baf3b`、previous＝`site-c5355b9`；
+  回退位 `demo-src-prev` 是 v0.9.0 的树 `c5355b9` 的构建；`demo-src-v030` 任何时候都不动。
   `preview.sh` 默认的程序包是 `apps-sc3g-deck-pdf.tgz`（改前的脚本 `preview.sh.bak-sc3f2`、`.bak-sc3e2` 等）。此后每批改了代码的提交进主干，照第 6 节跟着换，
   **12-05 05:24 用户定：预览站全过就直接换线上，不再先问**（换完在回话里说一声）。
 - **在外面的任务**：12-01 到 12-06 合入、已随 v0.9.0 发出的各批（“演示”“PDF”与“演示”的返工、表格一律由盒子画框、WASI、串口与授权条、
@@ -34,7 +34,7 @@
   Craft 共用补丁改名 12-07 合入主干（分支 `task/craft-shared-patches` 的 5 个提交统一身份重放；四个程序准备出的源码与“演示”全量构建都与改名前逐字节相同；
   `tools/release/` 照旧写旧名，四个办公程序都从改名后的树重编了再一起改，toolchain-rust.md“给新程序要做的补丁”）；报告 `docs/tasks/craft-shared-patches.report.md`
   第 4 节是 PhotoCraft、CADCraft 的钉定、补丁适用表与多出的依赖，正式做时并进 toolchain-rust.md 再删报告。三个程序的显卡摸底 12-07 03:54 交回、审过入库
-  （[craft-gpu.md](craft-gpu.md)）：都没有只能在 Chromium 里用的功能，WebGL 2 上只少一些显卡加速（各有退路），WebKit 都起不来；照第 2 节“12-06 定了的”接着正式做 PhotoCraft。**串口真设备请用户照 [serial.md](serial.md)“真设备清单”测**（ESP32-S3 已接在用户电脑上）。
+  （[craft-gpu.md](craft-gpu.md)）：都没有只能在 Chromium 里用的功能，WebGL 2 上只少一些显卡加速（各有退路），WebKit 都起不来；PhotoCraft 的正式移植 12-07 04:20 交给执行器 42（`w86-photocraft`，分支 `task/photocraft`，新包 `apps-sc3h-photo.tgz`，分两段推）。**串口真设备请用户照 [serial.md](serial.md)“真设备清单”测**（ESP32-S3 已接在用户电脑上）。
 - **授权**：工作站的 ssh 授权是按会话给的，接手的会话要请用户重新授权（经用户配的 SSH 连接器申请：给用户授权页的链接，
   批了才能用，一次一天；到期时间记在 `AGENTS.md`“项目记忆”的环境一条）；用户的 Windows 主机（发版用）每次单独授权。
   发 v0.9.0 用的那次主机授权到 12-12 03:27，主机上的临时文件发完就删了。
