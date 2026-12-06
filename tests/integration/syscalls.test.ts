@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mount, unmount } from '../../src/node/index.ts';
 import { MAX_IO_BYTES } from '../../src/shared/channel.ts';
+import { E, KError } from '../../src/shared/errno.ts';
 import { Encoder, type KValue } from '../../src/shared/codec.ts';
 import { wat } from './wasi-wat.ts';
 
@@ -762,6 +763,116 @@ describe('syscall behaviour', () => {
     t.kernel.writeFile('/tmp/words', new Uint8Array(words.buffer));
     const r = await t.exec(['/bin/sh', '-c', 'readvbig < /tmp/words'], { timeoutMs: 10000 });
     assert.equal(r.code, 15, r.stderr);
+  });
+
+  it('readv puts each byte in its place across five buffers, chunk boundaries inside them, and stops where read would', async () => {
+    // Buffers of 1, MAX - 2, 3, 7 bytes and the rest, a byte apart that must stay 0: the first chunk ends in the third
+    // buffer, the other two in the fifth. Byte i of the file is the top byte of i * 0x9E3779B1. 1 when readv of stdin (the
+    // file, through the kernel) gives all of it in place; 2 when preadv2 at -1 does after an lseek back; 4 when readv of
+    // the file the program opens itself (its lease) does; 8 when readv of an empty O_NONBLOCK pipe is EAGAIN; 16 when a
+    // pipe that holds just a chunk, its writer open, gives that chunk; 32 when one that holds 100 bytes more gives all.
+    const MAX = MAX_IO_BYTES;
+    const TOTAL = 3 * MAX + 12345;
+    const lens = [1, MAX - 2, 3, 7, TOTAL - MAX - 9];
+    const bases = lens.map((_, i) => 4096 + lens.slice(0, i).reduce((a, b) => a + b + 1, 0));
+    const END = bases[4] + lens[4] + 1;
+    const program = (start: string): Uint8Array =>
+      wat(`(module
+        (import "wali" "SYS_open" (func $open (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_pipe2" (func $pipe2 (param i32 i32) (result i64)))
+        (import "wali" "SYS_fcntl" (func $fcntl (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_write" (func $write (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_lseek" (func $lseek (param i32 i64 i32) (result i64)))
+        (import "wali" "SYS_readv" (func $readv (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_preadv2" (func $preadv2 (param i32 i32 i32 i64 i32 i32) (result i64)))
+        (import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))
+        (memory (export "memory") ${Math.ceil(END / 65536)})
+        (data (i32.const 16) "/tmp/bytes\\00")
+        ;; Each buffer holds the file's bytes from where the last one ended, those before \`upto\` (0 past it), and a 0 after.
+        (func $holds (param $upto i32) (result i32) (local $j i32) (local $k i32) (local $at i32) (local $base i32) (local $len i32)
+          (loop $buffer
+            (local.set $base (i32.load (i32.add (i32.const 256) (i32.shl (local.get $j) (i32.const 3)))))
+            (local.set $len (i32.load (i32.add (i32.const 260) (i32.shl (local.get $j) (i32.const 3)))))
+            (local.set $k (i32.const 0))
+            (loop $byte
+              (if (i32.lt_u (local.get $k) (local.get $len))
+                (then
+                  (if (i32.ne
+                        (i32.load8_u (i32.add (local.get $base) (local.get $k)))
+                        (select
+                          (i32.shr_u (i32.mul (i32.add (local.get $at) (local.get $k)) (i32.const ${0x9e3779b1 | 0})) (i32.const 24))
+                          (i32.const 0)
+                          (i32.lt_u (i32.add (local.get $at) (local.get $k)) (local.get $upto))))
+                    (then (return (i32.const 0))))
+                  (local.set $k (i32.add (local.get $k) (i32.const 1)))
+                  (br $byte))))
+            (if (i32.load8_u (i32.add (local.get $base) (local.get $len))) (then (return (i32.const 0))))
+            (local.set $at (i32.add (local.get $at) (local.get $len)))
+            (local.set $j (i32.add (local.get $j) (i32.const 1)))
+            (br_if $buffer (i32.lt_u (local.get $j) (i32.const 5))))
+          (i32.const 1))
+        (func $got (param $n i64) (param $want i32) (result i32)
+          (i32.and (i64.eq (local.get $n) (i64.extend_i32_u (local.get $want))) (call $holds (local.get $want))))
+        (func $clear (local $p i32)
+          (local.set $p (i32.const 4096))
+          (loop $next
+            (i32.store8 (local.get $p) (i32.const 0))
+            (local.set $p (i32.add (local.get $p) (i32.const 1)))
+            (br_if $next (i32.lt_u (local.get $p) (i32.const ${END})))))
+        (func (export "_start") (local $status i32)
+          ${bases.map((b, i) => `(i32.store (i32.const ${256 + 8 * i}) (i32.const ${b})) (i32.store (i32.const ${260 + 8 * i}) (i32.const ${lens[i]}))`).join('\n          ')}
+          ${start}
+          (drop (call $exit (local.get $status)))))`);
+    t.kernel.writeFile(
+      '/bin/readvhard',
+      program(`
+          (if (call $got (call $readv (i32.const 0) (i32.const 256) (i32.const 5)) (i32.const ${TOTAL}))
+            (then (local.set $status (i32.const 1))))
+          (call $clear)
+          (drop (call $lseek (i32.const 0) (i64.const 0) (i32.const ${A.SEEK_SET})))
+          (if (call $got (call $preadv2 (i32.const 0) (i32.const 256) (i32.const 5) (i64.const -1) (i32.const 0) (i32.const 0)) (i32.const ${TOTAL}))
+            (then (local.set $status (i32.or (local.get $status) (i32.const 2)))))
+          (call $clear)
+          (if (call $got (call $readv (i32.wrap_i64 (call $open (i32.const 16) (i32.const 0) (i32.const 0))) (i32.const 256) (i32.const 5)) (i32.const ${TOTAL}))
+            (then (local.set $status (i32.or (local.get $status) (i32.const 4)))))
+          (drop (call $pipe2 (i32.const 512) (i32.const ${A.O_NONBLOCK})))
+          (if (i64.eq (call $readv (i32.load (i32.const 512)) (i32.const 256) (i32.const 5)) (i64.const ${-E.AGAIN}))
+            (then (local.set $status (i32.or (local.get $status) (i32.const 8)))))
+          (drop (call $pipe2 (i32.const 520) (i32.const 0)))
+          (drop (call $fcntl (i32.load (i32.const 524)) (i32.const ${A.F_SETPIPE_SZ}) (i32.const ${1 << 20})))
+          (drop (call $write (i32.load (i32.const 524)) (i32.const 4096) (i32.const ${MAX})))
+          (if (i64.eq (call $readv (i32.load (i32.const 520)) (i32.const 256) (i32.const 5)) (i64.const ${MAX}))
+            (then (local.set $status (i32.or (local.get $status) (i32.const 16)))))
+          (drop (call $write (i32.load (i32.const 524)) (i32.const 4096) (i32.const ${MAX + 100})))
+          (if (i64.eq (call $readv (i32.load (i32.const 520)) (i32.const 256) (i32.const 5)) (i64.const ${MAX + 100}))
+            (then (local.set $status (i32.or (local.get $status) (i32.const 32)))))`),
+      0o755,
+    );
+    // The same readv of stdin, the kernel's second read of it interrupted: it gives the first chunk, in place, the rest 0.
+    t.kernel.writeFile(
+      '/bin/readvintr',
+      program(`
+          (if (call $got (call $readv (i32.const 0) (i32.const 256) (i32.const 5)) (i32.const ${MAX}))
+            (then (local.set $status (i32.const 1))))`),
+      0o755,
+    );
+    const bytes = new Uint8Array(TOTAL + 4096);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.imul(i, 0x9e3779b1) >>> 24;
+    t.kernel.writeFile('/tmp/bytes', bytes);
+    const r = await t.exec(['/bin/sh', '-c', 'readvhard < /tmp/bytes'], { timeoutMs: 10000 });
+    assert.equal(r.code, 63, r.stderr);
+    const read = t.kernel.handlers[K.read];
+    let reads = 0;
+    t.kernel.handlers[K.read] = (task, ...args) => {
+      if (task.proc.comm === 'readvintr' && ++reads === 2) throw new KError(E.INTR);
+      return read(task, ...args);
+    };
+    try {
+      const i = await t.exec(['/bin/sh', '-c', 'readvintr < /tmp/bytes'], { timeoutMs: 10000 });
+      assert.deepEqual([i.code, reads], [1, 2], i.stderr);
+    } finally {
+      t.kernel.handlers[K.read] = read;
+    }
   });
 
   it('a crashing program is reported as killed by a signal', async () => {
