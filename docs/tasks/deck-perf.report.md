@@ -22,7 +22,7 @@
 
 ### 2.1 环境与测试材料
 
-- **主测环境（模拟用户配置）**：Playwright `viewport: { width: 2560, height: 1440 }`, `deviceScaleFactor: 1.5`（浏览器全屏时输出物理像素 3840×2160），Chromium `153.0.8010.12`（主测）与 Firefox `155.0`（对照；注：Playwright 无头 Firefox 的 `devicePixelRatio` 固定为 1 且无头 `requestFullscreen()` 输出为 `1366×768`）。
+- **主测环境**：Playwright `viewport: { width: 2560, height: 1440 }`, `deviceScaleFactor: 1.5`（浏览器全屏时输出物理像素 3840×2160），Chromium `153.0.8010.12`（主测）与 Firefox `155.0`（对照；注：Playwright 无头 Firefox 的 `devicePixelRatio` 固定为 1 且无头 `requestFullscreen()` 输出为 `1366×768`）。
 - **对照环境**：`viewport: { width: 1280, height: 720 }`, `deviceScaleFactor: 1`。
 - **测试文稿**：按既有 20 页中文 `.pptx` 生成方式构造（70,334 字节，20 页含中文标题、正文要点、几何形状与演讲者备注），底包为 `w10/apps-sc3e2-deck.tgz`。
 
@@ -43,7 +43,7 @@
 
 **现象定性（死锁 vs 极慢阻塞）**：
 - **不是死锁，是极慢阻塞 + 命令环积压**：在 4K 150% 最大化窗口下，`slideshow-next-ArrowRight` 期间进程主线程 99.9%（3,548 ms）卡在 `glTexImage2D → h5_wait` 等待 GPU 命令环消费（`slideshow-next-click` 同样卡在 `glTexImage2D` 2,989 ms），但 `swaps` 仍在以 6–14 fps 缓慢推进；约 7–15 秒积压排空后输入才会被处理。因此用户按翻页或 `Escape` 时界面长期无反应，表现为“进全屏后卡住”。
-- **为何用户线上“点下一页才进全屏”**：改前 `src/display/page.ts` 将 `GESTURE_MS` 写死为 `1000 ms`，而放映按钮点击与程序首次 `xdg_toplevel.set_fullscreen` 之间穿插了主线程同步光栅化 + rayon 线程池创建 + `glTexImage2D` 纹理上传（工作站 16 核高分剖析下放映启动单段 `wasmActive` 即达 1,629 ms、CPU 1,922 ms；在用户 144 Hz 真实机器或更重幻灯片下，首次 `set_fullscreen` 到达页面即可超过 1,000 ms）。超过 `GESTURE_MS` 后 `PageScreen.want()` 不调用 `requestFullscreen()`，而是挂起到下一次页面按下（用户点“下一页”时 `gesture() → grant()`），于是页面直到点下一页才突然切入全屏，而此时输出扩大到 3840×2160，立即触发 33.2 MB 纹理反复重建与环积压卡住。
+- **关于“点下一页才进全屏”的成因推断**：工作站 20 页测试文稿上改前实测的 `press → set_fullscreen` 全都 ≤ 182.1 ms，并未在工作站上直接复现超过 1 s 错过手势窗的情况。因此“首帧耗时超过 `GESTURE_MS = 1000 ms` 导致 `PageScreen.want()` 错过即时窗口、推迟到下一次点按（点下一页）才经 `gesture() → grant()` 进全屏”属于对更重幻灯片或低配设备的合理推断（工作站 16 核高分剖析下放映启动整段 `wasmActive` 已达 1,629 ms、CPU 1,922 ms）。为同时兜住“首帧先光栅化拖慢 `set_fullscreen`”与“复杂文稿下响应仍可能超过 1 s”两种可能，修复采取双路保护：① WALI 放映首帧先推迟 `frames::prepare()` 立即刷出 `set_fullscreen`；② `PageScreen.want()` 在屏幕保有焦点（`this.focused()`）的前提下以浏览器瞬时激活 `navigator.userActivation.isActive`（上限 5 s）判定手势窗口（第二段已补上 `this.focused()` 约束）。
 
 ### 2.3 留存截图说明
 
@@ -58,9 +58,9 @@
 
 ### 3.1 带 Rust 函数名的 CPU Profile 做法
 
-1. 默认 `prepare-wasm.mjs` 会剥离自定义段（含 `name` 段）。为获取精确的 Rust 函数名，在预处理脚本流程上使用 `scripts/make-named-wasm.mjs`：先以 `prepare-wasm.mjs` 生成共享内存与信号轮询改写后的产物，再从带符号的链接产物（`deckcraft.wasm`）按函数索引表重映射并回填 `name` 自定义段（信号轮询不增删原函数体索引，仅在导入表尾部追加 2 个 `h5box.signal_*` 导入，所有定义函数索引统一 `+2`）。
+1. 默认 `prepare-wasm.mjs` 会剥离自定义段（含 `name` 段）。剖析时先用 `prepare-wasm.mjs` 生成改写产物，再从带符号的链接产物（`deckcraft.wasm`）按函数索引表重映射并回填 `name` 自定义段（信号轮询仅在导入表尾部追加 2 个 `h5box.signal_*` 导入，所有定义函数索引统一 `+2`）。
 2. 在 Chromium 4K-150%（3840×2160）下通过 CDP `Profiler.enable` / `Profiler.start` 同时采集主页面、进程主 Worker、全部子线程 Worker 的 V8 CPU Profile，并在 GPU Worker 与页面显示层同步记录每次 GL 调用、`glTexImage2D`/`glTexSubImage2D` 字节数、换帧计数、`gpuBusyMs` 与主线程 `pageCpu` / `layouts`。
-3. 使用 `rustfilt`（或 `demangle-v4.mjs`）对 Wasm `name` 段做 Rust v0/legacy 反修饰，按阶段统计各函数自用时（self）与总用时（total）。
+3. 对 Wasm `name` 段做 Rust v0/legacy 符号反修饰（如 `rustfilt`），按阶段统计各函数自用时（self）与总用时（total）。
 
 ### 3.2 各场景剖析对照（Chromium 4K-150%，改前 v4 vs 改后）
 
@@ -258,12 +258,14 @@
 
 工具链：`h5box-toolchain-rust:sc3`，16 核，全量编译 402 s；普通依赖 454 个（确认 `vello_cpu/multithreading` 已关）；`prepare-wasm.mjs`（不加 `-O`）耗时 11.19 s，峰值 RSS 947,172 KB，插信号检查 55,133 处循环（原 61,659），**0 个 `wali.SYS_fork` 导入、不过 Asyncify**（171 导入 = 169 `wali.*` + 2 `h5box.signal_*`）；`check-upstream-icons.py` 核对 18 个上游图标 0 命中、检出 `deckcraft-256.png`。
 
-| 产物 | 原始字节数 | `gzip -9` | `brotli -q 11` | 导入数 / `SYS_fork` | sha256 |
+| 产物 | 原始字节数 | `gzip -n -9` | `brotli -q 11` | 导入数 / `SYS_fork` | sha256 |
 | --- | ---: | ---: | ---: | :---: | --- |
-| 改前 `deckcraft.wasm`（`apps-sc3e2-deck`，预处理后） | 42,788,803 | 16,629,795 | 10,950,687 | 171 / 否 | `ccf9afda2cfebac4cb9757f343938654b6e7ccb696e2cb674ea050785cb9a3cd` |
-| 改后链接产物（`deckcraft.wasm`） | 56,456,124（原 58,546,668） | 18,192,345 | 11,855,718 | 169 / 否 | `4d028d4c52b86254212397d0a5da84be917d99408705a7ebc7aa90b7d9e98731` |
-| **改后预处理产物（`deckcraft.prepared.wasm`）** | **40,670,513** | **16,175,348** | **10,742,810** | 171 / 否 | `27250e7e3ee2e5fa8ad93e98b801bb9e975001860ffe611ba55c064a944dfec0` |
-| **净变化（改后 − 改前）** | **−2,118,290（−4.95%）** | **−454,447（−2.73%）** | **−207,877（−1.90%）** | 0 | — |
+| 改前 `deckcraft.wasm`（`apps-sc3e2-deck`，预处理后） | 42,788,803 | 16,629,775（注） | 10,950,687 | 171 / 否 | `ccf9afda2cfebac4cb9757f343938654b6e7ccb696e2cb674ea050785cb9a3cd` |
+| 改后链接产物（`deckcraft.wasm`） | 56,456,124（原 58,546,668） | 18,192,345（未带 `-n`） | 11,855,718 | 169 / 否 | `4d028d4c52b86254212397d0a5da84be917d99408705a7ebc7aa90b7d9e98731` |
+| **改后预处理产物（`deckcraft.prepared.wasm`）** | **40,670,513** | **16,175,348**（未带 `-n`） | **10,742,810** | 171 / 否 | `27250e7e3ee2e5fa8ad93e98b801bb9e975001860ffe611ba55c064a944dfec0` |
+| **净变化（改后 − 改前）** | **−2,118,290（−4.95%）** | **−454,427（−2.73%）** | **−207,877（−1.90%）** | 0 | — |
+
+> 注：第一轮原表误记 `16,629,795` 系对 19 字节文件名未加 `-n` 所致（`gzip -n -9` 实核为 `16,629,775`，与 `docs/toolchain-rust.md`、`docs/third-party-programs.md` 一致；第二段新包统一采用 `gzip -n -6` / `gzip -n -9`）。
 
 **缩小原因**：关闭 `vello_cpu/multithreading` 剥离了 `rayon`/`rayon-core`/`crossbeam-deque` 与多线程分发代码，净缩减远超 `vello_cpu` `opt-level=3`、SIMD128 向量化与线程池补丁带来的增量。
 
@@ -308,5 +310,117 @@
 ## 10. 红线与合规核查
 
 - 红线路径 `src/kernel/`、`src/runtime/`、`src/shared/`、`src/wasm/`、`tools/release/`、`.github/`：**0 修改**。
-- 未改动 `AGENTS.md`、`README.md`、`NOTICE`、`docs/status.md`、`w10/` 既有包及其他工作目录。
+- 第一轮未改动 `AGENTS.md`、`README.md`、`NOTICE`、`docs/status.md`、`w10/` 既有包及其他工作目录（第二段按复审要求仅向 `AGENTS.md` “项目记忆”追加 1 条 GLES 换帧背压架构变动）。
 - 全部改动、补丁、提交说明与本报告经关键词扫描，不含本地绝对路径、个人信息或无关标识。
+
+
+---
+
+## 第二段：复审整改与全量复测（`task/deck-perf-2`）
+
+- **基底与分支**：基于 `win/main`（`41b65939`）开 `task/deck-perf-2`，原样无冲突叠入 `task/deck-perf` 的 4 个提交（`ffcbbccb`、`0323f5be`、`9fec6a03`、`a125d63b`），再叠加本轮整改提交。
+- **新程序包**：`w10/apps-sc3e4-deck.tgz`（**177,018,325 字节**，sha256 `da2b8544caea79b2bdf2634f8f5403065a4d0fa2e57498c448ae160482ede0f0`，附 `.sha256`、`.files.txt`；较底包 `apps-sc3e2-deck.tgz` 仅替换 `deckcraft.wasm` 1 个文件）。
+
+### 1. 三项必改与改前/改后证据
+
+#### 必改 1：GLES 换帧背压 2 GiB 回绕与换环卡死修复（`3ce95041`）
+
+- **改动**：
+  - `tools/toolchain/gles/{h5ring.h,ring.c}`：每个命令环分配原子递增的 64 位代号 `h5_ring_id()`；`h5_wait_tail(uint64_t ring_id, uint32_t pos)` 换用无符号“已写未读”窗口判据 `tail_behind(tail, pos, next) = (uint32_t)(pos - tail) > 0 && (uint32_t)(pos - tail) <= (uint32_t)(next - tail)`，落在窗口外（含落后超 2 GiB 或超过 `next`）及环代号变更一律视为已读直接返回；每次读取 `H5_W_TAIL` 后即检查 `lost(r)`，防止 `loseRing()` 的 `0x40000000` 异或误导判断。
+  - `tools/toolchain/gles/egl.c`：表面改为记录 `uint64_t swap_ring`（取代 `pthread_t swap_thread`）；`eglMakeCurrent` 绑定或解绑表面时清除 `has_prev_swap`；文件头注释与 `docs/gui.md`（约 532 行）写明交换间隔 1 时既等页面帧回调也等 GPU Worker 读过上一帧（至多 1 帧在途），间隔 0 都不等；`AGENTS.md` “项目记忆”追加东八时间戳条目。
+- **改前复现 vs 改后验证**（`tools/toolchain/gles/ring-test.c` 编译为 `tests/programs/bin/gles-ring.wasm`，并在真实 h5box 内核中经 `tests/integration/gles-ring.test.ts` 运行）：
+  - **改前**（`ffcbbccb` 编译为 `gles-ring-before.wasm`，2.5 s 超时）：
+    - `window`：`signal=9`（2,523 ms，在 `window.behind-2gib-no-hang` 永久卡死）；
+    - `ring-change`：先报 `FAIL ring-change.makecurrent-clears: has_prev_swap=1`，再在 `wait-old-ring-no-hang` 永久卡死（`signal=9`，2,501 ms）；
+    - `multi-surface`：`signal=9`（2,502 ms，在 `multi.2gib.swap2-no-hang` 永久卡死）；
+    - `lost`：通过（32 ms）。
+  - **改后**（`tests/integration/gles-ring.test.ts` **5/5 通过**，总耗时 919 ms）：
+    - `window`：通过（89 ms，含 `0xFFFFFE00 → 0x00000100` 跨 `2^32` 窗口内等待、落后超 2 GiB、超 `next` 均不卡）；
+    - `ring-change`：通过（18 ms，线程退出后新线程获得新 `ring_id`、`eglMakeCurrent` 清 `has_prev_swap`、旧 `ring_id` 不等待）；
+    - `multi-surface`：通过（93 ms，含 interval 1 背压、interval 0 不等、单表面跳越 >2 GiB、双表面交替 40 帧）；
+    - `lost`：通过（30 ms，等待前与等待中 `mock_lose_ring` 均立即返回失败且 `EGL_CONTEXT_LOST`）；
+    - `stress-wrap`：通过（325 ms，初值设 `0xFFFE0000` 跑 200 次双表面交替换帧跨过 `2^32` 回绕点，再设 `0x7FFE0000` 跑 100 次跨过 `2^31` 边界，0 协议错）。
+  - 关联单测 `tests/unit/{wasm,gpu,regress}.test.ts` 113/113 通过。
+
+#### 必改 2：手势窗口补屏幕焦点校验（`bfbc2540`）
+
+- **改动**：`src/display/page.ts` 的 `want()` 照 `copy()` 加上 `this.focused() && withinGesture(...)`；同步改写 `docs/display.md`（约 771–776 行），明确焦点移到页面别处（如嵌入方输入框打字/点按续上整页瞬时激活）后不再当场放行全屏或指针锁，留待下次按下屏幕。
+- **改前复现 vs 改后验证**（`tests/unit/display-page.test.ts` 新增 `attachScreen` 焦点移出用例）：
+  - **改前**（`0323f5be:src/display/page.ts`）：`display-page.test.ts` 退出码 1（22 通过、**1 失败**：`refuses immediate fullscreen once focus moved elsewhere on the page after a screen press, and grants on the next screen press`）；
+  - **改后**：`display-page.test.ts` + `wall-clock.test.ts` **25/25 通过**（0 失败）。
+
+#### 必改 3：文档同步更新
+
+- `docs/toolchain-rust.md`（DeckCraft 节）：补齐 `deckcraft-perf.patch` 与 `deckcraft-craft-host-pool.patch`（7 份工作区 + 10 份 vendor + 1 份翻译）、`+simd128` 浏览器最低版本（Chrome 91、Firefox 89、Safari 16.4）、`CRAFT_SKIP_BROWSER_CFG` 4 个文件、`opt-level=3` ABBA 实测与原因、常驻线程池及 4 Worker 内存代价、新体积/构建时间（414 s）/普通依赖数（454）/信号检查循环数（55,132）与新实测表（线程数更新为 起始 2 / 20 页编辑与放映 Chromium 5、Firefox 6）。
+- `docs/browser-capabilities.md`（约 30、276 行）：SIMD128 同步补上 DeckCraft 及浏览器最低版本。
+- `docs/third-party-programs.md`（约 955、969 行及新增 `apps-sc3e4-deck.tgz` 一节）：核对并写明 7 份工作区补丁 + 10 份 vendor 补丁 + 1 份翻译补丁，新增 `apps-sc3e4-deck.tgz` 字节、sha256、仅替换 `deckcraft.wasm` 的前后对照及默认包说明。
+
+### 2. 六项复审建议的整改与实测证据
+
+1. **放映 E2E 补齐用户路径（`6adff48c`，`tests/e2e/steps/99-display-deckcraft.mjs`）**：
+   - 新增动态定位标题栏橙色“放映”主按钮点击启动、空格（0→1）/方向键（1→2）/点击（2→3）三类翻页像素与页码校验、`F5` 启动；断言按钮/F5 按下到 `requestFullscreen` 均 **< 1,000 ms**；`Escape` 退出连同原始 `x`、`y`、`width`、`height`、`state` 一并核对。
+   - **改前实测（Chromium，`win/main` `screen.js` + `apps-sc3e2-deck`）**：**失败**（8/1/33，放映步败于 `DeckCraft slideshow swaps settle to 0 while idle: false`）。
+   - **改后实测（`task/deck-perf-2` + `apps-sc3e4-deck`）**：**Chromium 9/0/33 通过**（放映步 11,857 ms）、**Firefox 9/0/33 通过**（放映步 11,950 ms）、WebKit 4/0/33（仅记录，按设计走无 Worker WebGL 2 分支）。
+   - 注：发现上游 SlideCraft 行为——放映 `Canvas` 保留 `canvasView` 作用域，点击画布获得焦点后 `MomentaryCommands::Hand` 会拦截 `Space`；点击画布前按 `Space`、或用方向键/点击翻页均正常，已记入 `docs/toolchain-rust.md`。
+2. **缩略图松手刷新（`49671dcc`，`deckcraft-perf.patch`）**：
+   - 在 `crates/ui-egui/src/app.rs` `AppShell::show` 后检测 `!self.session.tool.dragging()` 且 `thumbs_drag_doc.take()` 取出过冻结快照且 `!Arc::ptr_eq(&saved, &s.doc)` 时补一次 `ctx.request_repaint()`。
+   - **零后续输入实测**（拖动蓝色矩形后松手，不再发任何鼠标/键盘/ctl 事件，等 1.5 s）：
+     - Chromium：缩略图区域变更 **5,325 px**（蓝色像素位移 **5,037 px**），松手后 5 次换帧即静止（`idleDelta1200ms = 0`）；
+     - Firefox：缩略图区域变更 **5,325 px**（蓝色像素位移 **5,052 px**），松手后 5 次换帧即静止（`idleDelta1200ms = 0`）。
+3. **`craft-host` 常驻线程池建线程失败丢弃与内存代价（`49671dcc`，`deckcraft-craft-host-pool.patch`）**：
+   - 改为仅在 `state.idle > state.queue.len()` 时入队；否则直接把 `job` 移入 `Builder::spawn` 闭包，建线程失败立即同步 drop `job`（释放 `LaneGuard`）并回退 `state.threads`，避免 `JobQueue::finish(5s)` 干等；新增 `WorkerGuard` 防 panic 泄漏计数与 2 个单测（`craft-host` 宿主单测 **16/16 通过**，含 `failed_spawn_drops_job_immediately_and_does_not_stall_finish` 与 `idle_worker_is_reused_across_jobs`）。
+   - **4 常驻 Worker 内存实测**（20 页 68,953 B `.pptx`，`sc3e4` 对比 `sc3e2`）：
+     - Chromium：`sc3e4` 起始页（2 线程）线性内存 44.18 MiB / 渲染进程 PSS 369.3 MiB → 20 页编辑（5 线程，+3 常驻 Worker，12 Web Workers）线性内存 **55.19 MiB** / 渲染进程 PSS **471.1 MiB**（切页后 482.3 MiB，边际约 25–30 MiB PSS/Worker，4 常驻 Worker 约 100–120 MiB）；对比改前 `sc3e2`（2 活跃线程但因 rayon 残留 26–27 Web Workers）线性内存 69.85 MiB / PSS 596.5 MiB（切页后 652.1 MiB），整体反降 **−14.7 MiB 线性内存、−125 到 −170 MiB 宿主 PSS**。
+     - Firefox：`sc3e4` 20 页编辑（6 线程，13 Web Workers）线性内存 **58.03 MiB** / 内容进程总 PSS **585.3 MiB**，对比 `sc3e2` 86.36 MiB / 675.5 MiB，降 **−28.3 MiB 线性内存、−90.2 MiB 宿主 PSS**。
+4. **`retain_source` 去 `cfg!(test)` 旁路与过渡帧对齐（`49671dcc`，`deckcraft-perf.patch`）**：
+   - `crates/ui-egui/src/show/frames.rs` 改为 `let retain_source = show.presenter;`，`prepare_transition` 亦按 `retain_source` 选择 `put_frame` / `put_picture`；更新 `the_prefetched_frame_is_the_frame_shown_on_entry` 显式设 `show.presenter = true` 并新增 `non_presenter_show_skips_cpu_source_retention_and_respects_retain_source_on_transitions` 覆盖非演讲者预取/过渡与演讲者过渡两路；宿主 `cargo test -p deckcraft-ui-egui --lib show::tests` **45/45 通过**。
+5. **`opt-level=3` 单独 ABBA 对照量数（Chromium 4K-150%，保留该项）**：
+   - 对比 `opt3`（`vello_cpu`/`vello_common`/`fearless_simd` 设 `opt-level=3`）与 `noopt3`（全量 `opt-level=z`），按 `opt3-r1 / noopt3-r1 / noopt3-r2 / opt3-r2` 交替跑两轮：
+     - **体积差**：raw `40,582,107 → 40,670,936`（+88,829 B / +0.22%），`gzip -n -9` `16,156,635 → 16,173,930`（+17,295 B / +0.11%），`brotli -q 11` `10,735,240 → 10,742,665`（+7,425 B / +0.07%）。
+     - **CPU 收益（两轮区间均不重叠）**：普通窗拖动 `workerMsPerFrame` `17.45 → 15.00 ms`（`[18.5, 16.4]` vs `[15.5, 14.5]`，**−14.0%**）；最大化 4K 拖动 `25.40 → 23.70 ms`（`[26.1, 24.7]` vs `[23.9, 23.5]`，**−6.7%**）；最大化 4K 切页 `17.95 → 16.90 ms`（`[18.4, 17.5]` vs `[17.3, 16.5]`，**−5.8%**）；4K 放映 F5 4 s CPU `168.8 → 155.2 ms`（`[164.8, 172.8]` vs `[150.9, 159.5]`，**−8.1%**）；4K 放映工具栏 4 s CPU `204.2 → 167.2 ms`（**−18.1%**）。
+     - **原因与决策**：fat LTO 下 `opt-level=z` 会给函数贴 `minsize`/`optsize` 属性抑制循环展开与 SIMD 向量化；三个光栅化 crate 保留 `opt-level=3` 以 +7.3 KiB brotli 换 6%–18% 4K 渲染 CPU 降幅，明确划算，予以保留并写入 `docs/toolchain-rust.md`。
+6. **报告与 `AGENTS.md` 清理**：
+   - 删去非仓库脚本名与用户机器/个人信息描述，统一 `gzip -n -9`（改前 `16,629,775`），写明改前“超 1 s 错过手势”属推断及双路兜底机制。
+
+### 3. 体积与程序包三版对照（`sc3e2` / `sc3e3` / `sc3e4`）
+
+| 产物 | 原始字节数 | `gzip -n -6` | `gzip -n -9` | `brotli -q 11` | `code` 段 | `data` 段 | 循环数 / 导入 / `SYS_fork` | sha256 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | --- |
+| `apps-sc3e2-deck`（改前） | 42,788,803 | 16,685,264 | 16,629,775 | 10,950,687 | 35,228,002 | 7,383,239 | 61,659 / 171 / 否 | `ccf9afda…` |
+| `apps-sc3e3-deck`（一轮） | 40,670,513 | — | 16,175,348（未带 `-n`） | 10,742,810 | — | — | 55,133 / 171 / 否 | `27250e7e…` |
+| **`apps-sc3e4-deck`（本轮最终）** | **40,670,936** | **16,228,355** | **16,173,930** | **10,742,665** | **33,115,824** | **7,378,039** | **55,132 / 171 / 否** | `361231f3be3fee6a4cb0685f52721cd01e8c2abc0972e674673cd8ade4537de1` |
+| `sc3e4` 相对 `sc3e2` 变化 | −2,117,867（−4.95%） | −456,909（−2.74%） | −455,845（−2.74%） | −208,022（−1.90%） | −2,112,178 | −5,200 | −6,527 循环 | — |
+
+- 新包 `w10/apps-sc3e4-deck.tgz`：**177,018,325 字节**，sha256 `da2b8544caea79b2bdf2634f8f5403065a4d0fa2e57498c448ae160482ede0f0`；逐字节复现底包 `apps-sc3e2-deck.tgz` 后仅替换 `deckcraft.wasm`，连打两次逐字节一致，145 个文件中仅 `deckcraft.wasm` 变更。
+
+### 4. `display-bench`（`page` + `gl`）与编辑/放映关键数复测
+
+#### 4.1 `tests/e2e/display-bench.mjs --only "^(page|gl)$"`（`win/main` + 原 `gles2-demo` vs `task/deck-perf-2` + 新 `gles2-demo`）
+
+| 浏览器 | 版本 | `page` 120 帧（fps / 耗时） | `attach` / 首帧 | `gles2` 200k put / e2e | `interval 0` 中位 | `interval 1` 中位 / p95 | `key-to-frame`（页 / 程序） | `sdl3-gl-demo` 中位 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chromium（r1/r2） | 改前 | 59 / 60 fps（2018 / 2002 ms） | 12 / 22 ms | 47.0 / 51.2 ns（e2e 48.9 / 54.3） | 0.02 / 0.02 ms | 16.67 / 16.66 ms（p95 16.93 / 16.86） | 66 / 16.68, 16.61 ms | 16.68 / 16.67 ms |
+| Chromium（r1/r2） | **改后** | **60 / 60 fps（1991 / 1988 ms）** | 12–13 / 21–25 ms | **45.2 / 45.6 ns**（e2e 48.1 / 48.7） | **0.02 / 0.02 ms** | **16.67 / 16.66 ms**（p95 16.86 / 16.88） | 66 / 16.68, 16.75 ms | **16.66 / 16.65 ms** |
+| Firefox（r1） | 改前 | 51 fps（2358 ms） | 25 / 44 ms | 123.6 ns（e2e 132.1） | 0.18 ms | 16.94 ms（p95 17.32） | 54 / 16.40 ms | 16.90 ms |
+| Firefox（r1） | **改后** | **60 fps（2012 ms）** | **23 / 41 ms** | **67.8 ns**（e2e 74.8） | **0.14 ms** | **16.92 ms**（p95 17.28） | **48** / 16.86 ms | **16.88 ms** |
+
+结论：`page` 与 `gl` 热路径零回退，`interval 0` 维持 0.02 / 0.14 ms（不等待），`interval 1` 稳守 16.66–16.92 ms。
+
+#### 4.2 `apps-sc3e4-deck` 编辑与放映关键数（4K-150% 与 720p-100%，Chromium / Firefox）
+
+| 场景（`apps-sc3e4-deck`） | 编辑中位延迟（悬停 / 滚动 / 切页 / 打字 / 拖动，ms） | 编辑静止 1 s 换帧 | 工具栏放映（`setFs` / `reqFs` / 4 s CPU / 内存 / 线程） | F5 放映（`setFs` / `reqFs` / 4 s CPU / 翻页首帧 click,→,Space） | `Escape` 退出 |
+| --- | --- | ---: | --- | --- | --- |
+| Chromium 4K-150% 最大化（3840×2055） | 10.9 / 11.2 / 11.3 / 12.7 / 11.4 | 0 | 164.4 / 164.8 ms / 171.0 ms / 117 MB / 5 | 106.2 / 106.2 ms / 145.5 ms / 3.3, 3.7, 2.9 ms | 立即退全屏还原 `normal@2160×1350`（5 换帧） |
+| Chromium 720p-100% 最大化（1280×650） | 10.4 / 10.7 / 9.7 / 11.1 / 10.4 | 0 | 77.6 / 78.0 ms / 123.0 ms / 57 MB / 5 | 32.0 / 32.0 ms / 71.0 ms / 5.1, 3.9, 3.6 ms | 立即退全屏还原 `maximized@1280×570`（6 换帧） |
+| Firefox 4K-150% 最大化（2560×1370） | 15.0 / 15.5 / 14.7 / 17.8 / 15.4 | 0 | 87.8 / 88.0 ms / 143.0 ms / 80 MB / 6 | 37.0 / 37.1 ms / 81.5 ms / 13.7, 5.1, 4.7 ms | 立即退全屏还原 `normal@1017×560`（6 换帧） |
+| Firefox 720p-100% 最大化（1280×650） | 14.9 / 14.8 / 13.6 / 16.9 / 15.2 | 0 | 92.0 / 92.2 ms / 143.6 ms / 63 MB / 6 | 48.0 / 48.0 ms / 71.5 ms / 7.6, 5.1, 4.6 ms | 立即退全屏还原 `maximized@1280×570`（5–6 换帧） |
+
+全项与第一轮 `apps-sc3e3-deck` 持平或更稳，两浏览器静止 10 秒均为 0 换帧、0 ms CPU。
+
+### 5. 第二轮回归结果
+
+（待本轮 `regress.sh --since win/main` 配合 `apps-sc3e4-deck.tgz` 跑完后补录结果目录与各道数据。）
+
+### 6. 后续
+
+- **既有 GL 程序重编**：本次 GLES 换帧背压修复（`tools/toolchain/gles/{h5ring.h,ring.c,egl.c}`）仅随本轮重编进入 `deckcraft.wasm`（与验证用的 `gles2-demo.wasm`、`gles-ring.wasm`）。既有的“文档”（WordCraft）、“表格”（GridCraft）、“PDF”（PdfCraft）以及程序包里其他静态链接 `libEGL.a` 的 GL 程序（`sdl3-gl-demo`、`es2gears`、`egui-glow-demo`、`raylib-demo` 等）需在各自后续重编发包时才会带上该背压修复；本轮按任务范围不重编它们。

@@ -27,7 +27,7 @@
 | I 声音 | 做：先播放 | AudioWorklet 收共享内存三家实测都行；SDL3、FFmpeg 的 OSS 后端认 Linux 的头文件（我们 sysroot 里有没有未核实） | AudioWorklet C66 F76 S14.1 | 要手势；隐藏的 frame 起不了声 | 内核 `/dev/dsp`、页面 Worklet；SDL3、FFmpeg 重编 | 3–5 KB（推断） |
 | J 小件 | 常亮已做（随显示）；通知观望；画中画不做 | 常亮走 Wayland 的 idle-inhibit，SDL3 默认就用（核实） | Wake Lock C84 F126 S16.4 | frame：`screen-wake-lock` | 合成器一个协议，页面 `display/wake.ts` | 按需的 `display.js` +1.0 KB、`screen.js` +1.2 KB（gzip 0.3、0.4） |
 | K 外设 | 串口已做：`/dev/ttyUSB<n>`（[serial.md](serial.md)）；摄像头不做 | 串口 C89、F151 有，S 没有；真设备待测 | 串口 C89 F151 | frame：`allow: ['serial']`；F 要装站点权限附加组件 | 驱动 `serial/`（按需的 `serial.js`），内核入口 `kernel/serial.ts`，页面 `api/serial.ts`、`serial/page.ts` | 常驻 +1.8 KB（gzip 0.7）；按需的 `serial.js` 15.4 KB、`serial.page.js` 2.5 KB |
-| L Wasm 选项 | SIMD 已在用；extended-const 可试；tail-call、exnref 不开 | Binaryen 132 的 Asyncify 遇 `return_call` 直接报错、遇 `try_table` 崩溃（实测） | 四项三家都有 | 无 | 工具链 | 0 |
+| L Wasm 选项 | SIMD 已在用（FFmpeg、DeckCraft）；extended-const 可试；tail-call、exnref 不开 | Binaryen 132 的 Asyncify 遇 `return_call` 直接报错、遇 `try_table` 崩溃（实测）；SIMD128 需 Chrome 91、Firefox 89、Safari 16.4 | 四项三家都有 | 无 | 工具链 | 0 |
 | M1 主题偏好 | 观望 | 盒里没有 D-Bus，没有不改程序就能用的 Linux 接口 | 三家 | 无 | — | — |
 | M2 媒体键 | 观望（随 I） | 要先有声音 | C73 F82 S15 | 无 | — | — |
 | M3 Web MIDI | 不做 | S 没有、F 要附加组件；Linux 程序多走 ALSA 序列器，不读 `/dev/midi`（推断） | C43 F108 | `midi` | — | — |
@@ -273,7 +273,7 @@ frame 一栏没测成，原因没查。
   `return_call` 遇上 `Fatal() << "tail calls not yet supported in asyncify"`（`Asyncify.cpp:636`）。外部报告说 tail-call 有专门处理、
   可实测后开，不对：我们的程序都过 Asyncify，开 `-mtail-call` 就过不了 prepare-wasm。旧的 `try`/`catch`、extended-const 的全局初值、
   SIMD 局部变量都能过 Asyncify；`src/wasm/module.ts` 的常量表达式也认 extended-const 的加减乘。
-- 结论：`-msimd128` FFmpeg 已默认开（toolchain.md），别的包要开先量；extended-const 只省 PIC 库的几条重定位，量了再说；tail-call、exnref
+- 结论：`-msimd128` FFmpeg（[toolchain.md](toolchain.md)）与 DeckCraft（`-C target-feature=+simd128`，[toolchain-rust.md](toolchain-rust.md#deckcraft)，需 Chrome 91、Firefox 89、Safari 16.4）已默认开，别的包要开先量；extended-const 只省 PIC 库的几条重定位，量了再说；tail-call、exnref
   在 Asyncify 被换掉之前都不开。
 
 ## M. 开放题
