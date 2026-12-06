@@ -6,7 +6,7 @@
 
 | 问题 | 结论 |
 | --- | --- |
-| **能不能进盒** | **能，可行性高。** 依赖树比 WordCraft 更干净（无 `fontconfig` / FreeType / Expat / `harfbuzz-subset` / `fontique` / `cap-primitives` / `craft-proof` / `craft-font-store`），与 WordCraft 共享 681 个外部 crate 名称；全部 6 条 WordCraft 的 `craft-libs` vendor 补丁（含 `wordcraft-craft-dialogs.patch`）和基础 WALI 补丁在 GridCraft `296a4bf9` 的 vendored 源码上均已 `--fuzz=0` 实装通过，且离线 `wasm32-wali-linux-musl` `cargo check` 零错误通过。 |
+| **能不能进盒** | **能，可行性高。** 依赖树比 WordCraft 更干净（无 `fontconfig` / FreeType / Expat / `harfbuzz-subset` / `fontique` / `cap-primitives` / `craft-proof` / `craft-font-store`），与 WordCraft 共享 681 个外部 crate 名称；全部 6 条 WordCraft 的 `craft-libs` vendor 补丁（含 `craft-dialogs-no-zenity-probe.patch`）和基础 WALI 补丁在 GridCraft `296a4bf9` 的 vendored 源码上均已 `--fuzz=0` 实装通过，且离线 `wasm32-wali-linux-musl` `cargo check` 零错误通过。 |
 | **要改多少** | **第一段已定稿**：`build-craft.sh` 做了 **3 处**小泛化（可选 `craft-i18n.rev`、可选 `CRAFT_FONTCONFIG=0`、以及支持取依赖前补丁的 `CRAFT_PREFETCH_PATCHES`，WordCraft 行为逐字节不变）；新写 **1 条取依赖前补丁 + 5 条工作区补丁**（接入 `craft-dialogs[ui]`、渲染器改 Glow + 退出钩子、停用 Landlock/seccomp 沙箱、去 `rfd`/`craft-update`/`zbus`/`xdg-open`/打印子进程、对齐盒内字体路径并去 `fc-match`、接入 `craft-dialogs` 内置文件选择框）。 |
 | **两条路选哪条** | **选定路线一：原生 WALI/Wayland 桌面版 + `gridcraft-cli`。** **路线二已不可行**：应用包这一层（含 `app-packages.md`）已随文件管理改由外壳自己做而删掉。原记：路线二（官方网页版 `.h5app` 应用包）当前受制于 `app-packages.md` 第 2、3、5 步未做（agent 既截不到画面也操作不了、更读写不了盒内文件），且官方网页版不带中文字体、无 CLI、且单个 `.wasm` 已超应用包推荐的 16 MiB 单文件上限；路线一与 WordCraft 共用整套 Wayland/GLES/sc1 工具链，落地即可被 agent 桌面工具看见、操作，并带 `gridcraft-cli` 供测试与脚本核对 `.xlsx`。 |
 | **主要风险与最新进展** | **都已在工作站实编确认（11-28，见 6.5）**：sc1 上两个程序都不导入 `wali.SYS_fork`、不过 Asyncify；预处理后桌面版 25.1 MB、CLI 10.1 MB（比 6.3 的估计小一半）；Glow 在两种浏览器的 WebGL 2 上画得对，首帧 0.76–0.97 s；多窗口与内置选择框在盒里可用。 |
@@ -131,11 +131,11 @@ at your option.
 | `dirs-sys-0.5-no-option-ext.patch` | `dirs-sys-0.5.0` | **通过** |
 | `libc-0.2-wali-cmsg.patch` | `libc-0.2.190` | **通过** |
 | `ring-wali.patch` | `ring-0.17.14` | **通过**（停用 `craft-update` 后 `ring` 甚至不再进入 WALI 依赖图） |
-| `wordcraft-craft-ui-shell.patch` | `craft-ui-shell-0.1.0` | **通过（偏移 0）** |
-| `wordcraft-craft-print.patch` | `craft-print-0.1.0` | **通过（偏移 0）** |
-| `wordcraft-craft-ui-contract.patch` | `craft-ui-contract-0.1.0` | **通过（偏移 0）** |
-| `wordcraft-craft-dialog-focus.patch` | `craft-ui-contract-0.1.0` | **通过（偏移 +76 行，fuzz 0）** |
-| `wordcraft-craft-window.patch` | `craft-window-0.1.0` | **通过（偏移 0）** |
+| `craft-ui-shell-no-wgpu-x11.patch` | `craft-ui-shell-0.1.0` | **通过（偏移 0）** |
+| `craft-print-no-spool.patch` | `craft-print-0.1.0` | **通过（偏移 0）** |
+| `craft-ui-contract-no-fc-match.patch` | `craft-ui-contract-0.1.0` | **通过（偏移 0）** |
+| `craft-ui-contract-dialog-focus.patch` | `craft-ui-contract-0.1.0` | **通过（偏移 +76 行，fuzz 0）** |
+| `craft-window-no-gsettings.patch` | `craft-window-0.1.0` | **通过（偏移 0）** |
 
 ### 1.4 GridCraft 独有的 16 个外部 crate 逐个 WALI 风险排查
 
@@ -171,12 +171,12 @@ at your option.
 | 宿主交互 | GridCraft 现状 | 在 h5box 里的处理方式 |
 | --- | --- | --- |
 | **渲染与窗口系统** | `apps/gridcraft/Cargo.toml` 启用 `eframe` 的 `wgpu`、`accesskit`、`wayland`、`x11`、`clipboard`，Linux 另启用 `winit` 的 `x11` + `wayland-csd-adwaita-notitle`；`apps/gridcraft/src/main.rs` 仅在 Windows/macOS 碰 `eframe::wgpu`。 | 照 WordCraft：WALI 上 `eframe` 改为 `glow` + `wayland`（去掉 `wgpu`、`accesskit`、`x11`），去掉 `winit` 的 `x11` 与 `wayland-csd-adwaita-notitle`；`main.rs` 补 Glow 版 `on_exit(&mut self, _gl: Option<&eframe::glow::Context>)`。 |
-| **文件对话框（第一段已定案）** | 与 WordCraft 不同，上游 GridCraft 没有接入 `craft-dialogs`，直接调 `rfd::FileDialog` 与 `rfd::MessageDialog`。 | **选定方案 A（接入 `craft-dialogs[ui]`）**：经 `gridcraft-craft-dialogs-dep.patch`（取依赖前补丁）从已钉住的 `craft-libs@8fa4db64` 启用 `craft-dialogs[ui]`，锁文件仅增 `craft-browse` 与 `craft-dialogs` 两个同许可 crate（0 个新增 crates.io 依赖），且 `wordcraft-craft-dialogs.patch` 以 `--fuzz=0` 直接命中（仅 `src/service.rs` 偏移 +113）；`gridcraft-file-chooser.patch` 将打开、另存为、导出、保存副本与插入图片全部接入 `FileService`/`FilePanels`（WALI 始终启用，原生经 `GRIDCRAFT_FILE_DIALOG=builtin` 选用）。 |
+| **文件对话框（第一段已定案）** | 与 WordCraft 不同，上游 GridCraft 没有接入 `craft-dialogs`，直接调 `rfd::FileDialog` 与 `rfd::MessageDialog`。 | **选定方案 A（接入 `craft-dialogs[ui]`）**：经 `gridcraft-craft-dialogs-dep.patch`（取依赖前补丁）从已钉住的 `craft-libs@8fa4db64` 启用 `craft-dialogs[ui]`，锁文件仅增 `craft-browse` 与 `craft-dialogs` 两个同许可 crate（0 个新增 crates.io 依赖），且 `craft-dialogs-no-zenity-probe.patch` 以 `--fuzz=0` 直接命中（仅 `src/service.rs` 偏移 +113）；`gridcraft-file-chooser.patch` 将打开、另存为、导出、保存副本与插入图片全部接入 `FileService`/`FilePanels`（WALI 始终启用，原生经 `GRIDCRAFT_FILE_DIALOG=builtin` 选用）。 |
 | **剪贴板** | `apps/gridcraft/src/main.rs` 直接用 `arboard 3.7.0`（Linux 启用 `image-data` + `wayland-data-control`，依赖 `wl-clipboard-rs 0.9.4` + 纯 Rust `x11rb`）读写 HTML、纯文本与 PNG 图片。`WAYLAND_DISPLAY` 存在时优先走 Wayland data-control，不碰 X11。 | **可直接复用，零剪贴板补丁！** h5box 合成器已实现 `ext_data_control_manager_v1`（`docs/display.md`），且已在无头 `sway` 下实测 `arboard` 经 Wayland data-control 双向读写中文纯文本与 HTML。文本框内纯文本也走 `egui-winit` 的 `smithay-clipboard`。 |
-| **打印** | `apps/gridcraft/src/print.rs` 在后台线程调 `craft_print::printers()` / `submit()`（经 `lpstat`/`lpoptions`/`lp` 子进程）；UI 层 `crates/ui-egui/src/printing.rs` 复用 `craft-print::ui`。 | `main.rs` 在 WALI 上将 `printers: None, print_native: None`（去掉 `apps/gridcraft` 对 `craft-print` 的直接调用），同时对 vendor 中的 `craft-print-0.1.0` 复用 `wordcraft-craft-print.patch`，避免 `lpstat`/`lp` 子进程。PDF 导出（`file.exportPdf`）仍完全可用。 |
+| **打印** | `apps/gridcraft/src/print.rs` 在后台线程调 `craft_print::printers()` / `submit()`（经 `lpstat`/`lpoptions`/`lp` 子进程）；UI 层 `crates/ui-egui/src/printing.rs` 复用 `craft-print::ui`。 | `main.rs` 在 WALI 上将 `printers: None, print_native: None`（去掉 `apps/gridcraft` 对 `craft-print` 的直接调用），同时对 vendor 中的 `craft-print-0.1.0` 复用 `craft-print-no-spool.patch`，避免 `lpstat`/`lp` 子进程。PDF 导出（`file.exportPdf`）仍完全可用。 |
 | **字体（比 WordCraft 简单很多）** | **100% 纯 Rust**：`crates/ui-egui/src/fonts.rs` 在后台线程 `font-scan` 用 `std::fs::read_dir` + `skrifa` 递归扫描 `/usr/share/fonts`（自动发现盒内 `/usr/share/fonts/office/` 和 `/usr/share/fonts/noto-sans-sc/` 中的已装字体供单元格按名选用）；UI 与回退字体由 `theme/font_setup.rs`、`theme/font_fallback.rs` 按硬编码 Linux 路径表加载；仅 `font_fallback.rs:81` 为阿拉伯语调用一次 `Command::new("fc-match")`。**完全不依赖 `fontique` / `fontconfig` / FreeType / Expat / `harfbuzz-subset`。** `CRAFT_FONTS_DIR` 在未设 `CRAFT_FONTS_REQUIRED` 时可选。 | 两处小改动：① 在 `font_fallback.rs` 停用 WALI 上的 `fontconfig_arabic()`（去掉 `fc-match` 子进程），并在 `cjk_han_simplified()` 开头加入 h5box 简中字体层路径 `/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf`；② 在 `font_setup.rs` 的 Linux 候选目录加入 `/usr/share/fonts/office`（`carlito/`、`caladea/`、`liberation-*/`）命中盒内 `fonts-office` 层。**零内嵌中文字体字节、零 C 字体库。** |
 | **翻译（含简体中文）** | 19 种语言直接编在 `crates/ui-egui/src/i18n/` 中（含简体中文 `zh.rs`，645 条译文），启动时读 `sys-locale`（POSIX `LC_ALL`/`LANG`），支持菜单与命令 `app.language.set {"language":"zh"}` 切换。**没有外部 `craft-i18n.rev` 仓库。** | 直接可用（`LANG=zh_CN.UTF-8` 即自动切简中）。**第一段实测发现**：设置 `GRIDCRAFT_NO_PREFS=1` 会让 `load_prefs()` 提前返回、跳过 `Language::system()` 导致界面退回英文，因此盒内与测试启动中文界面时不设 `GRIDCRAFT_NO_PREFS`。`build-craft.sh` 已将 `craft-i18n.rev` 改为可选。 |
-| **桌面服务与后台线程** | ① `main.rs:250` `open_with_system` 调 `Command::new("xdg-open")`；② `crates/ui-egui/src/desktop_theme.rs` 用 `zbus 5.19.0` 起常驻线程 `gridcraft-desktop-theme` 每 4 秒轮询 D-Bus 浅/深色；③ `craft-update` 起后台线程做 HTTPS 更新检查与自更新（拉入 `ureq`/`rustls`/`ring`）；④ `craft-window` 调 `gsettings` 查按钮布局；⑤ `craft-ui-contract` 调 `fc-match`；⑥ `crates/sandbox` 用 Landlock + seccomp + `Command::new` 做 Python 单元格沙箱；⑦ `backstage.rs:499` 短线程 `gridcraft-recent-files` 查最近文件是否存在；⑧ `control_server.rs` 仅在传 `--control <port>` 时起线程监听 `127.0.0.1`。 | ① `open_url: None`；② WALI 上停用 `desktop_theme` 并从 `ui-egui/Cargo.toml` 去掉 `zbus`；③ WALI 上停用 `craft-update`（同时把 `ureq`/`rustls`/`ring` 整条依赖链剥出 WALI 产物）；④⑤ 直接复用 `wordcraft-craft-window.patch` 与 `wordcraft-craft-ui-contract.patch`；⑥ WALI 上将 `crates/sandbox` 切为 `unsupported`（连同 `landlock`/`seccompiler`/`libc`/`nix` 剥离）；⑦⑧ 纯标准库文件系统/回环 TCP，WALI 原生支持。 |
+| **桌面服务与后台线程** | ① `main.rs:250` `open_with_system` 调 `Command::new("xdg-open")`；② `crates/ui-egui/src/desktop_theme.rs` 用 `zbus 5.19.0` 起常驻线程 `gridcraft-desktop-theme` 每 4 秒轮询 D-Bus 浅/深色；③ `craft-update` 起后台线程做 HTTPS 更新检查与自更新（拉入 `ureq`/`rustls`/`ring`）；④ `craft-window` 调 `gsettings` 查按钮布局；⑤ `craft-ui-contract` 调 `fc-match`；⑥ `crates/sandbox` 用 Landlock + seccomp + `Command::new` 做 Python 单元格沙箱；⑦ `backstage.rs:499` 短线程 `gridcraft-recent-files` 查最近文件是否存在；⑧ `control_server.rs` 仅在传 `--control <port>` 时起线程监听 `127.0.0.1`。 | ① `open_url: None`；② WALI 上停用 `desktop_theme` 并从 `ui-egui/Cargo.toml` 去掉 `zbus`；③ WALI 上停用 `craft-update`（同时把 `ureq`/`rustls`/`ring` 整条依赖链剥出 WALI 产物）；④⑤ 直接复用 `craft-window-no-gsettings.patch` 与 `craft-ui-contract-no-fc-match.patch`；⑥ WALI 上将 `crates/sandbox` 切为 `unsupported`（连同 `landlock`/`seccompiler`/`libc`/`nix` 剥离）；⑦⑧ 纯标准库文件系统/回环 TCP，WALI 原生支持。 |
 | **自动保存与空闲重绘** | AutoSave 默认关闭（`ui.autosave = false`），开启后在工作簿有 `.xlsx` 路径且非编辑态时距上次 2 秒空闲保存（`request_repaint_after(2s)` 仅在开启且脏时触发）。**静止时无闪烁光标重绘循环**（不像 WordCraft 需要 `wordcraft-idle.patch`）：全仓 `request_repaint_after` 仅在剪贴板蚁行线选区（60 ms）、2.5 s 提示条（200 ms）、按住表单微调按钮（30 ms）或截图捕获（16 ms）期间触发。 | 不需要 `wordcraft-idle.patch` 类补丁（空闲 CPU 已在 §4 原生实测复核，并需在工作站盒内复验）。配置写 `$XDG_CONFIG_HOME/gridcraft/{ui.json,prefs.json}`。 |
 | **多窗口与标题栏装饰** | `DocWindows`（`viewports.rs`）支持多工作簿独立窗口（首个在 `ViewportId::ROOT`，额外窗口经 `ctx.show_viewport_immediate` 开子原生窗口）。Linux 默认 `with_decorations(false)` 由 GridCraft 自绘标题栏与最小化/最大化/关闭按钮；设 `GRIDCRAFT_SYSTEM_TITLEBAR=1` 可退回系统标题栏。 | 单工作簿只走 ROOT 窗口，h5box 服务端画框：起初把 `GRIDCRAFT_SYSTEM_TITLEBAR=1` 写在 `gridcraft.desktop` 里（原生 `sway` 实测确认设置后不再出现双组窗口控制按钮），从命令行起的漏掉了；12-06 起改由 `gridcraft-box-frame.patch` 在 WALI 上一律用系统标题栏。多工作簿 immediate viewport 在 h5box Wayland/EGL 下的表现列为工作站必验项。 |
 
@@ -188,12 +188,12 @@ at your option.
 | --- | --- | --- | --- |
 | 1 | `crates/sandbox/src/{lib,linux,probe}.rs` | Landlock/seccomp 子进程与自检 | `gridcraft-sandbox-wali.patch`（WALI 走 `unsupported`） |
 | 2 | `apps/gridcraft/src/main.rs` | `xdg-open` 打开外部链接 | `gridcraft-desktop-services.patch`（`open_url: None`） |
-| 3 | `apps/gridcraft/src/print.rs` + `craft-print` | `lpstat`/`lpoptions`/`lp` 打印 | `gridcraft-desktop-services.patch` + `wordcraft-craft-print.patch` |
+| 3 | `apps/gridcraft/src/print.rs` + `craft-print` | `lpstat`/`lpoptions`/`lp` 打印 | `gridcraft-desktop-services.patch` + `craft-print-no-spool.patch` |
 | 4 | `crates/ui-egui/src/theme/font_fallback.rs:81` | `fc-match :lang=ar` | `gridcraft-fonts-h5box.patch`（WALI 跳过） |
 | 5 | `craft-update` | 自更新拉起辅助进程 | `gridcraft-desktop-services.patch`（WALI 停用 `craft-update`） |
-| 6 | `craft-ui-contract` | `fc-match` CJK 字体探测 | 复用 `wordcraft-craft-ui-contract.patch` |
-| 7 | `craft-window` | `gsettings` 窗口按钮布局 | 复用 `wordcraft-craft-window.patch` |
-| 8 | `craft-dialogs/src/probe.rs:123` | `ldconfig` 探测 GTK | 复用 `wordcraft-craft-dialogs.patch` |
+| 6 | `craft-ui-contract` | `fc-match` CJK 字体探测 | 复用 `craft-ui-contract-no-fc-match.patch` |
+| 7 | `craft-window` | `gsettings` 窗口按钮布局 | 复用 `craft-window-no-gsettings.patch` |
+| 8 | `craft-dialogs/src/probe.rs:123` | `ldconfig` 探测 GTK | 复用 `craft-dialogs-no-zenity-probe.patch` |
 
 注：`apps/gridcraft/src/graphics.rs:209` 仅在 Windows/macOS/test 编译；`craft-platform`（`open.rs`/`process.rs`/`default_app.rs`）与 `zbus`（经 `craft-ui-contract` 间接启用 `craft-platform/appearance`）中的未调用库函数不被 GridCraft 触发（`framework.rs` 传 `InstallSpec::new` → `SystemReader::unwatched()`），预期经 fat LTO + `--gc-sections` 裁除，仍列为第二段工作站实编后检查 Wasm import 表的必核项。以上全部关掉后，**`gridcraft.wasm` 与 `gridcraft-cli.wasm` 在 WALI 上无任何可达子进程调用点**。
 
@@ -340,7 +340,7 @@ at your option.
 - `patch-rustix.sh --vendor` + `rustix-1.1-wali-syscall.patch`
 - `dirs-sys-0.5-no-option-ext.patch`（剔除 `option-ext` MPL-2.0）
 - `libc-0.2-wali-cmsg.patch`（命中 `libc-0.2.190`）
-- `wordcraft-craft-dialogs.patch`（`src/service.rs` 偏移 +113）、`wordcraft-craft-ui-shell.patch`、`wordcraft-craft-print.patch`、`wordcraft-craft-ui-contract.patch`、`wordcraft-craft-dialog-focus.patch`（`src/runtime/overlay.rs` 偏移 +76）、`wordcraft-craft-window.patch`
+- `craft-dialogs-no-zenity-probe.patch`（`src/service.rs` 偏移 +113）、`craft-ui-shell-no-wgpu-x11.patch`、`craft-print-no-spool.patch`、`craft-ui-contract-no-fc-match.patch`、`craft-ui-contract-dialog-focus.patch`（`src/runtime/overlay.rs` 偏移 +76）、`craft-window-no-gsettings.patch`
 
 **第一段定稿的 6 条 GridCraft 补丁**（共 2,101 行，均 0 偏移 `--fuzz=0` 落盘）：
 

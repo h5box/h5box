@@ -514,7 +514,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，
   frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。
 - WordCraft 关掉缺字体提示后打不了字（11-27，Chromium、Firefox 都会）：craft-libs 在关对话框那一帧仍把它登记成模态层，下一帧
-  清掉正文的焦点；补丁 `wordcraft-craft-dialog-focus.patch` 在这一帧把层标为退出（[toolchain-rust.md](toolchain-rust.md)）。
+  清掉正文的焦点；补丁 `craft-ui-contract-dialog-focus.patch` 在这一帧把层标为退出（[toolchain-rust.md](toolchain-rust.md)）。
   重编的 `wordcraft.wasm` 在工作站 `w10/apps-sc1f.tgz`（= `apps-sc1.tgz` 只换它），回归默认用过这个包（GridCraft 合入后换成 `apps-sc1g.tgz`），随下一个带程序包的版本发出。
 - 往后放：盒里的页面（端口预览、网页窗口）与控制面分源，项目所有者 11-27 定（要单独的源，盒与盒再隔开还要通配域名，
   部署要求太高；够得着什么见 [desktop.md](desktop.md)“网页窗口/安全”）。
