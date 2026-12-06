@@ -294,4 +294,16 @@ describe('node:wasi in the box against native Node', { skip }, () => {
     const user = await t.exec(['/usr/bin/node', '/warn/user.cjs']);
     assert.match(user.stderr, /ExperimentalWarning: WASI is an experimental feature and might change at any time/);
   });
+
+  // wasi-threads run by the kernel: pthread_create() is thread-spawn, the thread a task of the process.
+  it('runs the program with threads straight from a shell, as under node:wasi', async () => {
+    await t.exec(['/bin/mkdir', '-p', '/sandbox', '/tmp']);
+    const t0 = performance.now();
+    const direct = await t.exec(['/bin/sh', '-c', '/wasm/pthread.wasm'], { env: { NODE_PLATFORM: 'linux', GREETING: 'hello' } });
+    // The thread sleeps a second before it gives its result: pthread_join() waited for it.
+    assert.ok(performance.now() - t0 >= 1000);
+    const node = await t.exec(['/usr/bin/node', '/driver.cjs', '/wasm/pthread.wasm', '/sandbox', '/tmp', 'threads']);
+    assert.deepEqual([direct.code, direct.stdout], [node.code, node.stdout], `direct stderr: ${direct.stderr}; node:wasi stderr: ${node.stderr}`);
+    assert.equal(direct.code, 0);
+  });
 });

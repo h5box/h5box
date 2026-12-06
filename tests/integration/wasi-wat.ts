@@ -7,6 +7,9 @@
 //   * $out (ptr len) writes to stdout, $err to stderr, $num (v) writes a number and a newline to stdout,
 //     $ok (errno) ends the program with status 100 and the errno on stderr unless it is 0;
 //   * memory: 0..63 belongs to the helpers; BUF (64 KiB from there) is the program's.
+// A program for wasi-threads (`shared`) imports its memory, shared, and `wasi`.`thread-spawn` as $thread_spawn;
+// its strings are passive data that _start puts in place once, as a toolchain's are: a thread is a new instance
+// of the module, and must not write the data again. Its threads run the function `thread` (tid, argument).
 
 import binaryen from 'binaryen';
 import { createWasi } from '../../src/shared/wasi.ts';
@@ -43,8 +46,9 @@ export interface WasiOptions {
   /** Further imports, and further module fields (functions, globals, exports). */
   imports?: string;
   more?: string;
-  /** For wasi-threads: the memory is imported and shared. */
+  /** For wasi-threads: the memory is imported and shared, and `thread` is what a thread does with $tid and $arg. */
   shared?: boolean;
+  thread?: (h: Helpers) => string;
   /** The module the preview1 functions are imported from, when not wasi_snapshot_preview1. */
   module?: string;
 }
@@ -52,17 +56,23 @@ export interface WasiOptions {
 /** The text of a WASI program: `body` is what _start does. */
 export function wasiText(body: (h: Helpers) => string, opts: WasiOptions = {}): string {
   const data: string[] = [];
+  const init: string[] = [];
   let next = STRINGS;
   const p = (text: string): number => {
     const at = next;
-    data.push(`(data (i32.const ${at}) "${escape(text)}")`);
-    next += new TextEncoder().encode(text).length + 1;
+    const len = new TextEncoder().encode(text).length;
+    if (opts.shared) {
+      data.push(`(data $d${data.length} "${escape(text)}")`);
+      init.push(`(memory.init $d${data.length - 1} (i32.const ${at}) (i32.const 0) (i32.const ${len})) (data.drop $d${data.length - 1})`);
+    } else data.push(`(data (i32.const ${at}) "${escape(text)}")`);
+    next += len + 1;
     if (next > BUF) throw new Error('too many strings');
     return at;
   };
   const h: Helpers = { p, s: (text) => `(i32.const ${p(text)}) (i32.const ${new TextEncoder().encode(text).length})` };
   const code = body(h);
-  const all = `${code} ${opts.more ?? ''}`;
+  const thread = opts.thread?.(h);
+  const all = `${code} ${thread ?? ''} ${opts.more ?? ''}`;
   const imports = Object.keys(SIGS)
     .filter((name) => name === 'fd_write' || name === 'proc_exit' || new RegExp(`\\$${name}\\b`).test(all))
     .map((name) => {
@@ -72,7 +82,7 @@ export function wasiText(body: (h: Helpers) => string, opts: WasiOptions = {}): 
   return `(module
   ${imports.join('\n  ')}
   ${opts.imports ?? ''}
-  ${opts.shared ? '(import "env" "memory" (memory 3 16 shared))' : '(memory (export "memory") 3)'}
+  ${opts.shared ? '(import "wasi" "thread-spawn" (func $thread_spawn (param i32) (result i32)))\n  (import "env" "memory" (memory 3 16 shared))' : '(memory (export "memory") 3)'}
   ${data.join('\n  ')}
   (func $write (param $fd i32) (param $ptr i32) (param $len i32)
     (i32.store (i32.const 0) (local.get $ptr))
@@ -93,8 +103,12 @@ export function wasiText(body: (h: Helpers) => string, opts: WasiOptions = {}): 
   (func $ok (param $errno i32)
     (if (local.get $errno) (then (call $digits (i32.const 2) (local.get $errno)) (call $proc_exit (i32.const 100)))))
   ${opts.more ?? ''}
+  ${thread === undefined ? '' : `(func (export "wasi_thread_start") (param $tid i32) (param $arg i32) ${thread})`}
+  (func $main
+    ${code})
   (func (export "_start")
-    ${code}))`;
+    ${init.join('\n    ')}
+    (call $main)))`;
 }
 
 /** A WASI program (see wasiText). */
@@ -119,3 +133,50 @@ export const CAT = (): Uint8Array =>
 
 /** Never returns, and makes no call. */
 export const SPIN = (): Uint8Array => wasi((h) => `(call $out ${h.s('spinning\n')}) (loop $forever (br $forever))`);
+
+/** For programs with threads: $until (addr, n) waits until the word at `addr` is at least n. */
+export const UNTIL = `(func $until (param $addr i32) (param $n i32) (local $v i32)
+    (block $there (loop $wait
+      (br_if $there (i32.ge_u (local.tee $v (i32.atomic.load (local.get $addr))) (local.get $n)))
+      (drop (memory.atomic.wait32 (local.get $addr) (local.get $v) (i64.const -1)))
+      (br $wait))))`;
+
+/** Adds 1 to the word at `addr` and wakes whoever waits on it. */
+export const bump = (addr: number): string => `(drop (i32.atomic.rmw.add (i32.const ${addr}) (i32.const 1))) (drop (memory.atomic.notify (i32.const ${addr}) (i32.const 8)))`;
+
+/** What SPLIT prints for `steps`: the sum, mod 2^32, of (i * 0x9e3779b1) ^ (i >>> 15) over i < steps. */
+export function splitSum(steps: number): number {
+  let sum = 0;
+  for (let i = 0; i < steps; i++) sum = (sum + (Math.imul(i, 0x9e3779b1) ^ (i >>> 15))) | 0;
+  return sum >>> 0;
+}
+
+/**
+ * A computation shared out among threads: `threads` threads (wasi-threads) take `steps / threads` of the steps of
+ * splitSum each, add up their parts, and _start, which only waits, prints the sum: the same whatever the number of
+ * threads. `steps` is a multiple of `threads`.
+ */
+export const SPLIT = (threads: number, steps: number): Uint8Array => {
+  const [SUM, DONE, PER] = [BUF, BUF + 4, steps / threads];
+  return wasi(
+    () => `(local $i i32)
+    (loop $spawn
+      (if (i32.le_s (call $thread_spawn (local.get $i)) (i32.const 0)) (then (call $proc_exit (i32.const 1))))
+      (br_if $spawn (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const ${threads}))))
+    (call $until (i32.const ${DONE}) (i32.const ${threads}))
+    (call $num (i32.atomic.load (i32.const ${SUM})))`,
+    {
+      shared: true,
+      more: UNTIL,
+      thread: () => `(local $i i32) (local $end i32) (local $sum i32)
+        (local.set $end (i32.add (local.tee $i (i32.mul (local.get $arg) (i32.const ${PER}))) (i32.const ${PER})))
+        (block $done (loop $step
+          (br_if $done (i32.ge_u (local.get $i) (local.get $end)))
+          (local.set $sum (i32.add (local.get $sum) (i32.xor (i32.mul (local.get $i) (i32.const 0x9e3779b1)) (i32.shr_u (local.get $i) (i32.const 15)))))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $step)))
+        (drop (i32.atomic.rmw.add (i32.const ${SUM}) (local.get $sum)))
+        ${bump(DONE)}`,
+    },
+  );
+};

@@ -11,7 +11,7 @@ import type { Process } from '../../src/kernel/task.ts';
 import { E } from '../../src/shared/errno.ts';
 import { W } from '../../src/shared/wasi.ts';
 import { boot, hasApp, type TestKernel } from './helpers.ts';
-import { BUF, CAT, HELLO, SPIN, wasi, wat, type Helpers } from './wasi-wat.ts';
+import { BUF, CAT, HELLO, SPIN, SPLIT, UNTIL, bump, splitSum, wasi, wat, type Helpers } from './wasi-wat.ts';
 
 const SIGINT = 2;
 const SIGKILL = 9;
@@ -558,5 +558,160 @@ describe('WASI programs run by the kernel', () => {
       });
       assert.equal(r.stdout, `ABC\nhello\nstatus 7\nspinning\nkilled ${128 + SIGTERM}\n`, `${shell}: ${r.stderr}`);
     }
+  });
+});
+
+// wasi-threads: `wasi`.`thread-spawn` starts a thread the way a WALI program's __wasm_thread_spawn does (a worker
+// of its own, a new instance of the module on the process's shared memory), which runs wasi_thread_start.
+describe('WASI programs with threads (wasi-threads)', () => {
+  let t: TestKernel;
+  const install = (name: string, program: Uint8Array): void => t.kernel.writeFile(`/bin/${name}`, program, 0o755);
+  const until = async (what: string, test: () => boolean): Promise<void> => {
+    for (const deadline = performance.now() + 10000; !test(); ) {
+      assert.ok(performance.now() < deadline, `timed out waiting for ${what}`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+  // Shared words of the programs' memory.
+  const [COUNTER, STARTED, GO, DONE, WORD, SPAWNED, SEEN] = [BUF, BUF + 4, BUF + 8, BUF + 12, BUF + 16, BUF + 64, BUF + 80];
+  const forever = `(drop (memory.atomic.wait32 (i32.const ${WORD}) (i32.const 0) (i64.const -1)))`;
+
+  before(() => {
+    t = boot();
+    t.kernel.mkdirp('/work');
+    t.kernel.writeFile('/work/note.txt', 'opened by a thread');
+  });
+  after(() => t.stop());
+
+  it('four threads add to one counter; their ids are the tasks of /proc', async () => {
+    // Each thread: says what id it was given, waits for the word, adds 100000 times. The program: starts four,
+    // prints the ids thread-spawn gave and the ids the threads got, sleeps 300 ms, lets them go, prints the sum.
+    install(
+      'count.wasm',
+      wasi(
+        (h) => `(local $i i32)
+        (loop $spawn
+          (i32.store (i32.add (i32.const ${SPAWNED}) (i32.shl (local.get $i) (i32.const 2))) (call $thread_spawn (local.get $i)))
+          (br_if $spawn (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 4))))
+        (call $until (i32.const ${STARTED}) (i32.const 4))
+        (local.set $i (i32.const 0))
+        (loop $print
+          (call $num (i32.load (i32.add (i32.const ${SPAWNED}) (i32.shl (local.get $i) (i32.const 2)))))
+          (br_if $print (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 8))))
+        (call $out ${h.s('started\n')})
+        ${subscription(64, 1, { ms: 300 })}
+        (call $ok (call $poll_oneoff (i32.const 64) (i32.const 256) (i32.const 1) (i32.const 16)))
+        (i32.atomic.store (i32.const ${GO}) (i32.const 1))
+        (drop (memory.atomic.notify (i32.const ${GO}) (i32.const 8)))
+        (call $until (i32.const ${DONE}) (i32.const 4))
+        (call $num (i32.atomic.load (i32.const ${COUNTER})))`,
+        {
+          shared: true,
+          more: UNTIL,
+          thread: () => `(local $i i32)
+            (i32.atomic.store (i32.add (i32.const ${SEEN}) (i32.shl (local.get $arg) (i32.const 2))) (local.get $tid))
+            ${bump(STARTED)}
+            (call $until (i32.const ${GO}) (i32.const 1))
+            (loop $add
+              (drop (i32.atomic.rmw.add (i32.const ${COUNTER}) (i32.const 1)))
+              (br_if $add (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 100000))))
+            ${bump(DONE)}`,
+        },
+      ),
+    );
+    let out = '';
+    const proc = await t.kernel.spawn({ path: '/bin/count.wasm', env: {}, stdout: (d) => (out += new TextDecoder().decode(d)), stderr: () => {} });
+    const status = t.kernel.waitExit(proc);
+    await until('the threads to start', () => out.includes('started\n'));
+    const ids = out.split('\n').slice(0, 8).map(Number);
+    const tasks = (await t.exec(['/bin/ls', `/proc/${proc.pid}/task`])).stdout.trim().split('\n').map(Number);
+    assert.deepEqual(ids.slice(0, 4), ids.slice(4), 'thread-spawn returns the id the thread is started with');
+    assert.ok(ids.every((id) => id > 0 && id < 1 << 29));
+    assert.deepEqual([...tasks].sort((a, b) => a - b), [proc.pid, ...ids.slice(0, 4)].sort((a, b) => a - b));
+    assert.equal(await status, 0);
+    assert.equal(out.split('\n')[9], '400000');
+  });
+
+  it('shares a computation out among 1, 2 and 4 threads with the same result (the program wasi-bench.ts times)', async () => {
+    const steps = 1 << 16;
+    for (const threads of [1, 2, 4]) {
+      install(`split-${threads}.wasm`, SPLIT(threads, steps));
+      const r = await t.exec([`/bin/split-${threads}.wasm`]);
+      assert.deepEqual([r.stdout, r.code], [`${splitSum(steps)}\n`, 0], `${threads} threads: ${r.stderr}`);
+    }
+  });
+
+  it('a file one thread opens is the same descriptor in the others', async () => {
+    install(
+      'handoff.wasm',
+      wasi(
+        () => `(drop (call $thread_spawn (i32.const 0)))
+        (call $until (i32.const ${DONE}) (i32.const 1))
+        (i32.store (i32.const 24) (i32.const ${BUF + 1024}))
+        (i32.store (i32.const 28) (i32.const 64))
+        (call $ok (call $fd_read (i32.load (i32.const ${WORD})) (i32.const 24) (i32.const 1) (i32.const 20)))
+        (call $out (i32.const ${BUF + 1024}) (i32.load (i32.const 20)))`,
+        {
+          shared: true,
+          more: UNTIL,
+          thread: (h) => `(drop (call $path_open (i32.const 3) (i32.const 1) ${h.s('note.txt')} (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const ${WORD}))) ${bump(DONE)}`,
+        },
+      ),
+    );
+    const r = await t.exec(['/bin/handoff.wasm'], { cwd: '/work' });
+    assert.deepEqual([r.stdout, r.code], ['opened by a thread', 0], r.stderr);
+  });
+
+  it('proc_exit or a trap in any thread ends the process; so does a signal while they wait', async () => {
+    const waiting = (thread: string): Uint8Array => wasi(() => `(drop (call $thread_spawn (i32.const 0))) ${forever}`, { shared: true, thread: () => thread });
+    install('thread-exit.wasm', waiting('(call $proc_exit (i32.const 7))'));
+    install('thread-trap.wasm', waiting('(unreachable)'));
+    install('thread-wait.wasm', waiting(`${bump(STARTED)} ${forever}`));
+    const exited = await t.exec(['/bin/thread-exit.wasm']);
+    assert.deepEqual([exited.code, exited.signal], [7, null]);
+    const trapped = await t.exec(['/bin/thread-trap.wasm']);
+    assert.deepEqual([trapped.code, trapped.signal], [null, SIGILL]);
+    const proc = await t.kernel.spawn({ path: '/bin/thread-wait.wasm', env: {}, stdout: () => {}, stderr: () => {} });
+    await until('two threads', () => proc.threads.size === 2);
+    t.kernel.sendSignal(proc, SIGTERM);
+    assert.equal(await t.kernel.waitExit(proc), SIGTERM);
+  });
+
+  it('is a WASI program when all it imports is thread-spawn and its memory', async () => {
+    // As the wasi-threads proposal's own tests are written: the thread stores its id and argument, _start checks them.
+    install(
+      'spawn-only.wasm',
+      wat(`(module
+      (import "wasi" "thread-spawn" (func $thread_spawn (param i32) (result i32)))
+      (import "env" "memory" (memory 1 1 shared))
+      (func (export "wasi_thread_start") (param $tid i32) (param $arg i32)
+        (i32.store (i32.const 4) (local.get $tid))
+        (i32.store (i32.const 8) (local.get $arg))
+        (i32.atomic.store (i32.const 0) (i32.const 1))
+        (drop (memory.atomic.notify (i32.const 0) (i32.const 1))))
+      (func (export "_start") (local $tid i32)
+        (if (i32.le_s (local.tee $tid (call $thread_spawn (i32.const 12345))) (i32.const 0)) (then unreachable))
+        (drop (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1)))
+        (if (i32.ne (i32.atomic.load (i32.const 4)) (local.get $tid)) (then unreachable))
+        (if (i32.ne (i32.atomic.load (i32.const 8)) (i32.const 12345)) (then unreachable))))`),
+    );
+    const r = await t.exec(['/bin/spawn-only.wasm']);
+    assert.deepEqual([r.code, r.signal], [0, null], r.stderr);
+  });
+
+  it('thread-spawn says no (a negative number) without wasi_thread_start, and for a module whose data is not passive', async () => {
+    // The number thread-spawn returns, as "ok" or "no".
+    const answer = (h: Helpers): string => `(if (i32.lt_s (call $thread_spawn (i32.const 0)) (i32.const 0)) (then (call $out ${h.s('no\n')})) (else (call $out ${h.s('ok\n')})))`;
+    install('no-entry.wasm', wasi(answer, { shared: true }));
+    assert.equal((await t.exec(['/bin/no-entry.wasm'])).stdout, 'no\n');
+    // Active data segments (not `shared`: the helper's strings), a memory of its own, and a thread entry.
+    install(
+      'active.wasm',
+      wasi(answer, {
+        imports: '(import "wasi" "thread-spawn" (func $thread_spawn (param i32) (result i32)))',
+        more: '(func (export "wasi_thread_start") (param i32 i32))',
+      }),
+    );
+    assert.equal((await t.exec(['/bin/active.wasm'])).stdout, 'no\n');
   });
 });
