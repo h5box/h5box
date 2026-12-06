@@ -69,7 +69,7 @@ src/nodejs/
     ├── icu                 TextDecoder 与 transcode 交给宿主的解码器；字符宽度
     ├── http_parser         llhttp（取自 undici 自带的 Wasm）
     ├── http2               http2 与 stream_pipe：照 node_http2.cc；nghttp2 在原生库（h2_*，回调 h2cb_*）
-    ├── wasi                node:wasi 的 WASI 类：preview1 的 46 个函数，照 uvwasi 的语义
+    ├── wasi                node:wasi 的 WASI 类：uvwasi 的表与路径；46 个函数在 src/shared/wasi.ts
     ├── worker、messaging、serdes、histogram   worker_threads、端口与通道、V8 序列化格式
     ├── native              原生库的加载器：实例化、WALI 垫片、内存拷入拷出；导出 nt_/br_/zs_/h2_/sq_*
     ├── mbedtls、der、keys、asym、x509、crypto   密码学：PSA 常量、DER/PEM、密钥、证书
@@ -144,7 +144,8 @@ flowchart TB
 - `host.ts` 删全局对象时连原型链（`WorkerGlobalScope.prototype` 等）上的也删，只留
   `EventTarget.prototype`：程序看到的全局与 Node 一样，可以自己定义 `self` 之类。
 - wasi 照 uvwasi：每个实例自己的描述符表与权限，路径规范化并限制在预打开目录内，最后以绝对
-  路径调内核；与 uvwasi 有意不同的只有 poll_oneoff（任一就绪即返回、普通文件立即就绪）。
+  路径调内核；与 uvwasi 有意不同的只有 poll_oneoff（任一就绪即返回、普通文件立即就绪）。函数本身在
+  `src/shared/wasi.ts`，内核直接运行的 WASI 程序也用：改它要两边的测试都跑（`docs/wasi.md`）。
 - 绑定里的空桩（`() => undefined` 之类）只留给“确实没有信息可给”的查询；lib/ 会拿返回值继续算的
   函数要么照 C++ 实现，要么用 `withStandIns` 在调用时报错。
 - 盒内可见的构造器名（`MessagePort`、`MessageChannel`、`v8.Serializer`……）要显式

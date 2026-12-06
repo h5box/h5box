@@ -52,6 +52,8 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
   结果用 `RESULTS=<文件>`；手动的 `STEPS=<正则>` 照旧可用。
 - 退出码：0 通过（或没有要跑的）；1 有道失败、缺结果或构建失败；2 用法或环境的错（不是 git 检出又没给 `--changed`、
   `summary` 的目录里既没有结果文件也没有 `plan.json`）。外层脚本只认退出码，不要从输出里猜。
+- WASI：`node scripts/wasi-testsuite.ts <检出>` 跑 wasi-testsuite 的 preview1 三组（检出在仓库外、钉提交，[wasi.md](wasi.md)）；跑数用
+  `node tests/integration/wasi-bench.ts`（Node 宿主）与 `node tests/e2e/wasi-bench.mjs`（页面里），`--ts <目录>` 加量 `tsc.wasm`。都是手动的。
 - 独立跑数脚本（门槛与 `full` 都不跑，要量数字时手动执行，可用 `--only <正则>` 挑项与 `BROWSER=chromium|firefox|webkit` 选浏览器）：
   `node tests/e2e/display-bench.mjs`（显示、外壳、foot、弹窗、LVGL、GL、WebGPU、wgpu-rs、egui 帧率与体积）、
   `node tests/e2e/net-bench.mjs`（HTTP/2 20 请求与 32 MiB 下载、WebCodecs VP9 帧率/延迟、FFmpeg 软硬编解码对比）、

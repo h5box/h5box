@@ -636,7 +636,10 @@ the parts it bundles such as acorn, minimatch, undici and llhttp, is copied
 into the output) and from @noble/hashes (MIT), @noble/curves (MIT) and pako
 (MIT AND Zlib), installed from npm. Its WASI binding
 (src/nodejs/bindings/wasi.ts) follows uvwasi (MIT licence, Copyright (c) 2019
-Colin Ihrig and Contributors) and ports its path normalization; its ICU
+Colin Ihrig and Contributors) and ports its path normalization; the WASI
+preview1 calls themselves (src/shared/wasi.ts), which follow uvwasi too, are
+also what the kernel runs WASI programs with, and so are in the process
+worker's bundle (dist/process.worker.js); its ICU
 binding (src/nodejs/bindings/icu.ts) takes the East Asian width ranges of
 Node.js's lib/internal/util/inspect.js (MIT); its sqlite binding
 (src/nodejs/bindings/sqlite.ts) is a port of Node.js's src/node_sqlite.cc

@@ -4,7 +4,7 @@
 - 简介：h5box 是跑在浏览器标签页里的 Linux 兼容内核（对标 BrowserPod，独立实现）；也给外部 AI agent
   当执行沙箱：模型循环在 box 外，box 只执行命令、改文件（`docs/agent.md`）。仓库 `h5box/h5box`，默认分支 `main`。
 - 技术栈：TypeScript（Node ≥ 22.18 直接运行 .ts）、esbuild、Binaryen；程序用 C/C++、Rust 编（clang + wasm-ld）。
-- ABI：WALI。每个 Linux 系统调用是一个 Wasm import `wali.SYS_*`，结构体布局同 x86-64。
+- ABI：WALI，每个 Linux 系统调用是 Wasm import `wali.SYS_*`，布局同 x86-64；WASI preview1 程序也直接跑（`docs/wasi.md`）。
 - 入口：浏览器 `src/index.ts` 的 `boot()` → `src/api/h5box.ts` 的 `H5Box`；Node `src/node/index.ts`
   （`bootH5Box`、`createKernel`）、命令行 `bin/h5box.mjs`；内核 `kernel/kernel.ts`，进程 `runtime/process.ts`。
 - 系统调用链：`shared/kcalls.ts` 编号 → `kernel/sys/*.ts` → `runtime/wali/syscalls.ts`（套接字 `sockets.ts`）；
@@ -66,7 +66,7 @@ h5box/
 │   │   ├── sys/      系统调用实现（fs / process / signal / net / misc / spawn / psem / dl）
 │   │   └── net/      套接字、UDP、端口表、scm、netlink（最小）、出站网络（后端、Wisp、DNS、fetch 网络与证书、路由）
 │   │                 禁：box 的连接绕过 NetBackend（backend.ts）直接用宿主的 fetch、WebSocket
-│   ├── runtime/      进程 Worker（worker-main：复用时依次跑多个进程）：WALI 适配、fork / setjmp、信号、JS 程序、装库（dl）
+│   ├── runtime/      进程 Worker（worker-main：复用时依次跑多个进程）：WALI/WASI 适配、fork/setjmp、信号、JS 程序、装库（dl）
 │   │   └── wali/     WALI 适配。禁：指针与结构体布局出这里（例外：内核打包 read 的定长记录流、直接读写 /dev/webcodecs 帧区段）
 │   ├── shared/       内核与进程共用：errno、ABI、编解码、SAB 通道、kcall 编号、目录句柄访问与重叠分组、统计、hosts、netif（接口表）；
 │   │                 wisp、tls-hello（ClientHello）、wsframe（WebSocket 帧）。禁：别处另写这三样的编解码
@@ -187,6 +187,7 @@ flowchart TB
 - `docs/userland.md`：GNU 用户态与按需程序：清单与许可、构建、登记表、与 Debian 的不同、测试。
 - `docs/third-party-programs.md`：release 附带程序包（两个附件）的组件、许可与构建提交，出附件用 `tools/release/`；发版时更新。
 - `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
+- `docs/wasi.md`：内核直接运行 WASI preview1 程序：用法、描述符与路径、与 WALI 的差别、wasi-testsuite、数字、限制。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断、只读文件的租约。
 - `docs/compat/`：各条兼容道的记录（过了多少、修了什么、已知差异）：node-{data,fs,misc,net,proc}、
   npm-{data,pm,tools,web}、python-{fs,net,proc,rest}。

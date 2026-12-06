@@ -1,0 +1,235 @@
+# WASI 程序
+
+> 2026-12-06。内核直接运行 WASI preview1 的程序（`wasm32-wasip1`：C、Rust、Go、Zig、AssemblyScript、TypeScript 7 的 `tsc.wasm` 等），
+> 不经盒里的 `node`。代码：`src/shared/wasi.ts`（preview1 的 46 个函数，与 `node:wasi` 共用）、`src/runtime/wasi.ts`（进程这一侧）、
+> `src/kernel/loader.ts`（认出这类程序）。数字是 4 核云端容器上量的，方法见文末。
+
+## 用法
+
+带执行权限的 `.wasm` 就是一个程序，和别的程序一样起：
+
+```sh
+chmod +x hello.wasm
+./hello.wasm one two; echo "退出码 $?"
+echo text | ./upper.wasm | wc -c
+/opt/ts71/lib/tsc.wasm -p .          # TypeScript 7 官方的 Wasm 版，Go 编的
+```
+
+- 经 `execve`、`posix_spawn`（`system()`、Rust 的 `Command`）、`box.exec`、终端都行；管道、重定向、退出码、参数（含 `argv[0]`）、
+  环境、当前目录照进程的来；`ps`、`/proc/<pid>` 里是一个普通进程。
+- 终端上 ^C 能结束它，在读、在睡、在算（不做任何调用）时都行；`kill` 的各种信号照默认动作生效。
+- 认法：模块从 `wasi_snapshot_preview1` 导入、没有从 `wali` 导入、导出 `_start`。不是这样的回 `ENOEXEC`，消息写明原因：
+  - 只有 `_initialize`、没有 `_start` 的 reactor（给嵌入方调用的库，不是程序）；
+  - `wasi_unstable`（preview1 之前的接口，同名函数的结构布局不同）。
+- 不用过 `tools/prepare-wasm.mjs`（没有 fork、setjmp、信号处理函数可言），也过不了（Go 的产物会让它崩，见 [go-wasm.md](go-wasm.md) B4）。
+
+## 实现
+
+```
+execve / posix_spawn ─► loader.ts：导入里有 wasi_snapshot_preview1、没有 wali ─► abi = 'wasi'
+                         └ wasm/module.ts：内存改成共享导入（与 WALI 程序同一步），编好的模块按 inode 缓存
+进程 Worker ─► runtime/process.ts buildImports ─► runtime/wasi.ts：preview1 的导入
+                                                   └ shared/wasi.ts：46 个函数 ─► 内核调用（K.openat、K.read……）
+盒里的 node ─► nodejs/bindings/wasi.ts（uvwasi 的描述符表、路径解析、参数检查）─┘
+```
+
+**一份核心**（`src/shared/wasi.ts`）。46 个函数、错误码对照、各结构的布局、`poll_oneoff`、目录项只写一遍，照 uvwasi 的检查次序。
+两处不同的东西不在核心里：
+
+| | 核心要的 | `node:wasi`（`nodejs/bindings/wasi.ts`） | 内核直接运行（`runtime/wasi.ts`） |
+| --- | --- | --- | --- |
+| 宿主 `WasiHost` | 内核调用、三个时钟、随机数、睡眠、字符串编解码 | 运行时的 `Sys`，`Atomics.wait` 睡 | 线程的系统调用通道，睡时可被信号叫醒；被打断的调用重发 |
+| 描述符与路径 `WasiTable` | WASI 描述符是进程的哪个描述符、有什么权限、路径通到哪 | uvwasi 的表：自己的编号、权限、路径限制在预打开目录内 | 就是进程的描述符，路径交内核解析 |
+
+表上的 `uvwasi` 标志管那些“uvwasi 这样、Linux 不这样”的细处（下表）；`node:wasi` 的行为没有变，`nodejs-wasi.test.ts` 照旧与原生 Node 逐项比。
+
+| | `node:wasi`（照 uvwasi） | 内核直接运行 |
+| --- | --- | --- |
+| `fd_readdir` | 不列 `.` 与 `..`，`d_ino` 为 0 | 列出，带 inode 号（同 Linux 的 `readdir`） |
+| 设时间 | 截到整秒，先读时钟与旧时间 | 毫秒的小数照给，`UTIME_NOW`、`UTIME_OMIT` 交内核 |
+| 符号链接 | 自己逐级 `readlink`，限制在预打开目录内 | 内核跟随；不跟随时带 `O_NOFOLLOW`、`AT_SYMLINK_NOFOLLOW` |
+| `fd_fdstat_get` 的 flags | `F_GETFL` 的原值 | 换成 WASI 的 fdflags |
+| 不是预打开目录的描述符 `fd_prestat_get` | `EINVAL` | `EBADF`（wasi-libc、Go 靠它停下，同 wasmtime） |
+| `path_symlink` 的目标 | 绝对路径 `EPERM`，目标也得在沙箱内 | 原样建 |
+| `sock_shutdown` | 只支持写端 | 读端、写端、两端 |
+| 零长度的读写 | 不进内核 | 进内核核对描述符 |
+
+## 程序看到的世界
+
+与同一个盒子里的 WALI 程序一样：整个盒子的文件系统，不多也不少。WASI 的“预打开目录”在这里只是程序找文件的入口，不是边界。
+
+**描述符就是进程的描述符**，编号相同，运行时不另立一张表。理由：
+
+- 多线程（wasi-threads）时每个线程是一个 Worker、各有一份运行时，表要是放在运行时里，一个线程打开的文件别的线程就看不到
+  （盒里 `node:wasi` 就是这样，原生 Node 也是）；放在内核里的那张才是全进程共用的。
+- `/proc/<pid>/fd`、`/dev/fd/N` 与程序自己的编号一致；路径相对一个目录描述符时由内核的 `openat` 解析，目录改名后也对。
+- 每次调用少一层查表，状态少一份。
+
+代价是 WASI 的“权限”（rights）没有地方存：`fd_fdstat_get` 报的权限按描述符的类型与打开方式现算；`fd_fdstat_set_rights` 收窄的权限
+由调用它的那个线程记着、之后照它检查（别的线程不知道）。
+
+**0、1、2** 是进程的标准输入输出。终端报成字符设备且没有 seek、tell 两项权限（wasi-libc 的 `isatty()` 靠这个认），管道报成流套接字（同 uvwasi）。
+
+**3、4、5** 是程序启动时运行时打开的三个目录（WASI 程序靠预打开目录找文件，从 3 号起逐个问，问到 `EBADF` 为止）：
+
+| 描述符 | 名字 | 指向 | 给谁 |
+| --- | --- | --- | --- |
+| 3 | `.` | 当前目录 | 把第一个预打开目录当“自己的目录”的程序：Zig 的 `std.fs.cwd()`、AssemblyScript 的 as-wasi，手写的也多半如此 |
+| 4 | `/` | 根 | Go：把路径接上 `PWD` 变成绝对路径，再从名字是它前缀的预打开目录找 |
+| 5 | `.` | 当前目录 | wasi-libc（C、Rust）：几个预打开目录都匹配时取最后一个 |
+
+- 从父进程继承来的 3、4、5 号描述符挪到 6 号以后（顺序不变），不挡程序找目录；`prog 3<file` 这样传进来的文件因此在 6 号。
+- 只有 `/` 一个绝对路径的名字：Go 挑预打开目录时按字符串前缀比（`/work/p` 也是 `/work/package.json` 的前缀），再有一个就会挑错。
+- 程序自己关掉或换掉（`fd_close`、`fd_renumber`）这三个之一后，那个号不再报成预打开目录（本线程记着）。
+
+**路径**照 `openat()`：
+
+- 绝对路径从盒子的根找，不管相对哪个描述符给的（WASI 规定要拒绝，这里放行：Zig 等直接把用户给的路径传下来）。
+- 相对路径从那个目录描述符找，`..` 能走出去，符号链接照常跟随（含绝对的、指到别处的）。
+- 没有“越出预打开目录”这回事，所以也没有 `ENOTCAPABLE`。
+
+**wasi-libc 的当前目录**。wasi-libc（wasip1）不知道当前目录：它把相对路径接在自己的 `/` 后面，再去掉开头的斜杠交给预打开目录，
+`/etc/hosts` 与 `etc/hosts` 到运行时这里都是“5 号目录下的 `etc/hosts`”，分不出来（`getcwd()` 永远答 `/`，除非程序自己 `chdir`）。
+所以 5 号目录下的路径这样定去向（`runtime/wasi.ts` 的 `either()`；当前目录就是 `/` 时不用选）：
+
+1. `.`、`..` 开头的：当前目录。
+2. 这个路径在当前目录下存在：当前目录。
+3. 否则它从根算起存在：根。
+4. 都不存在（要新建）：它的上一级目录在当前目录下存在就建在当前目录，否则上一级从根算起存在就建在那里，再否则当前目录。
+
+| 程序写的（当前目录 `/work`） | 到运行时 | 去向 |
+| --- | --- | --- |
+| `note.txt`、`./note.txt`、`sub/a.c` | `note.txt`…… | `/work/note.txt`…… |
+| `../x` | `../x` | `/x` |
+| `/etc/hosts` | `etc/hosts` | `/etc/hosts`（`/work/etc/hosts` 不存在） |
+| `/tmp/out.o`（新建） | `tmp/out.o` | `/tmp/out.o`（`/work/tmp` 不存在） |
+| `out.o`（新建） | `out.o` | `/work/out.o` |
+| `/lib/x`，而 `/work/lib/x` 也在 | `lib/x` | `/work/lib/x`：**被当前目录里的同名路径挡住** |
+| `/`（`opendir("/")`、`stat("/")`） | `.` | `/work`：**分不清 `/` 与 `.`** |
+
+后两行是这个办法的界限：同一个相对路径在当前目录和根下都存在时取当前目录的；`/` 本身指当前目录（要看根，从根目录运行，或给一个根下的子目录）。
+每次查找多 1 次 `fstatat`（相对路径存在时），绝对路径多 2 次，新建多 3–4 次。程序自己先 `chdir(getenv("PWD"))` 就没有歧义：
+之后 libc 交来的都是完整路径。Go、Zig 这些不经 wasi-libc 的不走这条规则。
+
+**环境**照进程的，只有 `PWD` 特殊：Go（`syscall` 包）不验证就拿它当当前目录，TypeScript 7 的 `tsc.wasm` 没有它就把当前目录当成 `/`。
+所以程序总能看到 `PWD`：环境里没有就补上内核的当前目录；有而指的不是当前目录（按 inode 比，经符号链接的另一条路不算错）就改对。
+`/proc/<pid>/environ` 还是原样。
+
+**其余**：
+
+- 参数照 `execve` 给的，含 `argv[0]`。
+- 时钟：realtime、monotonic 同 WALI 程序；两个 CPU 时钟是内核采样的进程 CPU 时间。随机数取宿主的。
+- 退出：`proc_exit(n)` 结束整个进程，状态 `n & 0xff`；`_start` 返回是 0；trap 的状态与 WALI 程序相同（`unreachable`、除零是 SIGILL，
+  越界访问是 SIGSEGV，终端与内核日志里有一行 `fatal:`）。
+- 信号：WASI 没有信号处理函数，所有信号都走默认动作，由内核执行，所以在算的程序也能被 ^C、SIGTERM、SIGKILL 结束（Worker 被结束，
+  不回池子）。停止（^Z、SIGSTOP）要等线程下一次调用返回才停住：没有循环头的信号检查（那是 `prepare-wasm` 加的）。`proc_raise` 给自己发信号。
+- 导入里 preview1 没有的函数（或声明的签名对不上的）照样能装载，调用时回 WASI 的 `ENOSYS`（52），内核日志记一行。
+
+## 与 WALI 程序的差别
+
+| | WALI 程序 | WASI 程序 |
+| --- | --- | --- |
+| 接口 | Linux 的系统调用 | preview1 的 46 个函数 |
+| 起进程、fork | 有 | 没有（接口里没有） |
+| 信号处理函数 | 有 | 没有，只有默认动作 |
+| 套接字 | 完整 | 只能用继承来的：`sock_accept`、`sock_recv`、`sock_send`、`sock_shutdown`（Go 的 `net` 在 wasip1 上是进程内的假网络） |
+| 当前目录 | 内核的，`chdir` 有效 | 启动时的那个；`chdir` 只在 wasi-libc 自己的账上 |
+| 权限位、属主 | `chmod`、`chown` | 接口里没有（Go 的 `Chmod` 静默无效） |
+| 只读文件的租约 | 线程自己读，不进内核 | 没接，每次读都进内核 |
+| ^Z 停在算的程序 | 循环头检查，随时停 | 下一次调用返回时停 |
+| 3、4、5 号描述符 | 随便用 | 固定是三个目录 |
+| 时间戳 | 内核存毫秒（双精度，约 244 ns 一格） | 同，接口是纳秒，来回会差几十到一百多纳秒 |
+
+## wasi-testsuite
+
+[WebAssembly/wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) 的 preview1 三组，用它 `prod/testsuite-base` 分支里编好的程序
+（提交 `de056c60895ff589996da758c91200cda41feebe`）。脚本 `scripts/wasi-testsuite.ts` 把检出当数据读（先按文件的 sha256 核对），不在宿主上运行其中任何东西：
+
+```sh
+git init wasi-testsuite && cd wasi-testsuite            # 仓库外的目录
+git fetch --depth 1 https://github.com/WebAssembly/wasi-testsuite de056c60895ff589996da758c91200cda41feebe && git checkout FETCH_HEAD
+node scripts/wasi-testsuite.ts <那个目录> [--only <正则>] [--verbose]
+```
+
+用例的 `root` 目录要当程序的 `/`：这样的用例在它的副本里经 BusyBox 的 `chroot` 跑（要 `demo/apps/busybox.wasm`），其余在空目录里直接跑。
+结果（12-06）：**C 13/14，Rust 39/46，AssemblyScript 9/12**。没过的 11 条都是“盒里的程序是 Linux 进程，不是沙箱里的客人”带来的，列在脚本的
+`EXPECTED_FAILURES` 里，与它有出入（多过了或多挂了）时脚本退出码 1：
+
+| 用例 | 原因 |
+| --- | --- |
+| `c/sock_shutdown-invalid_fd` | 把 3 号当成没打开的描述符；这里 3 号总是预打开的目录，得 `ENOTSOCK` 而不是 `EBADF` |
+| `rust/dir_fd_op_failures`、`rust/directory_seek` | 要求对目录 `fd_seek` 失败；内核照 Linux 允许（用例自己注明这是与 POSIX 的分歧） |
+| `rust/fd_filestat_set`、`rust/path_filestat`、`rust/symlink_filestat` | 把时间设成与另一个差 100 ns 再读回；内核的时间戳是毫秒的双精度数，分辨不了 |
+| `rust/interesting_paths` | 要求拒绝绝对路径和 `..` 越出目录；这里照 `openat()` |
+| `rust/symlink_create` | 要求拒绝目标是绝对路径的符号链接；这里照 `symlink()` 建 |
+| `assemblyscript/environ_get-multiple-variables`、`environ_sizes_get-multiple-variables`、`environ_sizes_get-no-variables` | 数环境变量的个数；这里总有 `PWD` |
+
+逐条核过：把绝对路径、绝对的链接目标临时改成拒绝，`symlink_create` 整条通过，`interesting_paths` 走到下一项（路径末尾带 NUL 要报错，这里照 uvwasi
+当作结束符接受），它后面还有“`..` 越出目录要拒绝”；让目录的 `fd_seek` 失败，`dir_fd_op_failures`、`directory_seek` 整条通过。Rust 用例默认的宽松错误码模式；设 `ERRNO_MODE_UNIX` 时 `path_symlink_trailing_slashes` 也不过：
+它要 `symlink("source", "target/")`（`target` 是已有的文件）得 `ENOTDIR`，内核与真实 Linux（6.18 上验过）都是 `EEXIST`。
+
+Node 自己的 WASI 测试程序（wasi-libc）也直接跑一遍，与 `node:wasi` 下比输出和退出码（`nodejs-wasi.test.ts`）：22 个相同；`readdir`（数出 `.` 与 `..`）、
+`cant_dotdot`、`symlink_escape`（没有沙箱）三个按这里的语义断言。
+
+## 数字
+
+**起停**（从起进程到它退出，同一个盒子里连跑 30 次的中位数，毫秒）。hello 是文本格式写的最小程序：WASI 的写一行、`proc_exit`；WALI 的是同样两个调用。
+
+| | WASI，内核直接运行 | 同样的 WALI 程序 | 同一个 WASI 程序经盒里 `node:wasi` |
+| --- | --: | --: | --: |
+| Node 宿主（v22.23.5），三轮 | 0.77–1.15 | 0.78–1.01 | 51–55 |
+| Chromium 158，两轮 | 1.58、1.83 | 1.54、1.76 | 91.4 |
+
+WASI 程序比 WALI 的多 4 个内核调用（开三个目录、取当前目录），起停在同一档；比经 `node:wasi` 快 50–60 倍，差的就是盒里 Node 进程的启动。
+
+**`tsc.wasm`**（`@typescript/typescript-wasip1-wasm@7.1.1-rc`，53,575,187 字节，Go 1.27.4 编的 wasip1 程序）。负载同 [go-wasm.md](go-wasm.md) 的 T1、T2，
+每项 1 次不计、再 10 次取中位数；“经 `node:wasi`”用的是那里的 `prototypes/go-wasm/run-wasi.mjs`。同一台机器、同一个盒子里量的两列可比，
+与 go-wasm.md 的数（工作站上量的）不可比。
+
+| 负载 | Node 宿主：直接 | Node 宿主：经 `node:wasi` | Chromium 158：直接 | Chromium 158：经 `node:wasi` |
+| --- | --: | --: | --: | --: |
+| T1：react-ts 模板 `tsc -b` | 687 | 2136 | 728 | 1018 |
+| T2：两个带引用的工程，冷构建 | 1431 | 2885 | 1770 | 1953 |
+| T2：没有改动 | 26.4 | 513 | 24.3 | 292 |
+| T2：改了上游一个文件 | 195 | 1365 | 256 | 500 |
+
+- 直接运行时内核只编一次模块（按 inode 缓存），之后每次只实例化；经 `node:wasi` 每个进程都要起 Node、再交给引擎编一遍。
+- 这个程序头几次运行一次比一次快（引擎边跑边接着优化它那 53 MB 代码），Chromium 里 T1 直接运行的 11 次是
+  2769、1135、871、778、712、617、686、730、633、728、673 ms，所以取 10 次；次数少时两列会显得更接近。
+- T2 冷构建的 6 个产物两种跑法逐字节相同；注入类型错误时退出码 2，诊断 `pkg-b/src/index.ts(2,34): error TS2345`。
+- 一次 T1 的内核调用：直接运行 2961 次（`fstatat` 1320、`fcntl` 405、`fstat` 400、`read` 392、`openat` 213……），经 `node:wasi` 4100 次
+  （多出的是 uvwasi 式的逐级 `readlink` 1072 次）。Node 宿主上这些调用合计约 0.1 秒，其余时间都在 Go 程序自己算。
+
+**体积**：`process.worker.js` 102,996 → 125,485 字节（+22,489；brotli +7,020），`kernel.worker.js` +162；发布包 2,118,279 → 2,137,247 字节。
+WASI 的实现都在进程 Worker 的脚本里，内核与页面一侧不变。
+
+**WALI 程序没有变慢**。改前（`d06dd84`）与改后两个内核放在同一个 Node 进程里，同一项负载在两边轮流跑 15 轮取中位数：
+
+| 负载 | 改前 | 改后 | 差 |
+| --- | --: | --: | --: |
+| 宿主连起 `/bin/true` 200 次，ms | 194.5 | 190.8 | −1.9% |
+| ash 里 `for` 循环起 `/bin/true` 200 次，ms | 441.2 | 427.4 | −3.1% |
+| `dd` 写 64 MiB（4 KiB 一块），`cat \| cat` 拷一遍，`cmp`，ms | 1581 | 1634 | +3.4% |
+| `bench`：一次系统调用往返，ns | 2223 | 2256 | +1.5% |
+| `bench`：写 1 字节，ns | 1052 | 1103 | +4.8% |
+| `bench`：文件写后读，MiB/s | 628 | 609 | −3.0% |
+| `bench`：管道，MiB/s | 452 | 473 | +4.6% |
+| `bench`：fork、exit、wait，µs | 1106 | 970 | −12.3% |
+
+有正有负，都在这台机器的抖动之内：把两个内核启动的先后换一下再跑 20 轮，读写几项的符号跟着反过来（`dd` 一项改后快 7.6%，写 1 字节慢 23%，
+管道快 14%）。改动没有碰 WALI 的调用路径：`buildImports` 里多一次“是不是 WASI 映像”的判断，进程 Worker 的脚本大了 22 KB。
+要更紧的界，得在工作站上空闲时重量。
+
+**量法**：`node tests/integration/wasi-bench.ts [--ts <解开的包目录>]`（Node 宿主）、`npm run build && node tests/e2e/wasi-bench.mjs [--ts …]`（页面里）。
+机器是 4 核的云端容器，有别的负载，几个百分点的差别量不出来。
+
+## 限制与以后
+
+- `wasi_unstable` 不支持（三处布局不同：`fd_seek` 的 whence、filestat 的 nlink 宽度、时钟订阅多一个字段）；reactor 不能当程序跑。
+- 同时导入 `wali` 与 WASI 的模块照旧按 WALI 跑，WASI 的导入是 `ENOSYS` 的桩（[go-threads.md](go-threads.md) 路线 A 要的混合导入没做）。
+- wasi-libc 程序的当前目录靠上面的规则近似，两处界限见那张表；`chdir` 不改内核里的当前目录。
+- `fd_readdir` 每次调用重新列整个目录、跳过 cookie 之前的项（照 uvwasi）；很大的目录分多次读时是平方的代价。
+- 没有只读文件的租约，读小文件多的程序每次读都进内核。
+- ^Z 停不住一直在算的 WASI 程序（见“其余”）。
+- 时间戳的分辨率（约 244 ns）是内核的，不只是 WASI 的。
+- preview2（组件模型）、wasi-nn 一类的扩展不在范围内。

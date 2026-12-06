@@ -18,7 +18,7 @@ RuntimeError: unreachable
   这个版本给 wasm 目标的线程停靠器（`thread_parker/wasm.rs`）根本不会停靠，一要停靠就 panic。
   绑定里的 `dashmap` 6.2.1 的分片锁有争用时，先自旋约 10 次（后 7 次调 `sched_yield`），锁还没放开就去停靠，于是 panic。
   所以只要“两个线程抢同一个分片，且持锁的线程在这 10 次里没被调度到”，构建就崩。
-- **盒里比原生容易崩，因为盒里的 WASI `sched_yield` 是空操作。** `src/nodejs/bindings/wasi.ts:462` 直接返回成功。
+- **盒里比原生容易崩，因为盒里的 WASI `sched_yield` 是空操作。** `src/shared/wasi.ts` 的 `sched_yield`（当时在 `src/nodejs/bindings/wasi.ts:462`）直接返回成功。
   原生 Node（uvwasi）的 `sched_yield` 真的让出 CPU，CPU 超订时每次要等约 20 ms（中位数），10 次自旋就是上百毫秒，持锁的线程总能跑完。
   盒里 10 次自旋不到 1 微秒，持锁线程只要这时被抢占，就崩。门槛上集成一道 11 路并行，CPU 超订，正是这种情形。
 - **在原生 Node 上复现出来了，换的只有这一点。** 同一个绑定、同一份工程，把原生的 `sched_yield` 换成空操作并超订 CPU：
@@ -228,7 +228,7 @@ Error [RuntimeError]: unreachable
 | 修法 | 归谁 | 效果 |
 |---|---|---|
 | 夹具升到 Vite 8.4.0（`rolldown` 1.3.4）：`tests/fixtures/vite*/package-lock.json` 里 5 份锁的都是绑定 1.2.19，`tools/nodejs/fetch-fixtures.mjs` 的注释写着 Vite 8.3.8 | 改测试与夹具的一方（`tests/` 下） | 去掉根因。本机验证：1.3.4 在原生的“空操作 + 超订”下 0/60，在盒里构建 24 次都正常 |
-| 运行时：`src/nodejs/bindings/wasi.ts:462` 的 `sched_yield` 改成真的让出一点时间，比如用已有的 `sleeper`（216 行，`poll_oneoff` 在 869 行用它）`Atomics.wait(sleeper, 0, 0, 1)` | 运行时 | 缓解，不根治：把自旋的时间从不到 1 µs 拉到几毫秒，持锁线程多半能跑完。见下一节的测量 |
+| 运行时：`src/shared/wasi.ts` 的 `sched_yield` 改成真的让出一点时间，比如用已有的 `sleeper`（216 行，`poll_oneoff` 在 869 行用它）`Atomics.wait(sleeper, 0, 0, 1)` | 运行时 | 缓解，不根治：把自旋的时间从不到 1 µs 拉到几毫秒，持锁线程多半能跑完。见下一节的测量 |
 | WALI 的 `SYS_sched_yield`（`src/runtime/wali/syscalls.ts:962`，同样是空操作） | 运行时，可不做 | 与这个 panic 无关（WALI 程序是 Linux 目标，`parking_lot` 走 futex）；只是同样的空让出会让别的自旋锁在超订时多转 |
 | 内核 | 不用改 | 崩溃不经过系统调用和内核管的内存 |
 
