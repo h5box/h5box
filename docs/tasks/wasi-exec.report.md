@@ -456,7 +456,7 @@ $ npm run regress -- --lane typecheck,unit,integration,e2e:chromium,e2e-noapps:c
 | `F_DUPFD` 失败仍 `dup3` 覆盖；两次 `openat` 都失败名字仍留 | `cb9bcd8` | 挪不走继承来的描述符时原地不动，那个号不当预打开目录；两种打开都失败的号不记、不留名字 | `leaves what it inherited at 3 there when there is no room to move it, and names no directory it could not open`（`RLIMIT_NOFILE` 为 5，继承的文件在 3 号：改前 3、5 号都答是预打开目录，读 3 号得 31 即 `EISDIR`，文件被目录盖掉了，失败） |
 | `PWD` 不是绝对路径就重写 | `1c078f6` | 只有从根起、指向当前目录的 `PWD` 才留下 | `gets the arguments execve gave and the environment of the process` 加 `PWD` 为 `.`、`../work/` 两种（改前程序看到 `PWD=.`，失败） |
 | `sock_recv` 只填第一个缓冲区；`RECV_PEEK` 回 `ENOTSUP` | `70ad2a3` | 内核直接运行时按全部缓冲区的大小 `recv` 再分进各个缓冲区；`RECV_PEEK` 交内核的 `MSG_PEEK`；`RECV_WAITALL` 仍 `ENOTSUP`（内核的 `recv` 不等满，不装作支持）。分数据的循环 `readv`、`writev`、`sock_recv` 共用 | `sock_recv fills all the buffers it is given, and peeks with RECV_PEEK`（3 + 8 字节两个缓冲区：改前 peek 得 58、读只得 `hel`，失败） |
-| `readv` 读满后还会再读 | `6ab22f7` | 读满一块（`MAX_IO_BYTES`）后只有普通文件、块设备接着读；管道、套接字、终端给出已有的就返回 | `reads what a pipe has, a whole chunk of it, without waiting for more`（1 MiB 的管道里正好一块、写端开着：改前等到超时，失败）。WALI 的同一个问题见提问第 6 条 |
+| `readv` 读满后还会再读 | `6ab22f7` | 读满一块（`MAX_IO_BYTES`）后只有普通文件、块设备接着读；管道、套接字、终端给出已有的就返回（这让字符设备也短读了，后改为 `poll` 可读才接着读，见第九节第 6 小节） | `reads what a pipe has, a whole chunk of it, without waiting for more`（1 MiB 的管道里正好一块、写端开着：改前等到超时，失败）。WALI 的同一个问题见提问第 6 条 |
 | 装载看导入的先后；不是 WASI 的 reactor 也报 “WASI reactor” | `e54bb8e` | 有 `wali` 导入的是 WALI 程序；没有而有 `wasi_unstable` 的 `ENOEXEC`；有 preview1 或 wasi-threads 的是 WASI 程序；什么都不导入的照旧当 WALI 程序。只有 WASI 程序才报 “a WASI reactor” | `refuses what is not a preview1 program, and answers ENOSYS for what preview1 has not` 加三项（改前 `wasi_unstable` 在前的得 `ENOEXEC`，导出 `_initialize` 的 WALI 模块报 WASI reactor，失败） |
 
 **体积三件**
@@ -605,7 +605,8 @@ WebKit 的线程预留、池子里更大的内存、WALI 的 `read` 也有同样
   `read gives what a pipe has, a whole chunk of it, without waiting for more; a file has the rest at once` 改前 10 秒超时失败。
   WALI 读写中位数（改前 `40498ed`、改后 `6fbf0b8`，交替 5 轮，ms）：起停 1.034 / 0.988，读时钟 38.20 / 34.78，`cat` 64 MiB 112.64 / 100.42，
   拷贝 301.21 / 271.49，这几项每次读不满一块或走租约，到不了改的分支，差别是噪声；每次读 4 MiB（`bigread < /tmp/big`，64 MiB）
-  61.89 / 71.83，单跑 8 轮、每轮 15 次复核是 68.50 / 70.03（+2.2%，64 MiB 多 48 次 `fstat`）。
+  61.89 / 71.83，单跑 8 轮、每轮 15 次复核是 68.50 / 70.03（+2.2%，64 MiB 多 64 次 `fstat`；原写 48 次，算错了）。
+  这条规则让 `/dev/zero` 这类字符设备也短读了，后改为看 `poll`（本小节第 4 条）。
 - **回落打开的目录**（`df0ae03`，主会话看了 `7529d26` 后定的，只对目录）：回落到根打开的若是目录（带 `O_DIRECTORY`，或从根 `lstat`
   时就是目录），看已打开描述符的真实路径（多 1 次 `readlinkat`），在当前目录之内的不收改动权限，以外的照旧只读；普通文件不看。
   测试 `changes through a directory it opened from the root when that is in the current directory, not otherwise`（照 Rust 的
@@ -613,24 +614,35 @@ WebKit 的线程预留、池子里更大的内存、WALI 的 `read` 也有同样
   删目录本身得 55。`opens a file from the root with no call more, and a directory with one` 开内核调用统计：回落打开普通文件 10 次多
   `fstatat` 20、`openat` 10、`close` 10，改前改后相同；目录另多 `readlinkat` 10（改前失败在这一项）。上一条测试的最后一项期望跟着改了
   （经回落打开的 `proj/sub` 删 `x`：76 → 0），因为这条界限放开了。`process.worker.js` 121,670 → 121,835（brotli 39,470 → 39,524）。
+- **读满一块后看 `poll`**（`f5afb8f`，主会话看了 `7e3c801` 后提的）：`6fbf0b8` 与第三段的 `6ab22f7` 只让普通文件、块设备读满一块后接着读，
+  `/dev/zero`、`/dev/urandom` 一次读 4 MiB 只得一块（1,044,416 字节）；两处改前都读满（在 `40498ed`、`cb9bcd8` 上量的），是回退。改成读满一块
+  且还要读时 `poll` 这个描述符（`POLLIN`，超时 0），可读或挂断才接着读：普通文件、`/dev/zero` 照旧读满，管道里只剩那一块时停下；接着读碰到
+  错误（含 `O_NONBLOCK` 的 `EAGAIN`）返回已读的，原来就是这样。WALI 的 `read` 与 WASI 的 `fd_read` 共用 `kcalls.ts` 的 `readsOn`。测试
+  `read gives all 4 MiB it asks of /dev/zero and of /dev/urandom at once, past a chunk`（WALI）与 `reads all 4 MiB it asks of /dev/zero and of
+  /dev/urandom at once, past a chunk`（WASI，分进 1 MiB 与 3 MiB 两个缓冲区）改前失败：WALI 退出码 0（期望 3），WASI 得 1,044,416、末字节 255；
+  管道里正好一块的两条照旧过。WALI 读写中位数（改前 `7e3c801`、改后 `f5afb8f`，交替 5 轮，ms）：起停 0.89 / 1.10，读时钟 35.21 / 35.61，
+  `cat` 64 MiB 98.92 / 110.08，拷贝 286.05 / 312.65，每次读 4 MiB 70.44 / 66.34；单跑 8 轮、每轮 15 次复核每次读 4 MiB 是 69.64 / 67.23（−3.5%）。
+  开内核调用统计看：两个 `cat` 改前改后都只有 `read` 2 次、`poll` 0 次，到不了改的分支，那两项的差别是噪声（各轮 86–164、253–377 ms）；
+  每次读 4 MiB 读完 64 MiB 是 `read` 82 次，改前另有 `fstat` 64 次、改后换成 `poll` 64 次（一块比 1 MiB 少 4 KiB 多，读 4 MiB 要 5 次、读满 4 块）。
+  `process.worker.js` 121,835 → 121,704（brotli 39,524 → 39,438）。WALI 的 `readv` 一直只读一块（改前就这样），没动。
 - 第 3、5 条写清在 docs/limits.md（`633c5ee`），第 7 条记进 docs/compat.md 的内核缺口（`9d4b4d2`：盒内 Unix 与 TCP 流式套接字读 0 字节
   都立即返回，本机 Linux 6.18 的都等）；第 1、4、8 条照倾向，没有改动。
 
-在 `df0ae03`（其后只改文档）上跑的：
+在 `f5afb8f`（其后只改文档）上跑的：
 
 ```
 $ npx tsc --noEmit -p .                                                    （退出码 0）
 $ node --test --test-concurrency=1 tests/integration/wasi-exec.test.ts
-# tests 41  # pass 41  # fail 0
+# tests 42  # pass 42  # fail 0
 $ node --test --test-concurrency=1 tests/integration/syscalls.test.ts
-# tests 33  # pass 33  # fail 0
+# tests 34  # pass 34  # fail 0
 $ npm run build:node && node --test --test-concurrency=1 tests/integration/nodejs-wasi.test.ts
 # tests 9  # pass 9  # fail 0
 $ node --test tests/unit/wasi-bundle.test.ts
 # tests 1  # pass 1  # fail 0
 $ npm run regress -- --lane typecheck,unit --out <临时目录>
-typecheck                    1       0        0               0    2.2 s  ok
-unit                       477       0        0               0     25 s  ok (3 jobs)
+typecheck                    1       0        0               0    2.5 s  ok
+unit                       504       0        0               0     25 s  ok (3 jobs)
 $ node scripts/wasi-testsuite.ts <prod/testsuite-base 的检出> --threads <prod/testsuite-all 的检出>
 c: 13 of 14 pass
 rust: 39 of 46 pass
@@ -638,3 +650,5 @@ assemblyscript: 9 of 12 pass
 wasi-threads: 15 of 15 pass
 11 known failures, nothing unexpected
 ```
+
+单元比上一回多 27 条：`kcalls.ts` 改了，`npm run regress` 按引用关系挑进来的多了 `audio.test.ts`、`codec.test.ts` 两个文件。
