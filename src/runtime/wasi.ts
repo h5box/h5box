@@ -209,22 +209,31 @@ export function createWasiImports(rt: WasiProcess, mem: WasiMemory, argv: string
       const off = (opened ? taken(opened.dir)[1] : 0) | (locked ? RIGHTS_CHANGE : 0);
       return take(fd, off, off) ? fd : -W.MFILE;
     },
-    closed: (id) => {
+    closing: (id) => {
       setPreopen(id, 0);
       take(id, 0, 0);
     },
+    // Another thread may use `to` while it changes from one file to the other, so it has the rights neither withholds
+    // until then; and may be given `from` as soon as it is closed, so what is kept of `from` goes first.
     renumber: (from, to) => {
       if (n(K.fcntl, to, A.F_GETFD, 0) < 0) return W.BADF;
       if (from === to) return W.SUCCESS;
       const [b, i] = taken(from);
       if (to >= WASI_FDS && (b | i) !== 0) return W.NOTSUP;
+      const [tb, ti] = taken(to);
+      const code = preopenOf(to);
+      setPreopen(to, 0);
+      take(to, b | tb, i | ti);
       const r = n(K.dup3, from, to, 0);
-      if (r < 0) return werr(r);
-      call(K.close, from);
-      setPreopen(to, preopenOf(from));
-      setPreopen(from, 0);
+      if (r < 0) {
+        take(to, tb, ti);
+        setPreopen(to, code);
+        return werr(r);
+      }
       take(to, b, i);
-      take(from, 0, 0);
+      setPreopen(to, preopenOf(from));
+      table.closing(from);
+      call(K.close, from);
       return W.SUCCESS;
     },
   };

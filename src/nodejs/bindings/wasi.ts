@@ -210,7 +210,7 @@ class Table implements WasiTable {
     }).id;
   }
 
-  closed(id: number): void {
+  closing(id: number): void {
     this.entries[id] = null;
   }
 

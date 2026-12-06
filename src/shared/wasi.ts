@@ -163,8 +163,11 @@ export interface WasiTable {
    * path_open (`wantDir`: only a directory will do), or by sock_accept (no `opened`).
    */
   add(fd: number, opened?: { path: string; wantDir: boolean; accmode: number; base: bigint; inheriting: bigint; dir: number; fallback?: number }): number;
-  /** fd_close closed the descriptor `id` was. */
-  closed(id: number): void;
+  /**
+   * fd_close is about to close the descriptor `id` is, which it is not after whatever close answers: another thread
+   * may be given its number as soon as it is closed, so what is kept of it goes first.
+   */
+  closing(id: number): void;
   /** fd_renumber: a WASI errno. */
   renumber(from: number, to: number): number;
 }
@@ -502,10 +505,8 @@ export function createWasi(host: WasiHost, uvwasi: boolean): Wasi {
   def('fd_close', 'i', (st, id: number) => {
     const fd = st.fds.fd(id, 0);
     if (fd < 0) return -fd;
-    const r = n(K.close, fd);
-    if (r < 0) return werr(r);
-    st.fds.closed(id);
-    return W.SUCCESS;
+    st.fds.closing(id);
+    return result(call(K.close, fd));
   });
   const sync = (right: number) => (st: WasiState, id: number) => {
     const fd = st.fds.fd(id, right);

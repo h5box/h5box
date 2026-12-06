@@ -11,6 +11,7 @@ import type { Process } from '../../src/kernel/task.ts';
 import { F_SETPIPE_SZ, RLIMIT_NOFILE } from '../../src/shared/abi.ts';
 import { MAX_IO_BYTES } from '../../src/shared/channel.ts';
 import { E } from '../../src/shared/errno.ts';
+import { K } from '../../src/shared/kcalls.ts';
 import * as W from '../../src/shared/wasi-types/errno.ts';
 import * as R from '../../src/shared/wasi-types/rights.ts';
 import { boot, hasApp, type TestKernel } from './helpers.ts';
@@ -1284,6 +1285,72 @@ describe('WASI programs with threads (wasi-threads)', () => {
     const r = await t.exec(['/bin/fallback.wasm'], { cwd: '/work' });
     assert.deepEqual([r.stdout, r.code], [`${W.NOTCAPABLE}\n`, 0], r.stderr);
     assert.equal((await t.exec(['/bin/cat', '/tree/a'])).stdout, 'keep');
+  });
+
+  it('a directory another thread opens from the root while one closes or renumbers is read-only, as is where it is moved', async () => {
+    // The kernel holds the call of the first thread right after it closed or moved descriptor 6, until the other
+    // thread has done its part: opened /race from the root (read-only, at the number just freed), or unlinked a file
+    // through 7, where /race is being moved. Then the program prints the descriptor and what the unlink got.
+    t.kernel.mkdirp('/race');
+    t.kernel.writeFile('/race/a', 'keep');
+    const race = (h: Helpers, at: number): string =>
+      `(call $ok (call $path_open (i32.const 5) (i32.const 1) ${h.s('race')} (i32.const 2) (i64.const ${RUST_DIR}) (i64.const 0) (i32.const 0) (i32.const ${at})))`;
+    const note = (h: Helpers): string => `(call $ok ${open(h, 3, 'note.txt')})`;
+    const unlink = (h: Helpers, fd: string): string => `(call $path_unlink_file ${fd} ${h.s('a')})`;
+    const cases = [
+      { name: 'fd_close', nr: K.close, before: note, call: '(call $fd_close (i32.const 6))', other: (h: Helpers) => race(h, WORD + 4) },
+      {
+        name: 'fd_renumber, closing 6',
+        nr: K.close,
+        before: (h: Helpers) => `${note(h)} ${note(h)}`,
+        call: '(call $fd_renumber (i32.const 6) (i32.const 7))',
+        other: (h: Helpers) => race(h, WORD + 4),
+      },
+      {
+        name: 'fd_renumber, moving 6 to 7',
+        nr: K.dup3,
+        before: (h: Helpers) => `${race(h, 16)} ${note(h)}`,
+        call: '(call $fd_renumber (i32.const 6) (i32.const 7))',
+        other: (h: Helpers) => `(i32.store (i32.const ${WORD + 4}) (i32.const 7)) (i32.store (i32.const ${WORD + 8}) ${unlink(h, '(i32.const 7)')})`,
+      },
+    ];
+    const got: unknown[] = [];
+    for (const c of cases) {
+      install(
+        'race.wasm',
+        wasi(
+          (h) => `${c.before(h)}
+          (drop (call $thread_spawn (i32.const 0)))
+          (call $until (i32.const ${STARTED}) (i32.const 1))
+          (i32.atomic.store (i32.const ${GO}) (i32.const 1))
+          (call $ok ${c.call})
+          (call $num (i32.load (i32.const ${WORD + 4})))
+          (call $num ${c.nr === K.dup3 ? `(i32.load (i32.const ${WORD + 8}))` : unlink(h, `(i32.load (i32.const ${WORD + 4}))`)})`,
+          { shared: true, more: UNTIL, thread: (h) => `${bump(STARTED)} (call $until (i32.const ${WORD}) (i32.const 1)) ${c.other(h)} ${bump(DONE)}` },
+        ),
+      );
+      const real = t.kernel.handlers[c.nr];
+      t.kernel.handlers[c.nr] = (task, ...args) => {
+        const buffer = task.proc.mm?.memory.buffer;
+        const words = buffer && buffer.byteLength > SEEN ? new Int32Array(buffer) : null;
+        if (!words || args[0] !== 6 || Atomics.compareExchange(words, GO / 4, 1, 2) !== 1) return real(task, ...args);
+        return (async () => {
+          const r = await real(task, ...args);
+          Atomics.store(words, WORD / 4, 1);
+          Atomics.notify(words, WORD / 4);
+          await until('the other thread', () => Atomics.load(words, DONE / 4) === 1);
+          return r;
+        })();
+      };
+      try {
+        const r = await t.exec(['/bin/race.wasm'], { cwd: '/work' });
+        got.push([c.name, r.stdout, r.code, (await t.exec(['/bin/cat', '/race/a'])).stdout]);
+      } finally {
+        t.kernel.handlers[c.nr] = real;
+        t.kernel.writeFile('/race/a', 'keep');
+      }
+    }
+    assert.deepEqual(got, cases.map((c) => [c.name, `${c.nr === K.dup3 ? 7 : 6}\n${W.NOTCAPABLE}\n`, 0, 'keep']));
   });
 
   it('proc_exit or a trap in any thread ends the process; so does a signal while they wait', async () => {
