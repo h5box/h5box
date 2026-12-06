@@ -5,14 +5,14 @@
 
 ## 1. 现在停在哪
 
-<!-- 状态：接手后先核对这一节，再往下做（写于 12-07 03:59） -->
+<!-- 状态：接手后先核对这一节，再往下做（写于 12-07 04:18） -->
 - **v0.9.0 已发布**（12-07 01:42；[release](https://github.com/h5box/h5box/releases/tag/v0.9.0)，标签在 `c0868128`）：`dist` 发布件、程序包、`SHA256SUMS` 三个附件，
   源码附件照旧不上传，留在工作站 `w85-rel090/out-1`（经过在 `w85-rel090/record/release.txt`）。**主干 `main` 与开发分支是同一个头**，标签之后只有发布后的文档
   （`git log --format='%h %s' -3 origin/main` 核对；开发分支随会话换名，这一个会话用 `claude/dreamy-fermat-l735gw`）。
   产品代码停在 `389b60b`；版本号的提交是 `517c89a3`，发版回归就是在它上面跑的整套（`rel090-517c89a3-1207-005827`，六道拦截道第一遍全过）。
   这一版带了什么：release 说明与 `docs/status.md`“随 v0.9.0 发出的”。v0.8.0（12-01，标签在 `10ce817f`）及更早的见各标签与 status.md。
-- **开发分支上有两个没过门槛的修复**（嵌入方 12-07 报）：`2281ac8` /proc 的线程目录不再套 `task`（`find /` 在 `/proc/1/task/1/task/…` 里走不完）；
-  `bfa6bd1` agent 桌面工具的 `run` 带桌面的 `LANG`、`launch` 可带 `files`。两个一起按改动（`--plan`）过门槛，过了 `main` 再快进。
+- **嵌入方 12-07 报的两处已进主干**（门槛 `agentproc-6bac81c`，只败已知 pywebview）：`2281ac8` /proc 的线程目录不再套 `task`
+  （`find /` 在 `/proc/1/task/1/task/…` 里走不完）；`bfa6bd1` agent 桌面工具的 `run` 带桌面的 `LANG`、`launch` 可带 `files`。
 - **程序包是 `w10/apps-sc3g-deck-pdf.tgz`**（12-06 “演示”返工合入起：`apps-sc3f2-pdf.tgz` 只换了“演示”的程序；sc3f2 是 `apps-sc3e2-deck.tgz` 加“PDF”的三个文件；
   sc3e2 是 `apps-sc3d-frame.tgz` 加“演示”的程序与桌面条目；sc3d 是 `apps-sc3a-spawn.tgz` 只换了表格的程序与桌面条目；sc3a 是 `apps-sc2d-onebin.tgz` 里
   那 11 个程序换成 sc3 重编的；sc2d 是 v0.8.0 的 `apps-sc2b.tgz`
