@@ -317,16 +317,19 @@ export class ProcessRuntime implements WaliHost {
     // --- dynamic loading (end) ---
     for (const imp of image.funcImports) {
       const mod = slot(imp.module);
-      if (wasi && WASI_MODULES.includes(imp.module)) {
-        mod[imp.name] =
-          wasi(imp.name, imp.params, imp.results) ??
-          (() => {
-            this.warnOnce(`wasi.${imp.name}`, `unimplemented import ${imp.module}.${imp.name} (returning ENOSYS)`);
-            return W.NOSYS;
-          });
-        continue;
-      }
       let impl: WaliImpl | undefined;
+      if (wasi && WASI_MODULES.includes(imp.module)) {
+        const f = wasi(imp.name, imp.params, imp.results);
+        if (f) {
+          mod[imp.name] = f;
+          continue;
+        }
+        // Not a function of preview1, or not declared as the one it is: WASI's ENOSYS.
+        impl = () => {
+          this.warnOnce(`wasi.${imp.name}`, `unimplemented import ${imp.module}.${imp.name} (returning ENOSYS)`);
+          return W.NOSYS;
+        };
+      }
       if (imp.module === 'wali') impl = wali[imp.name];
       if (!impl) {
         const full = `${imp.module}.${imp.name}`;

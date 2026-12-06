@@ -323,7 +323,8 @@ export function createWasi(host: WasiHost): Wasi {
     let total = 0;
     for (let i = 0; i < bufs.length; i += 2) total += bufs[i + 1];
     let done = 0;
-    while (done < total) {
+    // With nothing to read, the kernel still says whether the descriptor is one to read from (uvwasi's table has said).
+    for (let first = !st.fds.uvwasi; first || done < total; first = false) {
       const want = Math.min(total - done, MAX_IO_BYTES);
       const r = pos < 0 ? call(K.read, fd, want) : call(K.pread, fd, want, pos + done);
       if (typeof r === 'number') {
@@ -364,7 +365,7 @@ export function createWasi(host: WasiHost): Wasi {
       }
     }
     let done = 0;
-    while (done < total) {
+    for (let first = !st.fds.uvwasi; first || done < total; first = false) {
       const chunk = data.subarray(done, done + MAX_IO_BYTES);
       const r = pos < 0 ? n(K.write, fd, chunk) : n(K.pwrite, fd, chunk, pos + done);
       if (r < 0) {
@@ -526,7 +527,7 @@ export function createWasi(host: WasiHost): Wasi {
     const fd = st.fds.fd(id, rights);
     if (fd < 0) return -fd;
     let done = 0;
-    if (count > 0) {
+    if (count > 0 || !st.fds.uvwasi) {
       done = (write ? writev : readv)(st, fd, bufs, positioned ? Number(offset) : -1);
       if (done < 0) return -done;
     }
@@ -555,7 +556,7 @@ export function createWasi(host: WasiHost): Wasi {
     const path = st.fds.preopen(id);
     if (path === null) return W.BADF;
     const name = host.encode(path);
-    if (name.length > len) return W.NOBUFS;
+    if (name.length > len) return st.fds.uvwasi ? W.NOBUFS : W.NAMETOOLONG;
     st.u8.set(name, ptr);
     return W.SUCCESS;
   });
@@ -682,8 +683,7 @@ export function createWasi(host: WasiHost): Wasi {
     if (!inBounds(st, ptr, len) || !inBounds(st, fdPtr, 4)) return W.OVERFLOW;
     const wantDir = (oflags & O.DIRECTORY) !== 0;
     const wantRead = (base & BigInt(R.FD_READ | R.FD_READDIR)) !== 0n;
-    // A directory is opened to be read, whatever rights come with it (the kernel has no directories to write).
-    const wantWrite = (st.fds.uvwasi || !wantDir) && (base & BigInt(R.FD_DATASYNC | R.FD_WRITE | R.FD_ALLOCATE | R.FD_FILESTAT_SET_SIZE)) !== 0n;
+    const wantWrite = (base & BigInt(R.FD_DATASYNC | R.FD_WRITE | R.FD_ALLOCATE | R.FD_FILESTAT_SET_SIZE)) !== 0n;
     const accmode = wantWrite ? (wantRead ? A.O_RDWR : A.O_WRONLY) : A.O_RDONLY;
     let flags = accmode;
     let neededBase = R.PATH_OPEN;
@@ -867,10 +867,13 @@ export function createWasi(host: WasiHost): Wasi {
     return W.SUCCESS;
   });
   def('sock_shutdown', 'ii', (st, id: number, how: number) => {
-    if (how & ~2 /* SHUT_WR */) return W.NOTSUP;
+    // uvwasi shuts down the writing side only.
+    if (st.fds.uvwasi ? how & ~2 : how > 3) return W.NOTSUP;
     const fd = st.fds.fd(id, RIGHTS_SOCKET_BASE);
     if (fd < 0) return -fd;
-    return how ? result(call(K.shutdown, fd, A.SHUT_WR)) : W.SUCCESS;
+    if (st.fds.uvwasi) return how ? result(call(K.shutdown, fd, A.SHUT_WR)) : W.SUCCESS;
+    // SDFLAGS: 1 the reading side, 2 the writing side.
+    return how ? result(call(K.shutdown, fd, how - 1)) : W.INVAL;
   });
 
   return { functions, typeOf, rightsOf };

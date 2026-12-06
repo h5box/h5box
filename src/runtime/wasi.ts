@@ -9,15 +9,17 @@
 //  * 3, 4 and 5 are directories opened here as the program starts, which is
 //    how a WASI program finds files (what the process inherited at those
 //    numbers moves to 6 and up):
-//      3  "."  the current directory: the first preopen is what programs
-//              that take one directory for theirs use (Zig, AssemblyScript);
-//      4  "/"  the root: Go resolves every path from it, relative ones with
-//              PWD, which the program is given as the kernel has it;
-//      5  "."  for wasi-libc (C, Rust), which takes the last of the preopens
-//              that match. It knows no current directory: it gives "/etc/x"
-//              and "etc/x" alike as "etc/x" from here, so a path from here
-//              leads into the current directory or, for what is not there,
-//              from the root (either()).
+//      3  the current directory, under its absolute path: the first preopen
+//         is the directory of programs that take one for theirs (Zig,
+//         AssemblyScript), and its name is the current directory of Go
+//         programs that are given no PWD;
+//      4  "/", the root: Go resolves every path from the preopen whose name
+//         it starts with;
+//      5  ".", the current directory again, for wasi-libc (C, Rust), which
+//         takes the last of the preopens that match as well as any other. It
+//         knows no current directory: it gives "/etc/x" and "etc/x" alike as
+//         "etc/x" from here, so a path from here leads into the current
+//         directory or, for what is not there, from the root (either()).
 //  * A path leads where it would lead openat(): an absolute one from the root
 //    whatever the descriptor, ".." out of a directory, symbolic links
 //    anywhere. There is nothing to keep the program inside: the whole box is
@@ -31,8 +33,8 @@ import * as A from '../shared/abi.ts';
 import { hostNow, type SyscallClient } from '../shared/channel.ts';
 import { decodeOsBytes, encodeOsBytes, type KValue } from '../shared/codec.ts';
 import { E } from '../shared/errno.ts';
-import { K } from '../shared/kcalls.ts';
-import { W, WasiState, createWasi, werr, type WasiTable } from '../shared/wasi.ts';
+import { K, type KStat } from '../shared/kcalls.ts';
+import { W, WasiState, createWasi, werr, type WasiFdstat, type WasiTable } from '../shared/wasi.ts';
 import { VAL_I32, VAL_I64 } from '../wasm/module.ts';
 
 /** What the personality needs of the process runtime. */
@@ -45,7 +47,7 @@ export interface WasiProcess {
   deliverSignals(): boolean;
 }
 
-/** The preopened directories, from descriptor FIRST on. */
+/** The preopened directories, from descriptor FIRST on: what each opens. */
 const PREOPENS = ['.', '/', '.'];
 const FIRST = 3;
 /** The one wasi-libc resolves from. */
@@ -109,10 +111,15 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
     }
   }
   const got = call(K.getcwd);
-  const cwd = typeof got === 'string' ? got : '/';
+  const cwd = typeof got === 'string' && got.startsWith('/') ? got : '/';
   /** The names of the preopened directories this thread has not seen closed, by descriptor less FIRST. */
-  const preopens: (string | null)[] = [...PREOPENS];
+  const preopens: (string | null)[] = [cwd, '/', '.'];
   const slot = (id: number): number => (id >= FIRST && id < FIRST + PREOPENS.length ? id - FIRST : -1);
+  /**
+   * The rights of descriptors the program took some from (fd_fdstat_set_rights), which this thread then holds
+   * them to: [base, inheriting]. Rights are no part of what a descriptor is to the kernel.
+   */
+  const narrowed = new Map<number, [bigint, bigint]>();
 
   const exists = (dir: number, path: string): boolean => typeof call(K.fstatat, dir, path, A.AT_SYMLINK_NOFOLLOW) !== 'number';
   /**
@@ -129,21 +136,32 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
     return cut > 0 && !exists(LIBC, path.slice(0, cut)) && exists(A.AT_FDCWD, `/${path.slice(0, cut)}`) ? there : here;
   };
 
+  const fdstat = (id: number): WasiFdstat | number => {
+    const type = wasi.typeOf(id);
+    if (type < 0) return -type;
+    const fl = n(K.fcntl, id, A.F_GETFL, 0);
+    if (fl < 0) return werr(fl);
+    let [base, inheriting] = wasi.rightsOf(id, fl & A.O_ACCMODE, type);
+    const left = narrowed.get(id);
+    if (left) [base, inheriting] = [base & Number(left[0]), inheriting & Number(left[1])];
+    let flags = 0;
+    for (const [linux, wasiFlag] of FDFLAGS) if ((fl & linux) === linux) flags |= wasiFlag;
+    return { type, flags, base, inheriting };
+  };
   const table: WasiTable = {
     uvwasi: false,
-    fd: (id) => id,
-    fdstat: (id) => {
-      const type = wasi.typeOf(id);
-      if (type < 0) return -type;
-      const fl = n(K.fcntl, id, A.F_GETFL, 0);
-      if (fl < 0) return werr(fl);
-      const [base, inheriting] = wasi.rightsOf(id, fl & A.O_ACCMODE, type);
-      let flags = 0;
-      for (const [linux, wasiFlag] of FDFLAGS) if ((fl & linux) === linux) flags |= wasiFlag;
-      return { type, flags, base, inheriting };
+    fd: (id, base, inheriting = 0n) => {
+      const left = narrowed.size > 0 && narrowed.get(id);
+      return left && ((BigInt(base) & ~left[0]) !== 0n || (inheriting & ~left[1]) !== 0n) ? -W.NOTCAPABLE : id;
     },
-    // Rights are what the descriptor can do, not something a program gives up: as wasmtime, nothing changes.
-    setRights: (id) => (n(K.fcntl, id, A.F_GETFD, 0) < 0 ? W.BADF : W.SUCCESS),
+    fdstat,
+    setRights: (id, base, inheriting) => {
+      const s = fdstat(id);
+      if (typeof s === 'number') return s;
+      if ((base & ~BigInt(s.base)) !== 0n || (inheriting & ~BigInt(s.inheriting)) !== 0n) return W.NOTCAPABLE;
+      narrowed.set(id, [base, inheriting]);
+      return W.SUCCESS;
+    },
     preopen: (id) => preopens[slot(id)] ?? null,
     resolve: (id, path) => (path.startsWith('/') ? [A.AT_FDCWD, path] : id === LIBC && cwd !== '/' && preopens[LIBC - FIRST] ? either(path) : [id, path]),
     target: () => W.SUCCESS,
@@ -151,6 +169,7 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
     add: (fd) => fd,
     closed: (id) => {
       if (slot(id) >= 0) preopens[slot(id)] = null;
+      narrowed.delete(id);
     },
     renumber: (from, to) => {
       if (n(K.fcntl, to, A.F_GETFD, 0) < 0) return W.BADF;
@@ -159,6 +178,10 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
       call(K.close, from);
       if (slot(to) >= 0) preopens[slot(to)] = preopens[slot(from)] ?? null;
       if (slot(from) >= 0) preopens[slot(from)] = null;
+      const left = narrowed.get(from);
+      if (left) narrowed.set(to, left);
+      else narrowed.delete(to);
+      narrowed.delete(from);
       return W.SUCCESS;
     },
   };
@@ -166,8 +189,13 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
   const st = new WasiState(table);
   st.memory = memory;
   st.argv = argv.map(encodeOsBytes);
-  // PWD is how a WASI program learns its current directory: as the kernel has it, whatever the process was handed.
-  st.env = [...environ.filter((e) => !e.startsWith('PWD=')), `PWD=${cwd}`].map(encodeOsBytes);
+  // PWD is where a Go program takes its current directory from, without looking: one that names another
+  // directory than the kernel has (Linux programs check) is put right.
+  const same = (a: string, b: string): boolean => {
+    const [x, y] = [call(K.fstatat, A.AT_FDCWD, a, 0), call(K.fstatat, A.AT_FDCWD, b, 0)] as unknown as (KStat | number)[];
+    return typeof x !== 'number' && typeof y !== 'number' && x.dev === y.dev && x.ino === y.ino;
+  };
+  st.env = environ.map((e) => encodeOsBytes(e.startsWith('PWD=') && e !== `PWD=${cwd}` && !same(e.slice(4), '.') ? `PWD=${cwd}` : e));
 
   return (name, params, results) => {
     const f = Object.hasOwn(wasi.functions, name) ? wasi.functions[name] : null;
