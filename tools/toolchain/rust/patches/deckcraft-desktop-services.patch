@@ -1,0 +1,344 @@
+Drop native-only desktop services (craft-update, cpal, rfd, system watcher) on WALI, wire FilePanels::pump_with with modal/answer repaint checks, and disable caret blink by default for zero idle repaints.
+
+diff --git a/apps/deckcraft/Cargo.toml b/apps/deckcraft/Cargo.toml
+index a908ce0..f177a40 100644
+--- a/apps/deckcraft/Cargo.toml
++++ b/apps/deckcraft/Cargo.toml
+@@ -29,11 +29,17 @@ thiserror = { workspace = true }
+ # Icon + VERSIONINFO for deckcraft.exe; build.rs only uses it when the target is Windows.
+ winresource = "0.1"
+ 
++[features]
++default = ["audio"]
++audio = ["dep:cpal"]
++
+ [target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies]
+-craft-update = { workspace = true }
+-rfd = { workspace = true }
+ image = { workspace = true }
+-cpal = "0.16"
++
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
++rfd = { workspace = true }
++craft-update = { workspace = true }
++cpal = { version = "0.16", optional = true }
+ 
+ [target.'cfg(windows)'.dependencies]
+ # An explicit AppUserModelID for DeckCraft Nightly, so its taskbar group and toasts are not stable's.
+diff --git a/apps/deckcraft/src/main.rs b/apps/deckcraft/src/main.rs
+index 986813b..15577da 100644
+--- a/apps/deckcraft/src/main.rs
++++ b/apps/deckcraft/src/main.rs
+@@ -17,6 +17,7 @@
+ #![forbid(unsafe_code)]
+ 
+ mod app_dirs;
++#[cfg(all(not(target_arch = "wasm32"), feature = "audio"))]
+ mod audio;
+ #[cfg(test)]
+ mod build_channel;
+@@ -78,7 +79,15 @@ impl eframe::App for App {
+         #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+         embed::before_ui(ui.ctx(), frame);
+         self.app.ui(ui);
+-        self.panels.pump(Some(frame));
++        let modal_changed = craft::ui::shell::WindowDialogs::of(ui.ctx(), &craft::ui::runtime::env::WindowKey::main()).with(|dialogs| {
++            let before = dialogs.shows_modal();
++            self.panels.pump_with(dialogs, Some(frame));
++            dialogs.shows_modal() != before
++        });
++        let answered = self.app.take_file_answers();
++        if answered || modal_changed {
++            ui.ctx().request_repaint();
++        }
+     }
+     #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
+     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+@@ -258,7 +267,7 @@ fn report_launch_profile_error(error: &str) {
+             eprintln!("DeckCraft launch profile: {error}");
+             return;
+         }
+-        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
++        #[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+         let _ = rfd::MessageDialog::new()
+             .set_title("DeckCraft Nightly")
+             .set_description(error)
+@@ -295,6 +304,7 @@ fn main() -> eframe::Result {
+     let logger = logs::install(NAMES);
+     logs::crash::install("DeckCraft", env!("CARGO_PKG_VERSION"), None);
+     // Nightly is managed by ArtCraft Launcher: no stable self-update helper runs in it.
++    #[cfg(not(target_arch = "wasm32"))]
+     if !nightly
+         && let Some(done) = craft_update::self_update::finish(&deckcraft_ui_egui::UPDATE_APP, &std::env::args_os().skip(1).collect::<Vec<_>>())
+     {
+@@ -397,6 +407,8 @@ fn main() -> eframe::Result {
+     let font_wake = wake.clone();
+     craft::font_catalog::app::start(craft::font_catalog::app::AppFonts {
+         dirs: craft::font_catalog::office_font_dirs(&craft::font_catalog::FontEnv::from_process()),
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        store_poll: None,
+         on_change: Some(Arc::new(move |_| font_wake.wake())),
+         ..Default::default()
+     });
+@@ -419,10 +431,16 @@ fn main() -> eframe::Result {
+             #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly")))]
+             // PLAN: plan error: SystemWindows is craft::window::system::SystemWindows, supplied by AppSpec, not craft::ui::runtime::SystemWindows.
+             let window_system = spec.window_system;
+-            let appearance_wake = wake.clone();
++            #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++            let system_reader = {
++                let appearance_wake = wake.clone();
++                SystemReader::start(move || appearance_wake.wake())
++            };
++            #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++            let system_reader = SystemReader::unwatched();
+             let install = InstallSpec::new(spec.shell_info, window_system)
+                 .placement(spec.placement)
+-                .system(SystemReader::start(move || appearance_wake.wake()))
++                .system(system_reader)
+                 .app_id(spec.app_id)
+                 .frame(decision)
+                 .clipboard(Clipboard::new(SystemClipboard::new().decoder(decode_png)));
+@@ -434,8 +452,11 @@ fn main() -> eframe::Result {
+             let (mut platform, panels) = desktop_platform(install, settings, wake, at_exit);
+             platform.intake = Some(intake);
+             // The output device clocks media; disabling audio leaves playback silent.
+-            platform.audio_out =
+-                std::env::var_os("DECKCRAFT_NO_AUDIO").is_none().then(|| Box::new(audio::CpalOut::default()) as Box<dyn deckcraft_media::AudioOut>);
++            #[cfg(all(not(target_arch = "wasm32"), feature = "audio"))]
++            {
++                platform.audio_out =
++                    std::env::var_os("DECKCRAFT_NO_AUDIO").is_none().then(|| Box::new(audio::CpalOut::default()) as Box<dyn deckcraft_media::AudioOut>);
++            }
+             let mut listening = None;
+             if let Some(port) = control.port {
+                 let token = control.server_token().unwrap_or_else(|error| {
+@@ -454,6 +475,7 @@ fn main() -> eframe::Result {
+                 }
+             }
+             let mut app = SlideApp::new(ctx, platform)?;
++            #[cfg(not(target_arch = "wasm32"))]
+             if !nightly {
+                 // Nightly is managed by ArtCraft Launcher: no self-update prompt or stable feed.
+                 app.enable_update_checks();
+diff --git a/crates/ui-egui/Cargo.toml b/crates/ui-egui/Cargo.toml
+index 696146d..29534d9 100644
+--- a/crates/ui-egui/Cargo.toml
++++ b/crates/ui-egui/Cargo.toml
+@@ -29,7 +29,7 @@ serde_json = { workspace = true }
+ log = { workspace = true }
+ web-time = { workspace = true }
+ 
+-[target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies]
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ craft = { workspace = true, features = ["update"] }
+ craft-update = { workspace = true }
+ 
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index becbd97..0e1c487 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -3,7 +3,7 @@ pub(crate) mod scheme;
+ 
+ use super::services::Services;
+ use super::state::{FilePlace, FilePurpose, LocatedPlace, RECENT_MAX, ViewMode};
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ use super::updates_ui;
+ use super::{
+     AnimPreview, FileTarget, HashMap, InputTarget, Perf, Platform, Session, SlideApp, Target, UiRequest, Value, backstage, dialogs, doc_window, json,
+@@ -169,7 +169,8 @@ impl SlideApp {
+             picture: Default::default(),
+             ruler_tab_kind: Default::default(),
+             canvas_menu: None,
+-            caret_blink: None,
++            // On WALI keep the text caret steady between edits so an open box doesn't repaint every 530 ms.
++            caret_blink: if cfg!(all(target_arch = "wasm32", target_os = "linux")) { Some(false) } else { None },
+             selection_ime: Default::default(),
+             last_fill: json!("accent1"),
+             last_outline: json!("tx1"),
+@@ -194,7 +195,7 @@ impl SlideApp {
+             pending_urls: Vec::new(),
+             #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+             print_previews: Default::default(),
+-            #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++            #[cfg(not(target_arch = "wasm32"))]
+             updates_rt: Default::default(),
+             selpane: Default::default(),
+             align_to: None,
+@@ -246,11 +247,10 @@ impl SlideApp {
+         if let Err(error) = self.store.flush() {
+             log::error!("Could not save settings: {error}");
+         }
++        #[cfg(not(target_arch = "wasm32"))]
++        self.start_pending_update();
+         #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+-        {
+-            self.start_pending_update();
+-            self.cleanup_print_previews();
+-        }
++        self.cleanup_print_previews();
+     }
+ 
+     /// Displays a transient message in the status bar.
+@@ -259,13 +259,13 @@ impl SlideApp {
+     }
+ 
+     /// Enables the desktop's automatic release check.
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_arch = "wasm32"))]
+     pub fn enable_update_checks(&mut self) {
+         updates_ui::enable(self);
+     }
+ 
+     /// Starts the prepared update helper after settings have been saved.
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_arch = "wasm32"))]
+     pub fn start_pending_update(&mut self) {
+         updates_ui::start_pending_update(self);
+     }
+@@ -379,7 +379,7 @@ impl SlideApp {
+         if WindowHost::of(ctx).injected_idle() {
+             self.drain_intake(ctx);
+             self.poll_opening();
+-            #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++            #[cfg(not(target_arch = "wasm32"))]
+             updates_ui::tick(self, ctx);
+             self.take_file_answers();
+         }
+diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
+index 94d575d..b8ce7d9 100644
+--- a/crates/ui-egui/src/app/commands.rs
++++ b/crates/ui-egui/src/app/commands.rs
+@@ -1,6 +1,6 @@
+ use super::catalog::{START_SCREEN, edit_command_of, is_ui_command};
+ use super::files::SaveOutcome;
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ use super::updates_ui;
+ use super::{SlideApp, Value, ViewMode, backstage, doc_window, json, media, qat};
+ use crate::i18n;
+@@ -283,8 +283,10 @@ impl SlideApp {
+             "app.about" => self.open_dialog("about", p.clone()),
+             "app.checkUpdates" => {
+                 // Nightly is updated by ArtCraft Launcher; its stable updater must stay idle.
+-                #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++                #[cfg(not(target_arch = "wasm32"))]
+                 updates_ui::request_check(self)?;
++                #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++                return Err("updates are disabled in this build".into());
+                 #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
+                 return Err("updates are handled by the browser: reload the page".into());
+             }
+diff --git a/crates/ui-egui/src/app/files.rs b/crates/ui-egui/src/app/files.rs
+index 7e035d4..16769c9 100644
+--- a/crates/ui-egui/src/app/files.rs
++++ b/crates/ui-egui/src/app/files.rs
+@@ -774,24 +774,27 @@ pub(crate) fn web_image_files(
+ 
+ impl SlideApp {
+     /// Takes only answered tickets; a second pass cannot replay an answer consumed by the first.
+-    pub(crate) fn take_file_answers(&mut self) {
++    /// Applies any settled file-dialog answers and reports whether at least one settled.
++    pub fn take_file_answers(&mut self) -> bool {
+         let tickets: Vec<PickId> = self.pending_files.iter().map(|p| p.ticket).collect();
++        let mut answered = false;
+         for ticket in tickets {
+-            self.take_file_answer(ticket);
++            answered |= self.take_file_answer(ticket);
+         }
++        answered
+     }
+ 
+-    fn take_file_answer(&mut self, ticket: PickId) {
++    fn take_file_answer(&mut self, ticket: PickId) -> bool {
+         let Some(answer) = self.host.files().take_answer(ticket) else {
+-            return;
++            return false;
+         };
+         let Some(at) = self.pending_files.iter().position(|p| p.ticket == ticket) else {
+-            return;
++            return false;
+         };
+         let pending = self.pending_files.remove(at);
+         if let FileOperation::Save(transfer) = pending.operation {
+             self.finish_save(transfer, answer);
+-            return;
++            return true;
+         }
+         match answer {
+             Picked::Paths(paths) => {
+@@ -816,6 +819,7 @@ impl SlideApp {
+             Picked::Cancelled => {}
+             _ => self.set_status("The file picker did not return an open file"),
+         }
++        true
+     }
+ 
+     /// Saves the named document without changing which document the user is viewing.
+diff --git a/crates/ui-egui/src/control.rs b/crates/ui-egui/src/control.rs
+index 15c0a3e..1c5af28 100644
+--- a/crates/ui-egui/src/control.rs
++++ b/crates/ui-egui/src/control.rs
+@@ -285,7 +285,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) ->
+             }
+             wrap(app.run("app.reuseSlidesDialog", p.clone()))
+         }
+-        #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++        #[cfg(not(target_arch = "wasm32"))]
+         "ui.update.offer" => {
+             let Some(tag) = s("tag") else { return err("missing `tag`") };
+             wrap(crate::updates_ui::offer(app, tag).map(|()| Value::Null))
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index 3fd4415..9da1caa 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -54,7 +54,7 @@ use hyperlink::{common_click, current_link_of, link_covering};
+ pub use language::selected_language;
+ 
+ pub mod credits;
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ pub(super) mod updates_ui;
+ 
+ #[cfg(test)]
+@@ -315,7 +315,7 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context) {
+         settle(app, ctx, host, &mut spelled);
+         // PLAN: assumed spelling::refresh(&mut SlideApp, &Context, &mut DialogHost, bool) (dialogs-w15)
+         spelling::refresh(app, ctx, host, spelled);
+-        #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++        #[cfg(not(target_arch = "wasm32"))]
+         updates_ui::run(app, ctx, host);
+     });
+ }
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 72e1e4b..faacfa3 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -13,7 +13,7 @@ macro_rules! tl {
+ }
+ 
+ /// DeckCraft's identity for the update prompt and installed application menu.
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
+     icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.deckcraft.png")),
+     accent: Some([0xf0, 0x7a, 0x1e]),
+@@ -68,7 +68,7 @@ use app::web_image_files;
+ pub use app::{AppError, key_name};
+ use canvas::preview;
+ pub use canvas::squiggles;
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ use dialogs::updates_ui;
+ pub use panels as panes;
+ pub use panels::{animtimeline, fillui, notes, selpane, thumbs};
+@@ -230,7 +230,7 @@ pub struct SlideApp {
+     pending_urls: Vec<String>,
+     #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+     print_previews: craft::platform::temp::TempFiles,
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_arch = "wasm32"))]
+     updates_rt: updates_ui::Runtime,
+     /// Selection pane: folded groups and the Shift-run anchor.
+     pub selpane: selpane::State,

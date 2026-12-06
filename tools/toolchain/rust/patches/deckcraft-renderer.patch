@@ -1,0 +1,135 @@
+Use eframe Glow over the box EGL/Wayland stack and keep wgpu, AccessKit, X11, external links and gpu-startup off WALI.
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 7a63ea2..75bb0f1 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2952,6 +2952,7 @@ dependencies = [
+  "egui-wgpu",
+  "egui-winit",
+  "egui_glow",
++ "glow",
+  "glutin",
+  "glutin-winit",
+  "image",
+diff --git a/apps/deckcraft/Cargo.toml b/apps/deckcraft/Cargo.toml
+index b175261..2f3abee 100644
+--- a/apps/deckcraft/Cargo.toml
++++ b/apps/deckcraft/Cargo.toml
+@@ -15,10 +15,10 @@ craft-nightly = { workspace = true }
+ deckcraft-engine = { workspace = true }
+ deckcraft-ui-egui = { workspace = true }
+ deckcraft-media = { workspace = true }
+-craft = { workspace = true, features = ["ui-app", "window", "gpu-startup", "quit", "dialogs", "platform", "platform-clipboard-system", "automation", "settings", "font-catalog"] }
++craft = { workspace = true, features = ["ui-app", "window", "quit", "dialogs", "platform", "platform-clipboard-system", "automation", "settings", "font-catalog"] }
+ # `clipboard` is the OS clipboard (Ctrl+C/X/V with other apps). Without it egui simulates one inside
+ # the app; the egui 0.37 migration (#1350) dropped it from this list.
+-eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "clipboard", "links", "wayland", "x11"] }
++eframe = { workspace = true, features = ["default_fonts", "clipboard", "wayland"] }
+ egui = { workspace = true }
+ serde_json = { workspace = true }
+ log = { workspace = true }
+@@ -42,5 +42,13 @@ winsafe = { version = "0.0.29", features = ["user", "shell"] }
+ [target.'cfg(target_os = "macos")'.dependencies]
+ craft = { workspace = true, features = ["platform-apple-events"] }
+ 
+-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
++# The box supplies EGL over Wayland. It has no X server or AT-SPI service.
++[target.'cfg(all(target_arch = "wasm32", target_os = "linux"))'.dependencies]
++eframe = { workspace = true, features = ["glow"] }
++
++[target.'cfg(not(all(target_arch = "wasm32", target_os = "linux")))'.dependencies]
++craft = { workspace = true, features = ["gpu-startup"] }
++eframe = { workspace = true, features = ["wgpu", "accesskit", "x11", "links"] }
++
++[target.'cfg(all(unix, not(target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))'.dependencies]
+ winit = { version = "0.30", default-features = false, features = ["x11"] }
+diff --git a/apps/deckcraft/src/main.rs b/apps/deckcraft/src/main.rs
+index b82163d..986813b 100644
+--- a/apps/deckcraft/src/main.rs
++++ b/apps/deckcraft/src/main.rs
+@@ -21,7 +21,7 @@ mod audio;
+ #[cfg(test)]
+ mod build_channel;
+ mod build_flavor;
+-#[cfg(all(unix, not(target_os = "macos")))]
++#[cfg(all(unix, not(target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+ mod display;
+ mod launch_profile;
+ mod nightly_session;
+@@ -80,6 +80,11 @@ impl eframe::App for App {
+         self.app.ui(ui);
+         self.panels.pump(Some(frame));
+     }
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
++        self.app.leave();
++    }
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     fn on_exit(&mut self) {
+         self.app.leave();
+     }
+@@ -330,7 +335,7 @@ fn main() -> eframe::Result {
+         }
+     }
+     logs::crash::install("DeckCraft", env!("CARGO_PKG_VERSION"), log_dir);
+-    #[cfg(all(unix, not(target_os = "macos")))]
++    #[cfg(all(unix, not(target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+     let backend = match display::choose_from_env() {
+         display::Choice::X11 => Backend::X11,
+         display::Choice::Default => Backend::from_env(),
+@@ -341,6 +346,14 @@ fn main() -> eframe::Result {
+             Backend::from_env()
+         }
+     };
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    let backend = {
++        if !std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
++            log::error!("no display: WAYLAND_DISPLAY is not set");
++            eprintln!("Presentations needs a graphical session: WAYLAND_DISPLAY is not set.");
++        }
++        Backend::Wayland
++    };
+     #[cfg(not(all(unix, not(target_os = "macos"))))]
+     let backend = Backend::from_env();
+     let decision = decide_for(PREFIX, backend, if cfg!(target_os = "macos") { TitleBarPref::Integrated } else { TitleBarPref::System });
+@@ -356,17 +369,24 @@ fn main() -> eframe::Result {
+     if let Some(icon) = app_icon() {
+         options.viewport = options.viewport.with_icon(icon);
+     }
+-    #[cfg(all(unix, not(target_os = "macos")))]
++    #[cfg(all(unix, not(target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+     if backend == Backend::X11 {
+         options.event_loop_builder = Some(Box::new(|b| {
+             use winit::platform::x11::EventLoopBuilderExtX11;
+             b.with_x11();
+         }));
+     }
+-    // eframe supplies the display handle when the event loop exists.
+-    let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+-    craft::gpu::configure(&mut setup);
+-    options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    {
++        options.renderer = eframe::Renderer::Glow;
++    }
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    {
++        // eframe supplies the display handle when the event loop exists.
++        let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
++        craft::gpu::configure(&mut setup);
++        options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
++    }
+     let context = Arc::new(OnceLock::<egui::Context>::new());
+     let wake_context = context.clone();
+     let wake = Wake::new(move || {
+@@ -518,6 +538,9 @@ mod tests {
+         app.app.leave();
+         assert_eq!(runs.get(), 1);
+         app.app.leave();
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        eframe::App::on_exit(&mut app, None);
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         eframe::App::on_exit(&mut app);
+         assert_eq!(runs.get(), 1, "repeating the exit path must not repeat its hook");
+     }

@@ -123,7 +123,7 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
 - **foot 里的 bash 与 ash**（提示符、报错）、**`ls -l`**、**`date`**、**`git status`**、**`sort`**：输出与退出码均与 `C.UTF-8` 相同（镜像不带 gettext 译文目录，wali-musl 接受任意 `*.UTF-8` 名称且按 UTF-8 处理字符类，`strerror`、日期格式与字节序排序均保持 C 行为；`git status` 对中文文件名默认仍转义，与 `LANG` 无关）。
 - **`python3`**：`locale.setlocale(locale.LC_ALL, "")` 与 `locale.getlocale()` 从 `C.UTF-8;C;C;C;C;C` / `('C', 'UTF-8')` 变为 `zh_CN.UTF-8` / `('zh_CN', 'UTF-8')`（不抛 `locale.Error`），`time.strftime("%c")` 仍为英文日期格式。
 - **`node`**（`--js-executables`）：`process.env.LANG` 随盒内环境变为 `zh_CN.UTF-8`；`Intl.DateTimeFormat().resolvedOptions().locale` 与 `toLocaleString()` 走宿主 JS 引擎（浏览器区域或 Node 宿主），不受盒内 `LANG` 影响。
-- **WordCraft、GridCraft**：在 `lang: 'zh-CN'` 桌面下启动都显示简中界面；在 `lang: 'zh-TW'`（`LANG=zh_TW.UTF-8`）下，GridCraft 按主语言子标签显示简体中文，WordCraft 盒里只带简中目录、退回英文界面。
+- **WordCraft、GridCraft、DeckCraft**：在 `lang: 'zh-CN'` 桌面下启动都显示简中界面；在 `lang: 'zh-TW'`（`LANG=zh_TW.UTF-8`）下，GridCraft、DeckCraft 按主语言子标签显示简体中文，WordCraft 盒里只带简中目录、退回英文界面。
 
 **图标**（`icon()`）：
 - 绝对路径：就是那个文件。名字：去掉 `.png`/`.svg`/`.xpm` 的扩展名（不少条目这样写），在 `~/.icons`、`~/.local/share/icons`、
@@ -1327,13 +1327,13 @@ frame 模式下外壳收不到内核给嵌入方的事件，像“启动中”�
 步骤里由 `onWindows` 记下每个框第一次的标题，页面与 frame 都核。
 本机（11-29）：Chromium 153 页面与 frame 各 1 步过（`99-display-shell-picker.mjs`、`89-display-portal.mjs` 照旧过），Firefox 155 页面过（frame 跳过：Playwright 进不去跨源 frame）；`portal-demo` 选一个文件得
 `Some("/tmp/中文 文件#1 %?.txt")`（83 ms），取消得 `None`，`craft-save` 选与取消得响应码 0、1。
-**“文档”“表格”用它**（第 3 步，11-30，候选包 `apps-sc1j-chooser.tgz`；做法在 [toolchain-rust.md](toolchain-rust.md)“选择框经 portal”）：两个程序的打开、保存、另存为经 portal 来问，
+**“文档”“表格”“演示”用它**（第 3 步，11-30 起，候选包 `apps-sc1j-chooser.tgz`、“演示”随 `apps-sc3e2-deck.tgz`；做法在 [toolchain-rust.md](toolchain-rust.md)“选择框经 portal”）：三个程序的打开、保存、另存为经 portal 来问，
 长得和记事本的一样，模态、盖在程序的窗口上、键盘归它；选的路径就是程序打开或写的文件，另存为里换了类型程序拿到那个类型（portal 的 `current_filter`）；Esc、取消不开任何东西。
 **退回自己的框**：页面断开（`detach()`）后 portal 不占名字，程序启动或下一次要框时 `ServiceUnknown`；页面接着但没有桌面也没有处理函数时 portal 立即答 2；程序起时 `DBUS_SESSION_BUS_ADDRESS` 指到不存在的
 套接字（没有总线）时连不上。三种情形程序都不挂住，改画自己的选择框（上面写着“系统的框开不出来”），本机 Chromium 里从按键到那个框画出来 0.4–1.3 秒（含每 0.1 秒一次的截图轮询），
 在它里面键入路径回车能打开。嵌入方的处理函数一直不答：程序一直等（不设时限替用户取消，窗口照常能用），处理函数取消登记时那一个请求答 2，程序当作取消。**取消要在框出现 300 ms 之后**：
 craft-dialogs 把更快的空回答当成 portal 没能显示，重问一次（上游的做法，测试里 Esc 前等 500 ms）。消息框（`Save changes?` 之类）portal 没有，仍是程序自己的。
-测试 `99-display-wordcraft.mjs`、`99-display-gridcraft.mjs` 的新步骤（共用 `tests/e2e/office-chooser.mjs`）。
+测试 `99-display-wordcraft.mjs`、`99-display-gridcraft.mjs`、`99-display-deckcraft.mjs` 的新步骤（共用 `tests/e2e/office-chooser.mjs`）。
 
 以后可加的（这一步不做）：~~另存为、打开对话框~~（11-29 做了，见“选择框”）、多标签、语法高亮、替换、打印、最近文件、给 agent 的接口、编码与换行的切换、改旧编码的文件
 （要先问存成什么）、字号、跟着改名或移动的文件走（现在路径固定，改名后当作被删了）、没有 `createWritable()` 的浏览器里 OPFS 上的保存。
@@ -1685,7 +1685,7 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
   “重试”（重新载入）只给有用的：缺隔离头、浏览器不支持、嵌在别的页面里、文件 404 都不给。页面自己的脚本没下载下来时由 HTML 里的 `onerror` 说。
   文字行用 `text-wrap: balance`，不留一两个字单独一行。
 - **镜像** `demo/desktop.h5img`（`scripts/build.mjs`）：程序包里默认进镜像的命令行程序（带桌面条目的图形示例除外），加上程序包里有的
-  `DESKTOP_APPS`（foot、WordCraft、GridCraft、中文字体层）；没有程序包时只有 toolbox，桌面照样能用（系统图标、文件窗口、任务管理器、记事本）。
+  `DESKTOP_APPS`（foot、WordCraft、GridCraft、DeckCraft、中文字体层）；没有程序包时只有 toolbox，桌面照样能用（系统图标、文件窗口、任务管理器、记事本）。
 - **留得住的**：主文件夹 `/root`（连同 `~/Desktop`）是卷，存放处是页面源上的 IndexedDB 数据库 `h5box-desktop-home`（同名的卷 key；
   与开发者视图的 `h5box-demo-root` 分开）；别处每次从镜像重来。只存改过的内容（压缩的层，见 [volumes.md](volumes.md)）。
   另一个标签页占着时这一页的 `/root` 只在内存里，顶上一条提示。镜像的块另在 Cache API（`h5box-images`），不算主文件夹。

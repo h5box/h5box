@@ -1,0 +1,108 @@
+h5box: probe NotoSansSC-Regular.otf in OnDemandFonts and preload one shared copy only for CJK UI languages.
+
+diff --git a/src/fonts/on_demand.rs b/src/fonts/on_demand.rs
+index da5fd2f..aff10d4 100644
+--- a/src/fonts/on_demand.rs
++++ b/src/fonts/on_demand.rs
+@@ -140,6 +140,51 @@ impl OnDemandFonts {
+         OnDemandFonts { candidates, han, reads: Vec::new(), registered: Vec::new(), skip_pass: false, adding: false, waiting: false }
+     }
+ 
++    /// Preloads one Han face into `definitions` before the first frame only when the UI language
++    /// itself is CJK, sharing the exact loaded font and `registered` entry with on-demand loading
++    /// so it is never read twice and non-CJK UIs pay zero memory at startup.
++    pub(crate) fn preload_for_ui(&mut self, definitions: &mut egui::FontDefinitions, ui_language: &str) {
++        let Some(region) = craft_i18n::han(ui_language) else { return };
++        let script = "Hani";
++        let (lookup_script, sample) = match region {
++            Han::Japanese => ("Kana", 'あ'),
++            Han::Korean => ("Hang", '한'),
++            _ => (script, '中'),
++        };
++        for path in self.candidates.files(lookup_script, Some(region)) {
++            if self.reads_of(script) >= MAX_SCRIPT_READS {
++                break;
++            }
++            if self.registered.iter().any(|(_, p, _)| *p == path) {
++                continue;
++            }
++            let Some(bytes) = read_font(&path) else { continue };
++            self.count_read(script);
++            if !file_is_readable(&bytes) {
++                continue;
++            }
++            let Some(mut index) = self.candidates.covers(&bytes, sample) else { continue };
++            index = regional_face(&bytes, sample, region).unwrap_or(index);
++            if !face_is_readable(&bytes, index) {
++                continue;
++            }
++            let name = format!("on-demand-{}", self.registered.len());
++            log::info!("UI font preload: registered {} (face {index}) for {ui_language} as {name}", path.display());
++            self.registered.push((name.clone(), path, index));
++            let mut data = FontData::from_owned(bytes);
++            data.index = index;
++            let mut data = baseline_fallback(data);
++            set_weight(&mut data, 400);
++            definitions.font_data.insert(name.clone(), Arc::new(data));
++            for chain in definitions.families.values_mut() {
++                if !chain.contains(&name) {
++                    chain.push(name.clone());
++                }
++            }
++            return;
++        }
++    }
++
+     /// Installs the loader on `ctx`, replacing an earlier one: `set_fonts` drops the registered faces, so an earlier
+     /// loader's state is replaced rather than kept.
+     pub fn install(mut self, ctx: &Context) {
+diff --git a/src/fonts/on_demand/files.rs b/src/fonts/on_demand/files.rs
+index c708e00..582f726 100644
+--- a/src/fonts/on_demand/files.rs
++++ b/src/fonts/on_demand/files.rs
+@@ -142,6 +142,7 @@ fn linux_cjk_files(region: Cjk) -> Vec<PathBuf> {
+                 "/usr/share/fonts/truetype/takao-gothic/TakaoPGothic.ttf",
+             ][..],
+             Simplified | Traditional => &[
++                "/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf",
+                 "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                 "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
+                 "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+@@ -157,6 +158,14 @@ fn linux_cjk_files(region: Cjk) -> Vec<PathBuf> {
+         .iter()
+         .map(|f| p(f)),
+     );
++    if matches!(region, Simplified | Traditional) {
++        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
++            files.push(PathBuf::from(xdg).join("fonts/noto-sans-sc/NotoSansSC-Regular.otf"));
++        }
++        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
++            files.push(PathBuf::from(home).join(".local/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf"));
++        }
++    }
+     // Flatpak mounts the host's font folder outside the runtime's.
+     let mut with_host = Vec::new();
+     for file in files {
+diff --git a/src/fonts/stack.rs b/src/fonts/stack.rs
+index 43c1883..cb20ce1 100644
+--- a/src/fonts/stack.rs
++++ b/src/fonts/stack.rs
+@@ -377,10 +377,15 @@ impl<'a> UiFonts<'a> {
+ 
+     /// Build the stack and install it in `ctx`, with the on-demand loader when one is configured.
+     pub fn install(&self, ctx: &egui::Context) -> Stack {
+-        let stack = self.stack();
++        let mut stack = self.stack();
++        let loader = self.candidates.as_ref().map(|candidates| {
++            let mut loader = OnDemandFonts::new(candidates.clone(), han_for_locale(&self.ui_language, self.os_locale.as_deref()));
++            loader.preload_for_ui(&mut stack.definitions, &self.ui_language);
++            loader
++        });
+         stack.install(ctx);
+-        if let Some(candidates) = &self.candidates {
+-            OnDemandFonts::new(candidates.clone(), han_for_locale(&self.ui_language, self.os_locale.as_deref())).install(ctx);
++        if let Some(loader) = loader {
++            loader.install(ctx);
+         }
+         stack
+     }

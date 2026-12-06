@@ -1,0 +1,1369 @@
+Enable Simplified Chinese (zh-hans) in LANGUAGES, sync OS window titles, localize canvas placeholders and remaining UI labels.
+
+diff --git a/crates/render/src/opts.rs b/crates/render/src/opts.rs
+index 06e54b4..1c215c5 100644
+--- a/crates/render/src/opts.rs
++++ b/crates/render/src/opts.rs
+@@ -71,6 +71,8 @@ pub struct RenderOpts<'a> {
+     /// only what is on the slide is drawn over transparency: PNG export with a transparent
+     /// background. Shapes filled with the background (`useBgFill`) still show it.
+     pub transparent_background: bool,
++    /// Optional translator for empty placeholder prompts in editor view (`edit: true`).
++    pub prompt: Option<&'a dyn Fn(deckcraft_model::PhType) -> String>,
+ }
+ 
+ impl Default for RenderOpts<'_> {
+@@ -91,6 +93,7 @@ impl Default for RenderOpts<'_> {
+             date_text: None,
+             now: None,
+             transparent_background: false,
++            prompt: None,
+         }
+     }
+ }
+diff --git a/crates/render/src/renderer.rs b/crates/render/src/renderer.rs
+index c839c47..2b2162c 100644
+--- a/crates/render/src/renderer.rs
++++ b/crates/render/src/renderer.rs
+@@ -1104,7 +1104,7 @@ impl Renderer {
+                 }
+             } else if f.opts.edit && s.ph.is_some() {
+                 let kind = s.ph_type().unwrap_or(PhType::Body);
+-                let prompt_body = prompt_body(rctx, s, kind);
++                let prompt_body = prompt_body(rctx, s, kind, f.opts.prompt);
+                 if !prompt_body.is_empty() {
+                     let grey = Rgba::rgb(0x59, 0x59, 0x59);
+                     draw_text(ctx, rctx, s, &prompt_body, m, &Opts { rect: tr, fields: &f.fields, prompt_color: Some(grey), no_shrink: false });
+diff --git a/crates/render/src/text_draw.rs b/crates/render/src/text_draw.rs
+index 9470a76..fa133b0 100644
+--- a/crates/render/src/text_draw.rs
++++ b/crates/render/src/text_draw.rs
+@@ -5,7 +5,7 @@ use super::{
+ };
+ 
+ /// The prompt shown in an empty placeholder, formatted like its content would be.
+-pub(crate) fn prompt_body(rctx: &Ctx, s: &Shape, kind: PhType) -> TextBody {
++pub(crate) fn prompt_body(rctx: &Ctx, s: &Shape, kind: PhType, prompt: Option<&dyn Fn(PhType) -> String>) -> TextBody {
+     // Layout/master prompt text when the layout supplies a custom one.
+     let (lp, _) = resolve::parents(rctx, s);
+     let custom = lp.and_then(|l| l.ph.as_ref().filter(|p| p.has_custom_prompt).and(l.text.as_ref())).filter(|t| !t.is_empty());
+@@ -15,10 +15,12 @@ pub(crate) fn prompt_body(rctx: &Ctx, s: &Shape, kind: PhType) -> TextBody {
+     if matches!(rctx.owner, resolve::Owner::Layout | resolve::Owner::Master) {
+         return TextBody::default();
+     }
+-    let txt = kind.prompt();
+-    if txt.is_empty() || kind.is_footer_kind() {
++    let raw = kind.prompt();
++    if raw.is_empty() || kind.is_footer_kind() {
+         return TextBody::default();
+     }
++    let translated = prompt.map(|f| f(kind));
++    let txt = translated.as_deref().unwrap_or(raw);
+     let mut t = TextBody::from_text(txt);
+     if matches!(kind, PhType::Picture | PhType::Chart | PhType::Table | PhType::Media | PhType::Diagram | PhType::ClipArt) {
+         t.body.anchor = Some(deckcraft_model::text::Anchor::Bottom);
+diff --git a/crates/render/src/transition.rs b/crates/render/src/transition.rs
+index ca2a37e..7c6463a 100644
+--- a/crates/render/src/transition.rs
++++ b/crates/render/src/transition.rs
+@@ -114,6 +114,7 @@ fn copy_opts<'a>(o: &RenderOpts<'a>) -> RenderOpts<'a> {
+         date_text: o.date_text.clone(),
+         now: o.now,
+         transparent_background: o.transparent_background,
++        prompt: o.prompt,
+     }
+ }
+ 
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index 37ac54e..2b0e1b6 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -439,7 +439,13 @@ impl SlideApp {
+         };
+         let page_scope = if show_page { show::SHOW_SCOPE } else { craft::menu::ribbon::BackstageCommands::SCOPE };
+         let editor = !show_page && self.backstage.is_none() && self.session.active().is_some();
++        let window_title = match self.session.active() {
++            Some(doc) if doc.is_dirty() => crate::i18n::fmt(tl!("{title} — Edited"), &[("title", &doc.title())]),
++            Some(doc) => doc.title(),
++            None => tl!("Presentations").to_string(),
++        };
+         AppShell::new(WindowKey::main())
++            .window_title(window_title)
+             .title_bar(|_| None, |ui, cx, app| ribbon::title_bar(app, ui, cx))
+             .top(Slot::new("ribbon").label("Ribbon").visible(editor).size(SlotSize::Content), |_| None, |ui, _, app| ribbon::show(app, ui))
+             .status(editor, |_| None, |ui, _, app| status::status_bar(app, ui))
+diff --git a/crates/ui-egui/src/app/catalog.rs b/crates/ui-egui/src/app/catalog.rs
+index 4c56a1d..d668875 100644
+--- a/crates/ui-egui/src/app/catalog.rs
++++ b/crates/ui-egui/src/app/catalog.rs
+@@ -64,7 +64,7 @@ pub static UI_COMMANDS: &[UiCommand] = &[
+     UiCommand { id: "app.checkUpdates", label: "Check for Updates…", params: "{}" },
+     UiCommand { id: "app.palette", label: "Command Palette", params: "{}" },
+     UiCommand { id: "app.preferences", label: "Preferences…", params: "{}" },
+-    UiCommand { id: "app.language", label: "Interface Language", params: "{language?: auto|en|de} → {language, current, available}" },
++    UiCommand { id: "app.language", label: "Interface Language", params: "{language?: auto|en|de|zh-hans} → {language, current, available}" },
+     UiCommand { id: "app.openDialog", label: "Open…", params: "{purpose?}" },
+     UiCommand { id: "app.forgetRecent", label: "Remove from Recent", params: "{path} → {recent: [paths]}" },
+     UiCommand { id: "app.insertPictureDialog", label: "Picture from File…", params: "{}" },
+diff --git a/crates/ui-egui/src/backstage/files.rs b/crates/ui-egui/src/backstage/files.rs
+index 9f433d8..8780aff 100644
+--- a/crates/ui-egui/src/backstage/files.rs
++++ b/crates/ui-egui/src/backstage/files.rs
+@@ -49,7 +49,7 @@ fn theme_tiles(query: &str, limit: usize, blank: bool) -> Vec<NewTile> {
+     let themes = deckcraft_model::theme::builtin_themes();
+     tiles.extend(themes.iter().filter(|theme| query.is_empty() || theme.name.to_lowercase().contains(&query)).take(limit).map(|theme| NewTile {
+         key: NewChoice::Theme(theme.name.clone()),
+-        label: theme.name.clone(),
++        label: crate::ribbon::design::theme_display_name(&theme.name),
+         detail: String::new(),
+         theme: Some(theme.clone()),
+     }));
+@@ -71,8 +71,8 @@ fn template_tiles(query: &str, limit: usize) -> Vec<NewTile> {
+         .take(limit)
+         .map(|starter| NewTile {
+             key: NewChoice::Template(starter.name.to_owned()),
+-            label: starter.name.to_owned(),
+-            detail: starter.summary.to_owned(),
++            label: tl!(starter.name).to_owned(),
++            detail: tl!(starter.summary).to_owned(),
+             theme: themes.iter().find(|theme| theme.name == starter.theme).cloned(),
+         })
+         .collect()
+diff --git a/crates/ui-egui/src/backstage/info.rs b/crates/ui-egui/src/backstage/info.rs
+index ba0d548..7f956e0 100644
+--- a/crates/ui-egui/src/backstage/info.rs
++++ b/crates/ui-egui/src/backstage/info.rs
+@@ -47,9 +47,9 @@ pub(super) fn task_row(ui: &mut Ui, icon: Icon, label: &'static str, title: &'st
+     Row::new()
+         .gap(Gap::Section)
+         .show(ui, |ui, _| {
+-            let pressed = Button::new(label).icon(icon.id()).arrangement(Arrangement::Stacked).enabled(enabled).show(ui).clicked();
++            let pressed = Button::new(tl!(label)).icon(icon.id()).arrangement(Arrangement::Stacked).enabled(enabled).show(ui).clicked();
+             Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
+-                Text::new(title).role(TypeRole::Heading).show(ui);
++                Text::new(tl!(title)).role(TypeRole::Heading).show(ui);
+                 Text::new(tl!(detail)).shade(Shade::Muted).show(ui);
+             });
+             pressed
+@@ -114,7 +114,7 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
+             with_env(ui, wide, |ui| {
+                 FieldGroup::new(tl!("Properties")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                     let readout = |ui: &mut Ui, label: &'static str, value: String| {
+-                        Field::new(label).layout(FieldLayout::Beside).value(value.clone()).show(ui, |ui, _| {
++                        Field::new(tl!(label)).layout(FieldLayout::Beside).value(value.clone()).show(ui, |ui, _| {
+                             Text::new(value.clone()).show(ui);
+                         });
+                     };
+@@ -126,8 +126,8 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
+                     for (i, (key, label, hint)) in PROPERTIES.iter().enumerate() {
+                         let saved = props.get(*key).and_then(Value::as_str).unwrap_or("").to_string();
+                         let Some(draft) = bs.props.get_mut(i) else { continue };
+-                        Field::new(*label).id_salt(*key).layout(FieldLayout::Beside).show(ui, |ui, _| {
+-                            let response = TextField::new(*label, Bind::bound(draft)).placeholder(*hint).show(ui);
++                        Field::new(tl!(*label)).id_salt(*key).layout(FieldLayout::Beside).show(ui, |ui, _| {
++                            let response = TextField::new(tl!(*label), Bind::bound(draft)).placeholder(tl!(*hint)).show(ui);
+                             if (response.text_lost_focus || response.submitted) && *draft != saved {
+                                 // Losing focus can precede this field's body, so its draft must commit before it is refreshed.
+                                 let mut params = serde_json::Map::new();
+@@ -178,7 +178,7 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
+     let (title, path) = app.session.active().map(|doc| (doc.title(), doc.path.clone())).unwrap_or_default();
+     Text::new(title).role(TypeRole::Heading).show(ui);
+     Text::new(path.as_deref().unwrap_or(tl!("Not saved yet")).to_string()).shade(Shade::Muted).show(ui);
+-    let entries: Vec<_> = SAVE_TYPES.iter().map(|(id, label, _)| Entry::new(*id, *label)).collect();
++    let entries: Vec<_> = SAVE_TYPES.iter().map(|(id, label, _)| Entry::new(*id, tl!(*label))).collect();
+     Field::new(tl!("Save as type")).show(ui, |ui, _| {
+         Select::new(tl!("Save as type"), Bind::bound(&mut bs.file_type), &entries).show(ui);
+     });
+@@ -191,7 +191,7 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
+     } else {
+         "Choose where to save"
+     };
+-    if Button::new(if download { "Download" } else { "Save" }).variant(Variant::PRIMARY).tooltip(hint).show(ui).clicked() {
++    if Button::new(tl!(if download { "Download" } else { "Save" })).variant(Variant::PRIMARY).tooltip(tl!(hint)).show(ui).clicked() {
+         let format = bs.file_type;
+         let result = if matches!(format, "pptx" | "deckcraft") {
+             app.backstage_save_as(format, bs.instance.clone())
+@@ -228,7 +228,7 @@ pub(super) fn about(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
+         Stack::new().sizing(Sizing::Content).show(ui, |ui, _| {
+             Text::new(tl!("Appearance")).role(TypeRole::Heading).show(ui);
+             let dark = app.ui.brightness == crate::state::Brightness::Dark;
+-            let entries = [Entry::new(false, "Light"), Entry::new(true, "Dark")];
++            let entries = [Entry::new(false, tl!("Light")), Entry::new(true, tl!("Dark"))];
+             if let Some(on) = Select::new(tl!("Appearance"), Bind::given(dark), &entries).show(ui).value() {
+                 let _ = app.run("view.dark", json!({"on": on}));
+             }
+diff --git a/crates/ui-egui/src/backstage/print.rs b/crates/ui-egui/src/backstage/print.rs
+index 0acb41b..ad5d43f 100644
+--- a/crates/ui-egui/src/backstage/print.rs
++++ b/crates/ui-egui/src/backstage/print.rs
+@@ -107,9 +107,9 @@ pub(super) fn print(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &
+             Text::new(tl!("Settings")).role(TypeRole::Heading).show(ui);
+             FieldGroup::new(tl!("Settings")).show(ui, |ui, _| {
+                 let scopes = [
+-                    Entry::new(PrintScope::All, "Print All Slides"),
+-                    Entry::new(PrintScope::Current, "Print Current Slide"),
+-                    Entry::new(PrintScope::Custom, "Custom Range"),
++                    Entry::new(PrintScope::All, tl!("Print All Slides")),
++                    Entry::new(PrintScope::Current, tl!("Print Current Slide")),
++                    Entry::new(PrintScope::Custom, tl!("Custom Range")),
+                 ];
+                 Field::new(tl!("Print range")).show(ui, |ui, _| {
+                     range_changed |= Select::new(tl!("Print range"), Bind::bound(&mut bs.print_scope), &scopes).show(ui).value().is_some();
+@@ -121,7 +121,7 @@ pub(super) fn print(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &
+                         range_changed = true;
+                     }
+                 });
+-                let layouts: Vec<_> = LAYOUTS.iter().map(|(id, label)| Entry::new(*id, *label)).collect();
++                let layouts: Vec<_> = LAYOUTS.iter().map(|(id, label)| Entry::new(*id, tl!(*label))).collect();
+                 Field::new(tl!("Print layout")).show(ui, |ui, _| {
+                     Select::new(tl!("Print layout"), Bind::bound(&mut bs.print_layout), &layouts).show(ui);
+                 });
+@@ -129,7 +129,7 @@ pub(super) fn print(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &
+                 Field::new(tl!("Paper size")).show(ui, |ui, _| {
+                     Select::new(tl!("Paper size"), Bind::bound(&mut bs.print_paper), &paper).enabled(bs.print_layout != "slides").show(ui);
+                 });
+-                let orientations = [Entry::new(false, "Portrait Orientation"), Entry::new(true, "Landscape Orientation")];
++                let orientations = [Entry::new(false, tl!("Portrait Orientation")), Entry::new(true, tl!("Landscape Orientation"))];
+                 Field::new(tl!("Orientation")).show(ui, |ui, _| {
+                     Select::new(tl!("Orientation"), Bind::bound(&mut bs.print_landscape), &orientations)
+                         .enabled(bs.print_layout != "slides")
+@@ -138,7 +138,7 @@ pub(super) fn print(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &
+             });
+             range_changed |= Checkbox::new(Bind::bound(&mut bs.print_hidden)).label(tl!("Print Hidden Slides")).show(ui).value().is_some();
+             Checkbox::new(Bind::bound(&mut bs.print_frame)).label(tl!("Frame Slides")).show(ui);
+-            if Link::new("Edit Header & Footer").show(ui).clicked() {
++            if Link::new(tl!("Edit Header & Footer")).show(ui).clicked() {
+                 let _ = app.run("app.dialog", json!({"id": "headerFooter"}));
+             }
+         });
+@@ -287,9 +287,9 @@ fn choose(
+         .selection(Bind::given(Selection::single(current)))
+         .show_items(ui, &source, &mut |key, _| {
+             let (_, label, detail, icon) = rows.iter().find(|row| row.0 == *key).copied().unwrap_or(("", "", "", None));
+-            let mut row = ListRow::new(label);
++            let mut row = ListRow::new(tl!(label));
+             if !detail.is_empty() {
+-                row = row.lines(detail);
++                row = row.lines(tl!(detail));
+             }
+             if let Some(icon) = icon {
+                 row = row.icon(icon.id().into());
+@@ -339,7 +339,7 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
+                 Text::new(format!("• {}", tl!("Opens on any device with a PDF viewer"))).show(ui);
+                 Text::new(format!("• {}", tl!("The presentation keeps its own file"))).show(ui);
+                 Checkbox::new(Bind::bound(&mut bs.pdf_hidden)).label(tl!("Include hidden slides")).show(ui);
+-                if Button::new("Create PDF").icon(Icon::File.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
++                if Button::new(tl!("Create PDF")).icon(Icon::File.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
+                     app.export_as("pdf", json!({"includeHidden": bs.pdf_hidden}));
+                 }
+             }
+@@ -353,14 +353,14 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
+                     .filter(|(id, _)| id.starts_with('h'))
+                     .map(|(id, _)| {
+                         let per = per_page(id);
+-                        let label = if per == 1 { "1 slide per page".to_string() } else { format!("{per} slides per page") };
++                        let label = crate::i18n::tn(per as u64, "{n} slide per page", "{n} slides per page");
+                         Entry::new(per as u8, label)
+                     })
+                     .collect();
+                 Field::new(tl!("Slides per page")).show(ui, |ui, _| {
+                     Select::new(tl!("Slides per page"), Bind::bound(&mut bs.handouts_per_page), &entries).show(ui);
+                 });
+-                if Button::new("Create Handouts").icon(Icon::Notes.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
++                if Button::new(tl!("Create Handouts")).icon(Icon::Notes.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
+                     app.export_as("pdf", json!({"layout": "handouts", "perPage": bs.handouts_per_page}));
+                 }
+             }
+@@ -376,7 +376,7 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
+                         .tooltip(tl!("Leave the slide background out: only what is on the slide is drawn"))
+                         .show(ui);
+                 }
+-                if Button::new("Save As")
++                if Button::new(tl!("Save As"))
+                     .icon(Icon::SaveAs.id())
+                     .arrangement(Arrangement::Stacked)
+                     .enabled(types.iter().any(|entry| entry.0 == bs.file_type))
+diff --git a/crates/ui-egui/src/canvas/picture.rs b/crates/ui-egui/src/canvas/picture.rs
+index 8df66b2..99e122f 100644
+--- a/crates/ui-egui/src/canvas/picture.rs
++++ b/crates/ui-egui/src/canvas/picture.rs
+@@ -128,10 +128,11 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
+     let limit = texture_side(ui.ctx());
+     let region_for = |reach| fit_texture(deckcraft_render::pasteboard_region(size, scale, reach, visible), visible, limit);
+     let mut region = region_for(source.estimate.union(source.drawn));
++    let lang_code = crate::i18n::current().code();
+     let revision_of = |region| {
+         Revision::of(&(
+             (uid, page, dimensions, source.slide.as_ref().map(|s| Arc::as_ptr(s) as usize), source.master.as_ref().map(|m| Arc::as_ptr(m) as usize)),
+-            (size, scale.to_bits(), region, editing_text, crate::media::gif_key(&gifs), anim_key(anim), app.ui.grayscale),
++            (size, scale.to_bits(), region, editing_text, crate::media::gif_key(&gifs), anim_key(anim), app.ui.grayscale, lang_code),
+         ))
+     };
+     let store = TextureStore::in_context(ui.ctx(), "slide-canvas", TextureStoreOptions::pages().filter(crate::textures::editor_texture_options()));
+@@ -142,6 +143,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
+             let t0 = craft::platform::clock::monotonic_ms();
+             let state_of = |id: ShapeId| anim.map(|(tl, time)| crate::preview::shape_state_at(tl, id, time)).unwrap_or_default();
+             let state: Option<&dyn Fn(ShapeId) -> deckcraft_render::ShapeState> = if anim.is_some() { Some(&state_of) } else { None };
++            let prompt_fn = |k: deckcraft_model::PhType| crate::i18n::t(k.prompt()).to_owned();
+             let render = |region: Region| {
+                 let opts = RenderOpts {
+                     scale,
+@@ -152,6 +154,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
+                     size: Some(region.size()),
+                     state,
+                     editing_text,
++                    prompt: Some(&prompt_fn),
+                     ..Default::default()
+                 };
+                 match layout {
+diff --git a/crates/ui-egui/src/canvas/squiggles.rs b/crates/ui-egui/src/canvas/squiggles.rs
+index 9f4af4b..7355c52 100644
+--- a/crates/ui-egui/src/canvas/squiggles.rs
++++ b/crates/ui-egui/src/canvas/squiggles.rs
+@@ -148,7 +148,7 @@ pub fn lang_name(tag: &str) -> String {
+ /// face, egui 0.37's strict missing-glyph policy would abort the frame instead of drawing boxes,
+ /// so state the fallback explicitly (and never skip the row).
+ pub fn display_lang_name(ctx: &egui::Context, tag: &str) -> String {
+-    let name = lang_name(tag);
++    let name = crate::i18n::t(&lang_name(tag)).to_owned();
+     if ctx.fonts_mut(|f| f.has_glyphs(&egui::FontId::proportional(13.0), &name)) { name } else { tag.to_string() }
+ }
+ 
+diff --git a/crates/ui-egui/src/dialogs/find.rs b/crates/ui-egui/src/dialogs/find.rs
+index f4358fb..3304c77 100644
+--- a/crates/ui-egui/src/dialogs/find.rs
++++ b/crates/ui-egui/src/dialogs/find.rs
+@@ -50,7 +50,7 @@ pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
+             let mut params = query_params(&query, options);
+             params["with"] = json!(with);
+             let message = match app.session.execute("text.replace", &params) {
+-                Ok(value) => format!("Replaced {} occurrence(s).", value.get("replaced").and_then(Value::as_u64).unwrap_or(0)),
++                Ok(value) => crate::i18n::tn(value.get("replaced").and_then(Value::as_u64).unwrap_or(0), "Replaced {n} occurrence.", "Replaced {n} occurrences."),
+                 Err(_) => not_found(&query),
+             };
+             app.dialogs.find.current = None;
+@@ -86,6 +86,9 @@ fn find_next(app: &mut SlideApp, query: &str, options: FindOptions) -> String {
+     }
+     app.dialogs.find.current = Some(found.clone());
+     app.dialogs.find.next = n + 1;
+-    let notes = if found.get("shape").is_some_and(Value::is_null) { " (notes)" } else { "" };
+-    format!("Match {} of {} on slide {}{notes}.", n + 1, matches.len(), found.get("slide").and_then(Value::as_u64).unwrap_or(0) + 1)
++    let notes = if found.get("shape").is_some_and(Value::is_null) { tl!(" (notes)") } else { "" };
++    let cur_s = (n + 1).to_string();
++    let total_s = matches.len().to_string();
++    let slide_s = (found.get("slide").and_then(Value::as_u64).unwrap_or(0) + 1).to_string();
++    crate::i18n::fmt(tl!("Match {n} of {total} on slide {slide}{notes}."), &[("n", &cur_s), ("total", &total_s), ("slide", &slide_s), ("notes", notes)])
+ }
+diff --git a/crates/ui-egui/src/dialogs/font.rs b/crates/ui-egui/src/dialogs/font.rs
+index beb12ab..f24e922 100644
+--- a/crates/ui-egui/src/dialogs/font.rs
++++ b/crates/ui-egui/src/dialogs/font.rs
+@@ -89,17 +89,17 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
+                 ParamKind::choice(options.iter().map(|(id, name)| ((*id).into(), crate::i18n::t(name).into())).collect(), Some("none".into())),
+             ));
+         }
+-        rows.push(Param::new("color", "Color", ParamKind::text("")));
++        rows.push(Param::new("color", tl!("Color"), ParamKind::text("")));
+         rows.push(Param::custom("spacing", tl!("Spacing"), |ui, fields, custom| {
+             let presets = [
+-                Entry::new(NumberPick::Number(-3.0), "Very tight"),
+-                Entry::new(NumberPick::Number(-1.5), "Tight"),
+-                Entry::new(NumberPick::Number(0.0), "Normal"),
+-                Entry::new(NumberPick::Number(3.0), "Loose"),
+-                Entry::new(NumberPick::Number(6.0), "Very loose"),
++                Entry::new(NumberPick::Number(-3.0), tl!("Very tight")),
++                Entry::new(NumberPick::Number(-1.5), tl!("Tight")),
++                Entry::new(NumberPick::Number(0.0), tl!("Normal")),
++                Entry::new(NumberPick::Number(3.0), tl!("Loose")),
++                Entry::new(NumberPick::Number(6.0), tl!("Very loose")),
+             ];
+             let mut spacing = fields.number("spacing");
+-            let output = NumberField::new("Spacing", Bind::bound(&mut spacing)).unit_kind(UnitKind::Points).presets(&presets).show(ui);
++            let output = NumberField::new(tl!("Spacing"), Bind::bound(&mut spacing)).unit_kind(UnitKind::Points).presets(&presets).show(ui);
+             custom.gesture(&output.edit.events);
+             custom.unparsed(output.edit.unparsed || spacing.is_none());
+             if spacing != fields.number("spacing") {
+diff --git a/crates/ui-egui/src/dialogs/photo_album.rs b/crates/ui-egui/src/dialogs/photo_album.rs
+index e9698cb..1f70337 100644
+--- a/crates/ui-egui/src/dialogs/photo_album.rs
++++ b/crates/ui-egui/src/dialogs/photo_album.rs
+@@ -120,7 +120,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
+             Stack::new()
+                 .show(ui, |ui, _| {
+                     let Ok(mut list) = items(fields) else {
+-                        Text::new("The picture list is invalid").show(ui);
++                        Text::new(tl!("The picture list is invalid")).show(ui);
+                         return;
+                     };
+                     let mut sel = selected(fields, &list);
+@@ -176,7 +176,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
+                         // #1488 showed this caption translated; a caption the words left in English is looked up here.
+                         let caption = Env::of(ui).words::<AlbumWords>().text_box_caption.clone();
+                         Text::new(crate::i18n::t(caption.as_str()).to_owned()).show(ui);
+-                        let edit = TextField::new("Text box", Bind::bound(&mut text)).show(ui);
++                        let edit = TextField::new(tl!("Text box"), Bind::bound(&mut text)).show(ui);
+                         if edit.value().is_some() {
+                             fields.set("boxText", text.clone());
+                         }
+@@ -269,7 +269,12 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
+             ),
+             Param::new("captions", tl!("Captions under pictures"), ParamKind::bool(false)),
+             Param::new("grayscale", tl!("ALL pictures black and white"), ParamKind::bool(false)),
+-            choice("theme", tl!("Album theme"), "DeckCraft", &ALBUM_THEMES.iter().map(|name| (*name, *name)).collect::<Vec<_>>()),
++            {
++                let labels: Vec<(&str, String)> =
++                    ALBUM_THEMES.iter().map(|&name| (name, crate::ribbon::design::theme_display_name(name))).collect();
++                let opts: Vec<(&str, &str)> = labels.iter().map(|(id, label)| (*id, label.as_str())).collect();
++                choice("theme", tl!("Album theme"), "DeckCraft", &opts)
++            },
+             Param::new("album", "Album", ParamKind::int(None, None, 0)).shown(false),
+             Param::new("editing", "Editing an album", ParamKind::bool(false)).shown(false),
+             Param::new("themeWas", "Opening theme", ParamKind::text("")).shown(false),
+diff --git a/crates/ui-egui/src/dialogs/replace_fonts.rs b/crates/ui-egui/src/dialogs/replace_fonts.rs
+index 1213a67..92967a0 100644
+--- a/crates/ui-egui/src/dialogs/replace_fonts.rs
++++ b/crates/ui-egui/src/dialogs/replace_fonts.rs
+@@ -57,9 +57,9 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, host: &mut Dialog
+     let answer = app.run("font.replace", json!({"from": from, "to": to}))?;
+     // PLAN: plan error: the app has no Words table or WordTemplate source for these notes; they stay plain strings until one exists
+     let note = if answer["replaced"].as_u64().unwrap_or(0) == 0 {
+-        format!("“{from}” isn't used explicitly.")
++        crate::i18n::fmt(tl!("“{from}” isn't used explicitly."), &[("from", from)])
+     } else {
+-        format!("Replaced “{from}” with “{to}”.")
++        crate::i18n::fmt(tl!("Replaced “{from}” with “{to}”."), &[("from", from), ("to", to)])
+     };
+     dialog.set_notes(vec![note.into()]);
+     // The Replace list is the fonts used now, the replacement among them, and starts on the first as on open.
+diff --git a/crates/ui-egui/src/dialogs/theme_fonts.rs b/crates/ui-egui/src/dialogs/theme_fonts.rs
+index 9e9581d..0d97997 100644
+--- a/crates/ui-egui/src/dialogs/theme_fonts.rs
++++ b/crates/ui-egui/src/dialogs/theme_fonts.rs
+@@ -58,8 +58,8 @@ pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> Host
+         .ok_label(tl!("Save").into())
+         .footer_note(tl!("Heading and body fonts for this presentation."))
+         .below(|ui, fields| {
+-            Text::new(format!("Heading sample  {}", fields.text("major").unwrap_or_default())).role(TypeRole::Heading).show(ui);
+-            Text::new(format!("Body sample  {}", fields.text("minor").unwrap_or_default())).role(TypeRole::Body).show(ui);
++            Text::new(crate::i18n::fmt(tl!("Heading sample  {font}"), &[("font", fields.text("major").unwrap_or_default())])).role(TypeRole::Heading).show(ui);
++            Text::new(crate::i18n::fmt(tl!("Body sample  {font}"), &[("font", fields.text("minor").unwrap_or_default())])).role(TypeRole::Body).show(ui);
+         })
+         .values(Bind::bound(fields))
+     })
+diff --git a/crates/ui-egui/src/doc_window.rs b/crates/ui-egui/src/doc_window.rs
+index 6a30790..02f5c9c 100644
+--- a/crates/ui-egui/src/doc_window.rs
++++ b/crates/ui-egui/src/doc_window.rs
+@@ -117,7 +117,9 @@ pub fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
+                         })
+                         .show(ui, |ui, _| {
+                             Text::new(title.clone()).role(TypeRole::BodyStrong).show(ui);
+-                            Text::new(format!("Slide {} of {n}", slide + 1)).shade(Shade::Muted).show(ui);
++                            let cur_s = (slide + 1).to_string();
++                            let total_s = n.to_string();
++                            Text::new(crate::i18n::fmt(tl!("Slide {n} of {total}"), &[("n", &cur_s), ("total", &total_s)])).shade(Shade::Muted).show(ui);
+                         });
+                 })
+                 .show(ui, |ui, _| {
+@@ -155,7 +157,14 @@ fn slide_image(doc: &deckcraft_model::Presentation, key: TexKey) -> egui::ColorI
+     let img = deckcraft_render::render_slide(
+         doc,
+         slide,
+-        &RenderOpts { scale: w as f64 / doc.slide_size.width.max(1.0), size: Some((w, h)), edit: true, threads: 0, ..Default::default() },
++        &RenderOpts {
++            scale: w as f64 / doc.slide_size.width.max(1.0),
++            size: Some((w, h)),
++            edit: true,
++            threads: 0,
++            prompt: Some(&|k: deckcraft_model::PhType| crate::i18n::t(k.prompt()).to_owned()),
++            ..Default::default()
++        },
+     );
+     crate::textures::to_color_image(&img, grayscale)
+ }
+diff --git a/crates/ui-egui/src/i18n.rs b/crates/ui-egui/src/i18n.rs
+index 2b0f80b..99bf769 100644
+--- a/crates/ui-egui/src/i18n.rs
++++ b/crates/ui-egui/src/i18n.rs
+@@ -70,7 +70,7 @@ pub const AUTO: &str = "auto";
+ /// and the craft-i18n locale), when their catalogs are embedded. English first: it is the source
+ /// language and the fallback. German (`de`) is neutral across Germany, Austria and Switzerland:
+ /// `de-DE`, `de-AT`, `de_CH.UTF-8` … resolve to it.
+-pub static LANGUAGES: [&str; 2] = ["en", "de"];
++pub static LANGUAGES: [&str; 3] = ["en", "de", "zh-hans"];
+ 
+ /// A language the UI can be shown in: English, or an offered language whose catalogs are embedded.
+ #[derive(Clone, Copy)]
+diff --git a/crates/ui-egui/src/i18n/tests.rs b/crates/ui-egui/src/i18n/tests.rs
+index 15fcb6d..69a2051 100644
+--- a/crates/ui-egui/src/i18n/tests.rs
++++ b/crates/ui-egui/src/i18n/tests.rs
+@@ -121,7 +121,8 @@ fn app_language_reports_and_changes_the_setting() {
+     let v = app.run("app.language", json!({})).unwrap();
+     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
+     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
+-    assert_eq!(codes, ["en", "de"]);
++    let expected: Vec<&str> = if CRAFT_I18N.iter().any(|(c, ..)| *c == "zh-hans") { vec!["en", "de", "zh-hans"] } else { vec!["en", "de"] };
++    assert_eq!(codes, expected);
+     let v = app.run("app.language", json!({"language": "DE"})).unwrap();
+     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some("de"), Some("de")));
+     assert_eq!(app.ui.language, "de");
+diff --git a/crates/ui-egui/src/opening.rs b/crates/ui-egui/src/opening.rs
+index 27d7c0a..90e1c32 100644
+--- a/crates/ui-egui/src/opening.rs
++++ b/crates/ui-egui/src/opening.rs
+@@ -51,7 +51,7 @@ impl SlideApp {
+         }
+         if let Some(o) = &self.opening {
+             let name = o.name();
+-            self.set_status(format!("Still opening {name}"));
++            self.set_status(crate::i18n::fmt(tl!("Still opening {name}"), &[("name", &name)]));
+             return;
+         }
+         #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
+@@ -80,7 +80,7 @@ impl SlideApp {
+         self.session.set_active(i);
+         let title = self.session.active().map(|d| d.title()).unwrap_or_default();
+         self.note_recent(path);
+-        self.set_status(format!("{title} is already open"));
++        self.set_status(crate::i18n::fmt(tl!("{title} is already open"), &[("title", &title)]));
+         true
+     }
+ 
+@@ -89,7 +89,7 @@ impl SlideApp {
+         if let Some(o) = self.opening.take() {
+             #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+             self.opening_jobs.queue.reprioritize(|key, priority| (*key != o.key).then_some(priority));
+-            self.set_status(format!("Stopped opening {}", o.name()));
++            self.set_status(crate::i18n::fmt(tl!("Stopped opening {name}"), &[("name", &o.name())]));
+         }
+     }
+ 
+@@ -122,13 +122,14 @@ impl SlideApp {
+         let secs = ((monotonic_ms() - o.started_ms) / 1000.0).max(0.0);
+         let mut open = true;
+         // The window behind dims, as production's, so it reads as blocked while the file opens.
+-        let shown = BlockingOverlay::new("Opening presentation")
++        let secs_s = format!("{secs:.0}");
++        let shown = BlockingOverlay::new(tl!("Opening presentation"))
+             .scrim(true)
+             .opened(Bind::bound(&mut open))
+-            .message(format!("Opening {name}…"))
++            .message(crate::i18n::fmt(tl!("Opening {name}…"), &[("name", &name)]))
+             .cancel(tl!("Cancel"))
+             .show(ui, |ui, _| {
+-                Text::new(format!("Reading the file: {secs:.0} s")).shade(Shade::Muted).show(ui);
++                Text::new(crate::i18n::fmt(tl!("Reading the file: {secs} s"), &[("secs", &secs_s)])).shade(Shade::Muted).show(ui);
+             });
+         // BlockingOverlay::cancel emits Requested for its button and Escape for the key.
+         if shown.output.closed.is_some() {
+diff --git a/crates/ui-egui/src/panels/animation.rs b/crates/ui-egui/src/panels/animation.rs
+index f2353cb..233d8bd 100644
+--- a/crates/ui-egui/src/panels/animation.rs
++++ b/crates/ui-egui/src/panels/animation.rs
+@@ -75,7 +75,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
+                 .find(|s| s.id == a.shape)
+                 .map(|s| s.name.clone())
+                 .filter(|name| !name.is_empty())
+-                .unwrap_or_else(|| format!("Shape {}", a.shape))
++                .unwrap_or_else(|| crate::i18n::fmt(tl!("Shape {id}"), &[("id", &a.shape.to_string())]))
+         })
+         .collect();
+     // Click numbers count only OnClick; timing labels count every effect.
+@@ -158,8 +158,8 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
+                     .step(f64::from(animtimeline::SNAP_MS) / 1000.0)
+                     .min_span(f64::from(animtimeline::MIN_DURATION_MS) / 1000.0)
+                     .series(series)
+-                    .readout(format!("Start: {:.2}s, End: {:.2}s", b.start, b.start + b.span))
+-                    .label(format!("Timing bar {}", i + 1));
++                    .readout(crate::i18n::fmt(tl!("Start: {start}s, End: {end}s"), &[("start", &format!("{:.2}", b.start)), ("end", &format!("{:.2}", b.start + b.span))]))
++                    .label(crate::i18n::fmt(tl!("Timing bar {n}"), &[("n", &(i + 1).to_string())]));
+                 let commits = &commits;
+                 row = row.cell_field(TIMING, slider, move |out| {
+                     if let Some((Mixed::Same(start), Mixed::Same(end))) = out.events.committed() {
+diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
+index 884254f..021969c 100644
+--- a/crates/ui-egui/src/ribbon.rs
++++ b/crates/ui-egui/src/ribbon.rs
+@@ -16,7 +16,7 @@ use crate::icons::Icon;
+ mod animations;
+ mod arrange;
+ mod chart;
+-mod design;
++pub(crate) mod design;
+ pub(crate) mod diagram_thumbs;
+ mod draw;
+ pub(crate) mod fonts;
+diff --git a/crates/ui-egui/src/ribbon/animations.rs b/crates/ui-egui/src/ribbon/animations.rs
+index 81771fe..95a5188 100644
+--- a/crates/ui-egui/src/ribbon/animations.rs
++++ b/crates/ui-egui/src/ribbon/animations.rs
+@@ -70,14 +70,14 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+                 .iter()
+                 .zip(&paints)
+                 .enumerate()
+-                .map(|(i, (a, paint))| GalleryItem { key: i, label: a.1.into(), face: GalleryFace::Paint(&**paint) })
++                .map(|(i, (a, paint))| GalleryItem { key: i, label: tl!(a.1).into(), face: GalleryFace::Paint(&**paint) })
+                 .collect();
+             let mut more_pick = None;
+             let mut more = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
+                 if let Some(index) =
+                     grid_pick(ui, TileGrid::new(tl!("Animations")).groups(&groups).card_columns(7).enabled(has_sel), all.len(), more_selected, |i| {
+                         let a = all[i];
+-                        Tile::new(a.1).thumb(ThumbAspect::new(1, 1), move |cx, r| paint_anim_tile(cx, r, a.2))
++                        Tile::new(tl!(a.1)).thumb(ThumbAspect::new(1, 1), move |cx, r| paint_anim_tile(cx, r, a.2))
+                     })
+                 {
+                     more_pick = Some(index);
+@@ -106,7 +106,7 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+                 .show(ui);
+             Menu::new(tl!("Effect Options")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
+                 for &(option, on) in &effect_rows {
+-                    if MenuItem::new(animation_option_label(effect, option)).radio_mark(on).show(ui).ran {
++                    if MenuItem::new(tl!(&animation_option_label(effect, option)).to_owned()).radio_mark(on).show(ui).ran {
+                         let _ = app.run("animation.options", json!({"option": option}));
+                     }
+                 }
+@@ -119,7 +119,7 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             });
+         });
+     });
+-    row.group(RibbonGroup::new("advanced-animation", "Advanced Animation", Icon::AddAnimation.id().into()), |ui| {
++    row.group(RibbonGroup::new("advanced-animation", tl!("Advanced Animation"), Icon::AddAnimation.id().into()), |ui| {
+         ui.horizontal(|ui| {
+             let button = Button::new(tl!("Add\nAnimation"))
+                 .icon(Icon::AddAnimation.id())
+@@ -137,7 +137,7 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+                     MenuItem::heading(tl!(label)).show(ui);
+                     for a in deckcraft_model::anim::ANIMATIONS.iter().filter(|a| a.2 == class) {
+                         // An effect's name shows as written: `&&` keeps its ampersand from marking a mnemonic.
+-                        if MenuItem::new(a.1.replace('&', "&&")).show(ui).ran {
++                        if MenuItem::new(tl!(a.1).replace('&', "&&")).show(ui).ran {
+                             let _ = app.run("animation.add", json!({"effect": a.0, "class": a.2.xml()}));
+                         }
+                     }
+diff --git a/crates/ui-egui/src/ribbon/design.rs b/crates/ui-egui/src/ribbon/design.rs
+index 8ffb38c..4a3bbbf 100644
+--- a/crates/ui-egui/src/ribbon/design.rs
++++ b/crates/ui-egui/src/ribbon/design.rs
+@@ -15,6 +15,18 @@ use craft::ui::tile_grid::{CaptionPlace, PictureEdge, Tile, TileGrid, TileGroup}
+ use egui::{Color32, CornerRadius, Rect, Ui, pos2, vec2};
+ use serde_json::json;
+ 
++/// Localized display name for a built-in theme, variant, or color scheme (hiding the upstream
++/// "DeckCraft" default theme name behind "Classic" / "经典" while preserving the engine ID).
++pub(crate) fn theme_display_name(name: &str) -> String {
++    if let Some((base, suffix)) = name.rsplit_once(' ')
++        && suffix.chars().all(|c| c.is_ascii_digit())
++    {
++        return format!("{} {suffix}", theme_display_name(base));
++    }
++    let key = if name == "DeckCraft" { "Classic" } else { name };
++    crate::i18n::t(key).to_owned()
++}
++
+ /// Opens the document design controls in the ribbon.
+ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+     let themes = deckcraft_model::theme::builtin_themes();
+@@ -28,7 +40,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+         .iter()
+         .zip(&paints)
+         .enumerate()
+-        .map(|(i, (name, paint))| GalleryItem { key: i, label: name.clone().into(), face: GalleryFace::Paint(&**paint) })
++        .map(|(i, (name, paint))| GalleryItem { key: i, label: theme_display_name(name).into(), face: GalleryFace::Paint(&**paint) })
+         .collect();
+     let selected = names.iter().position(|n| *n == current);
+     row.group(RibbonGroup::new("themes", tl!("Themes"), Icon::Themes.id().into()), |ui| {
+@@ -36,7 +48,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+         let mut more = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
+             if let Some(i) = grid_pick(ui, TileGrid::new(tl!("Themes")).card_columns(4), themes.len(), selected, |i| {
+                 let th = &themes[i];
+-                Tile::new(names[i].clone()).thumb(ThumbAspect::new(3, 2), move |cx, r| paint_theme_tile(cx, r, th))
++                Tile::new(theme_display_name(&names[i])).thumb(ThumbAspect::new(3, 2), move |cx, r| paint_theme_tile(cx, r, th))
+             }) {
+                 more_pick = Some(names[i].clone());
+                 cx.request_close();
+@@ -66,7 +78,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             .iter()
+             .zip(&paints)
+             .enumerate()
+-            .map(|(i, (th, paint))| GalleryItem { key: i, label: th.colors.name.clone().into(), face: GalleryFace::Paint(&**paint) })
++            .map(|(i, (th, paint))| GalleryItem { key: i, label: theme_display_name(&th.colors.name).into(), face: GalleryFace::Paint(&**paint) })
+             .collect();
+         row.group(RibbonGroup::new("variants", tl!("Variants"), Icon::Themes.id().into()), |ui| {
+             if let Some(index) = Gallery::new(tl!("Variants"), &items, current.as_ref())
+@@ -80,7 +92,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             }
+         });
+     }
+-    row.group(RibbonGroup::new("theme-options", "Customize", Icon::Colors.id().into()), |ui| {
++    row.group(RibbonGroup::new("theme-options", tl!("Customize"), Icon::Colors.id().into()), |ui| {
+         ui.horizontal(|ui| {
+             let button = Button::new(tl!("Colors")).icon(Icon::Colors.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
+             Menu::new(tl!("Colors")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
+@@ -95,7 +107,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+                         })
+                     });
+                     // PLAN: plan error: the widget MenuItem::new takes a label; the two-argument signature belongs to cloud-ui.
+-                    if MenuItem::new(cs.name.clone()).sample(ThumbAspect::new(48, 10), sample).show(ui).ran {
++                    if MenuItem::new(theme_display_name(&cs.name)).sample(ThumbAspect::new(48, 10), sample).show(ui).ran {
+                         let _ = app.run("design.colors", json!({"name": cs.name}));
+                     }
+                 }
+diff --git a/crates/ui-egui/src/ribbon/galleries.rs b/crates/ui-egui/src/ribbon/galleries.rs
+index fe7a5f8..df03084 100644
+--- a/crates/ui-egui/src/ribbon/galleries.rs
++++ b/crates/ui-egui/src/ribbon/galleries.rs
+@@ -110,7 +110,7 @@ pub(crate) fn smartart_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<
+     }
+     let source = craft::behavior::keyed(&layouts, |(kind, _)| *kind).with_text(|(_, label)| (*label).into());
+     let selected = layouts.iter().find(|(kind, _)| *kind == current).map(|(kind, _)| craft::behavior::Selection::single(*kind)).unwrap_or_default();
+-    let out = TileGrid::new("Diagram layouts")
++    let out = TileGrid::new(tl!("Diagram layouts"))
+         .id_salt(cmd)
+         .card_columns(4)
+         .aspect(DIAGRAM_TILE_ASPECT)
+@@ -182,7 +182,7 @@ pub fn shapes_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str>
+                 tiles.push((*name, *label, IconSpec::glyph(glyph)));
+             }
+         }
+-        groups.push(TileGroup::new(cat.label(), start, tiles.len() - start, cat.label()));
++        groups.push(TileGroup::new(cat.label(), start, tiles.len() - start, crate::i18n::t(cat.label())));
+     }
+     let source = craft::behavior::keyed(&tiles, |(name, _, _)| *name).with_text(|(_, label, _)| (*label).into());
+     let out = TileGrid::new(tl!("Shapes"))
+@@ -195,7 +195,7 @@ pub fn shapes_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str>
+         .slow_click_rename(false)
+         .max_rows(16)
+         .show_items(ui, &source, &mut |name, _| match tiles.iter().find(|(key, _, _)| key == name) {
+-            Some((_, label, icon)) => Tile::new(*label).icon(icon.clone()),
++            Some((_, label, icon)) => Tile::new(tl!(*label)).icon(icon.clone()),
+             None => Tile::new(*name),
+         });
+     let picked = activated(&out.response.events);
+@@ -448,7 +448,8 @@ pub(super) fn quick_styles(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>)
+         .show_items(ui, &source, &mut |index, _| {
+             let row = index / slots.len();
+             let c = theme::to_color32(sc.get(slots[index % slots.len()]));
+-            Tile::new(format!("Quick Style {}", index + 1)).thumb(ThumbAspect::new(40, 26), move |cx, rect| {
++            let style_n = (index + 1).to_string();
++            Tile::new(crate::i18n::fmt(tl!("Quick Style {n}"), &[("n", &style_n)])).thumb(ThumbAspect::new(40, 26), move |cx, rect| {
+                 let (fill, stroke, text) = match row {
+                     0 => (Color32::WHITE, c, Color32::BLACK),
+                     2 => (c.gamma_multiply(0.35).to_opaque().lerp_to_gamma(Color32::WHITE, 0.6), Color32::TRANSPARENT, c),
+diff --git a/crates/ui-egui/src/ribbon/insert.rs b/crates/ui-egui/src/ribbon/insert.rs
+index 643e96d..0d86cd8 100644
+--- a/crates/ui-egui/src/ribbon/insert.rs
++++ b/crates/ui-egui/src/ribbon/insert.rs
+@@ -78,7 +78,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             .tooltip(TooltipSpec::new(tl!("Screenshot")).disabled_text(tl!("Screenshot (not available yet)")))
+             .show(ui);
+     });
+-    row.group(RibbonGroup::new("illustrations", "Illustrations", Icon::Shapes.id().into()), |ui| {
++    row.group(RibbonGroup::new("illustrations", tl!("Illustrations"), Icon::Shapes.id().into()), |ui| {
+         let shapes = Button::new(tl!("Shapes"))
+             .icon(Icon::Shapes.id())
+             .arrangement(Arrangement::Stacked)
+diff --git a/crates/ui-egui/src/ribbon/masters.rs b/crates/ui-egui/src/ribbon/masters.rs
+index b3513e0..dc3385f 100644
+--- a/crates/ui-egui/src/ribbon/masters.rs
++++ b/crates/ui-egui/src/ribbon/masters.rs
+@@ -25,7 +25,7 @@ fn master_checks(app: &SlideApp) -> (bool, bool, bool) {
+ /// Opens the slide master's layout, placeholder and theme groups.
+ pub(crate) fn slide_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+     let (preserve, title, footers) = master_checks(app);
+-    row.group(RibbonGroup::new("master.layouts", "Edit Master", Icon::NewSlide.id().into()), |ui| {
++    row.group(RibbonGroup::new("master.layouts", tl!("Edit Master"), Icon::NewSlide.id().into()), |ui| {
+         Button::command("master.insertLayout").icon(Icon::NewSlide.id()).label(tl!("Insert Layout")).arrangement(Arrangement::Stacked).show(ui);
+         Button::command("master.deleteLayout").icon(Icon::DeleteSlide.id()).label(tl!("Delete")).arrangement(Arrangement::Stacked).show(ui);
+         Button::command(CommandRef::with_params("app.dialog", json!({"id": "renameLayout"})))
+@@ -34,7 +34,7 @@ pub(crate) fn slide_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             .arrangement(Arrangement::Stacked)
+             .show(ui);
+     });
+-    row.group(RibbonGroup::new("master.options", "Master Layout", Icon::Layout.id().into()), |ui| {
++    row.group(RibbonGroup::new("master.options", tl!("Master Layout"), Icon::Layout.id().into()), |ui| {
+         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+             for (label, command, key, on) in [
+                 ("Preserve", "master.preserve", "preserve", preserve),
+@@ -97,7 +97,7 @@ pub(crate) fn slide_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+ 
+ /// Opens the notes master's placeholder and background groups.
+ pub(crate) fn notes_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+-    row.group(RibbonGroup::new("notes.placeholders", "Placeholders", Icon::Table.id().into()), |ui| {
++    row.group(RibbonGroup::new("notes.placeholders", tl!("Placeholders"), Icon::Table.id().into()), |ui| {
+         use deckcraft_model::PhType;
+         let shown = |app: &SlideApp, k: PhType| {
+             app.session.active().and_then(|d| d.doc.notes_master.as_ref()).is_some_and(|m| m.shapes.iter().any(|s| s.ph_type() == Some(k)))
+@@ -135,16 +135,17 @@ pub(crate) fn notes_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+ 
+ /// Opens the handout master's page layout, placeholder and background groups.
+ pub(crate) fn handout_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+-    row.group(RibbonGroup::new("handout.layout", "Page Layout", Icon::Layout.id().into()), |ui| {
+-        let opener = Button::new(format!("Slides Per Page: {}", app.ui.handout_per_page))
++    row.group(RibbonGroup::new("handout.layout", tl!("Page Layout"), Icon::Layout.id().into()), |ui| {
++        let per_page = app.ui.handout_per_page.to_string();
++        let opener = Button::new(crate::i18n::fmt(tl!("Slides Per Page: {n}"), &[("n", &per_page)]))
+             .icon(Icon::Layout.id())
+             .arrangement(Arrangement::Stacked)
+             .trailing_icon(DisclosureGlyph::menu_button())
+             .show(ui);
+-        Menu::new("Slides Per Page").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
++        Menu::new(tl!("Slides Per Page")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
+             for n in [1u8, 2, 3, 4, 6, 9] {
+                 if MenuItem::command(CommandRef::with_params("view.handoutPerPage", json!({"n": n})))
+-                    .label(format!("{n} Slide{}", if n == 1 { "" } else { "s" }))
++                    .label(crate::i18n::tn(u64::from(n), "{n} Slide", "{n} Slides"))
+                     .show(ui)
+                     .ran
+                 {
+@@ -153,7 +154,7 @@ pub(crate) fn handout_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             }
+         });
+     });
+-    row.group(RibbonGroup::new("handout.placeholders", "Placeholders", Icon::Table.id().into()), |ui| {
++    row.group(RibbonGroup::new("handout.placeholders", tl!("Placeholders"), Icon::Table.id().into()), |ui| {
+         let shown = |app: &SlideApp, k: deckcraft_model::PhType| {
+             app.session.active().and_then(|d| d.doc.handout_master.as_ref()).is_some_and(|m| m.shapes.iter().any(|s| s.ph_type() == Some(k)))
+         };
+diff --git a/crates/ui-egui/src/ribbon/picture_format.rs b/crates/ui-egui/src/ribbon/picture_format.rs
+index d30310b..3bc99e0 100644
+--- a/crates/ui-egui/src/ribbon/picture_format.rs
++++ b/crates/ui-egui/src/ribbon/picture_format.rs
+@@ -73,8 +73,9 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             .show(ui);
+         Menu::new(tl!("Color")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
+             for saturation in [0.0, 0.33, 0.66, 1.0, 1.5, 2.0, 3.0] {
++                let pct = ((saturation * 100.0) as i32).to_string();
+                 if MenuItem::command(CommandRef::with_params("picture.adjust", json!({"saturation": saturation})))
+-                    .label(format!("Saturation {}%", (saturation * 100.0) as i32))
++                    .label(crate::i18n::fmt(tl!("Saturation {n}%"), &[("n", &pct)]))
+                     .show(ui)
+                     .ran
+                 {
+@@ -395,8 +396,13 @@ fn compress_options(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+             Ok(result) => {
+                 let kb = |v: &Value| v.as_u64().unwrap_or(0) / 1024;
+                 let message = match result["pictures"].as_u64().unwrap_or(0) {
+-                    0 => "Pictures are already at or below that resolution".to_owned(),
+-                    count => format!("Compressed {count} picture(s): {} KB → {} KB", kb(&result["before"]), kb(&result["after"])),
++                    0 => tl!("Pictures are already at or below that resolution").to_owned(),
++                    count => {
++                        let count_s = count.to_string();
++                        let before_s = kb(&result["before"]).to_string();
++                        let after_s = kb(&result["after"]).to_string();
++                        crate::i18n::fmt(tl!("Compressed {count} picture(s): {before} KB → {after} KB"), &[("count", &count_s), ("before", &before_s), ("after", &after_s)])
++                    }
+                 };
+                 app.set_status(message);
+             }
+diff --git a/crates/ui-egui/src/ribbon/playback.rs b/crates/ui-egui/src/ribbon/playback.rs
+index c96b8de..b71392f 100644
+--- a/crates/ui-egui/src/ribbon/playback.rs
++++ b/crates/ui-egui/src/ribbon/playback.rs
+@@ -15,7 +15,7 @@ pub(crate) fn playback(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+         .active()
+         .and_then(|d| d.selected_shapes().into_iter().find_map(|s| if let ShapeKind::Media(m) = &s.kind { Some(m.clone()) } else { None }));
+     let playing = app.session.active().and_then(|d| d.selection.shapes.first().copied()).is_some_and(|id| app.media.is_playing(id));
+-    row.group(RibbonGroup::new("media.playback", "Playback", Icon::Play.id().into()), |ui| {
++    row.group(RibbonGroup::new("media.playback", tl!("Playback"), Icon::Play.id().into()), |ui| {
+         Button::command("media.toggle")
+             .icon(if playing { Icon::Pause } else { Icon::Play }.id())
+             .label(if playing { tl!("Pause") } else { tl!("Play") })
+@@ -28,7 +28,7 @@ pub(crate) fn playback(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             .arrangement(Arrangement::Stacked)
+             .show(ui);
+     });
+-    row.group(RibbonGroup::new("media.options", "Media Options", Icon::Play.id().into()), |ui| {
++    row.group(RibbonGroup::new("media.options", tl!("Media Options"), Icon::Play.id().into()), |ui| {
+         for column in [
+             [
+                 ("Start Automatically", "autoplay", m.as_ref().is_some_and(|x| x.autoplay)),
+@@ -50,7 +50,7 @@ pub(crate) fn playback(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             });
+         }
+     });
+-    row.group(RibbonGroup::new("media.volume", "Volume", Icon::Volume.id().into()), |ui| {
++    row.group(RibbonGroup::new("media.volume", tl!("Volume"), Icon::Volume.id().into()), |ui| {
+         let opener = Button::new(tl!("Volume"))
+             .icon(Icon::Volume.id())
+             .arrangement(Arrangement::Stacked)
+diff --git a/crates/ui-egui/src/ribbon/review.rs b/crates/ui-egui/src/ribbon/review.rs
+index 507cffd..5c67353 100644
+--- a/crates/ui-egui/src/ribbon/review.rs
++++ b/crates/ui-egui/src/ribbon/review.rs
+@@ -8,7 +8,7 @@ use craft::ui::runtime::commands;
+ 
+ /// Opens proofing, comparison and comment commands.
+ pub(crate) fn review(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+-    row.group(RibbonGroup::new("review.proofing", "Proofing", Icon::Spelling.id().into()), |ui| {
++    row.group(RibbonGroup::new("review.proofing", tl!("Proofing"), Icon::Spelling.id().into()), |ui| {
+         Button::command(CommandRef::with_params("app.dialog", json!({"id": "spelling"})))
+             .icon(Icon::Spelling.id())
+             .label(tl!("Spelling"))
+@@ -16,14 +16,14 @@ pub(crate) fn review(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             .show(ui);
+         Button::command("review.thesaurusPane").icon(Icon::Thesaurus.id()).label(tl!("Thesaurus")).arrangement(Arrangement::Stacked).show(ui);
+     });
+-    row.group(RibbonGroup::new("review.accessibility", "Accessibility", Icon::Accessibility.id().into()), |ui| {
++    row.group(RibbonGroup::new("review.accessibility", tl!("Accessibility"), Icon::Accessibility.id().into()), |ui| {
+         Button::command(CommandRef::with_params("app.dialog", json!({"id": "accessibility"})))
+             .icon(Icon::Accessibility.id())
+             .label(crate::i18n::t_flat("Check Accessibility"))
+             .arrangement(Arrangement::Stacked)
+             .show(ui);
+     });
+-    row.group(RibbonGroup::new("review.language", "Language", Icon::Language.id().into()), |ui| {
++    row.group(RibbonGroup::new("review.language", tl!("Language"), Icon::Language.id().into()), |ui| {
+         Button::new(tl!("Translate"))
+             .icon(Icon::Translate.id())
+             .arrangement(Arrangement::Stacked)
+@@ -36,7 +36,7 @@ pub(crate) fn review(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             .arrangement(Arrangement::Stacked)
+             .show(ui);
+     });
+-    row.group(RibbonGroup::new("review.compare", "Compare", Icon::Compare.id().into()), |ui| {
++    row.group(RibbonGroup::new("review.compare", tl!("Compare"), Icon::Compare.id().into()), |ui| {
+         Button::command("app.compareDialog").icon(Icon::Compare.id()).label(tl!("Compare")).arrangement(Arrangement::Stacked).show(ui);
+         let comparing = commands::resolve(ui.ctx(), "review.endCompare").enabled;
+         Button::command(CommandRef::with_params("review.accept", json!({"all": true})))
+@@ -52,7 +52,7 @@ pub(crate) fn review(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             let _ = commands::fire(ui.ctx(), CommandRef::with_params("view.pane", json!({"pane": null})), commands::FireSource::Pointer);
+         }
+     });
+-    row.group(RibbonGroup::new("review.comments", "Comments", Icon::ShowComments.id().into()), |ui| {
++    row.group(RibbonGroup::new("review.comments", tl!("Comments"), Icon::ShowComments.id().into()), |ui| {
+         Button::command(CommandRef::with_params("app.dialog", json!({"id": "comment"})))
+             .icon(Icon::NewComment.id())
+             .label(tl!("New Comment"))
+diff --git a/crates/ui-egui/src/ribbon/shape_format.rs b/crates/ui-egui/src/ribbon/shape_format.rs
+index 27dc581..c0163a3 100644
+--- a/crates/ui-egui/src/ribbon/shape_format.rs
++++ b/crates/ui-egui/src/ribbon/shape_format.rs
+@@ -84,7 +84,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             apply_text_color(app, command, pick);
+         }
+     }
+-    row.group(RibbonGroup::new("shapeFormat.insert", "Insert Shapes", Icon::Shapes.id().into()), |ui| {
++    row.group(RibbonGroup::new("shapeFormat.insert", tl!("Insert Shapes"), Icon::Shapes.id().into()), |ui| {
+         let response = Button::new(tl!("Shapes"))
+             .icon(Icon::Shapes.id())
+             .arrangement(Arrangement::Stacked)
+@@ -128,7 +128,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             }
+         });
+     });
+-    row.group(RibbonGroup::new("shapeFormat.styles", "Shape Styles", Icon::QuickStyles.id().into()), |ui| {
++    row.group(RibbonGroup::new("shapeFormat.styles", tl!("Shape Styles"), Icon::QuickStyles.id().into()), |ui| {
+         let response = Button::new(crate::i18n::t_flat("Shape Styles"))
+             .icon(Icon::QuickStyles.id())
+             .arrangement(Arrangement::Stacked)
+@@ -174,7 +174,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             Menu::new(tl!("Shape Effects")).opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| effects_menu(app, ui, cx));
+         });
+     });
+-    row.group(RibbonGroup::new("shapeFormat.wordArt", "Decorative Text Styles", Icon::TextEffects.id().into()), |ui| {
++    row.group(RibbonGroup::new("shapeFormat.wordArt", tl!("Decorative Text Styles"), Icon::TextEffects.id().into()), |ui| {
+         Stack::new().show(ui, |ui, _| {
+             let response = Button::new(tl!("Text Fill"))
+                 .icon(Icon::TextFill.id())
+@@ -224,7 +224,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             });
+         });
+     });
+-    row.group(RibbonGroup::new("shapeFormat.accessibility", "Accessibility", Icon::AltText.id().into()), |ui| {
++    row.group(RibbonGroup::new("shapeFormat.accessibility", tl!("Accessibility"), Icon::AltText.id().into()), |ui| {
+         Button::command(CommandRef::with_params("app.dialog", json!({"id": "altText"})))
+             .icon(Icon::AltText.id())
+             .label(tl!("Alt Text"))
+@@ -233,7 +233,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+     });
+     arrange_group(app, row);
+     size_group(app, row);
+-    row.group(RibbonGroup::new("shapeFormat.format", "Format", Icon::FormatBackground.id().into()), |ui| {
++    row.group(RibbonGroup::new("shapeFormat.format", tl!("Format"), Icon::FormatBackground.id().into()), |ui| {
+         Button::command(CommandRef::with_params("view.pane", json!({"pane": "format"})))
+             .icon(Icon::FormatBackground.id())
+             .label(crate::i18n::t_flat("Format Pane"))
+diff --git a/crates/ui-egui/src/ribbon/slide_show.rs b/crates/ui-egui/src/ribbon/slide_show.rs
+index 8802cf2..d700395 100644
+--- a/crates/ui-egui/src/ribbon/slide_show.rs
++++ b/crates/ui-egui/src/ribbon/slide_show.rs
+@@ -8,7 +8,7 @@ use craft::ui::layout_components::Stack;
+ 
+ /// Opens the slide show's start, setup, rehearsal and playback controls.
+ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+-    row.group(RibbonGroup::new("slideShow.start", "Start", Icon::PlayFromStart.id().into()), |ui| {
++    row.group(RibbonGroup::new("slideShow.start", tl!("Start"), Icon::PlayFromStart.id().into()), |ui| {
+         Button::command("show.start")
+             .icon(Icon::PlayFromStart.id())
+             .label(crate::i18n::t_flat("Play from Start"))
+@@ -30,7 +30,7 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             .arrangement(Arrangement::Stacked)
+             .show(ui);
+     });
+-    row.group(RibbonGroup::new("slideShow.setup", "Set Up", Icon::SetUpShow.id().into()), |ui| {
++    row.group(RibbonGroup::new("slideShow.setup", tl!("Set Up"), Icon::SetUpShow.id().into()), |ui| {
+         Button::command(CommandRef::with_params("app.dialog", json!({"id": "setupShow"})))
+             .icon(Icon::SetUpShow.id())
+             .label(tl!("Set Up Slide Show"))
+@@ -38,7 +38,7 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             .show(ui);
+         ToggleButton::command("slide.hide").icon(Icon::HideSlide.id()).label(tl!("Hide Slide")).arrangement(Arrangement::Stacked).show(ui);
+     });
+-    row.group(RibbonGroup::new("slideShow.rehearse", "Rehearse", Icon::RehearseTimings.id().into()), |ui| {
++    row.group(RibbonGroup::new("slideShow.rehearse", tl!("Rehearse"), Icon::RehearseTimings.id().into()), |ui| {
+         Button::command(CommandRef::with_params("show.start", json!({"rehearse": true})))
+             .icon(Icon::RehearseTimings.id())
+             .label(crate::i18n::t_flat("Rehearse Timings"))
+@@ -51,7 +51,7 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             .tooltip(TooltipSpec::new(tl!("Record")).disabled_text(tl!("Recording narration needs audio capture (coming soon)")))
+             .show(ui);
+     });
+-    row.group(RibbonGroup::new("slideShow.options", "Show Options", Icon::SetUpShow.id().into()), |ui| {
++    row.group(RibbonGroup::new("slideShow.options", tl!("Show Options"), Icon::SetUpShow.id().into()), |ui| {
+         Stack::new().show(ui, |ui, _| {
+             let timings = app.session.active().is_none_or(|d| d.doc.show.use_timings);
+             let output = Checkbox::new(Bind::given(timings)).label(tl!("Use Timings")).show(ui);
+@@ -74,7 +74,7 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+ 
+ /// Opens rehearsal recording and its help link.
+ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+-    row.group(RibbonGroup::new("record.start", "Start", Icon::Record.id().into()), |ui| {
++    row.group(RibbonGroup::new("record.start", tl!("Start"), Icon::Record.id().into()), |ui| {
+         Button::new(tl!("Cameo"))
+             .icon(Icon::Cameo.id())
+             .arrangement(Arrangement::Stacked)
+diff --git a/crates/ui-egui/src/ribbon/smartart.rs b/crates/ui-egui/src/ribbon/smartart.rs
+index c222404..b4dda99 100644
+--- a/crates/ui-egui/src/ribbon/smartart.rs
++++ b/crates/ui-egui/src/ribbon/smartart.rs
+@@ -26,7 +26,7 @@ pub(crate) fn smartart_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+     let add_index = if n == 0 { Value::Null } else { json!(at) };
+     let outline = sel.map(|(_, d)| d.nodes);
+ 
+-    row.group(RibbonGroup::new("diagram.create", "Create Graphic", Icon::SmartArt.id().into()), |ui| {
++    row.group(RibbonGroup::new("diagram.create", tl!("Create Graphic"), Icon::SmartArt.id().into()), |ui| {
+         Button::command(CommandRef::with_params("view.pane", json!({"pane": "smartart", "toggle": true})))
+             .icon(Icon::SmartArt.id())
+             .label(tl!("Text Pane"))
+@@ -73,7 +73,7 @@ pub(crate) fn smartart_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             }
+         });
+     });
+-    row.group(RibbonGroup::new("diagram.layouts", "Layouts", Icon::Layout.id().into()), |ui| {
++    row.group(RibbonGroup::new("diagram.layouts", tl!("Layouts"), Icon::Layout.id().into()), |ui| {
+         let opener = Button::new(tl!("Layouts"))
+             .icon(Icon::Layout.id())
+             .trailing_icon(DisclosureGlyph::menu_button())
+@@ -103,7 +103,7 @@ pub(crate) fn smartart_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             }
+         });
+     });
+-    row.group(RibbonGroup::new("diagram.styles", "Diagram Styles", Icon::SmartArt.id().into()), |ui| {
++    row.group(RibbonGroup::new("diagram.styles", tl!("Diagram Styles"), Icon::SmartArt.id().into()), |ui| {
+         let opener = Button::new(tl!("Change Colors"))
+             .icon(Icon::ChangeChartType.id())
+             .trailing_icon(DisclosureGlyph::menu_button())
+diff --git a/crates/ui-egui/src/ribbon/table.rs b/crates/ui-egui/src/ribbon/table.rs
+index b0539d7..7976896 100644
+--- a/crates/ui-egui/src/ribbon/table.rs
++++ b/crates/ui-egui/src/ribbon/table.rs
+@@ -30,7 +30,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             _ => None,
+         })
+     });
+-    row.group(RibbonGroup::new("table.options", "Table Style Options", Icon::Borders.id().into()), |ui| {
++    row.group(RibbonGroup::new("table.options", tl!("Table Style Options"), Icon::Borders.id().into()), |ui| {
+         let flags = table.as_ref().map(|t| [t.first_row, t.first_col, t.last_row, t.last_col, t.band_row, t.band_col]).unwrap_or_default();
+         let options = [
+             ("Header Row", "headerRow", flags[0]),
+@@ -52,7 +52,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             }
+         });
+     });
+-    row.group(RibbonGroup::new("table.styles", "Table Styles", Icon::QuickStyles.id().into()), |ui| {
++    row.group(RibbonGroup::new("table.styles", tl!("Table Styles"), Icon::QuickStyles.id().into()), |ui| {
+         let styles = deckcraft_model::table::table_styles();
+         let sc = app.color_scheme();
+         let current = table.as_ref().map(|t| t.style.clone()).unwrap_or_default();
+@@ -95,7 +95,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+     if let Some(pick) = take_color_answer(app, shading_key) {
+         apply_shading(app, pick);
+     }
+-    row.group(RibbonGroup::new("table.shading", "Shading", Icon::Shading.id().into()), |ui| {
++    row.group(RibbonGroup::new("table.shading", tl!("Shading"), Icon::Shading.id().into()), |ui| {
+         let accent = app.color_scheme().get(deckcraft_color::SchemeSlot::Accent1);
+         let accent = Color32::from_rgb(accent.r, accent.g, accent.b);
+         // A small swatch split on the group's top row, as the font colour's.
+@@ -118,7 +118,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+     if let Some(Some(color)) = take_color_answer(app, pen_key) {
+         app.table_pen["color"] = cref_param(&color);
+     }
+-    row.group(RibbonGroup::new("table.borders", "Borders", Icon::Borders.id().into()), |ui| {
++    row.group(RibbonGroup::new("table.borders", tl!("Borders"), Icon::Borders.id().into()), |ui| {
+         let opener = Button::new(tl!("Borders"))
+             .icon(Icon::Borders.id())
+             .arrangement(Arrangement::Stacked)
+@@ -175,7 +175,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             });
+         });
+     });
+-    row.group(RibbonGroup::new("table.draw", "Draw Borders", Icon::Pencil.id().into()), |ui| {
++    row.group(RibbonGroup::new("table.draw", tl!("Draw Borders"), Icon::Pencil.id().into()), |ui| {
+         for (icon, label, kind) in draw_borders() {
+             ToggleButton::command(states::tool_ref(&kind, true)).icon(icon.id()).label(tl!(label)).arrangement(Arrangement::Stacked).show(ui);
+         }
+@@ -242,7 +242,7 @@ fn paint_table_style(cx: &ContentPainterCx<'_>, r: Rect, id: &str, sc: &deckcraf
+ 
+ /// Opens table row, column, merge, distribution and cell alignment controls.
+ pub(crate) fn table_layout(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+-    row.group(RibbonGroup::new("table.rows", "Rows & Columns", Icon::InsertAbove.id().into()), |ui| {
++    row.group(RibbonGroup::new("table.rows", tl!("Rows & Columns"), Icon::InsertAbove.id().into()), |ui| {
+         let opener = Button::new(tl!("Delete"))
+             .icon(Icon::DeleteTable.id())
+             .arrangement(Arrangement::Stacked)
+@@ -265,18 +265,18 @@ pub(crate) fn table_layout(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             Button::command(id).icon(icon.id()).label(tl!(label)).arrangement(Arrangement::Stacked).show(ui);
+         }
+     });
+-    row.group(RibbonGroup::new("table.merge", "Merge", Icon::MergeCells.id().into()), |ui| {
++    row.group(RibbonGroup::new("table.merge", tl!("Merge"), Icon::MergeCells.id().into()), |ui| {
+         for (icon, label, id) in [(Icon::MergeCells, "Merge\nCells", "table.merge"), (Icon::SplitCells, "Split\nCells", "table.split")] {
+             Button::command(id).icon(icon.id()).label(tl!(label)).arrangement(Arrangement::Stacked).show(ui);
+         }
+     });
+-    row.group(RibbonGroup::new("table.distribute", "Cell Size", Icon::DistributeV.id().into()), |ui| {
++    row.group(RibbonGroup::new("table.distribute", tl!("Cell Size"), Icon::DistributeV.id().into()), |ui| {
+         Stack::new().show(ui, |ui, _| {
+             Button::command("table.distributeRows").icon(Icon::DistributeV.id()).label(tl!("Distribute Rows")).show(ui);
+             Button::command("table.distributeColumns").icon(Icon::DistributeH.id()).label(tl!("Distribute Columns")).show(ui);
+         });
+     });
+-    row.group(RibbonGroup::new("table.alignment", "Alignment", Icon::AlignLeft.id().into()), |ui| {
++    row.group(RibbonGroup::new("table.alignment", tl!("Alignment"), Icon::AlignLeft.id().into()), |ui| {
+         Stack::new().show(ui, |ui, _| {
+             Row::new().show(ui, |ui, _| {
+                 for (icon, label, id) in [
+@@ -288,16 +288,20 @@ pub(crate) fn table_layout(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+                 }
+             });
+             Row::new().show(ui, |ui, _| {
+-                for (label, anchor, position) in [("Top", "top", "top"), ("Center", "middle", "center"), ("Bottom", "bottom", "bottom")] {
++                for (label, anchor, tip) in [
++                    ("Top", "top", "Align text to the top of the cell"),
++                    ("Center", "middle", "Align text to the center of the cell"),
++                    ("Bottom", "bottom", "Align text to the bottom of the cell"),
++                ] {
+                     Button::command(CommandRef::with_params("table.cellAlign", json!({"anchor": anchor})))
+-                        .label(label)
+-                        .tooltip(format!("Align text to the {position} of the cell"))
++                        .label(tl!(label))
++                        .tooltip(tl!(tip))
+                         .show(ui);
+                 }
+-                let opener = Button::new("Cell Margins").trailing_icon(DisclosureGlyph::menu_button()).popup(PopupKind::Menu).show(ui);
++                let opener = Button::new(tl!("Cell Margins")).trailing_icon(DisclosureGlyph::menu_button()).popup(PopupKind::Menu).show(ui);
+                 Menu::new("Cell Margins").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
+                     for (label, preset) in [("Normal", "normal"), ("None", "none"), ("Narrow", "narrow"), ("Wide", "wide")] {
+-                        if MenuItem::command(CommandRef::with_params("table.cellMargins", json!({"preset": preset}))).label(label).show(ui).ran {
++                        if MenuItem::command(CommandRef::with_params("table.cellMargins", json!({"preset": preset}))).label(tl!(label)).show(ui).ran {
+                             cx.request_close();
+                         }
+                     }
+diff --git a/crates/ui-egui/src/ribbon/transitions.rs b/crates/ui-egui/src/ribbon/transitions.rs
+index c7815a7..5fb1e1c 100644
+--- a/crates/ui-egui/src/ribbon/transitions.rs
++++ b/crates/ui-egui/src/ribbon/transitions.rs
+@@ -31,7 +31,7 @@ enum SoundChoice {
+ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+     let cur = app.session.active().and_then(|d| d.current_slide().and_then(|s| s.transition.clone()));
+     let kind = cur.as_ref().map(|t| t.kind.clone()).unwrap_or_else(|| "none".into());
+-    row.group(RibbonGroup::new("preview", "Preview", Icon::Preview.id().into()), |ui| {
++    row.group(RibbonGroup::new("preview", tl!("Preview"), Icon::Preview.id().into()), |ui| {
+         let playing = app.show.as_ref().is_some_and(|s| s.preview_only);
+         let output = ToggleButton::new(tl!("Preview"), Bind::given(playing))
+             .icon(Icon::Preview.id())
+@@ -48,7 +48,7 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             }
+         }
+     });
+-    row.group(RibbonGroup::new("transitions", "Transition to This Slide", Icon::EffectOptions.id().into()), |ui| {
++    row.group(RibbonGroup::new("transitions", tl!("Transition to This Slide"), Icon::EffectOptions.id().into()), |ui| {
+         ui.horizontal(|ui| {
+             let list = deckcraft_model::anim::TRANSITIONS;
+             let shown: Vec<_> = list.iter().take(12).collect();
+@@ -56,7 +56,7 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             let all: Vec<_> = cats.iter().flat_map(|cat| list.iter().filter(move |x| x.2 == *cat)).collect();
+             let selected = shown.iter().position(|x| x.0 == kind);
+             let more_selected = all.iter().position(|x| x.0 == kind);
+-            let sections: Vec<_> = cats.iter().map(|cat| (*cat, all.iter().filter(|x| x.2 == *cat).count())).collect();
++            let sections: Vec<_> = cats.iter().map(|cat| (tl!(*cat), all.iter().filter(|x| x.2 == *cat).count())).collect();
+             let groups = tile_groups(&sections);
+             let paints: Vec<Box<dyn Fn(&ContentPainterCx, Rect) + '_>> = shown
+                 .iter()
+@@ -66,25 +66,25 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+                 .iter()
+                 .zip(&paints)
+                 .enumerate()
+-                .map(|(i, (x, paint))| GalleryItem { key: i, label: x.1.into(), face: GalleryFace::Paint(&**paint) })
++                .map(|(i, (x, paint))| GalleryItem { key: i, label: crate::i18n::tc("transition", x.1).into(), face: GalleryFace::Paint(&**paint) })
+                 .collect();
+             let mut more_pick = None;
+             let mut more = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
+                 if let Some(i) = grid_pick(
+                     ui,
+-                    TileGrid::new("Transitions").groups(&groups).card_columns(8).thumb_size(ThumbSize::Large),
++                    TileGrid::new(tl!("Transitions")).groups(&groups).card_columns(8).thumb_size(ThumbSize::Large),
+                     all.len(),
+                     more_selected,
+                     |i| {
+                         let x = all[i];
+-                        Tile::new(x.1).thumb(ThumbAspect::new(1, 1), move |cx, r| paint_transition_tile(cx, r, x.0))
++                        Tile::new(crate::i18n::tc("transition", x.1)).thumb(ThumbAspect::new(1, 1), move |cx, r| paint_transition_tile(cx, r, x.0))
+                     },
+                 ) {
+                     more_pick = Some(all[i].0.to_string());
+                     cx.request_close();
+                 }
+             };
+-            let output = Gallery::new("Transitions", &items, selected.as_ref())
++            let output = Gallery::new(tl!("Transitions"), &items, selected.as_ref())
+                 .tiles(8, 4)
+                 .caption(CaptionPlace::Below)
+                 .more(GalleryMore::Body(&mut more))
+@@ -101,21 +101,21 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+                 .show(ui);
+             Menu::new(tl!("Effect Options")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
+                 for &(option, on) in &options {
+-                    if MenuItem::new(deckcraft_model::anim::transition_option_label(&kind, option)).radio_mark(on).show(ui).ran {
++                    if MenuItem::new(tl!(&deckcraft_model::anim::transition_option_label(&kind, option)).to_owned()).radio_mark(on).show(ui).ran {
+                         let _ = app.run("transition.options", json!({"option": option}));
+                     }
+                 }
+             });
+         });
+     });
+-    row.group(RibbonGroup::new("sound", "Sound", Icon::Sound.id().into()), |ui| {
++    row.group(RibbonGroup::new("sound", tl!("Sound"), Icon::Sound.id().into()), |ui| {
+         let stop = cur.as_ref().is_some_and(|t| t.stop_sound);
+         let has_sound = cur.as_ref().is_some_and(|t| t.sound.is_some());
+         let name = cur
+             .as_ref()
+             .and_then(|t| t.sound)
+             .and_then(|m| app.session.active().and_then(|d| d.doc.media(m).map(|item| item.name.trim_end_matches(".wav").to_string())))
+-            .unwrap_or_else(|| if stop { "[Stop Previous Sound]".into() } else { "[No Sound]".into() });
++            .unwrap_or_else(|| if stop { tl!("[Stop Previous Sound]").into() } else { tl!("[No Sound]").into() });
+         let value = if has_sound {
+             SoundChoice::Stored
+         } else if stop {
+@@ -124,8 +124,8 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             SoundChoice::None
+         };
+         let mut entries =
+-            vec![Entry::new(SoundChoice::None, "[No Sound]"), Entry::new(SoundChoice::Stop, "[Stop Previous Sound]"), Entry::separator()];
+-        entries.extend(deckcraft_engine::sounds::BUILTIN.into_iter().map(|(id, label)| Entry::new(SoundChoice::Builtin(id), label)));
++            vec![Entry::new(SoundChoice::None, tl!("[No Sound]")), Entry::new(SoundChoice::Stop, tl!("[Stop Previous Sound]")), Entry::separator()];
++        entries.extend(deckcraft_engine::sounds::BUILTIN.into_iter().map(|(id, label)| Entry::new(SoundChoice::Builtin(id), tl!(label))));
+         entries.push(Entry::separator());
+         let other = Entry::new(SoundChoice::Other, tl!("Other Sound…")).stepped(false);
+         entries.push(if app.host.files().can_pick() { other } else { other.disabled_reason(tl!("Choosing a sound file needs the desktop app")) });
+@@ -149,11 +149,11 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             }
+         }
+     });
+-    row.group(RibbonGroup::new("timing", "Timing", Icon::Duration.id().into()), |ui| {
++    row.group(RibbonGroup::new("timing", tl!("Timing"), Icon::Duration.id().into()), |ui| {
+         // Duration, On Mouse Click and After stand in three rows, as the old ribbon stacked them.
+         Stack::new().show(ui, |ui, _| timing(app, ui, cur.as_ref()));
+     });
+-    row.group(RibbonGroup::new("apply", "Apply To All", Icon::ApplyToAll.id().into()), |ui| {
++    row.group(RibbonGroup::new("apply", tl!("Apply To All"), Icon::ApplyToAll.id().into()), |ui| {
+         Button::command("transition.applyAll").label(tl!("Apply\nTo All")).icon(Icon::ApplyToAll.id()).arrangement(Arrangement::Stacked).show(ui);
+     });
+ }
+diff --git a/crates/ui-egui/src/ribbon/view.rs b/crates/ui-egui/src/ribbon/view.rs
+index faf252c..2548bd0 100644
+--- a/crates/ui-egui/src/ribbon/view.rs
++++ b/crates/ui-egui/src/ribbon/view.rs
+@@ -19,7 +19,7 @@ pub(crate) struct ZoomPick {
+ 
+ /// Opens the presentation view and display groups.
+ pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+-    row.group(RibbonGroup::new("views", "Presentation Views", Icon::ViewNormal.id().into()), |ui| {
++    row.group(RibbonGroup::new("views", tl!("Presentation Views"), Icon::ViewNormal.id().into()), |ui| {
+         for (icon, id) in [
+             (Icon::ViewNormal, "view.normal"),
+             (Icon::ViewOutline, "view.outline"),
+@@ -30,14 +30,20 @@ pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+         }
+         Button::command("view.reading").icon(Icon::ViewReading.id()).arrangement(Arrangement::Stacked).show(ui);
+     });
+-    row.group(RibbonGroup::new("masters", "Master Views", Icon::SlideMaster.id().into()), |ui| {
+-        for (icon, id) in
+-            [(Icon::SlideMaster, "view.slideMaster"), (Icon::HandoutMaster, "view.handoutMaster"), (Icon::NotesMaster, "view.notesMaster")]
+-        {
+-            ToggleButton::command(CommandRef::with_params(id, json!({"toggle": true}))).icon(icon.id()).arrangement(Arrangement::Stacked).show(ui);
++    row.group(RibbonGroup::new("masters", tl!("Master Views"), Icon::SlideMaster.id().into()), |ui| {
++        for (icon, id, label) in [
++            (Icon::SlideMaster, "view.slideMaster", "Slide Master"),
++            (Icon::HandoutMaster, "view.handoutMaster", "Handout Master"),
++            (Icon::NotesMaster, "view.notesMaster", "Notes Master"),
++        ] {
++            ToggleButton::command(CommandRef::with_params(id, json!({"toggle": true})))
++                .label(tl!(label))
++                .icon(icon.id())
++                .arrangement(Arrangement::Stacked)
++                .show(ui);
+         }
+     });
+-    row.group(RibbonGroup::new("show", "Show", Icon::Gridlines.id().into()), |ui| {
++    row.group(RibbonGroup::new("show", tl!("Show"), Icon::Gridlines.id().into()), |ui| {
+         Stack::new().show(ui, |ui, _| {
+             Checkbox::new(Bind::given(app.ui.ruler)).command("view.ruler").label(tl!("Ruler")).show(ui);
+             Checkbox::new(Bind::given(app.ui.gridlines)).command("view.gridlines").label(tl!("Gridlines")).show(ui);
+@@ -50,7 +56,7 @@ pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             .show(ui);
+         ToggleButton::command("view.notes").icon(Icon::Notes.id()).arrangement(Arrangement::Stacked).show(ui);
+     });
+-    row.group(RibbonGroup::new("zoom", "Zoom", Icon::ZoomGlass.id().into()), |ui| {
++    row.group(RibbonGroup::new("zoom", tl!("Zoom"), Icon::ZoomGlass.id().into()), |ui| {
+         let mut entries: Vec<Entry<Option<u16>>> =
+             [400, 200, 150, 100, 75, 66, 50, 33].into_iter().map(|pct| Entry::new(Some(pct), format!("{pct}%"))).collect();
+         entries.push(Entry::new(None, tl!("Fit")));
+@@ -76,7 +82,7 @@ pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             .arrangement(Arrangement::Stacked)
+             .show(ui);
+     });
+-    row.group(RibbonGroup::new("window", "Window", Icon::NewWindow.id().into()), |ui| {
++    row.group(RibbonGroup::new("window", tl!("Window"), Icon::NewWindow.id().into()), |ui| {
+         ToggleButton::command("view.newWindow")
+             .icon(Icon::NewWindow.id())
+             .arrangement(Arrangement::Stacked)
+@@ -84,7 +90,7 @@ pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             .tooltip(TooltipSpec::new(tl!("Open another window on this presentation")))
+             .show(ui);
+     });
+-    row.group(RibbonGroup::new("appearance", "Appearance", Icon::Palette.id().into()), |ui| {
++    row.group(RibbonGroup::new("appearance", tl!("Appearance"), Icon::Palette.id().into()), |ui| {
+         ToggleButton::command("view.grayscale").icon(Icon::Grayscale.id()).arrangement(Arrangement::Stacked).show(ui);
+         let dark = app.ui.brightness == state::Brightness::Dark;
+         ToggleButton::new(crate::i18n::t_flat("Dark Mode"), Bind::given(dark))
+@@ -98,7 +104,7 @@ pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+ /// Chooses slide or section destinations for an inserted zoom.
+ pub(super) fn zoom_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+     let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
+-    let entries = [Entry::new(0u8, "Slide Zoom"), Entry::new(1, "Section Zoom"), Entry::new(2, "Summary Zoom")];
++    let entries = [Entry::new(0u8, tl!("Slide Zoom")), Entry::new(1, tl!("Section Zoom")), Entry::new(2, tl!("Summary Zoom"))];
+     let previous = app.insert_zoom.kind;
+     Segmented::new("Zoom kind", Bind::bound(&mut app.insert_zoom.kind), &entries).show(ui);
+     if previous != app.insert_zoom.kind {
+@@ -111,7 +117,7 @@ pub(super) fn zoom_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+         doc.slides.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, s.title().lines().next().unwrap_or("").trim())).collect()
+     };
+     if items.is_empty() {
+-        Text::new(if app.insert_zoom.kind == 1 { "The presentation has no sections. Add one with Home › Section." } else { "No slides." }).show(ui);
++        Text::new(tl!(if app.insert_zoom.kind == 1 { "The presentation has no sections. Add one with Home › Section." } else { "No slides." })).show(ui);
+     }
+     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+         Stack::new().show(ui, |ui, _| {

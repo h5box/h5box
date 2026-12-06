@@ -656,15 +656,65 @@ WordCraft 的首帧最后一组慢约 60 ms（3%），前一组量不出差别�
 没有名字的新文档保存时问放哪；页面断开后（`detach()`，portal 离开总线）与程序启动时 `DBUS_SESSION_BUS_ADDRESS` 指向不存在的套接字（没有总线）两种情形，下一次“打开”由程序自己的选择框回答
 （带一行说明系统的框开不出来），在那个框里键入路径回车能打开文件。从按键到框画出来（步骤每 0.1 秒左右截一次窗口的图找它，数里含这个间隔；本机 Chromium，步骤共跑了 7 遍的范围）：
 
-| 情形 | WordCraft | GridCraft | 怎么来的 |
-| --- | ---: | ---: | --- |
-| 页面断开（`detach()`），portal 不占名字 | 0.95–1.30 秒 | 0.75–0.96 秒 | `ServiceUnknown`；rfd 的 zenity 回退（补丁让它立即失败）后，craft-dialogs 对 300 ms 内的空回答重问一次、再答 `Unavailable`（读源码） |
-| 页面接着、没有桌面也没有处理函数 | 0.51–1.10 秒 | 0.43–0.50 秒 | portal 立即答 2，同上 |
-| 没有总线（地址指向不存在的套接字） | 0.53–0.92 秒 | 0.42–0.61 秒 | 连不上，同上 |
-| 嵌入方的处理函数一直不答 | 不退回 | 不退回 | 设计如此（没有时限替用户取消）：程序一直等，窗口照常收键、改文档；处理函数取消登记，那个请求答 2，程序当取消 |
-| 用户取消（Esc、按钮） | 立即 | 立即 | 响应码 1，不退回；要在框出现 300 ms 之后 |
+| 情形 | WordCraft | GridCraft | DeckCraft | 怎么来的 |
+| --- | ---: | ---: | ---: | --- |
+| 页面断开（`detach()`），portal 不占名字 | 0.95–1.30 秒 | 0.75–0.96 秒 | 0.57–0.58 秒 | `ServiceUnknown`；rfd 的 zenity 回退（补丁让它立即失败）后，craft-dialogs 对 300 ms 内的空回答重问一次、再答 `Unavailable`（读源码） |
+| 页面接着、没有桌面也没有处理函数 | 0.51–1.10 秒 | 0.43–0.50 秒 | 0.23–0.25 秒 | portal 立即答 2，同上 |
+| 没有总线（地址指向不存在的套接字） | 0.53–0.92 秒 | 0.42–0.61 秒 | 0.24–0.26 秒 | 连不上，同上 |
+| 嵌入方的处理函数一直不答 | 不退回 | 不退回 | 不退回 | 设计如此（没有时限替用户取消）：程序一直等，窗口照常收键、改文档；处理函数取消登记，那个请求答 2，程序当取消 |
+| 用户取消（Esc、按钮） | 立即 | 立即 | 立即 | 响应码 1，不退回；要在框出现 300 ms 之后 |
 
+### DeckCraft
 
+DeckCraft（`storytold/slidecraft`，界面名“演示”/`Presentations`）的配方在 `tools/toolchain/rust/craft/deckcraft.env`，与 GridCraft 共用 `build-craft.sh` 与同一套 Wayland/GLES/libdbus 静态库前缀。钉住 slidecraft main@078493b2（2026-12-04，v0.20.0 之后 591 个提交，Cargo 版本号仍是 0.20.0；完整提交号 `078493b2ad78c0cb0839fcd243919fdcc0859dea`，附注 nightly 标签 `v0.20.0-nightly.20261205.47458753541.1.g078493b2ad78`，上游会清掉旧的 nightly 标签，按提交号仍可复现）：最初的 `v0.20.0` 标签（`99f845c6`）尚无 `craft-i18n.rev` 与 `craft-dialogs`，`078493b2` 带齐两套基础设施且尚未引入与外部启动器耦合的自动化改动。
+
+应用自身的 `Cargo.lock` 钉住五个 git 仓库，配套 `craft-i18n.rev` 钉住翻译仓库：
+
+- `storytold/craft-libs`：`82ae5969349f2f70175011e01983eea32e4ae905`
+- `storytold/egui`：`07c20531f89717e461c0f387dd1f9649553f9321`
+- `storytold/winit`：`0dfcec0eb62fda5904137a63a6dd0c3d83295f45`
+- `storytold/vectorcraft`：`6b3a6b8788ebcb420d69449199cbdf323888d27e`
+- `storytold/craft-ai-integrations`：`d94a3593adcff504eaaad9e5aee4c84fd2f07a72`
+- `craft-i18n.rev`：`bfed1eb8df6f6fa9afe6e1c6b4683e110fd9560d`
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:sc3 tools/toolchain/run.sh sh -ec '
+  tools/toolchain/build-wayland.sh out/wayland
+  tools/toolchain/build-gles.sh out/gles
+  tools/toolchain/rust/build-craft.sh tools/toolchain/rust/craft/deckcraft.env out/deckcraft
+'
+node tools/prepare-wasm.mjs out/deckcraft/deckcraft.wasm demo/apps/deckcraft.wasm
+node tools/toolchain/desktop.mjs demo/apps
+```
+
+补丁清单（均以 `patch --fuzz=0` 验证干净应用）：
+
+- **工作区补丁**（`tools/toolchain/rust/patches/deckcraft-*.patch`）：
+  - `deckcraft-renderer.patch`：WALI 下改用 `eframe` `glow` + `wayland`，去掉 `wgpu`、`accesskit`、`x11`、`links` 与 `gpu-startup`，同步 `Cargo.lock` 的 `glow` 依赖边。
+  - `deckcraft-desktop-services.patch`：WALI 下去掉 `craft-update`、`cpal`（移入 `audio` 特性）与直接 `rfd` 消息框；`SystemReader::unwatched()`；字体目录关闭 1 Hz 轮询（`store_poll: None`）；文本插入符默认不闪烁（`caret_blink: Some(false)`）；`eframe::App::ui` 改调 `FilePanels::pump_with` 接入 `craft-dialogs` 内置回退选择框与替换确认框，并照 `gridcraft-file-chooser.patch` 用 `answered || shows_modal() != before` 判断重画（避免逐帧构造对话框列表以及连续弹窗漏重画）。
+  - `deckcraft-fonts-h5box.patch`：`crates/fonts` 增加中文字体代换表与 `Noto Sans SC` 后备；WALI 下启用 `SystemCandidates` 并把解析后的界面语言传给 `FontStack::new`，与 `deckcraft-craft-ui-contract-fonts.patch` 配合在中文界面时只读一份界面字体、不内嵌中文字体（`CRAFT_FONTCONFIG=0`），中文界面以外不预读。
+  - `deckcraft-brand.patch`：界面名与窗口标题改为 `Presentations` / `演示`，去掉外部官网与社区链接、重写“关于”并加许可页；另存为同时提供 `.deckcraft` 与 `.pptx` 两种文件类型筛选，使桌面 portal 选择框可直接切换导出格式；同步改掉坏文件/加密文件报错与提示（`engine/src/cmd/file.rs:169,174,198,512`、`engine/src/cmd/format/painter.rs:145`、`format/src/lib.rs:95`、`format/src/chart_parts.rs:53,65`）及示例文稿正文（`engine/src/sample.rs:24,117`）里的上游名字。仍保留的上游名字仅限两类非界面元数据：① 存出文件的生成器元数据（`crates/pptx/src/lib.rs:63` 的 OOXML `docProps/app.xml` 写 `"DeckCraft"`，`crates/format/src/lib.rs:26` 的 `.deckcraft` 清单写 `"DeckCraft 0.20.0"`）；② MCP 协议标识与工具描述（`crates/mcp/src/server.rs` 的 `serverInfo.name: "deckcraft"`、`DOC_URI: "deckcraft://document"`、`COMMANDS_URI: "deckcraft://commands"` 与 `INSTRUCTIONS`，`crates/mcp/src/tools.rs` 的 `APP_ONLY`、主题列表 `"DeckCraft"` 与 `"screenshot"` 描述，以及 `crates/mcp/src/backend.rs`、`headless.rs` 的连接/命令行提示）。
+  - `deckcraft-one-program.patch`：将 `deckcraft-cli`（13 个子命令，含 `mcp`）合入单一 `deckcraft` 二进制，增加常驻每进程 Unix 域套接字控制通道（`$XDG_RUNTIME_DIR/deckcraft/control-<pid>.sock`）与 `ctl` 子命令（见 [craft-onebin.md](craft-onebin.md)）。
+  - `deckcraft-i18n.patch`：在 `LANGUAGES` 加入 `zh-hans`；为 `AppShell` 设置 OS 窗口标题（`演示`、`<文档名>`、`<文档名> — 已编辑`）；为画布与切换预览的占位提示（“单击此处添加标题/副标题/文本”）接入本地化回调；补齐母版按钮（含 `Menu::new(tl!("Slides Per Page"))`）、主题/模板名与相册对话框主题显示名（`dialogs/photo_album.rs:272` 走 `theme_display_name`，保留内部主题 ID `"DeckCraft"`）、形状分类、状态栏校对语言与“切换/切出”上下文区分。
+- **翻译补丁**（`CRAFT_I18N_PATCHES`）：`deckcraft-i18n-zh-hans.patch` 打在钉住的 `craft-i18n`（`bfed1eb8df6f6fa9afe6e1c6b4683e110fd9560d`）上，补齐 `locales/zh-hans/deckcraft.tsv`（1,984 条，含 46 条覆盖）与 `locales/zh-hans/common.tsv`（1,568 条），缺条数为 0，启动日志零 `interface catalogs:` 缺失警告；术语用中文办公软件的通行说法，与 `wordcraft.tsv` 和上游 `GLOSSARY.md` 一致。
+- **依赖（vendor）补丁**：复用 `wordcraft-craft-dialogs.patch`、`rfd-0.17-no-zenity.patch`、`zbus-5.19-no-spawn.patch`、`craft-theme-default-name.patch`、`wordcraft-craft-ui-shell.patch`、`wordcraft-craft-ui-contract.patch`，新增 `deckcraft-craft-window.patch`（WALI 下跳过 `gsettings` 子进程）、`deckcraft-craft-ui-contract-fonts.patch`（往 `OnDemandFonts` 的简繁字体列表加 `/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf` 及用户目录回退路径，并在中文界面时由 `preload_for_ui` 预读一份与按需加载共用、非中文界面不预读）、`winit-0.30-no-kwin-blur-0dfcec0e.patch`（`patch-craft-platform.sh` 按 `Cargo.lock` 里 `winit` 的提交号选择并打印所用补丁）。
+- **图标与桌面条目**：`tools/toolchain/desktop/deckcraft.{svg,desktop}` 与 `deckcraft-256.png`（自绘，不含上游图标或商标；`CRAFT_STAGE_FILES` 替换上游 4 处内嵌图标路径，经 `tools/release/check-upstream-icons.py` 核对 18 个上游图标 0 命中且检出 `deckcraft-256.png`）。Linux/WALI 已默认使用 `TitleBarPref::System`，`deckcraft.desktop` 直接写 `Exec=deckcraft %F`。
+
+实编与盒内实测（`h5box-toolchain-rust:sc3`，`rustc 1.102.0-nightly 5df8c02af`、LLVM 23.1.5，16 核，`opt-level=z`、fat LTO、1 codegen unit；`prepare-wasm.mjs` 不加 `-O`）：全量构建 395 秒；普通依赖 456 个，不含 `wgpu`、`cpal`、`craft-update`、`fontconfig`、`freetype`、`aws-lc-rs`；预处理 11.58 秒、峰值 RSS 0.94 GiB（986,468 KB），插信号检查 61,659 处循环，**0 个 `wali.SYS_fork` 导入、不过 Asyncify**（171 个导入 = 169 个 `wali.*` + 2 个 `h5box.signal_*`）。
+
+| 产物 | 字节数 | `gzip -6` | `gzip -9` | `brotli -q 11` | `code` 段 | `data` 段 | 导入数 | `SYS_fork` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| `deckcraft.raw.wasm`（链接后） | 58,546,668 | 18,728,253 | 18,643,618 | 12,063,653 | 36,381,103 | 7,383,239 | 169 | 否 |
+| `deckcraft.wasm`（预处理后） | 42,788,803 | 16,685,264 | 16,629,775 | 10,950,687 | 35,228,002 | 7,383,239 | 171 | 否 |
+
+盒内实测（工作站 `h5box-playwright:1.63-all`，中文桌面 `LANG=zh_CN.UTF-8`，候选包 `w10/apps-sc3e2-deck.tgz`，各 3 轮取中位；20 页中文 `.pptx` 为 68,751 字节，含形状、中文标题/要点与备注；英文界面 `LANG=en_US.UTF-8` 另测起始页验证不预读简中字体）：
+
+| 浏览器 | 点图标到首帧（中位 / 范围，ms） | 首帧后静止 10 秒换帧 / CPU | 20 页 `.pptx` 打开（热 / 冷中位，ms） | 线性内存（简中起始 / 英文起始 / 简中 20 页，MiB） | 线程数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium 153.0.8010.12 | 752（743–772） | 0 / 0 ms | 157 / 465 | 44.23 / 35.99 / 69.73 | 2 |
+| Firefox 155.0 | 1,812（749–1,907） | 0 / 0 ms | 158 / 520 | 46.16 / 37.99 / 70.73 | 2 |
+
+盒内中文桌面实机截图：[deckcraft-box-desktop-zh.png](deckcraft-box-desktop-zh.png)、[deckcraft-box-design-zh.png](deckcraft-box-design-zh.png)、[deckcraft-box-chooser-zh.png](deckcraft-box-chooser-zh.png)。程序包、许可说明与回归记录见 [第三方清单](third-party-programs.md)。
 
 ## 第三方 crate
 

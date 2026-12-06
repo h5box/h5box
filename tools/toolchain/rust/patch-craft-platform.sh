@@ -32,7 +32,27 @@ export CRAFT_CFG_ROOT="$dir/" CRAFT_CFG_EXCLUDE="$exclude"
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 case "$name" in
   winit)
-    patch --batch --forward --fuzz=0 --no-backup-if-mismatch -d "$dir" -p1 <"$here/patches/winit-0.30-no-kwin-blur.patch"
+    winit_rev=
+    for lock in "$PWD/Cargo.lock" "$dir/../../Cargo.lock"; do
+      if [ -f "$lock" ]; then
+        winit_rev=$(awk '
+          /^\[\[package\]\]$/ { pkg = "" }
+          /^name = / { pkg = $3; gsub(/"/, "", pkg) }
+          pkg == "winit" && /^source = "git\+.*#/ { sub(/^.*#/, ""); gsub(/"/, ""); print; exit }
+        ' "$lock")
+        [ -n "$winit_rev" ] && break
+      fi
+    done
+    case "$winit_rev" in
+      0dfcec0eb62fda5904137a63a6dd0c3d83295f45)
+        winit_patch="winit-0.30-no-kwin-blur-0dfcec0e.patch" ;;
+      a517b384*|"")
+        winit_patch="winit-0.30-no-kwin-blur.patch" ;;
+      *)
+        echo "unsupported winit commit in Cargo.lock: $winit_rev" >&2; exit 1 ;;
+    esac
+    printf 'winit (%s): applying %s\n' "${winit_rev:-registry}" "$winit_patch"
+    patch --batch --forward --fuzz=0 --no-backup-if-mismatch -d "$dir" -p1 <"$here/patches/$winit_patch"
     # Only X11 reads rustix::system. ArtCraft's WALI recipe must leave the x11 feature off.
     sed -i '/^\[target\..*\.dependencies\.rustix\]$/,/^$/{/^    "system",$/d}' "$dir/Cargo.toml"
     if sed -n '/dependencies\.rustix\]$/,/^$/p' "$dir/Cargo.toml" | grep -q '"system"'; then

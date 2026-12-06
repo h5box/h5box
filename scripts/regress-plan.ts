@@ -55,7 +55,7 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   webwin: { bundles: ['webwin.js'], source: /web ?windows?\b|\bwebwin|app ?windows?\b|\bappwin|pywebview|webview-nodejs/i },
   // A process's GPU worker, which a program that draws with OpenGL ES or WebGPU starts (each such program says so in its
   // name or its step), and its WebGPU.
-  gpu: { bundles: ['gpu.worker.js'], source: /gpu|gles|opengl|\begl\b|webgl|es2gears|raylib|imgui|egui|sdl3-gl|wordcraft|gridcraft/i },
+  gpu: { bundles: ['gpu.worker.js'], source: /gpu|gles|opengl|\begl\b|webgl|es2gears|raylib|imgui|egui|sdl3-gl|wordcraft|gridcraft|deckcraft/i },
   webgpu: { bundles: ['gpu.webgpu.js'], source: /webgpu|wgpu/i },
   // The display's session bus, which the kernel's worker loads when a program first connects to it.
   bus: { bundles: ['display.bus.js'], source: /\bdisplay\.bus\.js\b|DBUS_SESSION_BUS_ADDRESS|session-bus-cases/ },

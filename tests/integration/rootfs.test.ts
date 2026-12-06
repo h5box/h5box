@@ -402,6 +402,8 @@ describe('an image of some programs (docs/images.md)', () => {
       'wordcraft.desktop': '[Desktop Entry]\nType=Application\nName=Documents\nExec=wordcraft %F\n',
       'gridcraft.wasm': 'g',
       'gridcraft.desktop': '[Desktop Entry]\nType=Application\nName=Spreadsheets\nExec=gridcraft %F\n',
+      'deckcraft.wasm': 'd',
+      'deckcraft.desktop': '[Desktop Entry]\nType=Application\nName=Presentations\nExec=deckcraft %F\n',
     };
     const combined = dir(shared);
     const legacy = dir({ ...shared, 'wordcraft-cli.wasm': 'wc', 'gridcraft-cli.wasm': 'gc' });
@@ -413,12 +415,12 @@ describe('an image of some programs (docs/images.md)', () => {
 
     // Combined package: still NAMED_ONLY by default.
     const def = await inspect(combined);
-    for (const p of ['/usr/bin/wordcraft', '/usr/bin/wordcraft-cli', '/usr/bin/gridcraft', '/usr/bin/gridcraft-cli']) {
+    for (const p of ['/usr/bin/wordcraft', '/usr/bin/wordcraft-cli', '/usr/bin/gridcraft', '/usr/bin/gridcraft-cli', '/usr/bin/deckcraft', '/usr/bin/deckcraft-cli']) {
       assert.equal(def.byPath.has(p), false, p);
     }
 
     // Naming either desktop or *-cli installs the desktop binary + symlink + desktop entry + fonts.
-    for (const [app, cli] of [['wordcraft', 'wordcraft-cli'], ['gridcraft', 'gridcraft-cli']]) {
+    for (const [app, cli] of [['wordcraft', 'wordcraft-cli'], ['gridcraft', 'gridcraft-cli'], ['deckcraft', 'deckcraft-cli']]) {
       for (const req of [[app], [cli], [app, cli]]) {
         const res = await inspect(combined, ['bash', ...req]);
         assert.deepEqual(res.warnings, []);

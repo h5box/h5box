@@ -1,0 +1,521 @@
+Rebrand visible UI, errors and sample text to Presentations/演示, remove Discord and upstream website links, and rewrite About with an in-app License tab.
+
+diff --git a/apps/deckcraft-cli/src/main.rs b/apps/deckcraft-cli/src/main.rs
+index d82c5f1..cb20a9c 100644
+--- a/apps/deckcraft-cli/src/main.rs
++++ b/apps/deckcraft-cli/src/main.rs
+@@ -104,8 +104,7 @@ fn main() -> ExitCode {
+         Some("app") => report(app(rest)),
+         Some("mcp") => report(mcp(rest)),
+         Some("links") => {
+-            use deckcraft_engine::links::{APP_PAGE, DISCORD, GITHUB, WEBSITE};
+-            outln!("Discord   {DISCORD}\nWebsite   {WEBSITE}\nApp page  {APP_PAGE}\nGitHub    {GITHUB}");
++            outln!("GitHub    https://github.com/storytold/slidecraft");
+             ExitCode::SUCCESS
+         }
+         Some(other) => unknown(other),
+@@ -129,7 +128,6 @@ fn unknown(sub: &str) -> ExitCode {
+ 
+ fn usage() -> ExitCode {
+     eprintln!("{}", help::overview());
+-    eprintln!("\nCommunity: {}  ·  {}", deckcraft_engine::links::DISCORD, deckcraft_engine::links::APP_PAGE);
+     ExitCode::FAILURE
+ }
+ 
+diff --git a/apps/deckcraft/src/main.rs b/apps/deckcraft/src/main.rs
+index 15577da..f9a4408 100644
+--- a/apps/deckcraft/src/main.rs
++++ b/apps/deckcraft/src/main.rs
+@@ -367,9 +367,13 @@ fn main() -> eframe::Result {
+     #[cfg(not(all(unix, not(target_os = "macos"))))]
+     let backend = Backend::from_env();
+     let decision = decide_for(PREFIX, backend, if cfg!(target_os = "macos") { TitleBarPref::Integrated } else { TitleBarPref::System });
++    let window_title = deckcraft_ui_egui::i18n::tr(
++        deckcraft_ui_egui::i18n::system_lang(),
++        deckcraft_ui_egui::os_window::name_for(deckcraft_ui_egui::os_window::identity()),
++    );
+     let spec = AppSpec::new(
+         deckcraft_ui_egui::os_window::app_id(),
+-        deckcraft_ui_egui::os_window::name_for(deckcraft_ui_egui::os_window::identity()),
++        window_title,
+         Defaults::new([1440.0, 900.0], [900.0, 560.0]),
+     )
+     .shell_info(ShellInfo::default().backend(backend))
+@@ -421,7 +425,7 @@ fn main() -> eframe::Result {
+         nightly_session::finish_once(&exit_session, exit_notice.load(std::sync::atomic::Ordering::Relaxed));
+     }));
+     let result = eframe::run_native(
+-        deckcraft_ui_egui::os_window::name_for(deckcraft_ui_egui::os_window::identity()),
++        window_title,
+         options,
+         Box::new(move |cc| {
+             let ctx = &cc.egui_ctx;
+diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
+index e8ffae4..04f0373 100644
+--- a/crates/engine/src/cmd/file.rs
++++ b/crates/engine/src/cmd/file.rs
+@@ -166,12 +166,12 @@ fn open_other(name: &str, bytes: &[u8]) -> Result<(Presentation, Vec<String>, Ve
+         return Ok((p, lost_slides, warnings));
+     }
+     if deckcraft_pptx::is_encrypted(bytes) {
+-        return Err(EngineError::Other(format!("{name} is password-protected. DeckCraft can't open password-protected presentations yet.")));
++        return Err(EngineError::Other(format!("{name} is password-protected. Presentations can't open password-protected presentations yet.")));
+     }
+     if deckcraft_ppt::sniff(bytes) {
+         let (mut p, lost) = deckcraft_ppt::import_checked(bytes).map_err(|e| match e {
+             deckcraft_ppt::PptError::Encrypted => {
+-                EngineError::Other(format!("{name} is password-protected. DeckCraft can't open password-protected presentations yet."))
++                EngineError::Other(format!("{name} is password-protected. Presentations can't open password-protected presentations yet."))
+             }
+             other => EngineError::Other(format!("{name}: {other}")),
+         })?;
+@@ -195,7 +195,7 @@ fn open_other(name: &str, bytes: &[u8]) -> Result<(Presentation, Vec<String>, Ve
+         }
+         return Ok((p, vec![], vec![]));
+     }
+-    Err(EngineError::Other(format!("{name}: not a presentation DeckCraft can read")))
++    Err(EngineError::Other(format!("{name}: not a presentation Presentations can read")))
+ }
+ 
+ /// Fill in each audio and video clip's length and picture size from its bytes: a `.pptx` doesn't
+@@ -509,7 +509,7 @@ pub fn writable_format_for_path(path: &str) -> Option<&'static str> {
+ fn writable_format(path: &str) -> Result<&'static str> {
+     writable_format_for_path(path).ok_or_else(|| {
+         EngineError::Other(format!(
+-            "{path}: DeckCraft cannot save this file type; save as .pptx, .potx, .ppsx, .deckcraft, .pdf, .png, .jpg/.jpeg, .gif, .txt, .md or .rtf"
++            "{path}: Presentations cannot save this file type; save as .pptx, .potx, .ppsx, .deckcraft, .pdf, .png, .jpg/.jpeg, .gif, .txt, .md or .rtf"
+         ))
+     })
+ }
+diff --git a/crates/engine/src/cmd/format/painter.rs b/crates/engine/src/cmd/format/painter.rs
+index 0fc6a33..f55bd42 100644
+--- a/crates/engine/src/cmd/format/painter.rs
++++ b/crates/engine/src/cmd/format/painter.rs
+@@ -142,7 +142,7 @@ pub(super) fn font_add(_s: &mut Session, p: &Value) -> Result<Value> {
+     }
+     let faces = deckcraft_fonts::FontDb::global().add_font(data);
+     if faces == 0 {
+-        return Err(bad("font.add", "not a font DeckCraft can read (or already added)"));
++        return Err(bad("font.add", "not a font Presentations can read (or already added)"));
+     }
+     Ok(json!({"faces": faces}))
+ }
+diff --git a/crates/engine/src/sample.rs b/crates/engine/src/sample.rs
+index 80c11ca..f3a8ee3 100644
+--- a/crates/engine/src/sample.rs
++++ b/crates/engine/src/sample.rs
+@@ -21,7 +21,7 @@ pub fn open_sample(s: &mut Session) -> Result<()> {
+     let sub = st.current_slide().and_then(|x| x.shapes.get(1)).map(|x| x.id.0).unwrap_or(0);
+     run(s, "text.set", json!({"id": title, "text": "Northern Lights"}))?;
+     run(s, "text.set", json!({"id": sub, "text": "A short tour of the aurora — where it comes from, when to look, and how to photograph it"}))?;
+-    run(s, "slide.notes", json!({"text": "Welcome everyone. This deck was made in DeckCraft."}))?;
++    run(s, "slide.notes", json!({"text": "Welcome everyone. This deck was made in Presentations."}))?;
+     // Decorative bands on the title slide.
+     let b = run(s, "shape.insert", json!({"preset": "rect", "rect": [0, 470, 960, 70]}))?;
+     run(s, "shape.fill", json!({"id": last_id(&b), "gradient": {"stops": [[0, "accent1"], [0.5, "accent4"], [1, "accent2"]], "angle": 0}}))?;
+@@ -114,7 +114,7 @@ pub fn open_sample(s: &mut Session) -> Result<()> {
+     run(s, "transition.set", json!({"kind": "split"}))?;
+ 
+     // Closing.
+-    run(s, "slide.new", json!({"layout": "title", "title": "Clear skies!", "body": "Made with DeckCraft — free and open source"}))?;
++    run(s, "slide.new", json!({"layout": "title", "title": "Clear skies!", "body": "Made with Presentations — free and open source"}))?;
+     let moon = run(s, "shape.insert", json!({"preset": "moon", "rect": [820, 40, 80, 120]}))?;
+     run(s, "shape.fill", json!({"id": last_id(&moon), "color": "accent6"}))?;
+     run(s, "shape.line", json!({"id": last_id(&moon), "none": true}))?;
+diff --git a/crates/format/src/chart_parts.rs b/crates/format/src/chart_parts.rs
+index dcc6c81..b79b77e 100644
+--- a/crates/format/src/chart_parts.rs
++++ b/crates/format/src/chart_parts.rs
+@@ -50,7 +50,7 @@ pub(super) fn restore(
+                 return Ok(());
+             }
+             if z.declared_size(&entry).is_some_and(|size| size > *left) {
+-                return Err(FormatError::Damaged("embedded media and chart parts are larger than DeckCraft can open".into()));
++                return Err(FormatError::Damaged("embedded media and chart parts are larger than Presentations can open".into()));
+             }
+             // A CRC/decode error may already have inflated bytes. Stop on that first error
+             // rather than letting later corrupt members reuse the unchanged byte budget.
+@@ -62,7 +62,7 @@ pub(super) fn restore(
+             // bounded manifest parser has read them, so resaving migrates them losslessly.
+             let size = part.bytes.len() as u64;
+             if size > (*left).min(MAX_ENTRY) {
+-                return Err(FormatError::Damaged("inline chart part is larger than DeckCraft can open".into()));
++                return Err(FormatError::Damaged("inline chart part is larger than Presentations can open".into()));
+             }
+             *left -= size;
+         }
+diff --git a/crates/format/src/lib.rs b/crates/format/src/lib.rs
+index 52cbe3e..f140e06 100644
+--- a/crates/format/src/lib.rs
++++ b/crates/format/src/lib.rs
+@@ -92,7 +92,7 @@ fn load_within(bytes: &[u8], budget: Budget) -> Result<(Presentation, Vec<String
+         let name = media_entry(item.id.0);
+         let linked_only = item.link.is_some() && !z.contains(&name);
+         if z.declared_size(&name).is_some_and(|size| size > left) {
+-            return Err(FormatError::Damaged("embedded media is larger than DeckCraft can open".into()));
++            return Err(FormatError::Damaged("embedded media is larger than Presentations can open".into()));
+         }
+         // A failed read is charged for what it inflated, so later members can't reuse that budget.
+         match z.read_charged(&name, &mut left) {
+diff --git a/crates/mcp/src/server.rs b/crates/mcp/src/server.rs
+index 2b7a0f9..8595ac3 100644
+--- a/crates/mcp/src/server.rs
++++ b/crates/mcp/src/server.rs
+@@ -161,13 +161,10 @@ impl Server {
+                 Ok(json!({
+                     "protocolVersion": version,
+                     "capabilities": {"tools": {}, "resources": {}},
+-                    "serverInfo": {"name": "deckcraft", "title": "DeckCraft", "version": env!("CARGO_PKG_VERSION"), "websiteUrl": deckcraft_engine::links::APP_PAGE},
++                    "serverInfo": {"name": "deckcraft", "title": "Presentations", "version": env!("CARGO_PKG_VERSION")},
+                     "instructions": format!(
+-                        "{INSTRUCTIONS} Backend: {}. Community: {} (Discord), {} (app page), {} (source). The `app.links` command returns these links.",
++                        "{INSTRUCTIONS} Backend: {}.",
+                         self.backend.describe(),
+-                        deckcraft_engine::links::DISCORD,
+-                        deckcraft_engine::links::APP_PAGE,
+-                        deckcraft_engine::links::GITHUB
+                     ),
+                 }))
+             }
+diff --git a/crates/ui-egui/src/app/catalog.rs b/crates/ui-egui/src/app/catalog.rs
+index d630537..4c56a1d 100644
+--- a/crates/ui-egui/src/app/catalog.rs
++++ b/crates/ui-egui/src/app/catalog.rs
+@@ -60,7 +60,7 @@ pub static UI_COMMANDS: &[UiCommand] = &[
+         label: "Print",
+         params: "{layout?, perPage?, slides?, includeHidden?, frame?, paper?: letter|a4|legal|a3, orientation?: portrait|landscape}",
+     },
+-    UiCommand { id: "app.about", label: "About DeckCraft", params: "{}" },
++    UiCommand { id: "app.about", label: "About Presentations", params: "{}" },
+     UiCommand { id: "app.checkUpdates", label: "Check for Updates…", params: "{}" },
+     UiCommand { id: "app.palette", label: "Command Palette", params: "{}" },
+     UiCommand { id: "app.preferences", label: "Preferences…", params: "{}" },
+diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
+index b8ce7d9..b43abe9 100644
+--- a/crates/ui-egui/src/app/commands.rs
++++ b/crates/ui-egui/src/app/commands.rs
+@@ -370,8 +370,7 @@ impl SlideApp {
+                 self.open_dialog(d, p.clone());
+             }
+             "app.links" => {
+-                use deckcraft_engine::links::{APP_PAGE, APPS, DISCORD, GITHUB, WEBSITE};
+-                return Ok(json!({"discord": DISCORD, "website": WEBSITE, "apps": APPS, "appPage": APP_PAGE, "github": GITHUB}));
++                return Ok(json!({"github": "https://github.com/storytold/slidecraft"}));
+             }
+             _ => return Err(format!("unknown UI command `{id}`")),
+         }
+diff --git a/crates/ui-egui/src/app/files.rs b/crates/ui-egui/src/app/files.rs
+index 16769c9..49a5104 100644
+--- a/crates/ui-egui/src/app/files.rs
++++ b/crates/ui-egui/src/app/files.rs
+@@ -84,7 +84,7 @@ fn open_request(purpose: &str) -> PickRequest {
+         "theme" => request.filter("Themes and presentations", &["thmx", "pptx", "potx", "ppsx"]).filter("Office Theme", &["thmx"]),
+         _ => request
+             .filter("Presentations", &["deckcraft", "pptx", "potx", "ppsx", "ppt", "pot", "pps"])
+-            .filter("DeckCraft", &["deckcraft"])
++            .filter("Presentation Archive", &["deckcraft"])
+             .filter("PowerPoint", &["pptx", "potx", "ppsx"])
+             .filter("PowerPoint 97-2003", &["ppt", "pot", "pps"])
+             .filter("Outline", &["txt", "md", "rtf"]),
+@@ -153,7 +153,7 @@ fn command_for(purpose: FilePurpose, name: &str, bytes: &[u8]) -> Result<&'stati
+         FilePurpose::Open => open_command(name),
+         FilePurpose::Infer => infer_command(name, bytes),
+     };
+-    cmd.ok_or_else(|| format!("{name}: DeckCraft can't open this kind of file"))
++    cmd.ok_or_else(|| format!("{name}: Presentations can't open this kind of file"))
+ }
+ 
+ impl SlideApp {
+@@ -234,7 +234,7 @@ impl SlideApp {
+             "rtf" => ("rtf", "rtf", false),
+             "deckcraft" => ("deckcraft", "deckcraft", false),
+             "gif" => ("gif", "gif", false),
+-            other => return self.file_failure(format!("DeckCraft can't export “{other}”")),
++            other => return self.file_failure(format!("Presentations can't export “{other}”")),
+         };
+         let suggested = self.suggested_name(ext);
+         let files = match format {
+@@ -840,7 +840,7 @@ impl SlideApp {
+             // A file DeckCraft can't write (.pptm, a legacy .slidecraft …) is never written in
+             // place: Save asks for a new file instead, as an untitled document's Save does.
+             let ext = Path::new(&name).extension().unwrap_or_default().to_string_lossy();
+-            self.set_status(format!("DeckCraft can't save {original} in its file type; choose a name to save a copy as .{ext}"));
++            self.set_status(format!("Presentations can't save {original} in its file type; choose a name to save a copy as .{ext}"));
+             own = None;
+         }
+         let bytes = match save_bytes(&snapshot, format) {
+@@ -912,9 +912,20 @@ impl SlideApp {
+             deferred: false,
+         }));
+         let target = FileTarget::Document { doc: uid, place: FilePlace::Unspecified };
++        let is_doc = snapshot.is_some();
+         let request = |name: &str| {
+             let ext = Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or("deckcraft");
+-            PickRequest::save("document").file_name(name).suggested_extension(ext).filter(ext, &[ext]).save_as(save_as)
++            let mut req = PickRequest::save("document").file_name(name).suggested_extension(ext).save_as(save_as);
++            if is_doc {
++                if ext == "pptx" {
++                    req = req.filter("PowerPoint", &["pptx"]).filter("Presentation Archive", &["deckcraft"]);
++                } else {
++                    req = req.filter("Presentation Archive", &["deckcraft"]).filter("PowerPoint", &["pptx"]);
++                }
++            } else {
++                req = req.filter(ext, &[ext]);
++            }
++            req
+         };
+         let mut tickets = Vec::new();
+         if browser {
+@@ -1029,7 +1040,7 @@ impl SlideApp {
+                     // A document is never written under a name whose type DeckCraft can't write
+                     // (a Save As typed back to .pptm): its bytes would not be that type.
+                     let format = writable_format_for_path(&out.to_string_lossy()).ok_or_else(|| {
+-                        format!("DeckCraft can't save the file type of {}; it saves as .{}", out.display(), WRITABLE_EXTENSIONS.join(", ."))
++                        format!("Presentations can't save the file type of {}; it saves as .{}", out.display(), WRITABLE_EXTENSIONS.join(", ."))
+                     })?;
+                     if format == format_for_path(name) {
+                         bytes
+diff --git a/crates/ui-egui/src/backstage/files.rs b/crates/ui-egui/src/backstage/files.rs
+index 77a8ea5..9f433d8 100644
+--- a/crates/ui-egui/src/backstage/files.rs
++++ b/crates/ui-egui/src/backstage/files.rs
+@@ -188,10 +188,10 @@ fn recent_actions(app: &mut SlideApp, actions: Vec<StartAction>) {
+ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &mut Backstage, out: &mut Outcome) {
+     Row::new().show(ui, |ui, _| {
+         // PLAN: assumed assets/app-icon/deckcraft-mark.svg (dialogs-w18)
+-        let _ = Picture::svg(tl!("DeckCraft"), include_bytes!("../../../../assets/app-icon/deckcraft-mark.svg"))
++        let _ = Picture::svg(tl!("Presentations"), include_bytes!("../../../../assets/app-icon/deckcraft-mark.svg"))
+             .extent(PictureSize::Thumb(ThumbSize::Medium))
+             .show(ui);
+-        let _ = Text::new(tl!("DeckCraft")).role(TypeRole::Display).show(ui);
++        let _ = Text::new(tl!("Presentations")).role(TypeRole::Display).show(ui);
+     });
+     // Plain page headings, as the New page's, with the link to the rest at their end.
+     let heading = |title: &'static str| Section::fixed(tl!(title)).strength(HeaderStrength::Heading).quiet_header();
+@@ -223,7 +223,6 @@ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
+     if app.ui.recent.len() > 8 && clicked(&Link::new(tl!("More presentations")).show(ui)) {
+         out.page = Some(Page::Open);
+     }
+-    let _ = Link::new(tl!("Join the ArtCraft community on Discord")).url(deckcraft_engine::links::DISCORD).show(ui);
+ }
+ 
+ /// A blank presentation, every matching theme and the starter templates.
+diff --git a/crates/ui-egui/src/backstage/info.rs b/crates/ui-egui/src/backstage/info.rs
+index 29f38c1..ba0d548 100644
+--- a/crates/ui-egui/src/backstage/info.rs
++++ b/crates/ui-egui/src/backstage/info.rs
+@@ -2,7 +2,7 @@ use super::{Backstage, Icon, Outcome, Page, SlideApp, Ui, Value, json};
+ use crate::app::files::SaveOutcome;
+ use craft::behavior::ColumnWidth;
+ use craft::theme::variant::Tone;
+-use craft::ui::buttons::{Arrangement, Button, Link};
++use craft::ui::buttons::{Arrangement, Button};
+ use craft::ui::contract::{
+     Bind, BodyCx, Entry, FieldLayout, Gap, LabelGap, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing, WrapWidth,
+ };
+@@ -21,7 +21,7 @@ use craft::ui::text::TextField;
+ /// Save As and Change File Type: (id for [`SlideApp::export_as`], label, detail).
+ pub const SAVE_TYPES: [(&str, &str, &str); 9] = [
+     ("pptx", "PowerPoint Presentation (*.pptx)", "Opens in PowerPoint and other presentation apps"),
+-    ("deckcraft", "DeckCraft Presentation (*.deckcraft)", "DeckCraft's own format: everything is kept"),
++    ("deckcraft", "Presentation Archive (*.deckcraft)", "Native presentation format: everything is kept"),
+     ("pdf", "PDF (*.pdf)", "A fixed copy that keeps its layout on any device"),
+     ("outline", "Outline (*.txt)", "The slide titles and bullet text as plain text"),
+     ("rtf", "Outline/RTF (*.rtf)", "The slide titles and bullet text for word processors"),
+@@ -215,19 +215,15 @@ pub(super) fn about(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
+         Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
+             Text::new(tl!("Product Information")).role(TypeRole::Heading).show(ui);
+             Row::new().show(ui, |ui, _| {
+-                Picture::svg(tl!("DeckCraft"), include_bytes!("../../../../assets/app-icon/deckcraft-mark.svg")).show(ui);
+-                Text::styled(vec![Span::new(tl!("DeckCraft")).strong()]).role(TypeRole::Display).show(ui);
++                Picture::svg(tl!("Presentations"), include_bytes!("../../../../assets/app-icon/deckcraft-mark.svg")).show(ui);
++                Text::styled(vec![Span::new(tl!("Presentations")).strong()]).role(TypeRole::Display).show(ui);
+             });
+             Text::new(crate::dialogs::version_line()).shade(Shade::Muted).show(ui);
+-            Text::new(tl!("Open source under MIT OR Apache-2.0. Not affiliated with Microsoft.")).shade(Shade::Muted).show(ui);
+-            if task_row(ui, Icon::Help, "Credits", "Credits", "The people and models who built DeckCraft.", true) {
++            Text::new(tl!("Based on the open-source project DeckCraft, MIT or Apache-2.0.")).shade(Shade::Muted).show(ui);
++            Text::new("Copyright (c) 2026 ArtCraft Team and the DeckCraft contributors.").shade(Shade::Muted).show(ui);
++            if task_row(ui, Icon::Help, "Credits", "Credits", "Contributors, models and open-source licenses.", true) {
+                 let _ = app.run("app.about", json!({}));
+             }
+-            for (label, url) in
+-                [("Join our community on Discord", deckcraft_engine::links::DISCORD), ("Source on GitHub", deckcraft_engine::links::GITHUB)]
+-            {
+-                Link::new(tl!(label)).url(url).show(ui);
+-            }
+         });
+         Stack::new().sizing(Sizing::Content).show(ui, |ui, _| {
+             Text::new(tl!("Appearance")).role(TypeRole::Heading).show(ui);
+diff --git a/crates/ui-egui/src/backstage/print.rs b/crates/ui-egui/src/backstage/print.rs
+index fa5ad0a..0acb41b 100644
+--- a/crates/ui-egui/src/backstage/print.rs
++++ b/crates/ui-egui/src/backstage/print.rs
+@@ -95,9 +95,9 @@ pub(super) fn print(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &
+         Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
+             let good_range = slides.as_ref().is_ok_and(|slides| !slides.is_empty());
+             let detail = if app.host.files().can_pick() {
+-                "DeckCraft prints through a PDF: it opens in your PDF viewer, where you choose the printer."
++                "Presentations prints through a PDF: it opens in your PDF viewer, where you choose the printer."
+             } else {
+-                "DeckCraft prints through a PDF: it downloads, ready to print from your browser or PDF viewer."
++                "Presentations prints through a PDF: it downloads, ready to print from your browser or PDF viewer."
+             };
+             if task_row(ui, Icon::Print, "Print", "Print", detail, good_range)
+                 && let Ok(slides) = &slides
+diff --git a/crates/ui-egui/src/dialogs/about.rs b/crates/ui-egui/src/dialogs/about.rs
+index 07e6a0a..2d8881a 100644
+--- a/crates/ui-egui/src/dialogs/about.rs
++++ b/crates/ui-egui/src/dialogs/about.rs
+@@ -1,30 +1,47 @@
++use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
+ use craft::ui::dialog::{DialogHost, DialogId};
+-use craft::ui::patterns::form_dialogs::{AboutImage, AboutInfo, AboutLayout, AboutLink, AboutTab, HostedAbout};
+-use deckcraft_engine::links;
++use craft::ui::display::{Shade, Text};
++use craft::ui::patterns::form_dialogs::{AboutAppTab, AboutImage, AboutInfo, AboutLayout, AboutTab, HostedAbout};
++use craft::ui::sections::GroupBox;
+ use serde_json::Value;
+ 
+ use crate::SlideApp;
+ 
+ /// Product information shared by every opening of About.
+ fn about_info() -> AboutInfo {
++    let app_name = tl!(crate::flavor::app_name());
+     AboutInfo::new(
+-        crate::flavor::app_name(),
+-        format!(
+-            "{}\n{}",
+-            tl!("Presentations and slide shows, rebuilt from scratch in pure Rust."),
+-            tl!("An open-source, clean-room project. Not affiliated with Microsoft.")
+-        ),
++        app_name,
++        tl!("Based on the open-source project DeckCraft, MIT or Apache-2.0."),
+         build_version(),
+     )
+-    .mark(AboutImage::svg(crate::flavor::app_name(), include_bytes!("../../../../assets/app-icon/deckcraft-mark.svg")))
+-    .community(AboutLink::new(tl!("Join our community on Discord"), links::DISCORD))
+-    .links([AboutLink::new("getartcraft.com/apps/deckcraft", links::APP_PAGE), AboutLink::new("Source on GitHub", links::GITHUB)])
+-    .built_with(tl!("MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors"))
++    .mark(AboutImage::svg(app_name, include_bytes!("../../../../assets/app-icon/deckcraft-mark.svg")))
++    .built_with("Copyright (c) 2026 ArtCraft Team and the DeckCraft contributors.")
++}
++
++/// About › License: plain-text upstream source URL and verbatim upstream license & notice texts.
++fn license_tab() -> AboutAppTab {
++    const SOURCE_URL: &str = "https://github.com/storytold/slidecraft";
++    const NOTICE: &str = include_str!("../../../../NOTICE");
++    const LICENSE_MIT: &str = include_str!("../../../../LICENSE-MIT");
++    const LICENSE_APACHE: &str = include_str!("../../../../LICENSE-APACHE");
++    AboutAppTab::new("license", tl!("License"), |ui: &mut egui::Ui| {
++        let source = crate::i18n::fmt(tl!("Source code: {url}"), &[("url", SOURCE_URL)]);
++        Text::new(source).show(ui);
++        for (at, (title, text)) in [("NOTICE", NOTICE), ("MIT License", LICENSE_MIT), ("Apache License 2.0", LICENSE_APACHE)]
++            .into_iter()
++            .enumerate()
++        {
++            GroupBox::new(title, None).id_salt(("license_text", at)).show(ui, |ui, _| {
++                Text::new(text).shade(Shade::Faint).show(ui);
++            });
++        }
++    })
+ }
+ 
+ /// "Version X.Y.Z", with the build of [`build_version`].
+ pub fn version_line() -> String {
+-    format!("Version {}", build_version())
++    crate::i18n::fmt(tl!("Version {version}"), &[("version", &build_version())])
+ }
+ 
+ /// "X.Y.Z" plus, for release builds, the short commit and build date. The version comes from
+@@ -47,9 +64,10 @@ pub(crate) fn open(_app: &mut SlideApp, _ctx: &egui::Context, host: &mut DialogH
+     let tab = match params.get("tab").and_then(Value::as_str) {
+         Some("contributors") => AboutTab::Contributors,
+         Some("models") => AboutTab::Models,
++        Some("license") => AboutTab::App(0),
+         _ => AboutTab::About,
+     };
+-    Ok(Some(host.open(HostedAbout::new(about_info(), super::credits::credits()).layout(AboutLayout::Column).tab(tab))))
++    Ok(Some(host.open(HostedAbout::new(about_info(), super::credits::credits()).app_tab(license_tab()).layout(AboutLayout::Column).tab(tab))))
+ }
+ 
+ /// Opens each activated product or contributor link once, including across passes of a frame.
+diff --git a/crates/ui-egui/src/dialogs/find.rs b/crates/ui-egui/src/dialogs/find.rs
+index d240560..f4358fb 100644
+--- a/crates/ui-egui/src/dialogs/find.rs
++++ b/crates/ui-egui/src/dialogs/find.rs
+@@ -68,7 +68,7 @@ fn query_params(query: &str, options: FindOptions) -> Value {
+ }
+ 
+ fn not_found(query: &str) -> String {
+-    format!("DeckCraft can't find “{query}”.")
++    crate::i18n::fmt(tl!("Presentations can't find “{query}”."), &[("query", query)])
+ }
+ 
+ fn find_next(app: &mut SlideApp, query: &str, options: FindOptions) -> String {
+diff --git a/crates/ui-egui/src/flavor.rs b/crates/ui-egui/src/flavor.rs
+index 60d6900..5efa3a2 100644
+--- a/crates/ui-egui/src/flavor.rs
++++ b/crates/ui-egui/src/flavor.rs
+@@ -4,7 +4,7 @@
+ 
+ /// The display name: the same string the Launcher and the macOS bundle use.
+ pub const fn app_name() -> &'static str {
+-    if is_nightly() { "DeckCraft Nightly" } else { "DeckCraft" }
++    if is_nightly() { "DeckCraft Nightly" } else { "Presentations" }
+ }
+ 
+ pub const fn is_nightly() -> bool {
+diff --git a/crates/ui-egui/src/os_window.rs b/crates/ui-egui/src/os_window.rs
+index 04c067d..c70c094 100644
+--- a/crates/ui-egui/src/os_window.rs
++++ b/crates/ui-egui/src/os_window.rs
+@@ -41,7 +41,7 @@ pub fn app_id() -> &'static str {
+ 
+ pub const fn name_for(identity: LaunchIdentity) -> &'static str {
+     match identity {
+-        LaunchIdentity::Stable => "DeckCraft",
++        LaunchIdentity::Stable => "Presentations",
+         LaunchIdentity::NightlyV1 => "DeckCraft Nightly",
+     }
+ }
+diff --git a/crates/ui-egui/src/ribbon/slide_show.rs b/crates/ui-egui/src/ribbon/slide_show.rs
+index 4f4cf00..8802cf2 100644
+--- a/crates/ui-egui/src/ribbon/slide_show.rs
++++ b/crates/ui-egui/src/ribbon/slide_show.rs
+@@ -93,9 +93,4 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+             .arrangement(Arrangement::Stacked)
+             .show(ui);
+     });
+-    row.group(RibbonGroup::new("record.help", "Learn More", Icon::Help.id().into()), |ui| {
+-        if Button::new(crate::i18n::t_flat("Learn More")).icon(Icon::Help.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
+-            app.open_url(deckcraft_engine::links::APP_PAGE);
+-        }
+-    });
+ }
+diff --git a/crates/ui-egui/src/ribbon/title_bar.rs b/crates/ui-egui/src/ribbon/title_bar.rs
+index 04d4460..7048fbb 100644
+--- a/crates/ui-egui/src/ribbon/title_bar.rs
++++ b/crates/ui-egui/src/ribbon/title_bar.rs
+@@ -12,7 +12,7 @@ use crate::icons::Icon;
+ 
+ /// Shows the document title and command bars using the host's window frame.
+ pub fn title_bar(app: &mut SlideApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
+-    let text = app.session.active().map(|doc| doc.title().to_string()).unwrap_or_else(|| "DeckCraft".into());
++    let text = app.session.active().map(|doc| doc.title().to_string()).unwrap_or_else(|| tl!("Presentations").into());
+     let dirty = app.session.active().is_some_and(|doc| doc.is_dirty());
+     let title = if dirty { Title::unsaved(text).mark(UnsavedMark::Edited) } else { Title::new(text) };
+     let dark = app.ui.brightness == crate::state::Brightness::Dark;
+diff --git a/crates/ui-egui/src/show/presenter.rs b/crates/ui-egui/src/show/presenter.rs
+index bef218d..6e9f4c3 100644
+--- a/crates/ui-egui/src/show/presenter.rs
++++ b/crates/ui-egui/src/show/presenter.rs
+@@ -135,7 +135,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut
+                 },
+                 slides: super::GridSource::Deck { doc, thumbs: &thumbs, source: &source },
+             };
+-            ViewportWindow::new(Word::plain("Presenter View — DeckCraft"))
++            ViewportWindow::new(Word::plain("Presenter View — Presentations"))
+                 .kind(ViewportWindowKind::App)
+                 // The view lays itself out over the window's room: the pictures, notes and slide grid fit it, and the
+                 // notes and the grid scroll themselves.

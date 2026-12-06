@@ -367,3 +367,26 @@ describe("the office programs' own entries and icons", { skip: !OFFICE && 'needs
     }
   });
 });
+
+const DECKCRAFT_APP = ['wasm', 'desktop', 'svg'].every((x) => existsSync(join(APPS_DIR, `deckcraft.${x}`)));
+
+describe("DeckCraft's own entry and icon", { skip: !DECKCRAFT_APP && 'needs deckcraft with its desktop entry and icon in demo/apps (apps-sc3e2-deck)' }, () => {
+  let box: H5Box;
+  before(async () => {
+    ({ box } = bootH5Box());
+    await box.mountImage(await cachedRootfsImage({ label: 'deckcraft-desktop', appsDir: APPS_DIR, programs: ['busybox', 'deckcraft'] }));
+    await box.display.enable();
+  });
+  after(() => box?.shutdown());
+
+  it("are h5box's, as tools/toolchain/desktop.mjs puts them, under Presentations / 演示", async () => {
+    const own = (f: string): Buffer => readFileSync(new URL(`../../tools/toolchain/desktop/${f}`, import.meta.url));
+    const plain = await box.display.apps();
+    const zh = await box.display.apps({ lang: 'zh-CN' });
+    assert.deepEqual([plain.find((a) => a.id === 'deckcraft.desktop')?.name, zh.find((a) => a.id === 'deckcraft.desktop')?.name], ['Presentations', '演示']);
+    assert.equal(Buffer.from(await box.readFile('/usr/share/applications/deckcraft.desktop')).equals(own('deckcraft.desktop')), true);
+    assert.equal(Buffer.from(await box.readFile('/usr/share/icons/hicolor/scalable/apps/deckcraft.svg')).equals(own('deckcraft.svg')), true);
+    const svg = await box.display.icon('deckcraft', { size: 96 });
+    assert.deepEqual([svg?.type, Buffer.from(svg?.data ?? []).equals(own('deckcraft.svg'))], ['image/svg+xml', true]);
+  });
+});

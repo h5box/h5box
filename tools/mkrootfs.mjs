@@ -83,6 +83,7 @@ export const NAMED_ONLY = new Set([
   // Standalone *-cli.wasm entries remain for older program packages that ship them separately.
   'wordcraft.wasm', 'wordcraft-cli.wasm',
   'gridcraft.wasm', 'gridcraft-cli.wasm',
+  'deckcraft.wasm',
 ]);
 
 /**
@@ -93,6 +94,7 @@ export const NAMED_ONLY = new Set([
 export const CLI_ALIASES = {
   'wordcraft-cli': 'wordcraft',
   'gridcraft-cli': 'gridcraft',
+  'deckcraft-cli': 'deckcraft',
 };
 
 /** Files without which a part of a program does not work: the image has the program all the same. */
@@ -104,6 +106,7 @@ export const WANTS = {
   'wordcraft.wasm': DOCUMENT_FONTS,
   'wordcraft-cli.wasm': DOCUMENT_FONTS,
   'gridcraft.wasm': ['fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz'],
+  'deckcraft.wasm': ['fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz'],
   ...Object.fromEntries(ON_DEMAND.filter((l) => l.app && l.data).map((l) => [`${l.app}.wasm`, [`${l.data}.tar.gz`]])),
 };
 

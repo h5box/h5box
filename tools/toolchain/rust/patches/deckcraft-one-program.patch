@@ -1,0 +1,857 @@
+Merge deckcraft-cli into deckcraft desktop binary with per-PID Unix socket control channel and ctl subcommand.
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 7a63ea2..c671a99 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2422,6 +2422,7 @@ dependencies = [
+  "craft",
+  "craft-nightly",
+  "craft-update",
++ "deckcraft-cli",
+  "deckcraft-engine",
+  "deckcraft-media",
+  "deckcraft-ui-egui",
+diff --git a/apps/deckcraft-cli/Cargo.toml b/apps/deckcraft-cli/Cargo.toml
+index 6212b53..c727e76 100644
+--- a/apps/deckcraft-cli/Cargo.toml
++++ b/apps/deckcraft-cli/Cargo.toml
+@@ -9,6 +9,10 @@ publish = false
+ [lints]
+ workspace = true
+ 
++[lib]
++name = "deckcraft_cli"
++path = "src/main.rs"
++
+ [[bin]]
+ name = "deckcraft-cli"
+ path = "src/main.rs"
+diff --git a/apps/deckcraft-cli/src/main.rs b/apps/deckcraft-cli/src/main.rs
+index cb20a9c..3bada34 100644
+--- a/apps/deckcraft-cli/src/main.rs
++++ b/apps/deckcraft-cli/src/main.rs
+@@ -14,6 +14,24 @@ use craft::automation::args::{ControlOptions, EnvNames, FlagNames};
+ use deckcraft_engine::Session;
+ use serde_json::{Value, json};
+ 
++/// Subcommands that route `deckcraft <subcmd> ...` directly to the headless CLI.
++#[allow(dead_code)]
++pub const SUBCOMMANDS: &[&str] = &[
++    "info",
++    "bench",
++    "render",
++    "render-transition",
++    "convert",
++    "run",
++    "commands",
++    "describe",
++    "app",
++    "mcp",
++    "links",
++    "version",
++    "help",
++];
++
+ static STDOUT_CLOSED: AtomicBool = AtomicBool::new(false);
+ 
+ macro_rules! outln {
+@@ -41,7 +59,13 @@ fn stdout_line(args: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+     stdout.write_all(format!("{args}\n").as_bytes())
+ }
+ 
++#[allow(dead_code)]
+ fn main() -> ExitCode {
++    cli_main()
++}
++
++/// Headless CLI entry point shared with the `deckcraft` desktop binary.
++pub fn cli_main() -> ExitCode {
+     let args: Vec<String> = std::env::args().skip(1).collect();
+     // nightly-v1 is a desktop-only launcher protocol. Never let GUI profile arguments fall through
+     // to stable CLI/MCP directory discovery.
+diff --git a/apps/deckcraft/Cargo.toml b/apps/deckcraft/Cargo.toml
+index 06549bc..6461c33 100644
+--- a/apps/deckcraft/Cargo.toml
++++ b/apps/deckcraft/Cargo.toml
+@@ -12,6 +12,7 @@ workspace = true
+ 
+ [dependencies]
+ craft-nightly = { workspace = true }
++deckcraft-cli = { path = "../deckcraft-cli" }
+ deckcraft-engine = { workspace = true }
+ deckcraft-ui-egui = { workspace = true }
+ deckcraft-media = { workspace = true }
+diff --git a/apps/deckcraft/src/control_unix.rs b/apps/deckcraft/src/control_unix.rs
+new file mode 100644
+index 0000000..6b2f8e7
+--- /dev/null
++++ b/apps/deckcraft/src/control_unix.rs
+@@ -0,0 +1,303 @@
++//! Always-on per-PID Unix domain socket control channel (`$XDG_RUNTIME_DIR/deckcraft/control-<pid>.sock`),
++//! optionally combined with the upstream `--control PORT` loopback TCP server.
++#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
++#![forbid(unsafe_code)]
++
++use std::sync::mpsc::Receiver;
++
++use craft::automation::args::{ControlOptions, USAGE_EXIT_CODE};
++use craft::automation::control::{ControlRequest, REPLY_DEADLINE};
++use craft::automation::server::{Listening, ServerLimits, listen_with};
++use craft::ui::runtime::windows::WindowHost;
++
++/// Per-request UI reply deadline shared by the Unix control server and `deckcraft ctl`.
++#[cfg(unix)]
++pub const UNIX_REPLY_DEADLINE: std::time::Duration = REPLY_DEADLINE;
++
++/// Cap for authenticated Unix socket requests and replies (matches the TCP control server so
++/// screenshots and large slide payloads round-trip cleanly).
++#[cfg(unix)]
++const MAX_UNIX_MESSAGE_BYTES: usize = 256 << 20;
++
++/// Directory for per-process Unix control sockets: `$XDG_RUNTIME_DIR/deckcraft`, else the app's
++/// config directory (`$XDG_CONFIG_HOME/deckcraft` or `~/.config/deckcraft`).
++#[cfg(unix)]
++pub fn unix_socket_dir() -> Option<std::path::PathBuf> {
++    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
++        return Some(std::path::PathBuf::from(dir).join("deckcraft"));
++    }
++    crate::app_dirs::config_dir()
++}
++
++/// Path to the Unix control socket for `pid`.
++#[cfg(unix)]
++pub fn unix_socket_path(dir: &std::path::Path, pid: u32) -> std::path::PathBuf {
++    dir.join(format!("control-{pid}.sock"))
++}
++
++#[cfg(unix)]
++struct UnixControl {
++    path: std::path::PathBuf,
++    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
++    accept: Option<std::thread::JoinHandle<()>>,
++}
++
++#[cfg(unix)]
++impl UnixControl {
++    fn shut_down_inner(&mut self) {
++        use std::os::unix::net::UnixStream;
++        use std::sync::atomic::Ordering;
++        if self.stop.swap(true, Ordering::AcqRel) {
++            return;
++        }
++        let woke = UnixStream::connect(&self.path).is_ok();
++        let _ = std::fs::remove_file(&self.path);
++        if woke && let Some(accept) = self.accept.take() {
++            let _ = accept.join();
++        }
++    }
++}
++
++#[cfg(unix)]
++impl Drop for UnixControl {
++    fn drop(&mut self) {
++        self.shut_down_inner();
++    }
++}
++
++/// Running default control channel (always-on per-PID Unix socket plus optional `--control` TCP).
++pub struct DefaultControl {
++    #[cfg(unix)]
++    unix: Option<UnixControl>,
++    tcp: Option<Listening>,
++}
++
++impl DefaultControl {
++    pub fn shut_down(mut self) {
++        #[cfg(unix)]
++        if let Some(mut u) = self.unix.take() {
++            u.shut_down_inner();
++        }
++        drop(self.tcp.take());
++    }
++}
++
++impl Drop for DefaultControl {
++    fn drop(&mut self) {
++        #[cfg(unix)]
++        if let Some(mut u) = self.unix.take() {
++            u.shut_down_inner();
++        }
++        drop(self.tcp.take());
++    }
++}
++
++#[cfg(unix)]
++fn serve_unix_connection(
++    stream: std::os::unix::net::UnixStream,
++    tx: &std::sync::mpsc::Sender<ControlRequest>,
++    host: &WindowHost,
++    access_kept: &std::sync::atomic::AtomicBool,
++) {
++    use std::io::{BufReader, Write};
++    use std::sync::atomic::Ordering;
++
++    use craft::automation::protocol::write_reply;
++    use craft::automation::security::{AUTH_METHOD, IO_TIMEOUT, LineRead, read_bounded_line};
++    use serde_json::{Value, json};
++
++    if !access_kept.swap(true, Ordering::AcqRel) {
++        host.keep_access_tree();
++    }
++    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
++    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
++    let Ok(read) = stream.try_clone() else { return };
++    let _ = read.set_read_timeout(Some(IO_TIMEOUT));
++    let mut reader = BufReader::new(read);
++    let mut out = stream;
++    let mut line = String::new();
++    loop {
++        let reject = match read_bounded_line(&mut reader, &mut line, MAX_UNIX_MESSAGE_BYTES) {
++            Ok(LineRead::Eof) | Err(_) => break,
++            Ok(LineRead::TooLong) => format!("request exceeds {MAX_UNIX_MESSAGE_BYTES} bytes; closing the connection"),
++            Ok(LineRead::Line) => {
++                let trimmed = line.trim();
++                if trimmed.is_empty() {
++                    continue;
++                }
++                match serde_json::from_str::<Value>(trimmed) {
++                    Err(e) => format!("invalid JSON ({e}); expected one JSON request object per line; closing the connection"),
++                    Ok(msg) => {
++                        let Some(obj) = msg.as_object() else {
++                            let reply = json!({"id": null, "ok": false, "error": "not a control request (expected a JSON object); closing the connection"});
++                            let _ = write_reply(&mut out, &reply, MAX_UNIX_MESSAGE_BYTES);
++                            let _ = out.flush();
++                            break;
++                        };
++                        let Some(method) = obj.get("method").and_then(Value::as_str) else {
++                            let reply = json!({"id": null, "ok": false, "error": "not a control request (missing string `method`); closing the connection"});
++                            let _ = write_reply(&mut out, &reply, MAX_UNIX_MESSAGE_BYTES);
++                            let _ = out.flush();
++                            break;
++                        };
++                        let id = obj.get("id").cloned().unwrap_or(Value::Null);
++                        let reply = if method == AUTH_METHOD {
++                            json!({"id": id, "ok": true, "result": {"authenticated": true}})
++                        } else {
++                            let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
++                            let (req, rrx) = ControlRequest::new(method.to_string(), params);
++                            let req = req.with_deadline();
++                            let dispatch = req.dispatch.clone();
++                            if tx.send(req).is_err() {
++                                break;
++                            }
++                            host.repaint_in(egui::ViewportId::ROOT, -1.0);
++                            let mut r = rrx
++                                .recv_timeout(UNIX_REPLY_DEADLINE)
++                                .unwrap_or_else(|_| json!({"ok": false, "error": dispatch.give_up()}));
++                            if let Some(o) = r.as_object_mut() {
++                                o.insert("id".into(), id);
++                            }
++                            r
++                        };
++                        if write_reply(&mut out, &reply, MAX_UNIX_MESSAGE_BYTES).is_err() || out.flush().is_err() {
++                            break;
++                        }
++                        continue;
++                    }
++                }
++            }
++        };
++        let reply = json!({"id": null, "ok": false, "error": reject});
++        let _ = write_reply(&mut out, &reply, MAX_UNIX_MESSAGE_BYTES);
++        let _ = out.flush();
++        break;
++    }
++}
++
++#[cfg(unix)]
++fn start_unix(tx: std::sync::mpsc::Sender<ControlRequest>, host: WindowHost) -> Option<UnixControl> {
++    use std::io::Write;
++    use std::os::unix::fs::PermissionsExt;
++    use std::os::unix::net::UnixListener;
++    use std::sync::Arc;
++    use std::sync::atomic::{AtomicBool, Ordering};
++    use std::time::Duration;
++
++    use craft::automation::security::{ConnectionLimiter, IO_TIMEOUT, MAX_CONNECTIONS};
++
++    let dir = unix_socket_dir()?;
++    if let Err(e) = std::fs::create_dir_all(&dir) {
++        log::warn!("unix control server off: cannot create {}: {e}", dir.display());
++        return None;
++    }
++    if let Err(e) = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)) {
++        log::warn!("unix control server: chmod 0700 {} failed: {e}", dir.display());
++    }
++    let path = unix_socket_path(&dir, std::process::id());
++    let _ = std::fs::remove_file(&path);
++    let listener = match UnixListener::bind(&path) {
++        Ok(l) => l,
++        Err(e) => {
++            log::warn!("unix control server failed to bind {}: {e}", path.display());
++            return None;
++        }
++    };
++    if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
++        log::warn!("unix control server: chmod 0600 {} failed: {e}", path.display());
++    }
++    let stop = Arc::new(AtomicBool::new(false));
++    let stopped = Arc::clone(&stop);
++    let access_kept = Arc::new(AtomicBool::new(false));
++    let accept = match std::thread::Builder::new().name("control-unix".into()).spawn(move || {
++        let limiter = ConnectionLimiter::new(MAX_CONNECTIONS);
++        for stream in listener.incoming() {
++            if stopped.load(Ordering::Acquire) {
++                break;
++            }
++            let Ok(mut stream) = stream else {
++                std::thread::sleep(Duration::from_millis(50));
++                continue;
++            };
++            if stopped.load(Ordering::Acquire) {
++                break;
++            }
++            let Some(permit) = limiter.try_acquire() else {
++                let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
++                let _ = writeln!(stream, "{}", serde_json::json!({"id": null, "ok": false, "error": "connection limit reached"}));
++                continue;
++            };
++            let tx = tx.clone();
++            let host = host.clone();
++            let access_kept = Arc::clone(&access_kept);
++            let _ = std::thread::Builder::new().name("control-unix-conn".into()).spawn(move || {
++                serve_unix_connection(stream, &tx, &host, &access_kept);
++                if permit.release() {
++                    host.end_injection();
++                }
++            });
++        }
++    }) {
++        Ok(h) => h,
++        Err(e) => {
++            let _ = std::fs::remove_file(&path);
++            log::warn!("unix control server off: cannot start accept thread ({e})");
++            return None;
++        }
++    };
++    log::info!("unix control server listening on {}", path.display());
++    Some(UnixControl { path, stop, accept: Some(accept) })
++}
++
++/// Start the always-on per-PID Unix socket control channel (when `enable_unix` is true) and, when
++/// `control.port` is given, also the upstream TCP control server.
++pub fn start_default(enable_unix: bool, control: &ControlOptions, host: WindowHost) -> Option<(Receiver<ControlRequest>, DefaultControl)> {
++    let (tx, rx) = std::sync::mpsc::channel::<ControlRequest>();
++    #[cfg(unix)]
++    let unix = if enable_unix { start_unix(tx.clone(), host.clone()) } else { None };
++    #[cfg(not(unix))]
++    let _ = enable_unix;
++    let tcp = control.port.and_then(|port| {
++        let token = control.server_token().unwrap_or_else(|error| {
++            eprintln!("error: {error}\nFor more information, try '--help'.");
++            std::process::exit(USAGE_EXIT_CODE);
++        });
++        eprintln!("deckcraft: {}", control.token_notice(&token));
++        let limits = ServerLimits::default().max_request(256 << 20).max_response(256 << 20);
++        match listen_with(port, token, host.clone(), limits) {
++            Ok((tcp_rx, server)) => {
++                log::info!("control server listening on {}", server.addr);
++                let tx = tx.clone();
++                let fwd_host = host;
++                let _ = std::thread::Builder::new().name("control-tcp-fwd".into()).spawn(move || {
++                    for req in tcp_rx {
++                        if tx.send(req).is_err() {
++                            break;
++                        }
++                        fwd_host.repaint_in(egui::ViewportId::ROOT, -1.0);
++                    }
++                });
++                Some(server)
++            }
++            Err(error) => {
++                log::error!("control server: {error}");
++                None
++            }
++        }
++    });
++    #[cfg(unix)]
++    let any = unix.is_some() || tcp.is_some();
++    #[cfg(not(unix))]
++    let any = tcp.is_some();
++    if !any {
++        return None;
++    }
++    Some((
++        rx,
++        DefaultControl {
++            #[cfg(unix)]
++            unix,
++            tcp,
++        },
++    ))
++}
+diff --git a/apps/deckcraft/src/ctl.rs b/apps/deckcraft/src/ctl.rs
+new file mode 100644
+index 0000000..0c2948c
+--- /dev/null
++++ b/apps/deckcraft/src/ctl.rs
+@@ -0,0 +1,320 @@
++//! `deckcraft ctl`: control a running Presentations window over its per-PID Unix domain socket
++//! (`$XDG_RUNTIME_DIR/deckcraft/control-<pid>.sock`, or `<config_dir>/control-<pid>.sock`).
++#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
++#![forbid(unsafe_code)]
++
++use std::io::Write;
++use std::process::ExitCode;
++
++const USAGE: &str = "\
++deckcraft ctl — control a running Presentations window
++
++USAGE:
++  deckcraft ctl --list
++  deckcraft ctl [--pid PID] <method> [params-json]
++
++Connects to $XDG_RUNTIME_DIR/deckcraft/control-<pid>.sock (or
++$XDG_CONFIG_HOME/deckcraft/control-<pid>.sock /
++~/.config/deckcraft/control-<pid>.sock when XDG_RUNTIME_DIR is unset).
++Without --pid, connects to the newest running window; stale sockets whose
++owner process is gone are skipped and removed.
++";
++
++#[cfg(unix)]
++mod unix_impl {
++    use std::io::{BufRead, BufReader, ErrorKind, Write};
++    use std::os::unix::net::UnixStream;
++    use std::path::{Path, PathBuf};
++    use std::time::{Duration, SystemTime};
++
++    use serde_json::{Value, json};
++
++    use super::USAGE;
++
++    /// Client read timeout: strictly longer than the server's `UNIX_REPLY_DEADLINE` (60 s + 10 s
++    /// margin) so the server always delivers its own timeout error before the client gives up.
++    const CTL_READ_TIMEOUT: Duration = Duration::from_secs(crate::control_unix::UNIX_REPLY_DEADLINE.as_secs() + 10);
++
++    /// Short retry backoff (ms) when `connect` returns `ECONNREFUSED` while the owner process is
++    /// still alive (e.g. concurrent bursts hitting a small listen backlog).
++    const CONNECT_RETRY_DELAYS_MS: &[u64] = &[20, 25, 30, 35, 40, 45, 50, 50, 50, 50, 50, 50];
++
++    enum ConnectOutcome {
++        Connected(UnixStream),
++        StaleRemoved(std::io::Error),
++        Failed(std::io::Error),
++    }
++
++    fn owner_process_gone(pid: u32) -> bool {
++        if !Path::new("/proc").is_dir() {
++            return false;
++        }
++        matches!(std::fs::metadata(format!("/proc/{pid}")), Err(e) if e.kind() == ErrorKind::NotFound)
++    }
++
++    fn connect_socket(pid: u32, path: &Path) -> ConnectOutcome {
++        let mut last_err = match UnixStream::connect(path) {
++            Ok(s) => return ConnectOutcome::Connected(s),
++            Err(e) => e,
++        };
++        if last_err.kind() == ErrorKind::ConnectionRefused && owner_process_gone(pid) {
++            let _ = std::fs::remove_file(path);
++            return ConnectOutcome::StaleRemoved(last_err);
++        }
++        if !matches!(last_err.kind(), ErrorKind::ConnectionRefused | ErrorKind::WouldBlock | ErrorKind::Interrupted) {
++            return ConnectOutcome::Failed(last_err);
++        }
++        let jitter = u64::from(std::process::id() % 15);
++        for &base_ms in CONNECT_RETRY_DELAYS_MS {
++            std::thread::sleep(Duration::from_millis(base_ms + jitter));
++            match UnixStream::connect(path) {
++                Ok(s) => return ConnectOutcome::Connected(s),
++                Err(e) => {
++                    last_err = e;
++                    if last_err.kind() == ErrorKind::ConnectionRefused && owner_process_gone(pid) {
++                        let _ = std::fs::remove_file(path);
++                        return ConnectOutcome::StaleRemoved(last_err);
++                    }
++                    if !matches!(last_err.kind(), ErrorKind::ConnectionRefused | ErrorKind::WouldBlock | ErrorKind::Interrupted) {
++                        break;
++                    }
++                }
++            }
++        }
++        ConnectOutcome::Failed(last_err)
++    }
++
++    fn parse_pid(s: &str) -> Result<u32, String> {
++        let pid: u32 = s.trim().parse().map_err(|_| format!("--pid must be a positive process id, got {s:?}"))?;
++        if pid == 0 {
++            return Err("--pid must be a positive process id, got 0".to_string());
++        }
++        Ok(pid)
++    }
++
++    fn socket_dir() -> Result<PathBuf, String> {
++        crate::control_unix::unix_socket_dir()
++            .ok_or_else(|| "cannot locate control socket directory (set XDG_RUNTIME_DIR or HOME)".to_string())
++    }
++
++    fn list_socket_candidates(dir: &Path) -> Result<Vec<(SystemTime, u32, PathBuf)>, String> {
++        let entries = match std::fs::read_dir(dir) {
++            Ok(it) => it,
++            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
++            Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
++        };
++        let mut found = Vec::new();
++        for entry in entries.flatten() {
++            let name = entry.file_name();
++            let Some(name_str) = name.to_str() else { continue };
++            let Some(rest) = name_str.strip_prefix("control-") else { continue };
++            let Some(pid_str) = rest.strip_suffix(".sock") else { continue };
++            let Ok(pid) = pid_str.parse::<u32>() else { continue };
++            if pid == 0 {
++                continue;
++            }
++            let mtime = entry.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
++            found.push((mtime, pid, entry.path()));
++        }
++        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
++        Ok(found)
++    }
++
++    fn exchange(mut stream: UnixStream, method: &str, params: &Value, timeout: Duration) -> Result<String, String> {
++        let _ = stream.set_read_timeout(Some(timeout));
++        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
++        let read_stream = stream.try_clone().map_err(|e| format!("clone socket failed: {e}"))?;
++        let _ = read_stream.set_read_timeout(Some(timeout));
++        let mut reader = BufReader::new(read_stream);
++        let req_line = json!({"id": 1, "method": method, "params": params}).to_string();
++        writeln!(stream, "{req_line}").and_then(|()| stream.flush()).map_err(|e| format!("write request failed: {e}"))?;
++        let mut reply_line = String::new();
++        let n = reader.read_line(&mut reply_line).map_err(|e| format!("read reply failed: {e}"))?;
++        if n == 0 {
++            return Err("connection closed before reply".to_string());
++        }
++        Ok(reply_line.trim_end_matches(['\r', '\n']).to_string())
++    }
++
++    fn run_list() -> Result<(Vec<String>, Option<String>), String> {
++        let dir = socket_dir()?;
++        let candidates = list_socket_candidates(&dir)?;
++        let mut lines = Vec::new();
++        let mut first_err: Option<String> = None;
++        for (_, pid, path) in candidates {
++            let stream = match connect_socket(pid, &path) {
++                ConnectOutcome::Connected(s) => s,
++                ConnectOutcome::StaleRemoved(_) => continue,
++                ConnectOutcome::Failed(e) => {
++                    let msg = format!("failed to connect to Presentations window pid {pid} ({}): {e}", path.display());
++                    let _ = writeln!(std::io::stderr(), "deckcraft ctl: {msg}");
++                    if first_err.is_none() {
++                        first_err = Some(msg);
++                    }
++                    continue;
++                }
++            };
++            let Ok(reply) = exchange(stream, "ui.inspect", &json!({}), CTL_READ_TIMEOUT) else {
++                continue;
++            };
++            let Ok(parsed) = serde_json::from_str::<Value>(&reply) else {
++                continue;
++            };
++            if parsed.get("ok") != Some(&Value::Bool(true)) {
++                continue;
++            }
++            let docs = parsed.get("result").and_then(|r| r.get("documents")).cloned().unwrap_or_else(|| json!([]));
++            lines.push(json!({"pid": pid, "socket": path.display().to_string(), "documents": docs}).to_string());
++        }
++        Ok((lines, first_err))
++    }
++
++    fn connect_target(explicit_pid: Option<u32>) -> Result<(UnixStream, PathBuf), String> {
++        let dir = socket_dir()?;
++        if let Some(pid) = explicit_pid {
++            let path = crate::control_unix::unix_socket_path(&dir, pid);
++            match std::fs::symlink_metadata(&path) {
++                Ok(_) => {}
++                Err(e) if e.kind() == ErrorKind::NotFound => {
++                    return Err(format!("no running Presentations window with pid {pid} (no socket {})", path.display()));
++                }
++                Err(e) => {
++                    return Err(format!("cannot access Presentations socket for pid {pid} ({}): {e}", path.display()));
++                }
++            }
++            return match connect_socket(pid, &path) {
++                ConnectOutcome::Connected(s) => Ok((s, path)),
++                ConnectOutcome::StaleRemoved(e) => {
++                    Err(format!("no running Presentations window with pid {pid} (removed stale socket {}: {e})", path.display()))
++                }
++                ConnectOutcome::Failed(e) => {
++                    Err(format!("failed to connect to Presentations window pid {pid} ({}): {e}", path.display()))
++                }
++            };
++        }
++        let candidates = list_socket_candidates(&dir)?;
++        if candidates.is_empty() {
++            return Err(format!("no running Presentations window found (looked in {})", dir.display()));
++        }
++        let mut first_live_err: Option<(u32, PathBuf, std::io::Error)> = None;
++        for (_, pid, path) in candidates {
++            match connect_socket(pid, &path) {
++                ConnectOutcome::Connected(s) => return Ok((s, path)),
++                ConnectOutcome::StaleRemoved(_) => {}
++                ConnectOutcome::Failed(e) => {
++                    if first_live_err.is_none() {
++                        first_live_err = Some((pid, path, e));
++                    }
++                }
++            }
++        }
++        if let Some((pid, path, e)) = first_live_err {
++            return Err(format!("failed to connect to running Presentations window pid {pid} ({}): {e}", path.display()));
++        }
++        Err(format!("no running Presentations window found (looked in {})", dir.display()))
++    }
++
++    pub fn run(args: &[String]) -> Result<(Option<Vec<String>>, bool), String> {
++        let mut pid: Option<u32> = None;
++        let mut list = false;
++        let mut positional: Vec<&str> = Vec::new();
++        let mut i = 0;
++        while i < args.len() {
++            let a = args[i].as_str();
++            if a == "-h" || a == "--help" {
++                let mut out = std::io::stdout().lock();
++                let _ = out.write_all(USAGE.as_bytes());
++                let _ = out.flush();
++                return Ok((None, false));
++            } else if a == "--list" {
++                list = true;
++                i += 1;
++            } else if a == "--pid" {
++                let val = args.get(i + 1).ok_or_else(|| "--pid requires a process id".to_string())?;
++                pid = Some(parse_pid(val)?);
++                i += 2;
++            } else if let Some(val) = a.strip_prefix("--pid=") {
++                pid = Some(parse_pid(val)?);
++                i += 1;
++            } else if a.starts_with('-') && positional.is_empty() {
++                return Err(format!("unknown option {a}"));
++            } else {
++                positional.push(a);
++                i += 1;
++            }
++        }
++        if list {
++            if pid.is_some() || !positional.is_empty() {
++                return Err("--list takes no other arguments".to_string());
++            }
++            let (lines, had_err) = run_list()?;
++            if lines.is_empty() && had_err.is_none() {
++                let _ = writeln!(std::io::stderr(), "deckcraft ctl: no running Presentations windows");
++            }
++            return Ok((Some(lines), had_err.is_some()));
++        }
++        let Some(&method) = positional.first() else {
++            return Err(format!("missing method\n\n{USAGE}"));
++        };
++        if positional.len() > 2 {
++            return Err(format!("unexpected extra argument {:?}", positional[2]));
++        }
++        let params = match positional.get(1) {
++            Some(&raw) => serde_json::from_str::<Value>(raw).map_err(|e| format!("invalid JSON params: {e}"))?,
++            None => json!({}),
++        };
++        let (stream, path) = connect_target(pid)?;
++        let reply = exchange(stream, method, &params, CTL_READ_TIMEOUT)
++            .map_err(|e| format!("{} ({}): {e}", method, path.display()))?;
++        let parsed: Value = serde_json::from_str(&reply).map_err(|e| format!("invalid reply JSON: {e}"))?;
++        if parsed.get("ok") == Some(&Value::Bool(true)) {
++            Ok((Some(vec![reply]), false))
++        } else {
++            let msg = parsed.get("error").and_then(Value::as_str).unwrap_or(&reply);
++            Err(msg.to_string())
++        }
++    }
++}
++
++pub fn main_code() -> ExitCode {
++    let mut raw_args: Vec<String> = Vec::new();
++    for a in std::env::args_os().skip(2) {
++        match a.into_string() {
++            Ok(s) => raw_args.push(s),
++            Err(bad) => {
++                let _ = writeln!(std::io::stderr(), "deckcraft ctl: argument is not valid Unicode: {}", bad.to_string_lossy());
++                return ExitCode::FAILURE;
++            }
++        }
++    }
++    #[cfg(unix)]
++    let outcome = unix_impl::run(&raw_args);
++    #[cfg(not(unix))]
++    let outcome: Result<(Option<Vec<String>>, bool), String> = {
++        let _ = raw_args;
++        Err("Unix socket control channel is only supported on Unix platforms".to_string())
++    };
++    match outcome {
++        Ok((Some(lines), had_err)) => {
++            let mut out = std::io::stdout().lock();
++            for line in lines {
++                if writeln!(out, "{line}").is_err() {
++                    return if had_err { ExitCode::FAILURE } else { ExitCode::SUCCESS };
++                }
++            }
++            let _ = out.flush();
++            if had_err { ExitCode::FAILURE } else { ExitCode::SUCCESS }
++        }
++        Ok((None, had_err)) => {
++            if had_err {
++                ExitCode::FAILURE
++            } else {
++                ExitCode::SUCCESS
++            }
++        }
++        Err(e) => {
++            let _ = writeln!(std::io::stderr(), "deckcraft ctl: {e}");
++            ExitCode::FAILURE
++        }
++    }
++}
+diff --git a/apps/deckcraft/src/main.rs b/apps/deckcraft/src/main.rs
+index 2a44450..5258c99 100644
+--- a/apps/deckcraft/src/main.rs
++++ b/apps/deckcraft/src/main.rs
+@@ -22,6 +22,8 @@ mod audio;
+ #[cfg(test)]
+ mod build_channel;
+ mod build_flavor;
++mod control_unix;
++mod ctl;
+ #[cfg(all(unix, not(target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+ mod display;
+ mod launch_profile;
+@@ -33,7 +35,6 @@ use std::sync::{Arc, OnceLock};
+ 
+ use craft::automation::args::{ControlOptions, EnvNames, FlagNames, OptionsError, Source, USAGE_EXIT_CODE, control_port};
+ use craft::automation::control::ControlChannel;
+-use craft::automation::server::{Listening, ServerLimits, listen_with};
+ use craft::behavior::placement::Defaults;
+ use craft::dialogs::service::{FilePanels, FileService};
+ use craft::host::target::{Backend, ShellInfo};
+@@ -58,7 +59,16 @@ const ICON_128: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/128x128
+ struct App {
+     app: SlideApp,
+     panels: FilePanels,
+-    _control: Option<Listening>,
++    control: Option<control_unix::DefaultControl>,
++}
++
++impl App {
++    fn finish_exit(&mut self) {
++        if let Some(control) = self.control.take() {
++            control.shut_down();
++        }
++        self.app.leave();
++    }
+ }
+ 
+ impl eframe::App for App {
+@@ -83,11 +93,11 @@ impl eframe::App for App {
+     }
+     #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
+     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+-        self.app.leave();
++        self.finish_exit();
+     }
+     #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     fn on_exit(&mut self) {
+-        self.app.leave();
++        self.finish_exit();
+     }
+ }
+ 
+@@ -274,7 +284,40 @@ fn report_launch_profile_error(error: &str) {
+ /// The log folder's name in the profile (and the config folder), which the profile check expects.
+ pub(crate) const LOG_DIR: &str = "logs";
+ 
+-fn main() -> eframe::Result {
++/// Route `deckcraft-cli` (by argv[0] basename), `ctl`, or CLI subcommands before any desktop init.
++fn dispatch_cli_or_ctl() -> Option<std::process::ExitCode> {
++    let mut args = std::env::args_os();
++    let invoked_as_cli = args
++        .next()
++        .and_then(|a| std::path::Path::new(&a).file_name().map(|n| n.to_string_lossy().into_owned()))
++        .is_some_and(|n| n.eq_ignore_ascii_case("deckcraft-cli") || n.eq_ignore_ascii_case("deckcraft-cli.exe"));
++    if invoked_as_cli {
++        return Some(deckcraft_cli::cli_main());
++    }
++    let first = args.next()?.into_string().ok()?;
++    if first == "ctl" {
++        return Some(ctl::main_code());
++    }
++    if deckcraft_cli::SUBCOMMANDS.contains(&first.as_str()) {
++        return Some(deckcraft_cli::cli_main());
++    }
++    None
++}
++
++fn main() -> std::process::ExitCode {
++    if let Some(code) = dispatch_cli_or_ctl() {
++        return code;
++    }
++    match run_desktop() {
++        Ok(()) => std::process::ExitCode::SUCCESS,
++        Err(e) => {
++            eprintln!("Error: {e:?}");
++            std::process::ExitCode::FAILURE
++        }
++    }
++}
++
++fn run_desktop() -> eframe::Result {
+     let Some(arguments) = prepare_launch() else { return Ok(()) };
+     let nightly = launch_profile::current().is_nightly();
+     // Nightly session health: the record names this window's owner and survives an abnormal end.
+@@ -452,21 +495,9 @@ fn main() -> eframe::Result {
+                     std::env::var_os("DECKCRAFT_NO_AUDIO").is_none().then(|| Box::new(audio::CpalOut::default()) as Box<dyn deckcraft_media::AudioOut>);
+             }
+             let mut listening = None;
+-            if let Some(port) = control.port {
+-                let token = control.server_token().unwrap_or_else(|error| {
+-                    eprintln!("error: {error}\nFor more information, try '--help'.");
+-                    std::process::exit(USAGE_EXIT_CODE);
+-                });
+-                eprintln!("deckcraft: {}", control.token_notice(&token));
+-                let limits = ServerLimits::default().max_request(256 << 20).max_response(256 << 20);
+-                match listen_with(port, token, WindowHost::of(ctx), limits) {
+-                    Ok((rx, server)) => {
+-                        log::info!("control server listening on {}", server.addr);
+-                        platform.control = Some(ControlChannel::new(rx));
+-                        listening = Some(server);
+-                    }
+-                    Err(error) => log::error!("control server: {error}"),
+-                }
++            if let Some((rx, server)) = control_unix::start_default(!nightly, &control, WindowHost::of(ctx)) {
++                platform.control = Some(ControlChannel::new(rx));
++                listening = Some(server);
+             }
+             let mut app = SlideApp::new(ctx, platform)?;
+             #[cfg(not(target_arch = "wasm32"))]
+@@ -502,7 +533,7 @@ fn main() -> eframe::Result {
+             if show {
+                 app.start_show(0, false);
+             }
+-            Ok(Box::new(App { app, panels, _control: listening }))
++            Ok(Box::new(App { app, panels, control: listening }))
+         }),
+     );
+     // The exit hook normally finished it already; this covers a start that never created a window.
+@@ -549,7 +580,7 @@ mod tests {
+         let counted = runs.clone();
+         let install = InstallSpec::new(ShellInfo::default(), Arc::new(craft::window::system::SystemWindows));
+         let (platform, panels) = desktop_platform(install, Location::Memory, Wake::none(), Some(Box::new(move || counted.set(counted.get() + 1))));
+-        let mut app = App { app: SlideApp::new(&ctx, platform).unwrap(), panels, _control: None };
++        let mut app = App { app: SlideApp::new(&ctx, platform).unwrap(), panels, control: None };
+         assert_eq!(runs.get(), 0);
+         app.app.leave();
+         assert_eq!(runs.get(), 1);

@@ -936,7 +936,7 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 ### 候选包 `apps-sc3d-frame.tgz`：表格一律由盒子画框（未随版本发出）
 
 工作站 `w10/apps-sc3d-frame.tgz`（160,792,324 字节，sha256 `29644fecad5d185323bf36bc2846d98859ea2ad523ba1336ef48e255f510d35e`，`.files.txt` 与 `.sha256` 在旁边；
-12-06 起工作站回归与预览站默认用它）= `apps-sc3a-spawn.tgz` 换下两个文件，其余逐字节相同（先照原样重打旧包、核对 sha256 一致，再换文件重打，两次打包逐字节相同）。
+12-06 起工作站回归与预览站默认用过它，同日“演示”合入后换成 `apps-sc3e2-deck.tgz`）= `apps-sc3a-spawn.tgz` 换下两个文件，其余逐字节相同（先照原样重打旧包、核对 sha256 一致，再换文件重打，两次打包逐字节相同）。
 
 | 换下的文件 | 字节（之前 → 之后） | sha256（之前 → 之后） |
 | --- | ---: | --- |
@@ -949,6 +949,43 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 - **工作站回归**（`regress.sh`，`H5BOX_APPS=../w10/apps-sc3d-frame.tgz`，按改动的计划另加桌面的集成与 `99-display-desktop`、`98-agent-desktop`；
   结果 `w11-regress/results/w70-560dd10-1206-044116/`）：六道全过（[testing.md](testing.md) 门槛表 `560dd10` 一行）。
 - **发版时**：`components.tsv` 里 `cargo gridcraft` 一行的提交改成含 `gridcraft-box-frame.patch` 的（`560dd10` 或之后）。
+
+### 候选包 `apps-sc3e2-deck.tgz`：加入演示程序 DeckCraft（未随版本发出）
+
+工作站 `w10/apps-sc3e2-deck.tgz`（177,477,306 字节，sha256 `c06f23d47b11a76368acf3a621ba070065b921aa2459d835aeba11599eef1fe3`，145 个文件，`.files.txt` 与 `.sha256` 在旁边；取代此前以旧构建拼出的过渡包 `apps-sc3e-deck.tgz`；12-06 “演示”合入后工作站回归与预览站默认用它）= `w10/apps-sc3d-frame.tgz`（160,792,324 字节，142 个文件）新增下表 3 个文件，其余 142 个文件逐字节相同，整包增加 16,684,982 字节（+10.38%）。打法照 `apps-sc3d-frame.tgz`：先用 `tar -xzpf` 解开 `w10/apps-sc3d-frame.tgz`，以 `tar --sort=name --mtime=@0 -cf - . | gzip -n -6` 重打并逐字节复现底包（sha256 `29644fecad5d185323bf36bc2846d98859ea2ad523ba1336ef48e255f510d35e`），再以 `0644` 放入这 3 个文件并连打两次 `cmp` 逐字节一致；新增文本文件 `deckcraft.desktop`、`deckcraft.svg` 扫描 0 个 CR。
+
+| 新增文件 | 字节 | `gzip -n -9`（字节） | sha256 |
+| --- | ---: | ---: | --- |
+| `deckcraft.wasm` | 42,788,803 | 16,629,775 | `ccf9afda2cfebac4cb9757f343938654b6e7ccb696e2cb674ea050785cb9a3cd` |
+| `deckcraft.desktop` | 680 | 371 | `81cac516363f929b5976ef3bfcb5f0fa939093690eea893a2dedf1f7d60f6fb7` |
+| `deckcraft.svg` | 936 | 451 | `9b0f0f0566472bc0f4aa25a09480dca31b2b621a5eedb37cfaf46d6191e92eca` |
+
+- **来源与钉定提交**：上游仓库 `https://github.com/storytold/slidecraft`，配方 `tools/toolchain/rust/craft/deckcraft.env` 钉住 slidecraft main@078493b2（2026-12-04，v0.20.0 之后 591 个提交，Cargo 版本号仍是 0.20.0；完整提交 `078493b2ad78c0cb0839fcd243919fdcc0859dea`，附注 nightly 标签 `v0.20.0-nightly.20261205.47458753541.1.g078493b2ad78`，上游会清掉旧的 nightly 标签，按提交号仍能取到；`v0.20.0` 标签 `99f845c6` 上尚无 `craft-i18n` 与 `craft-dialogs`）。配套 `craft-i18n.rev` 钉住 `bfed1eb8df6f6fa9afe6e1c6b4683e110fd9560d`；`Cargo.lock` 内的 5 个 git 钉（全长哈希）：
+  - `storytold/craft-libs`：`82ae5969349f2f70175011e01983eea32e4ae905`
+  - `storytold/egui`：`07c20531f89717e461c0f387dd1f9649553f9321`
+  - `storytold/winit`：`0dfcec0eb62fda5904137a63a6dd0c3d83295f45`
+  - `storytold/vectorcraft`：`6b3a6b8788ebcb420d69449199cbdf323888d27e`
+  - `storytold/craft-ai-integrations`：`d94a3593adcff504eaaad9e5aee4c84fd2f07a72`
+- **补丁与品牌**：应用 6 份工作区补丁（`deckcraft-{renderer,desktop-services,fonts-h5box,brand,one-program,i18n}.patch`）、9 份 vendor 补丁（复用 6 份并新增 `deckcraft-craft-window.patch`、`deckcraft-craft-ui-contract-fonts.patch`、`winit-0.30-no-kwin-blur-0dfcec0e.patch`）与 1 份简中翻译补丁（`deckcraft-i18n-zh-hans.patch`：`deckcraft.tsv` 1,984 条、`common.tsv` 1,568 条，缺 0 条）。桌面条目与图标（`tools/toolchain/desktop/deckcraft.{svg,desktop}`、`deckcraft-256.png`）均为自绘，不含上游图标或商标字样；对新编 `deckcraft.wasm` 手跑 `tools/release/check-upstream-icons.py --expect tools/toolchain/desktop/deckcraft-256.png` 核对 18 个上游图标 0 命中并在偏移 `0x220f3c5` 检出 `deckcraft-256.png`（5,250 字节）。“关于”窗口保留上游仓库地址、`NOTICE`、`LICENSE-MIT`、`LICENSE-APACHE`。
+- **编法与导入表**：`h5box-toolchain-rust:sc3`（`rustc 1.102.0-nightly 5df8c02af`、LLVM 23.1.5），`tools/toolchain/rust/build-craft.sh tools/toolchain/rust/craft/deckcraft.env`（16 个任务、0–15 号核，经 `with-lock.mjs` 排队；Wayland 与 GLES 静态库前缀同树重出），完整构建 395 秒；`node tools/prepare-wasm.mjs`（不加 `-O`）耗时 11.58 秒、峰值 RSS 986,468 KB（58,546,668 → 42,788,803 字节，插信号检查 61,659 处循环，**未触发 Asyncify**），`gzip -6` 16,685,264 字节、`gzip -9` 16,629,775 字节、`brotli -q 11` 10,950,687 字节。链接后 169 个 `wali.*` 导入；预处理后共 171 个导入（169 个 `wali.*` + 2 个 `h5box.signal_*`），**0 个 `wali.SYS_fork`**。
+- **上游 NOTICE 非 MIT/Apache 部件核查（按源码 `include_bytes!` 与 `.wasm` 字节核对）**：
+  - **已进入 `deckcraft.wasm`**：
+    - **Ubuntu Light**（`UFL-1.0` / `Ubuntu-font-1.0`）：经 `epaint_default_fonts 0.37.0` 与 `craft-ui-contract/src/fonts/defaults.rs` 嵌入（字节已核对命中）。
+    - **Hack**（`MIT` + `Bitstream Vera`）、**egui-icons.ttf**（`MIT`，John Slegers）、**Noto Emoji**（`OFL-1.1`，经 `craft::ui::fonts::noto_emoji()` 调入）与 **Inter Regular / SemiBold** 拉丁/希腊/西里尔子集（`OFL-1.1`，`craft-ui-contract/fonts/inter/`）：经 `craft-ui-contract/build.rs` 压缩嵌入 `defaults.rs`。`OFL-1.1` 在 `tools/release/check.sh` 中计作 copyleft，发版时须照 WordCraft v0.7.0 补齐 `OFL-1.1` 全文，并附 `UFL-1.0` 与 `Bitstream Vera` 许可文本。
+    - **Lucide 1.56.0**（`ISC`，`440a1e1dfb1e712505308da46bead3c28b1f1398`）与 **24 个衍生自 Feather 的图标**（`MIT`，Cole Bemis）：嵌入于 `crates/engine/src/icon_data.rs`（字节已核对命中）；另 `craft-ui-contract` 界面图标集含 Lucide（`ISC`）、Phosphor（`MIT`）、IBM Carbon（`Apache-2.0`）、Tabler（`MIT`）。
+    - **Compact ICC Profiles**（`CC0-1.0`，Clinton Ingram）：随 `craft-libs` 内建的 **Krilla 0.8.2**（`MIT OR Apache-2.0`）嵌入 4 份 ICC 配置文件（`sRGB-v4.icc`、`sRGB-v2-magic.icc`、`sGrey-v4.icc`、`sGrey-v2-magic.icc`，字节均已核对命中）。
+    - **从 FilmCraft 移植的解码器**：`craft-video`（H.264/HEVC/VP9/AV1）、`craft-audio`（Opus）与 `craft-media` 解复用器（均同属上游 `MIT OR Apache-2.0`），已编入 `deckcraft.wasm`。
+  - **未进入 `deckcraft.wasm`**：`craft-fonts` 完整字库（未设 `CRAFT_FONTS_DIR`，构建日志确认 `building without craft-fonts`）；`emoji-icon-font.ttf`（DeckCraft 未调用 `defaults.rs::emoji_icon_font()`，LTO 已剥离）。
+- **MPL-2.0 依赖与发版源码附件要求**：因保留上游 `deckcraft-media`，静态链接了未修改的 **`symphonia 0.5.5` 全族 16 个 crate（`MPL-2.0`）**：`symphonia`、`symphonia-bundle-flac`、`symphonia-bundle-mp3`、`symphonia-codec-aac`、`symphonia-codec-adpcm`、`symphonia-codec-alac`、`symphonia-codec-pcm`、`symphonia-codec-vorbis`、`symphonia-core`、`symphonia-format-caf`、`symphonia-format-isomp4`、`symphonia-format-mkv`、`symphonia-format-ogg`、`symphonia-format-riff`、`symphonia-metadata`、`symphonia-utils-xiph`。发版更新 `tools/release/`（本分支未改）时，必须在许可与源码附件中提供 **`MPL-2.0` 全文**以及**上述 16 个 crate 的完整源码**（不可略去），并在 `components.tsv` 与 `check.sh` 中补登 `deckcraft` 及其 `check-upstream-icons.py` 核对。
+- **WALI 目标实际特性下的 `cargo metadata` 许可汇总**（`wasm32-wali-linux-musl`，普通目标依赖共 **456** 个 crate，不含 `wgpu`、`aws-lc-rs`、`cpal`、`craft-update`、`webbrowser`、`fontconfig`、`freetype`、`alsa`；**静态链接的 GPL / LGPL / AGPL 单一许可 crate 为 0 个**）：
+  - MIT / Apache 族（372 个）：`MIT OR Apache-2.0`（235）、`MIT`（67）、`Apache-2.0 OR MIT`（41）、`Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`（11）、`MIT/Apache-2.0`（9）、`Apache-2.0`（7）、`Apache-2.0 AND MIT`（1）、`Apache-2.0/MIT`（1）；
+  - Unicode 族（31 个）：`Unicode-3.0`（30，ICU4X 一族）、`(MIT OR Apache-2.0) AND Unicode-3.0`（1：`unicode-ident`）；
+  - MPL-2.0（16 个）：上述 `symphonia 0.5.5` 全族 16 个 crate；
+  - 其他宽松/复合许可（35 个）：`MIT OR Apache-2.0 OR Zlib`（6）、`BSD-3-Clause`（5）、`ISC`（3：`libloading`、`rustls-webpki`、`untrusted`）、`Unlicense OR MIT`（3：`aho-corasick`、`byteorder-lite`、`memchr`）、`BSD-2-Clause OR Apache-2.0 OR MIT`（2：`zerocopy`、`zerocopy-derive`）、`BSD-3-Clause OR Apache-2.0`（2：`moxcms`、`pxfm`）、`MIT OR Zlib OR Apache-2.0`（2：`miniz_oxide` 0.8.9/0.9.1）、`Zlib`（2：`foldhash` 0.1.5/0.2.0）、`Zlib OR Apache-2.0 OR MIT`（2：`bytemuck`、`bytemuck_derive`），以及各 1 个的 `(Apache-2.0 OR MIT) AND BSD-3-Clause`（`encoding_rs`）、`0BSD OR MIT OR Apache-2.0`（`adler2`）、`Apache-2.0 AND ISC`（`ring`）、`Apache-2.0 OR BSL-1.0`（`ryu`）、`Apache-2.0 OR ISC OR MIT`（`rustls`）、`BSD-2-Clause`（`arrayref`）、`BSD-3-Clause/MIT`（`brotli-decompressor`）、`CDLA-Permissive-2.0`（`webpki-roots`）；
+  - 例外与双许可项（2 个）：`(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0`（1：`epaint_default_fonts 0.37.0`，含上述内嵌字体许可）；`Apache-2.0 OR GPL-2.0-only`（1：`self_cell 1.3.0`，双许可，按 `Apache-2.0` 采用）。静态链接的 C 库另有 `libdbus 1.14.10`（`AFL-2.1`）。
+- **验证**：在 `w10/apps-sc3e2-deck.tgz` 上运行类型检查、全量单元、相关集成与两浏览器端到端均全部通过：`typecheck` 0 错误、`test:unit` 1,364/0/1（279 组，含 `desktop`、`regress`、`regress-docker`、`wall-clock`）、集成 `deckcraft` / `desktop` / `rootfs` 46/0/0；工作站 `h5box-playwright:1.63-all` 上运行 `99-display-deckcraft.mjs` 与 `99-display-gridcraft.mjs`（含 `office-chooser.mjs`、窗口 `decorated`、首帧 `app.language.current === 'zh-hans'`、动态画布坐标逐键状态等待与静止 1 s 稳定检查）：Chromium 153.0.8010.12 **13/0/33 通过**（DeckCraft 选择框回退 604 / 232 / 257 ms）、Firefox 155.0 **13/0/33 通过**（回退 621 / 284 / 229 ms）；重测首帧与内存见 [toolchain-rust.md#deckcraft](toolchain-rust.md#deckcraft)（两家静止 10 秒均为 0 换帧、0 ms CPU；英文界面起始页比简中低约 8.2 MiB，简中 20 页 `.pptx` 分别降到 69.73 / 70.73 MiB）。整套门槛回归待合入阶段执行。
+- **工作站回归**（`regress.sh`，`H5BOX_APPS=../w10/apps-sc3e2-deck.tgz`，按改动的计划：单元 4 个文件、集成 110 个、两个浏览器全部步骤；结果 `w11-regress/results/deck-64b1748-1206-094341/`）：
+  只败已知的 `99-display-pywebview`（[testing.md](testing.md) 门槛表 `64b1748` 一行）。
 
 ## 出附件：`tools/release/`
 

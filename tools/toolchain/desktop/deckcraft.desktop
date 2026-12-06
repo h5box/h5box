@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=Presentations
+Name[zh_CN]=演示
+GenericName=Presentation
+GenericName[zh_CN]=演示文稿
+Comment=Create, edit and present slide decks
+Comment[zh_CN]=创建、编辑和放映演示文稿
+Exec=deckcraft %F
+TryExec=deckcraft
+Icon=deckcraft
+Terminal=false
+StartupWMClass=ai.storyteller.deckcraft
+Categories=Office;Presentation;
+MimeType=application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.openxmlformats-officedocument.presentationml.template;application/vnd.openxmlformats-officedocument.presentationml.slideshow;application/vnd.ms-powerpoint;application/x-deckcraft;

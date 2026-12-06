@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <!-- h5box's presentation editor icon, installed for DeckCraft (docs/desktop.md). SPDX-License-Identifier: Apache-2.0 -->
+  <path d="M12 4h17l11 11v25a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4z" fill="#d95a1a" stroke="#993c0e" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M29 4v8a3 3 0 0 0 3 3h8z" fill="#f7b793" stroke="#993c0e" stroke-width="1.5" stroke-linejoin="round"/>
+  <rect x="13" y="19" width="22" height="14.5" rx="2" fill="#fff3ec"/>
+  <rect x="15.5" y="21.8" width="11" height="2.4" rx="1.2" fill="#d95a1a"/>
+  <rect x="15.5" y="26.2" width="7.5" height="2.2" rx="1.1" fill="#ec996b"/>
+  <rect x="15.5" y="29.6" width="9.5" height="2.2" rx="1.1" fill="#ec996b"/>
+  <rect x="27.2" y="25.2" width="5.3" height="6.6" rx="1.1" fill="#d95a1a"/>
+  <path d="M24 33.5v4.5M18.5 38h11" stroke="#fff3ec" stroke-width="2.2" stroke-linecap="round"/>
+</svg>

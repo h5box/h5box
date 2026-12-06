@@ -3,7 +3,7 @@
 ## 项目导航
 - 在盒外构建 WALI Rust 程序与回归夹具。入口是各 `build-*.sh` 脚本。
 - 图形示例在 `h5box-toolchain-rust:g14` 构建，需要已装好的 Wayland、GLES 与 libwebgpu 静态库。
-- ArtCraft 应用用 `build-craft.sh` 接 `craft/*.env`（WordCraft、GridCraft）；宿主 HarfBuzz 用 g++。
+- ArtCraft 应用用 `build-craft.sh` 接 `craft/*.env`（WordCraft、GridCraft、DeckCraft）；宿主 HarfBuzz 用 g++。
 
 ## 项目目录树
 ```text
@@ -17,8 +17,8 @@ rust/
 ├── wgpu-rs-triangle/    wgpu 30 的三角形：按特性编 gles、webgpu、两条都开三种
 ├── wgpu-rs-compute/     wgpu 计算示例，只走 WebGPU
 ├── wl-clipboard/        wl-copy、wl-paste 的上游锁文件，配方 build-wl-clipboard.sh
-├── craft/               ArtCraft 应用配方（wordcraft.env、gridcraft.env）
-└── patches/             Rust 标准库、第三方 crate 及 WordCraft / GridCraft 补丁
+├── craft/               ArtCraft 应用配方（wordcraft.env、gridcraft.env、deckcraft.env）
+└── patches/             Rust 标准库、第三方 crate 及 WordCraft / GridCraft / DeckCraft 补丁
 ```
 
 ## 项目架构图

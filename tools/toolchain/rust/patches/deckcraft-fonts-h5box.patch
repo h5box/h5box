@@ -1,0 +1,75 @@
+Discover h5box Noto Sans SC for slide rendering and enable OnDemandFonts with early language resolution (shared single-copy CJK UI preload only for CJK UIs).
+
+diff --git a/crates/fonts/src/fontdb.rs b/crates/fonts/src/fontdb.rs
+index 65c1b3c..de9c455 100644
+--- a/crates/fonts/src/fontdb.rs
++++ b/crates/fonts/src/fontdb.rs
+@@ -51,6 +51,10 @@ pub fn substitutes(family: &str) -> &'static [&'static str] {
+         "playfair display" | "merriweather" | "source serif 4" | "source serif pro" => &["Merriweather", "Liberation Serif", "Georgia"],
+         "source sans 3" | "source sans pro" => &["Open Sans", "Inter"],
+         "impact" | "arial black" => &["Montserrat", "Inter"],
++        "simsun" | "nsimsun" | "simhei" | "microsoft yahei" | "microsoft yahei ui" | "dengxian" | "dengxian light"
++        | "pingfang sc" | "stheiti" | "stsong" | "kaiti" | "fangsong" | "宋体" | "新宋体" | "黑体" | "微软雅黑" | "等线" | "苹方-简" => {
++            &["Noto Sans SC", "Noto Sans CJK SC"]
++        }
+         _ => &[],
+     }
+ }
+@@ -414,6 +418,7 @@ const SYSTEM_FALLBACKS: &[&str] = &[
+     "Microsoft YaHei",
+     "Yu Gothic",
+     "Malgun Gothic",
++    "Noto Sans SC",
+     "Noto Sans CJK SC",
+     "Noto Sans CJK JP",
+     "Arial Unicode MS",
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index 0e1c487..37ac54e 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -81,21 +81,20 @@ pub(crate) fn ui_fonts() -> craft::ui::fonts::UiFonts<'static> {
+     // craft-fonts has no emoji face.
+     let mut emoji = craft::ui::fonts::Emoji::default();
+     emoji.monochrome = craft::ui::fonts::noto_emoji();
+-    craft::ui::fonts::UiFonts::new(&craft::ui::fonts::I18nScripts)
++    let fonts = craft::ui::fonts::UiFonts::new(&craft::ui::fonts::I18nScripts)
+         .craft_faces(&faces)
+         .emoji(emoji)
+-        .egui_face("Hack", &[craft::ui::fonts::FontRef::proportional()])
++        .egui_face("Hack", &[craft::ui::fonts::FontRef::proportional()]);
++    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    let fonts = fonts.on_demand(std::sync::Arc::new(craft::ui::fonts::SystemCandidates));
++    fonts
+ }
+ 
+ impl SlideApp {
+     /// Installs one window's runtime, fonts, host services and persisted preferences.
+     pub fn new(ctx: &egui::Context, platform: Platform) -> Result<Self, AppError> {
+         crate::icons::register();
+-        let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
+-        install.jobs = Some(host.jobs_shared().clone());
+-        let fonts = ui_fonts().ui_language(host.language_code());
+-        embed::install(ctx, install, &fonts)?;
+-        host.clone().install(ctx);
++        let Platform { mut install, mut host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
+ 
+         let mut options = craft::settings::OpenOptions::<crate::settings::DeckSettings>::new(location);
+         #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+@@ -126,6 +125,17 @@ impl SlideApp {
+         let (store, report) = craft::settings::SettingsStore::open_with(options);
+         // PLAN: assumed DeckSettings { ui: UiState, prefs: Prefs } (shell-w12)
+         let saved = store.get().clone().sanitized();
++
++        let initial_lang = crate::i18n::Lang::from_pref(&saved.ui.language);
++        crate::i18n::set_current(initial_lang);
++        let initial_host_lang = crate::i18n::host_lang(initial_lang);
++        if host.i18n().is_some() && host.lang() != initial_host_lang {
++            host = host.with_lang(initial_host_lang);
++        }
++        install.jobs = Some(host.jobs_shared().clone());
++        let fonts = ui_fonts().ui_language(initial_lang.code()).os_locale(initial_lang.code());
++        embed::install(ctx, install, &fonts)?;
++        host.clone().install(ctx);
+         let mut session = Session::default();
+         session.prefs = saved.prefs;
+         let catalog = catalog::build(&session, 1).map_err(AppError::Catalog)?;
