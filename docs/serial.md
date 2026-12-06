@@ -29,10 +29,13 @@ const box2 = await boot({ serial: true });              // 开机时就接上以
 - `request()` 没有 Web Serial 时 `EOPNOTSUPP`；口在选好的一刻又被拔了时 `null`。
 - **frame 模式**：`boot({ frame: { url, allow: ['serial'] } })`，iframe 的 `allow` 加 `serial`。选择框要 frame 自己文档里的手势，嵌入方页面上的
   点击进不去，所以 frame 里的 `request()` 先在 frame 顶上浮一条“这个页面要连接一个串口设备 [选择设备…] [取消]”，用户点“选择设备…”
-  才开选择框；frame 隐藏着（没接屏幕）时它先临时露出在页面顶上、3em 高、与页面一样宽，答完再藏起来。“取消”同关掉选择框
-  （`NotFoundError`）。frame 里的桌面入口照常。不开 `allow: ['serial']` 时 frame 里的 Web Serial 被浏览器的权限策略挡住
-  （Chromium：`getPorts()`、`requestPort()` 得 SecurityError，`ports()` 因此是 `EACCES`；没在测试里跑过）。
-  比 `h5box.js` 旧的 frame（不认这个请求）回 `EOPNOTSUPP`。
+  才开选择框。frame 隐藏着（没接屏幕）时它先临时露出在页面顶上、3em 高、与页面一样宽，答完再藏起来（条期间嵌入方接上了屏幕的，
+  不藏）。“取消”同关掉选择框（`NotFoundError`）。接着屏幕时条只能用指针（鼠标、触摸）点：键盘交接把焦点交回嵌入页面（条不是屏幕），
+  Tab 与回车到不了它。frame 里的桌面入口照常。比 `h5box.js` 旧的 frame（不认这个请求）回 `EOPNOTSUPP`。
+- **frame 不开 `allow: ['serial']` 时**：浏览器的权限策略不许 frame 用 Web Serial（Chromium 里 `navigator.serial` 照样在，
+  `document.featurePolicy.allowsFeature('serial')` 是 false）。`request()` 当即以 `NotAllowedError: the frame may not use Web Serial: …`
+  拒绝，不浮条、不打扰用户；`ports()` 是 `EACCES`；frame 里桌面的“连接串口设备…”还在（浏览器有 Web Serial），点了提示
+  “这个页面不许用串口：frame 要加 allow: ['serial']”，不开选择框。`supported` 说的是嵌入页面的浏览器有没有 Web Serial。
 
   ![frame 里的条](serial-frame-bar-zh.png)
 
@@ -135,17 +138,17 @@ termios 跨关闭保留（`stty -F /dev/ttyUSB0 115200` 之后再开还是 11520
 
 | 文件 | 改前 | 改后 | 差（gzip -9 的差） | 什么时候载 |
 | --- | --- | --- | --- | --- |
-| `h5box.js` | 108,808 | 109,672 | +864（+332） | 常驻（页面） |
+| `h5box.js` | 108,808 | 109,669 | +861（+335） | 常驻（页面） |
 | `kernel.worker.js` | 533,636 | 534,165 | +529（+207） | 常驻 |
 | `process.worker.js` | 102,996 | 103,399 | +403（+159） | 常驻 |
 | `frame.js` | 20,471 | 20,659 | +188（+58） | frame 模式常驻 |
 | `desktop.js` | 72,608 | 72,853 | +245（+82） | 接了桌面才载 |
 | `lite.js` | 25,353 | 25,501 | +148（+64） | 精简 box 才载 |
 | `serial.js`（新） | — | 15,416（gzip 6,441） | | 见“按需与开销” |
-| `serial.page.js`（新） | — | 2,076（gzip 1,215） | | 同上 |
-| 包 `h5box-dist-0.8.0.tar.gz` | 2,118,270，65 个文件 | 2,136,681，69 个文件 | +18,411 | |
+| `serial.page.js`（新） | — | 2,474（gzip 1,355） | | 同上 |
+| 包 `h5box-dist-0.8.0.tar.gz` | 2,118,270，65 个文件 | 2,136,930，69 个文件 | +18,660 | |
 
-常驻合计：页面模式 +1,796 字节（gzip +698），frame 模式（嵌入方的 `h5box.js` 加 frame 里的三个）+1,984 字节（gzip +756）。
+常驻合计：页面模式 +1,793 字节（gzip +701），frame 模式（嵌入方的 `h5box.js` 加 frame 里的三个）+1,981 字节（gzip +759）。
 
 **时延与吞吐**（经回环假口、不限速；Python 在盒里写 1 字节到读回来 300 次取中位数，灌 1 MiB；同样的量 pty 主从两端对照；各跑 5 遍，
 `node tests/integration/serial-bench.ts`、`node tests/e2e/serial-bench.mjs`；云端容器，4 核）：
@@ -224,6 +227,9 @@ USB-Serial/JTAG；板上 B 是 BOOT、R 是 RESET）。
 5. **USB 转串口线**（CH340、CP2102 一类，有的话）：TX 与 RX 短接成回环，`stty -F /dev/ttyUSB0 115200 raw -echo`，一个终端 `cat /dev/ttyUSB0`，
    另一个 `echo hello > /dev/ttyUSB0`；再换 9600、带校验（`stty … parenb`）各一遍。
 6. **Firefox 151 起**（装它提示的站点权限附加组件）把第 1 步做一遍。
+7. **frame 模式**（有嵌入 h5box 的页面时：`frame: { url, allow: ['serial'] }`，接着屏幕）：嵌入页面上的按钮调 `box.serial.request()`，
+   frame 顶上出条；用鼠标点“选择设备…”，浏览器的选择框应开着（这时焦点被交回嵌入页面的按钮），选这块板，`request()` 得
+   `/dev/ttyUSB0`。再试一次“取消”（`NotFoundError`）。
 
 装不了包时：第 1 步的 `dmesg`、`ls`、`stty`、`microcom`，第 3 步，第 5 步都只用盒里自带的命令。
 

@@ -23,6 +23,9 @@
 | `9ab77ea` test | 浏览器步骤的截图改中文；隐藏的 frame 露出来那一刻的点击也等指针到位（修一处偶发卡住，见“测试查出来的”） |
 | `cfbaf35` docs | `docs/serial.md`、三张截图，跟着改的 browser-capabilities、status、architecture、desktop、AGENTS.md |
 | `34e958a` fix | `serial.js` 没载上时下次再载、开机那次的失败不成未处理的拒绝（加测试）；常驻再省 30 字节；frame 协议里一处说明挪回原位 |
+| `5c49a45` docs | 本报告的第二、三段（回归之前），手册的更正 |
+| `99bbd2d` fix | 回归查出来的：桌面菜单多了一项，三个已有的桌面步骤要跟着改；条收起时会把刚接上的屏幕藏掉；frame 不给 `allow: ['serial']` 时先说清楚；串口步骤里点条的两处竞争 |
+| （本提交）docs | 回归一节、最后的体积；手册里 frame 不给 `allow` 时、接着屏幕时键盘到不了条的说明，真设备清单加 frame 模式一步 |
 
 没动 `src/kernel/loader.ts`、`src/runtime/process.ts`、`src/nodejs/bindings/wasi.ts`（另一个对话在改的三处），也没动 `tools/release/`、`.github/`
 （`git diff --stat b835dbf..HEAD -- <这五处>` 无输出）。动了的运行时文件只有 `src/runtime/wali/syscalls.ts`（ioctl 分支）与 `structs.ts`（`writeTermios`）。
@@ -44,8 +47,9 @@
   图标用菜单里“没有图标”的通用图（画一个 SVG 让 `desktop.js` 的 gzip 超过 `tests/unit/shell-files.test.ts` 的 28000 上限，没放宽上限，改用通用图）。
 - **`box.serial`**：`supported`、`request(options)`（在手势里调，`filters` 原样交给 `requestPort()`）、`ports()`、`onChange()`。
 - **frame**：`FRAME_CAPABILITIES` 加 `'serial'`。嵌入方页面上的手势进不了 frame，所以 frame 里的 `request()` 在 frame 顶上浮一条
-  “这个页面要连接一个串口设备 [选择设备…] [取消]”，用户点了才开选择框；frame 隐藏着时临时露出在页面顶上（3em 高），答完再藏起来。
-  截图 [serial-frame-bar-zh.png](../serial-frame-bar-zh.png)。frame 里的桌面入口照常。
+  “这个页面要连接一个串口设备 [选择设备…] [取消]”，用户点了才开选择框；frame 隐藏着时临时露出在页面顶上（3em 高），答完再藏起来
+  （条期间接上了屏幕的不藏）。接着屏幕时条只能用指针点（见“拿不准的”）。截图 [serial-frame-bar-zh.png](../serial-frame-bar-zh.png)。
+  frame 里的桌面入口照常。没给 `allow: ['serial']` 的 frame：`request()` 当即以 `NotAllowedError` 拒绝、不浮条，入口点了说缺什么。
 - **开机**：`boot({ serial: true })`：内核起来时问一次 `getPorts()`，有授权过的口才载驱动、接上。仓库里的演示页（`demo/desktop.ts`）开了这个选项；部署的演示站没碰。
 - **没接设备时**：不放占位节点；给模型的说明里一句话请用户去桌面菜单点（见上 `5592798`）。这句在镜像构建时写进 `/etc/h5box/agent.md`，
   **要重打镜像才进演示站**（主会话安排）。
@@ -94,7 +98,7 @@ all 17 test files passed
 - 假口在这里按线速收字节（波特率的十分之一每秒）：`test_WriteTimeout`、`test_cancel` 靠字节在线上要花时间。
 - 上面是第一段的输出；最终复跑的在“最终复跑”。
 
-**5. 浏览器步骤**：`STEP_FILES=97-serial.mjs npm run test:e2e`（Chromium 158）
+**5. 浏览器步骤**：`STEP_FILES=97-serial.mjs npm run test:e2e`（Chromium 158；第二段的输出，第三段多了一步，最后一遍见“回归”的末尾）
 
 ```
 ok   page is cross-origin isolated and boots (430 ms)
@@ -162,7 +166,9 @@ esptool chip-id, no reset: opened at [115200, 9600, 115200]; termios now: 115200
 esptool 自己先按 9600 打开、再设成 115200（5.7.0 的 `loader.py`：为 CH341 老驱动留的写法），所以在盒里总要重开（新口是一次：`[9600, 115200]`）。
 这对真设备意味着什么见“拿不准的”。
 
-## 最终复跑（第三段，代码到 `34e958a`）
+## 最终复跑（第三段）
+
+从这里到“拆机制”跑在 `34e958a` 上；回归也跑在 `34e958a` 上，它查出来的修在 `99bbd2d`，修完重跑的在“回归”的末尾。
 
 **类型检查**：`npx tsc --noEmit`，无输出。
 
@@ -208,7 +214,86 @@ as another device…”、“closes the host's ports when the kernel stops”、
 `34e958a` 补的两处（失败的载入不留下、开机那次接住）另拆了看过：去掉前一处，新用例以 `<rejected> Error: NetworkError: serial.js` 失败；
 去掉后一处，以 `failureType: 'unhandledRejection'` 失败。
 
-**回归**：（见下一段，跑完填）
+**回归**：`npm run regress -- --since b835dbf --lane typecheck,unit,integration,e2e:chromium,e2e-noapps:chromium`
+（代码在 `34e958a`，规划器按改过的 50 个路径选；Firefox、WebKit 的道这里跑不了，见“给主会话”）：
+
+```
+lane                    passed  failed  skipped  groups skipped     time  result
+typecheck                    1       0        0               0    2.3 s  ok
+unit                       969       0        0               0     41 s  ok (3 jobs)
+integration               1600       1        3               1   1003 s  FAILED (3 jobs)
+e2e:chromium               523      13        3               0   1342 s  FAILED (chromium 153.0.8010.12)
+e2e-noapps:chromium          3       0       27               0    1.9 s  ok (chromium 153.0.8010.12)
+```
+
+- integration 的 1 个失败：`desktop.test.ts` 的 office 一条，改前就失败（见“给主会话”）。3 个跳过缺条件（`H5BOX_BIGFILE_GIB`、pip 的 wheel、
+  `portal-demo.wasm`），与本任务无关。
+- e2e:chromium 的 13 个失败分三类：
+  - **6 个是我的**：`99-display-desktop` 2 条（页面、frame）、`99-display-shell-files` 2 条、`99-display-shell-tasks` 2 条，都是列全的启动器菜单
+    多了“连接串口设备…”（`+ '连接串口设备…'`）。照“已有测试的改动”改了期望（`99bbd2d`）。
+  - **6 个改前就失败**：GridCraft 在 frame 里（`GridCraft drew its own title bar`）、GridCraft ctl（页面、frame，`"sock":false`）、pywebview
+    跨站 frame（`frame: window closed: timed out`）、WordCraft ctl（页面、frame）。在 `b835dbf` 的工作树里构建、单跑这几个步骤文件，
+    同样这 6 条失败，报错一字不差：
+
+    ```
+    $ STEP_FILES=99-display-appwin.mjs,99-display-pywebview.mjs,99-display-gridcraft.mjs,99-display-wordcraft.mjs \
+        STEP_TIMEOUT=600 node tests/e2e/run.mjs                                    （b835dbf，node scripts/build.mjs 之后）
+    FAIL GridCraft launches in Chinese, copies, saves via built-in chooser and round-trips on a frame
+         Error: GridCraft drew its own title bar: {"id":1,"title":"gridcraft.xlsx",…,"decorated":false,"resizable":true}
+    FAIL GridCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on the page
+    FAIL GridCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on a frame
+    FAIL pywebview desktop app end-to-end (cross-site frame mode)
+         Error: frame: window closed: timed out (last=false)
+    FAIL WordCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on the page
+    FAIL WordCraft ctl controls two desktop windows over per-PID Unix sockets without opening any TCP port on a frame
+    chromium 158.0.8127.88: 17 passed, 6 failed, 33 skipped
+    ```
+
+    没往下查根（不是本任务改的程序与步骤）；GridCraft 的两类与 integration 那条可能同出于程序包里的旧 `.desktop`，推测，没验证。
+  - **1 个偶发**：`99-display-appwin` 的 “pywebview Stage 3” 在整道里超时（`pywebview confirm result: timed out`）；`b835dbf` 上单跑过
+    （3455 ms），修完后单跑 `99-display-appwin.mjs` 也过（3590 ms）。
+
+修（`99bbd2d`）之后单跑受影响的：
+
+- 先跑 `STEP_FILES=97-serial.mjs,99-display-appwin.mjs,99-display-desktop.mjs,99-display-shell-files.mjs,99-display-shell-tasks.mjs`：
+  `45 passed, 2 failed`，菜单的 6 条都过了，2 个失败在串口新加的两段里：“条期间接上屏幕”那段卡住（`the step took longer than 600 s`）；
+  假口不管权限策略（`'listed' !== 'EACCES'`）。后一个改用浏览器自己的 Web Serial 核对（真的 Chromium 给
+  `SecurityError: Access to the feature "serial" is disallowed by permissions policy`，盒里成 `EACCES`）。
+- 前一个我先猜是条被后接上的屏幕盖住，把条改成了 popover（顶层）。**猜错了**：同一份代码有、没有 popover 各连跑 6 遍 `97-serial.mjs`
+  （那时点条还用 `clickIn`），没有的失败 1 遍、有的失败 4 遍（这 5 遍里 4 遍是 `clickIn(555.203125, 21): the iframe there did not get
+  the focus`，1 遍卡住）；接上屏幕之后在 frame 里 `document.elementFromPoint(按钮的中点)` 拿到的就是按钮（条的 `z-index` 2147483647 在屏幕之上）。
+  popover 撤了，根是测试里点条的两处竞争（见“测试查出来的”）。只跑这一段的循环：改前 14 遍卡 4 遍，每次都是接上屏幕之后那一下点在
+  frame 的 (0, 0)；改后 14 遍都过，其中 6 遍刚接上时读到的两个按钮在 (0, 0)，等到有了布局（(555, 21)、(675, 21)）才点。
+- 改完连跑 10 遍 `STEP_FILES=97-serial.mjs STEP_TIMEOUT=600 node tests/e2e/run.mjs`：10 遍都是
+  `chromium 158.0.8127.88: 10 passed, 0 failed, 33 skipped`。
+- 把收尾换回旧写法（不看 `top`、照旧藏起来）重建，跑 `97-serial.mjs`：`9 passed, 1 failed`，
+  `FAIL serial (frame): a frame that is not shown comes over the page's top for the bar, and goes again`、
+  `AssertionError [ERR_ASSERTION]: the display stays shown`；还原、重建后过（下一条）。
+- 最后一遍（代码即 `99bbd2d`，`node scripts/build.mjs` 刚建好 `dist/`）：
+
+  ```
+  $ STEP_FILES=97-serial.mjs,99-display-desktop.mjs,99-display-shell-files.mjs,99-display-shell-tasks.mjs STEP_TIMEOUT=600 node tests/e2e/run.mjs
+  ok   serial: the driver over the browser's own Web Serial, where it has one (nothing is granted here) (550 ms)
+  ok   serial (page): the desktop's entry connects a device, a program talks through it, unplugged it is gone (1097 ms)
+  ok   serial (page): box.serial.request() in a click, with its filters (189 ms)
+  ok   serial (page): a port granted before is there from boot with serial: true, and only then is anything loaded (1218 ms)
+  ok   serial (frame): the entry in the frame's desktop, and the bar for the embedding page's request() (903 ms)
+  ok   serial (frame): a frame that is not shown comes over the page's top for the bar, and goes again (404 ms)
+  ok   serial (frame): not given allow: ['serial'], the desktop's entry and request() say so without asking the user (552 ms)
+  ok   desktop: launchers drawn, double click starts foot with a taskbar button; the launcher and the keys; a failed launch (1737 ms)
+  ok   desktop in a frame on another origin: the same, in the frame's document (1414 ms)
+  ok   file windows (page): the desktop and a file window are one (…), no file explorer on the taskbar or in the launcher (3704 ms)
+  ok   file windows (frame): the desktop and a file window are one (…), no file explorer on the taskbar or in the launcher (4269 ms)
+  ok   task manager (page): from the launcher and the taskbar, one window; its table (…); Delete ends a process (2394 ms)
+  ok   task manager (frame): from the launcher and the taskbar, one window; its table (…); Delete ends a process (2514 ms)
+  chromium 158.0.8127.88: 42 passed, 0 failed, 33 skipped
+  ```
+
+- `npm run regress -- --since 5c49a45 --lane typecheck,unit`（规划器为改过的三个源文件挑的 15 个单元文件）：`typecheck 1 0 0 … ok`、
+  `unit 379 0 0 … ok`；`--lane e2e-noapps:chromium`：`29 passed, 0 failed, 28 skipped`（没有程序包时串口与桌面的步骤缺 BusyBox、foot 跳过，
+  文件窗口、任务管理器的菜单那几条跑了、过了）。
+- 规划器对 `99bbd2d` 要的整道 integration（`src/api/frame.ts` 进了 `h5box.js`，110 个文件）与整道 e2e:chromium 没在推送前重跑：改的只在
+  `box.serial.request()` 走 frame 的那条路与按需的 `serial.page.js` 里，`34e958a` 上整道跑过（结果如上）。推送之后接着重跑，结果补在这里。
 
 ## 数字（第三段）
 
@@ -218,19 +303,19 @@ as another device…”、“closes the host's ports when the kernel stops”、
 
 | 文件 | 改前 | 改后 | 差（gzip -9 的差） | 什么时候载 |
 | --- | --- | --- | --- | --- |
-| `h5box.js` | 108,808 | 109,672 | **+864**（+332） | 常驻（页面） |
+| `h5box.js` | 108,808 | 109,669 | **+861**（+335） | 常驻（页面） |
 | `kernel.worker.js` | 533,636 | 534,165 | **+529**（+207） | 常驻 |
 | `process.worker.js` | 102,996 | 103,399 | **+403**（+159） | 常驻 |
 | `frame.js` | 20,471 | 20,659 | **+188**（+58） | frame 模式常驻 |
 | `desktop.js` | 72,608 | 72,853 | +245（+82） | 接了桌面才载 |
 | `lite.js` | 25,353 | 25,501 | +148（+64） | 精简 box 才载 |
 | `serial.js`（新） | — | 15,416 | | 按需 |
-| `serial.page.js`（新） | — | 2,076 | | 按需 |
-| 包 | 2,118,270，65 个文件 | 2,136,681，69 个文件 | +18,411 | |
+| `serial.page.js`（新） | — | 2,474 | | 按需 |
+| 包 | 2,118,270，65 个文件 | 2,136,930，69 个文件 | +18,660 | |
 
-常驻合计未压缩：页面模式 **+1,796**（gzip +698），frame 模式 **+1,984**（gzip +756），把 2 KB 读成 2,000 或 2,048 都在以内，没有停下来问。
-口径：`desktop.js`、`lite.js` 本身是按需包，不算常驻；要是把它们也算上，已有文件合计是 +2,377，过了 2 KB，请主会话按自己的口径判（见“拿不准的”）。
-frame 模式第二段时是 +2,014，第三段为了不卡在 2,000 这条线上又省了 30 字节（`34e958a`），同时补了一处错（驱动没载上时下次再载）。
+常驻合计未压缩：页面模式 **+1,793**（gzip +701），frame 模式 **+1,981**（gzip +759），把 2 KB 读成 2,000 或 2,048 都在以内，没有停下来问。
+口径：`desktop.js`、`lite.js` 本身是按需包，不算常驻；要是把它们也算上，已有文件合计是 +2,374，过了 2 KB，请主会话按自己的口径判（见“拿不准的”）。
+frame 模式第二段时是 +2,014，第三段为了不卡在 2,000 这条线上又省了 30 字节（`34e958a`），之后修条的收尾时写法又短了 3 字节（`99bbd2d`）。包是在 `99bbd2d` 的干净检出上打的（`MANIFEST.json` 里的提交号不带 `-dirty`，与改前同口径）。
 为了守这个数做的取舍：TIOCGSERIAL 不做（见“与任务书不同”）；TIOCGICOUNT 的整组整数由驱动给；内核 Worker 里三个按需模块的加载合成一个写法；
 `box.serial` 的事件走已有的 `link.onEvent`；入口的逻辑都在 `serial.page.js` 里；交给驱动的内核类用带名字的元组（压缩器不缩短属性名）。
 
@@ -266,6 +351,21 @@ pty 的读写路径没变（进程 Worker 里改的是 ioctl 分支，不在读�
 - **驱动没载上就一直失败**（我自己的错，第三段审代码时看到）：内核把载驱动的 promise 存下来，`serial.js` 一次没取到（网络抖一下），
   之后每次要串口都拿到同一个失败，只能刷新页面；开机时那一次的失败还会成未处理的拒绝。改成失败不留、下次再载，开机那次接住；
   加的集成测试去掉这两处任一处都失败（拆了看过）。
+- **桌面菜单多一项，三个已有的步骤失败**（我自己的错：第二段只跑了串口自己的步骤）：第三段跑整道 Chromium 才看到，见“已有测试的改动”。
+- **条收起时把刚接上的屏幕藏掉**（我自己的错，审代码时看到）：隐藏的 frame 为条露在页面顶上时，嵌入方要是这时接上屏幕，答完之后
+  收尾照旧把 iframe 藏起来，屏幕就没了。改成只在 iframe 还是条的样子时才收（只有条的样式设了 `top`）；串口的浏览器步骤加了这一段。
+- **点条的两处竞争**（测试的错，上面那段步骤卡住查出来的；我先当成“条被后接上的屏幕盖住”改了 popover，A/B 与
+  `elementFromPoint` 证明不是，已撤，见“回归”）：
+  - `clickIn()` 点完要等 iframe 拿到焦点；接着屏幕时嵌入页面的键盘交接（`src/api/frame.ts` 的 `watchKeyboard()`）看 frame 里拿焦点的
+    不是屏幕，就把焦点交回嵌入页面原来的元素（记下的焦点：`IFRAME` → `focusin BUTTON#ask` → `blur IFRAME`），等焦点与它赛跑。点条改用
+    普通点击（`pressesReach` 照旧先等 frame 的文档收到指针）。
+  - `display.attach()` 用 `moveBefore()` 把 iframe 挪进容器，之后 frame 的文档有一会儿没有布局，元素的矩形全是 0：步骤这时读的按钮位置是
+    (0, 0)，点下去落在条的左上角，没有答复，`window.asked` 一直等。改成等条的按钮有了布局再取位置（`barUp`）。真用户看不见没布局的条，
+    点不到它，这是测试读早了，不是产品的错。
+- **frame 不给 `allow: ['serial']` 时**（审代码时看到）：Chromium 里这种 frame 照样有 `navigator.serial`，只是权限策略不许用，原来会浮条、
+  等用户点了才以 SecurityError 失败。改成 `serial.page.js` 先看 `document.featurePolicy`：`request()` 当即拒绝、不打扰用户，桌面的入口点了
+  说缺什么。本想干脆不显示入口，但这个判断放进 `desktop.js` 要多约 50 字节 gzip，过 `shell-files.test.ts` 的 28000 上限，所以放在按需的
+  `serial.page.js` 里。
 - **浏览器步骤偶发卡住**（测试的错）：隐藏的 frame 为了条才露出来，那一刻 Chromium 的命中测试数据还是旧的，点击落到下面的页面
   （`tests/e2e/frame-focus.mjs` 开头写过的同一种情形），步骤就一直等答复。带截图连跑 8 次卡 2 次；对隐藏的 frame 也装上 `pressesReach`
   （点之前等 frame 的文档收到指针）之后连跑 12 次都过。
@@ -277,6 +377,12 @@ pty 的读写路径没变（进程 Worker 里改的是 ioctl 分支，不在读�
 - `tests/unit/frame.test.ts`：`FRAME_CAPABILITIES` 的期望与报错文字多一个 `serial`；加 `frameAttributes(['serial', …])` 的映射；
   FrameGate 的两条：服务的 `serial` 方法 frame 页面调不了（与 `open`、`spawn` 等同列），`'serial'` 在 frame 自己的显示操作里。
 - `tests/unit/userland.test.ts`：给模型的说明里要有的话多一句（串口设备的来历）。
+- 三个已有的浏览器步骤列了启动器菜单的全部项，浏览器有 Web Serial 时现在多一项“连接串口设备…”（在“浏览器”之后、程序之前）。
+  照这条改了期望：有 `navigator.serial` 的文档里列表多这一项，没有的（Playwright 的 Firefox、WebKit）照旧；整张表照旧逐项比，没放宽。
+  - `tests/e2e/steps/99-display-desktop.mjs`：中文桌面的菜单（页面与 frame 两处，键盘走到“SDL3 演示”的那段跟着这张表走）与嵌入方给了
+    `apps` 时的菜单。
+  - `tests/e2e/steps/99-display-shell-files.mjs`：“没有自己的文件管理器”那条（页面与 frame）。
+  - `tests/e2e/steps/99-display-shell-tasks.mjs`：从启动器开任务管理器那条（页面与 frame）。
 - `scripts/regress-plan.ts`：`USES` 加 `serial`（两个包、源码的匹配），by-hand 规则加 `scripts/pyserial-tests.ts`；
   `tests/unit/shell-files.test.ts` 的 `desktop.js` gzip 上限 28000 没动（现在 27980 按它的算法）。
 
@@ -296,12 +402,11 @@ pty 的读写路径没变（进程 Worker 里改的是 ioctl 分支，不在读�
 - **Firefox、WebKit 的道没跑**：这里只有 Chromium（`/opt/pw-browsers` 里没有别的）。
 - **TIOCGSERIAL、TIOCSSERIAL、RS-485**：回 `ENOTTY`（见“与任务书不同的做法”）。
 - **蓝牙串口**：命名与设备号做了，没有设备测，Chromium 的 RFCOMM 口给的 `getInfo()` 是不是照规范只有 `bluetoothServiceClassId`，没核实。
-- **frame 不开 `allow: ['serial']` 时的报错**：只按权限策略推断，没写测试。
 - **BusyBox `stty` 打速度的乱数**：不是本任务引入的，要重编 C，交回（见“给主会话”）。
 
 ## 拿不准的
 
-- **常驻体积的口径**：见“数字”。按“常驻 = 每个 box 都载的”是页面 +1,796、frame +1,984；把 `desktop.js`、`lite.js` 也算是 +2,377。
+- **常驻体积的口径**：见“数字”。按“常驻 = 每个 box 都载的”是页面 +1,793、frame +1,981；把 `desktop.js`、`lite.js` 也算是 +2,374。
 - **tcdrain 之后线上还有字节**：tcdrain 返回时，浏览器的缓冲里最多还有 4 KiB 没上线（9600 波特下约 4 秒）。靠“写完、tcdrain、
   立刻放下 RTS”切方向的 RS-485 半双工（pyserial 的 `rs485` 模块）会截尾。可以按波特率估算线上的时间再多等一会儿（真串口上准，
   USB CDC 的虚拟口上会多等），没做：没有真设备验证，不想凭推测加。
@@ -311,7 +416,10 @@ pty 的读写路径没变（进程 Worker 里改的是 ioctl 分支，不在读�
   上控制线的变化会复位芯片。esptool 5.7 自己先按 9600 打开、再设成要的速度（`loader.py` 里为 CH341 老驱动留的写法），所以在盒里每次至少重开一次
   （假口上量的：新口 `[9600, 115200]`；先 `stty 115200` 过的 `[115200, 9600, 115200]`；pyserial 直接按 115200 开只开一次）。真设备清单里让用户看这几下
   会不会让芯片复位、退出下载模式，先不加 `-b`，另记一次加了的结果。真有问题时可以让驱动把紧挨着的几次改参数并成一次重开，现在不凭推测改。
-- **frame 不开 `allow: ['serial']` 时**：按 Permissions Policy 应是 SecurityError（`ports()` 得 `EACCES`），没写测试跑过。
+- **接着屏幕时键盘用不了条**：条出来时 `choose.focus()`，但键盘交接看 frame 里拿焦点的不是屏幕，就把焦点交回嵌入页面原来的元素
+  （上面“点条的两处竞争”里记下的焦点）；只用键盘的人 Tab、回车到不了条，回车落到嵌入页面那个元素上。没接屏幕（frame 隐藏着）时交接
+  没开，不受影响。要改得让交接认条（frame 回“条在，焦点留下”），估计 `h5box.js` 与 `frame.js` 里多 35–40 字节，frame 模式常驻到 2,019
+  左右，过 2,000，所以没做，手册里写明了，请主会话定。真的 Chromium 里选择框开着时焦点被交回会不会关掉它，无头里看不到，放进了真设备清单第 7 步。
 - **提交的作者栏**是云端环境的默认身份，提交信息里没有；照记忆里“合入前本地统一身份”处理。
 
 ## 给主会话
@@ -321,9 +429,22 @@ pty 的读写路径没变（进程 Worker 里改的是 ioctl 分支，不在读�
   （init script 给页面与内核 Worker 都装上），照写法应能跑，但这里没有 Firefox、WebKit，没跑过；frame 的两步在 Firefox 里跳过
   （它碰不进跨源的 iframe，与别的 frame 步骤同一个原因）。
 - **真设备**：照 [serial.md](../serial.md) 的“真设备清单”（按主会话转来的 ESP32-S3 小板写：先看固件输出，再 B+R 进下载模式、授权 ROM 的口、
-  只读的 esptool，再拔插与编号；另有 MicroPython 板、USB 转串口线、Firefox）。清单默认盒里能联网装包，另写了装不了时只用 `stty`、`cat`、`microcom` 的测法。
+  只读的 esptool，再拔插与编号；另有 MicroPython 板、USB 转串口线、Firefox、frame 模式的条）。清单默认盒里能联网装包，另写了装不了时只用 `stty`、`cat`、`microcom` 的测法。
 - **要重编 C 的**：BusyBox 的 `stty` 打出来的速度是乱数（`speed 494780232614400 baud`；`busybox stty -F /dev/pts/0 speed` 也是，`b835dbf` 上一样，
   coreutils 的 `stty` 对）。设置照样生效（浏览器步骤核对了口按 115200 打开）。疑是 BusyBox 打印 `speed_t` 时的变参与 WALI 的 `long` 宽度不合，
   没查到根，要重编 BusyBox，交回。
 - **镜像**：给模型的说明那一句要重打镜像才进演示站。
+- **回归里一条不是本任务的失败**：`tests/integration/desktop.test.ts` 的 “the office programs' own entries and icons … are h5box's” 失败在
+  `gridcraft.desktop`：仓库里的 `tools/toolchain/desktop/gridcraft.desktop` 由 `560dd10`（任务书之前的开发分支提交）改了 `Exec`，
+  v0.8.0 的程序包里还是旧的（`Exec=env GRIDCRAFT_SYSTEM_TITLEBAR=1 gridcraft %F` 对 `Exec=gridcraft %F`）。在 `b835dbf` 的检出上单跑同样失败：
+
+  ```
+  $ node --test --test-name-pattern=office tests/integration/desktop.test.ts      （b835dbf，同一个程序包）
+      not ok 1 - are h5box's, as tools/toolchain/desktop.mjs puts them, under their interface names
+          false !== true
+  # pass 0
+  # fail 1
+  ```
+
+  重出程序包（或用带新 `gridcraft.desktop` 的）之后应消失；本分支没碰 `tools/toolchain/desktop/`。
 - 没有要问的，`serial.questions.md` 没写。
