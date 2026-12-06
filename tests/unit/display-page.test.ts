@@ -294,7 +294,7 @@ describe('display on a page: frame keyboard handoff (ScreenKeyboard)', () => {
 
   function setup(initialFocus = false) {
     mock.timers.enable({ apis: ['setTimeout'] });
-    const state = { hasFocus: initialFocus, awayLog: [] as boolean[], retakes: 0, own: false };
+    const state = { hasFocus: initialFocus, awayLog: [] as boolean[], retakes: 0 };
     const sent: [string, number | undefined][] = [];
     const kb = new ScreenKeyboard(
       () => state.hasFocus,
@@ -306,8 +306,6 @@ describe('display on a page: frame keyboard handoff (ScreenKeyboard)', () => {
         });
       },
       (is, seq) => sent.push([is, seq]),
-      undefined,
-      () => state.own,
     );
     kb.init(!initialFocus);
     state.awayLog.length = 0;
@@ -472,20 +470,90 @@ describe('display on a page: frame keyboard handoff (ScreenKeyboard)', () => {
     assert.deepEqual(sent.splice(0), [['away', 1]]);
     // The bar took it (its focus(), or Shift+Tab back into the frame): the embedder's word of it comes after.
     state.hasFocus = true;
-    state.own = true;
+    kb.outside(true);
     kb.to('frame', 1);
     assert.deepEqual(sent, []);
     // Still away: web windows' pages may not take it from the bar.
     assert.equal(kb.away, true);
     // The bar answered: the embedder's element again, then a page of the box's takes it: taken, as before.
     state.hasFocus = false;
-    state.own = false;
     kb.blurred();
     kb.to('page', 2);
     assert.deepEqual(sent.splice(0), [['away', 2]]);
     state.hasFocus = true;
     kb.to('frame', 2);
     assert.deepEqual(sent.splice(0), [['taken', 2]]);
+    kb.stop();
+  });
+
+  it("the frame's own elements give the keyboard back where it was before they had it: the screen, or the embedder's page if the user went there meanwhile", () => {
+    const { kb, state, sent } = setup(true);
+    kb.entered();
+    // From the screen: the bar takes it, gives it back.
+    kb.outside(true);
+    assert.equal(kb.away, true);
+    assert.equal(kb.back(), 'screen');
+    // From the embedder's page (its #ask): back there.
+    kb.entered();
+    state.hasFocus = false;
+    kb.blurred();
+    kb.to('page', 1);
+    state.hasFocus = true;
+    kb.outside(true);
+    kb.to('frame', 1);
+    assert.equal(kb.back(), 'page');
+    // From the screen, the user leaves the browser's window and comes back to the bar: the screen still.
+    kb.entered();
+    kb.outside(true);
+    state.hasFocus = false;
+    kb.blurred();
+    state.hasFocus = true;
+    kb.outside(true);
+    assert.equal(kb.back(), 'screen');
+    // The bar comes while the user is in another window, the keyboard last in the screen: they come back to the bar.
+    kb.entered();
+    state.hasFocus = false;
+    kb.blurred();
+    kb.outside(true);
+    state.hasFocus = true;
+    kb.outside(true);
+    assert.equal(kb.back(), 'screen');
+    // From the screen, the user goes to the embedder's page and back to the bar: the page.
+    kb.entered();
+    kb.outside(true);
+    state.hasFocus = false;
+    kb.blurred();
+    kb.to('page', 2);
+    state.hasFocus = true;
+    kb.outside(true);
+    kb.to('frame', 2);
+    assert.equal(kb.back(), 'page');
+    // From the page, the user presses the screen and then the bar's button: the screen.
+    state.hasFocus = false;
+    kb.blurred();
+    kb.to('page', 3);
+    state.hasFocus = true;
+    kb.outside(true);
+    kb.to('frame', 3);
+    kb.entered();
+    kb.outside(true);
+    assert.equal(kb.back(), 'screen');
+    // Two bars, one over the other, from the screen: the one under has it after the first, then back to the screen.
+    kb.entered();
+    kb.outside(true);
+    kb.outside(true);
+    kb.outside(true);
+    assert.equal(kb.back(), 'screen');
+    // The bar from the embedder's page, then a web window's page in the screen takes it: not the bar's, taken as before.
+    state.hasFocus = false;
+    kb.blurred();
+    sent.length = 0;
+    kb.to('page', 4);
+    state.hasFocus = true;
+    kb.outside(true);
+    kb.inner();
+    kb.to('frame', 4);
+    assert.deepEqual(sent, [['away', 4], ['taken', 4]]);
     kb.stop();
   });
 });

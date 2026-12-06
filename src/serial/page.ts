@@ -51,8 +51,7 @@ interface PickRequest {
  * In a frame's document: a bar over its top that asks the user to choose a port, for the embedding page's
  * box.serial.request(), whose own click does not reach this document. Answers on `reply` with what the port chosen
  * says of itself, or with the chooser's error (NotFoundError if the user chose none, or pressed Cancel). The bar takes
- * the keyboard (FRAME_OWN); answered with it there, it gives it back (give()) where it last was before the bar had it,
- * as long as the bar is there: an element of this document, else the embedding page (once this document lost it).
+ * the keyboard (FRAME_OWN); answered with it there, it gives it back (give()) unless the user took it elsewhere since.
  */
 export function pick(request: PickRequest, reply: { postMessage(message: unknown): void }): void {
   const w = words(navigator.language);
@@ -67,19 +66,6 @@ export function pick(request: PickRequest, reply: { postMessage(message: unknown
   bar.style.cssText =
     'position:fixed;inset:0 0 auto 0;z-index:2147483647;box-sizing:border-box;min-height:3em;padding:6px 12px;display:flex;gap:10px;align-items:center;justify-content:center;' +
     'background:#1f2126;color:#f1f3f6;font:14px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;box-shadow:0 2px 8px rgb(0 0 0 / 40%)';
-  /** An element with the keyboard, in its shadow root the one there; none for the document's body. */
-  const deep = (at: Element | null): Element | null => {
-    while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
-    return at === document.body ? null : at;
-  };
-  let back = document.hasFocus() ? deep(document.activeElement) : null;
-  const watching = new AbortController();
-  document.addEventListener('focusin', (ev) => {
-    const at = ev.composedPath()[0];
-    if (at instanceof Element && !bar.contains(at)) back = deep(at);
-  }, { capture: true, signal: watching.signal });
-  // The document lost it (not for a page's iframe in it).
-  addEventListener('blur', () => document.hasFocus() || (back = null), { signal: watching.signal });
   const button = (label: string, run: () => unknown): HTMLButtonElement => {
     const b = document.createElement('button');
     b.textContent = label;
@@ -87,8 +73,8 @@ export function pick(request: PickRequest, reply: { postMessage(message: unknown
     b.addEventListener('click', () => {
       const had = bar.contains(document.activeElement);
       bar.remove();
-      watching.abort();
-      void Promise.resolve(run()).finally(() => had && give(back, reply));
+      const since = had ? watch() : null;
+      void Promise.resolve(run()).finally(() => since && give(since, reply));
     });
     return b;
   };
@@ -102,24 +88,73 @@ export function pick(request: PickRequest, reply: { postMessage(message: unknown
   choose.style.background = '#6aa8ff';
   choose.style.color = '#10131a';
   bar.append(w.ask, choose, button(w.cancel, () => answer(null, 'NotFoundError: No port selected by the user.')));
+  giving?.abort();
   document.body.append(bar);
   choose.focus();
 }
 
+/** What the user did in a frame's document since a bar with the keyboard on it was answered, in order (giveWhen()). */
+export interface Seen {
+  /** `press`: pressed in it; `focusin`: an element of it took the focus; `left`, `back`: it lost the focus, had it again. */
+  type: 'press' | 'focusin' | 'left' | 'back';
+  at: number;
+}
+
 /**
- * The keyboard back from an answered bar (the chooser closed), if it is still where the bar left it (on no element:
- * the user took it nowhere meanwhile): to `to`, which a screen it is in takes where the display has it (KEYBOARD_BACK);
- * without `to`, to the embedding page (`taken`, without an epoch). While this document has not the focus (the browser's
- * chooser still has it, or the user went to the embedding page): once it has it again, unless the user pressed in it.
+ * How long a bar waits to give the keyboard back once its document has the focus again after losing it: to the
+ * browser's chooser, which a press elsewhere closes; that press comes with the focus, either one first.
  */
-function give(to: Element | null, reply: { postMessage(message: unknown): void }): void {
-  if (document.activeElement !== document.body) return;
-  if (!document.hasFocus()) {
-    const later = new AbortController();
-    addEventListener('pointerdown', () => later.abort(), { capture: true, signal: later.signal });
-    addEventListener('focus', () => setTimeout(() => later.signal.aborted || (later.abort(), give(to, reply))), { signal: later.signal });
-    return;
+export const SETTLE = 250;
+
+/**
+ * Whether a bar answered with the keyboard on it gives it back: `never` once the user pressed or put the focus anywhere
+ * in its document since, or the focus is on an element (`free`: none, the bar's is gone); else once the document has the
+ * focus (`focus`), and SETTLE ms after it had it again (that many ms more); then to another bar still up (`bar`, a
+ * request that came meanwhile), or (`back`) to where it was before a bar had it.
+ */
+export function giveWhen(seen: readonly Seen[], { free, focused, barUp }: { free: boolean; focused: boolean; barUp: boolean }, now: number): 'never' | 'focus' | 'bar' | 'back' | number {
+  let since = -Infinity;
+  for (const s of seen) {
+    if (s.type === 'press' || s.type === 'focusin') return 'never';
+    if (s.type === 'left') since = Infinity;
+    else if (s.type === 'back' && since === Infinity) since = s.at;
   }
-  if (!to?.isConnected) reply.postMessage({ type: 'keyboard', is: 'taken' } satisfies FrameReply);
-  else if (to.dispatchEvent(new Event(KEYBOARD_BACK, { bubbles: true, composed: true, cancelable: true }))) (to as HTMLElement).focus({ preventScroll: true });
+  if (!free) return 'never';
+  if (!focused) return 'focus';
+  const wait = Math.min(since, now) + SETTLE - now;
+  return wait > 0 ? wait : barUp ? 'bar' : 'back';
+}
+
+/** The give-back of the last bar answered with the keyboard on it: a later bar ends it (it gives the keyboard back itself). */
+let giving: AbortController | undefined;
+
+/** From now on, what the user does in this document (giveWhen()), until the keyboard is given back or a later bar comes. */
+function watch(): { seen: Seen[]; stop: AbortController } {
+  giving?.abort();
+  const stop = (giving = new AbortController());
+  const seen: Seen[] = [];
+  const saw = (type: Seen['type']) => () => seen.push({ type, at: performance.now() });
+  const signal = stop.signal;
+  addEventListener('pointerdown', saw('press'), { capture: true, signal });
+  document.addEventListener('focusin', saw('focusin'), { capture: true, signal });
+  addEventListener('blur', () => document.hasFocus() || saw('left')(), { signal });
+  addEventListener('focus', saw('back'), { signal });
+  return { seen, stop };
+}
+
+/**
+ * The keyboard back from an answered bar (the chooser closed), as giveWhen() says: to another bar's default button, or
+ * to where it was before a bar had it, which the screen says (it takes KEYBOARD_BACK), or without a screen the embedding
+ * page (`taken`, without an epoch: the embedder gives it back to its element if the frame still has the focus).
+ */
+function give(since: { seen: Seen[]; stop: AbortController }, reply: { postMessage(message: unknown): void }): void {
+  const { seen, stop } = since;
+  if (stop.signal.aborted) return;
+  const up = [...document.querySelectorAll(`[${FRAME_OWN}]`)].at(-1)?.querySelector('button');
+  const when = giveWhen(seen, { free: document.activeElement === document.body, focused: document.hasFocus(), barUp: !!up }, performance.now());
+  if (when === 'focus') return void addEventListener('focus', () => give(since, reply), { once: true, signal: stop.signal });
+  if (typeof when === 'number') return void setTimeout(() => give(since, reply), when);
+  stop.abort();
+  if (when === 'bar') up?.focus({ preventScroll: true });
+  else if (when === 'back' && document.dispatchEvent(new Event(KEYBOARD_BACK, { cancelable: true }))) reply.postMessage({ type: 'keyboard', is: 'taken' } satisfies FrameReply);
 }

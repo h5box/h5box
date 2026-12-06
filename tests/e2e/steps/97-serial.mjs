@@ -11,7 +11,7 @@ import path from 'node:path';
 import { hasApp } from '../../integration/helpers.ts';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
-import { clickIn, pressesReach } from '../frame-focus.mjs';
+import { clickIn, pointerReaches, pressesReach } from '../frame-focus.mjs';
 import { installFakeSerial } from '../serial-fake.mjs';
 
 const W = 900;
@@ -90,9 +90,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       granted = [];
     }
   };
-  /** A page of its own context; `fake` false: with the browser's own navigator.serial, if it has one. */
-  const open = async (lang = 'en-US', fake = true) => {
-    const context = await browser.newContext({ viewport: { width: W, height: H + 40 }, locale: lang });
+  /** A page of its own context (of browser `on`); `fake` false: with the browser's own navigator.serial, if it has one. */
+  const open = async (lang = 'en-US', fake = true, on = browser) => {
+    const context = await on.newContext({ viewport: { width: W, height: H + 40 }, locale: lang });
     opened.push(context);
     if (fake) await installFakeSerial(context, () => granted);
     const p = await context.newPage();
@@ -177,6 +177,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.waitForTimeout(300);
     assert.deepEqual(await where(p), want, `${what}, and it stays there`);
   };
+  /** How many bars the frame shows. */
+  const bars = (p) => screenOf(p, true).evaluate(() => document.querySelectorAll('[role="alertdialog"]').length);
   /** Whether the frame's screen is away (web windows' pages may not take the keyboard then). */
   const away = (p) => screenOf(p, true).evaluate(() => [...document.body.children].find((e) => e.shadowRoot?.querySelector('.screen'))?.shadowRoot.querySelector('.screen').classList.contains('away'));
   const BAR = { page: 'iframe', frame: 'Choose a device…' };
@@ -479,6 +481,119 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await answered('D');
     await stays(p, 'the keyboard back in the screen', IN);
     assert.equal(await away(p), false, 'the screen has it (not away)');
+    // (E) Two requests at once, the keyboard in the screen: a bar each, the later over the other with the keyboard.
+    // Cancel on it: the keyboard on the bar under it; Cancel on that: back in the screen.
+    await p.evaluate(() => {
+      const ask = () => window.box.serial.request().then((port) => ({ port }), (err) => ({ error: String(err) }));
+      window.both = [ask(), ask()];
+    });
+    await until(p, 'two bars', async () => (await bars(p)) === 2);
+    await stays(p, 'the keyboard on the later bar', BAR);
+    await p.keyboard.press('Tab');
+    await p.keyboard.press('Enter');
+    assert.match((await p.evaluate(() => window.both[1])).error, /NotFoundError/);
+    await stays(p, 'the keyboard on the bar under it', BAR);
+    await p.keyboard.press('Tab');
+    await p.keyboard.press('Enter');
+    assert.match((await p.evaluate(() => window.both[0])).error, /NotFoundError/);
+    await stays(p, 'the keyboard back in the screen, from both', IN);
+    assert.equal(await away(p), false, 'the screen has it (not away)');
+  });
+
+  await step("serial (frame): the user leaves the browser's window (another tab) with the bar up, or before it comes: the keyboard back where it was, not on the embedding page; the press that closes the chooser as the window comes back keeps it where it put it", async () => {
+    if (browserName !== 'chromium') return skip("serial (frame): the bar and the browser's window", UNREACHABLE);
+    // Another tab takes the window from the page as another program would: a browser of its own (Playwright's headless
+    // shell has every tab the window's), its focus not emulated (every page would have it).
+    const tabs = await browser.browserType().launch({ channel: 'chromium' });
+    try {
+      const p = await open('en-US', true, tabs);
+      await start(p, true);
+      const other = await p.context().newPage();
+      for (const q of [p, other]) await (await q.context().newCDPSession(q)).send('Emulation.setFocusEmulationEnabled', { enabled: false });
+      await p.bringToFront();
+      await p.evaluate(() => window.g.button());
+      const OUT = { page: 'iframe', frame: null };
+      const answered = (what) => until(p, `${what}: answered`, () => p.evaluate(() => window.asked)).then((a) => assert.match(a.error, /NotFoundError/, what));
+      const asks = () => p.evaluate(() => (window.asked = null, document.getElementById('ask').click()));
+      // (F) The keyboard in the screen, the page asks: on the bar. The user goes to the other tab and comes back: on the
+      // bar again. Cancel: back in the screen.
+      await click(p, { x: W / 2, y: H / 2 });
+      await stays(p, 'the keyboard in the screen', IN);
+      await asks();
+      await shows(p, true, 'the bar', barUp);
+      await stays(p, 'the keyboard on the bar', BAR);
+      await other.bringToFront();
+      await keys(p, 'the window in the other tab', OUT);
+      await p.bringToFront();
+      await stays(p, 'the keyboard on the bar, the window back', BAR);
+      await p.keyboard.press('Tab');
+      await p.keyboard.press('Enter');
+      await answered('F');
+      await stays(p, 'the keyboard back in the screen', IN);
+      assert.equal(await away(p), false, 'the screen has it (not away)');
+      // (G) The user in the other tab, the keyboard last in the screen, the page asks: the bar has it once the window is
+      // back. Cancel: back in the screen.
+      await other.bringToFront();
+      await keys(p, 'the window in the other tab', OUT);
+      await asks();
+      await shows(p, true, 'the bar, the window in the other tab', barUp);
+      await p.bringToFront();
+      await stays(p, 'the keyboard on the bar once the window is back', BAR);
+      await p.keyboard.press('Tab');
+      await p.keyboard.press('Enter');
+      await answered('G');
+      await stays(p, 'the keyboard back in the screen, from before', IN);
+      // (H) From the page's button: the browser's chooser takes the window (here: the other tab), the user's press on the
+      // screen closes it as the window comes back, the answer at the press (here: the press releases the held chooser,
+      // ahead of the bar's own listeners; the pointer already there): the keyboard stays where the press put it.
+      await screenOf(p, true).evaluate(() => Object.assign(window.fakeSerial, { choice: 'cancel', hold: true }));
+      await p.evaluate(() => document.getElementById('ask').focus());
+      await stays(p, "the keyboard on the page's button", ASK);
+      await p.keyboard.press('Enter');
+      await shows(p, true, 'the bar', barUp);
+      await stays(p, 'the keyboard on the bar', BAR);
+      await screenOf(p, true).evaluate(() => {
+        window.closing = {};
+        addEventListener('focus', () => (window.closing.focus = performance.now()));
+        addEventListener('pointerdown', () => ((window.closing.press = performance.now()), window.fakeSerial.release()), { capture: true, once: true });
+      });
+      await p.keyboard.press('Enter');
+      await until(p, 'the chooser open', async () => (await screenOf(p, true).evaluate(() => window.fakeSerial.requests.length)) === 1);
+      await pointerReaches(p, screenOf(p, true), W / 2, H / 2);
+      await other.bringToFront();
+      await keys(p, 'the window gone with the chooser', OUT);
+      await p.bringToFront();
+      p.mouse.blind = true;
+      await p.mouse.click(W / 2, H / 2);
+      p.mouse.blind = false;
+      await answered('H');
+      const closing = await screenOf(p, true).evaluate(() => window.closing);
+      console.log(`    the window back to the press: ${Math.round(closing.press - closing.focus)} ms`);
+      await stays(p, 'the keyboard in the screen, where the press put it', IN);
+      // (I) The chooser closed with no press (Esc in it): the answer while the window is still elsewhere, or once it is
+      // back; no press meanwhile: the keyboard back to the page's button, SETTLE ms after the window came back.
+      for (const [n, answer] of [
+        [2, 'away'],
+        [3, 'back'],
+      ]) {
+        await p.evaluate(() => document.getElementById('ask').focus());
+        await stays(p, "the keyboard on the page's button", ASK);
+        await p.keyboard.press('Enter');
+        await shows(p, true, 'the bar', barUp);
+        await stays(p, 'the keyboard on the bar', BAR);
+        await p.keyboard.press('Enter');
+        await until(p, 'the chooser open', async () => (await screenOf(p, true).evaluate(() => window.fakeSerial.requests.length)) === n);
+        await other.bringToFront();
+        await keys(p, 'the window gone with the chooser', OUT);
+        if (answer === 'away') await screenOf(p, true).evaluate(() => window.fakeSerial.release());
+        await p.bringToFront();
+        if (answer === 'back') await screenOf(p, true).evaluate(() => window.fakeSerial.release());
+        await answered(`I ${answer}`);
+        await stays(p, `the keyboard back on the page's button (answered ${answer})`, ASK);
+      }
+    } finally {
+      await tabs.close();
+    }
   });
 
   await step('serial (frame): a frame that is not shown comes over the page\'s top for the bar, and goes again', async () => {
@@ -506,12 +621,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       const ask = () => window.box.serial.request().then((port) => ({ port }), (err) => ({ error: String(err) }));
       window.both = [ask(), ask()];
     });
-    const bars = () => screenOf(p, true).evaluate(() => document.querySelectorAll('[role="alertdialog"]').length);
-    await until(p, 'two bars', async () => (await bars()) === 2);
+    await until(p, 'two bars', async () => (await bars(p)) === 2);
     const top = await shows(p, true, 'the later bar', barUp);
     await press(p, top.bar.buttons[1]);
     assert.match((await p.evaluate(() => window.both[1])).error, /NotFoundError/);
-    assert.equal(await bars(), 1);
+    assert.equal(await bars(p), 1);
     assert.equal(await p.evaluate(() => document.querySelector('iframe').hidden), false, 'shown while a bar is up');
     await press(p, (await shows(p, true, 'the first bar', barUp)).bar.buttons[1]);
     assert.match((await p.evaluate(() => window.both[0])).error, /NotFoundError/);
