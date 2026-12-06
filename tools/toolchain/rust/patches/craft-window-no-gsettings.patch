@@ -1,0 +1,11 @@
+h5box: no child processes for services the box doesn't have, so Craft apps link neither fork() nor posix_spawn().
+Keep only the shared `let mut child = Command::new("gsettings")` trailing context line so one patch applies cleanly with --fuzz=0 to both gsettings_button_layout (b436ae99/8fa4db64/9888a585) and gsettings_wm_preference (82ae5969).
+
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -373,1 +373,5 @@
++        // h5box: the box is no GNOME session and has no gsettings.
++        if cfg!(all(target_arch = "wasm32", target_os = "linux")) {
++            return None;
++        }
+         let mut child = Command::new("gsettings")
