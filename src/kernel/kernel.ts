@@ -1065,7 +1065,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const proc = task.proc;
     const image = proc.image!;
     if (image.script !== undefined) this.workers.taint(task.worker!);
-    return {
+    const msg: StartMessage = {
       type,
       pid: proc.pid,
       tid: task.tid,
@@ -1077,7 +1077,6 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       argv: proc.argv,
       env: proc.env,
       envFile: `/proc/${proc.pid}/environ.wali`,
-      wasiShared: proc.wasiShared ?? undefined,
       bootTime: this.bootTime,
       wallAhead: wallAhead(hostNow),
       debug: this.trace,
@@ -1093,6 +1092,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       dl: image.descriptor.dl ? this.libraries.modules() : undefined,
       // --- dynamic loading (end) ---
     };
+    // Only a WASI image's message has the key: one more key costs every other start a little in postMessage.
+    if (proc.wasiShared) msg.wasiShared = proc.wasiShared;
+    return msg;
   }
 
   // --- signal poll (begin) ---
