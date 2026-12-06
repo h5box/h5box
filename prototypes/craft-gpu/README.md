@@ -8,8 +8,12 @@
 - `photocraft/`：PhotoCraft 0.23.1（`45066c48`）
   - `photocraft-gpu-probe.patch`：切 `eframe` 到 `wgpu_no_default_features`、接 `h5box_wgpu::pick`（先 WebGPU、无 adapter 退 GLES）、加 `PHOTOCRAFT_FORCE_GPU=1` 绕过软件渲染器保护以便在 SwiftShader/llvmpipe 下实测 GPU 通路、以及 `crates/raster/src/memory/system.rs` 绕过 h5box 无 `/proc/self/cgroup` 的 fail-closed。
   - `build.sh`：在 `h5box-toolchain-rust:sc3` 里拉取、vendor、打平台与原型补丁并构建 `photocraft.raw.wasm` 与 `ctl.raw.wasm`。
-  - `ctl.c`：盒内连 `127.0.0.1:<port>` 与 PhotoCraft `--control` 通信的最小 C 客户端。
+  - `ctl.c`：盒内连 `127.0.0.1:<port>` 与 `--control` 通信的最小 C 客户端（PhotoCraft 与 CADCraft 共用）。
   - `bench.mjs`：在 `h5box-playwright:1.63-all` 里跑四条浏览器通路并记录首帧、缩放平移、滤镜与 Camera Raw 指标及截图。
+- `cadcraft/`：CADCraft 0.21.0（`8c0f7658`）
+  - `cadcraft-gpu-probe.patch`：根 `Cargo.toml` 关 `egui-wgpu` 默认特性、`apps/cadcraft` 切 `eframe/wgpu_no_default_features` 并接 `h5box_wgpu::pick`、对 WALI 条件禁用 `hidapi`（SpaceMouse）与 `winit/x11`。
+  - `build.sh`：在 `h5box-toolchain-rust:sc3` 里拉取、vendor、打平台补丁（含 `craft-dwg-0.1.0/build.rs` 条件修正）与原型补丁并构建 `cadcraft.raw.wasm` 与 `ctl.raw.wasm`。
+  - `bench.mjs`：在 `h5box-playwright:1.63-all` 里跑四条浏览器通路（GLES 通路传 `CADCRAFT_STENCIL=0` 规避 WebGL 2 `Stencil8` 纹理问题），记录模型空间缩放平移与 `Layout1` 多边形裁剪视口指标及截图。
 
 ## 重做方式（以 PhotoCraft 为例）
 

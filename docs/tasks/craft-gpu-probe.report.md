@@ -1,7 +1,7 @@
 # PhotoCraft / CADCraft / SolidCraft 显卡摸底报告
 
 - 分支：`task/craft-gpu-probe`（基于 `win/main` `009918ab1c28d6491751e6144bf1662aaa05c7fb`）
-- 当前进度：**已完成 PhotoCraft 0.23.1**（源码清单、盒内编译与四浏览器实测）；接下来做 CADCraft 0.21.0 与 SolidCraft。
+- 当前进度：**已完成 PhotoCraft 0.23.1 与 CADCraft 0.21.0**（源码清单、盒内编译与四浏览器实测）；接下来做 SolidCraft。
 - 未改动禁止路径：`src/`、`tests/`、`tools/release/`、`.github/`、`tools/toolchain/rust/craft/`、`tools/toolchain/rust/patches/`、`w10/` 均未改动。
 
 ---
@@ -32,9 +32,18 @@
 
 ---
 
-## 3. CADCraft 0.21.0
+## 3. CADCraft 0.21.0 过程与结果
 
-（待测）
+- 钉定：`https://github.com/storytold/cadcraft`，标签 `v0.21.0`，提交 `8c0f7658a3cadea9c9b303bd1cc80b5108328bc6`。
+- 耗时：约 20 分钟（远小于 2 小时时间盒）。
+- 关键过程与踩坑：
+  1. `h5box-wgpu` 副本调为 `wgpu 30.0.1` 以匹配 `Cargo.lock`。根 `Cargo.toml` 的 `egui-wgpu = "0.37"` 需改为 `default-features = false`，否则会经特性合并拉进 `wgpu/vulkan`（`ash`）。
+  2. 首次 `cargo check` 仅 1 处 vendor 报错：`craft-dwg-0.1.0/build.rs:9` 判 `arch == "wasm32"` 未排除 `os == "linux"`，将条件改为 `(arch == "wasm32" && os != "linux")` 并清理缓存目标后 0 报错通过。桌面版另条件禁用了 `hidapi`（SpaceMouse）与 `winit/x11`。
+  3. 干净全量构建 299.30 s，峰值 RSS 10.17 GiB；wasm 原始 47.80 MiB / 预处理 36.69 MiB / `gzip -9` 13.78 MiB；175 个导入中 0 个 `fork`、0 个外来模块。
+  4. **重要实测发现**：首轮按默认参数跑四浏览器时，Chromium WebGPU 画面与 `Layout1` 多边形裁剪视口均正常，但 Chromium GLES 与 Firefox GLES 全部呈现空白灰屏（`ok: true` 且无报错，但检查截图发现整窗未绘制）。追踪定位到 `eframe` 的 `stencil_buffer: 8`（`TextureFormat::Stencil8`）经 `egui-wgpu` 带 `TEXTURE_BINDING` 建纹理，使 `wgpu-hal/gles` 对 `GL_TEXTURE_2D` 调 `glTexStorage2D(GL_STENCIL_INDEX8)`（WebGL 2 不支持模板纹理），令 `draw_fbo` 不完整而丢弃所有绘制。改传内置开关 `CADCRAFT_STENCIL=0` 后两条 GLES 通路立即正常绘制且五边形视口仍由 CPU `PolyClip` 精确裁剪，随后在空闲宿主机（load 0.79）完成两遍交换次序正式量数。
+- 偏差说明：
+  - CADCraft 0.21.0 尚未实现三维视图（`viewcube.rs:9-11` 与 `ROADMAP.md:82,140`），故以 `examples/apartment.dxf` 的模型空间缩放平移 + 图纸空间 `Layout1` 新建五边形裁剪视口（`mview.polygonal`）作为实测场景，并专门覆盖了其唯一的非基础管线特性（`Stencil8` 模板裁剪）。
+- 详细清单、构建体积与四浏览器实测数据见 [`docs/craft-gpu.md`](../craft-gpu.md)。
 
 ---
 

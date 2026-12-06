@@ -1,0 +1,255 @@
+diff -ruN a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml	2026-12-07 02:38:47.639632264 +0800
++++ b/Cargo.toml	2026-12-07 02:38:47.619632283 +0800
+@@ -85,7 +85,7 @@
+ egui_extras = { version = "0.37", default-features = false }
+ egui_kittest = "0.37"
+ eframe = { version = "0.37", default-features = false }
+-egui-wgpu = "0.37"
++egui-wgpu = { version = "0.37", default-features = false }
+ # Monotonic time on native and web (performance.now on wasm).
+ web-time = "1.1"
+ # craft-update: app-specific pretend versions apply to startup and manual checks.
+diff -ruN a/apps/cadcraft/Cargo.toml b/apps/cadcraft/Cargo.toml
+--- a/apps/cadcraft/Cargo.toml	2026-12-07 02:38:47.639632264 +0800
++++ b/apps/cadcraft/Cargo.toml	2026-12-07 02:38:47.619632283 +0800
+@@ -17,7 +17,10 @@
+ cadcraft-io = { workspace = true }
+ # For the shared per-session control-token helper (control_server.rs authentication).
+ cadcraft-mcp = { workspace = true }
+-eframe = { workspace = true, features = ["clipboard", "wgpu", "accesskit", "wayland", "x11", "links", "persistence"] }
++eframe = { workspace = true, features = ["clipboard", "wgpu_no_default_features", "wayland", "persistence"] }
++wgpu = { version = "30", default-features = false, features = ["gles", "wgsl", "std", "parking_lot"] }
++h5box-wgpu = { path = "../../../h5box-wgpu" }
++pollster = "0.4"
+ egui = { workspace = true }
+ serde_json = { workspace = true }
+ # The control request parser reads only its own keys (control_server.rs `Fields`).
+@@ -34,7 +37,7 @@
+ winresource = "0.1"
+ 
+ [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+-winit = { version = "0.30", default-features = false, features = ["x11"] }
++winit = { version = "0.30", default-features = false }
+ # View ▸ Theme ▸ System: the desktop's light/dark choice from the XDG desktop portal
+ # (desktop_theme.rs). Already in Cargo.lock through accesskit; pinned to that version so nothing
+ # is built twice.
+@@ -77,5 +80,5 @@
+ # AppUserModelID, which only a nightly launch sets.
+ winsafe = { version = "0.0.29", features = ["user", "shell"] }
+ 
+-[target.'cfg(target_os = "linux")'.dependencies]
++[target.'cfg(all(target_os = "linux", not(target_arch = "wasm32")))'.dependencies]
+ hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev"] }
+diff -ruN a/apps/cadcraft/src/main.rs b/apps/cadcraft/src/main.rs
+--- a/apps/cadcraft/src/main.rs	2026-12-07 02:38:47.639632264 +0800
++++ b/apps/cadcraft/src/main.rs	2026-12-07 02:38:47.629632277 +0800
+@@ -557,7 +557,7 @@
+         log::warn!("CADCRAFT_STENCIL is off: the window has no stencil buffer; clipped layout viewports draw unclipped");
+     }
+     // XWayland when it's there (see below), unless CADCRAFT_WAYLAND=1 keeps the native Wayland backend.
+-    let forced_x11 = cfg!(all(unix, not(target_os = "macos"))) && std::env::var_os("DISPLAY").is_some() && vars.wayland != Switch::On;
++    let forced_x11 = cfg!(all(unix, not(target_os = "macos"), not(target_arch = "wasm32"))) && std::env::var_os("DISPLAY").is_some() && vars.wayland != Switch::On;
+     let frame = cadcraft_ui_egui::framework::frame_decision(forced_x11);
+     let persistence_path = vars
+         .portable_storage_file
+@@ -580,6 +580,10 @@
+     // buffer outgrew wgpu's default 256 MiB cap; the validation error is fatal. Ask for what the
+     // adapter actually supports.
+     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
++        #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++        {
++            create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
++        }
+         let base = std::sync::Arc::clone(&create.device_descriptor);
+         create.device_descriptor = std::sync::Arc::new(move |adapter| {
+             let mut d = base(adapter);
+@@ -587,10 +591,21 @@
+             d
+         });
+     }
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    {
++        if std::env::var_os("H5BOX_FORCE_GL").is_none() {
++            match h5box_pick_webgpu() {
++                Ok(setup) => options.wgpu_options.wgpu_setup = setup,
++                Err(why) => eprintln!("h5box-wgpu: backend gl ({why})"),
++            }
++        } else {
++            eprintln!("h5box-wgpu: backend gl (H5BOX_FORCE_GL)");
++        }
++    }
+     // winit has no file drag-and-drop on Wayland (only on X11), so dropping files from the file
+     // manager showed a "no" cursor. Run through XWayland when it's there; CADCRAFT_WAYLAND=1
+     // keeps the native Wayland backend.
+-    #[cfg(all(unix, not(target_os = "macos")))]
++    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+     if forced_x11 {
+         options.event_loop_builder = Some(Box::new(|b| {
+             use winit::platform::x11::EventLoopBuilderExtX11;
+@@ -677,7 +692,13 @@
+                 app.frame_cap = Some(cadcraft_ui_egui::gpu::FrameCap::new(240));
+             }
+             if let Some(rs) = &cc.wgpu_render_state {
+-                app.set_wgpu(rs, eframe::egui_wgpu::depth_format_from_bits(0, stencil));
++                let st_fmt = eframe::egui_wgpu::depth_format_from_bits(0, stencil);
++                let ai = rs.adapter.get_info();
++                eprintln!(
++                    "cadcraft-gpu-probe: backend={:?} device_type={:?} name={:?} stencil={:?} format={:?}",
++                    ai.backend, ai.device_type, ai.name, st_fmt, rs.target_format
++                );
++                app.set_wgpu(rs, st_fmt);
+             }
+             if let Some(port) = control_port {
+                 let rx = control_server::start(port, cc.egui_ctx.clone());
+@@ -734,6 +755,25 @@
+     result
+ }
+ 
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++fn h5box_pick_webgpu() -> Result<eframe::egui_wgpu::WgpuSetup, String> {
++    use eframe::egui_wgpu::{WgpuSetup, WgpuSetupExisting, wgpu};
++    let gl = wgpu::InstanceDescriptor::new_without_display_handle;
++    let h5box_wgpu::Picked { instance, adapter, .. } = h5box_wgpu::pick(wgpu::PowerPreference::None, gl, |_| Ok(None))?;
++    let limits = adapter.limits();
++    let desc = wgpu::DeviceDescriptor {
++        label: Some("cadcraft wgpu device"),
++        required_limits: wgpu::Limits {
++            max_buffer_size: wgpu::Limits::default().max_buffer_size.max(limits.max_buffer_size),
++            ..wgpu::Limits::default().or_worse_values_from(&limits)
++        },
++        ..Default::default()
++    };
++    let (device, queue) = pollster::block_on(adapter.request_device(&desc))
++        .map_err(|e| format!("webgpu: {e}"))?;
++    Ok(WgpuSetup::Existing(WgpuSetupExisting { instance, adapter, device, queue }))
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::{
+diff -ruN a/apps/cadcraft/src/spacemouse.rs b/apps/cadcraft/src/spacemouse.rs
+--- a/apps/cadcraft/src/spacemouse.rs	2026-12-07 02:38:47.639632264 +0800
++++ b/apps/cadcraft/src/spacemouse.rs	2026-12-07 02:38:47.629632277 +0800
+@@ -1,11 +1,11 @@
+ //! Native 3Dconnexion input. The reader publishes one latest sample, never an input queue;
+ //! only movement starting/stopping or status/buttons wake egui. Active motion runs at 60 Hz.
+ 
+-#[cfg(any(target_os = "windows", target_os = "linux"))]
++#[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+ mod motion;
+ 
+ use cadcraft_ui_egui::{CadApp, spacemouse::Status};
+-#[cfg(any(target_os = "windows", target_os = "linux"))]
++#[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+ use std::time::Duration;
+ use std::{
+     sync::{
+@@ -20,9 +20,9 @@
+     status: Status,
+     device: Option<String>,
+     detail: Option<String>,
+-    #[cfg(any(target_os = "windows", target_os = "linux"))]
++    #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+     motion: motion::Motion,
+-    #[cfg(any(target_os = "windows", target_os = "linux"))]
++    #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+     last_report: Option<Instant>,
+     buttons: u8,
+     recalibrate: bool,
+@@ -32,7 +32,7 @@
+     shared: Arc<Mutex<Shared>>,
+     stop: Arc<AtomicBool>,
+     last_frame: Instant,
+-    #[cfg(any(target_os = "windows", target_os = "linux"))]
++    #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+     moving: bool,
+ }
+ 
+@@ -40,20 +40,20 @@
+     pub fn start(ctx: egui::Context) -> Self {
+         let shared = Arc::new(Mutex::new(Shared::default()));
+         let stop = Arc::new(AtomicBool::new(false));
+-        #[cfg(any(target_os = "windows", target_os = "linux"))]
++        #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+         {
+             let (input, quit, context) = (Arc::clone(&shared), Arc::clone(&stop), ctx.clone());
+             if let Err(error) = std::thread::Builder::new().name("spacemouse-hid".into()).spawn(move || read(input, quit, context)) {
+                 set_status(&shared, &ctx, Status::Error, None, Some(error.to_string()));
+             }
+         }
+-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
++        #[cfg(not(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32")))))]
+         let _ = ctx;
+         Self {
+             shared,
+             stop,
+             last_frame: Instant::now(),
+-            #[cfg(any(target_os = "windows", target_os = "linux"))]
++            #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+             moving: false,
+         }
+     }
+@@ -74,7 +74,7 @@
+             app.set_status(cadcraft_ui_egui::i18n::tr(app.language(), shared.status.message()));
+         }
+         let buttons = std::mem::take(&mut shared.buttons);
+-        #[cfg(any(target_os = "windows", target_os = "linux"))]
++        #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+         let motion = if shared.last_report.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(250)) {
+             shared.motion
+         } else {
+@@ -91,7 +91,7 @@
+         if allowed && buttons & 1 != 0 {
+             let _ = app.run("zoom", serde_json::json!({"mode": "extents"}));
+         }
+-        #[cfg(any(target_os = "windows", target_os = "linux"))]
++        #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+         {
+             let moving = allowed && motion.active();
+             if moving {
+@@ -112,7 +112,7 @@
+             }
+             self.moving = moving;
+         }
+-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
++        #[cfg(not(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32")))))]
+         let _ = elapsed;
+     }
+ }
+@@ -123,7 +123,7 @@
+     }
+ }
+ 
+-#[cfg(any(target_os = "windows", target_os = "linux"))]
++#[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+ fn set_status(shared: &Mutex<Shared>, ctx: &egui::Context, status: Status, device: Option<String>, detail: Option<String>) {
+     let Ok(mut state) = shared.lock() else { return };
+     let changed = state.status != status || state.device != device || state.detail != detail;
+@@ -143,7 +143,7 @@
+     ctx.request_repaint();
+ }
+ 
+-#[cfg(any(target_os = "windows", target_os = "linux"))]
++#[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+ fn retry(stop: &AtomicBool) {
+     for _ in 0..40 {
+         if stop.load(Ordering::Relaxed) {
+@@ -153,7 +153,7 @@
+     }
+ }
+ 
+-#[cfg(any(target_os = "windows", target_os = "linux"))]
++#[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+ fn read(shared: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>, ctx: egui::Context) {
+     while !stop.load(Ordering::Relaxed) {
+         let mut api = match hidapi::HidApi::new() {
+@@ -192,7 +192,7 @@
+     }
+ }
+ 
+-#[cfg(any(target_os = "windows", target_os = "linux"))]
++#[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+ fn read_device(device: &hidapi::HidDevice, shared: &Mutex<Shared>, stop: &AtomicBool, ctx: &egui::Context, name: &str) -> hidapi::HidResult<()> {
+     let mut filter = motion::Filter::default();
+     let mut buffer = [0; 64];
