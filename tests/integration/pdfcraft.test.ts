@@ -17,8 +17,12 @@ import {
   PDFCRAFT_CLI,
   PDFCRAFT_ENV,
   RENDERED_PNG,
+  SCRIPTED_FORM_PATH,
+  SCRIPTED_FORM_SAVED,
   SPLIT_DIR,
   makeChinesePdf,
+  makeScriptedFormPdf,
+  parsePdfFormFields,
 } from './pdfcraft-cases.ts';
 
 it(
@@ -101,6 +105,66 @@ it(
       const refused = await box.exec(['/usr/bin/pdfcraft', '--control', '18080'], { env: PDFCRAFT_ENV, timeoutMs: 15000 });
       assert.ok(refused.exitCode !== null && refused.exitCode > 0, JSON.stringify(refused));
       assert.match(refused.stdout + refused.stderr, /TCP --control is disabled/i);
+    } finally {
+      await box.shutdown();
+    }
+  },
+);
+
+it(
+  'pdfcraft-cli opens a scripted-calculation form PDF cleanly, skips JS silently, fills static fields and saves a valid PDF',
+  { skip: !hasApp(PDFCRAFT) && !hasApp(PDFCRAFT_CLI) && 'demo/apps has no pdfcraft.wasm' },
+  async () => {
+    const { box } = bootH5Box();
+    try {
+      await box.mountImage(await cachedRootfsImage({ label: PDFCRAFT_CLI, appsDir: APPS_DIR, programs: [PDFCRAFT_CLI], fontCache: false }));
+      const cli = (...args: string[]) => box.exec(['/usr/bin/pdfcraft-cli', ...args], { env: PDFCRAFT_ENV, timeoutMs: 30000 });
+
+      await box.writeFile(SCRIPTED_FORM_PATH, makeScriptedFormPdf());
+      await box.writeFile('/tmp/scripted-form-run.json', JSON.stringify([
+        { tool: 'doc_open', args: { path: SCRIPTED_FORM_PATH } },
+        { tool: 'form_fields', args: { doc: 1 } },
+        { tool: 'form_fill', args: { doc: 1, values: { qty: '7', note: 'approved-static' } } },
+        { tool: 'form_fields', args: { doc: 1 } },
+        { tool: 'doc_save', args: { doc: 1, path: SCRIPTED_FORM_SAVED } },
+      ]));
+      const run = await cli('run', '--script', '/tmp/scripted-form-run.json', '--report');
+      assert.equal(run.exitCode, 0, JSON.stringify(run));
+      const report = JSON.parse(run.stdout) as { ok: boolean; steps: { tool: string; status: string; result: unknown[] }[] };
+      assert.equal(report.ok, true, run.stdout);
+      assert.ok(report.steps.every((s) => s.status === 'ok'), run.stdout);
+
+      const fillRes = report.steps[2].result[0] as { filled?: number; warnings?: unknown[] };
+      assert.equal(fillRes.filled, 2, run.stdout);
+      assert.equal(fillRes.warnings, undefined, `unexpected form_fill warnings: ${run.stdout}`);
+
+      const afterFields = (report.steps[3].result[0] as { fields: { name: string; value: string; calculate?: { script?: string } }[] }).fields;
+      const byName = new Map(afterFields.map((f) => [f.name, f]));
+      assert.equal(byName.get('qty')?.value, '7', run.stdout);
+      assert.equal(byName.get('price')?.value, '15', run.stdout);
+      assert.equal(byName.get('note')?.value, 'approved-static', run.stdout);
+      // Form scripting (boa_engine) is disabled: the calculation script is preserved in metadata and silently skipped.
+      assert.ok(byName.get('total')?.calculate?.script?.includes('event.value'), run.stdout);
+      assert.equal(byName.get('total')?.value, '30', `calculation JS should not run when boa_engine is disabled: ${run.stdout}`);
+
+      // Saved PDF re-opens cleanly in pdfcraft-cli (no repairs/warnings) and renders to PNG.
+      const info = await cli('info', SCRIPTED_FORM_SAVED);
+      assert.equal(info.exitCode, 0, JSON.stringify(info));
+      const parsed = JSON.parse(info.stdout) as { acroform_fields: number; javascript: boolean; repairs: unknown[]; warnings: unknown[] };
+      assert.equal(parsed.acroform_fields, 4, info.stdout);
+      assert.equal(parsed.javascript, true, info.stdout);
+      assert.deepEqual(parsed.repairs, [], info.stdout);
+      assert.deepEqual(parsed.warnings, [], info.stdout);
+      const rendered = await cli('render', SCRIPTED_FORM_SAVED, '--page', '1', '--dpi', '96', '--out', '/tmp/scripted-form-saved.png');
+      assert.equal(rendered.exitCode, 0, JSON.stringify(rendered));
+      assert.ok((await box.readFile('/tmp/scripted-form-saved.png')).byteLength > 2000);
+
+      // Independently parse the saved PDF's ISO 32000 objects/object-streams to confirm other readers see the static edits.
+      const independent = parsePdfFormFields(await box.readFile(SCRIPTED_FORM_SAVED));
+      assert.equal(independent.get('qty'), '7', JSON.stringify([...independent]));
+      assert.equal(independent.get('price'), '15', JSON.stringify([...independent]));
+      assert.equal(independent.get('total'), '30', JSON.stringify([...independent]));
+      assert.equal(independent.get('note'), 'approved-static', JSON.stringify([...independent]));
     } finally {
       await box.shutdown();
     }

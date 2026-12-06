@@ -12,7 +12,10 @@ import {
   PDFCRAFT,
   PDFCRAFT_CLI,
   PDFCRAFT_ENV,
+  SCRIPTED_FORM_PATH,
   makeChinesePdf,
+  makeScriptedFormPdf,
+  parsePdfFormFields,
 } from '../../integration/pdfcraft-cases.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { pointerReaches } from '../frame-focus.mjs';
@@ -290,6 +293,71 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     }
 
     if (browserName !== 'webkit') {
+      await step('PdfCraft opens a scripted-calculation form PDF without error, fills and saves a static field silently without running JS', () =>
+        withPage(false, async (p) => {
+          const pdfBytes = Array.from(makeScriptedFormPdf());
+          await p.evaluate(([f, b]) => window.box.writeFile(f, new Uint8Array(b)), [SCRIPTED_FORM_PATH, pdfBytes]);
+          await startPdfCraft(p, SCRIPTED_FORM_PATH, true);
+          const w = await paintedWindow(p, `${path.posix.basename(SCRIPTED_FORM_PATH)} — PDF`);
+
+          const sock = `/run/user/0/pdfcraft/control-${w.pid}.sock`;
+          await waitFor(() => p.evaluate((s) => window.box.exists(s), sock), Boolean, 'PdfCraft control socket (form)', 20000);
+          const st1Raw = await runCtl(p, ['--pid', String(w.pid), 'ui.state']);
+          assert.equal(st1Raw.exitCode, 0, JSON.stringify(st1Raw));
+          const st1 = JSON.parse(st1Raw.stdout).result;
+          // Opening a PDF with /OpenAction and /AA /C JavaScript shows no error dialog or notice.
+          assert.equal(st1.dialog, null, st1Raw.stdout);
+          assert.equal(st1.notice, null, st1Raw.stdout);
+          assert.deepEqual(st1.active.page_errors, [], st1Raw.stdout);
+          assert.equal(st1.documents[0]?.pages, 1, st1Raw.stdout);
+
+          // Click the `qty` AcroForm field on page 1 (595x842 MediaBox, rect [160,708,280,730] -> top-left y 112..134),
+          // replace "2" with "7", commit with Tab, and save in place.
+          const pr = st1.active.pages_on_screen[0].rect;
+          const sx = Math.round(pr[0] + (220 / 595) * (pr[2] - pr[0]));
+          const sy = Math.round(pr[1] + (123 / 842) * (pr[3] - pr[1]));
+          assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.click', JSON.stringify({ x: sx, y: sy })])).exitCode, 0);
+          assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.key', '{"key":"a","ctrl":true}'])).exitCode, 0);
+          assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.type', '{"text":"7"}'])).exitCode, 0);
+          assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.key', '{"key":"Tab"}'])).exitCode, 0);
+          await waitFor(async () => {
+            const r = await runCtl(p, ['--pid', String(w.pid), 'ui.state']);
+            return r.exitCode === 0 && JSON.parse(r.stdout).result.documents[0]?.dirty === true;
+          }, Boolean, 'scripted form becomes dirty after static edit', 15000, 100);
+
+          const mtimeBefore = await p.evaluate(async (f) => (await window.box.stat(f)).mtimeMs, SCRIPTED_FORM_PATH);
+          assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.command', '{"id":"file.save"}'])).exitCode, 0);
+          await waitFor(
+            () => p.evaluate(async (f) => (await window.box.stat(f)).mtimeMs, SCRIPTED_FORM_PATH),
+            (m) => m !== mtimeBefore,
+            'file.save writes edited scripted form PDF',
+            15000,
+            100,
+          );
+          const st2 = JSON.parse((await runCtl(p, ['--pid', String(w.pid), 'ui.state'])).stdout).result;
+          assert.equal(st2.dialog, null, JSON.stringify(st2));
+          assert.equal(st2.documents[0]?.dirty, false, JSON.stringify(st2));
+
+          // Verify saved bytes with independent ISO 32000 parser + pdfcraft-cli: static edit persists, JS calc skipped.
+          const savedBytes = new Uint8Array(await p.evaluate(async (f) => Array.from(await window.box.readFile(f)), SCRIPTED_FORM_PATH));
+          const parsedFields = parsePdfFormFields(savedBytes);
+          assert.equal(parsedFields.get('qty'), '7', JSON.stringify([...parsedFields]));
+          assert.equal(parsedFields.get('price'), '15', JSON.stringify([...parsedFields]));
+          assert.equal(parsedFields.get('total'), '30', `JS calculation must stay disabled: ${JSON.stringify([...parsedFields])}`);
+          assert.equal(parsedFields.get('note'), 'draft', JSON.stringify([...parsedFields]));
+
+          const info = await runCli(p, ['info', SCRIPTED_FORM_PATH]);
+          assert.equal(info.exitCode, 0, JSON.stringify(info));
+          const parsedInfo = JSON.parse(info.stdout);
+          assert.equal(parsedInfo.acroform_fields, 4, info.stdout);
+          assert.equal(parsedInfo.javascript, true, info.stdout);
+          assert.deepEqual(parsedInfo.repairs, [], info.stdout);
+          assert.deepEqual(parsedInfo.warnings, [], info.stdout);
+
+          assert.equal((await runCtl(p, ['--pid', String(w.pid), 'ui.quit'])).exitCode, 0);
+          await launchedPdfCraftGone(p);
+        }));
+
       await step("PdfCraft's Open, Save and Save As use the desktop chooser (portal) and fall back to its own chooser without a bus", async () => {
         const context = await browser.newContext({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 1, locale: 'zh-CN' });
         try {
