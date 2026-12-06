@@ -108,8 +108,10 @@ WASI 的“权限”（rights）不是内核描述符的一部分：`fd_fdstat_g
    是当前目录或其下的，就改那里（`instead()`）；在当前目录以外的照旧 `ENOENT`，根下的那个不动。改名两头各自这样定，
    先试只换旧名、再只换新名、再两头都换；`link` 只换新名（旧名照第 3 条找）。
 3. 只看的调用（`stat`、`readlink`、只读的打开）：路径在当前目录下存在就是当前目录的，否则从根算起存在就是根的。
-4. 回落到根打开的文件、目录在整个进程里（所有线程）只读：没有改动类的权限（`RIGHTS_CHANGE`，`fd_fdstat_get` 报的也没有），
-   经它再打开的同样没有。Rust 的 `remove_dir_all` 先只读地打开目录再经它删，对根下的目录删不动（`ENOTCAPABLE`）。
+4. 回落到根打开的在整个进程里（所有线程）只读：没有改动类的权限（`RIGHTS_CHANGE`，`fd_fdstat_get` 报的也没有），经它再打开的
+   同样没有。例外是当前目录之内的目录：带 `O_DIRECTORY` 打开的，或从根找到时（`lstat`）就是目录的，看已打开的描述符的真实路径
+   （多 1 次 `readlinkat`），在当前目录或其下就不收。普通文件不看，回落读文件不多调用。Rust 的 `remove_dir_all` 先只读地打开目录
+   再经它删：`/work/sub` 删得掉，当前目录以外的（`/etc` 这类）删不动（`ENOTCAPABLE`）。
 
 | 程序写的（当前目录 `/work`） | 到运行时 | 去向 |
 | --- | --- | --- |
@@ -121,6 +123,8 @@ WASI 的“权限”（rights）不是内核描述符的一部分：`fd_fdstat_g
 | `/work/out.o` 新建、写、截断、改名、删；`chdir("/work")` 后的 `out.o` | `work/out.o` | `/work/out.o`（`/work/work` 不存在，从根算在当前目录里） |
 | `chdir("/work/sub")` 后的 `../y` | `work/sub/../y` | `/work/y` |
 | `/work/../etc/x`、`/work/lnk/x`（`lnk` 指到 `/etc`）新建 | `work/../etc/x`…… | **`ENOENT`**：所在目录 `/etc` 在当前目录以外 |
+| `opendir("/work/sub")` 后经它删 | `work/sub` | 删得掉：回落打开的目录在当前目录之内 |
+| `opendir("/etc")` 后经它删 | `etc` | **`ENOTCAPABLE`**：回落打开的目录在当前目录以外 |
 | `/x`（新建） | `x` | `/work/x`：**新建的绝对路径落在当前目录** |
 | `out.o`（新建） | `out.o` | `/work/out.o` |
 | `/lib/x`，而 `/work/lib/x` 也在 | `lib/x` | `/work/lib/x`：**被当前目录里的同名路径挡住** |
@@ -130,9 +134,10 @@ WASI 的“权限”（rights）不是内核描述符的一部分：`fd_fdstat_g
 `/` 本身指当前目录。程序 `chdir` 到绝对路径（如 `chdir(getenv("PWD"))`）后，libc 交来的是从根算的完整路径（`out.o` 成了 `work/out.o`）：
 在当前目录及其下面读写都找得到（写靠第 2 条），`chdir` 到当前目录以外再写是 `ENOENT`；`chdir` 到相对路径不受影响。
 落点按所在目录的真实路径比（`/proc/self/fd` 读出的），不按字符串前缀；最后一段是符号链接时照常跟随，同当前目录下的相对路径。
-当前目录本身（`work`）、`.`、`..` 结尾的不换。回落到根打开的目录即使在当前目录之内也只读（第 4 条：`opendir("/work/sub")` 后经它删不动）。
+当前目录本身（`work`）、`.`、`..` 结尾的不换。回落到根打开的普通文件即使在当前目录之内也只读（第 4 条，不看）；经符号链接、
+又没带 `O_DIRECTORY` 打开的目录同样只读。
 要按绝对路径改动当前目录以外的文件，从根目录运行（当前目录是 `/` 时没有歧义）。
-只看的调用多 1 次 `fstatat`（相对路径存在时），绝对路径多 2 次；改动的调用照常不多，在当前目录下得 `ENOENT` 后每个路径多 3 次
+只看的调用多 1 次 `fstatat`（相对路径存在时），绝对路径多 2 次，回落打开的目录再多 1 次 `readlinkat`；改动的调用照常不多，在当前目录下得 `ENOENT` 后每个路径多 3 次
 （`openat`、`readlinkat`、`close`）。Go、Zig 这些不经 wasi-libc 的不走这条规则。
 
 **环境**照进程的，只有 `PWD` 特殊：Go（`syscall` 包）不验证就拿它当当前目录，TypeScript 7 的 `tsc.wasm` 没有它就把当前目录当成 `/`。
@@ -189,7 +194,7 @@ thread-spawn(arg) ─► runtime/process.ts ─► K.thread_spawn ─► kernel.
   盖掉程序改过的；wasi-sdk、Rust 编线程程序时数据段是被动的，由第一个实例写一次）；任务数到了上限（`-EAGAIN`，[limits.md](limits.md)）。
 
 **测试**：`wasi-exec.test.ts` 的 `WASI programs with threads` 一组（4 个线程各加 10 万次原子计数、线程号与 `/proc` 和 `thread-spawn` 的返回一致；
-1、2、4 个线程分算同一个和；一个线程开的文件主线程读；一个线程关掉预打开目录、收走权限，主线程照样看到；一个线程回落到根打开的目录，主线程经它也删不了；线程里 `proc_exit`、trap，SIGTERM 结束等着的线程；只导入 `thread-spawn` 的模块；两种拒绝）；
+1、2、4 个线程分算同一个和；一个线程开的文件主线程读；一个线程关掉预打开目录、收走权限，主线程照样看到；一个线程回落到根打开的（当前目录以外的）目录，主线程经它也删不了；线程里 `proc_exit`、trap，SIGTERM 结束等着的线程；只导入 `thread-spawn` 的模块；两种拒绝）；
 `nodejs-wasi.test.ts` 里 Node 的 `pthread.wasm`（wasi-libc 的 `pthread_create`、`pthread_join`，线程里 `sleep(1)`）从 shell 直接运行，与 `node:wasi` 下相同；
 wasi-testsuite 的 wasi-threads 一组 15/15（见下一节）。
 

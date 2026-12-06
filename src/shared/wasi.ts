@@ -162,15 +162,15 @@ export interface WasiTable {
    * The WASI descriptor for one the process just opened, or minus a WASI errno (the caller closes it): by
    * path_open (`wantDir`: only a directory will do), or by sock_accept (no `opened`).
    */
-  add(fd: number, opened?: { path: string; wantDir: boolean; accmode: number; base: bigint; inheriting: bigint; dir: number; fallback: boolean }): number;
+  add(fd: number, opened?: { path: string; wantDir: boolean; accmode: number; base: bigint; inheriting: bigint; dir: number; fallback?: number }): number;
   /** fd_close closed the descriptor `id` was. */
   closed(id: number): void;
   /** fd_renumber: a WASI errno. */
   renumber(from: number, to: number): number;
 }
 
-/** Where a path leads: a directory descriptor and a path for the kernel; `true` when it fell back to the root. */
-export type Place = [dir: number, path: string, fallback?: boolean];
+/** Where a path leads: a directory descriptor and a path for the kernel; when it fell back to the root, the mode (lstat) of what is there. */
+export type Place = [dir: number, path: string, fallback?: number];
 
 /** The program's memory: views of it that refresh() makes anew once it has grown (the runtime's Mem). */
 export interface WasiMemory {
@@ -794,7 +794,7 @@ export function createWasi(host: WasiHost, uvwasi: boolean): Wasi {
     const open = (q: Place): number => n(K.openat, (used = q)[0], q[1], flags | A.O_CLOEXEC, 0o666);
     const fd = changes ? (change(st, [where], open) as number) : open(where);
     if (fd < 0) return werr(fd);
-    const id = st.fds.add(fd, { path: used[1], wantDir, accmode, base, inheriting, dir: dirId, fallback: used[2] === true });
+    const id = st.fds.add(fd, { path: used[1], wantDir, accmode, base, inheriting, dir: dirId, fallback: used[2] });
     if (id < 0) {
       call(K.close, fd);
       return -id;

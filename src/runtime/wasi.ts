@@ -24,7 +24,7 @@
 //         only to look: a call that changes the file system stays in the
 //         current directory (finding nothing there, it may take the path
 //         from the root only into it: instead()), and what is opened from
-//         the root is read-only.
+//         the root is read-only, but for a directory in the current one.
 //  * A path leads where it would lead openat(): an absolute one from the root
 //    whatever the descriptor, ".." out of a directory, symbolic links
 //    anywhere. There is nothing to keep the program inside: the whole box is
@@ -142,14 +142,21 @@ export function createWasiImports(rt: WasiProcess, mem: WasiMemory, argv: string
   const got = call(K.getcwd);
   const cwd = typeof got === 'string' && got.startsWith('/') ? got : '/';
 
-  const exists = (dir: number, path: string): boolean => typeof call(K.fstatat, dir, path, A.AT_SYMLINK_NOFOLLOW) !== 'number';
+  const lstat = (dir: number, path: string): KStat | number => call(K.fstatat, dir, path, A.AT_SYMLINK_NOFOLLOW) as KStat | number;
   /**
    * Where a path wasi-libc gives leads, for a call that only looks: into the current directory if it is there, else
-   * from the root if it is there. What it opens from the root may change nothing (add()).
+   * from the root if it is there. What it opens from the root may change nothing but a directory in the current
+   * directory (add()).
    */
   const either = (path: string): Place => {
-    if (path === '.' || path.startsWith('./') || path === '..' || path.startsWith('../') || exists(LIBC, path)) return [LIBC, path];
-    return exists(A.AT_FDCWD, `/${path}`) ? [A.AT_FDCWD, `/${path}`, true] : [LIBC, path];
+    if (path === '.' || path.startsWith('./') || path === '..' || path.startsWith('../') || typeof lstat(LIBC, path) !== 'number') return [LIBC, path];
+    const s = lstat(A.AT_FDCWD, `/${path}`);
+    return typeof s === 'number' ? [LIBC, path] : [A.AT_FDCWD, `/${path}`, s.mode];
+  };
+  /** Where descriptor `fd` is (as the kernel has it) from the current directory, ending in "/" ("" for itself); null outside it. */
+  const within = (fd: number): string | null => {
+    const real = call(K.readlinkat, A.AT_FDCWD, `/proc/self/fd/${fd}`);
+    return typeof real === 'string' && `${real}/`.startsWith(`${cwd}/`) ? `${real}/`.slice(cwd.length + 1) : null;
   };
 
   const fdstat = (id: number): WasiFdstat | number => {
@@ -187,14 +194,17 @@ export function createWasiImports(rt: WasiProcess, mem: WasiMemory, argv: string
       if (cut < 0 || name === '.' || name === '..') return null;
       const at = n(K.openat, A.AT_FDCWD, `/${path.slice(0, cut)}`, A.O_PATH | A.O_DIRECTORY | A.O_CLOEXEC, 0);
       if (at < 0) return null;
-      const real = call(K.readlinkat, A.AT_FDCWD, `/proc/self/fd/${at}`);
+      const into = within(at);
       call(K.close, at);
-      return typeof real === 'string' && `${real}/`.startsWith(`${cwd}/`) ? [LIBC, `${real}/${path.slice(cut + 1)}`.slice(cwd.length + 1)] : null;
+      return into === null ? null : [LIBC, into + path.slice(cut + 1)];
     },
     // What is opened from a directory has none of the rights the directory may not hand on; what fell back to the
-    // root, none to change anything (nor what is opened from it).
+    // root, none to change anything (nor what is opened from it), unless it is a directory in the current directory.
+    // Only a directory is looked at: a file, read from the root as headers are, costs no call more.
     add: (fd, opened) => {
-      const off = (opened ? taken(opened.dir)[1] : 0) | (opened?.fallback ? RIGHTS_CHANGE : 0);
+      const mode = opened?.fallback;
+      const locked = mode !== undefined && !((opened!.wantDir || (mode & A.S_IFMT) === A.S_IFDIR) && within(fd) !== null);
+      const off = (opened ? taken(opened.dir)[1] : 0) | (locked ? RIGHTS_CHANGE : 0);
       return take(fd, off, off) ? fd : -W.MFILE;
     },
     closed: (id) => {

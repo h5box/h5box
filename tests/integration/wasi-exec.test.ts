@@ -663,7 +663,7 @@ describe('WASI programs run by the kernel', () => {
           num(open(h, 5, 'proj/../outside/esc', 1, R.FD_WRITE)),
           num(`(call $path_unlink_file (i32.const 5) ${h.s('proj/../outside/x')})`),
           num(open(h, 5, 'proj/out-link/z', 1, R.FD_WRITE)),
-          // A directory opened by its path from the root is one to read, here too.
+          // A directory opened by its path from the root, in the current directory: one to change too.
           num(open(h, 5, 'proj/sub', 2, RUST_DIR)),
           num(`(call $path_unlink_file (i32.load (i32.const 16)) ${h.s('x')})`),
         ].join('\n'),
@@ -673,14 +673,96 @@ describe('WASI programs run by the kernel', () => {
     const [NOENT, NOTCAPABLE] = [W.NOENT, W.NOTCAPABLE];
     assert.deepEqual(
       [r.code, r.stdout.trim().split('\n').map(Number)],
-      [0, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NOENT, NOENT, NOENT, NOENT, NOENT, 0, NOTCAPABLE]],
+      [0, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NOENT, NOENT, NOENT, NOENT, NOENT, 0, 0]],
       r.stderr,
     );
     const left = await sh(
-      'cat /proj/made.o /proj/newdir/hl /proj/newdir/ln; echo; ls /proj/sub/x /proj/y; ' +
-        'ls /proj/out.o /proj/tmp.o /proj/gone /proj/proj /outside/new /outside/esc /outside/z 2>&1 | wc -l; cat /outside/x',
+      'cat /proj/made.o /proj/newdir/hl /proj/newdir/ln; echo; ls /proj/y; ' +
+        'ls /proj/sub/x /proj/out.o /proj/tmp.o /proj/gone /proj/proj /outside/new /outside/esc /outside/z 2>&1 | wc -l; cat /outside/x',
     );
-    assert.match(left.stdout, /^mademademade\n\/proj\/sub\/x\n\/proj\/y\n\s*7\nkeep$/);
+    assert.match(left.stdout, /^mademademade\n\/proj\/y\n\s*8\nkeep$/);
+  });
+
+  it('changes through a directory it opened from the root when that is in the current directory, not otherwise', async () => {
+    // The current directory is /work. /work/away leads to /rootdir, outside it.
+    t.kernel.mkdirp('/work/rmtree/deep');
+    t.kernel.writeFile('/work/rmtree/a', 'a');
+    t.kernel.writeFile('/work/rmtree/deep/b', 'b');
+    t.kernel.mkdirp('/work/plain');
+    t.kernel.writeFile('/work/plain/c', 'c');
+    t.kernel.mkdirp('/rootdir');
+    t.kernel.writeFile('/rootdir/d', 'keep');
+    t.kernel.symlink('/rootdir', '/work/away');
+    const num = (call: string): string => `(call $num ${call})`;
+    const fd = (at: number): string => `(i32.load (i32.const ${at}))`;
+    install(
+      'rmtree.wasm',
+      wasi((h) =>
+        [
+          // remove_dir_all("/work/rmtree") as Rust's std does it: the directory opened to read (not following a link),
+          // what is in it removed through it, a directory in it likewise, then the directory itself.
+          num(open(h, 5, 'work/rmtree', 2, RUST_DIR, 0)),
+          `(i32.store (i32.const 40) ${fd(16)})`,
+          num(`(call $path_unlink_file ${fd(40)} ${h.s('a')})`),
+          num(`(call $path_open ${fd(40)} (i32.const 0) ${h.s('deep')} (i32.const 2) (i64.const ${RUST_DIR}) (i64.const ${RUST_DIR}) (i32.const 0) (i32.const 16))`),
+          num(`(call $path_unlink_file ${fd(16)} ${h.s('b')})`),
+          num(`(call $path_remove_directory ${fd(40)} ${h.s('deep')})`),
+          num(`(call $path_remove_directory (i32.const 5) ${h.s('work/rmtree')})`),
+          // Opened without O_DIRECTORY, a directory all the same.
+          num(open(h, 5, 'work/plain', 0, RUST_DIR)),
+          num(`(call $path_unlink_file ${fd(16)} ${h.s('c')})`),
+          // Outside the current directory: under the root, and by a link in it.
+          num(open(h, 5, 'rootdir', 2, RUST_DIR)),
+          num(`(call $path_unlink_file ${fd(16)} ${h.s('d')})`),
+          num(open(h, 5, 'work/away', 2, RUST_DIR)),
+          num(`(call $path_unlink_file ${fd(16)} ${h.s('d')})`),
+          // A file is not looked at: in the current directory or not, what is opened from the root changes nothing.
+          num(open(h, 5, 'work/note.txt', 0, R.FD_READ | R.FD_FILESTAT_SET_TIMES)),
+          num(`(call $fd_filestat_set_times ${fd(16)} (i64.const 0) (i64.const 0) (i32.const 2))`),
+        ].join('\n'),
+      ),
+    );
+    const r = await t.exec(['/bin/rmtree.wasm'], { cwd: '/work' });
+    const NOTCAPABLE = W.NOTCAPABLE;
+    assert.deepEqual(
+      [r.code, r.stdout.trim().split('\n').map(Number)],
+      [0, [0, 0, 0, 0, 0, 0, 0, 0, 0, NOTCAPABLE, 0, NOTCAPABLE, 0, NOTCAPABLE]],
+      r.stderr,
+    );
+    const left = await sh('ls /work/plain; cat /rootdir/d; echo; ls /work/rmtree /work/plain/c 2>&1 | wc -l');
+    assert.match(left.stdout, /^keep\n\s*2\n$/);
+  });
+
+  it('opens a file from the root with no call more, and a directory with one', async () => {
+    // The kernel's counts of each call: a program that opens and closes 10 times, less one that does not.
+    const s = boot({ kernel: { stats: true } });
+    try {
+      s.kernel.mkdirp('/w/sub');
+      s.kernel.writeFile('/w/f.txt', 'f');
+      s.kernel.mkdirp('/etc2');
+      s.kernel.writeFile('/etc2/hosts', 'h');
+      const counts = async (body: (h: Helpers) => string): Promise<Record<string, number>> => {
+        s.kernel.writeFile('/bin/opens.wasm', wasi(body), 0o755);
+        s.kernel.stats!.reset();
+        const r = await s.exec(['/bin/opens.wasm'], { cwd: '/w' });
+        assert.equal(r.code, 0, r.stderr);
+        return Object.fromEntries(Object.entries(s.kernel.stats!.snapshot().calls).map(([name, c]) => [name, c.n]));
+      };
+      const opens = (path: string, oflags: number, rights: number) => (h: Helpers) =>
+        `(call $ok ${open(h, 5, path, oflags, rights)}) (call $ok (call $fd_close (i32.load (i32.const 16))))`.repeat(10);
+      const none = await counts(() => '');
+      const more = (got: Record<string, number>): Record<string, number> =>
+        Object.fromEntries(Object.entries(got).map(([name, n]) => [name, n - (none[name] ?? 0)]).filter(([, n]) => n !== 0));
+      // Each: fstatat in the current directory and from the root, openat, close.
+      const file = { fstatat: 20, openat: 10, close: 10 };
+      assert.deepEqual(more(await counts(opens('w/f.txt', 0, R.FD_READ))), file);
+      assert.deepEqual(more(await counts(opens('etc2/hosts', 0, R.FD_READ))), file);
+      // A directory: where it is, once (readlinkat).
+      assert.deepEqual(more(await counts(opens('w/sub', 2, RUST_DIR))), { ...file, readlinkat: 10 });
+      assert.deepEqual(more(await counts(opens('etc2', 2, RUST_DIR))), { ...file, readlinkat: 10 });
+    } finally {
+      s.stop();
+    }
   });
 
   it('takes each path wasi-libc gives as from the current directory first, also the two of a rename', async () => {
