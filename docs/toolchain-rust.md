@@ -719,6 +719,15 @@ node tools/toolchain/desktop.mjs demo/apps
 | Chromium 153.0.8010.12 | 418（408–439） | 0 / 0 ms | 240 / 440 | 44.18 / 36.00 / 55.19 | 2 / 5 |
 | Firefox 155.0 | 315（299–352） | 0 / 0 ms | 238 / 412 | 46.16 / 38.00 / 58.03 | 2 / 6 |
 
+同一量法的新旧对照（12-06，工作站，脚本与上表相同；A＝`apps-sc3e2-deck.tgz` 加当时主干的页面代码，B＝本包加本分支的页面代码，A′＝`apps-sc3e2-deck.tgz` 加本分支的页面代码，次序 A、B、A′、A′、B、A，两个浏览器各跑一遍，每格 3 次取中位，下表是两轮中位的范围，ms）。热打开是在开着的进程里经 `ctl` 的 `file.open` 再开同一份文稿，量到换帧停住 400 ms 为止，再减去这 400 ms。
+
+| 浏览器 | 启动到首帧 A / A′ / B | 20 页冷打开 A / A′ / B | 20 页热打开 A / A′ / B |
+| --- | ---: | ---: | ---: |
+| Chromium 153 | 485–495 / 449 / 439–448 | 594–650 / 597–641 / 458–504 | 242–364 / 252–372 / 243–250 |
+| Firefox 155 | 334–341 / 351–362 / 322–327 | 591–602 / 537–605 / 366–457 | 242–253 / 241–248 / 244–252 |
+
+热打开三者一样：每轮 3 次里第一次都在 362–388 ms，其后多在 233–253 ms（Chromium 另有两次 372、388 ms），中位落在哪一边看第三次，所以 Chromium 的范围宽。冷打开 B 快两到三成，A′ 与 A 相同，快的来自程序本身，不是页面代码。此前 [status.md](status.md) 里“演示”一行的热开 157 / 158 ms 是另一份文稿、另一套脚本量的，与这两张表不能比。
+
 盒内中文桌面实机截图：[deckcraft-box-desktop-zh.png](deckcraft-box-desktop-zh.png)、[deckcraft-box-design-zh.png](deckcraft-box-design-zh.png)、[deckcraft-box-chooser-zh.png](deckcraft-box-chooser-zh.png)。程序包、许可说明与回归记录见 [第三方清单](third-party-programs.md)。
 
 ### PdfCraft

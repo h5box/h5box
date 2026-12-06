@@ -1037,7 +1037,7 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 
 ### 候选包 `apps-sc3e4-deck.tgz`：演示性能优化、放映修复与 GLES 背压（未随版本发出）
 
-工作站 `w10/apps-sc3e4-deck.tgz`（177,018,325 字节，sha256 `da2b8544caea79b2bdf2634f8f5403065a4d0fa2e57498c448ae160482ede0f0`，145 个文件，`.files.txt` 与 `.sha256` 在旁边；本分支合入后作为工作站回归与预览站默认程序包，取代 `apps-sc3e2-deck.tgz`）= `w10/apps-sc3e2-deck.tgz`（177,477,306 字节，145 个文件）仅替换下表 1 个文件，其余 144 个文件逐字节相同，整包减少 458,981 字节（−0.26%）。打法同上：先解开 `w10/apps-sc3e2-deck.tgz` 并以 `LC_ALL=C tar --sort=name --mtime=@0 -cf - . | gzip -n -6` 逐字节复现底包（sha256 `c06f23d47b11a76368acf3a621ba070065b921aa2459d835aeba11599eef1fe3`），再仅替换 `deckcraft.wasm`（权限 `644`）连打两次 `cmp` 逐字节一致。
+工作站 `w10/apps-sc3e4-deck.tgz`（177,018,325 字节，sha256 `da2b8544caea79b2bdf2634f8f5403065a4d0fa2e57498c448ae160482ede0f0`，145 个文件，`.files.txt` 与 `.sha256` 在旁边；没有单独作默认包，合入时与“PDF”合成 `apps-sc3g-deck-pdf.tgz`，见下一节）= `w10/apps-sc3e2-deck.tgz`（177,477,306 字节，145 个文件）仅替换下表 1 个文件，其余 144 个文件逐字节相同，整包减少 458,981 字节（−0.26%）。打法同上：先解开 `w10/apps-sc3e2-deck.tgz` 并以 `LC_ALL=C tar --sort=name --mtime=@0 -cf - . | gzip -n -6` 逐字节复现底包（sha256 `c06f23d47b11a76368acf3a621ba070065b921aa2459d835aeba11599eef1fe3`），再仅替换 `deckcraft.wasm`（权限 `644`）连打两次 `cmp` 逐字节一致。
 
 | 换下的文件 | 字节（之前 → 之后） | `gzip -n -9`（之前 → 之后） | `brotli -q 11`（之前 → 之后） | sha256（之前 → 之后） |
 | --- | ---: | ---: | ---: | --- |
@@ -1046,6 +1046,11 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
 - **补丁与编法**：同一上游钉定提交（slidecraft `078493b2`），在 `h5box-toolchain-rust:sc3`（16 核，0–15 号核，经 `with-lock.mjs` 排队）上重编，共应用 **7 份工作区补丁**（在 `sc3e2` 的 6 份之上新增 `deckcraft-perf.patch`）、**10 份 vendor 补丁**（`CRAFT_VENDOR_PATCHES` 9 份，新增 `deckcraft-craft-host-pool.patch`，另加 `patch-craft-platform.sh` 应用的 `winit-0.30-no-kwin-blur-0dfcec0e.patch`）与 1 份简中翻译补丁（`deckcraft-i18n-zh-hans.patch`）；均以 `patch --fuzz=0` 验证干净应用。启用 `-C target-feature=+simd128`（需 Chrome 91、Firefox 89、Safari 16.4）、`CRAFT_SKIP_BROWSER_CFG` 关闭 `vello_cpu/multithreading`、`vello_cpu`/`vello_common`/`fearless_simd` `opt-level=3`，并链接修复后的 `tools/toolchain/gles/{ring.c,egl.c}` 换帧背压。全量构建 414 秒；普通目标依赖降至 **454** 个 crate（剥离 `rayon`/`rayon-core`，静态链接的 GPL / LGPL / AGPL 单一许可 crate 仍为 0 个）；`prepare-wasm.mjs`（不加 `-O`）耗时 13.86 秒、峰值 RSS 1,032,924 KB（56,456,967 → 40,670,936 字节，插信号检查 55,132 处循环，**未触发 Asyncify**），171 个导入（169 `wali.*` + 2 `h5box.signal_*`），**0 个 `wali.SYS_fork`**；`check-upstream-icons.py` 核对 18 个上游图标 0 命中并在偏移 `0x200b2a9` 检出 `deckcraft-256.png`（5,250 字节）。
 - **工作站回归**（`regress.sh`，`H5BOX_APPS=../w10/apps-sc3e4-deck.tgz`，基于 `c2aa3cf7` 与 `--since win/main` 计划：`typecheck`、`unit` 6 文件、`integration` 2 文件含 `gles-ring.test.ts`、`e2e:chromium` 46 步文件、`e2e:firefox` 46 步文件、`e2e-noapps:chromium`；结果 `w11-regress/results/w80-deck-perf2-1206-221237/`）：`typecheck` 1/0、`unit` 122/0、`integration` 6/0、`e2e:firefox` 242/0/92、`e2e-noapps:chromium` 3/0/27 全过；`e2e:chromium` 300/1/35，仅败已知的 `99-display-pywebview.mjs`（`cross-site frame mode`，见 [testing.md](testing.md)）；WebKit 26.6 仅记录跑 `99-display-deckcraft.mjs`（4/0/33 通过）。
 - **发版时**：`components.tsv` 里 `deckcraft` 一行的提交指向合入本分支后的提交；既有其他 GL 程序（WordCraft、GridCraft、PdfCraft 等）待后续重编以带上 GLES 换帧背压修复。
+
+### 候选包 `apps-sc3g-deck-pdf.tgz`：“演示”返工与“PDF”合成一个包（未随版本发出）
+
+工作站 `w10/apps-sc3g-deck-pdf.tgz`（199,942,235 字节，sha256 `c413a09d5abef8a274b9ee50c09231003304b0d16f6da74bb9bcc81d4071e8e2`，148 个文件，`.files.txt` 与 `.sha256` 在旁边；“演示”返工合入后作为工作站回归与预览站默认程序包，取代 `apps-sc3f2-pdf.tgz`）= `w10/apps-sc3f2-pdf.tgz`（200,407,214 字节，148 个文件）只把 `deckcraft.wasm` 换成 `apps-sc3e4-deck.tgz` 里的那份（上一节表中“之后”一列：40,670,936 字节，sha256 `361231f3…`），其余 147 个文件逐字节相同，整包减少 464,979 字节（−0.23%）。打法：先核对两个底包的 `.sha256`，解开 `apps-sc3f2-pdf.tgz` 并以 `LC_ALL=C tar --sort=name --mtime=@0 -cf - . | gzip -n -6` 逐字节复现它，换入 `deckcraft.wasm`（保持原权限）后连打两次 `cmp` 逐字节一致；`.files.txt` 与 `apps-sc3f2-pdf` 比只差 `deckcraft.wasm` 一行，与 `apps-sc3e4-deck` 比只差“PDF”的 3 个文件。许可与发版要求照上面两节，不另增减。
+- **工作站回归**：合入门槛 `office-1c3c3ae`（[testing.md](testing.md) 门槛表 `389b60b` 一行）。
 
 ## 出附件：`tools/release/`
 
