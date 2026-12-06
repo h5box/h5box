@@ -23,7 +23,6 @@ import * as A from '../../shared/abi.ts';
 import { E } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
 import {
-  FT,
   LOOKUP_SYMLINK_FOLLOW,
   RIGHTS_ALL,
   RIGHTS_DIRECTORY_BASE,
@@ -37,6 +36,7 @@ import {
   type WasiTable,
 } from '../../shared/wasi.ts';
 import * as W from '../../shared/wasi-types/errno.ts';
+import * as FT from '../../shared/wasi-types/filetype.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import type { Sys } from '../sys.ts';
 import { utf8Decode, utf8Encode } from './buffer.ts';

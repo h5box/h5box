@@ -19,8 +19,15 @@ import { CLOCK_RES_NS, ClockReadings } from './clock.ts';
 import type { KValue } from './codec.ts';
 import { E } from './errno.ts';
 import { K, type KDirent, type KStat } from './kcalls.ts';
+import * as CLOCK from './wasi-types/clockid.ts';
 import * as W from './wasi-types/errno.ts';
+import * as EVENTTYPE from './wasi-types/eventtype.ts';
+import * as FDFLAG from './wasi-types/fdflags.ts';
+import * as FT from './wasi-types/filetype.ts';
+import * as FST from './wasi-types/fstflags.ts';
+import * as O from './wasi-types/oflags.ts';
 import * as R from './wasi-types/rights.ts';
+import * as SIZE from './wasi-types/sizes.ts';
 
 // --- WASI constants (wasi_types.h) ---------------------------------------------------------------
 
@@ -37,8 +44,6 @@ const FROM_LINUX: Record<number, number> = {
 };
 /** A kernel result's errno (negative) as a WASI errno. */
 export const werr = (r: number): number => FROM_LINUX[-r] ?? W.NOSYS;
-
-export const FT = { UNKNOWN: 0, BLOCK_DEVICE: 1, CHARACTER_DEVICE: 2, DIRECTORY: 3, REGULAR_FILE: 4, SOCKET_DGRAM: 5, SOCKET_STREAM: 6, SYMBOLIC_LINK: 7 };
 
 // wasi_rights.h
 export const RIGHTS_ALL = (1 << 30) - 1;
@@ -61,16 +66,10 @@ export const RIGHTS_CHANGE =
   R.PATH_CREATE_FILE | R.PATH_LINK_TARGET | R.PATH_RENAME_SOURCE | R.PATH_RENAME_TARGET | R.PATH_FILESTAT_SET_SIZE |
   R.PATH_FILESTAT_SET_TIMES | R.PATH_SYMLINK | R.PATH_REMOVE_DIRECTORY | R.PATH_UNLINK_FILE;
 
-const O = { CREAT: 1, DIRECTORY: 2, EXCL: 4, TRUNC: 8 };
-const FDFLAG = { APPEND: 1, DSYNC: 2, NONBLOCK: 4, RSYNC: 8, SYNC: 16 };
-const FST = { ATIM: 1, ATIM_NOW: 2, MTIM: 4, MTIM_NOW: 8 };
 const RECV_PEEK = 1;
 export const LOOKUP_SYMLINK_FOLLOW = 1;
-const EVENTTYPE = { CLOCK: 0, FD_READ: 1, FD_WRITE: 2 };
 const SUBSCRIPTION_CLOCK_ABSTIME = 1;
 const EVENT_FD_READWRITE_HANGUP = 1;
-const CLOCK = { REALTIME: 0, MONOTONIC: 1, PROCESS_CPUTIME_ID: 2, THREAD_CPUTIME_ID: 3 };
-const SIZE = { iovec: 8, dirent: 24, fdstat: 24, filestat: 64, prestat: 8, event: 32, subscription: 48 };
 const NS_PER_MS = 1_000_000;
 const NS_PER_S = 1_000_000_000n;
 
