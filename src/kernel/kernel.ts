@@ -564,7 +564,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   }
 
   /** A session leader without a controlling terminal acquires the first tty it opens. */
-  private maybeAcquireCtty(proc: Process, tty: Tty): void {
+  maybeAcquireCtty(proc: Process, tty: Tty): void {
     if (proc.sid === proc.pid && !proc.ctty && tty.session === 0) {
       proc.ctty = tty;
       tty.session = proc.sid;

@@ -495,6 +495,29 @@ describe('serial ports: the line\'s settings', () => {
       r.stop();
     }
   });
+
+  it('gives the line discipline its settings before the port is opened anew: what comes at once is not echoed', async () => {
+    const r = rig();
+    try {
+      const port = r.fake.grant({ ...CH340, loopback: false });
+      await r.ports();
+      const f = await r.open();
+      // A device that says something as soon as the port is opened (at the new speed).
+      const open = port.open.bind(port);
+      port.open = async (options) => {
+        await open(options);
+        void port.receive(text('hi\n'));
+      };
+      await raw(f, (t) => speed(t, B115200));
+      assert.equal(port.opened.at(-1)!.baudRate, 115200);
+      assert.equal(str(await readN(f, 3)), 'hi\n');
+      await sleep(50);
+      assert.equal(port.written, 0, 'raw already: nothing echoed');
+      f.unref();
+    } finally {
+      r.stop();
+    }
+  });
 });
 
 describe('serial ports: modem lines and break', () => {
@@ -591,6 +614,52 @@ describe('serial ports: modem lines and break', () => {
       await num(f, A.TCSBRK, 1);
       assert.equal(breaks().length, n);
       f.unref();
+    } finally {
+      r.stop();
+    }
+  });
+
+  it('fails tcsendbreak() with EIO when the port is unplugged during the break', async () => {
+    const r = rig();
+    try {
+      const port = r.fake.grant({ ...CH340, loopback: false });
+      await r.ports();
+      const f = await r.open();
+      const sending = fails(() => num(f, A.TCSBRKP, 10), E.IO, 'a break of a second');
+      await sleep(100);
+      port.unplug();
+      await within(sending, 'tcsendbreak()', 500);
+      f.unref();
+    } finally {
+      r.stop();
+    }
+  });
+
+  it('opens a line at B0 with DTR and RTS as they were left, whatever opening the port did to them', async () => {
+    const r = rig();
+    try {
+      const port = r.fake.grant(CH340);
+      await r.ports();
+      const f = await r.open();
+      const t = await getattr(f);
+      speed(t, 0);
+      await setattr(f, t);
+      f.unref();
+      await until(() => !port.isOpen, 'the port to close');
+      // The settings stay: the next open is at B0, where Linux does not raise them (HUPCL dropped them).
+      const g = await r.open();
+      assert.deepEqual([port.signals.dataTerminalReady, port.signals.requestToSend], [false, false]);
+      assert.equal((await num(g, A.TIOCMGET)) & (A.TIOCM_DTR | A.TIOCM_RTS), 0);
+      // Without HUPCL they stay as a program left them (the host closes its port in between).
+      t.cflag &= ~A.HUPCL;
+      await setattr(g, t);
+      await num(g, A.TIOCMBIS, A.TIOCM_DTR);
+      g.unref();
+      await until(() => !port.isOpen, 'the port to close');
+      const h = await r.open();
+      assert.deepEqual([port.signals.dataTerminalReady, port.signals.requestToSend], [true, false]);
+      assert.equal((await num(h, A.TIOCMGET)) & (A.TIOCM_DTR | A.TIOCM_RTS), A.TIOCM_DTR);
+      h.unref();
     } finally {
       r.stop();
     }
@@ -942,6 +1011,109 @@ describe('serial ports: reading and writing', () => {
       await until(() => sent.length === 13, '0x91 to start it', 2000);
       assert.equal(str(Uint8Array.from(sent)), 'hellowaitheld');
       f.unref();
+    } finally {
+      r.stop();
+    }
+  });
+
+  it('opens again at once while the last close waits for what was written to go out', async () => {
+    const r = rig();
+    try {
+      const port = r.fake.grant({ ...CH340, loopback: false });
+      await r.ports();
+      const f = await r.open();
+      await raw(f);
+      port.held = true;
+      await f.write(null, new Uint8Array(5000).fill(0x61));
+      f.unref();
+      await sleep(50);
+      // The last close waits up to 30 s for what was written; an open ends that wait, and the line stays as it is.
+      const g = await within(r.open(), 'an open while the last close waits', 2000);
+      assert.equal(port.closes, 0);
+      port.release();
+      await within(num(g, A.TCSBRK, 1), 'tcdrain()');
+      assert.equal(port.written, 5000);
+      g.unref();
+    } finally {
+      r.stop();
+    }
+  });
+
+  it('does not hold the line when what the port has does not go out: busy until it does, then as it was', async () => {
+    const r = rig();
+    try {
+      const port = r.fake.grant({ ...CH340, loopback: false });
+      await r.ports();
+      const f = await r.open();
+      const t = await raw(f);
+      // A device that takes nothing: the port took what was written, and a close of its writer waits for it.
+      port.stall = true;
+      await f.write(null, text('stuck'));
+      await until(async () => (await num(f, A.TIOCOUTQ)) === 0, 'the port to take it');
+      // A change of speed closes the port: that waits a second, then the line is left as it was, busy.
+      speed(t, B115200);
+      await within(setattr(f, t), 'tcsetattr()', 4000);
+      assert.equal((await getattr(f)).cflag & A.CBAUD, A.B9600, 'the line as it was');
+      assert.match(r.dmesg(), /ttyUSB0: .* busy until/);
+      await within(fails(() => r.open(), E.BUSY, 'another open'), 'another open', 1000);
+      await within(num(f, A.TIOCMGET), 'TIOCMGET', 1000);
+      // It went out: the port is closed, and opened again for the file still open, which goes on.
+      port.release();
+      await until(() => port.written === 5 && port.isOpen && port.opened.length === 2, 'the port opened again');
+      assert.equal(port.opened[1].baudRate, 9600);
+      await f.write(null, text('!'));
+      await until(() => port.written === 6, 'a write after');
+      f.unref();
+    } finally {
+      r.stop();
+    }
+  });
+
+  it('gives up what hardware flow control holds (CTS down) as the line closes or changes: stty crtscts, echo, stty -crtscts', async () => {
+    const r = rig();
+    try {
+      const port = r.fake.grant({ ...CH340, loopback: false });
+      // Nothing on CTS: with crtscts nothing goes out.
+      port.cts = false;
+      await r.ports();
+      const f = await r.open();
+      const t = await raw(f, (t) => (t.cflag |= A.CRTSCTS));
+      await f.write(null, text('hi'));
+      await until(async () => (await num(f, A.TIOCOUTQ)) === 0, 'the port to take it');
+      f.unref();
+      await sleep(50);
+      const g = await within(r.open(), 'an open after the last close', 2000);
+      t.cflag &= ~A.CRTSCTS;
+      await within(setattr(g, t), 'stty -crtscts', 3000);
+      assert.equal(port.opened.at(-1)!.flowControl, 'none');
+      assert.equal(port.written, 0, 'what CTS held was given up');
+      await g.write(null, text('ok'));
+      await until(() => port.written === 2, 'a write without crtscts', 2000);
+      g.unref();
+      await until(() => !port.isOpen, 'the host\'s port to close');
+    } finally {
+      r.stop();
+    }
+  });
+
+  it('keeps DTR up until what was written went out, as Linux closes a line (HUPCL after the wait)', async () => {
+    const r = rig();
+    try {
+      const port = r.fake.grant({ ...CH340, loopback: false });
+      await r.ports();
+      const f = await r.open();
+      await raw(f);
+      port.stall = true;
+      const dtr: boolean[] = [];
+      port.onData = () => void dtr.push(port.signals.dataTerminalReady);
+      await f.write(null, text('cmd'));
+      await until(async () => (await num(f, A.TIOCOUTQ)) === 0, 'the port to take it');
+      f.unref();
+      await sleep(50);
+      port.release();
+      await until(() => !port.isOpen, 'the host\'s port to close');
+      assert.deepEqual(dtr, [true], 'DTR was up as it went out (an Arduino is not reset before it has it)');
+      assert.equal(port.signalLog.at(-1)!.dataTerminalReady, false, 'and goes down after');
     } finally {
       r.stop();
     }
@@ -1560,6 +1732,41 @@ os.close(fd)
       // A line queues 4 KiB, as a Linux USB serial driver does.
       assert.equal(r.stdout, 'read EAGAIN\nwrite EAGAIN 4096\nselect ([], [])\nexclusive EBUSY\ndialout opens it\nothers EACCES\n');
       port.release();
+    } finally {
+      tk.stop();
+    }
+  });
+
+  it('a signal ends an open that waits for the port, as Ctrl-C does', async () => {
+    const { tk, port, sh } = await boxed({ ...CH340, loopback: false });
+    try {
+      // What was written stays in the port: the last close waits for it, an open after waits for that.
+      port.stall = true;
+      const r = await sh(
+        py(`
+import os, signal, time
+fd = os.open('/dev/ttyUSB0', os.O_RDWR | os.O_NOCTTY)
+os.write(fd, b'stuck')
+os.close(fd)
+time.sleep(0.2)
+class Alarm(Exception):
+    pass
+def ring(*_):
+    raise Alarm()
+signal.signal(signal.SIGALRM, ring)
+signal.setitimer(signal.ITIMER_REAL, 0.5)
+t0 = time.time()
+try:
+    os.open('/dev/ttyUSB0', os.O_RDWR | os.O_NOCTTY)
+    print('opened')
+except Alarm:
+    print('interrupted', 0.3 < time.time() - t0 < 3)
+`),
+        15000,
+      );
+      assert.equal(r.stdout, 'interrupted True\n', r.stderr);
+      port.release();
+      await until(() => port.written === 5 && !port.isOpen, 'what was in the port to go out, and the port to close');
     } finally {
       tk.stop();
     }

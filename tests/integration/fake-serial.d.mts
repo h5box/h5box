@@ -13,6 +13,10 @@ export interface FakePort extends HostPort {
   plugged: boolean;
   /** open() fails as a port another program has. */
   busy: boolean;
+  /** What the port takes stays in it until release(); a close of its writable waits for it to go out. */
+  stall: boolean;
+  /** CTS as the device holds it; null: wired to RTS. False with hardware flow control stalls the port. */
+  cts: boolean | null;
   /** Writes wait until release(): as a device that holds its CTS down. */
   held: boolean;
   isOpen: boolean;
@@ -32,6 +36,7 @@ export interface FakePort extends HostPort {
   lineError(name: string): void;
   /** Its read fails as a lost device's, and it has no readable until opened again; the host still lists it. */
   lose(): void;
+  /** Lets held writes go on, and what the port took and kept go out. */
   release(): void;
   unplug(): void;
   replug(): void;

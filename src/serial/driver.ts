@@ -63,6 +63,16 @@ export interface SerialDriver {
 }
 
 const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** Whether `p` settles within `ms`. */
+const settles = (p: Promise<unknown>, ms: number): Promise<boolean> =>
+  new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    const done = (): void => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    p.then(done, done);
+  });
 const reason = (err: unknown): string => (err instanceof Error ? `${err.name}: ${err.message}` : String(err));
 const hex4 = (n: number): string => n.toString(16).padStart(4, '0');
 
@@ -135,6 +145,10 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
     private turn: Promise<unknown> = Promise.resolve();
     /** open() calls on their way: the port is not closed under them. */
     private starting = 0;
+    /** What the port took does not go out (a close of its writer did not end in time): opens fail with EBUSY until it does. */
+    private busy = false;
+    /** Something was handed to the port since it was opened: hardware flow control may hold it yet. */
+    private sent = false;
     private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     private writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
     private receiving: Promise<void> | null = null;
@@ -221,18 +235,14 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
     async open(flags: number, task: Task | null): Promise<File> {
       if (this.exclusive && task && task.proc.cred.euid !== 0) throw new KError(E.BUSY);
       this.starting++;
+      // A last close waiting for what was written to go out stops waiting: the line stays as it is.
+      this.tty.writeWait.wake();
       try {
-        await this.run(() => this.raise());
+        await this.waitFor(task, this.run(() => this.raise()));
         // Unplugged while it was opened.
         if (this.gone) throw new KError(E.NODEV);
         const file = new LineFile(this.tty, flags);
-        // A session leader without a controlling terminal takes the first terminal it opens, as on Linux (O_NOCTTY: not).
-        const proc = task?.proc;
-        if (proc && !(flags & A.O_NOCTTY) && proc.sid === proc.pid && !proc.ctty && this.tty.session === 0) {
-          proc.ctty = this.tty;
-          this.tty.session = proc.sid;
-          this.tty.fgPgid = proc.pgid;
-        }
+        if (task && !(flags & A.O_NOCTTY)) k.maybeAcquireCtty(task.proc, this.tty);
         if (this.tty.openFiles === 1) changed();
         return file;
       } finally {
@@ -243,31 +253,45 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
 
     private async raise(): Promise<void> {
       if (this.gone) throw new KError(E.NODEV);
-      if (this.up) return;
+      if (this.busy) throw new KError(E.BUSY, `${this.name}: what the port took does not go out`);
+      // Up already, or the open that asked for it was interrupted.
+      if (this.up || !this.starting) return;
+      // DTR and RTS go up as a line is opened, unless its speed is B0: then they are as they were left.
+      if (this.tty.termios.cflag & A.CBAUD) this.dtr = this.rts = true;
       try {
-        await this.sp.open({ ...this.opts, bufferSize: BUFFER });
+        await this.reopen(this.opts);
       } catch (err) {
         // InvalidStateError: the page itself has it open; NetworkError: another tab or program has it, or it went.
         log(`${this.name}: cannot open the port: ${reason(err)} (in use by another tab or program?)`, 3);
         throw new KError(E.BUSY, `${this.name}: ${reason(err)}`);
       }
+    }
+
+    /** Opens the host's port with `opts` and starts on it, with DTR and RTS as they are to be (opening may raise them). */
+    private async reopen(opts: LineOptions): Promise<void> {
+      await this.sp.open({ ...opts, bufferSize: BUFFER });
+      this.opts = opts;
       this.up = true;
       this.start();
-      // DTR and RTS go up as a line is opened, unless its speed is B0.
-      if (this.tty.termios.cflag & A.CBAUD) await this.setLines(true, true).catch(() => {});
+      await this.sp.setSignals({ dataTerminalReady: this.dtr, requestToSend: this.rts }).catch(() => {});
     }
 
     /** Starts reading and sending on the port just opened. */
     private start(): void {
       this.halt = false;
       this.seen = null;
+      this.sent = false;
       this.writer = this.sp.writable ? this.sp.writable.getWriter() : null;
       this.receiving = this.receive();
       this.flush();
     }
 
-    /** Stops both: the reader is cancelled, a write the port is taking is waited for (not for long). */
-    private async stop(): Promise<void> {
+    /**
+     * Stops both: the reader is cancelled, a write the port is taking is waited for (not for long). What the port took
+     * then goes out (a close of the writer waits for it), for `limit` ms at most: a close that does not end by then
+     * leaves the port busy (it cannot be given up once begun). What hardware flow control holds (CTS down) is given up.
+     */
+    private async stop(limit: number): Promise<void> {
       this.halt = true;
       this.took();
       const writer = this.writer;
@@ -275,70 +299,94 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
       await this.reader?.cancel().catch(() => {});
       await this.receiving;
       this.receiving = null;
-      if (this.sending) await Promise.race([this.sending, pause(STOP_MS)]);
-      // Still at it: flow control holds it. It is given up; what the line discipline queued stays for the next port.
-      if (writer) await (this.sending ? writer.abort() : writer.close()).catch(() => {});
-      await this.sending;
+      if (this.sending) await settles(this.sending, STOP_MS);
+      if (!writer) return;
+      // Still at it, or CTS holds it: what the line discipline queued stays for the next port.
+      if (this.sending || (await this.held())) {
+        await writer.abort().catch(() => {});
+        await this.sending;
+        return;
+      }
+      const closed = writer.close().catch(() => {});
+      if (!(await settles(closed, limit))) this.stuck(closed);
     }
 
-    /** The last file was closed: what was written goes out (for CLOSING_WAIT_MS at most), then the host's port is closed. */
+    /** Hardware flow control holds what the port took: CTS is down. */
+    private async held(): Promise<boolean> {
+      return this.opts.flowControl === 'hardware' && !(await this.sp.getSignals().then((s) => s.clearToSend, () => true));
+    }
+
+    /** What the port took does not go out (a close of its writer did not end in time): busy until it does. */
+    private stuck(closed: Promise<void>): void {
+      log(`${this.name}: what the port took does not go out: busy until it does`, 4);
+      this.busy = true;
+      void closed.then(() =>
+        this.run(async () => {
+          this.busy = false;
+          await this.sp.close().catch(() => {});
+          this.up = false;
+          // The files still open have it again, with the line it had.
+          if (this.tty.openFiles && !this.gone) await this.reopen(this.opts).catch(() => detach(this));
+        }),
+      );
+    }
+
+    /**
+     * The last file was closed: what was written goes out (for CLOSING_WAIT_MS at most, and as long as nobody opens
+     * it again), DTR and RTS go down (HUPCL), and the host's port is closed.
+     */
     private async lower(): Promise<void> {
       const idle = (): boolean => !this.tty.openFiles && !this.starting;
       if (!this.up || !idle()) return;
       const until = performance.now() + CLOSING_WAIT_MS;
-      while (this.unsent() && !this.gone && idle()) {
-        const left = until - performance.now();
-        if (left <= 0 || (await sleepOn(null, this.tty.writeWait, left))) break;
-      }
+      const waiting = (): boolean => idle() && !this.gone && !this.busy && performance.now() < until;
+      while (this.unsent() && waiting()) await sleepOn(null, this.tty.writeWait, until - performance.now());
+      // What the port took and hardware flow control holds (CTS down) goes out if CTS comes up meanwhile.
+      while (this.sent && waiting() && (await this.held())) await sleepOn(null, this.tty.writeWait, LINES_MS);
       // Opened again meanwhile: it stays as it is.
       if (!this.up || !idle()) return;
       // As Linux has a new tty_struct for the next open: not stopped, not throttled.
       this.exclusive = this.stopped = this.tcoStopped = this.throttled = false;
       this.tty.flushInput();
-      if (!this.gone && this.tty.termios.cflag & A.HUPCL) await this.setLines(false, false).catch(() => {});
-      await this.down();
+      await this.down(Math.max(until - performance.now(), STOP_MS));
       changed();
     }
 
-    /** Closes the host's port; what was not sent is dropped. */
-    private async down(): Promise<void> {
+    /** Closes the host's port: what it took goes out (`limit` ms at most), then DTR and RTS go down if HUPCL says so. */
+    private async down(limit = STOP_MS): Promise<void> {
       if (!this.up) return;
-      await this.stop();
+      await this.stop(limit);
       this.clearOut();
+      if (this.busy) return;
+      if (!this.gone && this.tty.termios.cflag & A.HUPCL) await this.setLines(false, false).catch(() => {});
       await this.sp.close().catch(() => {});
       this.up = false;
     }
 
     /**
      * The line changed in what a port is opened with: closed, and opened with the new one. False if the port does
-     * not take it: then it has the line it had, as a Linux driver keeps what its hardware does.
+     * not take it, or what it took does not go out: then it has the line it had, as a Linux driver keeps what its
+     * hardware does.
      */
     private async retune(next: LineOptions): Promise<boolean> {
       const old = this.opts;
-      this.opts = next;
-      if (!this.up) return true;
-      await this.stop();
-      await this.sp.close().catch(() => {});
-      let ok = true;
-      try {
-        await this.sp.open({ ...next, bufferSize: BUFFER });
-      } catch (err) {
-        ok = false;
-        this.opts = old;
-        log(`${this.name}: the port does not take ${next.baudRate} baud, ${next.dataBits} data bits, parity ${next.parity}: ${reason(err)}`, 4);
-        try {
-          await this.sp.open({ ...old, bufferSize: BUFFER });
-        } catch {
-          // Not with the old one either: it is gone, or another program took it in between.
-          this.up = false;
-          detach(this);
-          return false;
-        }
+      if (!this.up) {
+        this.opts = next;
+        return true;
       }
-      this.start();
-      // Opening may have raised them: as the program left them.
-      await this.sp.setSignals({ dataTerminalReady: this.dtr, requestToSend: this.rts }).catch(() => {});
-      return ok;
+      await this.stop(STOP_MS);
+      if (this.busy) return false;
+      await this.sp.close().catch(() => {});
+      this.up = false;
+      try {
+        await this.reopen(next);
+        return true;
+      } catch (err) {
+        log(`${this.name}: the port does not take ${next.baudRate} baud, ${next.dataBits} data bits, parity ${next.parity}: ${reason(err)}`, 4);
+      }
+      // Not with the old one either: it is gone, or another program took it in between.
+      await this.reopen(old).catch(() => detach(this));
+      return false;
     }
 
     private async setLines(dtr: boolean, rts: boolean): Promise<void> {
@@ -471,6 +519,7 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
           try {
             await writer.write(chunk);
             this.count.tx += chunk.byteLength;
+            this.sent = true;
           } catch {
             failed = true;
           }
@@ -547,11 +596,23 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
       if (this.tty.hungUp) throw new KError(E.IO);
     }
 
+    /** Waits for `p` as `task` sleeps: a signal ends the wait (EINTR), and what `p` does goes on. */
+    private async waitFor<T>(task: Task | null, p: Promise<T>): Promise<T> {
+      let done = false;
+      const end = (): void => {
+        done = true;
+        this.tty.writeWait.wake();
+      };
+      p.then(end, end);
+      while (!done) await sleepOn(task, this.tty.writeWait);
+      return p;
+    }
+
     /** A step on the host's port for a program: after those before it; EIO if the port fails it or went meanwhile. */
-    private async step<T>(op: () => Promise<T>): Promise<T> {
+    private async step<T>(task: Task | null, op: () => Promise<T>): Promise<T> {
       let result: T;
       try {
-        result = await this.run(op);
+        result = await this.waitFor(task, this.run(op));
       } catch (err) {
         throw err instanceof KError ? err : new KError(E.IO, `${this.name}: ${reason(err)}`);
       }
@@ -581,7 +642,7 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
         case A.TCSETSF2:
           return this.setTermios(task, arg, Number((arg as { ospeed?: number } | null)?.ospeed), req !== A.TCSETS2, req === A.TCSETSF2);
         case A.TIOCMGET:
-          return this.step(() => this.inputs()).then(
+          return this.step(task, () => this.inputs()).then(
             (s) =>
               (this.dtr ? A.TIOCM_DTR : 0) |
               (this.rts ? A.TIOCM_RTS : 0) |
@@ -595,11 +656,11 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
         case A.TIOCMBIC: {
           // DTR and RTS in one step, as one call asked: a program's sleep between two calls is the time between them.
           const on = (bit: number, now: boolean): boolean => (req === A.TIOCMSET ? (n & bit) !== 0 : n & bit ? req === A.TIOCMBIS : now);
-          return this.step(() => this.setLines(on(A.TIOCM_DTR, this.dtr), on(A.TIOCM_RTS, this.rts))).then(() => 0);
+          return this.step(task, () => this.setLines(on(A.TIOCM_DTR, this.dtr), on(A.TIOCM_RTS, this.rts))).then(() => 0);
         }
         case A.TIOCSBRK:
         case A.TIOCCBRK:
-          return this.step(() => this.sp.setSignals({ break: req === A.TIOCSBRK })).then(() => 0);
+          return this.step(task, () => this.sp.setSignals({ break: req === A.TIOCSBRK })).then(() => 0);
         case A.TCSBRK:
           // tcdrain() is TCSBRK with an argument; without one, a break once what was written is sent.
           return this.drain(task).then(() => (n ? 0 : this.sendBreak(task, BREAK_MS)));
@@ -644,50 +705,58 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
     }
 
     /**
-     * tcsetattr(): after what was written is sent (`wait`: TCSETSW, TCSETSF), the port is opened anew if the speed,
-     * the framing or the flow control changed; a program reads back what the line then is.
+     * tcsetattr(), in Linux 6.6's order: what was written is waited for (TCSETSW, TCSETSF), the input is dropped
+     * (TCSETSF), and the line discipline has the new settings; then the port is opened anew if the speed, the framing
+     * or the flow control changed, in turn with what else is done to it. A program reads back what the line then is.
      */
     private async setTermios(task: Task | null, arg: KValue, other: number | undefined, wait: boolean, flush: boolean): Promise<KValue> {
       const t = arg as unknown as Termios | null;
       if (!t || typeof t !== 'object') throw new KError(E.FAULT);
       if (wait) await this.drain(task);
       const tty = this.tty;
-      const before = tty.termios.cflag;
-      let { cflag, speed } = settle(t.cflag >>> 0, other ?? this.speed, before, this.speed);
-      const next = lineOf(cflag, speed);
-      if (!sameLine(next, this.opts) && !(await this.step(() => this.retune(next)))) {
-        cflag = ((cflag & ~LINE_BITS) | (before & LINE_BITS)) >>> 0;
-        speed = this.speed;
-      }
-      this.speed = speed;
-      tty.setTermios({ ...t, cflag }, flush);
+      const asked = settle(t.cflag >>> 0, other ?? this.speed, tty.termios.cflag, this.speed);
+      tty.setTermios({ ...t, cflag: ((asked.cflag & ~LINE_BITS) | (tty.termios.cflag & LINE_BITS)) >>> 0 }, flush);
       // IXON turned off: what the far end stopped goes on (Linux's n_tty_set_termios()).
       if (!(t.iflag & A.IXON)) this.flow(true);
       this.took();
-      // B0 hangs up (DTR and RTS go down); leaving it raises them.
-      const was0 = !(before & A.CBAUD);
-      const is0 = !(cflag & A.CBAUD);
-      if (was0 !== is0) await this.step(() => this.setLines(!is0, !is0));
+      await this.step(task, () => this.setLine(asked.cflag, asked.speed));
       return 0;
     }
 
+    /** The line's part of a tcsetattr(): kept as it was if the port does not take it. */
+    private async setLine(cflag: number, speed: number): Promise<void> {
+      const before = this.tty.termios.cflag;
+      if (!sameLine(lineOf(cflag, speed), this.opts) && !(await this.retune(lineOf(cflag, speed)))) {
+        cflag = before;
+        speed = this.speed;
+      }
+      this.speed = speed;
+      // The line discipline's own may have changed meanwhile.
+      this.tty.termios.cflag = ((this.tty.termios.cflag & ~LINE_BITS) | (cflag & LINE_BITS)) >>> 0;
+      // B0 hangs up (DTR and RTS go down); leaving it raises them.
+      const on = (cflag & A.CBAUD) !== 0;
+      if (on !== ((before & A.CBAUD) !== 0)) await this.setLines(on, on);
+    }
+
     private async sendBreak(task: Task | null, ms: number): Promise<number> {
-      await this.step(() => this.sp.setSignals({ break: true }));
+      await this.step(task, () => this.sp.setSignals({ break: true }));
       try {
         const until = performance.now() + ms;
-        for (let left = ms; left > 0; left = until - performance.now()) await sleepOn(task, this.tty.writeWait, left);
+        for (let left = ms; left > 0 && !this.tty.hungUp; left = until - performance.now()) await sleepOn(task, this.tty.writeWait, left);
       } finally {
         await this.run(() => this.sp.setSignals({ break: false })).catch(() => {});
       }
+      // Unplugged meanwhile.
+      this.alive();
       return 0;
     }
 
     /** TIOCMIWAIT: until one of the input lines in `mask` changes. */
     private async linesChange(task: Task | null, mask: number): Promise<number> {
-      let was = await this.step(() => this.inputs());
+      let was = await this.step(task, () => this.inputs());
       for (;;) {
         await sleepOn(task, this.tty.writeWait, LINES_MS);
-        const now = await this.step(() => this.inputs());
+        const now = await this.step(task, () => this.inputs());
         if (
           (mask & A.TIOCM_CTS && now.clearToSend !== was.clearToSend) ||
           (mask & A.TIOCM_DSR && now.dataSetReady !== was.dataSetReady) ||

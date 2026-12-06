@@ -1,7 +1,10 @@
 // A serial host for tests (src/serial/port.ts SerialHost): what a browser's navigator.serial is to the kernel, with
-// ports that are loopback plugs. What is written to a port is read back from it; DTR is wired to DSR and DCD, RTS
-// to CTS. A port can be slow, held (it takes no more, as flow control would), busy (another program has it),
-// unplugged and plugged in again, lost before the host says so, and can raise a break or a line error. Tests only: nothing of the product loads it.
+// ports that are loopback plugs. What is written to a port is read back from it; DTR is wired to DSR and DCD, RTS to
+// CTS, and opening a port raises both, as a system does. A port can be slow, held (it takes no more, as flow control
+// would), stalled (it takes what is written and does not send it, as a browser's port whose device does not take it,
+// or whose CTS is down with hardware flow control: a close of its writable waits for it), busy (another program has
+// it), unplugged and plugged in again, lost before the host says so, and can raise a break or a line error. Tests
+// only: nothing of the product loads it.
 //
 // createFakeSerial() refers to nothing outside itself, so that a browser test can put its source in front of the
 // kernel worker's script (tests/e2e/steps/97-serial.mjs); Node's tests import it (tests/integration/serial.test.ts).
@@ -36,6 +39,10 @@ export function createFakeSerial() {
       this.busy = false;
       /** Writes wait until release(): as a device that holds its CTS down. */
       this.held = false;
+      /** What the port takes stays in it until release(); a close of its writable waits for it to go out. */
+      this.stall = false;
+      /** CTS as the device holds it; null: wired to RTS. False with hardware flow control stalls the port. */
+      this.cts = null;
       this.isOpen = false;
       /** Every open()'s options, and every setSignals() with when it took effect (performance.now()). */
       this.opened = [];
@@ -52,6 +59,10 @@ export function createFakeSerial() {
       this._room = null;
       this._release = null;
       this._lost = false;
+      /** What the port took and has not sent; who waits for it to go out (a close of the writable). */
+      this._kept = [];
+      this._drained = [];
+      this._sending = false;
     }
 
     getInfo() {
@@ -65,6 +76,8 @@ export function createFakeSerial() {
       if (!(options && options.baudRate > 0)) throw new TypeError('baudRate is required and must be positive');
       this.isOpen = true;
       this._lost = false;
+      // As a system opens a serial port (at a speed that is not 0): DTR and RTS go up.
+      this.signals = { dataTerminalReady: true, requestToSend: true, break: false };
       this.opened.push({ ...options });
       this._readable = null;
       this._writable = null;
@@ -119,15 +132,21 @@ export function createFakeSerial() {
               while (port.held && port.plugged && port.isOpen && !signal.aborted) await Promise.race([new Promise((r) => (port._release = r)), aborted]);
               if (signal.aborted) throw signal.reason;
               if (!port.plugged) throw fail('The device has been lost.', 'NetworkError');
-              port.written += bytes.byteLength;
-              port.onData?.(bytes);
-              if (port.loopback) await port.receive(bytes);
+              // The system took it: it goes out as the port can send it.
+              port._kept.push(bytes);
+              await port._send();
             },
             abort() {
               port._writable = null;
+              port._kept = [];
               port.release();
             },
-            close() {
+            async close() {
+              // As a browser's: once what the port took went out.
+              await new Promise((resolve) => {
+                port._drained.push(resolve);
+                void port._send();
+              });
               port._writable = null;
             },
           },
@@ -153,7 +172,7 @@ export function createFakeSerial() {
       await sleep(1);
       if (!this.plugged) throw fail('Failed to get control signals.', 'NetworkError');
       const { dataTerminalReady: dtr, requestToSend: rts } = this.signals;
-      return { dataCarrierDetect: dtr, dataSetReady: dtr, clearToSend: rts, ringIndicator: false };
+      return { dataCarrierDetect: dtr, dataSetReady: dtr, clearToSend: this.cts ?? rts, ringIndicator: false };
     }
 
     // --- the test's side -------------------------------------------------------------------
@@ -187,12 +206,38 @@ export function createFakeSerial() {
       this.lineError('NetworkError');
     }
 
-    /** Lets held writes go on. */
+    /** Lets held writes go on, and what the port took and kept go out. */
     release() {
       this.held = false;
+      this.stall = false;
       const release = this._release;
       this._release = null;
       release?.();
+      void this._send();
+    }
+
+    /** Sends what the port took, in order, while it is not stalled. */
+    async _send() {
+      if (this._sending) return;
+      this._sending = true;
+      try {
+        while (this._kept.length && this.plugged && !(this.stall || (this.cts === false && this.opened.at(-1)?.flowControl === 'hardware'))) {
+          const bytes = this._kept.shift();
+          this.written += bytes.byteLength;
+          this.onData?.(bytes);
+          if (this.loopback) await this.receive(bytes);
+        }
+      } finally {
+        this._sending = false;
+      }
+      if (!this._kept.length || !this.plugged) this._settle();
+    }
+
+    /** Those who wait for what the port took to go out stop waiting: it went, or was dropped. */
+    _settle() {
+      const drained = this._drained;
+      this._drained = [];
+      for (const resolve of drained) resolve();
     }
 
     /** Pulled out: its streams end as a lost device's, the host says `disconnect`. */
@@ -232,6 +277,8 @@ export function createFakeSerial() {
       const release = this._release;
       this._release = null;
       release?.();
+      this._kept = [];
+      this._settle();
     }
   }
 
