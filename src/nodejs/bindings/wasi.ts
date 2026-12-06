@@ -243,9 +243,7 @@ export function createWasiBinding(rt: Runtime): Binding {
     sleep: (ms) => void Atomics.wait(sleeper, 0, 0, ms),
     decode: utf8Decode,
     encode: utf8Encode,
-    get pid() {
-      return rt.ctx.pid;
-    },
+    raise: (signal) => sys.call(K.kill, rt.ctx.pid, signal),
   });
 
   /** One preview1 function: argument checks of WasiFunction::SlowCallback, then the call. */

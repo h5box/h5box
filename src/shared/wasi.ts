@@ -126,7 +126,8 @@ export interface WasiHost {
   /** Strings of the program (paths, names) from and to its bytes. */
   decode(bytes: Uint8Array): string;
   encode(s: string): Uint8Array;
-  readonly pid: number;
+  /** proc_raise: sends a signal to the thread that raises it, as raise(3) does (uvwasi: to the process). A kernel call's result. */
+  raise(signal: number): KValue;
 }
 
 /** fd_fdstat_get's answer. */
@@ -460,7 +461,7 @@ export function createWasi(host: WasiHost): Wasi {
   def('proc_raise', 'i', (_st, sig: number) => {
     const signal = SIGNALS[sig];
     if (signal === undefined) return W.NOSYS;
-    return result(call(K.kill, host.pid, signal));
+    return result(host.raise(signal));
   });
 
   // --- descriptors ---

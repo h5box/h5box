@@ -614,6 +614,35 @@ describe('WASI programs run by the kernel', () => {
     assert.deepEqual([r.code, r.stdout], [0, `passed through\npassed through\n${W.ACCES}\n`], r.stderr);
   });
 
+  it('proc_raise sends the signal to the thread that raises it, as raise(3) does', async () => {
+    // A WALI program blocks SIGUSR1 (the mask goes through execve) and becomes raise.wasm, which raises it and waits.
+    install(
+      'blockusr1',
+      wat(`(module
+        (import "wali" "SYS_rt_sigprocmask" (func $mask (param i32 i32 i32 i32) (result i64)))
+        (import "wali" "SYS_execve" (func $execve (param i32 i32 i32) (result i64)))
+        (import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))
+        (memory (export "memory") 1)
+        (data (i32.const 64) "\\00\\02\\00\\00\\00\\00\\00\\00")
+        (data (i32.const 128) "/bin/raise.wasm\\00")
+        (data (i32.const 192) "\\80\\00\\00\\00\\00\\00\\00\\00")
+        (func (export "_start")
+          (drop (call $mask (i32.const 0) (i32.const 64) (i32.const 0) (i32.const 8)))
+          (drop (call $execve (i32.const 128) (i32.const 192) (i32.const 196)))
+          (drop (call $exit (i32.const 99)))))`),
+    );
+    install(
+      'raise.wasm',
+      wasi(() => `(call $num (call $proc_raise (i32.const 10))) ${subscription(64, 1, { ms: 10000 })} (drop (call $poll_oneoff (i32.const 64) (i32.const 256) (i32.const 1) (i32.const 16)))`),
+    );
+    const p = await start(['blockusr1']);
+    await until('the signal raised', () => p.out() === '0\n');
+    const status = new TextDecoder().decode(await t.kernel.readFile(`/proc/${p.proc.pid}/status`));
+    assert.deepEqual(status.match(/^(SigPnd|ShdPnd):.*$/gm), ['SigPnd:\t0000000000000200', 'ShdPnd:\t0000000000000000']);
+    t.kernel.sendSignal(p.proc, SIGKILL);
+    await p.status;
+  });
+
   it('is ended by signals while it reads, sleeps or computes, and stops and continues', async () => {
     for (const [name, signal] of [['spin.wasm', SIGTERM], ['spin.wasm', SIGKILL], ['spin.wasm', SIGINT], ['ticker.wasm', SIGTERM], ['ticker.wasm', SIGINT]] as const) {
       const p = await start([name]);

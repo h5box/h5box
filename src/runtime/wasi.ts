@@ -43,7 +43,8 @@ import { VAL_I32, VAL_I64, WASI_FDS } from '../wasm/module.ts';
 /** What the personality needs of the process runtime. */
 export interface WasiProcess {
   readonly sys: Pick<SyscallClient, 'call' | 'realtime' | 'signalPending' | 'sleep'>;
-  readonly pid: number;
+  /** The thread's. */
+  readonly tid: number;
   /** Wall-clock ms at kernel boot; origin of the monotonic clock. */
   readonly bootTime: number;
   /** Takes the pending signals; holds the thread while the process is stopped. */
@@ -96,7 +97,7 @@ export function createWasiImports(rt: WasiProcess, memory: WebAssembly.Memory, a
     },
     decode: decodeOsBytes,
     encode: encodeOsBytes,
-    pid: rt.pid,
+    raise: (signal) => call(K.tkill, rt.tid, signal),
   });
 
   // What the threads share (StartMessage.wasiShared): word 0 says which preopened directories are still where they

@@ -133,7 +133,7 @@ WASI 的“权限”（rights）不是内核描述符的一部分：`fd_fdstat_g
 - 退出：`proc_exit(n)` 结束整个进程，状态 `n & 0xff`；`_start` 返回是 0；trap 的状态与 WALI 程序相同（`unreachable`、除零是 SIGILL，
   越界访问是 SIGSEGV，终端与内核日志里有一行 `fatal:`）。
 - 信号：WASI 没有信号处理函数，所有信号都走默认动作，由内核执行，所以在算的程序也能被 ^C、SIGTERM、SIGKILL 结束（Worker 被结束，
-  不回池子）。停止（^Z、SIGSTOP）要等线程下一次调用返回才停住：没有循环头的信号检查（那是 `prepare-wasm` 加的）。`proc_raise` 给自己发信号。
+  不回池子）。停止（^Z、SIGSTOP）要等线程下一次调用返回才停住：没有循环头的信号检查（那是 `prepare-wasm` 加的）。`proc_raise` 发给调用它的线程（同 `raise(3)`；node:wasi 照 uvwasi 发给进程）。
 - 导入里 preview1 没有的函数（或声明的签名对不上的）照样能装载，调用时回 WASI 的 `ENOSYS`（52），内核日志记一行。
 
 ## 与 WALI 程序的差别
