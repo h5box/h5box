@@ -195,6 +195,7 @@ thread-spawn(arg) ─► runtime/process.ts ─► K.thread_spawn ─► kernel.
 
 - **线程号**就是内核的任务号：`/proc/<pid>/task/` 下列的那个，在 wasi-threads 要的 1..0x1FFFFFFF 之内。
 - **内存**：模块导入的那块（wasi-sdk 是 `env`.`memory`；别的名字也行，wasi-threads 自己的测试叫 `foo`.`bar`），内核给的是进程的共享内存。
+  V8 上一个线程新长出的内存，别的线程要过一阵才能对它做原子操作，见“限制与以后”。
 - **退出**：任何线程 `proc_exit(n)`，整个进程以 `n` 退出；任何线程 trap，整个进程以那个信号结束（同单线程）；`_start` 返回，进程以 0 退出，不等别的线程；
   `wasi_thread_start` 返回只结束这一个线程。在算的、在 `memory.atomic.wait32` 等的、在 `poll_oneoff` 睡的、在读的线程都一并结束。
 - **信号**只有默认动作，作用于整个进程，同上。
@@ -325,4 +326,25 @@ gc 后的已用堆）；代价是第一次起 WASI 程序多取一次脚本，�
 - ^Z 停不住一直在算的 WASI 程序（见“其余”）。
 - 时间戳的分辨率（约 244 ns）是内核的，不只是 WASI 的。
 - wasi-threads 的线程不能单独收信号（WASI 没有信号处理函数）。
+- **V8（Node.js、Chromium）上，一个线程新长出的内存交给别的线程，对方可能 SIGSEGV。** 一个线程 `memory.grow`（`malloc` 经 `sbrk`
+  长内存就是）之后，别的线程要过一阵才知道新的大小，这之前它在新长出的部分做原子操作（原子读、原子写、`rmw`、`cmpxchg`）或
+  `memory.fill`、`memory.copy`（开 bulk memory 编的 `memset`、`memcpy`）按旧大小判越界、trap；普通读写不受影响。只在那个线程从对方
+  长内存起一直没出 WebAssembly（没调过 WASI 函数）、也没在 `memory.atomic.wait32` 里睡着过（pthread 的锁要等时、条件变量都这样睡）时
+  出现：拿到地址后先调一次 WASI 函数（如 `sched_yield`）就没事。WALI 程序的内存由内核长，回应前等别的线程看见（`kernel/sigpoll.ts`）；
+  WASI 程序自己长，内核不知道。Firefox、WebKit 没有这回事。量的（Node 22.23.5，4 核；文本格式写的小程序：主线程长一页，隔一段时间
+  把新页里的地址交给另一个在纯 WebAssembly 里自旋等着的线程，它拿到就 `cmpxchg`；每次运行 3 回，每次换一份新编的模块，各 100 次）：
+
+  | 长内存到交出地址 | 0.2 ms | 0.5 ms | 1 ms | 2 ms | 5 ms |
+  | --- | --: | --: | --: | --: | --: |
+  | 自旋只读那个字，失败 | 98% | 32% | 11% | 6% | 2% |
+  | 自旋里还做 64 位除法，失败 | 100% | 100% | 45% | 14% | 1% |
+
+  马上交出的 50 次全失败（原子读、原子写、`memory.fill`、`memory.copy` 也是），普通读 0 次；拿到后先调一次 WASI 函数的、在
+  `memory.atomic.wait32` 上睡着等叫醒的各 50 次 0 次；隔 50 ms 的 30 次 0 次。同一份模块在同一个 Node 进程里跑过几次之后就量不出来，
+  每次新编才每次都有。主会话在工作站用 wasi-sdk 编的 C 程序（两个线程边分配边把新块里的地址交给对方）：Node 22.23.5 50 次 1 次、
+  Chromium 153 56 次 3 次，Firefox 155、WebKit 26.6 各 21 次 0 次。
+  没修：照 WALI 的办法把 `memory.grow` 换成经内核长、等别的线程看见再回，内核叫不进一个不出 WebAssembly 的 WASI 线程，只能干等
+  （没有循环头检查的 WALI 程序也只给 1 ms），上表等 5 ms 还有 1–2%。要可靠得像 WALI 程序那样在每个循环头加检查（装载时改写程序；
+  WALI 那边量的代价是慢 0–5%、最坏约 10%，体积 +2–4%），还要让内核知道哪些线程睡在 `memory.atomic.wait32` 里（不然每次长内存都要等
+  它们 100 ms），没做。
 - preview2（组件模型）、wasi-nn 一类的扩展不在范围内。
