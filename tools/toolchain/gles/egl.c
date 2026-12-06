@@ -75,6 +75,10 @@ struct surface {
   int bw, bh;
   struct wl_callback *throttle;
   int interval;
+  /* Ring position after the previous swap (for GPU backpressure when interval > 0). */
+  pthread_t swap_thread;
+  uint32_t prev_swap;
+  int has_prev_swap;
   /* h5_gl_changes() when its frame was begun (eglMakeCurrent, the swap before): while it is the same, the frame is
    * not drawn into yet. */
   uint64_t begun;
@@ -671,6 +675,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EG
       current->current = 0;
       pthread_mutex_unlock(&lock);
     }
+    if (current_draw) current_draw->has_prev_swap = 0;
     current = NULL;
     current_draw = NULL;
     h5_current = NULL;
@@ -761,14 +766,21 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapBuffers(EGLDisplay dpy, EGLSurface surface)
   if (s->type != EGL_WINDOW_BIT) return ok();
   if (s->orphan) return fail(EGL_BAD_NATIVE_WINDOW);
   struct display *sd = s->display;
-  /* Swap interval 1: the display's frame callback of the frame before first (its next frame on the page). */
+  /* Swap interval 1: the display's frame callback of the frame before first (its next frame on the page),
+   * and wait for the previous swap to finish on the GPU worker so a slow GPU cannot build an unbounded ring backlog. */
   while (s->throttle)
     if (wl_display_dispatch_queue(sd->wl, sd->queue) < 0) return fail(EGL_CONTEXT_LOST);
+  if (s->interval > 0 && s->has_prev_swap && pthread_equal(s->swap_thread, pthread_self())) {
+    if (!h5_wait_tail(s->prev_swap)) return fail(EGL_CONTEXT_LOST);
+  }
   uint32_t *w = h5_begin(H5_OP_h5Swap, 1, 0);
   if (!w) return fail(EGL_CONTEXT_LOST);
   w[0] = (uint32_t)s->id;
   h5_end();
   if (!h5_flush()) return fail(EGL_CONTEXT_LOST);
+  s->prev_swap = h5_pos();
+  s->swap_thread = pthread_self();
+  s->has_prev_swap = 1;
   /* The buffer that stands for the canvas, at the size the frame was drawn at. */
   if (!s->buffer || s->bw != s->width || s->bh != s->height) {
     struct wl_buffer *old = s->buffer;

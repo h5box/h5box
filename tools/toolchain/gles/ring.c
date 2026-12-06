@@ -267,6 +267,30 @@ int h5_flush(void) {
   return r && !lost(r);
 }
 
+uint32_t h5_pos(void) {
+  return ring ? ring->next : 0;
+}
+
+int h5_wait_tail(uint32_t pos) {
+  struct ring *r = ring;
+  if (!r) return 0;
+  uint32_t tail = r->tail = load(&r->h[H5_W_TAIL]);
+  if ((int32_t)(tail - pos) >= 0) return !lost(r);
+  if (lost(r)) return 0;
+  bell(r);
+  for (int i = 0; i < SPIN; i++) {
+    tail = r->tail = load(&r->h[H5_W_TAIL]);
+    if ((int32_t)(tail - pos) >= 0) return !lost(r);
+    if (lost(r)) return 0;
+  }
+  for (;;) {
+    tail = r->tail = load(&r->h[H5_W_TAIL]);
+    if ((int32_t)(tail - pos) >= 0) return !lost(r);
+    if (lost(r)) return 0;
+    sleep_on(&r->h[H5_W_TAIL], tail);
+  }
+}
+
 int h5_lost(void) {
   struct ring *r = ring;
   return r && lost(r);
