@@ -34,7 +34,7 @@
   Craft 共用补丁改名 12-07 合入主干（分支 `task/craft-shared-patches` 的 5 个提交统一身份重放；四个程序准备出的源码与“演示”全量构建都与改名前逐字节相同；
   `tools/release/` 照旧写旧名，四个办公程序都从改名后的树重编了再一起改，toolchain-rust.md“给新程序要做的补丁”）；报告 `docs/tasks/craft-shared-patches.report.md`
   第 4 节是 PhotoCraft、CADCraft 的钉定、补丁适用表与多出的依赖，正式做时并进 toolchain-rust.md 再删报告。三个程序的显卡摸底 12-07 03:54 交回、审过入库
-  （[craft-gpu.md](craft-gpu.md)）：都没有只能在 Chromium 里用的功能，WebGL 2 上只少一些显卡加速（各有退路），WebKit 都起不来；PhotoCraft 的正式移植 12-07 04:20 交给执行器 42（`w86-photocraft`，分支 `task/photocraft`，新包 `apps-sc3h-photo.tgz`，分两段推）。**串口真设备请用户照 [serial.md](serial.md)“真设备清单”测**（ESP32-S3 已接在用户电脑上）。
+  （[craft-gpu.md](craft-gpu.md)）：都没有只能在 Chromium 里用的功能，WebGL 2 上只少一些显卡加速（各有退路），WebKit 都起不来；PhotoCraft 的正式移植 12-07 04:20 交给执行器 42（`w86-photocraft`，分支 `task/photocraft`，新包 `apps-sc3h-photo.tgz`，分两段推）；SolidCraft（“三维建模”）12-07 04:49 交给执行器 43（`w87-modeling`，分支 `task/modeling`，新包 `apps-sc3i-modeling.tgz`，同样两段），重画界面图标并删掉盒里用不上的部分；CADCraft 等 PhotoCraft 交回再开（两个执行器同跑时盘只剩约 30 GB）。**串口真设备请用户照 [serial.md](serial.md)“真设备清单”测**（ESP32-S3 已接在用户电脑上）。
 - **授权**：工作站的 ssh 授权是按会话给的，接手的会话要请用户重新授权（经用户配的 SSH 连接器申请：给用户授权页的链接，
   批了才能用，一次一天；到期时间记在 `AGENTS.md`“项目记忆”的环境一条）；用户的 Windows 主机（发版用）每次单独授权。
   发 v0.9.0 用的那次主机授权到 12-12 03:27，主机上的临时文件发完就删了。
@@ -129,7 +129,8 @@ v0.8.0 这一轮的备查：
   前两个合入后由主会话直接起下一步，不再问；只有“只能在 Chromium 里用”这类取舍带数字回来问。
   12-07 00:38 用户加上 SolidCraft（tangency-labs 家的参数化三维 CAD）：排在 CADCraft 之后，显卡摸底三个一起做。
   12-07 04:17 用户定盒里叫“三维建模”（`3D Modeling`），图标用自绘的 `tools/toolchain/desktop/modeling.svg`（正式做时按程序名改文件名）；
-  品牌许可里余下的 497 个界面图标（[craft-gpu.md](craft-gpu.md) 3.4）换掉还是向上游要书面许可，开做前再问用户。
+  品牌许可里的 497 个界面图标（[craft-gpu.md](craft-gpu.md) 3.4）12-07 用户定自己重画、不向上游要许可，并把盒里用不上的都删掉；
+  于是 SolidCraft 提到 CADCraft 之前做（第 1 节）。
 - **12-06 定了的：Go 进路线图，目标含真多线程**（用户看到 BrowserPod 4.0 的路线图里有 Go 后问合不合适；主会话的建议是分三步、每步看数再定，
   用户选了这个并说“还是希望支持多线程的”；status.md“路线图”的 Go 一行）。第一步 12-06 量完（第 1 节）；12-06 用户选了先只读摸底多线程，已做完（[go-threads.md](go-threads.md)）：
   不必先改编译器和链接器；路线 A（`wasip1` 加线程，5–8 人周，要内核直接执行 WASI 程序）先做，B（`linux/wasm32`，等 Go 1.28）后做；
