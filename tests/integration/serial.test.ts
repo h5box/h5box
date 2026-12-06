@@ -901,6 +901,52 @@ describe('serial ports: reading and writing', () => {
     }
   });
 
+  it('stops as Linux does: IXON turned off lets what was held go, the far end does not undo TCOOFF, ISTRIP comes first', async () => {
+    const r = rig();
+    try {
+      const port = r.fake.grant({ ...CH340, loopback: false });
+      await r.ports();
+      const f = await r.open();
+      const sent: number[] = [];
+      port.onData = (bytes) => void sent.push(...bytes);
+      // A board's boot noise has a 0x13 in it: the line (IXON, as it starts) stops what it sends.
+      await port.receive(Uint8Array.of(0x13));
+      await until(() => (f.poll() & A.POLLOUT) === 0, 'the far end\'s XOFF');
+      // pyserial then makes it raw, IXON off: what is written goes out (n_tty_set_termios(): start_tty()).
+      const t = await raw(f);
+      await f.write(null, text('hello'));
+      await until(() => sent.length === 5, 'what was written once IXON is off', 2000);
+      await within(num(f, A.TCSBRK, 1), 'tcdrain()');
+      assert.equal(f.poll() & A.POLLOUT, A.POLLOUT);
+      assert.equal(await num(f, A.TIOCOUTQ), 0);
+      // A program's own stop (TCOOFF) holds against the far end's start character, and with IXANY against any.
+      t.iflag = A.IXON | A.IXANY;
+      await setattr(f, t);
+      await num(f, A.TCXONC, 0);
+      await f.write(null, text('wait'));
+      await port.receive(Uint8Array.of(0x11, 0x61));
+      assert.equal(str(await readN(f, 1)), 'a');
+      await sleep(30);
+      assert.equal(sent.length, 5, 'the far end\'s XON and IXANY do not undo TCOOFF');
+      await num(f, A.TCXONC, 1);
+      await until(() => sent.length === 9, 'TCOON', 2000);
+      // ISTRIP: 0x93 is the stop character, 0x91 the start character, once stripped.
+      t.iflag = A.IXON | A.ISTRIP;
+      await setattr(f, t);
+      await port.receive(Uint8Array.of(0x93, 0x62));
+      assert.equal(str(await readN(f, 1)), 'b');
+      await f.write(null, text('held'));
+      await sleep(30);
+      assert.equal(sent.length, 9, '0x93 stops it');
+      await port.receive(Uint8Array.of(0x91));
+      await until(() => sent.length === 13, '0x91 to start it', 2000);
+      assert.equal(str(Uint8Array.from(sent)), 'hellowaitheld');
+      f.unref();
+    } finally {
+      r.stop();
+    }
+  });
+
   it('sends what was written before the port closes, as echo > /dev/ttyUSB0 needs', async () => {
     const r = rig();
     try {

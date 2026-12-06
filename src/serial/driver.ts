@@ -86,18 +86,18 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
     }
 
     /**
-     * IXON: the stop character that comes stops what the line sends, the start character (with IXANY, any) lets it
-     * go on. The kernel's line discipline takes the two characters out of the input and no more (kernel/tty.ts).
+     * IXON, as Linux's line discipline has it (after ISTRIP): the start character lets what the line sends go on, the
+     * stop character stops it, and with IXANY any other lets it go on. The kernel's line discipline takes the two
+     * characters out of the input and no more (kernel/tty.ts).
      */
     input(data: Uint8Array): void {
       const { iflag, cc } = this.termios;
       if (iflag & A.IXON) {
-        const stop = cc[A.VSTOP];
-        const start = cc[A.VSTART];
         for (let i = 0; i < data.length; i++) {
-          const c = data[i];
-          if (stop && c === stop) this.line.flow(false);
-          else if ((start && c === start) || iflag & A.IXANY) this.line.flow(true);
+          const c = iflag & A.ISTRIP ? data[i] & 0x7f : data[i];
+          if (c && c === cc[A.VSTART]) this.line.flow(true);
+          else if (c && c === cc[A.VSTOP]) this.line.flow(false);
+          else if (iflag & A.IXANY) this.line.flow(true);
         }
       }
       super.input(data);
@@ -160,8 +160,10 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
     private seen: InputSignals | null = null;
     /** TIOCEXCL. */
     private exclusive = false;
-    /** The far end said stop (IXON), or a program did (TCOOFF): what is queued waits. */
+    /** Linux's flow.stopped: the far end said stop (IXON), or a program did (TCOOFF). What is queued waits, and writers. */
     private stopped = false;
+    /** Linux's flow.tco_stopped: a program said stop (TCOOFF), which only TCOON undoes. */
+    private tcoStopped = false;
     /** Start and stop characters to send ahead of all else (IXOFF, TCIOFF and TCION). */
     private readonly urgent: number[] = [];
     /** IXOFF: the far end was told to stop, as the input was held back. */
@@ -207,7 +209,7 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
     opening(): void {}
 
     outputFull(): boolean {
-      return this.unsent() >= OUT_LIMIT;
+      return this.stopped || this.unsent() >= OUT_LIMIT;
     }
 
     lastClose(): void {
@@ -292,9 +294,8 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
       }
       // Opened again meanwhile: it stays as it is.
       if (!this.up || !idle()) return;
-      this.exclusive = false;
-      this.flow(true);
-      this.throttled = false;
+      // As Linux has a new tty_struct for the next open: not stopped, not throttled.
+      this.exclusive = this.stopped = this.tcoStopped = this.throttled = false;
       this.tty.flushInput();
       if (!this.gone && this.tty.termios.cflag & A.HUPCL) await this.setLines(false, false).catch(() => {});
       await this.down();
@@ -511,12 +512,12 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
       return this.outBytes + this.flying;
     }
 
-    /** Software flow control of what the line sends: stopped (`go` false) or going on. The terminal's writers wait with it. */
+    /** Linux's stop_tty() (`go` false) and start_tty(), which leaves a program's TCOOFF as it is. */
     flow(go: boolean): void {
-      if (this.stopped === !go) return;
+      if (this.stopped === !go || (go && this.tcoStopped)) return;
       this.stopped = !go;
-      // TCOOFF, TCOON: the terminal's own stop, which holds its writers.
-      this.tty.ioctl(null, A.TCXONC, go ? 1 : 0);
+      if (!go) return;
+      this.tty.writeWait.wake();
       this.flush();
     }
 
@@ -619,9 +620,14 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
           return r;
         }
         case A.TCXONC:
-          // TCOOFF and TCOON stop and start what is queued too; TCIOFF and TCION send the character at once.
-          if (n === 0 || n === 1) this.flow(n === 1);
-          else if (n === 2 || n === 3) {
+          // TCOOFF and TCOON: a program's own stop (tco_stopped); TCIOFF and TCION send the character at once.
+          if (n === 0) this.stopped = this.tcoStopped = true;
+          else if (n === 1) {
+            if (this.tcoStopped) {
+              this.tcoStopped = false;
+              this.flow(true);
+            }
+          } else if (n === 2 || n === 3) {
             const c = tty.termios.cc[n === 2 ? A.VSTOP : A.VSTART];
             if (c) this.urgent.push(c);
             this.flush();
@@ -661,6 +667,8 @@ export function install([k, E, KError, Tty, TtyFile, MemFs, sleepOn]: SerialKit,
       }
       this.speed = speed;
       tty.setTermios({ ...t, cflag }, flush);
+      // IXON turned off: what the far end stopped goes on (Linux's n_tty_set_termios()).
+      if (!(t.iflag & A.IXON)) this.flow(true);
       this.took();
       // B0 hangs up (DTR and RTS go down); leaving it raises them.
       const was0 = !(before & A.CBAUD);
