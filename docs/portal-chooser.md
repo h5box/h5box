@@ -73,7 +73,10 @@ WordCraft 的 `craft-dialogs` 在 Linux 上三条路（读源码；它的 Cargo 
    `zenity`。三样都没有时，之后“空的回答”被解释成“没有选择框”而不是取消。探测只解释，不拦对话框。
 2. **打开、文件夹**：rfd 的异步对话框（同 1.1），在一个工作线程里等；300 ms 内回来的“取消”当作 portal 没显示出来，不带父窗口
    再问一次，还是马上回来就答 `Unavailable`，`FileService` 于是用自己画的选择框（`service.rs` 的 `pump_with`）。
+   用了 WALI 门户补丁的程序（目前只有“PDF”）按回复码判定，不看时间：答 1 是取消，答 2 或 D-Bus 出错直接答 `Unavailable`、不再问
+   （[toolchain-rust.md](toolchain-rust.md#pdfcraft)）。
 3. **保存**：自己用 zbus 发 `SaveFile`（为拿回用户选的文件类型），portal 不行（连不上、出错、300 ms 内答 2）再退到 rfd 的保存。
+   用了 WALI 门户补丁的程序（目前只有“PDF”）按回复码判定，不看时间：答 2 一律退到 rfd 的保存（[toolchain-rust.md](toolchain-rust.md#pdfcraft)）。
    往来（本机实测，盒里见第 2 节）：
 
 ```
@@ -183,6 +186,8 @@ S: (o) 路径；…  S: Response [0, {uris:<as>[…], current_filter:<(sa(us))>[
   时放掉，放之前先给每个还在等的请求发响应码 2：rfd 不盯名字，不发它就永远等（实测）；发了之后 rfd 得 `None`，WordCraft 的保存得 2
   （超过 300 ms，当作取消），两者都在 0.3 秒内回来（实测，假 portal 的 `leave`）。接着页面但外壳没有选择框
   （嵌入方没开桌面）时立即答响应码 2：rfd 得 `None`，WordCraft 的 300 ms 规则把它当“没显示出来”，退回自己的选择框（实测）。
+  用了 WALI 门户补丁的程序（目前只有“PDF”）按回复码判定，不看时间：这两种 2 都退回自己的选择框，1 才是取消
+  （[toolchain-rust.md](toolchain-rust.md#pdfcraft)）。
   嵌入方迟迟不答时**不要**设时限去替用户取消：用户可能正在选；页面断开由上一条处理。
 
 ## 5. 同一条总线以后还能接什么（只估）

@@ -1328,12 +1328,15 @@ frame 模式下外壳收不到内核给嵌入方的事件，像“启动中”�
 步骤里由 `onWindows` 记下每个框第一次的标题，页面与 frame 都核。
 本机（11-29）：Chromium 153 页面与 frame 各 1 步过（`99-display-shell-picker.mjs`、`89-display-portal.mjs` 照旧过），Firefox 155 页面过（frame 跳过：Playwright 进不去跨源 frame）；`portal-demo` 选一个文件得
 `Some("/tmp/中文 文件#1 %?.txt")`（83 ms），取消得 `None`，`craft-save` 选与取消得响应码 0、1。
-**“文档”“表格”“演示”“PDF”用它**（第 3 步，11-30 起，候选包 `apps-sc1j-chooser.tgz`、“演示”随 `apps-sc3e2-deck.tgz`、“PDF”随 `apps-sc3f-pdf.tgz`；做法在 [toolchain-rust.md](toolchain-rust.md)“选择框经 portal”）：四个程序的打开、保存、另存为经 portal 来问，
+**“文档”“表格”“演示”“PDF”用它**（第 3 步，11-30 起，候选包 `apps-sc1j-chooser.tgz`、“演示”随 `apps-sc3e2-deck.tgz`、“PDF”随 `apps-sc3f2-pdf.tgz`；做法在 [toolchain-rust.md](toolchain-rust.md)“选择框经 portal”）：四个程序的打开、保存、另存为经 portal 来问，
 长得和记事本的一样，模态、盖在程序的窗口上、键盘归它；选的路径就是程序打开或写的文件，另存为里换了类型程序拿到那个类型（portal 的 `current_filter`）；Esc、取消不开任何东西。
 **退回自己的框**：页面断开（`detach()`）后 portal 不占名字，程序启动或下一次要框时 `ServiceUnknown`；页面接着但没有桌面也没有处理函数时 portal 立即答 2；程序起时 `DBUS_SESSION_BUS_ADDRESS` 指到不存在的
 套接字（没有总线）时连不上。三种情形程序都不挂住，改画自己的选择框（上面写着“系统的框开不出来”），本机 Chromium 里从按键到那个框画出来 0.4–1.3 秒（含每 0.1 秒一次的截图轮询），
-在它里面键入路径回车能打开。嵌入方的处理函数一直不答：程序一直等（不设时限替用户取消，窗口照常能用），处理函数取消登记时那一个请求答 2，程序当作取消。**取消要在框出现 300 ms 之后**：
-craft-dialogs 把更快的空回答当成 portal 没能显示，重问一次（上游的做法，测试里 Esc 前等 500 ms）。消息框（`Save changes?` 之类）portal 没有，仍是程序自己的。
+在它里面键入路径回车能打开。嵌入方的处理函数一直不答：程序一直等（不设时限替用户取消，窗口照常能用）。“文档”“表格”“演示”：处理函数取消登记时那一个请求答 2，程序当作取消；
+**取消要在框出现 300 ms 之后**：craft-dialogs 把更快的空回答当成 portal 没能显示，重问一次（上游的做法，测试里 Esc 前等 500 ms）。
+**“PDF”不看时间**：它用了 WALI 门户补丁（`rfd-0.17-wali-portal.patch`、`craft-dialogs-wali-portal.patch`，只在 `pdfcraft.env` 启用，见 [toolchain-rust.md](toolchain-rust.md#pdfcraft) 的 vendor 补丁），
+按回复码判：答 1 多快都是取消；答 2（含处理函数取消登记的那一个）是 portal 不行，打开退回自己的框，保存、另存为经 rfd 再问一次 portal，仍不行才退回。
+消息框（`Save changes?` 之类）portal 没有，仍是程序自己的。
 测试 `99-display-wordcraft.mjs`、`99-display-gridcraft.mjs`、`99-display-deckcraft.mjs`、`99-display-pdfcraft.mjs` 的新步骤（共用 `tests/e2e/office-chooser.mjs`；PdfCraft 另存为只提供 PDF 一种格式，跳过切换下拉）。
 
 以后可加的（这一步不做）：~~另存为、打开对话框~~（11-29 做了，见“选择框”）、多标签、语法高亮、替换、打印、最近文件、给 agent 的接口、编码与换行的切换、改旧编码的文件
