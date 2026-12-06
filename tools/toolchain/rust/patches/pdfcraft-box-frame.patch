@@ -1,0 +1,15 @@
+diff --git a/apps/pdfcraft/src/compatibility_frame.rs b/apps/pdfcraft/src/compatibility_frame.rs
+--- a/apps/pdfcraft/src/compatibility_frame.rs
++++ b/apps/pdfcraft/src/compatibility_frame.rs
+@@ -19,7 +19,10 @@
+ }
+ 
+ pub(crate) fn requires_native_frame(build: Option<u32>, renderer: eframe::Renderer) -> bool {
+-    renderer == eframe::Renderer::Glow && build.is_some_and(|build| (10240..22000).contains(&build))
++    // The box's display frames every window, so on WALI the system frame is always kept however
++    // the program is started (desktop entry or shell), and the title-bar preference is fixed.
++    cfg!(all(target_arch = "wasm32", target_os = "linux"))
++        || (renderer == eframe::Renderer::Glow && build.is_some_and(|build| (10240..22000).contains(&build)))
+ }
+ 
+ #[cfg(test)]

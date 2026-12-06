@@ -1,0 +1,425 @@
+diff --git a/crates/js/Cargo.toml b/crates/js/Cargo.toml
+--- a/crates/js/Cargo.toml
++++ b/crates/js/Cargo.toml
+@@ -10,11 +10,17 @@
+ [lints]
+ workspace = true
+ 
++[features]
++# Form scripting (boa_engine) is disabled by default in h5box to save ~3.3 MB raw (~1.0 MB gzip);
++# AcroForm fields remain statically viewable, editable and saveable.
++default = []
++boa = ["dep:boa_engine"]
++
+ [dependencies]
+-boa_engine = { version = "0.22.0", default-features = false, features = ["annex-b"] }
++boa_engine = { version = "0.22.0", default-features = false, features = ["annex-b"], optional = true }
+ # FormCalc Date/Num2Date calendar conversion goes through chrono (no hand-rolled calendar code);
+ # std-only, so it stays wasm-safe.
+ chrono = { workspace = true }
+ 
+ [target.'cfg(all(target_arch = "wasm32", not(target_os = "linux")))'.dependencies]
+-boa_engine = { version = "0.22.0", default-features = false, features = ["annex-b", "js"] }
++boa_engine = { version = "0.22.0", default-features = false, features = ["annex-b", "js"], optional = true }
+diff --git a/crates/js/src/lib.rs b/crates/js/src/lib.rs
+--- a/crates/js/src/lib.rs
++++ b/crates/js/src/lib.rs
+@@ -1,88 +1,331 @@
+ //! pdfcraft-js — Acrobat JavaScript for forms (L3).
+ //!
+-//! Field scripts (format, keystroke, validate, calculate), button actions and document-level
+-//! scripts run in [boa](https://boajs.dev), a JavaScript engine written in Rust, with the subset
+-//! of Acrobat's object model that forms use, as the public *JavaScript for Acrobat API Reference*
+-//! describes it:
+-//!
+-//! - `event`: `value`, `change`, `willCommit`, `rc`, `name`, `type`, `target`, `targetName`.
+-//! - the document (`this`, also the global object): `getField`, `numFields`,
+-//!   `getNthFieldName`, `numPages`, `pageNum`, `documentFileName`, `info`, `resetForm`,
+-//!   `calculateNow`, `getPageBox`, `print`, `submitForm`, `mailDoc`, `exportDataObject`, `templates`,
+-//!   `getTemplate`, `spawnPageFromTemplate`.
+-//! - Template objects: `name`, `hidden` (setting it shows or hides the template's page), `spawn`.
+-//! - Field objects: `name`, `type`, `value`, `valueAsString`, `defaultValue`, `readonly`,
+-//!   `required`, `display`, `hidden`, `numItems`, `getItemAt`, `currentValueIndices`,
+-//!   `isBoxChecked`, `checkThisBox`, `exportValues`, `charLimit`, `textColor`, `fillColor`,
+-//!   `setFocus`, `rect`, appearance properties, and normal button caption/icon methods.
+-//! - `app` (`alert`, `beep`, `response`, `launchURL`, `execMenuItem`, `viewerType`, `viewerVersion`,
+-//!   `platform`, `setTimeOut`), `util` (`printf`, `printd`, `printx`, `scand`), `console` (`println`,
+-//!   `show`, `clear`), `display` and `color`.
+-//!
+-//! The native engine uses [`session::ScriptSession`] to preserve document globals across events.
+-//! Stateless runners remain available for callers that need isolation per invocation.
+-//!
+-//! The engine is a sandbox: no file, network or timer access exists, and loops and recursion
+-//! are bounded. Side effects (alerts, field changes, resets, printing, navigation) are returned
+-//! in an [`Outcome`] for the caller to apply.
++//! When built without the `boa` feature (h5box default), this crate exposes the same form-script
++//! types with no-op runners so AcroForm fields remain statically editable without linking boa.
+ 
+ #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+-
++#![cfg_attr(not(feature = "boa"), allow(dead_code, unused_variables, unused_imports))]
++
++use std::sync::Arc;
++
++#[cfg(feature = "boa")]
+ use std::cell::RefCell;
++#[cfg(feature = "boa")]
+ use std::collections::BTreeSet;
+-use std::sync::Arc;
+-
++#[cfg(feature = "boa")]
+ use boa_engine::context::HostHooks;
++#[cfg(feature = "boa")]
+ use boa_engine::object::builtins::{JsArray, JsDate, JsFunction};
++#[cfg(feature = "boa")]
+ use boa_engine::object::{FunctionObjectBuilder, ObjectInitializer};
++#[cfg(feature = "boa")]
+ use boa_engine::property::Attribute;
++#[cfg(feature = "boa")]
+ use boa_engine::realm::Realm;
++#[cfg(feature = "boa")]
+ use boa_engine::{Context, JsError, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, Source, js_string};
+ 
+-mod document;
+-mod format;
+-mod globals;
+-mod host;
++mod geometry;
+ mod model;
+-mod nesting;
+-mod run;
+-mod source;
+-
+-#[cfg(test)]
+-pub(crate) use format::PRINTD_SCANNED;
+-use format::{printd, printf, printx, scand};
+-pub use format::{set_date_names, with_english_printd};
+-pub(crate) use globals::menu_item;
+-use globals::platform;
+-use host::{arg, as_number, error, function, s, text};
++pub use geometry::{rotate_rect, unrotate_rect};
+ pub use model::{
+     DISPLAY_HIDDEN, DISPLAY_NO_PRINT, DISPLAY_NO_VIEW, DISPLAY_VISIBLE, DocInfo, Event, FieldState, FieldType, Limits, Message, MessageButtons,
+     MessageIcon, Outcome, Panel, Request,
+ };
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+-use run::SCRIPT_STACK;
+-use run::refuse;
+-pub(crate) use run::{CheckedCodeFromStrings, MAX_SCRIPT_BYTES};
+-pub use run::{run, run_shared, run_shared_calculations};
+-
+-pub mod formcalc;
+-pub mod xfa;
+-pub mod xfa_session;
+-
+-#[cfg(test)]
+-mod tests;
+-
+-mod geometry;
+-pub use geometry::{rotate_rect, unrotate_rect};
+-
+-mod icons;
+-mod ocg;
+-pub use ocg::Layer;
+-mod timers;
+-pub use timers::{MAX_TIMERS, MIN_TIMER_MS, Timer};
+-
+-pub mod interaction;
+-pub mod session;
+ 
+ /// Maximum reset calls admitted by one document invocation, before argument conversion or field scans.
+ pub const MAX_RESET_CALLS: usize = 64;
++
++#[cfg(feature = "boa")]
++mod document;
++#[cfg(feature = "boa")]
++mod format;
++#[cfg(feature = "boa")]
++mod globals;
++#[cfg(feature = "boa")]
++mod host;
++#[cfg(feature = "boa")]
++mod nesting;
++#[cfg(feature = "boa")]
++mod run;
++#[cfg(feature = "boa")]
++mod source;
++
++#[cfg(all(feature = "boa", test))]
++pub(crate) use format::PRINTD_SCANNED;
++#[cfg(feature = "boa")]
++use format::{printd, printf, printx, scand};
++#[cfg(feature = "boa")]
++pub use format::{set_date_names, with_english_printd};
++#[cfg(feature = "boa")]
++pub(crate) use globals::menu_item;
++#[cfg(feature = "boa")]
++use globals::platform;
++#[cfg(feature = "boa")]
++use host::{arg, as_number, error, function, s, text};
++#[cfg(all(feature = "boa", not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++use run::SCRIPT_STACK;
++#[cfg(feature = "boa")]
++use run::refuse;
++#[cfg(feature = "boa")]
++pub(crate) use run::{CheckedCodeFromStrings, MAX_SCRIPT_BYTES};
++#[cfg(feature = "boa")]
++pub use run::{run, run_shared, run_shared_calculations};
++
++#[cfg(feature = "boa")]
++pub mod formcalc;
++#[cfg(feature = "boa")]
++pub mod xfa;
++#[cfg(feature = "boa")]
++pub mod xfa_session;
++
++#[cfg(all(feature = "boa", test))]
++mod tests;
++
++#[cfg(feature = "boa")]
++mod icons;
++#[cfg(feature = "boa")]
++mod ocg;
++#[cfg(feature = "boa")]
++pub use ocg::Layer;
++#[cfg(feature = "boa")]
++mod timers;
++#[cfg(feature = "boa")]
++pub use timers::{MAX_TIMERS, MIN_TIMER_MS, Timer};
++
++#[cfg(feature = "boa")]
++pub mod interaction;
++#[cfg(feature = "boa")]
++pub mod session;
++
++#[cfg(not(feature = "boa"))]
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct Layer {
++    pub name: String,
++    pub on: bool,
++    pub initial: bool,
++}
++
++#[cfg(not(feature = "boa"))]
++pub const MAX_TIMERS: usize = 64;
++#[cfg(not(feature = "boa"))]
++pub const MIN_TIMER_MS: u32 = 10;
++
++#[cfg(not(feature = "boa"))]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Timer {
++    pub id: u32,
++    pub period_ms: u32,
++    pub repeat: bool,
++}
++
++#[cfg(not(feature = "boa"))]
++pub mod interaction {
++    use std::sync::mpsc::Sender;
++    use crate::Outcome;
++
++    #[derive(Clone, Debug, PartialEq)]
++    pub struct MenuItem {
++        pub name: String,
++        pub value: String,
++        pub enabled: bool,
++        pub marked: bool,
++        pub children: Vec<MenuItem>,
++    }
++
++    #[derive(Clone, Debug, PartialEq)]
++    pub enum Prompt {
++        Menu(Vec<MenuItem>),
++        Text { title: String, question: String, default: String, password: bool, label: String },
++        Alert(crate::Message),
++    }
++
++    pub enum InteractiveEvent {
++        Prompt(Prompt, Sender<Option<String>>),
++        Complete(Outcome),
++    }
++}
++
++#[cfg(not(feature = "boa"))]
++pub fn set_date_names(
++    _months: [&'static str; 12],
++    _months_short: [&'static str; 12],
++    _days: [&'static str; 7],
++    _days_short: [&'static str; 7],
++) {
++}
++
++#[cfg(not(feature = "boa"))]
++pub fn with_english_printd<R>(_english: bool, run: impl FnOnce() -> R) -> R {
++    run()
++}
++
++#[cfg(not(feature = "boa"))]
++pub fn run(
++    _script: &str,
++    _event: &Event,
++    _doc: &DocInfo,
++    _fields: &[FieldState],
++    _doc_scripts: &[String],
++    _limits: Limits,
++) -> Outcome {
++    Outcome::default()
++}
++
++#[cfg(not(feature = "boa"))]
++pub fn run_shared(
++    _script: &str,
++    _event: &Event,
++    _doc: &DocInfo,
++    _fields: Arc<Vec<FieldState>>,
++    _doc_scripts: &[String],
++    _limits: Limits,
++) -> Outcome {
++    Outcome::default()
++}
++
++#[cfg(not(feature = "boa"))]
++pub fn run_shared_calculations(
++    _script: &str,
++    _event: &Event,
++    _doc: &DocInfo,
++    _fields: Arc<Vec<FieldState>>,
++    _doc_scripts: &[String],
++    _calculations: &[(usize, String)],
++    _limits: Limits,
++) -> Outcome {
++    Outcome::default()
++}
++
++#[cfg(not(feature = "boa"))]
++pub mod session {
++    use std::sync::{Arc, mpsc};
++    use crate::{DocInfo, Event, FieldState, Outcome, interaction::InteractiveEvent};
++
++    #[derive(Clone)]
++    pub struct Job {
++        pub script: String,
++        pub event: Event,
++        pub doc: DocInfo,
++        pub fields: Arc<Vec<FieldState>>,
++        pub doc_scripts: Vec<String>,
++        pub calculations: Vec<(usize, String)>,
++        pub timer: Option<u32>,
++    }
++
++    #[derive(Default)]
++    pub struct ScriptSession;
++
++    impl ScriptSession {
++        pub fn stamp_fields(&mut self, _fields: &mut Arc<Vec<FieldState>>) {}
++        pub fn sync_field_ids(&mut self, _ids: impl IntoIterator<Item = u64>) {}
++        pub fn retire_icon_handles(&mut self) {}
++        pub fn retire_changed_icons(&mut self, _changed: impl FnMut(u64) -> bool) {}
++        pub fn start(&mut self, _job: Job) -> Result<mpsc::Receiver<InteractiveEvent>, String> {
++            let (tx, rx) = mpsc::channel();
++            let _ = tx.send(InteractiveEvent::Complete(Outcome::default()));
++            Ok(rx)
++        }
++        pub fn is_executing(&self) -> bool {
++            false
++        }
++        pub fn is_pending(&self) -> bool {
++            false
++        }
++        pub fn acknowledge_completion(&mut self) {}
++        pub fn retire_timed_out_worker(&mut self) {}
++        pub fn fresh_realm(&mut self) -> Self {
++            Self
++        }
++        pub fn reset_after_refusal(&mut self) {}
++        pub fn run(&mut self, _job: Job, _answers: &[Option<String>]) -> Outcome {
++            Outcome::default()
++        }
++        pub fn run_with_limit(&mut self, _job: Job, _answers: &[Option<String>], _limit: std::time::Duration) -> Outcome {
++            Outcome::default()
++        }
++        pub fn run_english_retry(&mut self, _job: Job, _limit: std::time::Duration) -> Outcome {
++            Outcome::default()
++        }
++    }
++}
++
++#[cfg(not(feature = "boa"))]
++pub mod xfa {
++    use std::collections::HashSet;
++    use crate::Message;
++    pub mod model;
++    pub use model::{MAX_ALERTS, MAX_CONSOLE, MAX_EFFECTS, XfaDoc, XfaEffect, XfaEvent, XfaKind, XfaNode, XfaOutcome};
++
++    #[derive(Clone, Debug, Default, PartialEq)]
++    pub struct XfaProp {
++        pub tag: String,
++        pub attrs: Vec<(String, String)>,
++        pub text: Option<std::sync::Arc<str>>,
++        pub children: Vec<XfaProp>,
++    }
++
++    #[derive(Clone, Debug, Default, PartialEq)]
++    pub struct XfaProps {
++        pub attrs: Vec<(String, String)>,
++        pub elements: Vec<XfaProp>,
++    }
++
++    pub fn run_xfa(
++        _script: &str,
++        _event: &XfaEvent,
++        _doc: &XfaDoc,
++        _root: std::sync::Arc<XfaNode>,
++        _limits: crate::Limits,
++    ) -> XfaOutcome {
++        XfaOutcome::default()
++    }
++
++    pub fn run_xfa_within(
++        _script: &str,
++        _event: &XfaEvent,
++        _doc: &XfaDoc,
++        _root: std::sync::Arc<XfaNode>,
++        _limits: crate::Limits,
++        _timeout: std::time::Duration,
++    ) -> XfaOutcome {
++        XfaOutcome::default()
++    }
++}
++
++#[cfg(not(feature = "boa"))]
++pub mod xfa_session {
++    use crate::Limits;
++    use crate::xfa::{XfaDoc, XfaEvent, XfaNode, XfaOutcome};
++
++    pub fn engines_started() -> u64 {
++        0
++    }
++
++    #[derive(Clone, Debug)]
++    pub struct Script {
++        pub source: String,
++        pub formcalc: bool,
++        pub event: XfaEvent,
++        pub root: std::sync::Arc<XfaNode>,
++        pub limits: Limits,
++        pub timeout: std::time::Duration,
++    }
++
++    pub struct XfaSession;
++
++    impl XfaSession {
++        pub fn new(_doc: XfaDoc) -> Self {
++            Self
++        }
++        pub fn with_time_scale(self, _factor: u32) -> Self {
++            self
++        }
++        pub fn dead(&self) -> Option<&str> {
++            None
++        }
++        pub fn run(&mut self, _script: Script) -> XfaOutcome {
++            XfaOutcome::default()
++        }
++    }
++}

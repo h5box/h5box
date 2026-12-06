@@ -135,6 +135,8 @@ async function paintedWindow(p, expectedTitle) {
     for (let i = 0; i < data.length; i += 4) if (data[i + 3] === 255) colors.add((data[i] << 16) | (data[i + 1] << 8) | data[i + 2]);
     return { window: w, colors: colors.size };
   }, expectedTitle), (pic) => pic.colors > 8, `PdfCraft paints ${expectedTitle ?? 'window'}`, 90000, 150);
+  // Started from a shell (as an agent does) or from its desktop entry, the box draws the frame: one set of window buttons.
+  if (!info.window.decorated) throw new Error(`PdfCraft drew its own title bar: ${JSON.stringify(info.window)}`);
   return info.window;
 }
 
