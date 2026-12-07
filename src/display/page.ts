@@ -596,7 +596,10 @@ class PageScreen implements Screen {
       else if (ev.data.type === 'lock') this.want('pointer-lock', ev.data.on);
       else if (ev.data.type === 'fullscreen') this.want('fullscreen', ev.data.on);
       else if (ev.data.type === 'field') this.field(ev.data.field);
-      else if (ev.data.type === 'drag' && this.drops) this.drops.effect = ev.data.effect;
+      else if (ev.data.type === 'drag') {
+        if (ev.data.shell) this.desktop?.message(ev.data);
+        else if (this.drops) this.drops.effect = ev.data.effect;
+      }
       else if (ev.data.type === 'closing') {
         const winId = ev.data.window;
         const w = this.windows.find((x) => x.id === winId);
@@ -1076,7 +1079,14 @@ class PageScreen implements Screen {
     if (active instanceof HTMLElement && active !== doc.body && active !== this.host) this.outside = active;
     this.kb.init(!doc.hasFocus() || this.shadow.activeElement === null);
     if (this.dropping) {
-      const drops = (this.drops = listenDrops(root, this.shadow, (ev) => this.where(ev), (m) => this.send(m), this.desktop ?? undefined));
+      const drops = (this.drops = listenDrops(
+        root,
+        this.shadow,
+        (ev) => this.where(ev),
+        (m) => this.send(m),
+        this.desktop ?? undefined,
+        (id) => void this.ordered('update', id, { focused: true }).catch(() => {}),
+      ));
       this.off.push(() => drops.off());
     }
     if (!this.clipboard) return;
@@ -1440,6 +1450,7 @@ class PageScreen implements Screen {
       if (!box) {
         box = document.createElement('div');
         box.className = 'window';
+        box.dataset.window = String(w.id);
         this.boxes.set(w.id, box);
         this.root.append(box);
       }

@@ -189,8 +189,8 @@ export type ToPage =
   | { type: 'lock'; on: boolean }
   /** A program asked for fullscreen (xdg_toplevel.set_fullscreen) and has it: the page goes fullscreen in the user's gesture; false: it leaves the fullscreen it went to. */
   | { type: 'fullscreen'; on: boolean }
-  /** What the page's drag over the screen does now (its dropEffect): copy where the program under it takes it. */
-  | { type: 'drag'; effect: 'copy' | 'none' }
+  /** What the page's drag over the screen does now (its dropEffect): copy where the program under it takes it (`shell`: a desktop shell drag; `window`: the entered window's id). */
+  | { type: 'drag'; effect: 'copy' | 'none'; shell?: boolean; window?: number }
   /** To a desktop (ScreenInit.desktop): the box's applications changed (box.display.apps() has them). */
   | { type: 'apps' }
   /** To a desktop: the launches waiting for their first window (box.display.launch()'s), oldest first. */
@@ -218,15 +218,18 @@ export type FromPage =
   | { type: 'paste'; text: string; image?: Blob }
   /** The pointer left the windows (for the page's own things, or the page): no surface is under it until it moves. */
   | { type: 'leave' }
-  /** A drag from outside the box is over the screen at (x, y), output pixels (dragenter, dragover): it carries files, or else text. */
-  | { type: 'drag'; x: number; y: number; files: boolean }
+  /** A drag from outside the box is over the screen at (x, y), output pixels: it carries files, or else text. */
+  | { type: 'drag'; x: number; y: number; files: boolean; shell?: false; paths?: undefined }
+  /** A drag from the desktop shell is over the screen at (x, y), output pixels: always `files: true` and `shell: true`, with `paths` on the first drag of each Wayland entry. */
+  | { type: 'drag'; x: number; y: number; files: true; shell: true; paths?: string[] }
   /** That drag left the screen, or ended without a drop. */
   | { type: 'dragleave' }
   /**
-   * It was dropped at (x, y): its files (paths below the drop's directory, Blobs read in place; a directory's null),
-   * or else its text; `error`: what was dropped could not be read (a folder's entries).
+   * It was dropped at (x, y): files from outside the box (paths below the drop's directory, Blobs read in place; a
+   * directory's null), or else text (`error`: what was dropped could not be read); or paths already in the box (a shell
+   * drag, offered as file:// URIs directly without mounting).
    */
-  | { type: 'drop'; x: number; y: number; files: { path: string; blob: Blob | null }[]; text: string | null; error?: string }
+  | { type: 'drop'; x: number; y: number; files: { path: string; blob: Blob | null }[]; text: string | null; paths?: string[]; error?: string }
   /** The output is now `width` × `height` pixels at `scale` (the container resized, devicePixelRatio changed). */
   | { type: 'output'; width: number; height: number; scale: number }
   /** The page is shown or hidden (document.visibilityState): frames come from the page or, hidden, at the frame rate. */
@@ -323,9 +326,6 @@ export const XRGB8888 = 1;
 
 /** wp_fractional_scale_v1's scales are in 120ths. */
 export const SCALE_STEPS = 120;
-
-/** Files and directories one drop may bring into the box (more: the drop is not taken, dnd.ts). */
-export const MAX_DROP = 4096;
 
 /** A scale as the display takes it: a number from 1 to 4 in 120ths (1.25, 1.5, 1.1), made exactly so; else null. */
 export function scaleOf(v: unknown): number | null {

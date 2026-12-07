@@ -193,7 +193,7 @@ frame 一栏没测成，原因没查。
 - 怎么接（动手前的想法）：`drop` 拿到的文件经现有的只读 Blob 挂载放进盒里，合成器发 `wl_data_offer` 的 `text/uri-list`；粘贴图片仍走 `paste` 事件
   （`clipboardData` 带图片，三家都免权限，推断）；写图片进系统剪贴板要 `navigator.clipboard.write`，
   Chromium 的 frame 里被权限策略拦（实测；WebKit 的 frame 里没拦），要 `clipboard-write`。
-- 做了（2026-11-23，浏览器能力第四批，display.md“拖入”“剪贴板”）：合成器照 Wayland 的拖放把盒外拖来的东西交给指针下的程序（enter、motion、
+- 做了（2026-11-23，浏览器能力第四批，display.md“拖放”“剪贴板”）：合成器照 Wayland 的拖放把盒外拖来的东西交给指针下的程序（enter、motion、
   leave、drop，offer 的类型与第 3 版的 action 协商，`dropEffect` 跟着程序接不接受），文件每次放下一个只读的 Blob 挂载
   （`/run/user/0/drop/N`，按需读，留最近 16 次），文件夹经 `webkitGetAsEntry` 连同空目录；文字给五种文本类型。粘贴的图片按浏览器给的类型
   （不转码，至多 64 MiB）成为盒里选区的又一个类型，程序要时才读。`box.display` 的 `readClipboard(type)`、`writeClipboard({ 类型: 字节 })`、

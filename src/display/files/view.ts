@@ -198,9 +198,12 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     const own = plan?.fill(item);
     b.replaceChildren(shell.picture(item, geo.icon), ...(own ? own.parts : [name, ...cells.map((text) => Object.assign(doc.createElement('i'), { textContent: text }))]));
     b.title = own?.title ?? item.app?.comment ?? item.name;
-    // A directory takes what is dropped on it (not one in the trash).
-    if (item.dir && !item.trashed && !host.pick) b.dataset.drop = item.place?.path ?? item.path;
+    // A directory takes what is dropped on it (not one in the trash); a launcher opens files dropped on it.
+    const dropOk = !item.trashed && !host.pick;
+    if (dropOk && item.dir) b.dataset.drop = item.place?.path ?? item.path;
     else delete b.dataset.drop;
+    if (dropOk && item.app) b.dataset.app = item.app.id;
+    else delete b.dataset.app;
   };
 
   /** Each drawn item's marks: chosen, cut, starting; the one the keyboard is at. */

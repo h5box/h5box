@@ -66,7 +66,7 @@
 
 | 能力 | 状态 |
 | --- | --- |
-| 显示（[display.md](display.md)）：`box.display.enable()` 之后 Wayland 客户（`wl_shm`、`xdg_shell` 的子集，子表面、弹出窗口、光标、分数缩放）连得上、出帧、收键鼠；`attach(容器)` 把窗口画进页面的 canvas（默认外壳带标题栏与面板）；文本与带类型的剪贴板、拖入文件与文字、输入法（`zwp_text_input_v3`）；嵌入方列窗口、截图、注入输入；显示的模块用到才载入 | ✅（Node、Chromium、Firefox 的回归全过，WebKit 上显示的步骤通过）；没有拖出、键表只有 US |
+| 显示（[display.md](display.md)）：`box.display.enable()` 之后 Wayland 客户（`wl_shm`、`xdg_shell` 的子集，子表面、弹出窗口、光标、分数缩放）连得上、出帧、收键鼠；`attach(容器)` 把窗口画进页面的 canvas（默认外壳带标题栏与面板）；文本与带类型的剪贴板、拖入文件与文字（盒外拖进来，或从外壳的文件窗口、桌面拖到程序窗口；[display.md](display.md)“拖放”）、输入法（`zwp_text_input_v3`）；嵌入方列窗口、截图、注入输入；显示的模块用到才载入 | ✅（Node、Chromium、Firefox 的回归全过，WebKit 上显示的步骤通过）；没有拖出、键表只有 US |
 | 真实的客户：foot 1.28.0、SDL3、LVGL 9.6.0、raylib 6.2、Dear ImGui 1.93.0，示例只在镜像点名时带上（[display.md](display.md)“真实的客户端”、[gui.md](gui.md)）；CJK 字体层按需装（[images.md](images.md)） | ✅ |
 | OpenGL ES（[gui.md](gui.md)“二期”）：GL 程序经 `/dev/gpu` 由页面建的 GPU Worker 在 WebGL 2 上画；`libEGL`、`libGLESv2` 静态链接，ES 2.0 与 3.0；一个 box 同时至多 8 个 GPU Worker | ✅（Chromium、Firefox；WebKit 的 Worker 里没有 WebGL 2，EGL 如实起不来、SDL3 退回软件渲染） |
 | WebGPU（[webgpu.md](webgpu.md)）：webgpu.h 的程序经同一条命令环调浏览器的 WebGPU，多线程、计算管线、多窗口；Rust 的 wgpu 走 gles 后端或自定义后端 `h5box-wgpu`，eframe 0.37 两种都能（[webgpu.md](webgpu.md#eframe-037-第-4-项)） | ✅（带开关的 Chromium 核对了像素；没有 adapter 时如实失败，两条都开的退回 GL；有 GPU 的浏览器要人测） |
@@ -273,7 +273,7 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 - 启动成本：frame 模式里页面预取镜像开头（镜像在 frame 里读，要把头经启动消息交给内核）；`exportSnapshot()` 不能指定启动要读的排最前；Firefox、WebKit 的启动往返没量。
 - 盒里的页面（端口预览、网页窗口）与控制面分源（11-27 定往后放：要单独的源，盒与盒再隔开还要通配域名，部署要求太高；[desktop.md](desktop.md)“网页窗口/安全”）。
 - `desktop_input` 的 `type` 的语义（11-28 定以后统一考虑）：`\t`、`\n` 这类控制字符算什么；用临时键表打任意文字，顺带去掉“只收键盘的程序打不了中文”。
-- 桌面第二批余下：通知区没开始，“设置”先不加（11-30 定），文件拖进程序窗口在做（[handover.md](handover.md) 第 9 节）；`xdg_toplevel` 的 `set_parent` 没实现。
+- 桌面第二批余下：通知区没开始，“设置”先不加（11-30 定）；`xdg_toplevel` 的 `set_parent` 没实现。
 - 精简 box：挂载套挂载、读镜像里的文件、后台任务没做；用 Service Worker 给页面补隔离响应头的办法不做（见上表“同线程 box”）。
 - 宿主命令：远程一端注册（以后加，默认关）。
 - 开发依赖：`just-bash` 换上修过的 `undici` 之后，去掉 `package.json` 里 `overrides` 对 `undici` 的覆盖（[testing.md](testing.md) 门槛表 875d9e33 一行）。

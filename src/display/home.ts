@@ -24,3 +24,10 @@ export function plainPath(path: string): string {
   }
   return `/${names.join('/')}`;
 }
+
+/** A path in the box as a file:// URI (RFC 8089), each segment percent-encoded. */
+export const fileUri = (path: string): string => `file://${path.split('/').map(encodeURIComponent).join('/')}`;
+/** Files and directories one drop may bring into the box (more: the drop is not taken, dnd.ts). */
+export const MAX_DROP = 4096;
+/** Longest path taken by a drop (Linux PATH_MAX, including NUL: byteLength must be < PATH_MAX). */
+export const PATH_MAX = 4096;

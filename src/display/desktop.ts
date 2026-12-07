@@ -135,7 +135,7 @@ export interface Desktop {
   /** The display is about to be taken off the page: what its windows still had to send goes first. */
   detaching(): void;
   /** The display's word for a desktop. */
-  message(m: Extract<ToPage, { type: 'apps' | 'launches' | 'failed' | 'files' | 'places' | 'limit' | 'closing' }>): void;
+  message(m: Extract<ToPage, { type: 'apps' | 'launches' | 'failed' | 'files' | 'places' | 'limit' | 'closing' | 'drag' }>): void;
   /** Whether an event is on a file window's frame (the pointer there is on none of the clients' windows). */
   over(ev: Event): boolean;
   /** The keyboard where the display has it, among the desktop's own views and the screen (now that the screen's buttons are up). */
@@ -279,17 +279,9 @@ export function createDesktop(h: DesktopHost): Desktop {
   panel.style.setProperty('--p', 'var(--h5box-taskbar-height, 40px)');
   h.host.style.setProperty('--tb', 'var(--h5box-taskbar-height, 40px)');
 
-  const button = (cls: string): HTMLButtonElement => {
-    const b = doc.createElement('button');
-    b.type = 'button';
-    b.className = cls;
-    return b;
-  };
-  const span = (text: string): HTMLSpanElement => {
-    const s = doc.createElement('span');
-    s.textContent = text;
-    return s;
-  };
+  const button = (cls: string): HTMLButtonElement => Object.assign(doc.createElement('button'), { type: 'button', className: cls });
+  const span = (text: string): HTMLSpanElement => Object.assign(doc.createElement('span'), { textContent: text });
+  const picture = (src: string, css: number): HTMLImageElement => Object.assign(doc.createElement('img'), { alt: '', width: css, height: css, draggable: false, src });
 
   // --- applications and their icons ---
   let apps: AppInfo[] = [];
@@ -310,11 +302,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     return url;
   };
   const img = (id: string | undefined, css: number): HTMLImageElement => {
-    const i = doc.createElement('img');
-    i.alt = '';
-    i.width = i.height = css;
-    i.draggable = false;
-    i.src = NO_ICON;
+    const i = picture(NO_ICON, css);
     void iconOf(id, css).then((url) => url && (i.src = url));
     return i;
   };
@@ -327,12 +315,14 @@ export function createDesktop(h: DesktopHost): Desktop {
     call: h.call,
     lang,
     apps: () => apps,
-    appIcon: (id, css) => img(id, css),
-    launch: (id, files) => launch(id, files),
+    appIcon: img,
+    launch,
     notepad: (path) => void openNotepad(path),
-    say: (text, detail) => say(text, detail),
-    focus: (el) => h.focusOn(el),
-    own: (el) => h.own(el),
+    say,
+    focus: h.focusOn,
+    own: h.own,
+    send: h.send,
+    where: h.where,
     home: HOME,
     desktop: DESKTOP_DIR,
     places: options.places,
@@ -355,7 +345,7 @@ export function createDesktop(h: DesktopHost): Desktop {
   const last = {};
   /** The module that moves, orders and writes them (desktop.files.js), once it is there (whatever asked for it: FileShellHost.loaded). */
   let mod: typeof import('./files/window.ts') | undefined;
-  const load = (): Promise<typeof import('./files/window.ts')> => fs.windows();
+  const load = fs.windows;
   // Loaded once the desktop is drawn and the page idle (where it cannot be, it is said when it is wanted).
   const [idle, unidle] = 'requestIdleCallback' in globalThis ? [requestIdleCallback, cancelIdleCallback] : [setTimeout, clearTimeout];
   let preload = 0;
@@ -437,7 +427,6 @@ export function createDesktop(h: DesktopHost): Desktop {
   launcher.setAttribute('aria-expanded', 'false');
   launcher.append(gridIcon());
   panel.prepend(launcher);
-  const picture = (src: string, css: number): HTMLImageElement => Object.assign(doc.createElement('img'), { alt: '', width: css, height: css, draggable: false, src });
   const pending = doc.createElement('div');
   pending.className = 'pending';
   const clock = doc.createElement('time');
@@ -518,7 +507,7 @@ export function createDesktop(h: DesktopHost): Desktop {
         // script starts loading as the menu opens: the chooser needs the click's gesture, which a slow load outlasts.
         ...('serial' in navigator ? (loadSerial().catch(() => {}), [{ label: words.serial, picture: picture(NO_ICON, MENU_ICON), run: () => void loadSerial().then((m) => m.connect(h.call, say, lang), fs.fail) }]) : []),
         null,
-        ...(list.length ? list.map((a) => ({ label: a.name, title: a.comment ?? a.genericName ?? a.name, picture: img(a.id, MENU_ICON), run: () => launch(a.id) })) : [{ label: words.empty, disabled: true }]),
+        ...(list.length ? list.map((a) => ({ label: a.name, app: a.id, title: a.comment ?? a.genericName ?? a.name, picture: img(a.id, MENU_ICON), run: () => launch(a.id) })) : [{ label: words.empty, disabled: true }]),
       ],
       { x: r.left, y: r.top - 6 },
       launcher,
@@ -544,14 +533,14 @@ export function createDesktop(h: DesktopHost): Desktop {
   toast.hidden = true;
   fs.notices.append(toast);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
-  const say = (text: string, detail = '', title = ''): void => {
+  function say(text: string, detail = '', title = ''): void {
     toast.title = title;
     // The detail on a line of its own, apart in what is read too (a line break between, not the two words run together).
     toast.replaceChildren(...[['strong', text], ['small', detail]].filter(([, t]) => t).flatMap(([tag, t], i) => [...(i ? ['\n'] : []), Object.assign(doc.createElement(tag), { textContent: t })]));
     toast.hidden = false;
     if (toastTimer !== null) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => (toast.hidden = true), TOAST_MS);
-  };
+  }
   toast.addEventListener('click', () => (toast.hidden = true));
 
   /** A launch that cannot be: in words (unfetched: its program could not be downloaded), what the box said in its title and the console. */
@@ -560,7 +549,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     say((unfetched ? words.unfetched : words.cannotOpen).replace('{name}', () => nameOf(id)), '', why);
   };
   /** Starts application `id`, with `files` for it to open: another of it each time (as most desktops do). */
-  const launch = (id: string, files?: string[]): void => {
+  function launch(id: string, files?: string[]): void {
     const single = byId.get(id)?.singleMainWindow === true && !files;
     const start = (): void => {
       if (!files) starting.add(id);
@@ -582,7 +571,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     if (!w) return start();
     (h.call('update', w.id, { focused: true }) as Promise<void>).catch(start);
     h.focus();
-  };
+  }
 
   // The applications, as the display has them now (and again each time it says they changed).
   const timings: { listed?: number; drawn?: number } = {};
@@ -643,23 +632,19 @@ export function createDesktop(h: DesktopHost): Desktop {
   const loadTasks = fs.script<typeof import('./tasks.ts')>('desktop.tasks.js', (m) => m.TASKS_STYLE);
   const loadNotepad = fs.script<typeof import('./notepad.ts')>('desktop.notepad.js', (m) => m.NOTEPAD_STYLE);
   const loadBrowser = fs.script<typeof import('./browser.ts')>('desktop.browser.js', (m) => m.BROWSER_STYLE);
+  const base = (w: ScreenWindow, box: HTMLElement, whole: boolean) => ({ shell: fs, box, window: w, whole, send: h.send, call: h.call, activate: (id = w.id) => claim(id) });
   // Another kind: its flag in drawn(), a line here, its entry (as openTasks()); the display's side in display.ts (kindOf).
   const kinds = {
     // A file window: a view with what a window has around it (files/window.ts, desktop.files.js).
-    files: ownKind('file windows', load, (m, w, box, whole): FileWindow => {
-      const id = w.id;
-      return m.createFileWindow({ shell: fs, box, path: w.files!.path, window: w, whole, went: (path, title) => h.send({ type: 'files', window: id, path, title }), activate: () => claim(id) });
-    }),
+    files: ownKind('file windows', load, (m, w, box, whole): FileWindow => m.createFileWindow({ ...base(w, box, whole), path: w.files!.path, went: (path, title) => h.send({ type: 'files', window: w.id, path, title }) })),
     // The task manager (tasks.ts, desktop.tasks.js).
-    tasks: ownKind('the task manager', loadTasks, (m, w, box, whole) =>
-      m.createTaskWindow({ shell: fs, call: h.call, box, window: w, whole, windows: () => windows, app: (id) => byId.get(id), icon: (id, css) => img(id, css), activate: () => claim(w.id) }),
-    ),
+    tasks: ownKind('the task manager', loadTasks, (m, w, box, whole) => m.createTaskWindow({ ...base(w, box, whole), windows: () => windows, app: (id) => byId.get(id), icon: img })),
     // A notepad (notepad.ts, desktop.notepad.js).
-    notepad: ownKind('the notepad', loadNotepad, (m, w, box, whole) => m.createNotepad({ shell: fs, box, window: w, whole, send: h.send, call: h.call, windows: () => windows, activate: (id = w.id) => claim(id) })),
+    notepad: ownKind('the notepad', loadNotepad, (m, w, box, whole) => m.createNotepad({ ...base(w, box, whole), windows: () => windows })),
     // A file chooser (files/picker.ts, desktop.files.js).
-    picker: ownKind('the file chooser', load, (m, w, box, whole) => m.createPicker({ shell: fs, box, window: w, whole, send: h.send, activate: () => claim(w.id) })),
+    picker: ownKind('the file chooser', load, (m, w, box, whole) => m.createPicker(base(w, box, whole))),
     // The desktop browser (browser.ts, desktop.browser.js).
-    browser: ownKind('the browser', loadBrowser, (m, w, box, whole) => m.createBrowserWindow({ shell: fs, box, window: w, whole, send: h.send, activate: () => claim(w.id), getBrowserHost: h.browserHost })),
+    browser: ownKind('the browser', loadBrowser, (m, w, box, whole) => m.createBrowserWindow({ ...base(w, box, whole), getBrowserHost: h.browserHost })),
   };
   /**
    * Where the keyboard is, as the desktop last told the display (a press on the desktop, in a window of its own, a Tab into
@@ -763,24 +748,18 @@ export function createDesktop(h: DesktopHost): Desktop {
   h.root.addEventListener('keydown', onKey as EventListener, true);
   show.addEventListener('click', () => void load().then((m) => winKeys(m).showDesktop(), fs.fail));
 
-  // --- the task manager (docs/desktop.md 任务管理器): one window at most, from the launcher, the taskbar's menu, a limit's notice ---
-  /** Opens it (raises the one there): whether it did. Too many windows of the desktop's own: said so, in its words (as for a file window). */
-  function openTasks(): Promise<boolean> {
+  // --- the task manager & browser: one window at most, from the launcher, the taskbar's menu, a limit's notice ---
+  /** Opens a desktop-owned singleton window (raises the one there): whether it did. */
+  const openOwn = (fn: 'openTasks' | 'openBrowser', title: string): Promise<boolean> => {
     h.focus();
     // The one there may have had the keyboard all along: then no layout moves it back in, it is given it here.
-    return (h.call('openTasks', tasks.taskManager) as Promise<number>).then(
+    return (h.call(fn, title) as Promise<number>).then(
       (id) => (wins.get(id)?.focus(), true),
       (err: Error) => (fs.openFailed(err), false),
     );
-  }
-
-  function openBrowser(): Promise<boolean> {
-    h.focus();
-    return (h.call('openBrowser', browserName) as Promise<number>).then(
-      (id) => (wins.get(id)?.focus(), true),
-      (err: Error) => (fs.openFailed(err), false),
-    );
-  }
+  };
+  const openTasks = (): Promise<boolean> => openOwn('openTasks', tasks.taskManager);
+  const openBrowser = (): Promise<boolean> => openOwn('openBrowser', browserName);
 
   // --- the notepad (docs/desktop.md 记事本): a window a file, from a text file's double press, Enter or menu ---
   /** Opens text file `path` in a notepad (raises the one on it): too many windows of the desktop's own said so, as for the others. */
@@ -864,6 +843,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     dropInto: (zone, data) => fs.dropInto(zone, data),
     message(m) {
       if (m.type === 'apps') refresh();
+      else if (m.type === 'drag') fs.dragEffect(m.effect, m.window);
       else if (m.type === 'files') fs.dirs.changed(m.dirs);
       else if (m.type === 'places') fs.placesChanged();
       else if (m.type === 'limit') limitNotice(m.kind);

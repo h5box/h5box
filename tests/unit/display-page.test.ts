@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
 import { attachScreen, ScreenKeyboard, withinGesture } from '../../src/display/page.ts';
-import { listenDrops } from '../../src/display/page-drop.ts';
+import { HOVER_RAISE_MS, listenDrops } from '../../src/display/page-drop.ts';
 import type { FromPage, ScreenInit, ToPage } from '../../src/display/screen.ts';
 import { ScreenWake } from '../../src/display/wake.ts';
 
@@ -282,6 +282,74 @@ describe('display on a page: drags onto the screen (listenDrops)', () => {
     fire('dragenter', FILES, 250);
     root.dispatchEvent(dragEvent('dragleave', FILES, 250, 5));
     assert.deepEqual([log.splice(0), sent.splice(0)], [['over zone', 'over none'], []]);
+    drops.off();
+  });
+
+  it('hovering a taskbar button for HOVER_RAISE_MS during an external drag raises that window; leaving or dropping cancels it', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const root = new EventTarget() as unknown as HTMLElement;
+    const around = new EventTarget();
+    const raised: number[] = [];
+    const drops = listenDrops(root, around, (ev) => ({ x: ev.clientX, y: ev.clientY }), () => {}, undefined, (id) => raised.push(id));
+    const tasks = { classList: { contains: (c: string) => c === 'tasks' } };
+    const makeBtn = (id: number) => {
+      const child = {};
+      const btn = { localName: 'button', dataset: { window: String(id) }, parentElement: tasks, contains: (n: unknown) => n === btn || n === child };
+      return { btn, child };
+    };
+    const b7 = makeBtn(7);
+    const b9 = makeBtn(9);
+    const overBtn = (type: string, path: unknown[], relatedTarget: unknown = null) => {
+      const ev = dragEvent(type, FILES);
+      Object.defineProperty(ev, 'composedPath', { value: () => path });
+      Object.defineProperty(ev, 'relatedTarget', { value: relatedTarget });
+      around.dispatchEvent(ev);
+      return ev;
+    };
+    // Hover over button 7: not raised before HOVER_RAISE_MS; moving onto its child does not cancel.
+    const e1 = overBtn('dragenter', [b7.btn]);
+    assert.equal(e1.defaultPrevented, true);
+    t.mock.timers.tick(HOVER_RAISE_MS - 50);
+    assert.deepEqual(raised, []);
+    overBtn('dragleave', [b7.btn], b7.child);
+    overBtn('dragover', [b7.child, b7.btn]);
+    t.mock.timers.tick(50);
+    assert.deepEqual(raised, [7]);
+    // Further dragover on the same button does not raise repeatedly.
+    overBtn('dragover', [b7.btn]);
+    t.mock.timers.tick(HOVER_RAISE_MS * 2);
+    assert.deepEqual(raised, [7]);
+    // Switch to button 9, then leave before HOVER_RAISE_MS: cancelled.
+    overBtn('dragover', [b9.btn]);
+    t.mock.timers.tick(HOVER_RAISE_MS - 100);
+    overBtn('dragleave', [b9.btn], null);
+    t.mock.timers.tick(200);
+    assert.deepEqual(raised, [7]);
+    // Hover button 9 and move onto screen before timeout: cancelled.
+    overBtn('dragover', [b9.btn]);
+    t.mock.timers.tick(HOVER_RAISE_MS - 100);
+    root.dispatchEvent(dragEvent('dragenter', FILES));
+    t.mock.timers.tick(200);
+    assert.deepEqual(raised, [7]);
+    // Firefox shadow-DOM quirk: dragenter on child then dragleave with relatedTarget=null does NOT reset the timer.
+    overBtn('dragenter', [b9.btn]);
+    t.mock.timers.tick(HOVER_RAISE_MS - 100);
+    overBtn('dragenter', [b9.child, b9.btn]);
+    overBtn('dragleave', [b9.btn], null);
+    t.mock.timers.tick(100);
+    assert.deepEqual(raised, [7, 9], 'child dragleave with null relatedTarget did not reset hover raise timer');
+    // Leaving the button itself (depth back to 1) with relatedTarget=null cancels a pending raise.
+    overBtn('dragenter', [b7.btn]);
+    t.mock.timers.tick(HOVER_RAISE_MS - 100);
+    overBtn('dragleave', [b7.btn], null);
+    t.mock.timers.tick(200);
+    assert.deepEqual(raised, [7, 9], 'outer dragleave with null relatedTarget cancels raise');
+    // Drop cancels pending raise.
+    overBtn('dragover', [b7.btn]);
+    t.mock.timers.tick(HOVER_RAISE_MS - 50);
+    overBtn('drop', [b7.btn]);
+    t.mock.timers.tick(200);
+    assert.deepEqual(raised, [7, 9]);
     drops.off();
   });
 });

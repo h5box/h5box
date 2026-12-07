@@ -95,6 +95,8 @@ const WINDOW_ZH = {
   // Where a drag would put what it holds (drag.ts), and a folder chosen to download.
   moveTo: '移动到 {dir}',
   copyTo: '复制到 {dir}',
+  dropOn: '放到 {name}',
+  dropHere: '放到这里',
   noFolderDownload: '文件夹不能下载：请下载里面的文件。',
   // An address typed that is nowhere.
   noPath: '找不到“{name}”。',
@@ -181,6 +183,8 @@ export type WindowWords = typeof WINDOW_ZH;
 const WINDOW_EN: WindowWords = {
   moveTo: 'Move to {dir}',
   copyTo: 'Copy to {dir}',
+  dropOn: 'Drop on {name}',
+  dropHere: 'Drop here',
   noFolderDownload: 'Folders cannot be downloaded: download the files in them.',
   noPath: 'Cannot find “{name}”.',
   erase: 'Delete permanently',

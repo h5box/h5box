@@ -14,6 +14,8 @@ import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing } from '../../
 import { appFor, badName, clipPaths, extOf, freeName, jpegSize, knownMime, pictureSize, previewOf, sizeText, textOf, timeText, typeOf } from '../../src/display/files/open.ts';
 import { Clip, Ops, type Incoming, type Source, type Task } from '../../src/display/files/ops.ts';
 import * as engineModule from '../../src/display/files/engine.ts';
+import { execFileLimit, splitExec } from '../../src/display/desktop-entry.ts';
+import { appTakes, drag } from '../../src/display/files/drag.ts';
 import { Trash } from '../../src/display/files/trash.ts';
 import { binName, infoText, parseInfo, readBin } from '../../src/display/files/trashinfo.ts';
 import { fileWords, fill, mountedText, opWords, pickerWords, windowWords } from '../../src/display/files/words.ts';
@@ -729,10 +731,10 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
   // does without until the first operation (or a choice) loads it.
   it('desktop.files.js is the window, the engine of the operations and their cards, with their words and a few small functions of the file layer: not the layer, its view or its tables', async () => {
     const { code, inputs } = await bundle('src/display/files/window.ts');
-    assert.deepEqual(Object.keys(inputs).sort(), ['cards', 'client', 'drag', 'engine', 'model', 'open', 'ops', 'picker', 'place', 'props', 'spots', 'trashinfo', 'window', 'words'].map((n) => `src/display/files/${n}.ts`).concat('src/display/home.ts', 'src/display/page-drop.ts', 'src/display/winkeys.ts'));
+    assert.deepEqual(Object.keys(inputs).sort(), ['src/display/desktop-entry.ts', ...['cards', 'client', 'drag', 'engine', 'model', 'open', 'ops', 'picker', 'place', 'props', 'spots', 'trashinfo', 'window', 'words'].map((n) => `src/display/files/${n}.ts`), 'src/display/home.ts', 'src/display/page-drop.ts', 'src/display/winkeys.ts']);
     // Of the modules it shares with the desktop's script, little: no table of types, none of the layer's own words.
     const bytes = (n: string): number => inputs[`src/display/files/${n}`] ?? inputs[`src/display/${n}`];
-    assert.ok(bytes('client.ts') < 400 && bytes('open.ts') < 2500 && bytes('home.ts') < 300 && bytes('ops.ts') < 200 && bytes('page-drop.ts') < 300 && bytes('model.ts') < 200 && bytes('spots.ts') < 300, JSON.stringify(inputs));
+    assert.ok(bytes('desktop-entry.ts') < 300 && bytes('client.ts') < 400 && bytes('open.ts') < 2500 && bytes('home.ts') < 300 && bytes('ops.ts') < 200 && bytes('page-drop.ts') < 300 && bytes('model.ts') < 200 && bytes('spots.ts') < 300, JSON.stringify(inputs));
     for (const word of ['wordprocessingml', fileWords('zh').newFileName, fileWords('en').notLoaded]) assert.ok(!code.includes(word), word);
     assert.ok(code.includes(opWords('en').deleteNote) && code.includes(opWords('en').trash.notHere));
   });
@@ -758,6 +760,186 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
     const { gzipSync } = await import('node:zlib');
     const gz = gzipSync(bytes, { level: 9 }).byteLength;
     assert.ok(gz <= DESKTOP_GZ, `desktop.js: ${gz} bytes gzipped, over ${DESKTOP_GZ}: ${JSON.stringify(inputs)}`);
+  });
+
+  it('appTakes: counts how many files a launcher Exec accepts (%f/%u: 1, %F/%U: many, none/Link/%%: 0)', () => {
+    assert.equal(appTakes({ type: 'Application', exec: 'pdfcraft %F' }), Infinity);
+    assert.equal(appTakes({ type: 'Application', exec: 'prog %U' }), Infinity);
+    assert.equal(appTakes({ type: 'Application', exec: 'prog %f' }), 1);
+    assert.equal(appTakes({ type: 'Application', exec: 'prog %u' }), 1);
+    assert.equal(appTakes({ type: 'Application', exec: 'prog --title=%c' }), 0);
+    assert.equal(appTakes({ type: 'Application', exec: 'prog --fmt=%%F' }), 0);
+    assert.equal(appTakes({ type: 'Application', exec: 'prog --fmt=%%F %f' }), 1);
+    assert.equal(appTakes({ type: 'Application', exec: 'prog --fmt=%%f %F' }), Infinity);
+    assert.equal(appTakes({ type: 'Link', exec: 'prog %F' }), 0);
+    assert.equal(appTakes({ type: 'Application' }), 0);
+    assert.equal(appTakes(undefined), 0);
+    assert.equal(execFileLimit(splitExec('prog "--name=%c" %F')), Infinity);
+    assert.equal(execFileLimit(splitExec('prog "%%F" %u')), 1);
+    assert.equal(execFileLimit(splitExec('prog "%%f"')), 0);
+  });
+
+  it('drag over Wayland canvases: sends shell: true on every drag (paths on first), and switching canvases without compositor none keeps copy and drops (A1/B1)', () => {
+    class FakeEl {
+      tag: string;
+      className = '';
+      textContent = '';
+      inert = false;
+      isConnected = true;
+      style: Record<string, unknown> = { setProperty() {} };
+      dataset: Record<string, string> = {};
+      parentElement: FakeEl | null = null;
+      children: FakeEl[] = [];
+      listeners = new Map<string, ((ev: unknown) => void)[]>();
+      private classes = new Set<string>();
+      classList = {
+        add: (...cs: string[]) => cs.forEach((c) => this.classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
+        toggle: (c: string, on?: boolean) => (on === undefined ? (this.classes.has(c) ? this.classes.delete(c) : this.classes.add(c)) : on ? this.classes.add(c) : this.classes.delete(c)),
+        contains: (c: string) => this.classes.has(c),
+      };
+      constructor(tag = 'div', cls = '') {
+        this.tag = tag;
+        this.className = cls;
+        for (const c of cls.split(/\s+/).filter(Boolean)) this.classes.add(c);
+      }
+      append(...cs: FakeEl[]) {
+        for (const c of cs) {
+          c.parentElement = this;
+          this.children.push(c);
+        }
+      }
+      remove() {
+        this.isConnected = false;
+      }
+      setAttribute() {}
+      removeAttribute() {}
+      cloneNode() { return new FakeEl(this.tag, this.className); }
+      getAttribute() {
+        return null;
+      }
+      closest(sel: string): FakeEl | null {
+        for (let cur: FakeEl | null = this; cur; cur = cur.parentElement) {
+          if (sel === '.window' && cur.classList.contains('window')) return cur;
+        }
+        return null;
+      }
+      querySelector() {
+        return null;
+      }
+      getBoundingClientRect() {
+        return { left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100 };
+      }
+      addEventListener(t: string, f: (ev: unknown) => void) {
+        this.listeners.set(t, [...(this.listeners.get(t) ?? []), f]);
+      }
+      removeEventListener(t: string, f: (ev: unknown) => void) {
+        this.listeners.set(t, (this.listeners.get(t) ?? []).filter((x) => x !== f));
+      }
+      dispatch(t: string, ev: Record<string, unknown>) {
+        for (const f of [...(this.listeners.get(t) ?? [])]) f(ev);
+      }
+      setPointerCapture() {}
+      hasPointerCapture() {
+        return false;
+      }
+      releasePointerCapture() {}
+    }
+    class FakeCanvas extends FakeEl {
+      constructor() {
+        super('canvas');
+      }
+    }
+    const prevEl = globalThis.Element;
+    const prevCanvas = globalThis.HTMLCanvasElement;
+    const prevStyle = globalThis.getComputedStyle;
+    Object.assign(globalThis, { Element: FakeEl, HTMLCanvasElement: FakeCanvas, getComputedStyle: () => Object.assign([], { getPropertyValue: () => '' }) });
+    try {
+      const doc = {
+        createElement: (tag: string) => (tag === 'canvas' ? new FakeCanvas() : new FakeEl(tag)),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      const winA = new FakeEl('div', 'window');
+      const winB = new FakeEl('div', 'window');
+      const canvasParent = new FakeCanvas();
+      const canvasSub = new FakeCanvas();
+      const canvasB = new FakeCanvas();
+      winA.append(canvasParent, canvasSub);
+      winB.append(canvasB);
+      let hitTarget: FakeEl = canvasParent;
+      const root = {
+        elementFromPoint: () => hitTarget,
+        querySelector: (sel: string) => (sel.includes('data-window="1"') ? { textContent: 'AppOne' } : null),
+      };
+      const layer = new FakeEl('div', 'f-layer');
+      const screen = new FakeEl('div', 'screen');
+      const from = new FakeEl('div', 'fv');
+      Object.assign(from, { ownerDocument: doc });
+      const sent: unknown[] = [];
+      let activeDrag: { end: () => void; effect?: (e: 'copy' | 'none', window?: number) => void } | null = null;
+      const heldEl = new FakeEl('button', 'icon');
+      const item = { path: '/root/a.txt', name: 'a.txt', dir: false, entry: { type: 'file', size: 5, dev: 1, ino: 2, mtime: 0 } };
+      drag(
+        {
+          shell: {
+            lang: 'en',
+            root,
+            files: { stat: async () => ({ dev: 1 }) },
+            dirs: { devOf: () => 1 },
+            ops: { transfer: () => ({ over: Promise.resolve(), made: [] }) },
+            trash: { remove: async () => {} },
+            words: { openWith: 'Open with {name}' },
+            previewOf: () => 'text',
+            name: (p: string) => p,
+            fail: () => {},
+            views: new Set(),
+          } as never,
+          host: {
+            screen: screen as never,
+            apps: () => [],
+            send: (m: unknown) => sent.push(m),
+            where: (p: { clientX: number; clientY: number }) => ({ x: p.clientX, y: p.clientY }),
+            call: async () => {},
+            launch: () => {},
+          },
+          layer: layer as never,
+          destOf: () => null,
+          dropOver: () => {},
+          devs: new Map(),
+          closeMenu: () => {},
+          set: (d) => (activeDrag = d),
+        },
+        { clientX: 10, clientY: 10, ctrlKey: false, metaKey: false, shiftKey: false, pointerId: 1 } as never,
+        from as never,
+        [item as never],
+        { el: heldEl as never, x: 0, y: 0 },
+      );
+      const ghost = layer.children[0];
+      assert.deepEqual(sent.splice(0), [{ type: 'drag', x: 10, y: 10, files: true, shell: true, paths: ['/root/a.txt'] }]);
+      activeDrag!.effect!('copy', 1);
+      assert.equal(ghost.classList.contains('drop-ok'), true);
+      assert.equal(ghost.classList.contains('no-drop'), false);
+      assert.equal(from.style.cursor, 'copy');
+      // 1. Move onto an empty-input subsurface canvas in the same .window: compositor sends no none -> stays copy!
+      hitTarget = canvasSub;
+      from.dispatch('pointermove', { clientX: 25, clientY: 10, ctrlKey: false, metaKey: false, shiftKey: false });
+      assert.deepEqual(sent.splice(0), [{ type: 'drag', x: 25, y: 10, files: true, shell: true }]);
+      assert.equal(ghost.classList.contains('drop-ok'), true, 'subsurface canvas switch does not reset to no-drop');
+      assert.equal(ghost.classList.contains('no-drop'), false);
+      assert.equal(from.style.cursor, 'copy');
+      // 2. Move from window A's CSD shadow canvas onto window B's canvas: compositor stays on window 1 (no none) -> stays copy!
+      hitTarget = canvasB;
+      from.dispatch('pointermove', { clientX: 40, clientY: 10, ctrlKey: false, metaKey: false, shiftKey: false });
+      assert.deepEqual(sent.splice(0), [{ type: 'drag', x: 40, y: 10, files: true, shell: true }]);
+      assert.equal(ghost.classList.contains('drop-ok'), true, 'shadow-to-body canvas switch stays copy');
+      assert.equal(from.style.cursor, 'copy');
+      // Release -> drops cleanly with real paths!
+      from.dispatch('pointerup', {});
+      assert.deepEqual(sent.splice(0), [{ type: 'drop', x: 40, y: 10, files: [], text: null, paths: ['/root/a.txt'] }]);
+    } finally {
+      Object.assign(globalThis, { Element: prevEl, HTMLCanvasElement: prevCanvas, getComputedStyle: prevStyle });
+    }
   });
 });
 

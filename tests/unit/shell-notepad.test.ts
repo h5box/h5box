@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { fileWords, fill, notepadWindowWords, opWords, notepadWords, windowWords } from '../../src/display/files/words.ts';
+import { previewOf, textOf } from '../../src/display/files/open.ts';
 import { decode, encode, endingOf, endingsOf, findKey } from '../../src/display/notepad.ts';
 
 const bytes = (...parts: (number[] | string)[]): Uint8Array => new Uint8Array(parts.flatMap((p) => (typeof p === 'string' ? [...new TextEncoder().encode(p)] : p)));
@@ -83,6 +84,7 @@ class El {
   hidden = false;
   disabled = false;
   readOnly = false;
+  isConnected = true;
   value = '';
   selectionStart = 0;
   selectionEnd = 0;
@@ -123,7 +125,7 @@ Object.assign(globalThis, { requestAnimationFrame: (f: () => void) => setImmedia
 type Gate = { path: string; data: string; expect: unknown; done: (err?: Error) => void };
 const stampOf = (n: number) => ({ type: 'file', size: n, dev: 1, ino: 2, changes: n });
 /** A notepad on '/d/f.txt' (holding `text`): its saves wait in `saves` until done; `stat` and `ask` as given. */
-async function notepadOn(text: string, how: { stat?: (path: string) => Promise<unknown>; ask?: () => Promise<number>; pick?: unknown; load?: (path: string) => string; windows?: unknown[] } = {}) {
+async function notepadOn(text: string, how: { stat?: (path: string) => Promise<unknown>; ask?: () => Promise<number>; pick?: unknown; load?: (path: string) => string | Error; windows?: unknown[] } = {}) {
   const { createNotepad } = await import('../../src/display/notepad.ts');
   const saves: Gate[] = [];
   const asked: string[] = [];
@@ -133,7 +135,11 @@ async function notepadOn(text: string, how: { stat?: (path: string) => Promise<u
   const box = new El();
   box.ownerDocument = { createElement: () => new El() };
   const files = {
-    load: async (path: string) => ({ data: new TextEncoder().encode(how.load?.(path) ?? text), stamp: stampOf(0), owner: { mode: 0o644, uid: 0, gid: 0 }, readOnly: false }),
+    load: async (path: string) => {
+      const r = how.load?.(path) ?? text;
+      if (r instanceof Error) throw r;
+      return { data: new TextEncoder().encode(r), stamp: stampOf(0), owner: { mode: 0o644, uid: 0, gid: 0 }, readOnly: false };
+    },
     save: (path: string, data: Uint8Array, expect: unknown) =>
       new Promise((resolve, reject) => saves.push({ path, data: new TextDecoder().decode(data), expect, done: (err) => (err ? reject(err) : resolve(stampOf(++n))) })),
     stat: async (...args: unknown[]) => {
@@ -148,7 +154,9 @@ async function notepadOn(text: string, how: { stat?: (path: string) => Promise<u
     files,
     root: { activeElement: null },
     dirs: { watch: () => () => {} },
-    why: () => '',
+    previewOf,
+    textOf,
+    why: (err: unknown) => (err instanceof Error ? err.message : String(err)),
     own: () => {},
     focus: () => {},
     ask: (q: string) => {
@@ -181,6 +189,7 @@ async function notepadOn(text: string, how: { stat?: (path: string) => Promise<u
     },
     ctrlS: (shiftKey = false) => root.dispatchEvent({ type: 'keydown', key: shiftKey ? 'S' : 's', ctrlKey: true, shiftKey, preventDefault() {}, stopPropagation() {} }),
     ctrlO: () => root.dispatchEvent({ type: 'keydown', key: 'o', ctrlKey: true, preventDefault() {}, stopPropagation() {} }),
+    drop: (path: string) => root.dispatchEvent({ type: 'h5box-drop', detail: path }),
   };
 }
 /** Turns of the event loop until `test` holds (at most 1000). */
@@ -395,5 +404,79 @@ describe('notepad: a key and the find bar', () => {
     for (const key of ['Enter', 'F3', 'Escape']) assert.equal(findKey(k(key), false, true), null);
     assert.equal(findKey(k('Enter', { isComposing: true }), true, true), null);
     assert.equal(findKey(k('a'), true, true), null);
+  });
+
+  it('h5box-drop: dirty window asks (cancel keeps, dontSave replaces, save succeeds then opens, save fails keeps); same file, elsewhere, EFBIG (>1 MiB) and non-text handled before asking', async () => {
+    // 1. Dirty + Cancel (-1): original text and path kept, no save.
+    const c = await notepadOn('orig\n', { ask: async () => -1, load: (p) => (p === '/e/new.txt' ? 'new\n' : 'orig\n') });
+    c.type('orig\nDIRTY');
+    c.drop('/e/new.txt');
+    await until(() => c.asked.length === 1);
+    await turns();
+    assert.deepEqual([c.text(), c.saves.length, c.title()], ['orig\nDIRTY', 0, '● f.txt - Notepad']);
+
+    // 2. Dirty + Don't save (1): replaced with dropped file, activated.
+    const ds = await notepadOn('orig\n', { ask: async () => 1, load: (p) => (p === '/e/new.txt' ? 'dropped\n' : 'orig\n') });
+    ds.type('orig\nDIRTY');
+    ds.drop('/e/new.txt');
+    await until(() => ds.text() === 'dropped\n');
+    assert.deepEqual([ds.saves.length, ds.title(), ds.activated], [0, 'new.txt - Notepad', [undefined]]);
+
+    // 3. Dirty + Save (0) succeeds: saves original first, then opens dropped file.
+    const sv = await notepadOn('orig\n', { ask: async () => 0, load: (p) => (p === '/e/new.txt' ? 'after-save\n' : 'orig\n') });
+    sv.type('orig\nSAVED');
+    sv.drop('/e/new.txt');
+    await until(() => sv.saves.length === 1);
+    assert.deepEqual([sv.saves[0].path, sv.saves[0].data], ['/d/f.txt', 'orig\nSAVED']);
+    sv.saves[0].done();
+    await until(() => sv.text() === 'after-save\n');
+    assert.deepEqual([sv.title(), sv.activated], ['new.txt - Notepad', [undefined]]);
+
+    // 4. Dirty + Save (0) fails: error shown, original dirty content and path kept.
+    const sf = await notepadOn('orig\n', { ask: async () => 0, load: (p) => (p === '/e/new.txt' ? 'never\n' : 'orig\n') });
+    sf.type('orig\nFAIL');
+    sf.drop('/e/new.txt');
+    await until(() => sf.saves.length === 1);
+    sf.saves[0].done(Object.assign(new Error('EIO: disk full'), { code: 'EIO' }));
+    await until(() => sf.note() === fill(pw.failed, { why: 'EIO' }));
+    await turns();
+    assert.deepEqual([sf.text(), sf.title()], ['orig\nFAIL', '● f.txt - Notepad']);
+
+    // 5. File already open in another notepad (id 9): raises that window without asking.
+    const ew = await notepadOn('orig\n', { windows: [{ id: 9, notepad: { path: '/e/other.txt' } }], ask: async () => 1 });
+    ew.type('orig\nDIRTY');
+    ew.drop('/e/other.txt');
+    await until(() => ew.activated.length === 1);
+    await turns();
+    assert.deepEqual([ew.activated, ew.asked.length, ew.text()], [[9], 0, 'orig\nDIRTY']);
+
+    // 6. Dropping the same file: activates self without asking or reloading dirty text.
+    const same = await notepadOn('orig\n', { ask: async () => 1 });
+    same.type('orig\nDIRTY');
+    same.drop('/d/f.txt');
+    await until(() => same.activated.length === 1);
+    await turns();
+    assert.deepEqual([same.activated, same.asked.length, same.text()], [[undefined], 0, 'orig\nDIRTY']);
+
+    // 7. File > 1 MiB (EFBIG): rejected with tooBig message without asking.
+    const big = await notepadOn('orig\n', {
+      ask: async () => 1,
+      load: (p) => (p === '/e/huge.txt' ? Object.assign(new Error('EFBIG: too large'), { code: 'EFBIG' }) : 'orig\n'),
+    });
+    big.type('orig\nDIRTY');
+    big.drop('/e/huge.txt');
+    await until(() => big.note().includes('huge.txt'));
+    await turns();
+    assert.deepEqual([big.asked.length, big.text()], [0, 'orig\nDIRTY']);
+
+    // 8. Non-text extension (.png) or NUL bytes: rejected without asking.
+    const bin = await notepadOn('orig\n', { ask: async () => 1, load: (p) => (p === '/e/pic.png' ? 'plain' : p === '/e/nul.txt' ? 'a\0b' : 'orig\n') });
+    bin.type('orig\nDIRTY');
+    bin.drop('/e/pic.png');
+    await until(() => bin.note().includes('pic.png'));
+    bin.drop('/e/nul.txt');
+    await until(() => bin.note().includes('nul.txt'));
+    await turns();
+    assert.deepEqual([bin.asked.length, bin.text()], [0, 'orig\nDIRTY']);
   });
 });

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Client, MAX_OBJECTS } from '../../src/display/client.ts';
 import { Display, type DisplayOptions, type WebAsk } from '../../src/display/display.ts';
+import { dropData } from '../../src/display/dnd.ts';
 import type { ClientConnection, DisplayHost, FileHandle, GpuLink, Listener } from '../../src/display/host.ts';
 import { KEYMAP_CODES, keymapText, MOD, Modifiers } from '../../src/display/keymap.ts';
 import { KEY_CODES } from '../../src/display/keys.ts';
@@ -3785,6 +3786,323 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
     await dropOne(18);
     assert.deepEqual([...host.mounted.keys()].slice(0, 2), ['/run/user/0/drop/3', '/run/user/0/drop/4']);
     assert.equal(host.mounted.size, 16);
+  });
+
+  it('shell drag (in-box paths): offers text/uri-list with COPY only, real paths without mounting, enter/leave order, reject/Esc/finish errors', async () => {
+    const { host, display, logs } = startDrops();
+    const a = await dropClient(host, display, 1);
+    const b = await dropClient(host, display, 2);
+    display.update(2, { x: 100, y: 0 });
+    const p = attachPage(display, { width: 200, height: 100, scale: 1 });
+    const effects = () => p.toPage.filter((m) => m.type === 'drag').map((m) => (m as { effect: string }).effect);
+    try {
+      // Enter client a while pointer was on a: pointer leaves, only text/uri-list offered, source_actions = COPY (1).
+      display.input([{ type: 'pointer', x: 5, y: 5 }]);
+      await tick();
+      a.heard();
+      p.fromPage({ type: 'drag', x: 10, y: 5, files: true });
+      await until(() => a.heard().some((l) => l.startsWith('enter')), 'enter a');
+      assert.deepEqual(a.all.slice(-3), ['pointer leave', 'source_actions 1', `enter 10 5 ${URIS}`]);
+      // Client negotiates COPY (even when preferring MOVE=2 with COPY|MOVE=3, source only copies).
+      a.c.request(a.offer(), 'accept', [0, URIS]);
+      a.c.request(a.offer(), 'set_actions', [1 | 2, 2]);
+      await until(() => effects().at(-1) === 'copy', 'effect copy on a');
+      assert.ok(a.heard().includes('action 1'), 'negotiated action is COPY');
+      // Motion on same surface, then move to b: a gets leave BEFORE b gets enter, effect resets to none.
+      p.fromPage({ type: 'drag', x: 14, y: 7, files: true });
+      await until(() => a.heard().includes('motion 14 7'), 'motion on a');
+      p.fromPage({ type: 'drag', x: 110, y: 5, files: true });
+      await until(() => b.heard().some((l) => l.startsWith('enter 10 5')), 'enter b');
+      assert.ok(a.heard().includes('leave'), 'a heard leave');
+      assert.equal(effects().at(-1), 'none', 'effect none on b until it accepts');
+      // Client b refuses by accepting only MOVE (action=2 -> negotiated action=0): effect stays none, drop does not drop.
+      b.c.request(b.offer(), 'accept', [0, URIS]);
+      b.c.request(b.offer(), 'set_actions', [2, 2]);
+      await tick();
+      assert.equal(effects().at(-1), 'none', 'move-only client cannot take copy-only drag');
+      p.fromPage({ type: 'drop', x: 110, y: 5, files: [], text: null, paths: ['/root/docs/a.txt'] });
+      await until(() => b.heard().includes('leave'), 'refused drop sends leave');
+      assert.ok(!b.all.includes('drop'), 'refusing client gets no drop');
+      assert.equal(host.mounted.size, 0, 'nothing mounted');
+      // Esc / cancel while over accepting client a: leave (no drop) and pointer re-enters a.
+      const fromA = a.all.length;
+      p.fromPage({ type: 'drag', x: 12, y: 6, files: true });
+      await until(() => (a.heard(), a.all.slice(fromA).some((l) => l.startsWith('enter 12 6'))), 'enter a again');
+      a.c.request(a.offer(), 'accept', [0, URIS]);
+      a.c.request(a.offer(), 'set_actions', [1, 1]);
+      await until(() => effects().at(-1) === 'copy', 'copy on a');
+      p.fromPage({ type: 'dragleave' });
+      await until(() => (a.heard(), a.all.slice(fromA).includes('leave') && a.all.slice(fromA).includes('pointer enter')), 'Esc sends leave and restores pointer');
+      assert.ok(!a.all.slice(fromA).includes('drop'), 'Esc does not drop');
+      // Moving off a onto a shell window (leave + dragleave): a hears drag leave and does NOT get pointer enter while drag goes on.
+      const fromA2 = a.all.length;
+      p.fromPage({ type: 'drag', x: 12, y: 6, files: true });
+      await until(() => (a.heard(), a.all.slice(fromA2).some((l) => l.startsWith('enter'))), 'enter a for leave test');
+      p.fromPage({ type: 'leave' });
+      p.fromPage({ type: 'dragleave' });
+      await until(() => (a.heard(), a.all.slice(fromA2).includes('leave')), 'drag leave on shell handoff');
+      await new Promise((r) => setTimeout(r, 10));
+      a.heard();
+      assert.ok(!a.all.slice(fromA2).includes('pointer enter'), 'pointer stays off client while shell drag moves over page window');
+      // Drop real in-box paths (spaces, CJK, #?%, folder) on accepting client a: paths sent ONCE on first drag,
+      // pre-drop receive returns the full URI list, leave clears pre-drop data, drop gives exact URIs with no Blob mount.
+      const paths = ['/root/docs/a b.txt', '/root/docs/中文 dir', '/root/docs/#?%.txt'];
+      const expectedUris = 'file:///root/docs/a%20b.txt\r\nfile:///root/docs/%E4%B8%AD%E6%96%87%20dir\r\nfile:///root/docs/%23%3F%25.txt\r\n';
+      const fromA3 = a.all.length;
+      p.fromPage({ type: 'drag', x: 15, y: 8, files: true, shell: true, paths });
+      await until(() => (a.heard(), a.all.slice(fromA3).some((l) => l.startsWith('enter 15 8'))), 'enter a for shell drop');
+      // Subsequent motion without `paths` keeps the pre-drop URI list.
+      p.fromPage({ type: 'drag', x: 16, y: 8, files: true, shell: true });
+      await until(() => (a.heard(), a.all.slice(fromA3).includes('motion 16 8')), 'motion without paths');
+      const offer = a.offer();
+      a.c.request(offer, 'accept', [0, URIS]);
+      a.c.request(offer, 'set_actions', [1, 1]);
+      await until(() => effects().at(-1) === 'copy', 'copy ready');
+      const preInBox = host.pipe();
+      a.c.request(offer, 'receive', [URIS, preInBox.write], [preInBox.write]);
+      assert.equal(await host.drain(preInBox.read), expectedUris, 'in-box pre-drop receive returns full URI list');
+      const preWrong = host.pipe();
+      a.c.request(offer, 'receive', ['text/plain', preWrong.write], [preWrong.write]);
+      assert.equal(await host.drain(preWrong.read), '', 'pre-drop receive for unoffered MIME closes empty');
+      p.fromPage({ type: 'drop', x: 16, y: 8, files: [], text: null, paths });
+      await until(() => (a.heard(), a.all.slice(fromA3).includes('drop')), 'a receives drop');
+      assert.equal(host.mounted.size, 0, 'in-box paths are never mounted');
+      const { read, write } = host.pipe();
+      a.c.request(offer, 'receive', [URIS, write], [write]);
+      assert.equal(await host.drain(read), expectedUris);
+      a.c.request(offer, 'finish');
+      a.c.request(offer, 'destroy');
+      await until(() => (a.heard(), a.all.slice(fromA3).includes('pointer enter')), 'pointer returns after drop');
+      // Leaving clears the pre-drop URI list so a stale offer cannot read it after leave.
+      const fromLeave = a.all.length;
+      p.fromPage({ type: 'drag', x: 15, y: 8, files: true, shell: true, paths });
+      await until(() => (a.heard(), a.all.slice(fromLeave).some((l) => l.startsWith('enter 15 8'))), 'enter a before leave');
+      const staleOffer = a.offer();
+      p.fromPage({ type: 'dragleave' });
+      await until(() => (a.heard(), a.all.slice(fromLeave).includes('leave')), 'leave clears pre');
+      const afterLeave = host.pipe();
+      a.c.request(staleOffer, 'receive', [URIS, afterLeave.write], [afterLeave.write]);
+      assert.equal(await host.drain(afterLeave.read), '', 'receive after leave closes empty');
+      a.c.request(staleOffer, 'destroy');
+      // External drag (no `paths`): pre-drop receive still closes empty (browser withholds filenames until drop).
+      const fromExt = a.all.length;
+      p.fromPage({ type: 'drag', x: 15, y: 8, files: true });
+      await until(() => (a.heard(), a.all.slice(fromExt).some((l) => l.startsWith('enter 15 8'))), 'enter a for external drag');
+      const extOffer = a.offer();
+      a.c.request(extOffer, 'accept', [0, URIS]);
+      a.c.request(extOffer, 'set_actions', [1, 1]);
+      await until(() => effects().at(-1) === 'copy', 'external copy ready');
+      const preExt = host.pipe();
+      a.c.request(extOffer, 'receive', [URIS, preExt.write], [preExt.write]);
+      assert.equal(await host.drain(preExt.read), '', 'external pre-drop receive closes empty');
+      p.fromPage({ type: 'dragleave' });
+      await until(() => (a.heard(), a.all.slice(fromExt).includes('leave')), 'external leave');
+      a.c.request(extOffer, 'destroy');
+      // Invalid in-box paths are refused and logged without dropping.
+      for (const bad of [[], ['rel.txt'], ['/'], ['/a/../b'], ['/a//b'], ['/a\0b'], ['/a', '/a']]) {
+        const beforeLogs = logs.length;
+        p.fromPage({ type: 'drag', x: 15, y: 8, files: true });
+        await tick();
+        p.fromPage({ type: 'drop', x: 15, y: 8, files: [], text: null, paths: bad });
+        await until(() => logs.length > beforeLogs, `logged bad paths ${JSON.stringify(bad)}`);
+      }
+      assert.equal(host.mounted.size, 0);
+      // Protocol error: finish before drop on a shell drag offer disconnects with invalid_finish (0).
+      const c = await dropClient(host, display, 3);
+      display.update(3, { x: 0, y: 50 });
+      p.fromPage({ type: 'drag', x: 10, y: 55, files: true });
+      await until(() => c.heard().some((l) => l.startsWith('enter')), 'enter c');
+      c.c.request(c.offer(), 'accept', [0, URIS]);
+      c.c.request(c.offer(), 'set_actions', [1, 1]);
+      c.c.request(c.offer(), 'finish');
+      await tick();
+      assert.deepEqual(c.c.events().find((e) => e.name === 'error')?.args.slice(0, 2), [c.offer(), 0]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('rejecting unoffered accept MIME treats offer as none; mounting ignores page drag/dragleave; host drop is isolated from shell drag; drop errors do not stick target; CSD shadow reports actual entered window', async () => {
+    // 1. dropData validation: distinct 'paths is not a list', unpaired surrogate, PATH_MAX.
+    assert.throws(() => dropData([], null, 'not-a-list'), (e: Error & { errno?: number }) => e.errno === 22 && e.message.includes('paths is not a list'));
+    assert.throws(() => dropData([], null, []), (e: Error & { errno?: number }) => e.errno === 22 && e.message.includes('paths is not a list'));
+    assert.throws(() => dropData([], null, ['/root/\uD800']), { errno: 22 });
+    assert.throws(() => dropData([{ path: 'a\uD800.txt', blob: new Blob() }], null), { errno: 22 });
+    const tooLong = '/' + Array(21).fill('a'.repeat(200)).join('/');
+    assert.throws(() => dropData([], null, [tooLong]), { errno: 22 });
+
+    const { host, display, logs } = startDrops();
+    const a = await dropClient(host, display, 1);
+    const b = await dropClient(host, display, 2);
+    const p = attachPage(display, { width: 200, height: 100, scale: 1 });
+    const dragMsgs = () => p.toPage.filter((m): m is Extract<ToPage, { type: 'drag' }> => m.type === 'drag');
+    try {
+      // 2. Client accepts an unoffered MIME type -> treated as none; drop sends leave (not drop).
+      const beforeInvalid = a.all.length;
+      p.fromPage({ type: 'drag', x: 10, y: 8, files: true, shell: true, paths: ['/root/a.txt'] });
+      await until(() => (a.heard(), a.all.slice(beforeInvalid).some((l) => l.startsWith('enter'))), 'enter a');
+      a.c.request(a.offer(), 'accept', [0, 'image/png']);
+      a.c.request(a.offer(), 'set_actions', [1, 1]);
+      await tick();
+      assert.notEqual(dragMsgs().at(-1)?.effect, 'copy', 'unoffered MIME does not yield copy');
+      p.fromPage({ type: 'drop', x: 10, y: 8, files: [], text: null, paths: ['/root/a.txt'] });
+      await until(() => (a.heard(), a.all.slice(beforeInvalid).includes('leave')), 'unoffered accept gets leave');
+      assert.ok(!a.all.slice(beforeInvalid).includes('drop'), 'no drop for unoffered MIME');
+      // Same for text drag accepting text/uri-list.
+      const beforeTextInvalid = a.all.length;
+      p.fromPage({ type: 'drag', x: 10, y: 8, files: false });
+      await until(() => (a.heard(), a.all.slice(beforeTextInvalid).some((l) => l.startsWith('enter'))), 'enter a text');
+      a.c.request(a.offer(), 'accept', [0, URIS]);
+      a.c.request(a.offer(), 'set_actions', [1, 1]);
+      await tick();
+      p.fromPage({ type: 'drop', x: 10, y: 8, files: [], text: 'hello' });
+      await until(() => (a.heard(), a.all.slice(beforeTextInvalid).includes('leave')), 'text drag rejects uri-list accept');
+      assert.ok(!a.all.slice(beforeTextInvalid).includes('drop'));
+
+      // 3. While external drop is mounting, page drag/dragleave/drop are ignored and do not cancel the drop.
+      const beforeMount = a.all.length;
+      p.fromPage({ type: 'drag', x: 10, y: 8, files: true });
+      await until(() => (a.heard(), a.all.slice(beforeMount).some((l) => l.startsWith('enter'))), 'enter for mount hold');
+      a.c.request(a.offer(), 'accept', [0, URIS]);
+      a.c.request(a.offer(), 'set_actions', [1, 1]);
+      await until(() => dragMsgs().at(-1)?.effect === 'copy', 'copy before mount');
+      let release!: () => void;
+      host.hold = new Promise<void>((r) => (release = r));
+      p.fromPage({ type: 'drop', x: 10, y: 8, files: [{ path: 'held.txt', blob: new Blob(['ok']) }], text: null });
+      await tick();
+      const logsBefore = logs.length;
+      p.fromPage({ type: 'drag', x: 15, y: 8, files: true });
+      p.fromPage({ type: 'dragleave' });
+      p.fromPage({ type: 'drop', x: 15, y: 8, files: [{ path: 'late.txt', blob: new Blob(['no']) }], text: null });
+      await tick();
+      assert.ok(logs.length > logsBefore, 'late drop during mount is refused and logged');
+      release();
+      host.hold = null;
+      await until(() => (a.heard(), a.all.slice(beforeMount).includes('drop')), 'held drop still completes');
+      a.c.request(a.offer(), 'destroy');
+
+      // 4. Embedder input() drop is isolated from shell drag: cancels active shell drag with effect=none, then emits no ToPage drag.
+      const beforeIso = a.all.length;
+      p.fromPage({ type: 'drag', x: 10, y: 8, files: true, shell: true, paths: ['/root/a.txt'] });
+      await until(() => (a.heard(), a.all.slice(beforeIso).some((l) => l.startsWith('enter'))), 'shell enter');
+      a.c.request(a.offer(), 'accept', [0, URIS]);
+      a.c.request(a.offer(), 'set_actions', [1, 1]);
+      await until(() => dragMsgs().at(-1)?.effect === 'copy' && dragMsgs().at(-1)?.shell === true, 'shell copy');
+      const countBeforeHost = dragMsgs().length;
+      const hostDone = display.input([{ type: 'drop', x: 10, y: 8, text: 'from-host' }]);
+      await until(() => (a.heard(), a.all.slice(beforeIso).some((l) => l.includes('text/plain'))), 'host drop enters');
+      // Shell drag received a single effect: 'none' cancellation; host drop's accept sends NO ToPage drag.
+      assert.equal(dragMsgs().length, countBeforeHost + 1);
+      assert.deepEqual(dragMsgs().at(-1), { type: 'drag', effect: 'none', shell: true, window: -1 });
+      a.c.request(a.offer(), 'accept', [0, TEXTS[0]]);
+      a.c.request(a.offer(), 'set_actions', [1, 1]);
+      await hostDone;
+      assert.equal(dragMsgs().length, countBeforeHost + 1, 'host drop emitted no ToPage drag');
+      a.c.request(a.offer(), 'destroy');
+      await tick();
+      a.heard();
+      // B1: Shell drag continues after host drop with shell: true (no paths) -> still classified as shell, gets copy and drops!
+      const beforeRecover = a.all.length;
+      p.fromPage({ type: 'drag', x: 12, y: 8, files: true, shell: true });
+      await until(() => (a.heard(), a.all.slice(beforeRecover).some((l) => l.startsWith('enter 12 8'))), 'shell recovers enter');
+      a.c.request(a.offer(), 'accept', [0, URIS]);
+      a.c.request(a.offer(), 'set_actions', [1, 1]);
+      await until(() => dragMsgs().at(-1)?.effect === 'copy' && dragMsgs().at(-1)?.shell === true && dragMsgs().at(-1)?.window === 1, 'shell recovers copy with shell: true');
+      const recOffer = a.offer();
+      p.fromPage({ type: 'drop', x: 12, y: 8, files: [], text: null, paths: ['/root/a.txt'] });
+      await until(() => (a.heard(), a.all.slice(beforeRecover).includes('drop')), 'recovered shell drop delivered');
+      const recPipe = host.pipe();
+      a.c.request(recOffer, 'receive', [URIS, recPipe.write], [recPipe.write]);
+      assert.equal(await host.drain(recPipe.read), 'file:///root/a.txt\r\n', 'recovered shell drop delivers real URI list');
+      a.c.request(recOffer, 'finish');
+      a.c.request(recOffer, 'destroy');
+
+      // 5. If drop() throws (e.g. host.mountFiles fails), target is cleared, leave is sent, and next drag is not stuck.
+      const origMount = host.mountFiles;
+      host.mountFiles = async () => { throw new Error('boom'); };
+      const beforeFail = a.all.length;
+      p.fromPage({ type: 'drag', x: 10, y: 8, files: true });
+      await until(() => (a.heard(), a.all.slice(beforeFail).some((l) => l.startsWith('enter'))), 'enter before fail');
+      a.c.request(a.offer(), 'accept', [0, URIS]);
+      a.c.request(a.offer(), 'set_actions', [1, 1]);
+      await until(() => dragMsgs().at(-1)?.effect === 'copy', 'copy before fail');
+      p.fromPage({ type: 'drop', x: 10, y: 8, files: [{ path: 'fail.txt', blob: new Blob(['x']) }], text: null });
+      await until(() => (a.heard(), a.all.slice(beforeFail).includes('leave')), 'mount failure sends leave');
+      host.mountFiles = origMount;
+      // Follow-up drag enters cleanly (target was not stuck).
+      const afterFail = a.all.length;
+      p.fromPage({ type: 'drag', x: 12, y: 8, files: true, shell: true, paths: ['/root/ok.txt'] });
+      await until(() => (a.heard(), a.all.slice(afterFail).some((l) => l.startsWith('enter 12 8'))), 'next drag enters');
+      p.fromPage({ type: 'dragleave' });
+      await until(() => (a.heard(), a.all.slice(afterFail).includes('leave')), 'next drag leaves');
+
+      // 6. CSD shadow pass-through -> moving into bare body of underlying window a:
+      // top window b at x=-15 covers x=0..25 with input region only at x=0..10 (screen x=-15..-5), so screen x=5..24
+      // is b's transparent shadow over a, and screen x=30..39 is bare a. Moving from x=5 to x=35 keeps the same
+      // entered surface (motion, no leave, no none) and drops cleanly onto a.
+      display.update(2, { x: -15, y: 0, focused: true });
+      const reg = b.c.id('wl_region');
+      b.c.request(b.ids.compositor, 'create_region', [reg]);
+      b.c.request(reg, 'add', [0, 0, 10, 20]);
+      b.c.request(b.win.surface, 'set_input_region', [reg]);
+      b.c.request(b.win.surface, 'commit');
+      await tick();
+      const beforeShadow = a.all.length;
+      p.fromPage({ type: 'drag', x: 5, y: 8, files: true, shell: true, paths: ['/root/a.txt'] });
+      await until(() => (a.heard(), a.all.slice(beforeShadow).some((l) => l.startsWith('enter 5 8'))), 'shadow hits underlying window a');
+      a.c.request(a.offer(), 'accept', [0, URIS]);
+      a.c.request(a.offer(), 'set_actions', [1, 1]);
+      await until(() => dragMsgs().at(-1)?.effect === 'copy' && dragMsgs().at(-1)?.window === 1, 'ToPage reports actual entered window id 1');
+      const msgsAtShadow = dragMsgs().length;
+      p.fromPage({ type: 'drag', x: 35, y: 8, files: true, shell: true });
+      await until(() => (a.heard(), a.all.slice(beforeShadow).includes('motion 35 8')), 'moving from shadow to bare body keeps same surface');
+      assert.equal(dragMsgs().length, msgsAtShadow, 'no redundant none/copy when surface stays on window a');
+      const shadowOffer = a.offer();
+      p.fromPage({ type: 'drop', x: 35, y: 8, files: [], text: null, paths: ['/root/a.txt'] });
+      await until(() => (a.heard(), a.all.slice(beforeShadow).includes('drop')), 'drop after shadow-to-body succeeds');
+      const shadowPipe = host.pipe();
+      a.c.request(shadowOffer, 'receive', [URIS, shadowPipe.write], [shadowPipe.write]);
+      assert.equal(await host.drain(shadowPipe.read), 'file:///root/a.txt\r\n');
+      a.c.request(shadowOffer, 'finish');
+      a.c.request(shadowOffer, 'destroy');
+
+      // 7. A1: Subsurface with empty input region over window a: moving from parent onto the subsurface stays on
+      // parent surface (motion, no leave, no none) and drops cleanly.
+      display.update(2, { x: 100, y: 0 });
+      const sc = bindGlobal(a.c, a.ids, 'wl_subcompositor');
+      const child = surfaceWith(a.c, host, a.ids, 15, 20, BLUE);
+      const sub = a.c.id('wl_subsurface');
+      a.c.request(sc, 'get_subsurface', [sub, child.surface, a.win.surface]);
+      a.c.request(sub, 'set_position', [15, 0]);
+      const emptyReg = a.c.id('wl_region');
+      a.c.request(a.ids.compositor, 'create_region', [emptyReg]);
+      a.c.request(child.surface, 'set_input_region', [emptyReg]);
+      a.c.request(child.surface, 'commit');
+      a.c.request(a.win.surface, 'commit');
+      await tick();
+      const beforeSub = a.all.length;
+      p.fromPage({ type: 'drag', x: 5, y: 8, files: true, shell: true, paths: ['/root/sub.txt'] });
+      await until(() => (a.heard(), a.all.slice(beforeSub).some((l) => l.startsWith('enter 5 8'))), 'enter parent surface');
+      a.c.request(a.offer(), 'accept', [0, URIS]);
+      a.c.request(a.offer(), 'set_actions', [1, 1]);
+      await until(() => dragMsgs().at(-1)?.effect === 'copy' && dragMsgs().at(-1)?.window === 1, 'parent accepted copy');
+      const msgsAtParent = dragMsgs().length;
+      p.fromPage({ type: 'drag', x: 20, y: 8, files: true, shell: true });
+      await until(() => (a.heard(), a.all.slice(beforeSub).includes('motion 20 8')), 'moving over empty-input subsurface keeps parent surface');
+      assert.equal(dragMsgs().length, msgsAtParent, 'no none sent over empty-input subsurface');
+      const subOffer = a.offer();
+      p.fromPage({ type: 'drop', x: 20, y: 8, files: [], text: null, paths: ['/root/sub.txt'] });
+      await until(() => (a.heard(), a.all.slice(beforeSub).includes('drop')), 'drop over empty-input subsurface succeeds');
+      const subPipe = host.pipe();
+      a.c.request(subOffer, 'receive', [URIS, subPipe.write], [subPipe.write]);
+      assert.equal(await host.drain(subPipe.read), 'file:///root/sub.txt\r\n');
+      a.c.request(subOffer, 'finish');
+      a.c.request(subOffer, 'destroy');
+    } finally {
+      p.close();
+      display.detach();
+    }
   });
 });
 

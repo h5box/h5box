@@ -133,6 +133,7 @@ export const NOTEPAD_STYLE = `
 .np-status { flex: none; display: flex; gap: 16px; padding: 4px 10px; background: var(--f-pane); border-top: 1px solid var(--f-line); color: var(--f-dim); font-size: 12px; white-space: nowrap; overflow: hidden; }
 .np-note { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--f-fg); }
 .np-note.bad { color: #ff8b8e; }
+.np.drop::after { content: ''; position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--f-accent) 85%, transparent); background: color-mix(in srgb, var(--f-accent) 10%, transparent); }
 `;
 
 /** What the desktop gives the notepad. */
@@ -411,6 +412,37 @@ export function createNotepad(h: NotepadHost): Notepad {
     if (other) h.activate(other.id);
     return !!other;
   };
+  /** Loads file `to` and opens it in this window (dropped on it, or chosen by Open…): non-text and oversized files stay out. */
+  const openPath = async (to: string, askSave: boolean): Promise<void> => {
+    if (asking || closing || saving) return;
+    if (to === path) {
+      if (askSave) h.activate();
+      return;
+    }
+    if (elsewhere(to)) return;
+    let got: Loaded;
+    try {
+      got = await shell.files.load(to, NOTEPAD_MAX);
+    } catch (err) {
+      say(codeOf(err) === 'EFBIG' ? fill(words.tooBig, { name: nameOf(to), n: NOTEPAD_MAX >> 20 }) : fill(words.unread, { name: nameOf(to), why: why(err) }), true);
+      return;
+    }
+    const pk = shell.previewOf(nameOf(to));
+    if (decode(got.data, shell.lang).why === 'notText' || (askSave && pk !== 'text' && (pk !== 'sniff' || shell.textOf(got.data, shell.lang, true) === null))) {
+      say(fill(shell.words.notTextFile, { name: nameOf(to) }), true);
+      return;
+    }
+    if (askSave && dirty) {
+      asking = true;
+      const answer = await shell.ask(fill(words.closing, { name }), words.closingDetail, [words.save, words.dontSave]).finally(() => (asking = false));
+      if (answer < 0 || (answer === 0 && !(await save())) || !root.isConnected) return;
+    }
+    moveTo(to);
+    ta.setSelectionRange(0, 0);
+    take(got);
+    ta.scrollTop = 0;
+    if (askSave) h.activate();
+  };
   /**
    * Opens another file in this window (docs/desktop.md 记事本 打开…): changes not saved asked about first, as when it
    * closes; one too large or no text said so, and this one kept. One open in another notepad: that one is raised.
@@ -424,18 +456,7 @@ export function createNotepad(h: NotepadHost): Notepad {
     }
     const to = await choose('open');
     if (to === null || to === path || elsewhere(to)) return;
-    let got: Loaded;
-    try {
-      got = await shell.files.load(to, NOTEPAD_MAX);
-    } catch (err) {
-      say(codeOf(err) === 'EFBIG' ? fill(words.tooBig, { name: nameOf(to), n: NOTEPAD_MAX >> 20 }) : fill(words.unread, { name: nameOf(to), why: why(err) }), true);
-      return;
-    }
-    if (decode(got.data, shell.lang).why === 'notText') return say(fill(shell.words.notTextFile, { name: nameOf(to) }), true);
-    moveTo(to);
-    ta.setSelectionRange(0, 0);
-    take(got);
-    ta.scrollTop = 0;
+    await openPath(to, false);
   };
   /**
    * Saves what is shown as another file the chooser names (asked there whether to replace one): this window is on that
@@ -588,6 +609,7 @@ export function createNotepad(h: NotepadHost): Notepad {
     },
     true,
   );
+  root.addEventListener('h5box-drop', (ev) => void openPath((ev as CustomEvent<string>).detail, true));
   shell.own(root);
 
   const layout = (w: ScreenWindow, whole: boolean): void => {

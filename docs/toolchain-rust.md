@@ -737,7 +737,7 @@ node tools/toolchain/desktop.mjs demo/apps
 
 `craft/pdfcraft.env` 钉住 PdfCraft `v0.23.2` 的提交 `1955e5635f37405e001a086eb00f06762d3296a7`（`MIT OR Apache-2.0`），外部翻译仓库 `craft-i18n` 由源码中的 `craft-i18n.rev` 钉住 `866aff71dd63d8369eb100b9c432b5af1400c22a`，应用自身的 `Cargo.lock` 钉住 `storytold/craft-libs@9888a585`（及 `vectorcraft` 传递钉定的 `8945bdb0`）、`storytold/egui@f5025284`、`storytold/winit@0dfcec0e`、`storytold/vectorcraft@6b3a6b87` 与 `storytold/winprint.rs@64e7afd4`。与 GridCraft、DeckCraft 同形，经 `pdfcraft-one-program.patch` 将 `pdfcraft-cli`、常驻每进程 Unix 域套接字控制通道（`$XDG_RUNTIME_DIR/pdfcraft/control-<pid>.sock`）与 `ctl` 子命令合入单个 `pdfcraft.wasm`（镜像内建 `/usr/bin/pdfcraft-cli -> pdfcraft` 符号链接），盒里禁用 TCP `--control`，以 `opt-level=z`、`lto=fat`、`codegen-units=1` 控体积。
 
-主干的 `patch-craft-platform.sh` 已按 `Cargo.lock` 中 `winit` 的提交号自动选择补丁，PdfCraft 钉住的 `winit@0dfcec0e` 自动命中主干的 `winit-0.30-no-kwin-blur-0dfcec0e.patch`（无需独立 winit 补丁或环境变量）。工作站实编命令（在 `h5box-toolchain-rust:sc3` 镜像里跑，`HOST_CC=/opt/llvm/bin/clang HOST_CXX=/opt/llvm/bin/clang++`）：
+主干的 `patch-craft-platform.sh` 已按 `Cargo.lock` 中 `winit` 的提交号自动选择补丁，PdfCraft 钉住的 `winit@0dfcec0e` 自动命中 `winit-0.30-no-kwin-blur-0dfcec0e.patch` 与 `winit-0.30-wayland-dnd.patch`（无需独立 winit 补丁或环境变量）。工作站实编命令（在 `h5box-toolchain-rust:sc3` 镜像里跑，`HOST_CC=/opt/llvm/bin/clang HOST_CXX=/opt/llvm/bin/clang++`）：
 
 ```sh
 H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:sc3 tools/toolchain/run.sh sh -ec '
@@ -775,6 +775,7 @@ node tools/toolchain/desktop.mjs demo/apps
 | 上一候选 `apps-sc3f-pdf` `pdfcraft.wasm`（预处理） | 59,427,451 | 22,927,284 | 22,849,663 | 15,189,355 | 99,117 / 174 |
 | **当前默认（`apps-sc3f2-pdf`）** `pdfcraft.raw.wasm` | 78,085,433（78.09 MB） | 25,339,696 | 25,224,800 | 16,533,129 | 99,097 / 172 |
 | **当前默认（`apps-sc3f2-pdf`）** `pdfcraft.wasm` | **59,420,103（59.42 MB）** | **22,927,284** | **22,843,337（22.84 MB）** | **15,188,794（15.19 MB）** | **99,097 / 174** |
+| 带 Wayland 拖放补丁（`apps-sc3l-dnd`）`pdfcraft.raw.wasm` / `pdfcraft.wasm` | 78,090,280 / **59,423,039**（+2,936 B） | — | — / **22,844,704**（+1,367 B） | — | — / 174（0 `SYS_fork`） |
 
 注：导入数按 `WebAssembly.Module.imports` 全部导入计（链接后 172 个 `wali.*`；预处理后 174 个 = 172 个 `wali.*` + `h5box.signal_word` 与 `h5box.signal_poll`）。其中进程、线程与信号类导入共 **38 项**（36 个 `wali.*` + 2 个 `h5box.signal_*`）：进程退出（3）`wali.__proc_exit`、`SYS_exit`、`SYS_exit_group`；进程创建与回收（4）`SYS_execve`、`SYS_wait4`、`SYS_waitid`、`SYS_h5box_spawn`；进程/会话标识与控制（8）`SYS_getpid`、`SYS_getppid`、`SYS_gettid`、`SYS_setpgid`、`SYS_getpgid`、`SYS_setsid`、`SYS_getsid`、`SYS_prctl`；线程创建、同步与调度（10）`__wasm_thread_spawn`、`SYS_set_tid_address`、`SYS_set_robust_list`、`SYS_futex`、`SYS_sched_yield`、`SYS_sched_getaffinity`、`SYS_sched_getparam`、`SYS_sched_setparam`、`SYS_sched_getscheduler`、`SYS_sched_setscheduler`；信号（11 + 2）`SYS_rt_sigaction`、`SYS_rt_sigprocmask`、`SYS_rt_sigreturn`、`SYS_rt_sigpending`、`SYS_rt_sigsuspend`、`SYS_sigaltstack`、`SYS_kill`、`SYS_tkill`、`SYS_pidfd_open`、`SYS_pidfd_send_signal`、`SYS_pause` 与预处理插入的 `h5box.signal_word`（global）、`h5box.signal_poll`（零 `SYS_fork`/`SYS_vfork`/`SYS_clone`，不触发 Asyncify）。裁剪与增项实测（预处理后）：关 OCR 省 1,759,497 B；关表单脚本省 3,290,141 B；接通纯 Rust RSA 增 +113,548 B（gzip -9 +48,657 B）；跳过 `WaylandWindowIdentifier` 后省 15,097 B；本轮回退 `craft-pkcs7` 无用 RSA 代码并改为逐次门户判定后再缩减 **7,348 B**（GNU `gzip -9` -6,326 B、`brotli -11` -561 B，净较初版无脚本产物 +89,792 B）。
 
@@ -798,6 +799,20 @@ node tools/toolchain/desktop.mjs demo/apps
 移植新的 ArtCraft 应用时，先在配方的 `CRAFT_VENDOR_PATCHES` 里按依赖复用共用 vendor 补丁：`craft-dialogs-no-zenity-probe.patch`、`craft-dialogs-wali-portal.patch`、`rfd-0.17-no-zenity.patch`、`rfd-0.17-wali-portal.patch`、`zbus-5.19-no-spawn.patch`、`craft-theme-default-name.patch`、`craft-ui-shell-no-wgpu-x11.patch`、`craft-print-no-spool.patch`、`craft-ui-contract-no-fc-match.patch`、`craft-ui-contract-dialog-focus.patch`（`craft-libs` 不同分支提交不构成线性先后——例如 PdfCraft 钉的 `9888a585` 虽晚于 DeckCraft 的 `82ae5969`，但不是它的后代，仍未包含该修复；是否需要应核对 `craft-ui-contract/src/runtime/overlay.rs` 的 `end_stack_dialog` 或直接以 `patch --dry-run --fuzz=0` 验证，不能按提交时间判断）、`craft-window-no-gsettings.patch`（单份同时覆盖 `gsettings_button_layout` 与 `gsettings_wm_preference`）。
 
 其余基础 vendor 补丁由 `build-craft.sh`、`patch-craft-platform.sh` 与 `patch-rustix.sh --vendor` 自动应用；`rustix-1.1-wali-syscall.patch` 打在所有 `rustix-1.1.*` 上；`cap-primitives-4.0.3`、`dirs-sys-0.5.0`、`ring-0.17.14` 仍按精确目录名，别的版本会被静默跳过，新程序锁了别的版本时要核对。
+
+**winit 0.30 Wayland 拖放共用补丁（`winit-0.30-wayland-dnd.patch`）**：
+`storytold/winit` 分叉（四个办公程序以及 PhotoCraft、CADCraft 共用）已自带 `src/platform_impl/linux/wayland/seat/dnd.rs`（`a517b384` 与 `0dfcec0e` 两提交该文件逐字节一致），但只在 `wl_data_device.enter` 时调用一次 `offer.receive("text/uri-list")`、在 `drop_performed` 时不再重新拉取。对于**盒内外壳拖放**，h5box 合成器在 `drop` 之前就返回真实的 `text/uri-list` 路径（拖动经过的程序也能看到路径，这是 Wayland 的常态，盒内程序本就以 root 运行），因此默认程序包里未打补丁的 `storytold/winit` 程序也能直接收到盒内拖放；而对于**盒外（系统）拖放**，浏览器在 `drop` 之前不给文件名，合成器对 `drop` 前的 `receive` 只能立刻关闭空管道，未打补丁的 `storytold/winit` 会缓存空列表并在放下时丢掉全部 `DroppedFile` 事件。`winit-0.30-wayland-dnd.patch`（4 个 hunk）在 `enter` 读到非空路径（盒内拖动）时照常发真实 `WindowEvent::HoveredFile(path)`；仅当 `enter` 读到空列表（盒外浏览器拖动）时发 `WindowEvent::HoveredFile(PathBuf::new())` 占位，使 Craft 程序的 DropVeil 在盒外悬停时亮起（不再影响盒内拖动），若 `drop` 时列表仍为空则补发 `WindowEvent::HoveredFileCancelled`；在 `drop_performed` 时若尚无路径（空或仍在读）则取消旧 reader、重新 `offer.receive("text/uri-list")` 并 `conn.flush()`，读完后再 `finish()`/`destroy()` 并派发 `WindowEvent::DroppedFile`。`patch-craft-platform.sh` 在检测到 `src/platform_impl/linux/wayland/seat/dnd.rs` 时自动以 `--fuzz=0` 应用，不改动 `Cargo.toml` 或 `state.rs`。
+
+各程序 `winit` 版本与 `patch --dry-run --batch --forward --fuzz=0 --no-backup-if-mismatch -p1` 适用表：
+
+| 程序（上游提交） | `winit` 来源与版本 | 是否已有 `seat/dnd.rs` | `winit-0.30-wayland-dnd.patch`（`--fuzz=0`） | 说明 |
+| --- | --- | :---: | :---: | --- |
+| WordCraft（`77a530b1`） | `storytold/winit@a517b384`（0.30.13） | 是 | **能共用**（偏移 0） | 下次重编自动带上 |
+| GridCraft（`296a4bf9`） | `storytold/winit@a517b384`（0.30.13） | 是 | **能共用**（偏移 0） | 下次重编自动带上 |
+| DeckCraft（`078493b2`） | `storytold/winit@0dfcec0e`（0.30.13） | 是 | **能共用**（偏移 0） | 下次重编自动带上 |
+| PdfCraft（`1955e563`） | `storytold/winit@0dfcec0e`（0.30.13） | 是 | **能共用**（4/4 hunks，偏移 0） | 已重编验证（默认包内未打补丁版本亦支持盒内拖放；打补丁重编版在 Chromium 页面/跨源 frame 与 Firefox 页面上盒内拖放、盒外悬停 DropVeil 亮起与离开恢复、盒外拖放打开 PDF 均通过） |
+| PhotoCraft（`v0.23.1`）、CADCraft（`v0.21.0`） | `storytold/winit@a517b384`（0.30.13） | 是 | **能共用**（偏移 0） | 与 WordCraft / GridCraft 同提交 |
+| SolidCraft（`v0.57.0`，`7e2995b7`） | 本地路径 `vendor/winit`（0.30.13） | **否** | **不能共用**（无 `seat/dnd.rs`） | 基于上游 winit 0.30.13 加本地手势改动，缺少 `DataDeviceManagerState` 与 `seat/dnd.rs`；且其 `vendor/egui` 用 `smithay-clipboard`，后续单补 `DataDeviceManagerState` + `dnd.rs` 即可（`WinitState::new` 先于 `smithay-clipboard` 建 `wl_data_device`，命中 h5box 的 `deviceOf`） |
 
 旧名与现名对照（历史构建记录和提交中保留当时的旧名）：
 

@@ -1,4 +1,4 @@
-// Drags into the box, pasted images and the screen kept on (docs/display.md 拖入、剪贴板、常亮), in empty embedding pages
+// Drags into the box, pasted images and the screen kept on (docs/display.md 拖放、剪贴板、常亮), in empty embedding pages
 // (../embedders.mjs). The Python client of display-cases.ts takes what is dragged onto it (--drop: the files read back
 // and their sha256 printed), refuses it (--drop-refuse), reads the selection as image/png (--paste-type) and holds an
 // idle inhibitor (--inhibit, I toggles it). On a page and in a frame on another origin: a drop's files reach the client

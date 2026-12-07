@@ -1,4 +1,4 @@
-// The display's browser capabilities without a browser (docs/display.md, 拖入、剪贴板、常亮), in a box under Node with the
+// The display's browser capabilities without a browser (docs/display.md, 拖放、剪贴板、常亮), in a box under Node with the
 // Python client of display-cases.ts: files and text the embedder drops (input()'s drop) reach the client as Wayland's
 // drag and drop, the files in the box read-only (their contents the same, a large one read in place, not copied whole),
 // a folder with what is in it, a refusal leaves nothing; the clipboard's bytes by type both ways (an image); the client's

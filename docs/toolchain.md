@@ -1053,7 +1053,7 @@ Asyncify 与 2,778 个循环的信号检查，本机 38 秒），进 `apps-g6.tg
 SDL 的音频子系统（混音、格式转换、`dsp` 驱动）让三个程序各大 42–104 KB（sdl3-demo 还多了 `--beep` 的代码）；FFmpeg 大 10 KB（oss 输出
 与 g5 的 libc）。GPL 版 FFmpeg 没有重编。
 
-浏览器能力第四批给 `sdl3-demo` 加了拖放的打印、Ctrl+V 读 PNG 与 F3（[display.md](display.md)“拖入”“常亮”），在 `h5box-toolchain:g5` 上用同一个
+浏览器能力第四批给 `sdl3-demo` 加了拖放的打印、Ctrl+V 读 PNG 与 F3（[display.md](display.md)“拖放”“常亮”），在 `h5box-toolchain:g5` 上用同一个
 `build-wayland.sh` 重编（库与开关不变）：链接产物 1,595,828 字节，预处理后 1,961,306（gzip `-9` 581,773，sha256 `3a1eaf31…1304b874`；Asyncify 与
 2,971 个循环的信号检查，本机 43 秒），进 `apps-g11.tgz`。同一次构建把改之前的 `sdl3-demo.c` 链上这次编的库、同样预处理，与 `apps-g10b.tgz` 里的
 那份逐字节相同（`29122223…3f64a33`），所以库就是原来的（那份源码以 `sdl3-demo.orig.c` 的名字编，链接产物 1,594,424 字节，比上表的 1,594,419

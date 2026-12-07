@@ -79,9 +79,15 @@ const PIXELS_MAX = 50e6;
 export const WINDOW_STYLE = `
 .fv .icon i { font-style: normal; color: var(--f-dim); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; pointer-events: none; }
 .f-ghost { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 2; }
+.f-ghost.no-drop { opacity: 0.6; }
+.f-ghost.no-drop::after { content: '⊘'; position: absolute; left: -6px; top: -6px; width: 18px; height: 18px; border-radius: 9px; background: #c42b1c; color: #fff; font: 700 12px/18px var(--f-font); text-align: center; }
 .f-ghost > b { position: absolute; top: -7px; right: -7px; min-width: 18px; height: 18px; box-sizing: border-box; padding: 0 5px; border-radius: 9px; background: var(--f-accent); color: #0b1220; font: 600 11px/18px var(--f-font); text-align: center; }
 .f-ghost > span { position: absolute; top: calc(100% + 6px); padding: 4px 9px; border-radius: 5px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 12%); box-shadow: 0 4px 14px rgb(0 0 0 / 40%); white-space: nowrap; }
+.f-ghost.drop-ok > span { border-color: var(--f-accent); }
 .f-ghost > :empty { display: none; }
+.f-menu button.drop { background: color-mix(in srgb, var(--f-accent) 45%, transparent); outline: 1px solid var(--f-accent); }
+.f-dragging iframe { pointer-events: none !important; }
+.panel .tasks button.hover, .panel button.launcher.hover { background: rgb(255 255 255 / 18%); }
 .f-shade { position: absolute; inset: 0; display: grid; place-items: center; background: rgb(0 0 0 / 35%); }
 .f-dialog { width: min(400px, calc(100% - 32px)); box-sizing: border-box; border-radius: 8px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%); box-shadow: 0 16px 48px rgb(0 0 0 / 55%); overflow: hidden;
   outline: none; animation: f-pop 0.12s ease-out; }

@@ -53,6 +53,10 @@ case "$name" in
     esac
     printf 'winit (%s): applying %s\n' "${winit_rev:-registry}" "$winit_patch"
     patch --batch --forward --fuzz=0 --no-backup-if-mismatch -d "$dir" -p1 <"$here/patches/$winit_patch"
+    if [ -f "$dir/src/platform_impl/linux/wayland/seat/dnd.rs" ]; then
+      printf 'winit (%s): applying winit-0.30-wayland-dnd.patch\n' "${winit_rev:-registry}"
+      patch --batch --forward --fuzz=0 --no-backup-if-mismatch -d "$dir" -p1 <"$here/patches/winit-0.30-wayland-dnd.patch"
+    fi
     # Only X11 reads rustix::system. ArtCraft's WALI recipe must leave the x11 feature off.
     sed -i '/^\[target\..*\.dependencies\.rustix\]$/,/^$/{/^    "system",$/d}' "$dir/Cargo.toml"
     if sed -n '/dependencies\.rustix\]$/,/^$/p' "$dir/Cargo.toml" | grep -q '"system"'; then

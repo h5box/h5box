@@ -31,7 +31,7 @@ import { Arbiter, type Operator } from './arbiter.ts';
 import { Client, type ClientHost, type Resource } from './client.ts';
 import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipboard.ts';
 import { posixLocale } from './desktop-entry.ts';
-import { DECIDE_MS, type DropData, dropData, Drags } from './dnd.ts';
+import { Drags, dropData } from './dnd.ts';
 import type { BoxFiles, DisplayHost, FileHandle, FilePlace, GpuLink, Listener } from './host.ts';
 import { BusGate } from './bus-gate.ts';
 import { keymapText, MOD, Modifiers } from './keymap.ts';
@@ -166,7 +166,7 @@ export type InputEvent =
    * Files (Files under their names, or Blobs under paths of one's own, a directory's Blob null) or else text, dragged
    * from outside the box and dropped at (x, y): the program there is offered them as a user's drag (wl_data_device)
    * and has up to a second to say whether it takes them; dropped files go into the box read-only (/run/user/0/drop/N,
-   * docs/display.md 拖入) and it is given their file:// URIs. The drop is done once the program has answered: the
+   * docs/display.md 拖放) and it is given their file:// URIs. The drop is done once the program has answered: the
    * events after it do not wait.
    */
   | { type: 'drop'; x: number; y: number; files?: (File | { path: string; blob: Blob | null })[]; text?: string };
@@ -879,7 +879,6 @@ export class Display implements ClientHost {
    */
   private readonly drags: Drags;
   private dropping: Promise<void> = Promise.resolve();
-  private hostDrop = false;
   /** The box's applications (apps.ts), from the first call that needs them; who hears they changed (watchApps). */
   private appRegistry: Apps | null = null;
   private appsWatcher: (() => void) | null = null;
@@ -907,7 +906,7 @@ export class Display implements ClientHost {
     this.host = host;
     this.log_ = log;
     this.clipboard = new Clipboard(host, () => this.focus?.top.res.client ?? null, () => this.copied());
-    this.drags = new Drags(host, (c) => this.clipboard.deviceOf(c), () => ++this.serial, (effect) => this.screen?.page.postMessage({ type: 'drag', effect }), log);
+    this.drags = new Drags(host, (c) => this.clipboard.deviceOf(c), () => ++this.serial, (m) => this.screen?.page.postMessage(m), (x, y) => this.dragTo(x, y), () => this.updatePointer(), log);
     ({ width: this.width, height: this.height, scale: this.scale, frameRate: this.frameRate } = settings(options));
     this.headless = { width: this.width, height: this.height, scale: this.scale };
   }
@@ -2865,7 +2864,7 @@ export class Display implements ClientHost {
     if (screen.desktop) this.appRegistry!.watch('page', false);
     this.pageLock = false;
     // A drag of the page's that was going on is over.
-    if (!this.hostDrop) this.drags.leave();
+    this.drags.detach();
     const h = this.headless;
     this.setOutput(h.width, h.height, h.scale, true);
     this.reschedule();
@@ -2902,36 +2901,9 @@ export class Display implements ClientHost {
         if (this.buttonsDown.size || this.moving) return;
         this.away = true;
         this.updatePointer();
-      } else if (this.hostDrop && (m.type === 'drag' || m.type === 'dragleave' || m.type === 'drop')) {
-        // A drop of the embedder's is under way: not the page's to move or end.
-        if (m.type === 'drop') this.log_("display: what was dropped is not taken: a drop of the embedder's was under way");
-      } else if (m.type === 'drag') {
-        // A drag from outside the box over the screen (the page's dragenter, dragover): what it carries, where it is.
-        if (!this.drags.active) this.drags.begin(m.files ? 'files' : 'text');
-        this.dragTo(m.x / this.scale, m.y / this.scale);
-      } else if (m.type === 'dragleave') {
-        this.drags.leave();
-        this.updatePointer();
-      } else if (m.type === 'drop') {
-        let data: DropData | null = null;
-        let why = m.error;
-        if (why === undefined) {
-          try {
-            data = dropData(m.files, m.text);
-          } catch (err) {
-            why = (err as Error).message;
-          }
-        }
-        if (!data) {
-          this.log_(`display: what was dropped is not taken: ${String(why)}`);
-          this.drags.leave();
-          this.updatePointer();
-        } else {
-          this.dragTo(m.x / this.scale, m.y / this.scale);
-          const done = this.drags.drop(data).then(() => void this.updatePointer());
-          // A drop of the embedder's that comes meanwhile waits for it.
-          this.dropping = this.dropping.then(() => done).catch(() => {});
-        }
+      } else if (m.type === 'drag' || m.type === 'dragleave' || m.type === 'drop') {
+        const p = this.drags.page(m, this.scale);
+        if (p) this.dropping = this.dropping.then(() => p).catch(() => {});
       } else if (m.type === 'paste') {
         if (screen.clipboard && typeof m.text === 'string') this.paste(m.text, m.image);
       } else if (m.type === 'output') {
@@ -4037,7 +4009,7 @@ export class Display implements ClientHost {
         const y = num(e.y, 'y') / this.scale;
         const data = dropData(e.files, e.text);
         // One drop after another: a drop waits for its program's answer, the next one for it.
-        return () => void (this.dropping = this.dropping.then(() => this.dropAt(x, y, data)).catch((err) => this.log_(`display: a drop failed: ${(err as Error)?.message ?? err}`)));
+        return () => void (this.dropping = this.dropping.then(() => this.drags.dropAt(x, y, data)).catch((err) => this.log_(`display: a drop failed: ${(err as Error)?.message ?? err}`)));
       }
       default:
         throw new DisplayError(EINVAL, `input: unknown event type ${String((e as { type?: unknown })?.type)}`);
@@ -4078,21 +4050,7 @@ export class Display implements ClientHost {
     // A window under a modal one takes no drop: that one is over it, and a file chooser takes none.
     const u = this.under();
     const s = u && !this.modalOf(u.w) ? u.s : null;
-    this.drags.over(s ? { surface: s.res, ...this.local(s) } : null);
-  }
-
-  /** The embedder's drop (input()): a drag of `data` to (x, y), units, dropped there once the program there answers. */
-  private async dropAt(x: number, y: number, data: DropData): Promise<void> {
-    this.hostDrop = true;
-    try {
-      this.drags.begin(data.files.length ? 'files' : 'text');
-      this.dragTo(x, y);
-      await this.drags.decided(DECIDE_MS);
-      await this.drags.drop(data);
-    } finally {
-      this.hostDrop = false;
-    }
-    this.updatePointer();
+    this.drags.over(s ? { surface: s.res, window: u!.w.id, ...this.local(s) } : null);
   }
 
   /**

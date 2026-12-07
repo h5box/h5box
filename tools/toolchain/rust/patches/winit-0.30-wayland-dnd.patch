@@ -1,0 +1,92 @@
+winit 0.30.13 (storytold/winit, Apache-2.0): receive text/uri-list after wl_data_device.drop when enter yielded no paths, and report a placeholder HoveredFile during hover.
+
+--- a/src/platform_impl/linux/wayland/seat/dnd.rs
++++ b/src/platform_impl/linux/wayland/seat/dnd.rs
+@@ -72,9 +72,18 @@
+         if !drag.dropped {
+             if !drag.hovered {
+                 drag.hovered = true;
+-                for path in paths {
++                if paths.is_empty() {
++                    // Compositors that withhold the URI list until drop close the pre-drop pipe
++                    // empty; still report a hover so windows show drop feedback until leave.
+                     self.events_sink
+-                        .push_window_event(WindowEvent::HoveredFile(path.clone()), drag.window_id);
++                        .push_window_event(WindowEvent::HoveredFile(PathBuf::new()), drag.window_id);
++                } else {
++                    for path in paths {
++                        self.events_sink.push_window_event(
++                            WindowEvent::HoveredFile(path.clone()),
++                            drag.window_id,
++                        );
++                    }
+                 }
+                 self.dispatched_events = true;
+             }
+@@ -95,8 +104,16 @@
+         }
+         drag.offer.destroy();
+ 
+-        for path in drag.paths.unwrap_or_default() {
+-            self.events_sink.push_window_event(WindowEvent::DroppedFile(path), drag.window_id);
++        let paths = drag.paths.unwrap_or_default();
++        if paths.is_empty() {
++            if drag.hovered {
++                self.events_sink
++                    .push_window_event(WindowEvent::HoveredFileCancelled, drag.window_id);
++            }
++        } else {
++            for path in paths {
++                self.events_sink.push_window_event(WindowEvent::DroppedFile(path), drag.window_id);
++            }
+         }
+         self.dispatched_events = true;
+     }
+@@ -238,7 +255,7 @@
+ 
+     fn drop_performed(
+         &mut self,
+-        _: &Connection,
++        conn: &Connection,
+         _: &QueueHandle<Self>,
+         data_device: &WlDataDevice,
+     ) {
+@@ -252,6 +269,38 @@
+             drag.offer = current;
+         }
+         drag.dropped = true;
++        // Compositors that only provide drag data after wl_data_device.drop return an empty pipe on
++        // enter. Request text/uri-list again now that the drop has happened when enter yielded no
++        // paths yet (either closed empty or still in flight).
++        if drag.paths.as_ref().map_or(true, Vec::is_empty) {
++            if let Some(reader) = drag.reader.take() {
++                self.loop_handle.remove(reader);
++            }
++            drag.paths = None;
++            drag.buffer.clear();
++            match drag.offer.receive(URI_LIST.to_owned()) {
++                Ok(pipe) => {
++                    let _ = conn.flush();
++                    let reader_seat = seat.clone();
++                    match self.loop_handle.insert_source(pipe, move |_, file, state| {
++                        state.read_file_drag(&reader_seat, file)
++                    }) {
++                        Ok(reader) => {
++                            drag.reader = Some(reader);
++                            return;
++                        },
++                        Err(error) => {
++                            warn!("Failed to watch a dropped file list: {error}");
++                            drag.paths = Some(Vec::new());
++                        },
++                    }
++                },
++                Err(error) => {
++                    warn!("Failed to receive a dropped file list: {error}");
++                    drag.paths = Some(Vec::new());
++                },
++            }
++        }
+         self.advance_file_drag(&seat);
+     }
+ }

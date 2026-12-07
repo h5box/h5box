@@ -287,6 +287,7 @@ export function createShell(host: ShellHost): Shell {
         if (!b) {
           b = document.createElement('button');
           b.type = 'button';
+          b.dataset.window = String(w.id);
           // Raised, shown again if minimized, given the keyboard; the screen has it from then on. The one with the
           // keyboard (as the last layout has it): minimized, the keyboard to the one the display gives it next.
           const id = w.id;

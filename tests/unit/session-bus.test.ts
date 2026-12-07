@@ -10,7 +10,8 @@ import { describe, it } from 'node:test';
 import { Bus, Bytes, LIMITS, matches, parseRule } from '../../src/display/bus.ts';
 import { CALL, decodeBody, decodeMessage, encodeBody, encodeMessage, ERROR, messageLength, RETURN, SIGNAL, splitSignature, WireError, type Message, type Value } from '../../src/display/dbus-wire.ts';
 import type { PickAnswer, PickOptions } from '../../src/display/pick.ts';
-import { FILE_ASK_LIMITS, FilePortal, fileUri, LOOK_WAIT_MS, PORTAL, PORTAL_LIMITS, PORTAL_PATH, RULE_WAIT_MS, type Chooser, type FileAskEvent } from '../../src/display/portal.ts';
+import { fileUri } from '../../src/display/home.ts';
+import { FILE_ASK_LIMITS, FilePortal, LOOK_WAIT_MS, PORTAL, PORTAL_LIMITS, PORTAL_PATH, RULE_WAIT_MS, type Chooser, type FileAskEvent } from '../../src/display/portal.ts';
 import { Peer, until } from './dbus-peer.ts';
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
@@ -1124,9 +1125,11 @@ describe('session bus: display.js without the bus (scripts/build.mjs)', () => {
    * display.js gzipped (-9), bundled as below: 46 051 on this line merged with main (11-29, the shell's chooser answering
    * the portal, its title in windows() from the first moment); 46 937 with the windows' snapping, its preview and the
    * leaving of a snapped window by dragging merged; 47 135 with the launches that wait while their program loads, the
-   * taskbar hidden under a fullscreen window and the notepad's least size merged (11-30); up to the hundred, and 100 bytes.
+   * taskbar hidden under a fullscreen window and the notepad's least size merged (11-30); 47 504 with in-box shell
+   * drag-and-drop (pre-drop URIs, accept MIME check, explicit shell source, path bounds and readable class Drags, 12-07);
+   * rounded up to the next hundred (96 bytes headroom).
    */
-  const DISPLAY_GZ = 47_300;
+  const DISPLAY_GZ = 47_600;
   it(`display.js has no code of the bus or the portal, and is at most ${DISPLAY_GZ} bytes gzipped; display.bus.js has it`, async () => {
     const { build } = await import('esbuild');
     const { gzipSync } = await import('node:zlib');

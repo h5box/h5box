@@ -12,6 +12,7 @@
 
 import { Bus, DRIVER, ERR, LIMITS, type Service } from './bus.ts';
 import { FILE_ASK_LIMITS } from './file-ask-limits.ts';
+import { fileUri } from './home.ts';
 import type { ClientConnection, DisplayHost } from './host.ts';
 import { checkAnswer, type PickAnswer, type PickFilter, type PickOptions } from './pick.ts';
 
@@ -609,9 +610,6 @@ function parseOptions(method: string, options: Map<string, Variant>): Options {
     files,
   };
 }
-
-/** `file://` URI of absolute path `p`, each segment percent-encoded. */
-export const fileUri = (p: string): string => `file://${p.split('/').map(encodeURIComponent).join('/')}`;
 
 const DOCTYPE = `<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
 "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">

@@ -9,6 +9,7 @@
 import type { AppInfo } from '../apps.ts';
 import type { FilePlace, PlaceSpace } from '../host.ts';
 import type { DisplayCall } from '../page.ts';
+import type { PageWord } from '../screen.ts';
 import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts';
 import { COMPUTER as COMPUTER_ICON, DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
 import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing, type SystemIcon } from './model.ts';
@@ -29,8 +30,8 @@ const sheet = (css: string): CSSStyleSheet => {
 /** The code of a failure for want of the file windows' script (desktop.files.js), which could not be loaded. */
 const UNLOADED = 'EUNLOADED';
 
-/** An entry of a menu (null: a line between two groups); `items`: it opens another menu beside it; `picture`: shown before its word (an application's). */
-export type MenuItem = { label: string; hint?: string; title?: string; picture?: HTMLElement; strong?: boolean; disabled?: boolean; checked?: boolean; run?: (ev: MouseEvent) => void; items?: MenuItem[] } | null;
+/** An entry of a menu (null: a line between two groups); `items`: it opens another menu beside it; `picture`: shown before its word (an application's); `app`: its application id (takes files dropped on it). */
+export type MenuItem = { label: string; hint?: string; title?: string; app?: string; picture?: HTMLElement; strong?: boolean; disabled?: boolean; checked?: boolean; run?: (ev: MouseEvent) => void; items?: MenuItem[] } | null;
 /** How a menu opens: `cls`, a class of its own (the launcher's look); `on`: the entry the keyboard starts on (none by default: a key moves there); `closed` hears when it goes. */
 export interface MenuOptions {
   cls?: string;
@@ -60,6 +61,8 @@ export interface FileShellHost {
   focus(el: HTMLElement): void;
   /** `el` is the desktop's own: the screen takes no presses, moves or wheels on it. */
   own(el: HTMLElement): void;
+  send(m: PageWord): void;
+  where(ev: { clientX: number; clientY: number }): { x: number; y: number };
   home: string;
   desktop: string;
   /** What each kind of storage is said to be (This PC, properties), where the embedder gave its own words (windowWords' otherwise). */
@@ -119,6 +122,7 @@ export interface FileShell {
   /** Whether the table knows a MIME type (a file chooser's filters: one it does not is left out). */
   knownMime: typeof knownMime;
   previewOf: typeof previewOf;
+  textOf: typeof textOf;
   /**
    * The items of a listing (launchers as their applications; with those whose names start with a dot: `hidden`), and
    * items in order: places, directories, the rest, each group by name (from Z with `desc`), or by what `by` says of each.
@@ -157,6 +161,8 @@ export interface FileShell {
   drag(ev: PointerEvent, from: HTMLElement, items: Item[], held: Held): void;
   /** The view whose element is `from` goes: a drag from it under way ends. */
   undrag(from: HTMLElement): void;
+  /** What the display says a shell drag over a Wayland surface would do (ToPage drag), and the entered window's id. */
+  dragEffect(effect: 'copy' | 'none', window?: number): void;
   /** Where a drag from the system would go if dropped at `ev`: the element that takes it (its dataset.drop is the directory), or null. */
   dropZone(ev: Event): HTMLElement | null;
   /** Shows `zone` as where a drop goes (null: nowhere). */
@@ -315,13 +321,14 @@ export function createFileShell(h: FileShellHost): FileShell {
 
   const picture = (item: Item, css: number): HTMLImageElement => {
     if (item.app) return h.appIcon(item.app.id, css);
-    const i = el('img');
-    i.alt = '';
-    i.width = i.height = css;
-    i.draggable = false;
     const kind = item.place?.kind;
-    i.src = item.system ? item.system.icon : item.more !== undefined ? MORE : kind === 'mount' ? DRIVE : kind === 'home' ? HOME_ICON : kind === 'desktop' ? DESKTOP_ICON : item.path === '/' ? ROOT : item.dir ? FOLDER : KIND_ICONS[typeOf(item.name).kind];
-    return i;
+    return Object.assign(el('img'), {
+      alt: '',
+      width: css,
+      height: css,
+      draggable: false,
+      src: item.system ? item.system.icon : item.more !== undefined ? MORE : kind === 'mount' ? DRIVE : kind === 'home' ? HOME_ICON : kind === 'desktop' ? DESKTOP_ICON : item.path === '/' ? ROOT : item.dir ? FOLDER : KIND_ICONS[typeOf(item.name).kind],
+    });
   };
 
   /** What a failure's code means to the user, in the desktop's words. */
@@ -381,6 +388,7 @@ export function createFileShell(h: FileShellHost): FileShell {
         b.tabIndex = -1;
         b.disabled = item.disabled === true;
         if (item.title) b.title = item.title;
+        if (item.app) b.dataset.app = item.app;
         const label = el('span');
         if (item.strong) label.append(el('b', '', item.label));
         else label.textContent = item.label;
@@ -499,8 +507,8 @@ export function createFileShell(h: FileShellHost): FileShell {
     zone?.classList.add('drop');
   };
   const devs = new Map<string, number>();
-  /** The drag under way: from which view's element, and how it ends. */
-  let dragging: { from: HTMLElement; end: () => void } | null = null;
+  /** The drag under way: from which view's element, how it ends, and how it hears the display's drag effect. */
+  let dragging: { from: HTMLElement; end: () => void; effect?: (e: 'copy' | 'none', window?: number) => void } | null = null;
   // The drag itself is the file windows' script's (drag.ts), loaded once the desktop is drawn: where it is not there yet,
   // the drag starts once it is, where the pointer is then; let go, cancelled, the pointer taken (each ends the view's
   // capture of it: lostpointercapture) or Esc meanwhile, it never does.
@@ -520,7 +528,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     void windows().then((m) => {
       if (dragging !== me) return;
       end();
-      m.drag({ shell, layer, destOf, dropOver, devs, set: (d) => (dragging = d) }, ev, from, items, held);
+      m.drag({ shell, host: h, layer, destOf, dropOver, devs, closeMenu: () => closeMenu(), set: (d) => (dragging = d) }, ev, from, items, held);
     }, (err) => {
       // Not there: no drag to wait for.
       if (dragging === me) end();
@@ -644,6 +652,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     typeOf,
     knownMime,
     previewOf,
+    textOf,
     items: (l, hidden) => itemsOf(l, byFile, hidden),
     sort: (items, desc, by) => sorted(items, collator, desc, by),
     createView: (host, at) => createView(shell, host, at),
@@ -679,6 +688,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     why,
     drag,
     undrag,
+    dragEffect: (e, w) => dragging?.effect?.(e, w),
     // Nothing from the system goes into the trash.
     dropZone: (ev) => ((d) => (d && d.dir !== BIN ? d.zone : null))(destOf(ev.composedPath()[0])),
     dropOver,

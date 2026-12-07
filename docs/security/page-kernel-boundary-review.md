@@ -120,7 +120,7 @@
 
 ### F4 `unmountFiles()` 用 `hostCred` 按路径删目录（低，Node 复现）
 
-**位置**：`src/kernel/display.ts:159-176`，`:167` 是 `this.k.vfs.rmdir(this.k.hostCtx, this.k.hostCred, this.k.vfs.root, path, null)`。调用方 `src/display/dnd.ts:308-310`（拖入超过 `KEEP` = 16 次后卸最早的）。
+**位置**：`src/kernel/display.ts:159-176`，`:167` 是 `this.k.vfs.rmdir(this.k.hostCtx, this.k.hostCred, this.k.vfs.root, path, null)`。调用方 `src/display/dnd.ts:397-399`（拖入超过 `KEEP` = 16 次后卸最早的）。
 
 **影响**
 - 卸载先 `unmountStorage(path)`：盒里的程序已把 `/run/user/0/drop`（或 `/run/user/0`）换成指向要授予的挂载的符号链接时，路径解析到那边的一个普通目录，不是挂载点，得 `EINVAL`；`unmountFiles` 只把 `EBUSY` 当“还在用”，其余当“已经没了”，接着 `rmdir`。`hostCred` 的 `ungranted()` 是 false（`proc` 为 null、不是 grantless），所以**删掉了要授予的挂载里的一个空目录，删在用户的磁盘上**。原来的拖入挂载留着，没人卸。

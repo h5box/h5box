@@ -2,6 +2,8 @@
 // the [Desktop Entry] group of a file, its values unescaped, localized keys looked up by language, and the Exec key
 // split into arguments and its field codes filled in. Pure: no files, no processes.
 
+import { fileUri } from './home.ts';
+
 /** A failure with its errno, as the display's (DisplayError, which this module does not load). */
 export const failure = (errno: number, message: string): Error => Object.assign(new Error(message), { errno });
 export const ENOENT = 2;
@@ -133,8 +135,8 @@ export function localized(keys: Keys, key: string, tries: string[]): string | un
 }
 
 /** The field codes of the Exec key: those it fills in, and the deprecated ones it drops. */
-const CODES = new Set(['f', 'F', 'u', 'U', 'i', 'c', 'k', '%']);
-const DEPRECATED = new Set(['d', 'D', 'n', 'N', 'v', 'm']);
+const CODES = /* @__PURE__ */ new Set(['f', 'F', 'u', 'U', 'i', 'c', 'k', '%']);
+const DEPRECATED = /* @__PURE__ */ new Set(['d', 'D', 'n', 'N', 'v', 'm']);
 
 /**
  * The Exec key's value (unescaped as a string first) as arguments: split at unquoted spaces and tabs; an argument may be
@@ -189,17 +191,18 @@ export interface ExecFill {
   file: string;
 }
 
-/** A path in the box as a file:// URI (RFC 8089), each segment percent-encoded. */
-export const fileUri = (path: string): string => `file://${path.split('/').map(encodeURIComponent).join('/')}`;
+/** How many files or URIs `exec` (an Exec string or splitExec() argv) accepts: 0 (no %f/%F/%u/%U), 1 (%f or %u), or Infinity (%F or %U). */
+export function execFileLimit(exec: string | readonly string[]): number {
+  const s = (typeof exec === 'string' ? codesOf(exec) : exec.flatMap(codesOf)).join('');
+  return /[FU]/.test(s) ? Infinity : /[fu]/.test(s) ? 1 : 0;
+}
 
 /** The arguments of `argv` (splitExec()'s) with the field codes filled in. EINVAL where the files or URIs do not fit them. */
 export function expandExec(argv: string[], fill: ExecFill): string[] {
-  const has = (code: string): boolean => argv.some((a) => codesOf(a).includes(code));
-  const many = has('F') || has('U');
-  const one = has('f') || has('u');
+  const limit = execFileLimit(argv);
   const items = fill.files.length + fill.uris.length;
-  if (items && !many && !one) throw failure(EINVAL, `${fill.name} opens no files or URIs (its Exec has no %f, %F, %u or %U)`);
-  if (items > 1 && !many) throw failure(EINVAL, `${fill.name} opens one file or URI at a time (its Exec has %f or %u)`);
+  if (items && !limit) throw failure(EINVAL, `${fill.name} opens no files or URIs (its Exec has no %f, %F, %u or %U)`);
+  if (items > limit) throw failure(EINVAL, `${fill.name} opens one file or URI at a time (its Exec has %f or %u)`);
   const paths = (): string[] => [
     ...fill.files,
     ...fill.uris.map((u) => {

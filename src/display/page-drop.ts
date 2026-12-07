@@ -1,4 +1,4 @@
-// The page's side of drags into the box (docs/display.md, 拖入; the display's side is dnd.ts): the screen's drag events
+// The page's side of drags into the box (docs/display.md, 拖放; the display's side is dnd.ts): the screen's drag events
 // for files or text dragged from the system (or another page) onto it. Over the screen, where the drag is goes to the
 // display (FromPage drag), whose answer is the dropEffect (copy where the program under it takes it; none: the
 // browser does not drop it there); left, dragleave; dropped, its files (a folder read through its entries,
@@ -7,7 +7,8 @@
 // window: `shell`) the drag is not the display's: files dropped there go into the directory shown, through the desktop's
 // file layer (files/shell.ts), and nothing else is taken there.
 
-import { type FromPage, MAX_DROP } from './screen.ts';
+import { MAX_DROP } from './home.ts';
+import type { FromPage } from './screen.ts';
 
 /** A file or directory of a drop, below the drop's directory; a directory has no Blob. */
 type DropFile = { path: string; blob: Blob | null };
@@ -83,15 +84,39 @@ async function filesOf(files: File[], entries: (FileSystemEntry | null)[]): Prom
   return out;
 }
 
+/** How long a drag rests on a taskbar button before that window is raised (and restored if minimized). */
+export const HOVER_RAISE_MS = 500;
+
 /**
  * Listens for drags on the screen's element `root`, and on `around` (the shadow root it is in, with the shell's panel
- * beside it); `place` turns an event's place into the output's pixels, `send` tells the display.
+ * beside it); `place` turns an event's place into the output's pixels, `send` tells the display, `raise` brings a
+ * window whose taskbar button is hovered to the front.
  */
-export function listenDrops(root: HTMLElement, around: EventTarget, place: (ev: DragEvent) => { x: number; y: number }, send: (m: FromPage) => void, shell?: ShellDrops): PageDrops {
+export function listenDrops(
+  root: HTMLElement,
+  around: EventTarget,
+  place: (ev: DragEvent) => { x: number; y: number },
+  send: (m: FromPage) => void,
+  shell?: ShellDrops,
+  raise?: (window: number) => void,
+): PageDrops {
   let depth = 0;
   let last = '';
   /** The display was told of the drag (it is over the screen itself, not the desktop's own). */
   let told = false;
+  /** The taskbar button a drag is resting on, its enter/leave depth (so child moves with null relatedTarget in Firefox do not reset it), and its timer. */
+  let hoverBtn: HTMLElement | null = null;
+  let hoverDepth = 0;
+  let hoverTimer: ReturnType<typeof setTimeout> | null = null;
+  const hover = (btn: HTMLElement | null): void => {
+    if (btn === hoverBtn) return;
+    if (hoverTimer !== null) clearTimeout(hoverTimer);
+    hoverTimer = null;
+    hoverBtn = btn;
+    hoverDepth = btn ? 1 : 0;
+    const id = btn ? Number(btn.dataset.window) : Number.NaN;
+    if (raise && Number.isInteger(id)) hoverTimer = setTimeout(() => ((hoverTimer = null), raise(id)), HOVER_RAISE_MS);
+  };
   const untold = (): void => {
     drops.effect = 'none';
     last = '';
@@ -100,14 +125,16 @@ export function listenDrops(root: HTMLElement, around: EventTarget, place: (ev: 
   };
   const left = (): void => {
     depth = 0;
+    hover(null);
     shell?.dropOver(null);
     untold();
   };
-  const drops: PageDrops = { effect: 'none', ended: () => void (depth > 0 && left()), off: () => {} };
+  const drops: PageDrops = { effect: 'none', ended: () => void (hover(null), depth > 0 && left()), off: () => {} };
   const over = (ev: DragEvent): void => {
     const kind = carried(ev.dataTransfer);
     if (!kind) return;
     ev.preventDefault();
+    hover(null);
     // On the desktop's own: files where one of its elements takes them (a copy, said at once), nothing else; the display's part is over.
     const own = shell?.dropAt(ev) ?? null;
     const zone = kind === 'files' ? (own?.zone ?? null) : null;
@@ -152,6 +179,7 @@ export function listenDrops(root: HTMLElement, around: EventTarget, place: (ev: 
         if (!kind || !dt) return;
         ev.preventDefault();
         depth = 0;
+        hover(null);
         const own = shell?.dropAt(ev) ?? null;
         shell?.dropOver(null);
         if (own) {
@@ -173,17 +201,42 @@ export function listenDrops(root: HTMLElement, around: EventTarget, place: (ev: 
     ],
   ];
   // Over the screen's own things outside the windows' element (the shell's panel): nothing is dropped there, and
-  // nothing is left to the browser to open.
+  // nothing is left to the browser to open; resting on a taskbar button raises that window (restoring it if minimized).
+  const taskButton = (ev: Event): HTMLElement | null => {
+    for (const n of ev.composedPath()) {
+      const b = n as HTMLElement;
+      if (b.localName === 'button' && b.dataset?.window !== undefined && b.parentElement?.classList?.contains('tasks')) return b;
+    }
+    return null;
+  };
   const guard = (ev: DragEvent): void => {
     if (!carried(ev.dataTransfer) || ev.composedPath().includes(root)) return;
+    if (ev.type === 'dragleave') {
+      if (!hoverBtn) return;
+      if (taskButton(ev) === hoverBtn && hoverDepth > 1) {
+        hoverDepth--;
+        return;
+      }
+      try {
+        if (!ev.relatedTarget || !hoverBtn.contains(ev.relatedTarget as Node)) hover(null);
+      } catch {
+        hover(null);
+      }
+      return;
+    }
     ev.preventDefault();
     if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'none';
+    if (ev.type === 'drop') return hover(null);
+    const btn = taskButton(ev);
+    if (ev.type === 'dragenter' && btn && btn === hoverBtn) hoverDepth++;
+    else hover(btn);
   };
   for (const [type, h] of handlers) root.addEventListener(type, h as EventListener);
-  for (const type of ['dragenter', 'dragover', 'drop']) around.addEventListener(type, guard as EventListener);
+  for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) around.addEventListener(type, guard as EventListener);
   drops.off = () => {
+    hover(null);
     for (const [type, h] of handlers) root.removeEventListener(type, h as EventListener);
-    for (const type of ['dragenter', 'dragover', 'drop']) around.removeEventListener(type, guard as EventListener);
+    for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) around.removeEventListener(type, guard as EventListener);
   };
   return drops;
 }
