@@ -73,6 +73,7 @@ export const ON_DEMAND = [
   { app: 'gridcraft' },
   { app: 'deckcraft' },
   { app: 'pdfcraft' },
+  { app: 'modeling' },
   // Font configuration and layers can be shared by multiple programs or selected directly.
   { data: 'foot-data' },
   { data: 'fonts-noto-sans-sc' },

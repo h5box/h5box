@@ -414,3 +414,32 @@ describe("pdfcraft's own entry and icon", { skip: !PDFCRAFT && 'needs pdfcraft w
     assert.deepEqual([svg?.type, Buffer.from(svg?.data ?? []).equals(own('pdfcraft.svg'))], ['image/svg+xml', true]);
   });
 });
+
+const MODELING = ['wasm', 'desktop', 'svg'].every((x) => existsSync(join(APPS_DIR, `modeling.${x}`)));
+
+describe("3D Modeling's own entry and icon", { skip: !MODELING && 'needs modeling with its desktop entry and icon in demo/apps (apps-sc3i-modeling)' }, () => {
+  let box: H5Box;
+  before(async () => {
+    ({ box } = bootH5Box());
+    await box.mountImage(await cachedRootfsImage({ label: 'modeling-desktop', appsDir: APPS_DIR, programs: ['busybox', 'modeling'] }));
+    await box.display.enable();
+  });
+  after(() => box?.shutdown());
+
+  it("is h5box's, under 3D Modeling / 三维建模 without upstream brand names, with CAD MIME associations", async () => {
+    const own = (f: string): Buffer => readFileSync(new URL(`../../tools/toolchain/desktop/${f}`, import.meta.url));
+    const plain = (await box.display.apps()).find((a) => a.id === 'modeling.desktop');
+    const zh = (await box.display.apps({ lang: 'zh-CN' })).find((a) => a.id === 'modeling.desktop');
+    assert.deepEqual([plain?.name, zh?.name], ['3D Modeling', '三维建模']);
+    assert.equal(plain?.startupWMClass, 'modeling');
+    assert.equal(plain?.exec, 'modeling %F');
+    assert.ok(plain?.mimeTypes.includes('application/x-modeling') && plain.mimeTypes.includes('model/step') && plain.mimeTypes.includes('model/gltf+json'), JSON.stringify(plain?.mimeTypes));
+    assert.equal(plain?.mimeTypes.includes('image/vnd.dxf'), false, 'DXF belongs to CAD, not modeling.desktop');
+    const desktopBytes = Buffer.from(await box.readFile('/usr/share/applications/modeling.desktop'));
+    assert.equal(desktopBytes.equals(own('modeling.desktop')), true);
+    assert.doesNotMatch(desktopBytes.toString('utf8'), /solidcraft/i);
+    assert.equal(Buffer.from(await box.readFile('/usr/share/icons/hicolor/scalable/apps/modeling.svg')).equals(own('modeling.svg')), true);
+    const svg = await box.display.icon('modeling', { size: 96 });
+    assert.deepEqual([svg?.type, Buffer.from(svg?.data ?? []).equals(own('modeling.svg'))], ['image/svg+xml', true]);
+  });
+});

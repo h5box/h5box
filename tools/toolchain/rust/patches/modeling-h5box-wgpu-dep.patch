@@ -1,0 +1,59 @@
+Add modeling binary target and h5box-wgpu path dependency to SolidCraft.
+
+--- a/Cargo.lock	2026-12-07 05:29:39.825752319 +0800
++++ b/Cargo.lock	2026-12-07 05:29:30.945750124 +0800
+@@ -2925,6 +2925,14 @@
+ ]
+ 
+ [[package]]
++name = "h5box-wgpu"
++version = "0.1.0"
++dependencies = [
++ "pollster 0.4.0",
++ "wgpu",
++]
++
++[[package]]
+ name = "half"
+ version = "2.7.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -6194,6 +6202,7 @@
+  "eframe",
+  "egui",
+  "embed-resource",
++ "h5box-wgpu",
+  "hidapi",
+  "interprocess",
+  "keyring",
+@@ -6231,6 +6240,7 @@
+  "solidcraft-viewport-gpu",
+  "solidcraft-window-gpu",
+  "ureq",
++ "wgpu",
+  "windows-sys 0.61.2",
+  "winit",
+  "winreg",
+--- a/apps/solidcraft/Cargo.toml	2026-12-07 05:29:39.825752319 +0800
++++ b/apps/solidcraft/Cargo.toml	2026-12-07 05:29:21.485748491 +0800
+@@ -5,7 +5,11 @@
+ edition.workspace = true
+ license.workspace = true
+ publish = false
+-default-run = "solidcraft"
++default-run = "modeling"
++
++[[bin]]
++name = "modeling"
++path = "src/main.rs"
+ 
+ [features]
+ default = ["raytrace-cpu", "bundled-render-library", "profile", "usage-stats"]
+@@ -67,6 +71,8 @@
+ # "clipboard" is not a default here: eframe 0.37 builds egui-winit without it, and then every
+ # Copy and Paste on the desktop silently does nothing (see src/clipboard_tests.rs).
+ eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11", "links", "clipboard"] }
++wgpu = { workspace = true, features = ["gles", "wgsl", "std", "parking_lot"] }
++h5box-wgpu = { path = "../../../h5box-wgpu" }
+ egui = { workspace = true }
+ serde = { workspace = true }
+ serde_json = { workspace = true }

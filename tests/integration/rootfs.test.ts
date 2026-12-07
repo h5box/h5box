@@ -450,6 +450,47 @@ describe('an image of some programs (docs/images.md)', () => {
     await assert.rejects(rootfsEntries({ appsDir: dir({ 'bash.wasm': 'b' }), programs: ['bash', 'wordcraft-cli'] }), /no wordcraft-cli/);
   });
 
+  it('3D Modeling (modeling.wasm): NAMED_ONLY, links modeling-cli, brings Noto Sans SC without foot or office fonts', async () => {
+    const d = dir({
+      'bash.wasm': 'b',
+      'foot.wasm': 'f',
+      'foot-data.tar.gz': { 'etc/fonts/fonts.conf': 'base' },
+      'fonts-noto-sans-sc.tar.gz': { 'usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf': 'sc' },
+      'fonts-office.tar.gz': { 'etc/fonts/conf.d/65-office-fonts.conf': 'aliases' },
+      'modeling.wasm': 'm',
+      'modeling.desktop': '[Desktop Entry]\nType=Application\nName=3D Modeling\nName[zh_CN]=三维建模\nExec=modeling %F\n',
+      'modeling.svg': '<svg/>',
+    });
+    const inspect = async (appsDir: string, programs?: string[]) => {
+      const warnings: string[] = [];
+      const entries = await rootfsEntries({ appsDir, programs, onWarning: (w) => warnings.push(w) });
+      return { byPath: new Map(entries.map((e) => [e.path, e])), warnings };
+    };
+
+    const def = await inspect(d);
+    for (const p of ['/usr/bin/modeling', '/usr/bin/modeling-cli', '/usr/share/applications/modeling.desktop']) {
+      assert.equal(def.byPath.has(p), false, p);
+    }
+
+    for (const req of [['modeling'], ['modeling-cli'], ['modeling', 'modeling-cli']]) {
+      const res = await inspect(d, ['bash', ...req]);
+      assert.deepEqual(res.warnings, []);
+      const bin = res.byPath.get('/usr/bin/modeling');
+      assert.ok(bin && bin.type !== 'symlink', req.join(','));
+      assert.deepEqual(res.byPath.get('/usr/bin/modeling-cli'), { path: '/usr/bin/modeling-cli', type: 'symlink', target: 'modeling' });
+      assert.ok(res.byPath.has('/usr/share/applications/modeling.desktop'));
+      assert.ok(res.byPath.has('/etc/skel/Desktop/modeling.desktop'));
+      assert.ok(res.byPath.has('/usr/share/icons/hicolor/scalable/apps/modeling.svg'));
+      assert.ok(res.byPath.has('/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf'));
+      assert.equal(res.byPath.has('/usr/bin/foot'), false);
+      assert.equal(res.byPath.has('/etc/fonts/conf.d/65-office-fonts.conf'), false);
+    }
+
+    const bare = await inspect(dir({ 'bash.wasm': 'b', 'modeling.wasm': 'm' }), ['bash', 'modeling']);
+    assert.ok(bare.byPath.has('/usr/bin/modeling'));
+    assert.match(bare.warnings.join('\n'), /fonts-noto-sans-sc\.tar\.gz/);
+  });
+
   it('display demos and clipboard commands: only when named (NAMED_ONLY)', async () => {
     const programs = [
       'lvgl-demo', 'gles2-demo', 'gles3-check', 'es2gears', 'sdl3-gl-demo', 'raylib-demo', 'imgui-demo', 'wgpu-triangle',

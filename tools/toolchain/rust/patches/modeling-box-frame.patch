@@ -1,0 +1,57 @@
+05-box-frame: keep h5box system window frame and compact sizing on WALI
+
+diff --git a/apps/solidcraft/src/main.rs b/apps/solidcraft/src/main.rs
+index 9209b2ab..338e791f 100644
+--- a/apps/solidcraft/src/main.rs
++++ b/apps/solidcraft/src/main.rs
+@@ -1809,11 +1809,14 @@ fn recovery_msaa(graphics_path: Option<&str>, safe_mode: bool) -> Option<u16> {
+ 
+ /// Windows and Linux: no OS title bar; the application bar is the title bar
+ /// (`solidcraft_ui_egui::titlebar`). macOS keeps its traffic lights over the integrated bar.
+-const CUSTOM_TITLEBAR: bool = !cfg!(target_os = "macos");
++const CUSTOM_TITLEBAR: bool = !cfg!(target_os = "macos") && !cfg!(all(target_arch = "wasm32", target_os = "linux"));
+ 
+ /// Linux: the window manager's own decorations (server-side, or the compositor's frame) can be
+ /// asked for instead of the application bar ([`titlebar_choice`]). Elsewhere always `true`.
+ fn app_titlebar_wanted() -> bool {
++    if cfg!(all(target_arch = "wasm32", target_os = "linux")) {
++        return false;
++    }
+     if !cfg!(all(unix, not(target_os = "macos"))) {
+         return true;
+     }
+diff --git a/crates/ui-egui/src/view_windows.rs b/crates/ui-egui/src/view_windows.rs
+index 22dfd07f..e101f877 100644
+--- a/crates/ui-egui/src/view_windows.rs
++++ b/crates/ui-egui/src/view_windows.rs
+@@ -1301,7 +1301,7 @@ fn window_menu(app: &mut SolveApp, ui: &mut Ui, id: WindowId, anchor: egui::Resp
+ /// window keeps the OS frame (round corners, shadow) and traffic lights in both top bar modes, so
+ /// choosing "At top edge" changes nothing about the OS window and it is never recreated.
+ pub(crate) fn os_title_bar_is_custom(macos: bool) -> bool {
+-    !macos
++    !macos && !cfg!(all(target_arch = "wasm32", target_os = "linux"))
+ }
+ 
+ /// macOS: the traffic lights go with an "At top edge" bar that has slid away completely.
+diff --git a/crates/ui-kit/src/window_chrome.rs b/crates/ui-kit/src/window_chrome.rs
+index a824bc84..a294aa9b 100644
+--- a/crates/ui-kit/src/window_chrome.rs
++++ b/crates/ui-kit/src/window_chrome.rs
+@@ -67,10 +67,15 @@ pub const RESIZE_BORDER_AT_96_DPI: f32 = 8.0;
+ /// app's; `custom_titlebar` drops the OS decorations so the app's bar is the title bar. On macOS
+ /// the OS title bar is hidden and the content runs under it. The app adds its own icon.
+ pub fn viewport(title: &str, app_id: &str, custom_titlebar: bool) -> ViewportBuilder {
++    let (init_size, min_size) = if cfg!(all(target_arch = "wasm32", target_os = "linux")) {
++        ([1120.0, 680.0], [640.0, 420.0])
++    } else {
++        ([1600.0, 1000.0], [960.0, 600.0])
++    };
+     ViewportBuilder::default()
+         .with_title(title)
+-        .with_inner_size([1600.0, 1000.0])
+-        .with_min_inner_size([960.0, 600.0])
++        .with_inner_size(init_size)
++        .with_min_inner_size(min_size)
+         .with_drag_and_drop(true)
+         .with_decorations(!custom_titlebar)
+         .with_fullsize_content_view(true)

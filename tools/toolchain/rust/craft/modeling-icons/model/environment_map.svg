@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="sph"><circle cx="32" cy="32" r="23"/></clipPath>
+  </defs>
+  <g clip-path="url(#sph)">
+    <circle cx="32" cy="32" r="23" fill="#328bd3"/>
+    <path d="M 9.7 26.4 Q 32 35 54.3 26.4 A 23 23 0 0 1 54.5 36.8 Q 32 45 9.5 36.8 A 23 23 0 0 1 9.7 26.4 Z" fill="#b9ddf8"/>
+    <path d="M 9.5 36.8 Q 32 45 54.5 36.8 A 23 23 0 0 1 9.5 36.8 Z" fill="#b8c3cf"/>
+    <path d="M 9.5 36.8 Q 32 45 54.5 36.8 A 23 23 0 0 1 51.1 44.9 Q 32 51 12.9 44.9 A 23 23 0 0 1 9.5 36.8 Z" fill="#8e9faf"/>
+    <path d="M 17.8 50.1 Q 32 54 46.2 50.1 A 23 23 0 0 1 17.8 50.1 Z" fill="#e2e8ef"/>
+    <path d="M 15 24 Q 21 14 33 14 Q 24 20 21 28 Z" fill="#b9ddf8"/>
+    <path d="M 9.5 36.8 Q 32 45 54.5 36.8" fill="none" stroke="#34465b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="45" cy="19" r="3.9" fill="#ffffff"/>
+  </g>
+  <circle cx="32" cy="32" r="23" fill="none" stroke="#34465b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -123,7 +123,7 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
 - **foot 里的 bash 与 ash**（提示符、报错）、**`ls -l`**、**`date`**、**`git status`**、**`sort`**：输出与退出码均与 `C.UTF-8` 相同（镜像不带 gettext 译文目录，wali-musl 接受任意 `*.UTF-8` 名称且按 UTF-8 处理字符类，`strerror`、日期格式与字节序排序均保持 C 行为；`git status` 对中文文件名默认仍转义，与 `LANG` 无关）。
 - **`python3`**：`locale.setlocale(locale.LC_ALL, "")` 与 `locale.getlocale()` 从 `C.UTF-8;C;C;C;C;C` / `('C', 'UTF-8')` 变为 `zh_CN.UTF-8` / `('zh_CN', 'UTF-8')`（不抛 `locale.Error`），`time.strftime("%c")` 仍为英文日期格式。
 - **`node`**（`--js-executables`）：`process.env.LANG` 随盒内环境变为 `zh_CN.UTF-8`；`Intl.DateTimeFormat().resolvedOptions().locale` 与 `toLocaleString()` 走宿主 JS 引擎（浏览器区域或 Node 宿主），不受盒内 `LANG` 影响。
-- **WordCraft、GridCraft、DeckCraft、PdfCraft**：在 `lang: 'zh-CN'` 桌面下启动都显示简中界面；在 `lang: 'zh-TW'`（`LANG=zh_TW.UTF-8`）下，GridCraft、DeckCraft 按主语言子标签显示简体中文，WordCraft 与 PdfCraft 盒里都只带 `zh-hans` 译文目录（不将 `zh-TW`/`zh-Hant` 回退到简中）、均退回英文界面（已实测）。
+- **WordCraft、GridCraft、DeckCraft、PdfCraft、三维建模（`modeling`）**：在 `lang: 'zh-CN'` 桌面下启动都显示简中界面；在 `lang: 'zh-TW'`（`LANG=zh_TW.UTF-8`）下，GridCraft、DeckCraft 与三维建模（`modeling`）按主语言子标签回退显示简体中文（三维建模实测 `LANG=zh_TW.UTF-8` 窗题为 `… — 三维建模`，实绘词条含 `实体`、`原点`、0 处 `Bodies`），WordCraft 与 PdfCraft 盒里都只带 `zh-hans` 译文目录（不将 `zh-TW`/`zh-Hant` 回退到简中）、均退回英文界面（已实测）。
 
 **图标**（`icon()`）：
 - 绝对路径：就是那个文件。名字：去掉 `.png`/`.svg`/`.xpm` 的扩展名（不少条目这样写），在 `~/.icons`、`~/.local/share/icons`、
@@ -1335,10 +1335,11 @@ frame 模式下外壳收不到内核给嵌入方的事件，像“启动中”�
 套接字（没有总线）时连不上。三种情形程序都不挂住，改画自己的选择框（上面写着“系统的框开不出来”），本机 Chromium 里从按键到那个框画出来 0.4–1.3 秒（含每 0.1 秒一次的截图轮询），
 在它里面键入路径回车能打开。嵌入方的处理函数一直不答：程序一直等（不设时限替用户取消，窗口照常能用）。“文档”“表格”“演示”：处理函数取消登记时那一个请求答 2，程序当作取消；
 **取消要在框出现 300 ms 之后**：craft-dialogs 把更快的空回答当成 portal 没能显示，重问一次（上游的做法，测试里 Esc 前等 500 ms）。
-**“PDF”不看时间**：它用了 WALI 门户补丁（`rfd-0.17-wali-portal.patch`、`craft-dialogs-wali-portal.patch`，只在 `pdfcraft.env` 启用，见 [toolchain-rust.md](toolchain-rust.md#pdfcraft) 的 vendor 补丁），
+**“PDF”不看时间**：它用了 WALI 门户补丁（`rfd-0.17-wali-portal.patch`、`craft-dialogs-wali-portal.patch`，其中 `rfd-0.17-wali-portal.patch` 现由 `pdfcraft.env` 与 `modeling.env` 共用，见 [toolchain-rust.md](toolchain-rust.md#pdfcraft) 的 vendor 补丁），
 按回复码判：答 1 多快都是取消；答 2（含处理函数取消登记的那一个）是 portal 不行，打开退回自己的框，保存、另存为经 rfd 再问一次 portal，仍不行才退回。
 消息框（`Save changes?` 之类）portal 没有，仍是程序自己的。
-测试 `99-display-wordcraft.mjs`、`99-display-gridcraft.mjs`、`99-display-deckcraft.mjs`、`99-display-pdfcraft.mjs` 的新步骤（共用 `tests/e2e/office-chooser.mjs`；PdfCraft 另存为只提供 PDF 一种格式，跳过切换下拉）。
+**“三维建模”也用它**（`modeling.env` 共用 `rfd-0.17-no-zenity.patch` 与 `rfd-0.17-wali-portal.patch`）：打开框筛选设计（`.sc`/`.scprt`/`.scasm`/旧 `.solidcraft`/`.json`）、工程图（`.scdwg`）与 STEP/IGES/STL/3MF/OBJ/GLB/glTF/DXF 等可导入格式；另存为框仅筛选设计（`.sc`、`.scprt`、`.scasm`、`.json`，旧 `.solidcraft` 仅支持打开、不出现在另存为筛选器中）与工程图（`.scdwg`），STEP/IGES/STL/3MF/OBJ/GLB/DXF 等交换格式由“导出”经 `pick_save` 按单一目标格式写出（桌面外壳 `open.ts` 与 `modeling.desktop` 不认领旧 `.solidcraft` 与归属 CAD 的 `.dxf`）。三维建模没有自带文件选择框，门户不可用（没有处理函数答 2，或没有会话总线）时写一条 stderr 日志并将其当作取消、不退回自带框也不挂住，窗口照常可用。
+测试 `99-display-wordcraft.mjs`、`99-display-gridcraft.mjs`、`99-display-deckcraft.mjs`、`99-display-pdfcraft.mjs`（共用 `tests/e2e/office-chooser.mjs`；PdfCraft 另存为只提供 PDF 一种格式，跳过切换下拉）与 `99-display-modeling.mjs`（Chromium 与 Firefox 的页面及跨源 frame 模式、`Ctrl+O` 经门户返回示例 STEP 并确认导入选项框后校验完整窗口标题与几何，以及先观测 `file_picker_busy === true` 后退订得 Response 2 与无总线匹配 stderr 失败日志两种门户不可用情形）。
 
 以后可加的（这一步不做）：~~另存为、打开对话框~~（11-29 做了，见“选择框”）、多标签、语法高亮、替换、打印、最近文件、给 agent 的接口、编码与换行的切换、改旧编码的文件
 （要先问存成什么）、字号、跟着改名或移动的文件走（现在路径固定，改名后当作被删了）、没有 `createWritable()` 的浏览器里 OPFS 上的保存。
@@ -1691,7 +1692,7 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
   请联系网站的管理员”（不给重试），否则说“可能是网络的问题”。内核 Worker 跑起来后抛错（`ErrorEvent`，没有消息也算）是“没能启动”，不当成没下载下来。
   “重试”（重新载入）只给有用的：缺隔离头、浏览器不支持、嵌在别的页面里、文件 404 都不给。页面自己的脚本没下载下来时由 HTML 里的 `onerror` 说。
   文字行用 `text-wrap: balance`，不留一两个字单独一行。
-- **镜像** `demo/desktop.h5img`（`scripts/build.mjs`）：程序包里的全部程序，`NAMED_ONLY` 的也装（图形示例、`wl-copy`、`wl-paste`、foot 与办公程序、中文字体层），`wheels/` 里的 Python 包全装（12-08 用户定：演示站能装的都装，好用它找问题；用 `apps-sc3l-dnd` 是 12,293 项、203.0 MB，[architecture.md](architecture.md)“默认系统”）；`pdfcraft.desktop` 带 `MimeType=application/pdf;`，文件窗口双击 `.pdf` 自动用“PDF”打开。没有程序包时只有 toolbox，桌面照样能用（系统图标、文件窗口、任务管理器、记事本）。
+- **镜像** `demo/desktop.h5img`（`scripts/build.mjs`）：程序包里的全部程序，`NAMED_ONLY` 的也装（图形示例、`wl-copy`、`wl-paste`、foot 与办公程序、中文字体层），`wheels/` 里的 Python 包全装（12-08 用户定：演示站能装的都装，好用它找问题；用 `apps-sc3l-dnd` 是 12,293 项、203.0 MB，[architecture.md](architecture.md)“默认系统”）；`pdfcraft.desktop` 带 `MimeType=application/pdf;`，文件窗口双击 `.pdf` 自动用“PDF”打开；`modeling.desktop` 带 `MimeType=application/x-modeling;model/step;model/iges;model/stl;model/3mf;model/obj;model/gltf-binary;model/gltf+json;` 与 `Exec=modeling %F`（`src/display/files/open.ts` 同步映射 `.sc`/`.scprt`/`.scasm`、`.step`/`.stp`、`.iges`/`.igs`、`.stl`、`.3mf`、`.obj`、`.glb`/`.gltf`，双击直接用“三维建模”打开；DXF 归 CAD，不认领但程序内打开框照常导入；`%F` 一次传入多个文件时全部按独立标签页打开，已实测）。没有程序包时只有 toolbox，桌面照样能用（系统图标、文件窗口、任务管理器、记事本）。
 - **留得住的**：主文件夹 `/root`（连同 `~/Desktop`）是卷，存放处是页面源上的 IndexedDB 数据库 `h5box-desktop-home`（同名的卷 key；
   与开发者视图的 `h5box-demo-root` 分开）；别处每次从镜像重来。只存改过的内容（压缩的层，见 [volumes.md](volumes.md)）。
   另一个标签页占着时这一页的 `/root` 只在内存里，顶上一条提示。镜像的块另在 Cache API（`h5box-images`），不算主文件夹。

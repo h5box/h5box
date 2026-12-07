@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="sph"><circle cx="32" cy="32" r="23"/></clipPath>
+  </defs>
+  <g clip-path="url(#sph)">
+    <circle cx="32" cy="32" r="23" fill="#328bd3"/>
+    <path d="M 55 31.2 A 23 23 0 0 1 26 54.2 Q 42 44 55 31.2 Z" fill="#236ead"/>
+    <path d="M 9.7 37.6 Q 33 40 51.5 19.8 A 23 23 0 0 1 55 31.2 Q 42 44 26 54.2 A 23 23 0 0 1 9.7 37.6 Z" fill="#b9ddf8"/>
+    <path d="M 10.4 24.1 Q 28 30 41.7 11.2 A 23 23 0 0 1 51.5 19.8 Q 33 40 9.7 37.6 A 23 23 0 0 1 10.4 24.1 Z" fill="#e5d99b"/>
+    <path d="M 10.4 24.1 A 23 23 0 0 1 41.7 11.2 Q 28 30 10.4 24.1 Z" fill="#c06f00"/>
+    <circle cx="22.5" cy="21.5" r="6.4" fill="#f1d2af"/>
+    <path d="M 10.4 24.1 Q 28 30 41.7 11.2" fill="none" stroke="#34465b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 9.7 37.6 Q 33 40 51.5 19.8" fill="none" stroke="#34465b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 26 54.2 Q 42 44 55 31.2" fill="none" stroke="#34465b" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <circle cx="32" cy="32" r="23" fill="none" stroke="#34465b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

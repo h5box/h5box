@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M 32 9.95 C 18.58 9.95 8.99 19.54 8.99 32 C 8.99 44.46 18.58 54.05 31.04 54.05 C 35.83 54.05 38.71 51.17 38.71 47.34 C 38.71 45.42 37.75 43.5 37.27 42.07 C 36.79 40.15 38.23 38.71 40.63 38.71 L 46.38 38.71 C 51.65 38.71 55.01 34.88 55.01 30.08 C 55.01 18.58 44.94 9.95 32 9.95 Z" fill="none" stroke="currentColor" stroke-width="4.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="20.5" cy="29.12" r="3.45" fill="currentColor"/>
+  <circle cx="25.29" cy="19.54" r="3.45" fill="currentColor"/>
+  <circle cx="36.79" cy="18.58" r="3.45" fill="currentColor"/>
+  <circle cx="44.46" cy="26.25" r="3.45" fill="currentColor"/>
+</svg>

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M 29.96 40 L 29.96 50.39" fill="none" stroke="#236ead" stroke-width="3.49" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 29.96 54.48 L 25.95 48.09 L 33.96 48.09 Z" fill="#236ead" stroke="#236ead" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 25.36 20.76 C 35.32 24.25 43.32 35.66 51.92 38.98 C 45.88 43.15 40.6 41.96 34.55 46.47 C 25.87 44.35 17.95 35.24 7.99 33.36 C 14.03 30.81 19.31 23.66 25.36 20.76 Z" fill="#328bd3"/>
+  <path d="M 25.36 20.76 L 27.49 21.61 L 29.45 22.63 L 31.4 23.83 L 33.36 25.19 L 35.24 26.64 L 37.11 28.17 L 38.9 29.7 L 40.68 31.23 L 38.47 32.51 L 36.26 33.7 L 34.13 34.89 L 32 36 L 29.87 37.19 L 27.74 38.3 L 25.53 39.58 L 23.32 40.85 L 21.53 39.66 L 19.65 38.56 L 17.78 37.36 L 15.91 36.34 L 14.03 35.41 L 12.08 34.55 L 10.03 33.87 L 7.99 33.36 L 10.2 32.26 L 12.42 30.72 L 14.55 29.02 L 16.67 27.23 L 18.8 25.36 L 20.93 23.57 L 23.15 22.04 Z" fill="#b9ddf8"/>
+  <path d="M 25.36 20.76 C 35.32 24.25 43.32 35.66 51.92 38.98 C 45.88 43.15 40.6 41.96 34.55 46.47 C 25.87 44.35 17.95 35.24 7.99 33.36 C 14.03 30.81 19.31 23.66 25.36 20.76 Z" fill="none" stroke="#34465b" stroke-width="2.39" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="29.96" cy="34.89" r="2.72" fill="#236ead"/>
+  <path d="M 29.96 34.89 L 29.96 11.91" fill="none" stroke="#ffffff" stroke-width="6.43" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 29.96 11.91 L 33.96 18.29 L 25.95 18.29 Z" fill="#ffffff" stroke="#ffffff" stroke-width="3.31" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 29.96 34.89 L 29.96 15.99" fill="none" stroke="#236ead" stroke-width="3.49" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 29.96 11.91 L 33.96 18.29 L 25.95 18.29 Z" fill="#236ead" stroke="#236ead" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 44.86 16.16 Q 56.78 24.68 49.97 38.3" fill="none" stroke="#ffffff" stroke-width="5.51" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 49.97 38.3 L 49.2 31.83 L 55.58 35.07 Z" fill="#ffffff" stroke="#ffffff" stroke-width="3.31" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 44.86 16.16 Q 55.5 23.74 51.24 35.32" fill="none" stroke="currentColor" stroke-width="3.12" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 49.97 38.3 L 49.2 31.83 L 55.58 35.07 Z" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

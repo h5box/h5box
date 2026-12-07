@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M 29.3 23 L 52.02 36.09 L 34.7 46.1 L 11.98 33.01 Z" fill="#e2e8ef"/>
+  <path d="M 11.98 33.01 L 34.7 46.1 L 34.7 56.12 L 11.98 43.02 Z" fill="#b8c3cf"/>
+  <path d="M 34.7 46.1 L 52.02 36.09 L 52.02 46.1 L 34.7 56.12 Z" fill="#8e9faf"/>
+  <path d="M 11.98 33.01 L 34.7 46.1 L 52.02 36.09" fill="none" stroke="#34465b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 34.7 46.1 L 34.7 56.12" fill="none" stroke="#34465b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 29.3 23 L 52.02 36.09 L 52.02 46.1 L 34.7 56.12 L 11.98 43.02 L 11.98 33.01 Z" fill="none" stroke="#34465b" stroke-width="2.27" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 15.83 16.07 C 22.76 7.6 30.46 12.22 36.62 9.91 C 41.24 8.37 45.09 6.83 48.17 9.14 L 48.17 16.07 C 43.55 19.15 38.93 21.46 32 19.15 C 25.07 16.84 20.45 20.69 15.83 23 Z" fill="#b9ddf8"/>
+  <path d="M 15.83 19.92 C 20.45 17.61 25.07 13.76 32 16.07 C 38.93 18.38 43.55 16.07 48.17 12.99 L 48.17 16.07 C 43.55 19.15 38.93 21.46 32 19.15 C 25.07 16.84 20.45 20.69 15.83 23 Z" fill="#328bd3"/>
+  <path d="M 15.83 16.07 C 22.76 7.6 30.46 12.22 36.62 9.91 C 41.24 8.37 45.09 6.83 48.17 9.14 L 48.17 16.07 C 43.55 19.15 38.93 21.46 32 19.15 C 25.07 16.84 20.45 20.69 15.83 23 Z" fill="none" stroke="#236ead" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 32 18.38 L 32 33.01" fill="none" stroke="#ffffff" stroke-width="6.29" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 32 33.01 L 28.53 27.54 L 35.47 27.54 Z" fill="#ffffff" stroke="#ffffff" stroke-width="3.14" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 32 18.38 L 32 29.47" fill="none" stroke="#236ead" stroke-width="3.32" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 32 33.01 L 28.53 27.54 L 35.47 27.54 Z" fill="#236ead" stroke="#236ead" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

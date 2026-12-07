@@ -1,0 +1,421 @@
+01-renderer: WebGPU+GLES via h5box-wgpu, Wayland-only, drop accesskit/x11/kwin_blur
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 2b9e69e5..4debf969 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -206,7 +206,7 @@ egui = { version = "0.37", features = ["default_fonts"] }
+ eframe = { version = "0.37", default-features = false, features = ["persistence"] }
+ # Instant/SystemTime that also work in the browser (std panics on wasm32-unknown-unknown).
+ web-time = "1"
+-egui-wgpu = "0.37"
++egui-wgpu = { version = "0.37", default-features = false }
+ # the wgpu egui-wgpu uses, for compute (crates/gpu); backends come from the apps' features
+ wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+ naga = { version = "30", default-features = false }
+diff --git a/apps/solidcraft/Cargo.toml b/apps/solidcraft/Cargo.toml
+index 5a19f23e..99cf3091 100644
+--- a/apps/solidcraft/Cargo.toml
++++ b/apps/solidcraft/Cargo.toml
+@@ -70,7 +70,7 @@ solidcraft-theme = { workspace = true }
+ solidcraft-space-mouse = { workspace = true }
+ # "clipboard" is not a default here: eframe 0.37 builds egui-winit without it, and then every
+ # Copy and Paste on the desktop silently does nothing (see src/clipboard_tests.rs).
+-eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11", "links", "clipboard"] }
++eframe = { workspace = true, features = ["default_fonts", "wgpu_no_default_features", "wayland", "clipboard"] }
+ wgpu = { workspace = true, features = ["gles", "wgsl", "std", "parking_lot"] }
+ h5box-wgpu = { path = "../../../h5box-wgpu" }
+ egui = { workspace = true }
+@@ -160,11 +160,10 @@ libc = "0.2"
+ signal-hook = { version = "0.4.5", default-features = false, features = ["iterator"] }
+ 
+ [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+-winit = { version = "0.30", default-features = false, features = ["x11"] }
+-# Bringing the window forward on X11 when a close asks about unsaved designs (src/come_forward.rs):
+-# the window's id, and the window manager request winit doesn't send (MIT OR Apache-2.0; both
+-# already in the tree through eframe and winit).
++winit = { version = "0.30", default-features = false }
+ raw-window-handle = "0.6"
++
++[target.'cfg(all(unix, not(target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))'.dependencies]
+ x11rb = { version = "0.13", default-features = false }
+ # The crash watchdog passes a stop signal on to the app it runs (src/watchdog.rs), through a safe
+ # API (no unsafe); already in the tree through crates/io (MIT OR Apache-2.0).
+diff --git a/apps/solidcraft/src/come_forward.rs b/apps/solidcraft/src/come_forward.rs
+index c532db8f..0536a44c 100644
+--- a/apps/solidcraft/src/come_forward.rs
++++ b/apps/solidcraft/src/come_forward.rs
+@@ -119,7 +119,7 @@ impl ComeForward {
+ 
+ /// Ask for the focus once.
+ fn bring(ctx: &egui::Context, window: &dyn raw_window_handle::HasWindowHandle, minimized: Option<bool>) {
+-    #[cfg(all(unix, not(target_os = "macos")))]
++    #[cfg(all(unix, not(target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+     let raised = match x11_activate(window) {
+         Ok(sent) => sent,
+         Err(e) => {
+@@ -127,7 +127,7 @@ fn bring(ctx: &egui::Context, window: &dyn raw_window_handle::HasWindowHandle, m
+             false
+         }
+     };
+-    #[cfg(not(all(unix, not(target_os = "macos"))))]
++    #[cfg(not(all(unix, not(target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux")))))]
+     let raised = {
+         let _ = window;
+         false
+@@ -154,7 +154,7 @@ fn commands(minimized: Option<bool>, raised: bool) -> Vec<egui::ViewportCommand>
+ 
+ /// Ask the X11 window manager to activate the window as a user action. `Ok(false)`: the window
+ /// isn't an X11 window (native Wayland).
+-#[cfg(all(unix, not(target_os = "macos")))]
++#[cfg(all(unix, not(target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+ fn x11_activate(window: &dyn raw_window_handle::HasWindowHandle) -> Result<bool, String> {
+     use raw_window_handle::RawWindowHandle;
+     use x11rb::connection::Connection;
+diff --git a/apps/solidcraft/src/main.rs b/apps/solidcraft/src/main.rs
+index e285f795..bd4f6ad9 100644
+--- a/apps/solidcraft/src/main.rs
++++ b/apps/solidcraft/src/main.rs
+@@ -2307,7 +2307,7 @@ fn main() -> eframe::Result {
+         let _ = WINDOW_SYSTEM.set(if x11 || !wayland_display { "x11" } else { "wayland" });
+         x11
+     };
+-    #[cfg(all(unix, not(target_os = "macos")))]
++    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+     if x11 {
+         options.event_loop_builder = Some(Box::new(|b| {
+             use winit::platform::x11::EventLoopBuilderExtX11;
+@@ -2836,6 +2836,24 @@ fn software_wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+ ///   launch after one that failed): wgpu's fallback adapter (WARP, lavapipe, llvmpipe). On
+ ///   Windows it starts D3D12 alone, WARP's API, so no other graphics driver is loaded beside it:
+ ///   a driver that crashes the process can't stop the window from opening.
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++fn h5box_pick_webgpu() -> Result<eframe::egui_wgpu::WgpuSetup, String> {
++    use eframe::egui_wgpu::{WgpuSetup, WgpuSetupExisting, wgpu};
++    let gl = wgpu::InstanceDescriptor::new_without_display_handle;
++    let h5box_wgpu::Picked { instance, adapter, .. } = h5box_wgpu::pick(wgpu::PowerPreference::None, gl, |_| Ok(None))?;
++    let base = wgpu::DeviceDescriptor {
++        label: Some("modeling wgpu device"),
++        required_features: wgpu::Features::empty(),
++        required_limits: wgpu::Limits::default(),
++        ..Default::default()
++    };
++    let mut desc = solidcraft_viewport_gpu::window_device_request(&adapter, base);
++    desc.required_features |= adapter.features() & solidcraft_viewport_gpu::INDIRECT_DRAWS;
++    let (device, queue) = pollster::block_on(adapter.request_device(&desc))
++        .map_err(|e| format!("webgpu: {e}"))?;
++    Ok(WgpuSetup::Existing(WgpuSetupExisting { instance, adapter, device, queue }))
++}
++
+ fn wgpu_options(cpu: bool, preference: Option<&str>) -> eframe::egui_wgpu::WgpuConfiguration {
+     let mut options = eframe::egui_wgpu::WgpuConfiguration::default();
+     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
+@@ -2843,9 +2861,13 @@ fn wgpu_options(cpu: bool, preference: Option<&str>) -> eframe::egui_wgpu::WgpuC
+         // compiler so the main window and software recovery share the headless/probe policy:
+         // Windows must never load an unrelated DXC from PATH.
+         setup.instance_descriptor.backend_options.dx12.shader_compiler = solidcraft_viewport_gpu::dx12_compiler();
++        #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++        {
++            setup.instance_descriptor.backends = eframe::wgpu::Backends::GL;
++        }
+         let env_set = std::env::var(startup::WGPU_BACKEND_ENV).is_ok_and(|v| !v.trim().is_empty());
+         if let Some(backends) = startup::window_backends(cfg!(target_os = "windows"), env_set, cpu, preference) {
+-            solidcraft_engine::note!("SolidCraft graphics: starting {backends:?}");
++            solidcraft_engine::note!("graphics: starting {backends:?}");
+             setup.instance_descriptor.backends = backends;
+         }
+         let environment = std::env::var("WGPU_ADAPTER_NAME").ok();
+@@ -2855,7 +2877,22 @@ fn wgpu_options(cpu: bool, preference: Option<&str>) -> eframe::egui_wgpu::WgpuC
+         // adapter's own sample counts and 32-bit float depth with stencil where offered
+         // (`window_device_request`).
+         let base = setup.device_descriptor.clone();
+-        setup.device_descriptor = std::sync::Arc::new(move |adapter| solidcraft_viewport_gpu::window_device_request(adapter, base(adapter)));
++        setup.device_descriptor = std::sync::Arc::new(move |adapter| {
++            let mut d = solidcraft_viewport_gpu::window_device_request(adapter, base(adapter));
++            d.required_features |= adapter.features() & solidcraft_viewport_gpu::INDIRECT_DRAWS;
++            d
++        });
++    }
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    {
++        if std::env::var_os("H5BOX_FORCE_GL").is_none() {
++            match h5box_pick_webgpu() {
++                Ok(setup) => options.wgpu_setup = setup,
++                Err(why) => solidcraft_engine::note!("h5box-wgpu: backend gl ({why})"),
++            }
++        } else {
++            solidcraft_engine::note!("h5box-wgpu: backend gl (H5BOX_FORCE_GL)");
++        }
+     }
+     options
+ }
+diff --git a/apps/solidcraft/src/own_runner.rs b/apps/solidcraft/src/own_runner.rs
+index 3b74d639..51a3320c 100644
+--- a/apps/solidcraft/src/own_runner.rs
++++ b/apps/solidcraft/src/own_runner.rs
+@@ -167,14 +167,14 @@ pub fn run(
+     };
+     let transparent = options.viewport.transparent.unwrap_or(false);
+     type BuildEventLoop = Box<dyn FnOnce(&mut winit::event_loop::EventLoopBuilder<runner::UserEvent>)>;
+-    #[cfg(all(unix, not(target_os = "macos")))]
++    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+     let event_loop_builder: Option<BuildEventLoop> = x11.then(|| {
+         Box::new(|b: &mut winit::event_loop::EventLoopBuilder<runner::UserEvent>| {
+             use winit::platform::x11::EventLoopBuilderExtX11;
+             b.with_x11();
+         }) as BuildEventLoop
+     });
+-    #[cfg(not(all(unix, not(target_os = "macos"))))]
++    #[cfg(not(all(unix, not(target_os = "macos"), not(target_arch = "wasm32"))))]
+     let event_loop_builder: Option<BuildEventLoop> = {
+         let _ = x11;
+         None
+diff --git a/crates/gpu/Cargo.toml b/crates/gpu/Cargo.toml
+index 4f445fcf..398fd443 100644
+--- a/crates/gpu/Cargo.toml
++++ b/crates/gpu/Cargo.toml
+@@ -27,7 +27,7 @@ pollster = { workspace = true }
+ rayon = { workspace = true }
+ sha2 = { workspace = true }
+ # Native backends, so tests and the CLI can open a device without a window.
+-wgpu = { workspace = true, features = ["metal", "vulkan", "dx12"] }
++wgpu = { workspace = true, features = ["gles"] }
+ # wgpu's GL backend statically imports opengl32.dll on Windows, which the Windows Server Core
+ # images lack, so the headless CLI there cannot even load with it linked in (STATUS_DLL_NOT_FOUND,
+ # 0xC0000135). Windows draws with D3D12 (WARP) or Vulkan instead; keep GL for the other platforms.
+diff --git a/crates/viewport-gpu/Cargo.toml b/crates/viewport-gpu/Cargo.toml
+index e3c78148..0722a883 100644
+--- a/crates/viewport-gpu/Cargo.toml
++++ b/crates/viewport-gpu/Cargo.toml
+@@ -21,7 +21,7 @@ wgpu = { workspace = true }
+ [target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies]
+ pollster = { workspace = true }
+ # Native backends, so tests and command-line hosts can open a device without a window.
+-wgpu = { workspace = true, features = ["metal", "vulkan", "dx12"] }
++wgpu = { workspace = true, features = ["gles"] }
+ # wgpu's GL backend statically imports opengl32.dll on Windows, which the Windows Server Core
+ # images lack, so the headless CLI there cannot even load with it linked in (STATUS_DLL_NOT_FOUND,
+ # 0xC0000135). Windows draws with D3D12 (WARP) or Vulkan instead; keep GL for the other platforms.
+diff --git a/crates/window-gpu/Cargo.toml b/crates/window-gpu/Cargo.toml
+index 330ab65c..0fff8d36 100644
+--- a/crates/window-gpu/Cargo.toml
++++ b/crates/window-gpu/Cargo.toml
+@@ -18,13 +18,13 @@ thiserror = { workspace = true }
+ web-time = { workspace = true }
+ wgpu = { workspace = true }
+ # A window system to build against on Linux (the host picks the one it runs on).
+-winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "x11"] }
++winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland"] }
+ 
+ # The runner (native only: in a browser the page runs the loop). Its input; winit's own platform
+ # features come from it.
+ [target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies]
+-egui-winit = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "links", "serde", "wayland", "x11"] }
++egui-winit = { version = "0.37", default-features = false, features = ["clipboard", "serde", "wayland"] }
+ 
+ [dev-dependencies]
+ # Native backends, so the example opens a window (the app picks its own).
+-wgpu = { workspace = true, features = ["metal", "vulkan", "dx12"] }
++wgpu = { workspace = true, features = ["gles"] }
+diff --git a/crates/window-gpu/src/runner.rs b/crates/window-gpu/src/runner.rs
+index db5ab3cc..30deef91 100644
+--- a/crates/window-gpu/src/runner.rs
++++ b/crates/window-gpu/src/runner.rs
+@@ -165,9 +165,11 @@ pub enum UserEvent {
+     /// [`Waker::run_logic`].
+     RunLogicNow,
+     /// A screen reader's request or state change (AccessKit).
++    #[cfg(not(target_arch = "wasm32"))]
+     AccessKit(egui_winit::accesskit_winit::Event),
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
+ impl From<egui_winit::accesskit_winit::Event> for UserEvent {
+     fn from(event: egui_winit::accesskit_winit::Event) -> Self {
+         Self::AccessKit(event)
+@@ -386,7 +388,7 @@ impl Shared {
+                 event_loop.system_theme(),
+                 self.painter.max_texture_side(),
+             );
+-            // Screen readers: AccessKit attaches to the window while it is still hidden.
++            #[cfg(not(target_arch = "wasm32"))]
+             state.init_accesskit(event_loop, &window, self.proxy.clone());
+             egui_winit::update_viewport_info(&mut viewport.info, &self.ctx, &window, true);
+             let commands = std::mem::take(&mut viewport.deferred_commands);
+@@ -879,6 +881,7 @@ impl ApplicationHandler<UserEvent> for Runner<'_> {
+     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+         match event {
+             UserEvent::RunLogicNow => self.run_logic(event_loop),
++            #[cfg(not(target_arch = "wasm32"))]
+             UserEvent::AccessKit(event) => {
+                 use egui_winit::accesskit_winit::WindowEvent as Ak;
+                 let mut shared = self.shared.borrow_mut();
+diff --git a/vendor/egui/crates/egui-winit/Cargo.toml b/vendor/egui/crates/egui-winit/Cargo.toml
+index 150551a4..c94bc776 100644
+--- a/vendor/egui/crates/egui-winit/Cargo.toml
++++ b/vendor/egui/crates/egui-winit/Cargo.toml
+@@ -43,7 +43,7 @@ bytemuck = ["egui/bytemuck", "dep:bytemuck"]
+ 
+ ## Enable cut/copy/paste to OS clipboard.
+ ## If disabled a clipboard will be simulated so you can still copy/paste within the egui app.
+-clipboard = ["arboard", "bytemuck", "smithay-clipboard"]
++clipboard = ["bytemuck", "smithay-clipboard"]
+ 
+ ## Enable opening links in a browser when an egui hyperlink is clicked.
+ links = ["webbrowser"]
+diff --git a/vendor/winit/Cargo.toml b/vendor/winit/Cargo.toml
+index 541328bf..46af44e2 100644
+--- a/vendor/winit/Cargo.toml
++++ b/vendor/winit/Cargo.toml
+@@ -100,7 +100,6 @@ wayland = [
+     "wayland-client",
+     "wayland-backend",
+     "wayland-protocols",
+-    "wayland-protocols-plasma",
+     "sctk",
+     "ahash",
+     "memmap2",
+@@ -208,7 +207,6 @@ optional = true
+ version = "0.38.4"
+ features = [
+     "std",
+-    "system",
+     "thread",
+     "process",
+ ]
+@@ -243,11 +241,6 @@ version = "0.32.8"
+ features = ["staging", "unstable"]
+ optional = true
+ 
+-[target.'cfg(all(unix, not(any(target_os = "redox", all(target_family = "wasm", not(target_os = "linux")), target_os = "android", target_os = "ios", target_os = "macos"))))'.dependencies.wayland-protocols-plasma]
+-version = "0.3.8"
+-features = ["client"]
+-optional = true
+-
+ [target.'cfg(all(unix, not(any(target_os = "redox", all(target_family = "wasm", not(target_os = "linux")), target_os = "android", target_os = "ios", target_os = "macos"))))'.dependencies.x11-dl]
+ version = "2.19.1"
+ optional = true
+diff --git a/vendor/winit/src/platform_impl/linux/wayland/state.rs b/vendor/winit/src/platform_impl/linux/wayland/state.rs
+index 89545e82..fce55dae 100644
+--- a/vendor/winit/src/platform_impl/linux/wayland/state.rs
++++ b/vendor/winit/src/platform_impl/linux/wayland/state.rs
+@@ -29,7 +29,6 @@ use crate::platform_impl::wayland::seat::{
+     PointerConstraintsState, PointerGesturesState, RelativePointerState, TextInputState,
+     WinitPointerData, WinitPointerDataExt, WinitSeatState,
+ };
+-use crate::platform_impl::wayland::types::kwin_blur::KWinBlurManager;
+ use crate::platform_impl::wayland::types::wp_fractional_scaling::FractionalScalingManager;
+ use crate::platform_impl::wayland::types::wp_viewporter::ViewporterState;
+ use crate::platform_impl::wayland::types::xdg_activation::XdgActivationState;
+@@ -109,9 +108,6 @@ pub struct WinitState {
+     /// Fractional scaling manager.
+     pub fractional_scaling_manager: Option<FractionalScalingManager>,
+ 
+-    /// KWin blur manager.
+-    pub kwin_blur_manager: Option<KWinBlurManager>,
+-
+     /// Loop handle to re-register event sources, such as keyboard repeat.
+     pub loop_handle: LoopHandle<'static, Self>,
+ 
+@@ -182,7 +178,6 @@ impl WinitState {
+             window_events_sink: Default::default(),
+             viewporter_state,
+             fractional_scaling_manager,
+-            kwin_blur_manager: KWinBlurManager::new(globals, queue_handle).ok(),
+ 
+             seats,
+             text_input_state: TextInputState::new(globals, queue_handle).ok(),
+diff --git a/vendor/winit/src/platform_impl/linux/wayland/types/mod.rs b/vendor/winit/src/platform_impl/linux/wayland/types/mod.rs
+index 77e67f48..401fbd80 100644
+--- a/vendor/winit/src/platform_impl/linux/wayland/types/mod.rs
++++ b/vendor/winit/src/platform_impl/linux/wayland/types/mod.rs
+@@ -1,7 +1,6 @@
+ //! Wayland protocol implementation boilerplate.
+ 
+ pub mod cursor;
+-pub mod kwin_blur;
+ pub mod wp_fractional_scaling;
+ pub mod wp_viewporter;
+ pub mod xdg_activation;
+diff --git a/vendor/winit/src/platform_impl/linux/wayland/window/state.rs b/vendor/winit/src/platform_impl/linux/wayland/window/state.rs
+index 1ef7a065..fc5892a9 100644
+--- a/vendor/winit/src/platform_impl/linux/wayland/window/state.rs
++++ b/vendor/winit/src/platform_impl/linux/wayland/window/state.rs
+@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, Weak};
+ use std::time::Duration;
+ 
+ use ahash::HashSet;
+-use tracing::{info, warn};
++use tracing::warn;
+ 
+ use sctk::reexports::client::backend::ObjectId;
+ use sctk::reexports::client::protocol::wl_seat::WlSeat;
+@@ -28,14 +28,12 @@ use sctk::shell::WaylandSurface;
+ use sctk::shm::slot::SlotPool;
+ use sctk::shm::Shm;
+ use sctk::subcompositor::SubcompositorState;
+-use wayland_protocols_plasma::blur::client::org_kde_kwin_blur::OrgKdeKwinBlur;
+ 
+ use crate::cursor::CustomCursor as RootCustomCursor;
+ use crate::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Size};
+ use crate::error::{ExternalError, NotSupportedError};
+ use crate::platform_impl::wayland::logical_to_physical_rounded;
+ use crate::platform_impl::wayland::types::cursor::{CustomCursor, SelectedCursor};
+-use crate::platform_impl::wayland::types::kwin_blur::KWinBlurManager;
+ use crate::platform_impl::{PlatformCustomCursor, WindowId};
+ use crate::window::{CursorGrabMode, CursorIcon, ImePurpose, ResizeDirection, Theme};
+ 
+@@ -143,8 +141,6 @@ pub struct WindowState {
+ 
+     viewport: Option<WpViewport>,
+     fractional_scale: Option<WpFractionalScaleV1>,
+-    blur: Option<OrgKdeKwinBlur>,
+-    blur_manager: Option<KWinBlurManager>,
+ 
+     /// Whether the client side decorations have pending move operations.
+     ///
+@@ -184,8 +180,6 @@ impl WindowState {
+             .map(|fsm| fsm.fractional_scaling(window.wl_surface(), queue_handle));
+ 
+         Self {
+-            blur: None,
+-            blur_manager: winit_state.kwin_blur_manager.clone(),
+             compositor,
+             connection,
+             csd_fails: false,
+@@ -1077,22 +1071,9 @@ impl WindowState {
+         }
+     }
+ 
+-    /// Make window background blurred
++    /// The box compositor has no blur protocol.
+     #[inline]
+-    pub fn set_blur(&mut self, blurred: bool) {
+-        if blurred && self.blur.is_none() {
+-            if let Some(blur_manager) = self.blur_manager.as_ref() {
+-                let blur = blur_manager.blur(self.window.wl_surface(), &self.queue_handle);
+-                blur.commit();
+-                self.blur = Some(blur);
+-            } else {
+-                info!("Blur manager unavailable, unable to change blur")
+-            }
+-        } else if !blurred && self.blur.is_some() {
+-            self.blur_manager.as_ref().unwrap().unset(self.window.wl_surface());
+-            self.blur.take().unwrap().release();
+-        }
+-    }
++    pub fn set_blur(&mut self, _blurred: bool) {}
+ 
+     /// Set the window title to a new value.
+     ///
+@@ -1149,10 +1130,6 @@ impl WindowState {
+ 
+ impl Drop for WindowState {
+     fn drop(&mut self) {
+-        if let Some(blur) = self.blur.take() {
+-            blur.release();
+-        }
+-
+         if let Some(fs) = self.fractional_scale.take() {
+             fs.destroy();
+         }

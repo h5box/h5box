@@ -26,8 +26,8 @@ const engine = async (): Promise<typeof engineModule> => engineModule;
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 const app = (id: string, over: Partial<AppInfo> = {}): AppInfo => ({ id, type: 'Application', name: id.replace('.desktop', ''), categories: [], mimeTypes: [], file: `/usr/share/applications/${id}`, ...over });
 const failure = (code: string, text = 'no'): Error => new Error(`${code}: ${text}`);
-/** The bound of desktop.js gzipped (-9), what it was once slimmed (27 266 with the engine and the cards moved out), the drag's own picture and its ends (27 928), and a little; the icons where the user put them (27 958, the drag itself moved out to desktop.files.js); after their review (27 994: 排序方式 moved out, the drag that waits for its script and the idle preload in); the keyboard's word in order, not by time (27 951: CLAIM_MS out, a press always said); the preload at most 2 s after the desktop is drawn (27 963); slimmed again with the windows' snapping (27 138), then the launches' words and the keyboard's one way in (27 436, 11-30). */
-const DESKTOP_GZ = 28_000;
+/** The bound of desktop.js gzipped (-9), what it was once slimmed (27 266 with the engine and the cards moved out), the drag's own picture and its ends (27 928), and a little; the icons where the user put them (27 958, the drag itself moved out to desktop.files.js); after their review (27 994: 排序方式 moved out, the drag that waits for its script and the idle preload in); the keyboard's word in order, not by time (27 951: CLAIM_MS out, a press always said); the preload at most 2 s after the desktop is drawn (27 963); slimmed again with the windows' snapping (27 138), then the launches' words and the keyboard's one way in (27 436, 11-30), and 3D Modeling MIME types in files/open.ts (28 079). */
+const DESKTOP_GZ = 28_150;
 
 /**
  * Files in memory: paths to bytes, a directory's null, a symbolic link's target (absolute, or from its directory); `dev`
@@ -231,6 +231,12 @@ describe("the desktop's files: what a file is and what opens it (files/open.ts)"
   it('knows a file by its extension, whatever its case: its kind and type; a name without one is not known', () => {
     assert.deepEqual(typeOf('Report.DOCX'), { kind: 'doc', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
     assert.deepEqual(typeOf('a.b.xlsx'), { kind: 'sheet', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    assert.deepEqual(typeOf('plate.SC'), { kind: 'file', mime: 'application/x-modeling' });
+    assert.deepEqual(typeOf('part.scprt'), { kind: 'file', mime: 'application/x-modeling' });
+    assert.deepEqual(typeOf('assy.scasm'), { kind: 'file', mime: 'application/x-modeling' });
+    assert.deepEqual([typeOf('a.STEP'), typeOf('a.stp')], [{ kind: 'file', mime: 'model/step' }, { kind: 'file', mime: 'model/step' }]);
+    assert.deepEqual([typeOf('a.iges'), typeOf('a.IGS')], [{ kind: 'file', mime: 'model/iges' }, { kind: 'file', mime: 'model/iges' }]);
+    assert.deepEqual([typeOf('a.stl'), typeOf('a.3mf'), typeOf('a.obj'), typeOf('a.glb'), typeOf('a.gltf')], [{ kind: 'file', mime: 'model/stl' }, { kind: 'file', mime: 'model/3mf' }, { kind: 'file', mime: 'model/obj' }, { kind: 'file', mime: 'model/gltf-binary' }, { kind: 'file', mime: 'model/gltf+json' }]);
     assert.deepEqual([typeOf('p.png').kind, typeOf('n.md').kind, typeOf('x.rs').kind, typeOf('a.tar').kind, typeOf('s.mp3').kind, typeOf('v.webm').kind, typeOf('d.pdf').kind, typeOf('k.pptx').kind], ['image', 'text', 'code', 'archive', 'audio', 'video', 'pdf', 'slides']);
     assert.deepEqual([typeOf('Makefile'), typeOf('.bashrc'), typeOf('x.unknown')], [{ kind: 'file', mime: null }, { kind: 'file', mime: null }, { kind: 'file', mime: null }]);
     assert.deepEqual([extOf('a.TXT'), extOf('.profile'), extOf('noext'), extOf('a.')], ['txt', '', '', '']);
@@ -244,16 +250,20 @@ describe("the desktop's files: what a file is and what opens it (files/open.ts)"
       app('words.desktop', { noDisplay: true, mimeTypes: ['text/plain', docx] }),
       app('other.desktop', { mimeTypes: [docx] }),
       app('sheets.desktop', { mimeTypes: ['text/csv'] }),
+      app('modeling.desktop', { mimeTypes: ['application/x-modeling', 'model/step', 'model/iges', 'model/stl', 'model/3mf', 'model/obj', 'model/gltf-binary', 'model/gltf+json'] }),
     ];
     assert.equal(appFor(apps, 'a.docx')?.id, 'words.desktop');
     assert.equal(appFor(apps, 'notes.txt')?.id, 'words.desktop');
     assert.equal(appFor(apps, 'data.CSV')?.id, 'sheets.desktop');
+    for (const f of ['a.sc', 'a.scprt', 'a.scasm', 'a.STEP', 'a.stp', 'a.iges', 'a.igs', 'a.stl', 'a.3mf', 'a.obj', 'a.glb', 'a.gltf']) {
+      assert.equal(appFor(apps, f)?.id, 'modeling.desktop', f);
+    }
     assert.equal(appFor(apps, 'p.png'), undefined);
     assert.equal(appFor(apps, 'noext'), undefined);
   });
 
   it('previews pictures and texts itself, looks at what has no extension, downloads the rest', () => {
-    assert.deepEqual(['a.png', 'a.SVG', 'a.txt', 'a.rs', 'a.csv', 'README', 'a.zip', 'a.docx', 'a.mp4'].map(previewOf), ['image', 'image', 'text', 'text', 'text', 'sniff', 'download', 'download', 'download']);
+    assert.deepEqual(['a.png', 'a.SVG', 'a.txt', 'a.rs', 'a.csv', 'README', 'a.zip', 'a.docx', 'a.mp4', 'a.sc', 'a.step', 'a.stl'].map(previewOf), ['image', 'image', 'text', 'text', 'text', 'sniff', 'download', 'download', 'download', 'download', 'download', 'download']);
   });
 
   it('tells a text by what it holds: UTF-8, UTF-16 by its mark; what is no UTF-8 as an older encoding of the language, unless its name does not say it is text; nothing with a NUL', () => {

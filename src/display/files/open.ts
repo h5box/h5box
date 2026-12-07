@@ -40,6 +40,14 @@ const TYPES: [FileKind, Record<string, string>][] = [
     },
   ],
   ['slides', { pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', ppt: 'application/vnd.ms-powerpoint', odp: 'application/vnd.oasis.opendocument.presentation' }],
+  [
+    'file',
+    {
+      sc: 'application/x-modeling', scprt: 'application/x-modeling', scasm: 'application/x-modeling',
+      step: 'model/step', stp: 'model/step', iges: 'model/iges', igs: 'model/iges',
+      stl: 'model/stl', '3mf': 'model/3mf', obj: 'model/obj', glb: 'model/gltf-binary', gltf: 'model/gltf+json',
+    },
+  ],
 ];
 
 const BY_EXT = /* @__PURE__ */ new Map<string, { kind: FileKind; mime: string }>(/* @__PURE__ */ TYPES.flatMap(([kind, exts]) => Object.entries(exts).map(([ext, mime]) => [ext, { kind, mime }])));

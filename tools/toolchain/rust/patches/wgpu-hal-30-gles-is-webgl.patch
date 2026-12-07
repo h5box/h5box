@@ -1,0 +1,15 @@
+h5box's GLES bridge runs on WebGL 2, so wgpu-hal's naga GLSL backend must set
+is_webgl=true on WALI (omitting `invariant gl_FragCoord;`).
+
+diff -ruN wa/src/gles/adapter.rs wb/src/gles/adapter.rs
+--- a/src/gles/adapter.rs
++++ b/src/gles/adapter.rs
+@@ -289,7 +289,7 @@
+                 let value = sl_major as u16 * 100 + sl_minor as u16 * 10;
+                 naga::back::glsl::Version::Embedded {
+                     version: value,
+-                    is_webgl: cfg!(any(webgl, Emscripten)),
++                    is_webgl: cfg!(any(webgl, Emscripten, all(target_arch = "wasm32", target_os = "linux"))),
+                 }
+             }
+         };

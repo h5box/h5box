@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M 12.2 14.9 L 46.12 14.9 Q 50.24 14.9 50.24 19.03 L 50.24 45.61 Q 50.24 49.74 46.12 49.74 L 12.2 49.74 Q 8.07 49.74 8.07 45.61 L 8.07 19.03 Q 8.07 14.9 12.2 14.9 Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.48" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 20.91 54.32 L 37.41 54.32" fill="none" stroke="currentColor" stroke-width="3.44" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 21.82 22.24 L 41.99 32.32 L 21.82 42.4 Z" fill="#328bd3" stroke="#34465b" stroke-width="2.29" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 23.66 24.99 L 37.41 32.32 L 23.66 32.32 Z" fill="#b9ddf8"/>
+  <path d="M 48.41 9.22 Q 48.41 16.74 55.93 16.74 Q 48.41 16.74 48.41 24.25 Q 48.41 16.74 40.89 16.74 Q 48.41 16.74 48.41 9.22 Z" fill="#ffffff" stroke="#ffffff" stroke-width="2.48" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 48.41 10.14 Q 48.41 16.74 55.01 16.74 Q 48.41 16.74 48.41 23.34 Q 48.41 16.74 41.81 16.74 Q 48.41 16.74 48.41 10.14 Z" fill="#e5d99b" stroke="#236ead" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

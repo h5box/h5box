@@ -1,0 +1,138 @@
+06-portal-fonts: add Noto Sans SC font path and WALI portal file dialogs
+
+diff --git a/apps/solidcraft/src/main.rs b/apps/solidcraft/src/main.rs
+index b1d2214..6324e0e 100644
+--- a/apps/solidcraft/src/main.rs
++++ b/apps/solidcraft/src/main.rs
+@@ -1199,22 +1199,32 @@ fn services(cc: &eframe::CreationContext<'_>, folder: &DialogFolder) -> Services
+             // The groups come from the format registry, so a new format joins this dialog by itself.
+             // Installed importer plugins read more kinds of file: they join "everything" and add
+             // a group of their own, named after the plugin.
++            let include_native = !cfg!(all(target_arch = "wasm32", target_os = "linux"));
+             let plugins = io::formats::plugin_open_filters();
+-            let mut everything: Vec<&str> = io::formats::open_extensions(true);
++            let mut everything: Vec<&str> = io::formats::open_extensions(include_native);
+             for (_, exts) in &plugins {
+-                everything.extend(exts.iter().map(String::as_str).filter(|e| !io::formats::open_extensions(true).contains(e)));
++                everything.extend(exts.iter().map(String::as_str).filter(|e| !io::formats::open_extensions(include_native).contains(e)));
+             }
+             dialog = dialog.add_filter(solidcraft_ui_egui::tr!("file.open.drawing_filter"), &case_variants(&everything));
+-            for (label, exts) in io::formats::import_filters(true) {
++            for (label, exts) in io::formats::import_filters(include_native) {
+                 dialog = dialog.add_filter(label, &case_variants(&exts));
+             }
+             for (label, exts) in &plugins {
+                 let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
+                 dialog = dialog.add_filter(label.as_str(), &case_variants(&exts));
+             }
+-            let future = dialog.add_filter("All files", &["*"]).pick_file();
++            let dialog = dialog.add_filter("All files", &["*"]);
+             let folder = open_folder.clone();
+-            Box::pin(async move { folder.answer(DialogKind::Open, future.await) })
++            #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++            {
++                let future = dialog.pick_file_portal();
++                Box::pin(async move { folder.answer(DialogKind::Open, { let res = future.await; if res.is_err() { solidcraft_engine::note!("modeling: portal file chooser unavailable (D-Bus or FileChooser failed)"); } res.ok().flatten() }) })
++            }
++            #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++            {
++                let future = dialog.pick_file();
++                Box::pin(async move { folder.answer(DialogKind::Open, future.await) })
++            }
+         })),
+         // One kind of file (the agent chat's attachments): only the types it names, as given and in
+         // lower and upper case (Linux dialogs match case; macOS allows just the listed types).
+@@ -1222,9 +1232,18 @@ fn services(cc: &eframe::CreationContext<'_>, folder: &DialogFolder) -> Services
+             let all = any_case(exts);
+             let all: Vec<&str> = all.iter().map(String::as_str).collect();
+             // Any other file attaches by reference, so the list is not the only choice.
+-            let future = file_folder.start(DialogKind::Open, file_parent.clone()).add_filter(label, &all).add_filter("All files", &["*"]).pick_file();
++            let dialog = file_folder.start(DialogKind::Open, file_parent.clone()).add_filter(label, &all).add_filter("All files", &["*"]);
+             let folder = file_folder.clone();
+-            Box::pin(async move { folder.answer(DialogKind::Open, future.await) })
++            #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++            {
++                let future = dialog.pick_file_portal();
++                Box::pin(async move { folder.answer(DialogKind::Open, future.await.ok().flatten()) })
++            }
++            #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++            {
++                let future = dialog.pick_file();
++                Box::pin(async move { folder.answer(DialogKind::Open, future.await) })
++            }
+         })),
+         // Several files at once (the agent chat's attachments: a batch of photos): only the types
+         // named, as `pick_file` lists them (for an endpoint, which is refused any other); with none
+@@ -1236,9 +1255,17 @@ fn services(cc: &eframe::CreationContext<'_>, folder: &DialogFolder) -> Services
+                 let all: Vec<&str> = all.iter().map(String::as_str).collect();
+                 dialog = dialog.add_filter(label, &all);
+             }
+-            let future = dialog.pick_files();
+             let folder = files_folder.clone();
+-            Box::pin(async move { folder.answer_all(future.await) })
++            #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++            {
++                let future = dialog.pick_files_portal();
++                Box::pin(async move { folder.answer_all({ let res = future.await; if res.is_err() { solidcraft_engine::note!("modeling: portal file chooser unavailable (D-Bus or FileChooser failed)"); } res.ok().flatten() }) })
++            }
++            #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++            {
++                let future = dialog.pick_files();
++                Box::pin(async move { folder.answer_all(future.await) })
++            }
+         })),
+         // Several folders at once (the agent chat attaches them by path).
+         pick_folders: Some(Box::new(move || {
+@@ -1270,9 +1297,17 @@ fn services(cc: &eframe::CreationContext<'_>, folder: &DialogFolder) -> Services
+                 Some(folder) => dialog.set_directory(folder),
+                 None => browse_folder.start(DialogKind::Open, dialog),
+             };
+-            let future = dialog.pick_folder();
+             let folder = browse_folder.clone();
+-            Box::pin(async move { folder.answer_folder(future.await) })
++            #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++            {
++                let future = dialog.pick_folder_portal();
++                Box::pin(async move { folder.answer_folder({ let res = future.await; if res.is_err() { solidcraft_engine::note!("modeling: portal file chooser unavailable (D-Bus or FileChooser failed)"); } res.ok().flatten() }) })
++            }
++            #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++            {
++                let future = dialog.pick_folder();
++                Box::pin(async move { folder.answer_folder(future.await) })
++            }
+         })),
+         pick_save: Some(Box::new(move |name: &str, exts: &[&str]| {
+             // A design's Save As offers each type a design is saved as (`.sc`, `.scprt`, `.scasm`,
+@@ -1291,9 +1326,17 @@ fn services(cc: &eframe::CreationContext<'_>, folder: &DialogFolder) -> Services
+             } else {
+                 dialog.add_filter("File", exts)
+             };
+-            let future = dialog.save_file();
+             let folder = save_folder.clone();
+-            Box::pin(async move { folder.answer(kind, future.await) })
++            #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++            {
++                let future = dialog.save_file_portal();
++                Box::pin(async move { folder.answer(kind, { let res = future.await; if res.is_err() { solidcraft_engine::note!("modeling: portal file chooser unavailable (D-Bus or FileChooser failed)"); } res.ok().flatten() }) })
++            }
++            #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++            {
++                let future = dialog.save_file();
++                Box::pin(async move { folder.answer(kind, future.await) })
++            }
+         })),
+         graphics_adapters: Vec::new(),
+         graphics_backend: None,
+diff --git a/crates/sketch/src/fonts/fallback.rs b/crates/sketch/src/fonts/fallback.rs
+index 53085ce..5cca040 100644
+--- a/crates/sketch/src/fonts/fallback.rs
++++ b/crates/sketch/src/fonts/fallback.rs
+@@ -101,6 +101,8 @@ pub const TRADITIONAL_CHINESE: Candidates = &[
+ 
+ /// Han in simplified Chinese: many Japanese fonts (Hiragino Gothic, Meiryo, Yu Gothic) lack it.
+ pub const SIMPLIFIED_CHINESE: Candidates = &[
++    // h5box bundled Simplified Chinese font layer
++    ("Noto Sans SC", &["/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf", "/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.ttf"]),
+     // Windows
+     ("Microsoft YaHei", &["C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\msyh.ttf"]),
+     // macOS

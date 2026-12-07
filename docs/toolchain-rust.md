@@ -788,6 +788,60 @@ node tools/toolchain/desktop.mjs demo/apps
 
 盒内简体中文界面、中文无内嵌字体 PDF 与批注、静态 AcroForm 表单填写及桌面门户另存为截图见 [pdfcraft-reader.png](pdfcraft-reader.png)、[pdfcraft-form.png](pdfcraft-form.png)、[pdfcraft-portal-save.png](pdfcraft-portal-save.png)。端到端测试 `tests/e2e/steps/99-display-pdfcraft.mjs` 覆盖页内与隔离 frame 启动、中文界面校验、翻页与中文批注保存读回、静止零换帧（连续 1 秒无换帧稳定后再测 3 秒 0 换帧）、带 `/OpenAction`、`/AA /C`、`/AA /K` 与 `/AA /F` 脚本的表单静态填写（校验 `/V` 与 `/AP /N` 外观流；并经 `ui.inspect {"viewport":"focused"}` 落到“首选项”独立子视口，先做正对照命中 `填写与签名`，再核对 `JavaScript` 命中 0）、“打开”与“另存为”区分门户 `Response(2)`（立即与延迟 500 ms 均弹内置选择框）和 `Response(1)`（快速取消不弹内置框且程序照常）、桌面 portal 选择框与三类无总线回退（另存为仅提供 PDF 单格式，见 `office-chooser.mjs`）、以及双窗口 `ctl` 与零 TCP 端口监听；集成测试 `tests/integration/pdfcraft.test.ts` 另覆盖盒内 RSA 2048 位证书创建、签名、读回验签及 Node `crypto`（OpenSSL）独立验签。程序包（`w10/apps-sc3f2-pdf.tgz`）、许可核查与回归记录见 [第三方清单](third-party-programs.md)。
 
+### 三维建模
+
+`craft/modeling.env` 钉住 `tangency-labs/solidcraft` `v0.57.0` 的提交 `7e2995b7b28dc8bde00ff9159c191839a95634f6`（`MIT OR Apache-2.0`，不开 `backend-occt`），在盒里命名为“三维建模”/`3D Modeling`（可执行文件 `/usr/bin/modeling`，软链 `/usr/bin/modeling-cli -> modeling`，桌面条目 `tools/toolchain/desktop/modeling.desktop`，应用图标沿用主干既有 `tools/toolchain/desktop/modeling.svg`）。与办公套件同形，单二进制合入命令行与每进程 Unix 域套接字控制口（`$XDG_RUNTIME_DIR/modeling/control-<pid>.sock`）及 `ctl` 子命令，盒里禁用 TCP 控制口；特性上以 `--no-default-features --features raytrace-cpu,script` 保留 CPU 光追（预处理后 `+0.44 MiB` / `gzip -9` `+0.18 MiB`）、Rhai 订货编码脚本引擎（`+0.98 MiB` / `+0.27 MiB` `gzip -9`）以及 `schemars`（AI 所需的 `commands --schemas`），关掉内置贴图库 `bundled-render-library`（`+10.21 MiB` / `+8.33 MiB` `gzip -9`）、`profile` 与 `usage-stats`，以 `opt-level=z`、`lto=fat`、`codegen-units=1`、`+simd128` 控体积。
+
+实编命令（在 `h5box-toolchain-rust:sc3` 镜像中执行，`HOST_CC=/opt/llvm/bin/clang HOST_CXX=/opt/llvm/bin/clang++`）：
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:sc3 tools/toolchain/run.sh sh -ec '
+  tools/toolchain/build-wayland.sh out/wayland
+  tools/toolchain/build-gles.sh out/gles
+  tools/toolchain/build-webgpu.sh out/webgpu
+  HOST_CC=/opt/llvm/bin/clang HOST_CXX=/opt/llvm/bin/clang++ \
+    tools/toolchain/rust/build-craft.sh tools/toolchain/rust/craft/modeling.env out/modeling
+'
+node tools/prepare-wasm.mjs out/modeling/modeling.wasm demo/apps/modeling.wasm
+node tools/toolchain/desktop.mjs demo/apps
+```
+
+界面图标与品牌处理：上游 `ATTRIBUTION.md` 中归 `LicenseRef-SolidCraft-Brand` 的 497 个界面图标原稿，连同目录里未列出的 7 个图标（`flat/prefs_pen.svg`、`flat/sort_by.svg`、`model/c_group.svg`、`model/end_plate.svg`、`model/extrude_cut.svg`、`model/jog.svg`、`model/overhang_analysis.svg`），共 **504** 个全部由本项目独立重画（`Apache-2.0`，位于 `tools/toolchain/rust/craft/modeling-icons/{flat,model,small,workspace}/`，分布为 `flat` 105、`model` 385、`small` 10、`workspace` 4，见该目录 `README.md` 风格规范），构建时经 `CRAFT_STAGE_FILES` 整目录覆盖至上游 `crates/look/icons/design/svg/`（`crates/look/build.rs` 仅生成 `include_str!` 索引表，运行时由 `solidcraft-look`/`solidcraft-color` 按 `palette.toml` 角色着出浅色、深色、工作区 accent 与红绿/蓝黄色盲变体）。图标静态检查仅保留纯 TypeScript 单元测试 `tests/unit/modeling-icons.test.ts`（`node --test tests/unit/modeling-icons.test.ts`，核对 504 枚齐全、合法 `64×64` 视框、含半线宽全部落在 `[6, 58]` 安全框内、无文字/图片/外链、颜色角色合法、半透明属性仅白名单放行 `flat/style_translucent.svg` 且与 `ATTRIBUTION.md` 504 行 `Apache-2.0` 一一对应）。第三方商标图标 `flat/discord.svg`、`flat/kofi.svg` 以及 `assets/branding`、`assets/icons/app` 经 `CRAFT_REMOVE_FILES` 在暂存阶段整文件删除；上游原有 60 个 `MIT OR Apache-2.0` 图标保留。代表性对照图见 [modeling-icons.png](modeling-icons.png)。
+
+补丁清单（1 份取依赖前补丁 + 7 份工作区补丁 + 3 份 vendor 补丁，干净目录重编通过，并由单元测试 `tests/unit/modeling-patches.test.ts` 校验首行摘要及全部 `#[path]`、`#[cfg_attr(..., path = "...")]` 与新增 `mod X;` 指向补丁新建文件，附三项反例单测；复用主干共用 `build-craft.sh`）：
+
+- **`modeling-h5box-wgpu-dep.patch`**（取依赖前）：在 `apps/solidcraft` 新增 `modeling` 二进制入口与 WALI 下的 `h5box-wgpu` 路径依赖。
+- **`modeling-renderer.patch`**（工作区）：启用 `webgpu` + `gles` 双后端，经 `h5box_wgpu::pick` 优先选 WebGPU、自动回退 GLES；WALI 上剥离 X11、AccessKit、软件渲染器与不用的 winit/egui-winit 后端特性。
+- **`modeling-trim.patch`**（工作区）：关掉 `apps/solidcraft` 对 `solidcraft-cli` 的默认特性依赖使 `raytrace-cpu` / `profile` 开关独立生效，删去盒里不可用或用不上的模块与依赖——启动子进程的 `watchdog::supervise()` 与 `gpu_probe::run_for_launch()`、`keyring`/`zbus` 密钥链、`space-mouse` 硬件通信（`hidapi`/`smed-client`/LCD）、`craft-plugin-wasm`（`wasmtime`）、`mcp`/`mcp-server`、`cadmpeg`、`solidcraft-quicklook`、`kernel-probe`、`egui_demo_lib`、崩溃/问题上报、匿名统计、检查更新、外链社区按钮、以及 `Ubuntu-Light.ttf`/`NotoEmoji` 与多套无用内嵌字体。功能取舍说明：去掉 `cadmpeg` 后无法导入 FreeCAD（`.fcstd`）、Rhino（`.3dm`）与 OpenUSD（`.usd*`）；将 `provenance` 置为存根后保存设计时不写入签名链；导出文件（如 STEP）元数据中的生成程序名照 DeckCraft 先例仍保留 `"SolidCraft"`。
+- **`modeling-brand.patch`**（工作区）：去除上游商标、应用图标代码（`app_icon.rs`）与顶栏/启动页标志（改绘 `modeling.svg` 同款等轴角支架），统一代码、英文词表、快捷键/剪贴板/格式筛选与标准错误中的可见程序名为“三维建模”/`3D Modeling`，“关于”保留许可第 2 条允许的归属声明与完整第三方许可页（通过 `CRAFT_STAGE_FILES` 暂存由 `craft/gen-modeling-licenses.py` 生成的 `craft/modeling-third-party-licenses.txt` 至 `THIRD-PARTY-LICENSES.txt`，含 299 个外部 crate 逐字许可全文（附 `smartstring 1.0.1` MPL-2.0 §3.2 源码获取说明，指向源码附件 `h5box-apps-<version>-source.tar` 的 `rust/crates/`）、全部 6 份内置字体的版权声明及 OFL-1.1/Hack/MIT 逐字许可全文（含 Adwaita Mono 符号子集 `SolidCraftDrawingSymbols.ttf` 与 `egui-icons.ttf`），文末列出静态链接 C 库的名称与许可（C 库逐字许可全文随程序包附件 `h5box-apps-<version>.tar.gz` 的 `h5box-apps-<version>/LICENSES/<组件>/` 分发）），将 `ATTRIBUTION.md` 原有 497 行改为 `Apache-2.0`、补增 7 行 `Apache-2.0` 并去掉 `crates/look/Cargo.toml` 的品牌许可声明。
+- **`modeling-one-program.patch`**（工作区）：合入 `solidcraft-cli` 与每进程 Unix 域套接字控制口（`$XDG_RUNTIME_DIR/modeling/control-<pid>.sock`）及 `ctl` 子命令（`--list`、`--pid`、直接调用 1,090 条 CAD 命令及 `engine.script`），并为 `ui.inspect` 增加按需跨视口采集实绘 egui 文本的 `query` 参数（收到 `query` 时直接从 `ctx.input(|i| i.raw.viewports)` 取当前活视口集合、对尚未采到目标序号的视口调用 `request_repaint_of` 并预约下一帧采集，响应返回当前快照及 `seq`/`pending_seq`，调用方首次查询不带 `after_seq`（这时一律预约下一帧，拿到的 `pending_seq` 才保证晚于这次查询；首次就带 `after_seq: 0` 且已有数据会直接收下旧快照），之后带 `after_seq` 轮询直至 `seq ≥ 首次响应拿到的 pending_seq`；`seq` 是活视口里最小的已采序号，不单调：新视口刚开、还没画时回到 0；每帧开销：从第 1 帧起至首次查询前，每视口每次绘制多 1 次 `IdTypeMap` 读取（未查时跳过），首次查询后的常规非采集帧每视口每次绘制多 2 次 `IdTypeMap` 读取（`collect_seq` 与 `done` 键），仅在视口关闭的帧于 `apply_viewport_output` 清除该视口的 `done` 键与文本缓存，不再每帧维护活视口列表）；WALI 上拒绝 `--control` 开启 TCP 监听，`--help` 与 `ctl --help` 写明用 `modeling commands` / `modeling ctl engine.commands` 查命令清单。
+- **`modeling-box-frame.patch`**（工作区）：WALI 上强制由盒子绘制系统窗框，避免出现双套标题栏按钮。
+- **`modeling-portal-fonts.patch`**（工作区）：WALI 上直读 `/usr/share/fonts/noto-sans-sc` 加载简中字体（`CRAFT_FONTCONFIG=0`），并接入 `rfd` + D-Bus `FileChooser` 门户对话框（打开框筛选设计 `.sc`/`.scprt`/`.scasm`/旧 `.solidcraft`/`.json`、工程图 `.scdwg` 及 STEP/IGES/STL/3MF/OBJ/GLB/glTF/DXF 等导入格式；另存为框仅筛选设计 `.sc`/`.scprt`/`.scasm`/`.json` 与工程图 `.scdwg`，旧 `.solidcraft` 仅支持打开，交换格式走“导出”；门户不可用时写一条 stderr 日志并当作取消）。
+- **`modeling-i18n-zh.patch`**（工作区，独立简中翻译补丁，仅含简中词条）：修正 `assets/locales/zh.json`（234 条：去掉“三维建模”两侧多余空格、清空 16 条 Discord/Ko-fi 词条、统一装配 `Joint` 为“联接”及“旋转/滑块/圆柱”）、`assets/locales/pending/*.json`（12 文件 33 条，含修正 `ui.generator.written_as` 为“规范写为”及 `drive.rigid` 等联接译名统一）及 `crates/ui-text/locales/zh.json`（8 条：5 条改名 + 3 条联接译名）；默认 `language = "system"` 在 WALI 上随 `LANG` 自动切简体中文（`LANG=zh_TW.UTF-8` 按主语言子标签回退简体中文，已实测）。
+- **vendor 补丁**（3 份）：`rfd-0.17-no-zenity.patch`、`rfd-0.17-wali-portal.patch`（与 `pdfcraft.env` 共用）与 `wgpu-hal-30-gles-is-webgl.patch`。其中 `wgpu-hal-30-gles-is-webgl.patch` 改 `wgpu-hal-30.0.2/src/gles/adapter.rs`（`cfg!(any(webgl, Emscripten, all(target_arch = "wasm32", target_os = "linux")))`）令 WALI 上将 GLES 后端标记为 `is_webgl = true`：不加此补丁时，`naga` 在编译三维建模视口着色器 `viewport.wgsl` 的 `@invariant @builtin(position)` 时会生成 `invariant gl_FragCoord;`，被 WebGL 2 拒绝导致全部 `sc_tris_*` 渲染管线创建失败、窗口在 Firefox（WebGL 2）与 Chromium GLES 回退路径上整窗空白（WebGPU 路径不受影响）。
+
+`h5box-toolchain-rust:sc3`（`rustc 1.102.0-nightly`，`LLVM 23.1.5`）实编结果（`cargo tree` 目标依赖 **352** 个 crate，含 `rhai` 带入的 1 个 `MPL-2.0+` crate `smartstring v1.0.1`（原样未改，发版源码包随附）与 1 个 `CC0-1.0` `tiny-keccak v2.0.2`，0 个单一许可 GPL / LGPL / AGPL crate；未重建镜像，干净目录重编，`libwebgpu.a` 由 `build-webgpu.sh` 从合入 `e129f4b9`（含 `34ebdf46`/`61fe617b`）后的 `wgpu.c` 现编（113,390 B，sha256 `d27733b8…`）；`prepare-wasm.mjs` 耗时 42.9 秒，在 181,629 处循环插入信号检查、**未触发 Asyncify**，174 个导入 = 172 `wali.*` + 2 `h5box.signal_*`，**0 个 `wali.SYS_fork`**）：
+
+| 产物 | 字节 | GNU `gzip -6` | GNU `gzip -9` | 对比基线（仅比预处理后与 `gzip -9`） |
+| --- | ---: | ---: | ---: | --- |
+| 摸底原型（[craft-gpu.md](craft-gpu.md) §3，`prepare-wasm` 预处理后） | 173,193,626（165.17 MiB） | — | 67,733,122（64.60 MiB） | 基线 |
+| `modeling.raw.wasm`（去 `name` 节，仅参考） | 136,822,436（130.48 MiB） | — | — | 未预处理 |
+| **`modeling.wasm`**（`prepare-wasm.mjs` 预处理，含 `raytrace-cpu` + `script` + 许可页） | **133,629,847（127.44 MiB）** | **47,029,738（44.85 MiB）** | **46,842,862（44.67 MiB）** | **−37.73 MiB（−22.8%） / −19.92 MiB（−30.8%）** |
+
+按项实测增量（同树同构建参数四路对照）：`raytrace-cpu` `+0.44 MiB` 预处理 / `+0.18 MiB` `gzip -9`（保留）；`craft-script`（Rhai 1.27）`+0.98 MiB` / `+0.27 MiB` `gzip -9`（保留）；两者同开 `+1.42 MiB` / `+0.44 MiB` `gzip -9`；`bundled-render-library` `+10.21 MiB` / `+8.33 MiB` `gzip -9`（超 5 MiB，不留）。
+
+盒内桌面实测（`demo/desktop.h5img`，`1280×800`，`lang: 'zh-CN'`，内置 `Sample Plate`，按 [webgpu.md](webgpu.md)“怎样量的”在空闲时段正反两遍交换次序跑满 6 轮，下表为两遍范围）：
+
+| 浏览器与后端 | 点图标到首帧 | 载入 Sample Plate | 静置 10 秒换帧 / CPU | 3D 旋转帧间隔（CPU / GPU 忙） | 每帧命令 / 字节 | 改参数重建（命令 / +换帧） | 线性内存（稳态 / 峰值） | 线程数（稳态 / 峰值） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chromium 153（WebGPU · SwiftShader） | 1,495–1,634 ms | 9,316–9,617 ms | 0 / 0 ms | 138.7–139.3 ms（9.2–10.5 / 0.65–0.71 ms） | 987–989 / 61–62 KB | 743–815 / 746–818 ms | 199.4–202.2 / 214.2–221.4 MiB | 23 / 26 |
+| Chromium 153（GLES · ANGLE SwiftShader） | 1,534–1,623 ms | 5,038–5,127 ms | 0 / 0 ms | 151.8–152.3 ms（8.6–8.9 / 142.3–143.2 ms） | 4,542 / 113 KB | 824–825 / 827–828 ms | 206.6–209.1 / 220.7–222.4 MiB | 23 / 25–26 |
+| Firefox 155（GLES · Xvfb llvmpipe） | 1,622–1,674 ms | 3,241–4,844 ms | 0 / 0 ms | 36.8–37.1 ms（8.8–10.5 / 26.4–26.7 ms） | 4,514 / 96–97 KB | 490–510 / 494–516 ms | 270.1–271.7 / 280.6–283.3 MiB | 31 / 33–34 |
+
+注：WebGPU 后端下 `gpuBusyMsPerFrame` 仅计命令录制与异步 `queue.submit`，SwiftShader 光栅化在浏览器 GPU 进程中异步完成，每帧总间隔为 139 ms 对 GLES 152 ms，每帧命令数为 988 对 GLES 4,542；静置 10 秒三条路径换帧数与 CPU 耗时均为 0。
+
+盒内简体中文界面实机截图（均展示复审重绘后的界面图标）：[modeling-desktop-zh.png](modeling-desktop-zh.png)、[modeling-part-zh.png](modeling-part-zh.png)、[modeling-icons.png](modeling-icons.png)。单元测试 `tests/unit/modeling-icons.test.ts` 与 `tests/unit/modeling-patches.test.ts` 分别校验 504 枚图标/`ATTRIBUTION.md` 与补丁摘要头/`#[path]` 存根；集成测试 `tests/integration/modeling.test.ts` 覆盖盒内 `modeling`/`modeling-cli` 版本、帮助（含 `engine.script`）、1,090 条命令清单与 `--schemas`、构建 `.sc`、STEP 导出与回读、CPU 快照 PNG、Rhai 订货编码生成器（`generator.parse`/`code`/`insert`）、内置许可页（299 外部 crate 与 6 份字体版权及逐字许可、`smartstring` 指向源码附件 `h5box-apps-<version>-source.tar` `rust/crates/`，以及静态 C 库名称/许可清单与指向程序包附件 `h5box-apps-<version>.tar.gz` `LICENSES/<component>/` 的归属断言）、拒绝 `--control` 与无 GPU 干净退出；浏览器测试 `tests/e2e/steps/99-display-modeling.mjs` 覆盖 Chromium（页面与跨源 frame 模式，断言 `BrowserWebGpu`、`gpu.webgpu.js` 与 stderr `h5box-wgpu: backend webgpu`）和 Firefox（页面与跨源 frame 模式，断言 `Gl` 与 stderr 回退行）经 `display.launch` 启动、实绘简体中文（`inspectPaintedText` 带最终断言谓词按 `after_seq` 轮询直至 `seq ≥ pending_seq` 且谓词满足，页面轮与 frame 轮均精确断言 `matches` 为 `['实体', '实体1']` 与 `['原点']`，Chromium 页面轮另覆盖同 `ViewportId` 弹出视图窗口关后经撤销提示重开再查 `ui.inspect` 不卡住）、每进程 Unix 套接字控制口（零 TCP 监听）、`ctl` 新增圆柱体（实体数 1 → 2）与 `file.save_as` 后 `eval` 回读、`engine.script`、CPU 光追 `render.start` / `render.export` 出图、`Ctrl+O` 经门户打开 STEP 并核对完整窗口标题与几何、无处理函数（先观测 `file_picker_busy === true` 后取消登记得 Response 2）与无总线（先匹配 stderr 门户/D-Bus 失败日志）两种不可用情形不挂起、3 秒静止零换帧与干净退出（以及 WebKit 无 worker WebGL 2 干净退出）。候选程序包（`w10/apps-sc3i5-modeling.tgz`）、许可核查与回归记录见 [第三方清单](third-party-programs.md)。
+
 ### 给新程序要做的补丁
 
 补丁均在 `tools/toolchain/rust/patches/`，命名规矩：
@@ -830,16 +884,16 @@ node tools/toolchain/desktop.mjs demo/apps
 
 工作区补丁改各程序自己的目录（`apps/<程序>/`、`crates/ui-egui/` 等），不合并也不做模板；按类别照下面清单逐项编写（各补丁的细则见上文对应程序小节）：
 
-| 类别 | 做什么 | WordCraft | GridCraft | DeckCraft | PdfCraft |
-| --- | --- | --- | --- | --- | --- |
-| 渲染器与窗口后端 | WALI 上切目标渲染后端（Glow/Wayland 或 WebGPU），剥离 X11、AccessKit、不用的渲染器与 CSD | `wordcraft-renderer.patch`、`wordcraft-glow-exit.patch` | `gridcraft-renderer.patch` | `deckcraft-renderer.patch` | `pdfcraft-renderer.patch` |
-| 桌面服务与子进程 | 停用自更新、外链、打印/主题轮询、音频/沙箱及盒内不可跑的子进程与宿主服务 | `wordcraft-desktop-services.patch`、`wordcraft-web-services.patch` | `gridcraft-desktop-services.patch`、`gridcraft-sandbox-wali.patch` | `deckcraft-desktop-services.patch` | `pdfcraft-desktop-services.patch` |
-| 字体发现与界面字库 | 对接盒内字体层（`/usr/share/fonts/noto-sans-sc`、`/usr/share/fonts/office`）或界面字集，跳过 `fc-match` | `wordcraft-ui-font.patch` | `gridcraft-fonts-h5box.patch` | `deckcraft-fonts-h5box.patch` | `pdfcraft-fonts-h5box.patch` |
-| 品牌、外链与关于页 | 改为盒内统一界面名，去上游商标/Discord/外链，重写“关于”并加许可页（图标另经 `CRAFT_STAGE_FILES` 替换） | `wordcraft-brand.patch` | `gridcraft-brand.patch` | `deckcraft-brand.patch` | `pdfcraft-brand.patch` |
-| 桌面与 CLI 合一 | 将 `*-cli` 合入桌面二进制，增加每进程 Unix 套接字控制口与 `ctl` 子命令（见 [craft-onebin.md](craft-onebin.md)） | `wordcraft-one-program.patch` | `gridcraft-one-program.patch` | `deckcraft-one-program.patch` | `pdfcraft-one-program.patch` |
-| 系统窗框 | WALI 上强制由盒子画标题栏与窗口按钮，不因启动方式出现双套按钮 | —（默认系统框） | `gridcraft-box-frame.patch` | —（默认系统框） | `pdfcraft-box-frame.patch` |
-| 翻译与语言跟随 | 补齐简中词条、去掉上游社区词条、默认跟随系统语言或补窗口标题本地化 | `wordcraft-i18n-brand.patch`、`wordcraft-i18n-start-screen.patch`（`CRAFT_I18N_PATCHES`） | `gridcraft-language.patch`（内置 19 语种） | `deckcraft-i18n.patch`、`deckcraft-i18n-zh-hans.patch`（`CRAFT_I18N_PATCHES`） | `pdfcraft-i18n-zh-hans.patch`（`CRAFT_I18N_PATCHES`） |
-| 按需专项补丁 | 取依赖前补锁、选择框接入、静止零换帧、功能裁剪（OCR/脚本/加密）与性能优化 | `wordcraft-idle.patch` | `gridcraft-craft-dialogs-dep.patch`（取依赖前）、`gridcraft-file-chooser.patch` | `deckcraft-perf.patch` | `pdfcraft-winprint-dedup.patch`（取依赖前）、`pdfcraft-no-ocr.patch`、`pdfcraft-no-boa.patch`、`pdfcraft-rsa-sign.patch` |
+| 类别 | 做什么 | WordCraft | GridCraft | DeckCraft | PdfCraft | 三维建模（`modeling`） |
+| --- | --- | --- | --- | --- | --- | --- |
+| 渲染器与窗口后端 | WALI 上切目标渲染后端（Glow/Wayland 或 WebGPU），剥离 X11、AccessKit、不用的渲染器与 CSD | `wordcraft-renderer.patch`、`wordcraft-glow-exit.patch` | `gridcraft-renderer.patch` | `deckcraft-renderer.patch` | `pdfcraft-renderer.patch` | `modeling-h5box-wgpu-dep.patch`（取依赖前）、`modeling-renderer.patch` |
+| 桌面服务与子进程 | 停用自更新、外链、打印/主题轮询、音频/沙箱及盒内不可跑的子进程与宿主服务 | `wordcraft-desktop-services.patch`、`wordcraft-web-services.patch` | `gridcraft-desktop-services.patch`、`gridcraft-sandbox-wali.patch` | `deckcraft-desktop-services.patch` | `pdfcraft-desktop-services.patch` | `modeling-trim.patch` |
+| 字体发现与界面字库 | 对接盒内字体层（`/usr/share/fonts/noto-sans-sc`、`/usr/share/fonts/office`）或界面字集，跳过 `fc-match` | `wordcraft-ui-font.patch` | `gridcraft-fonts-h5box.patch` | `deckcraft-fonts-h5box.patch` | `pdfcraft-fonts-h5box.patch` | `modeling-portal-fonts.patch` |
+| 品牌、外链与关于页 | 改为盒内统一界面名，去上游商标/Discord/外链，重写“关于”并加许可页（图标另经 `CRAFT_STAGE_FILES` 替换） | `wordcraft-brand.patch` | `gridcraft-brand.patch` | `deckcraft-brand.patch` | `pdfcraft-brand.patch` | `modeling-brand.patch`（504 界面图标经 `CRAFT_STAGE_FILES` 覆盖、`CRAFT_REMOVE_FILES` 删商标） |
+| 桌面与 CLI 合一 | 将 `*-cli` 合入桌面二进制，增加每进程 Unix 套接字控制口与 `ctl` 子命令（见 [craft-onebin.md](craft-onebin.md)） | `wordcraft-one-program.patch` | `gridcraft-one-program.patch` | `deckcraft-one-program.patch` | `pdfcraft-one-program.patch` | `modeling-one-program.patch` |
+| 系统窗框 | WALI 上强制由盒子画标题栏与窗口按钮，不因启动方式出现双套按钮 | —（默认系统框） | `gridcraft-box-frame.patch` | —（默认系统框） | `pdfcraft-box-frame.patch` | `modeling-box-frame.patch` |
+| 翻译与语言跟随 | 补齐简中词条、去掉上游社区词条、默认跟随系统语言或补窗口标题本地化 | `wordcraft-i18n-brand.patch`、`wordcraft-i18n-start-screen.patch`（`CRAFT_I18N_PATCHES`） | `gridcraft-language.patch`（内置 19 语种） | `deckcraft-i18n.patch`、`deckcraft-i18n-zh-hans.patch`（`CRAFT_I18N_PATCHES`） | `pdfcraft-i18n-zh-hans.patch`（`CRAFT_I18N_PATCHES`） | `modeling-i18n-zh.patch` |
+| 按需专项补丁 | 取依赖前补锁、选择框接入、静止零换帧、功能裁剪（OCR/脚本/加密）与性能优化 | `wordcraft-idle.patch` | `gridcraft-craft-dialogs-dep.patch`（取依赖前）、`gridcraft-file-chooser.patch` | `deckcraft-perf.patch` | `pdfcraft-winprint-dedup.patch`（取依赖前）、`pdfcraft-no-ocr.patch`、`pdfcraft-no-boa.patch`、`pdfcraft-rsa-sign.patch` | `modeling-trim.patch`、`modeling-portal-fonts.patch`（`rfd-0.17-wali-portal.patch` + `wgpu-hal-30-gles-is-webgl.patch`） |
 
 ## 第三方 crate
 

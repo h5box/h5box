@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M 32.32 10.15 L 11.58 22.22 L 11.58 38.9 L 32.32 26.83 Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.11" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 28.82 8.21 L 32.32 10.15 L 11.58 22.22 L 8.08 20.19 Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 32.32 26.83 L 52.42 38.44 L 31.68 50.43 L 11.58 38.9 Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.11" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 52.42 21.76 L 31.68 33.74 L 31.68 50.43 L 52.42 38.44 Z" fill="#328bd3" stroke="#34465b" stroke-width="2.11" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 35.18 35.86 L 55.92 23.88 L 55.92 40.47 Q 55.92 44.53 54.17 43.51 L 33.43 55.5 Q 35.18 56.51 35.18 52.45 Z" fill="#236ead" stroke="#34465b" stroke-width="2.49" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 52.42 21.76 L 55.92 23.88 L 35.18 35.86 L 31.68 33.74 Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 8.08 20.19 L 11.58 22.22 L 11.58 37.06 Q 11.58 38.9 13.15 39.83 L 30.11 49.5 L 30.11 53.56 L 11.68 42.96 Q 8.08 40.84 8.08 36.78 Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.49" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 30.11 49.5 Q 31.68 50.43 31.68 48.58 L 31.68 33.74 L 35.18 35.86 L 35.18 52.45 Q 35.18 56.51 31.59 54.48 L 30.11 53.56 Z" fill="#328bd3" stroke="#34465b" stroke-width="2.49" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

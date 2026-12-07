@@ -85,6 +85,7 @@ export const NAMED_ONLY = new Set([
   'gridcraft.wasm', 'gridcraft-cli.wasm',
   'deckcraft.wasm',
   'pdfcraft.wasm',
+  'modeling.wasm',
 ]);
 
 /**
@@ -97,6 +98,7 @@ export const CLI_ALIASES = {
   'gridcraft-cli': 'gridcraft',
   'deckcraft-cli': 'deckcraft',
   'pdfcraft-cli': 'pdfcraft',
+  'modeling-cli': 'modeling',
 };
 
 /** Files without which a part of a program does not work: the image has the program all the same. */
@@ -110,6 +112,7 @@ export const WANTS = {
   'gridcraft.wasm': ['fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz'],
   'deckcraft.wasm': ['fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz'],
   'pdfcraft.wasm': ['fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz'],
+  'modeling.wasm': ['fonts-noto-sans-sc.tar.gz'],
   ...Object.fromEntries(ON_DEMAND.filter((l) => l.app && l.data).map((l) => [`${l.app}.wasm`, [`${l.data}.tar.gz`]])),
 };
 

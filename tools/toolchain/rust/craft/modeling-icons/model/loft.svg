@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M 29.07 25.97 L 55.19 41.04 L 34.93 52.76 L 8.81 37.69 Z" fill="#e2e8ef"/>
+  <path d="M 8.81 37.69 L 34.93 52.76 L 34.93 56.11 L 8.81 41.04 Z" fill="#b8c3cf"/>
+  <path d="M 34.93 52.76 L 55.19 41.04 L 55.19 44.39 L 34.93 56.11 Z" fill="#8e9faf"/>
+  <path d="M 8.81 37.69 L 34.93 52.76 L 55.19 41.04" fill="none" stroke="#34465b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 34.93 52.76 L 34.93 56.11" fill="none" stroke="#34465b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 29.07 25.97 L 55.19 41.04 L 55.19 44.39 L 34.93 56.11 L 8.81 41.04 L 8.81 37.69 Z" fill="none" stroke="#34465b" stroke-width="2.19" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 10.23 37.69 C 19.44 28.48 21.12 19.27 21.12 13.41 L 32 18.86 C 32 28.48 34.93 46.9 34.93 51.93 Z" fill="#328bd3"/>
+  <path d="M 34.93 51.93 C 34.93 46.9 32 28.48 32 18.86 L 42.88 13.41 C 42.88 19.27 44.56 28.48 53.77 41.04 Z" fill="#236ead"/>
+  <path d="M 10.23 37.69 L 34.93 51.93 L 53.77 41.04" fill="none" stroke="#34465b" stroke-width="2.19" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 21.12 13.41 A 10.88 5.44 0 1 0 42.88 13.41 A 10.88 5.44 0 1 0 21.12 13.41 Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.37" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 10.23 37.69 C 19.44 28.48 21.12 19.27 21.12 13.41" fill="none" stroke="#34465b" stroke-width="2.37" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 53.77 41.04 C 44.56 28.48 42.88 19.27 42.88 13.41" fill="none" stroke="#34465b" stroke-width="2.37" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 34.93 51.93 C 34.93 46.07 32 25.97 32 18.86" fill="none" stroke="#34465b" stroke-width="1.82" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 20.28 25.97 Q 32 33.51 43.72 25.97" fill="none" stroke="#236ead" stroke-width="2.19" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 3"/>
+</svg>

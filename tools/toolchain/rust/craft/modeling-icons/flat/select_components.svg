@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M 25.87 8.28 L 37.39 10.88 L 29.21 15.98 L 17.7 13.48 Z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 17.7 13.48 L 29.21 15.98 L 29.21 27.03 L 17.7 24.43 Z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 29.21 15.98 L 37.39 10.88 L 37.39 21.83 L 29.21 27.03 Z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 25.87 8.28 L 37.39 10.88 L 37.39 21.83 L 29.21 27.03 L 17.7 24.43 L 17.7 13.48 Z" fill="none" stroke="currentColor" stroke-width="2.88" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 17.05 23.6 L 28.56 26.2 L 20.39 31.3 L 8.88 28.8 Z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 8.88 28.8 L 20.39 31.3 L 20.39 42.35 L 8.88 39.75 Z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 20.39 31.3 L 28.56 26.2 L 28.56 37.15 L 20.39 42.35 Z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 17.05 23.6 L 28.56 26.2 L 28.56 37.15 L 20.39 42.35 L 8.88 39.75 L 8.88 28.8 Z" fill="none" stroke="currentColor" stroke-width="2.88" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 34.23 21.74 L 45.74 24.34 L 37.57 29.45 L 26.06 26.94 Z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 26.06 26.94 L 37.57 29.45 L 37.57 40.5 L 26.06 37.9 Z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 37.57 29.45 L 45.74 24.34 L 45.74 35.3 L 37.57 40.5 Z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 34.23 21.74 L 45.74 24.34 L 45.74 35.3 L 37.57 40.5 L 26.06 37.9 L 26.06 26.94 Z" fill="none" stroke="currentColor" stroke-width="2.88" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 38.69 32.05 L 38.69 52.01 L 43.89 47.37 L 47.79 54.15 L 51.13 52.29 L 47.23 45.51 L 53.54 45.23 Z" fill="#ffffff" stroke="#ffffff" stroke-width="6.15" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 38.69 32.05 L 38.69 52.01 L 43.89 47.37 L 47.79 54.15 L 51.13 52.29 L 47.23 45.51 L 53.54 45.23 Z" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M 39.2 21.98 A 4.04 8.34 -30 1 0 46.14 17.94 A 4.04 8.34 -30 1 0 39.2 21.98 Z" fill="#e2e8ef"/>
+  <path d="M 38.5 12.76 L 9.6 29.44 L 17.95 43.85 L 46.84 27.16 Z" fill="#b8c3cf"/>
+  <path d="M 38.5 12.76 L 9.6 29.44 L 13.82 36.65 L 42.71 19.96 Z" fill="#e2e8ef"/>
+  <path d="M 38.5 12.76 A 4.04 8.34 -30 0 1 46.84 27.16" fill="none" stroke="#34465b" stroke-width="2.43" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 38.5 12.76 L 9.6 29.44" fill="none" stroke="#34465b" stroke-width="2.43" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 46.84 27.16 L 17.95 43.85" fill="none" stroke="#34465b" stroke-width="2.43" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 10.13 38.75 A 4.22 8.34 -30 1 0 17.42 34.54 A 4.22 8.34 -30 1 0 10.13 38.75 Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.43" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 11.89 37.7 A 2.2 4.48 -30 1 0 15.66 35.59 A 2.2 4.48 -30 1 0 11.89 37.7 Z" fill="#34465b"/>
+  <path d="M 39.99 21.01 L 55.98 30.32 L 43.86 37.35 L 27.87 28.04 Q 29.37 20.05 39.99 21.01 Z" fill="#b9ddf8"/>
+  <path d="M 27.87 28.04 L 43.86 37.35 L 43.86 51.4 L 27.87 42.09 Q 32.61 37.88 27.87 28.04 Z" fill="#328bd3"/>
+  <path d="M 43.86 37.35 L 55.98 30.32 L 55.98 44.37 L 43.86 51.4 Z" fill="#b9ddf8"/>
+  <path d="M 45.96 38.49 L 53.87 33.92 L 53.87 43.14 L 45.96 47.71 Z" fill="#34465b"/>
+  <path d="M 27.87 28.04 L 43.86 37.35 L 55.98 30.32" fill="none" stroke="#34465b" stroke-width="1.87" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 43.86 37.35 L 43.86 51.4" fill="none" stroke="#34465b" stroke-width="1.87" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 39.99 21.01 L 55.98 30.32 L 55.98 44.37 L 43.86 51.4 L 27.87 42.09 Q 32.61 37.88 27.87 28.04 Q 29.37 20.05 39.99 21.01 Z" fill="none" stroke="#34465b" stroke-width="2.43" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 27.87 42.09 Q 32.61 37.88 27.87 28.04 Q 29.37 20.05 39.99 21.01" fill="none" stroke="#236ead" stroke-width="3.17" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

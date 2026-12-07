@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M 29.19 18.94 L 56.03 34.45 L 34.81 46.69 L 7.97 31.18 Z" fill="#b8c3cf"/>
+  <path d="M 7.97 31.18 L 34.81 46.69 L 34.81 51.59 L 7.97 36.08 Z" fill="#b8c3cf"/>
+  <path d="M 34.81 46.69 L 56.03 34.45 L 56.03 39.34 L 34.81 51.59 Z" fill="#8e9faf"/>
+  <path d="M 7.97 31.18 L 34.81 46.69 L 56.03 34.45" fill="none" stroke="#34465b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 34.81 46.69 L 34.81 51.59" fill="none" stroke="#34465b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 29.19 18.94 L 56.03 34.45 L 56.03 39.34 L 34.81 51.59 L 7.97 36.08 L 7.97 31.18 Z" fill="none" stroke="#34465b" stroke-width="2.28" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 29.19 12.41 L 56.03 27.92 L 34.81 40.16 L 7.97 24.66 Z" fill="#e2e8ef"/>
+  <path d="M 7.97 24.66 L 34.81 40.16 L 34.81 46.69 L 7.97 31.18 Z" fill="#b8c3cf"/>
+  <path d="M 34.81 40.16 L 56.03 27.92 L 56.03 34.45 L 34.81 46.69 Z" fill="#8e9faf"/>
+  <path d="M 7.97 24.66 L 34.81 40.16 L 56.03 27.92" fill="none" stroke="#34465b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 34.81 40.16 L 34.81 46.69" fill="none" stroke="#34465b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 29.19 12.41 L 56.03 27.92 L 56.03 34.45 L 34.81 46.69 L 7.97 31.18 L 7.97 24.66 Z" fill="none" stroke="#34465b" stroke-width="2.28" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 19.4 20.12 A 14.05 6.53 26 1 0 44.6 32.45 A 14.05 6.53 26 1 0 19.4 20.12 Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.28" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 21.75 22.3 A 12.24 5.08 26 1 0 43.7 33 A 12.24 5.08 26 1 0 21.75 22.3 Z" fill="#328bd3"/>
+  <path d="M 24.11 23.48 A 7.98 2.72 26 1 0 38.44 30.55 A 7.98 2.72 26 1 0 24.11 23.48 Z" fill="#b9ddf8"/>
+  <path d="M 19.4 20.12 A 14.05 6.53 26 1 0 44.6 32.45 A 14.05 6.53 26 1 0 19.4 20.12 Z" fill="none" stroke="#34465b" stroke-width="2.28" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

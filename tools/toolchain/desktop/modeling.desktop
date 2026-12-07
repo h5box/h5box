@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=3D Modeling
+Name[zh_CN]=三维建模
+GenericName=Parametric 3D CAD
+GenericName[zh_CN]=参数化三维建模
+Comment=Create and edit parametric 3D models, assemblies and drawings
+Comment[zh_CN]=创建和编辑参数化三维模型、装配体与工程图
+Exec=modeling %F
+TryExec=modeling
+Icon=modeling
+Terminal=false
+StartupWMClass=modeling
+Categories=Graphics;3DGraphics;Engineering;
+MimeType=application/x-modeling;model/step;model/iges;model/stl;model/3mf;model/obj;model/gltf-binary;model/gltf+json;

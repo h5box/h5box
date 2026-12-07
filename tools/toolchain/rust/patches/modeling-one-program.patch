@@ -1,0 +1,1054 @@
+04-one-program: unify CLI, add per-PID Unix socket control channel and ctl subcommand
+diff --git a/apps/solidcraft-cli/src/lib.rs b/apps/solidcraft-cli/src/lib.rs
+index b742f506..1fc1a472 100644
+--- a/apps/solidcraft-cli/src/lib.rs
++++ b/apps/solidcraft-cli/src/lib.rs
+@@ -238,8 +238,27 @@ pub fn program() -> Result<std::path::PathBuf, String> {
+ }
+ 
+ /// Whether `program` is the CLI's own name, `solidcraft-cli` (or `solidcraft-cli.exe`).
++/// Positional subcommands that route `modeling <subcmd> ...` directly to the headless CLI.
++pub const SUBCOMMANDS: &[&str] = &[
++    "run",
++    "eval",
++    "inspect",
++    "check",
++    "script",
++    "textconv",
++    "export-snapshot",
++    "snapshot",
++    "exec",
++    "commands",
++    "licences",
++    "licenses",
++    "help",
++];
++
+ fn is_cli_name(program: &std::ffi::OsStr) -> bool {
+-    std::path::Path::new(program).file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("solidcraft-cli"))
++    std::path::Path::new(program)
++        .file_stem()
++        .is_some_and(|stem| stem.eq_ignore_ascii_case("solidcraft-cli") || stem.eq_ignore_ascii_case("modeling-cli"))
+ }
+ 
+ /// Runs the command this process's arguments name, as `solidcraft-cli` does.
+@@ -441,7 +460,11 @@ fn run_command(args: &[String]) -> Result<(), String> {
+         #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         Some("bench-assistant") => bench_assistant::run(&args[1..]),
+         Some("--version" | "-V") => {
+-            println!("solidcraft-cli {}", env!("CARGO_PKG_VERSION"));
++            if cfg!(all(target_arch = "wasm32", target_os = "linux")) {
++                println!("modeling {} (based on SolidCraft)", env!("CARGO_PKG_VERSION"));
++            } else {
++                println!("solidcraft-cli {}", env!("CARGO_PKG_VERSION"));
++            }
+             Ok(())
+         }
+         // Asked-for help is not an error: usage on stdout, exit 0.
+@@ -575,14 +598,40 @@ fn pretty(v: &Value) -> String {
+ /// The whole usage: every command's lines under one `usage:` line. The lines come from the
+ /// same place a command's own `--help` prints, so the two cannot drift apart.
+ fn usage() -> String {
+-    let mut s = String::from("usage:\n");
+-    for c in COMMANDS.iter().filter(|c| c.listed) {
+-        s.push_str(c.usage);
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    {
++        return "\
++usage:
++  modeling [OPTIONS] [design.sc | part.step | ...]       open the 3D Modeling window
++  modeling ctl --list | [--pid PID] [--out FILE] <method> [params-json]
++                                                         control a running 3D Modeling window
++  modeling run <script.json|-|design.sc|part.step> [--in FILE] [--out FILE]... [--save FILE] [--quiet] [--results] [--json-out FILE] [--param NAME=EXPR]...
++  modeling eval <script.json|design.sc|part.step> [--in FILE] [--json-out FILE] (alias: inspect)
++  modeling check <design.sc|script.json> [--drawing ID|NAME] [--sheet ID|NAME] [--json-out FILE]
++  modeling script <design.sc> [--out script.json]        export design history as a command script
++  modeling textconv <design.sc|design.json|drawing.scdwg> print design as text for diff
++  modeling export-snapshot <design.sc> --out snapshot.json [--param NAME=VALUE]... [--tolerance MM]
++  modeling snapshot <script.json|design> --out shot.png [--width W] [--height H] [--view NAME | --camera JSON]
++  modeling exec [--in FILE] [--save FILE] <command> [json-params]
++  modeling commands [FILTER] [--schemas] | --id COMMAND  list CAD commands and JSON schemas
++  modeling licences                                      print licence texts
++
++  --debug, with any command: debug log on stderr (or RUST_LOG=LEVEL)
++  --max-file-size SIZE, with any command: read files up to SIZE (e.g. 512MB)
++"
++        .to_string();
++    }
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    {
++        let mut s = String::from("usage:\n");
++        for c in COMMANDS.iter().filter(|c| c.listed) {
++            s.push_str(c.usage);
++        }
++        s.push_str(USAGE_DEBUG);
++        s.push_str(USAGE_PLUGIN_LIMITS);
++        s.push_str(USAGE_PLUGINS_DIR);
++        s
+     }
+-    s.push_str(USAGE_DEBUG);
+-    s.push_str(USAGE_PLUGIN_LIMITS);
+-    s.push_str(USAGE_PLUGINS_DIR);
+-    s
+ }
+ 
+ /// A command's own usage: its lines under a `usage:` line. A command with operations of its own
+diff --git a/apps/solidcraft/src/control_server.rs b/apps/solidcraft/src/control_server.rs
+index fce59377..14474f36 100644
+--- a/apps/solidcraft/src/control_server.rs
++++ b/apps/solidcraft/src/control_server.rs
+@@ -80,7 +80,11 @@ impl Protocol for SolidCraft {
+     }
+ 
+     fn docs(&self) -> &'static str {
+-        "docs/control-protocol.md"
++        if cfg!(all(target_arch = "wasm32", target_os = "linux")) {
++            "modeling ctl --help"
++        } else {
++            "docs/control-protocol.md"
++        }
+     }
+ 
+     fn stop_on_disconnect(&self, method: &str) -> bool {
+@@ -269,6 +273,264 @@ fn listen_on_listener(
+     }
+ }
+ 
++/// Per-request UI reply timeout shared by the Unix control server and `modeling ctl`.
++#[cfg(unix)]
++pub const UNIX_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
++#[cfg(unix)]
++const UNIX_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
++#[cfg(unix)]
++const UNIX_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
++#[cfg(unix)]
++const UNIX_MAX_CONNECTIONS: usize = 16;
++
++/// Directory for per-process Unix control sockets: `$XDG_RUNTIME_DIR/modeling`, else the app's
++/// settings directory.
++#[cfg(unix)]
++pub fn unix_socket_dir() -> Option<std::path::PathBuf> {
++    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
++        return Some(std::path::PathBuf::from(dir).join("modeling"));
++    }
++    crate::settings_dir().ok().flatten()
++}
++
++/// Path to the per-PID Unix control socket.
++#[cfg(unix)]
++pub fn unix_socket_path(dir: &std::path::Path, pid: u32) -> std::path::PathBuf {
++    dir.join(format!("control-{pid}.sock"))
++}
++
++#[cfg(unix)]
++pub struct UnixControl {
++    path: std::path::PathBuf,
++    stop: Arc<std::sync::atomic::AtomicBool>,
++    accept: Option<std::thread::JoinHandle<()>>,
++}
++
++#[cfg(unix)]
++impl UnixControl {
++    pub fn shut_down(&mut self) {
++        use std::os::unix::net::UnixStream;
++        use std::sync::atomic::Ordering;
++        if self.stop.swap(true, Ordering::AcqRel) {
++            return;
++        }
++        let woke = UnixStream::connect(&self.path).is_ok();
++        let _ = std::fs::remove_file(&self.path);
++        if woke && let Some(accept) = self.accept.take() {
++            let _ = accept.join();
++        }
++    }
++}
++
++#[cfg(unix)]
++impl Drop for UnixControl {
++    fn drop(&mut self) {
++        self.shut_down();
++    }
++}
++
++#[cfg(unix)]
++fn read_bounded_line(reader: &mut impl std::io::BufRead, line: &mut String, max_bytes: usize) -> std::io::Result<Option<bool>> {
++    line.clear();
++    let mut buf = Vec::new();
++    let mut total = 0usize;
++    loop {
++        let avail = match reader.fill_buf() {
++            Ok(b) => b,
++            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
++            Err(e) => return Err(e),
++        };
++        if avail.is_empty() {
++            if buf.is_empty() {
++                return Ok(None);
++            }
++            break;
++        }
++        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
++            let take = pos + 1;
++            if total + take > max_bytes {
++                reader.consume(take);
++                return Ok(Some(false));
++            }
++            buf.extend_from_slice(&avail[..take]);
++            reader.consume(take);
++            break;
++        }
++        let n = avail.len();
++        if total + n > max_bytes {
++            reader.consume(n);
++            loop {
++                let more = reader.fill_buf()?;
++                if more.is_empty() {
++                    break;
++                }
++                if let Some(pos) = more.iter().position(|&b| b == b'\n') {
++                    reader.consume(pos + 1);
++                    break;
++                }
++                let m = more.len();
++                reader.consume(m);
++            }
++            return Ok(Some(false));
++        }
++        buf.extend_from_slice(avail);
++        total += n;
++        reader.consume(n);
++    }
++    *line = String::from_utf8(buf).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
++    Ok(Some(true))
++}
++
++#[cfg(unix)]
++fn serve_unix(stream: std::os::unix::net::UnixStream, tx: Sender<ControlRequest>, ctx: egui::Context, wake: Wake) {
++    use std::io::{BufReader, Write};
++
++    let _ = stream.set_read_timeout(Some(UNIX_IDLE_TIMEOUT));
++    let _ = stream.set_write_timeout(Some(UNIX_WRITE_TIMEOUT));
++    let Ok(read) = stream.try_clone() else { return };
++    let _ = read.set_read_timeout(Some(UNIX_IDLE_TIMEOUT));
++    let mut out = stream;
++    let mut reader = BufReader::new(read);
++    let mut line = String::new();
++    loop {
++        match read_bounded_line(&mut reader, &mut line, MAX_LINE) {
++            Ok(None) | Err(_) => break,
++            Ok(Some(false)) => {
++                let _ = writeln!(out, "{}", json!({"id": null, "ok": false, "error": format!("request exceeds {MAX_LINE} bytes")}));
++                let _ = out.flush();
++                break;
++            }
++            Ok(Some(true)) if line.trim().is_empty() => continue,
++            Ok(Some(true)) => {}
++        }
++        let reply = match serde_json::from_str::<Value>(&line) {
++            Ok(msg) if msg.is_object() => {
++                let id = msg.get("id").cloned().unwrap_or(Value::Null);
++                let Some(method) = msg.get("method").and_then(Value::as_str).filter(|m| !m.is_empty()) else {
++                    let _ = writeln!(out, "{}", json!({"id": id, "ok": false, "error": "missing string method"}));
++                    let _ = out.flush();
++                    break;
++                };
++                if method == "auth" {
++                    let r = json!({"id": id, "ok": true, "result": {"authenticated": true}});
++                    if writeln!(out, "{r}").is_err() || out.flush().is_err() {
++                        break;
++                    }
++                    continue;
++                }
++                if method == "control.capabilities" {
++                    let r = json!({"id": id, "ok": true, "result": SolidCraft.capabilities()});
++                    if writeln!(out, "{r}").is_err() || out.flush().is_err() {
++                        break;
++                    }
++                    continue;
++                }
++                let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
++                let (req, rrx) = ControlRequest::new(method.to_string(), params);
++                if tx.send(req).is_err() {
++                    break;
++                }
++                ctx.request_repaint();
++                wake.run_logic_now();
++                let mut r = rrx
++                    .recv_timeout(UNIX_REPLY_TIMEOUT)
++                    .unwrap_or_else(|_| json!({"ok": false, "error": "control request timed out"}));
++                if let Some(o) = r.as_object_mut() {
++                    o.insert("id".into(), id);
++                }
++                r
++            }
++            Ok(_) => {
++                let _ = writeln!(out, "{}", json!({"id": null, "ok": false, "error": "request must be a JSON object"}));
++                let _ = out.flush();
++                break;
++            }
++            Err(e) => {
++                let _ = writeln!(out, "{}", json!({"id": null, "ok": false, "error": format!("bad JSON: {e}")}));
++                let _ = out.flush();
++                break;
++            }
++        };
++        if writeln!(out, "{reply}").is_err() || out.flush().is_err() {
++            break;
++        }
++    }
++}
++
++/// Start the always-on per-PID Unix domain socket control server (`$XDG_RUNTIME_DIR/modeling/control-<pid>.sock`).
++#[cfg(unix)]
++pub fn start_unix(ctx: egui::Context, wake: Wake) -> Option<(std::sync::mpsc::Receiver<ControlRequest>, UnixControl)> {
++    use std::io::Write;
++    use std::os::unix::fs::PermissionsExt;
++    use std::os::unix::net::UnixListener;
++    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++
++    let dir = unix_socket_dir()?;
++    if let Err(e) = std::fs::create_dir_all(&dir) {
++        log::warn!("unix control channel off: cannot create {}: {e}", dir.display());
++        return None;
++    }
++    if let Err(e) = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)) {
++        log::warn!("unix control channel: chmod 0700 {} failed: {e}", dir.display());
++    }
++    let path = unix_socket_path(&dir, std::process::id());
++    let _ = std::fs::remove_file(&path);
++    let listener = match UnixListener::bind(&path) {
++        Ok(l) => l,
++        Err(e) => {
++            log::warn!("unix control channel failed to bind {}: {e}", path.display());
++            return None;
++        }
++    };
++    if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
++        log::warn!("unix control channel: chmod 0600 {} failed: {e}", path.display());
++    }
++    let (tx, rx) = channel::<ControlRequest>();
++    let stop = Arc::new(AtomicBool::new(false));
++    let stopped = Arc::clone(&stop);
++    let open = Arc::new(AtomicUsize::new(0));
++    let accept = match std::thread::Builder::new().name("control-unix".into()).spawn(move || {
++        for stream in listener.incoming() {
++            if stopped.load(Ordering::Acquire) {
++                break;
++            }
++            let Ok(mut stream) = stream else {
++                std::thread::sleep(std::time::Duration::from_millis(50));
++                continue;
++            };
++            if stopped.load(Ordering::Acquire) {
++                break;
++            }
++            if open.fetch_add(1, Ordering::AcqRel) >= UNIX_MAX_CONNECTIONS {
++                open.fetch_sub(1, Ordering::AcqRel);
++                let _ = stream.set_write_timeout(Some(UNIX_WRITE_TIMEOUT));
++                let _ = writeln!(stream, "{}", json!({"id": null, "ok": false, "error": "connection limit reached"}));
++                continue;
++            }
++            let tx = tx.clone();
++            let ctx = ctx.clone();
++            let wake = wake.clone();
++            let open_conn = Arc::clone(&open);
++            let spawned = std::thread::Builder::new().name("control-unix-conn".into()).spawn(move || {
++                serve_unix(stream, tx, ctx, wake);
++                open_conn.fetch_sub(1, Ordering::AcqRel);
++            });
++            if spawned.is_err() {
++                open.fetch_sub(1, Ordering::AcqRel);
++            }
++        }
++    }) {
++        Ok(h) => h,
++        Err(e) => {
++            let _ = std::fs::remove_file(&path);
++            log::warn!("unix control channel off: cannot start accept thread ({e})");
++            return None;
++        }
++    };
++    log::info!("unix control channel listening on {}", path.display());
++    Some((rx, UnixControl { path, stop, accept: Some(accept) }))
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/apps/solidcraft/src/ctl.rs b/apps/solidcraft/src/ctl.rs
+new file mode 100644
+index 00000000..81950e2a
+--- /dev/null
++++ b/apps/solidcraft/src/ctl.rs
+@@ -0,0 +1,336 @@
++//! `modeling ctl`: control a running 3D Modeling window over its per-PID Unix domain socket
++//! (`$XDG_RUNTIME_DIR/modeling/control-<pid>.sock`, or `<settings_dir>/control-<pid>.sock`).
++#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
++
++use std::io::Write;
++use std::process::ExitCode;
++
++const USAGE: &str = "\
++modeling ctl — control a running 3D Modeling window
++
++USAGE:
++  modeling ctl --list
++  modeling ctl [--pid PID] [--out FILE] <method> [params-json]
++
++Connects to $XDG_RUNTIME_DIR/modeling/control-<pid>.sock (or the app settings
++directory when XDG_RUNTIME_DIR is unset). Without --pid, connects to the newest
++running window; stale sockets whose owner process is gone are skipped and removed.
++
++METHODS:
++  UI / document / engine methods (e.g. ui.inspect, ui.view, ui.screenshot,
++  ui.click, ui.drag, ui.key, ui.text, ui.documents, ui.prefs, document.inspect,
++  engine.commands, engine.execute, engine.batch, engine.script, app.quit),
++  OR any CAD command name directly as <method> (for example: solid.box,
++  sketch.new, feature.extrude, parameters.change, file.save_as, file.export).
++
++  List all available CAD commands and schemas with:
++    modeling commands [FILTER] [--schemas]
++    modeling commands --id <COMMAND>
++    modeling ctl engine.commands
++
++  With --out FILE and ui.screenshot, saves the window screenshot PNG to FILE.
++";
++
++#[cfg(unix)]
++mod unix_impl {
++    use std::io::{BufRead, BufReader, ErrorKind, Write};
++    use std::os::unix::net::UnixStream;
++    use std::path::{Path, PathBuf};
++    use std::time::{Duration, SystemTime};
++
++    use serde_json::{Value, json};
++
++    use super::USAGE;
++
++    const CTL_READ_TIMEOUT: Duration = Duration::from_secs(70);
++    const CONNECT_RETRY_DELAYS_MS: &[u64] = &[20, 25, 30, 35, 40, 45, 50, 50, 50, 50, 50, 50];
++
++    enum ConnectOutcome {
++        Connected(UnixStream),
++        StaleRemoved(std::io::Error),
++        Failed(std::io::Error),
++    }
++
++    fn owner_process_gone(pid: u32) -> bool {
++        if !Path::new("/proc").is_dir() {
++            return false;
++        }
++        matches!(std::fs::metadata(format!("/proc/{pid}")), Err(e) if e.kind() == ErrorKind::NotFound)
++    }
++
++    fn connect_socket(pid: u32, path: &Path) -> ConnectOutcome {
++        let mut last_err = match UnixStream::connect(path) {
++            Ok(s) => return ConnectOutcome::Connected(s),
++            Err(e) => e,
++        };
++        if last_err.kind() == ErrorKind::ConnectionRefused && owner_process_gone(pid) {
++            let _ = std::fs::remove_file(path);
++            return ConnectOutcome::StaleRemoved(last_err);
++        }
++        if !matches!(last_err.kind(), ErrorKind::ConnectionRefused | ErrorKind::WouldBlock | ErrorKind::Interrupted) {
++            return ConnectOutcome::Failed(last_err);
++        }
++        let jitter = u64::from(std::process::id() % 15);
++        for &base_ms in CONNECT_RETRY_DELAYS_MS {
++            std::thread::sleep(Duration::from_millis(base_ms + jitter));
++            match UnixStream::connect(path) {
++                Ok(s) => return ConnectOutcome::Connected(s),
++                Err(e) => {
++                    last_err = e;
++                    if last_err.kind() == ErrorKind::ConnectionRefused && owner_process_gone(pid) {
++                        let _ = std::fs::remove_file(path);
++                        return ConnectOutcome::StaleRemoved(last_err);
++                    }
++                    if !matches!(last_err.kind(), ErrorKind::ConnectionRefused | ErrorKind::WouldBlock | ErrorKind::Interrupted) {
++                        break;
++                    }
++                }
++            }
++        }
++        ConnectOutcome::Failed(last_err)
++    }
++
++    fn parse_pid(s: &str) -> Result<u32, String> {
++        let pid: u32 = s.trim().parse().map_err(|_| format!("--pid must be a positive process id, got {s:?}"))?;
++        if pid == 0 {
++            return Err("--pid must be a positive process id, got 0".to_string());
++        }
++        Ok(pid)
++    }
++
++    fn socket_dir() -> Result<PathBuf, String> {
++        crate::control_server::unix_socket_dir()
++            .ok_or_else(|| "cannot locate control socket directory (set XDG_RUNTIME_DIR or HOME)".to_string())
++    }
++
++    fn list_socket_candidates(dir: &Path) -> Result<Vec<(SystemTime, u32, PathBuf)>, String> {
++        let entries = match std::fs::read_dir(dir) {
++            Ok(it) => it,
++            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
++            Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
++        };
++        let mut found = Vec::new();
++        for entry in entries.flatten() {
++            let name = entry.file_name();
++            let Some(name_str) = name.to_str() else { continue };
++            let Some(rest) = name_str.strip_prefix("control-") else { continue };
++            let Some(pid_str) = rest.strip_suffix(".sock") else { continue };
++            let Ok(pid) = pid_str.parse::<u32>() else { continue };
++            if pid == 0 {
++                continue;
++            }
++            let mtime = entry.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
++            found.push((mtime, pid, entry.path()));
++        }
++        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
++        Ok(found)
++    }
++
++    fn exchange(mut stream: UnixStream, method: &str, params: &Value, timeout: Duration) -> Result<String, String> {
++        let _ = stream.set_read_timeout(Some(timeout));
++        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
++        let read_stream = stream.try_clone().map_err(|e| format!("clone socket failed: {e}"))?;
++        let _ = read_stream.set_read_timeout(Some(timeout));
++        let mut reader = BufReader::new(read_stream);
++        let req_line = json!({"id": 1, "method": method, "params": params}).to_string();
++        writeln!(stream, "{req_line}").and_then(|()| stream.flush()).map_err(|e| format!("write request failed: {e}"))?;
++        let mut reply_line = String::new();
++        let n = reader.read_line(&mut reply_line).map_err(|e| format!("read reply failed: {e}"))?;
++        if n == 0 {
++            return Err("connection closed before reply".to_string());
++        }
++        Ok(reply_line.trim_end_matches(['\r', '\n']).to_string())
++    }
++
++    fn run_list() -> Result<(Vec<String>, Option<String>), String> {
++        let dir = socket_dir()?;
++        let candidates = list_socket_candidates(&dir)?;
++        let mut lines = Vec::new();
++        let mut first_err: Option<String> = None;
++        for (_, pid, path) in candidates {
++            let stream = match connect_socket(pid, &path) {
++                ConnectOutcome::Connected(s) => s,
++                ConnectOutcome::StaleRemoved(_) => continue,
++                ConnectOutcome::Failed(e) => {
++                    let msg = format!("failed to connect to 3D Modeling window pid {pid} ({}): {e}", path.display());
++                    let _ = writeln!(std::io::stderr(), "modeling ctl: {msg}");
++                    if first_err.is_none() {
++                        first_err = Some(msg);
++                    }
++                    continue;
++                }
++            };
++            let Ok(reply) = exchange(stream, "ui.inspect", &json!({}), CTL_READ_TIMEOUT) else {
++                continue;
++            };
++            let Ok(parsed) = serde_json::from_str::<Value>(&reply) else {
++                continue;
++            };
++            if parsed.get("ok") != Some(&Value::Bool(true)) {
++                continue;
++            }
++            let result = parsed.get("result").cloned().unwrap_or(Value::Null);
++            lines.push(json!({"pid": pid, "socket": path.display().to_string(), "state": result}).to_string());
++        }
++        Ok((lines, first_err))
++    }
++
++    fn connect_target(explicit_pid: Option<u32>) -> Result<(UnixStream, PathBuf), String> {
++        let dir = socket_dir()?;
++        if let Some(pid) = explicit_pid {
++            let path = crate::control_server::unix_socket_path(&dir, pid);
++            match std::fs::symlink_metadata(&path) {
++                Ok(_) => {}
++                Err(e) if e.kind() == ErrorKind::NotFound => {
++                    return Err(format!("no running 3D Modeling window with pid {pid} (no socket {})", path.display()));
++                }
++                Err(e) => {
++                    return Err(format!("cannot access socket for pid {pid} ({}): {e}", path.display()));
++                }
++            }
++            return match connect_socket(pid, &path) {
++                ConnectOutcome::Connected(s) => Ok((s, path)),
++                ConnectOutcome::StaleRemoved(e) => {
++                    Err(format!("no running 3D Modeling window with pid {pid} (removed stale socket {}: {e})", path.display()))
++                }
++                ConnectOutcome::Failed(e) => Err(format!("failed to connect to 3D Modeling window pid {pid} ({}): {e}", path.display())),
++            };
++        }
++        let candidates = list_socket_candidates(&dir)?;
++        if candidates.is_empty() {
++            return Err(format!("no running 3D Modeling window found (looked in {})", dir.display()));
++        }
++        let mut first_live_err: Option<(u32, PathBuf, std::io::Error)> = None;
++        for (_, pid, path) in candidates {
++            match connect_socket(pid, &path) {
++                ConnectOutcome::Connected(s) => return Ok((s, path)),
++                ConnectOutcome::StaleRemoved(_) => {}
++                ConnectOutcome::Failed(e) => {
++                    if first_live_err.is_none() {
++                        first_live_err = Some((pid, path, e));
++                    }
++                }
++            }
++        }
++        if let Some((pid, path, e)) = first_live_err {
++            return Err(format!("failed to connect to running 3D Modeling window pid {pid} ({}): {e}", path.display()));
++        }
++        Err(format!("no running 3D Modeling window found (looked in {})", dir.display()))
++    }
++
++    pub fn run(args: &[String]) -> Result<bool, String> {
++        if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
++            let _ = write!(std::io::stdout(), "{USAGE}");
++            return Ok(true);
++        }
++        let mut list = false;
++        let mut pid: Option<u32> = None;
++        let mut out_path: Option<PathBuf> = None;
++        let mut positionals: Vec<&str> = Vec::new();
++        let mut i = 0;
++        while i < args.len() {
++            match args[i].as_str() {
++                "--list" => {
++                    list = true;
++                    i += 1;
++                }
++                "--pid" => {
++                    let v = args.get(i + 1).ok_or("--pid requires a process id")?;
++                    pid = Some(parse_pid(v)?);
++                    i += 2;
++                }
++                s if s.starts_with("--pid=") => {
++                    pid = Some(parse_pid(s.trim_start_matches("--pid="))?);
++                    i += 1;
++                }
++                "--out" => {
++                    let v = args.get(i + 1).ok_or("--out requires a file path")?;
++                    out_path = Some(PathBuf::from(v));
++                    i += 2;
++                }
++                s if s.starts_with("--out=") => {
++                    out_path = Some(PathBuf::from(s.trim_start_matches("--out=")));
++                    i += 1;
++                }
++                "--" => {
++                    for rest in &args[i + 1..] {
++                        positionals.push(rest.as_str());
++                    }
++                    break;
++                }
++                s if s.starts_with('-') && positionals.is_empty() => {
++                    return Err(format!("unknown option `{s}` (see `modeling ctl --help`)"));
++                }
++                s => {
++                    positionals.push(s);
++                    i += 1;
++                }
++            }
++        }
++        if list {
++            if pid.is_some() || out_path.is_some() || !positionals.is_empty() {
++                return Err("--list takes no other arguments".to_string());
++            }
++            let (lines, err) = run_list()?;
++            for line in &lines {
++                let _ = writeln!(std::io::stdout(), "{line}");
++            }
++            if lines.is_empty()
++                && let Some(e) = err
++            {
++                return Err(e);
++            }
++            return Ok(true);
++        }
++        let Some(&method) = positionals.first() else {
++            return Err("missing <method> (see `modeling ctl --help`)".to_string());
++        };
++        if positionals.len() > 2 {
++            return Err(format!("unexpected argument `{}`", positionals[2]));
++        }
++        let mut params: Value = match positionals.get(1) {
++            Some(raw) => serde_json::from_str(raw).map_err(|e| format!("invalid params JSON: {e}"))?,
++            None => json!({}),
++        };
++        if let Some(ref out_file) = out_path {
++            if method != "ui.screenshot" {
++                return Err("--out is only supported with ui.screenshot".to_string());
++            }
++            let abs = if out_file.is_absolute() {
++                out_file.clone()
++            } else {
++                std::env::current_dir().map(|d| d.join(out_file)).unwrap_or_else(|_| out_file.clone())
++            };
++            if let Some(obj) = params.as_object_mut() {
++                obj.entry("path".to_string()).or_insert_with(|| Value::String(abs.to_string_lossy().into_owned()));
++            }
++        }
++        let (stream, _) = connect_target(pid)?;
++        let reply = exchange(stream, method, &params, CTL_READ_TIMEOUT)?;
++        let _ = writeln!(std::io::stdout(), "{reply}");
++        let ok = serde_json::from_str::<Value>(&reply)
++            .ok()
++            .and_then(|v| v.get("ok").and_then(Value::as_bool))
++            .unwrap_or(false);
++        Ok(ok)
++    }
++}
++
++/// Entry point for `modeling ctl ...`.
++pub fn main(args: &[String]) -> ExitCode {
++    #[cfg(unix)]
++    match unix_impl::run(args) {
++        Ok(true) => ExitCode::SUCCESS,
++        Ok(false) => ExitCode::FAILURE,
++        Err(e) => {
++            let _ = writeln!(std::io::stderr(), "modeling ctl: {e}");
++            ExitCode::FAILURE
++        }
++    }
++    #[cfg(not(unix))]
++    {
++        let _ = args;
++        let _ = writeln!(std::io::stderr(), "modeling ctl: Unix domain sockets are not supported on this platform");
++        ExitCode::FAILURE
++    }
++}
+diff --git a/apps/solidcraft/src/main.rs b/apps/solidcraft/src/main.rs
+index 63b2455f..3ff6afab 100644
+--- a/apps/solidcraft/src/main.rs
++++ b/apps/solidcraft/src/main.rs
+@@ -26,6 +26,7 @@ mod cli_console;
+ mod clipboard_tests;
+ mod come_forward;
+ mod control_server;
++mod ctl;
+ #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ mod desktop_chooser;
+ #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+@@ -149,6 +150,8 @@ struct App {
+     native_menu: Option<native_menu::NativeMenu>,
+     #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     nav_bridge: nav_bridge::NavBridge,
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    unix_control: Option<control_server::UnixControl>,
+     /// The main window's pointer events with their source, for the app's raw input stream.
+     pointers: winit_pointers::WinitPointers,
+     /// Where the next file dialog opens: it follows the open design (#7756).
+@@ -596,6 +599,10 @@ impl eframe::App for App {
+     }
+     /// The app is closing: work still running beside the window ends first, then the session.
+     fn on_exit(&mut self) {
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        if let Some(mut ctl) = self.unix_control.take() {
++            ctl.shut_down();
++        }
+         // The quit is under way: a crash from here on (a driver tearing down) starts nothing again.
+         #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         watchdog::leaving();
+@@ -1881,7 +1888,13 @@ fn main() -> eframe::Result {
+     // program with `--cli` (packaging/*/package.*). The CLI never enters the watchdog: it has no
+     // window to lose and no design to restore. On Windows it loads none of the window's libraries
+     // (they are delay-loaded, build.rs), so it also runs on Server Core.
+-    if solidcraft_cli::invoked_as_cli() {
++    if std::env::args().nth(1).as_deref() == Some("ctl") {
++        let rest: Vec<String> = std::env::args().skip(2).collect();
++        cli_exit(ctl::main(&rest));
++    }
++    if solidcraft_cli::invoked_as_cli()
++        || std::env::args().nth(1).as_deref().is_some_and(|a| solidcraft_cli::SUBCOMMANDS.contains(&a))
++    {
+         #[cfg(target_os = "windows")]
+         cli_console::attach_to_the_launchers_console();
+         cli_exit(solidcraft_cli::run());
+@@ -1937,6 +1950,9 @@ fn main() -> eframe::Result {
+         adopt_legacy_settings();
+     }
+     let mut safe_mode = startup::env_on(std::env::var(startup::SAFE_MODE_ENV).ok().as_deref());
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    let control_port: Option<u16> = None;
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     let mut control_port: Option<u16> = solidcraft_engine::geom::env::var("CONTROL_PORT").and_then(|p| p.parse().ok());
+     let mut files = Vec::new();
+     let mut sample = false;
+@@ -1963,7 +1979,19 @@ fn main() -> eframe::Result {
+         match a.as_str() {
+             // A `file:` URL names a local file; one that doesn't (another host, a bad escape) is dropped.
+             s if s.starts_with("file://") => files.extend(startup::file_url_path(s).map(|p| p.to_string_lossy().into_owned())),
+-            "--control" => control_port = args.next().and_then(|p| p.parse().ok()),
++            "--control" | "--control-token" | "--control-token-file" => {
++                #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++                {
++                    eprintln!("modeling: {a} is disabled in h5box; use `modeling ctl` over the per-PID Unix socket instead");
++                    std::process::exit(2);
++                }
++                #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++                if a == "--control" {
++                    control_port = args.next().and_then(|p| p.parse().ok());
++                } else {
++                    let _ = args.next();
++                }
++            }
+             "--sample" => sample = true,
+             "--new-instance" => new_instance = true,
+             "--read-only" => {
+@@ -2009,9 +2037,15 @@ fn main() -> eframe::Result {
+                 return Ok(());
+             }
+             "--help" | "-h" => {
+-                println!(
+-                    "usage: solidcraft [--control PORT] [--sample] [--theme-file THEME.json] [--crash-log] [--safe-mode] [--new-instance] [--read-only] [--max-file-size SIZE] [--view model|sketch|sheet|render|animation] [--open-url solidcraft://workshop/...] [design.sc | part.step]"
+-                );
++                if cfg!(all(target_arch = "wasm32", target_os = "linux")) {
++                    println!(
++                        "usage: modeling [--sample] [--theme-file THEME.json] [--safe-mode] [--read-only] [--max-file-size SIZE] [--view model|sketch|sheet|render|animation] [design.sc | part.step]\n\nSubcommands: ctl, run, eval, inspect, check, script, textconv, export-snapshot, snapshot, exec, commands, licences, help\nRun `modeling ctl --help` to control a running window, or `modeling help` for CLI subcommands."
++                    );
++                } else {
++                    println!(
++                        "usage: solidcraft [--control PORT] [--sample] [--theme-file THEME.json] [--crash-log] [--safe-mode] [--new-instance] [--read-only] [--max-file-size SIZE] [--view model|sketch|sheet|render|animation] [--open-url solidcraft://workshop/...] [design.sc | part.step]"
++                    );
++                }
+                 return Ok(());
+             }
+             _ => files.push(a),
+@@ -2512,18 +2546,32 @@ fn main() -> eframe::Result {
+         // `--control`/the environment name a port for this run; otherwise the preference (off
+         // by default) opens its port, and turning it off or on later takes effect at once
+         // (docs/control-protocol.md).
+-        let ctx = cc.egui_ctx.clone();
+-        let control_wake = wake.clone();
+-        solidcraft_ui_egui::control_switch::launch(
+-            &mut app,
+-            Box::new(move |listen| control_server::start(listen, ctx.clone(), control_wake.clone())),
+-            control_port,
+-        );
+-        // The agent chat's MCP bridge reaches the app through an endpoint of its own, started
+-        // on a free port the first time the chat connects (docs/agent-chat.md).
+-        let ctx = cc.egui_ctx.clone();
+-        let wake = wake.clone();
+-        app.agent_chat.control_starter = Some(Box::new(move |tx| control_server::listen_agent(tx, ctx.clone(), &wake)));
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        let unix_control = {
++            let ctx = cc.egui_ctx.clone();
++            let control_wake = wake.clone();
++            if let Some((rx, handle)) = control_server::start_unix(ctx, control_wake) {
++                app.control_rx = Some(rx);
++                Some(handle)
++            } else {
++                None
++            }
++        };
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++        {
++            let ctx = cc.egui_ctx.clone();
++            let control_wake = wake.clone();
++            solidcraft_ui_egui::control_switch::launch(
++                &mut app,
++                Box::new(move |listen| control_server::start(listen, ctx.clone(), control_wake.clone())),
++                control_port,
++            );
++            // The agent chat's MCP bridge reaches the app through an endpoint of its own, started
++            // on a free port the first time the chat connects (docs/agent-chat.md).
++            let ctx = cc.egui_ctx.clone();
++            let wake = wake.clone();
++            app.agent_chat.control_starter = Some(Box::new(move |tx| control_server::listen_agent(tx, ctx.clone(), &wake)));
++        }
+         // Later launches with a file hand it to this window instead of opening another app. Not
+         // when driven over the control channel or by `--new-instance`.
+         #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+@@ -2722,6 +2770,8 @@ fn main() -> eframe::Result {
+             native_menu: None,
+             #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+             nav_bridge,
++            #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++            unix_control,
+             pointers: winit_pointers::WinitPointers::default(),
+             dialog_folder,
+             ctx: cc.egui_ctx.clone(),
+diff --git a/crates/ui-egui/src/control.rs b/crates/ui-egui/src/control.rs
+index 4f20a7b1..ac4f5e74 100644
+--- a/crates/ui-egui/src/control.rs
++++ b/crates/ui-egui/src/control.rs
+@@ -1144,7 +1144,7 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, in
+         // What the MCP server bridged to this app shapes its output with (Preferences › AI).
+         "mcp.options" => ok(json!({"compact": app.preferences.mcp_compact})),
+         "ui.messages" => ok(crate::messages::control(app, p)),
+-        "ui.inspect" => ui_inspect(app),
++        "ui.inspect" => ui_inspect(app, ctx, p),
+         "ui.file" => with(p, |q| ui_file(app, q)),
+         "ui.documents" => {
+             if p.get("ask").and_then(Value::as_bool) == Some(false) && p.get("action").and_then(Value::as_str) == Some("close") {
+@@ -1251,6 +1251,7 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, in
+         }),
+         "ui.render" => with(p, |q| ui_render(app, q)),
+         "app.quit" => with(p, |q| app_quit(app, ctx, q)),
++        other if solidcraft_engine::find_command(other).is_some() => wrap(execute(app, other, p.clone())),
+         other => err(format!("unknown method `{other}`")),
+     }
+ }
+@@ -1515,8 +1516,8 @@ fn ui_agent_cursor(app: &mut SolveApp, p: &Value) -> Outcome {
+ }
+ 
+ /// `ui.inspect`: UI state, viewport rect, camera, tool and dialog.
+-fn ui_inspect(app: &SolveApp) -> Outcome {
+-    ok(json!({
++fn ui_inspect(app: &SolveApp, ctx: &egui::Context, p: &Value) -> Outcome {
++    let mut out = json!({
+         "forms_prototype": crate::forms_prototype::inspect(app),
+         "render": crate::render_workspace::inspect_state(app),
+         "sheet_page": crate::drawing_sheet_page::inspect(app),
+@@ -1552,7 +1553,67 @@ fn ui_inspect(app: &SolveApp) -> Outcome {
+         "documents": app.docs.count(),
+         "quit_requested": app.quit_requested,
+         "quitting": app.docs.quitting.is_some(),
+-    }))
++    });
++    if let Some(query) = p.get("query").and_then(Value::as_str) {
++        let limit = p.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
++        let after_seq = p.get("after_seq").and_then(Value::as_u64);
++        let mut live_vps: Vec<egui::ViewportId> =
++            ctx.input(|i| i.raw.viewports.keys().copied().collect());
++        if live_vps.is_empty() {
++            live_vps.push(egui::ViewportId::ROOT);
++        }
++        let by_vp: Vec<(egui::ViewportId, u64, Vec<String>)> =
++            ctx.data(|d| d.get_temp(egui::Id::new("h5box_painted_texts"))).unwrap_or_default();
++        let data_seq = live_vps
++            .iter()
++            .map(|vid| by_vp.iter().find(|(v, _, _)| v == vid).map(|(_, s, _)| *s).unwrap_or(0))
++            .min()
++            .unwrap_or(0);
++        let need_fresh = after_seq.map_or(true, |a| data_seq <= a);
++        let pending_seq = if need_fresh {
++            let next = ctx.data_mut(|d| {
++                let cur = d.get_temp::<u64>(egui::Id::new("h5box_collect_texts_seq")).unwrap_or(0);
++                let floor = if after_seq.is_none() {
++                    cur.saturating_add(1).max(1)
++                } else {
++                    data_seq.max(after_seq.unwrap_or(0)).saturating_add(1).max(1)
++                };
++                let target = if cur >= floor { cur } else { floor };
++                d.insert_temp(egui::Id::new("h5box_collect_texts_seq"), target);
++                target
++            });
++            for &vid in &live_vps {
++                let vp_seq = by_vp.iter().find(|(v, _, _)| *v == vid).map(|(_, s, _)| *s).unwrap_or(0);
++                if vp_seq < next {
++                    ctx.request_repaint_of(vid);
++                }
++            }
++            next
++        } else {
++            data_seq
++        };
++        let mut matches = Vec::new();
++        for (vid, _, texts) in by_vp {
++            if !live_vps.contains(&vid) {
++                continue;
++            }
++            for t in texts {
++                if t.contains(query) && !matches.contains(&t) {
++                    matches.push(t);
++                }
++            }
++        }
++        let count = matches.len();
++        matches.truncate(limit);
++        if let Some(obj) = out.as_object_mut() {
++            obj.insert("query".into(), json!(query));
++            obj.insert("seq".into(), json!(data_seq));
++            obj.insert("pending_seq".into(), json!(pending_seq));
++            obj.insert("count".into(), json!(count));
++            obj.insert("matches".into(), json!(matches));
++        }
++    }
++    ok(out)
+ }
+ 
+ /// `ui.file {path, insert?, units?}`: open or insert a file through the file loader.
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 13f52702..630cc0fe 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -1261,7 +1261,7 @@ pub struct SolveApp {
+     pub(crate) synthetic_press: bool,
+     /// The synthetic buttons held, one bit per `egui::PointerButton`.
+     synthetic_buttons: u8,
+-    control_rx: Option<Receiver<ControlRequest>>,
++    pub control_rx: Option<Receiver<ControlRequest>>,
+     /// The app's control channel turned on and off from the settings ([`control_switch`]).
+     pub control_switch: control_switch::ControlSwitch,
+     /// Control requests that change the design, held while a file loads or an agent's design
+diff --git a/crates/window-gpu/src/runner.rs b/crates/window-gpu/src/runner.rs
+index 30deef91..9a2abbb1 100644
+--- a/crates/window-gpu/src/runner.rs
++++ b/crates/window-gpu/src/runner.rs
+@@ -526,6 +526,41 @@ impl Shared {
+                     Some(event_loop) => state.handle_platform_output_with_event_loop(&window, event_loop, platform_output),
+                     None => state.handle_platform_output(&window, platform_output),
+                 }
++                let collect_seq = self.ctx.data(|d| d.get_temp::<u64>(egui::Id::new("h5box_collect_texts_seq")).unwrap_or(0));
++                if collect_seq != 0 {
++                    let done_key = egui::Id::new(("h5box_collect_texts_done", id));
++                    let done_seq = self.ctx.data(|d| d.get_temp::<u64>(done_key).unwrap_or(0));
++                    if done_seq != collect_seq {
++                        fn collect_shape_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
++                            match shape {
++                                egui::epaint::Shape::Text(t) => {
++                                    let s = t.galley.text().trim();
++                                    if !s.is_empty() {
++                                        out.push(s.to_owned());
++                                    }
++                                }
++                                egui::epaint::Shape::Vec(v) => {
++                                    for inner in v {
++                                        collect_shape_texts(inner, out);
++                                    }
++                                }
++                                _ => {}
++                            }
++                        }
++                        let mut painted = Vec::new();
++                        for clipped_shape in &shapes {
++                            collect_shape_texts(&clipped_shape.shape, &mut painted);
++                        }
++                        self.ctx.data_mut(|d| {
++                            let mut by_vp: Vec<(ViewportId, u64, Vec<String>)> =
++                                d.get_temp(egui::Id::new("h5box_painted_texts")).unwrap_or_default();
++                            by_vp.retain(|(vid, _, _)| *vid != id);
++                            by_vp.push((id, collect_seq, painted));
++                            d.insert_temp(egui::Id::new("h5box_painted_texts"), by_vp);
++                            d.insert_temp(done_key, collect_seq);
++                        });
++                    }
++                }
+                 let clipped = self.ctx.tessellate(shapes, pixels_per_point);
+                 let mut screenshots = Vec::new();
+                 viewport.actions.retain(|action| match action {
+@@ -579,11 +614,22 @@ impl Shared {
+         }
+         // A pass only lists the viewports it showed; the main window always stays.
+         let gone: Vec<ViewportId> = self.viewports.keys().copied().filter(|id| *id != ViewportId::ROOT && !shown.contains(id)).collect();
+-        for id in gone {
++        for &id in &gone {
+             if let Some(window) = self.viewports.remove(&id).and_then(|v| v.window) {
+                 self.by_window.remove(&window.id());
+             }
+         }
++        if !gone.is_empty() {
++            self.ctx.data_mut(|d| {
++                for &id in &gone {
++                    d.remove::<u64>(egui::Id::new(("h5box_collect_texts_done", id)));
++                }
++                if let Some(mut by_vp) = d.get_temp::<Vec<(ViewportId, u64, Vec<String>)>>(egui::Id::new("h5box_painted_texts")) {
++                    by_vp.retain(|(vid, _, _)| !gone.contains(vid));
++                    d.insert_temp(egui::Id::new("h5box_painted_texts"), by_vp);
++                }
++            });
++        }
+         let alive: ViewportIdSet = self.viewports.keys().copied().collect();
+         self.painter.gc_viewports(&alive);
+     }
