@@ -13,4 +13,4 @@ gles = ["wgpu/gles"]
 
 [dependencies]
 pollster = "0.4"
-wgpu = { version = "30.0.2", default-features = false, features = ["custom", "std", "wgsl"] }
+wgpu = { version = "30", default-features = false, features = ["custom", "std", "wgsl"] }

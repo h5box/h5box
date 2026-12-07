@@ -39,7 +39,7 @@ flowchart TB
 ## 项目约束
 - 构建脚本只修改工作目录里的 crate 副本。保留 registry 源包和许可。
 - ArtCraft 工作区和附加资源用 git archive 展开。Git 与 registry 依赖一同 vendor，修改后清空校验表的 files。
-- `build-craft.sh` 的扩展参数（`CRAFT_FONTCONFIG`、`CRAFT_PREFETCH_PATCHES`等）须保持 WordCraft 行为不变。
+- `build-craft.sh` 加开关（`CRAFT_WEBGPU`、`CRAFT_REMOVE_FILES` 等）后，已有程序各跑 prepare 逐文件比对不变。
 - wgpu 与 egui 的构建共用 `static-dl.sh` 的 `static_dl`、`static_dl_link`。新参数须保持原脚本的默认产物一致。
 - 只走 WebGPU 的程序不得链进 wgpu-core、wgpu-hal、naga（`build-wgpu-rs.sh`、`build-egui.sh` 查 crate 清单）。
 

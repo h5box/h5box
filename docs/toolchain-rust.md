@@ -553,6 +553,9 @@ node tools/prepare-wasm.mjs out/gridcraft/gridcraft.wasm out/gridcraft/prepared/
 2. **可选 `craft-i18n.rev` 与 `CRAFT_I18N_PATCHES`**：源码里没有 `craft-i18n.rev` 时不拉外部翻译仓库，并 `unset CRAFT_I18N_DIR CRAFT_I18N_REQUIRED`，来源清单也省略这一行；有外部翻译时可在展开后对其打 `CRAFT_I18N_PATCHES`。
 3. **`CRAFT_FONTCONFIG`（默认 1）**：为 0 时跳过 `build-font-libs.sh`，`static_dl` / `static_dl_link` 只保留 EGL、GLESv2、Wayland 与 xkbcommon（不链 fontconfig/FreeType/Expat），并按 `libEGL.a` 是否存在及是否残留 `libfontconfig.a` 判定静态前缀是否重建。
 4. **`CRAFT_STAGE_FILES`**：在工作区补丁后把仓库里的自绘窗口图标 PNG（`wordcraft-256.png`、`gridcraft-256.png`）覆盖到上游嵌入路径（256 px 与 128 px），确保产物不含上游图标字节；发版时 `tools/release/check.sh` 用同目录的 `check-upstream-icons.py` 对两个 wasm 核对。两张 PNG 由同名 SVG 渲染：`cargo install resvg --version 0.45.1 --locked` 后 `resvg -w 256 -h 256 tools/toolchain/desktop/<名>.svg tools/toolchain/desktop/<名>-256.png`，同一版本重渲逐字节相同。
+5. **`CRAFT_WEBGPU`（默认 0）**：为 1 时程序走 WebGPU、拿不到适配器退 WebGL 2：把 `h5box-wgpu/` 放进构建目录（取依赖前补丁把它接进工作区），`wgpu`、`wgpu-core`、`wgpu-hal`、`wgpu-types` 进平台条件改写的列表，链 `libwebgpu.a`（没有就提示先跑 `build-webgpu.sh`，私有根里缺它时重铺）。`h5box-wgpu` 对 wgpu 只写 `30`，具体版本跟各程序自己的锁文件。
+6. **`CRAFT_STAGE_FILES` 可以是目录**（整个目录覆盖过去，三维建模用它换掉全部界面图标），**`CRAFT_REMOVE_FILES`** 在暂存之后删掉工作区里的文件或目录（上游的品牌素材、商标图标）。
+7. **`rustix-1.1-wali-syscall.patch` 认 vendor 里所有 `rustix-1.1.*`**（PhotoCraft 锁的是 1.1.5）。只有某个程序用到的 crate （如 PhotoCraft 的 `sysinfo`）由它的配方 `CRAFT_CFG_CRATES+=(…)` 加，不进共用列表。
 
 补丁清单（标“不分平台”的对所有平台生效，其余只对 `all(target_arch = "wasm32", target_os = "linux")` 生效；除接入 `craft-dialogs` 的取依赖前补丁外不动锁文件）：
 
@@ -794,7 +797,7 @@ node tools/toolchain/desktop.mjs demo/apps
 
 移植新的 ArtCraft 应用时，先在配方的 `CRAFT_VENDOR_PATCHES` 里按依赖复用共用 vendor 补丁：`craft-dialogs-no-zenity-probe.patch`、`craft-dialogs-wali-portal.patch`、`rfd-0.17-no-zenity.patch`、`rfd-0.17-wali-portal.patch`、`zbus-5.19-no-spawn.patch`、`craft-theme-default-name.patch`、`craft-ui-shell-no-wgpu-x11.patch`、`craft-print-no-spool.patch`、`craft-ui-contract-no-fc-match.patch`、`craft-ui-contract-dialog-focus.patch`（`craft-libs` 不同分支提交不构成线性先后——例如 PdfCraft 钉的 `9888a585` 虽晚于 DeckCraft 的 `82ae5969`，但不是它的后代，仍未包含该修复；是否需要应核对 `craft-ui-contract/src/runtime/overlay.rs` 的 `end_stack_dialog` 或直接以 `patch --dry-run --fuzz=0` 验证，不能按提交时间判断）、`craft-window-no-gsettings.patch`（单份同时覆盖 `gsettings_button_layout` 与 `gsettings_wm_preference`）。
 
-其余基础 vendor 补丁由 `build-craft.sh`、`patch-craft-platform.sh` 与 `patch-rustix.sh --vendor` 自动应用；注意 `build-craft.sh` 对 `rustix-1.1-wali-syscall.patch` 当前按精确目录名只认 `rustix-1.1.6`（`cap-primitives-4.0.3`、`dirs-sys-0.5.0`、`ring-0.17.14` 同理），遇到别的 `rustix 1.1.x`（如 PhotoCraft 的 `rustix-1.1.5`）会被静默跳过，正式移植时需一并调整脚本匹配逻辑。
+其余基础 vendor 补丁由 `build-craft.sh`、`patch-craft-platform.sh` 与 `patch-rustix.sh --vendor` 自动应用；`rustix-1.1-wali-syscall.patch` 打在所有 `rustix-1.1.*` 上；`cap-primitives-4.0.3`、`dirs-sys-0.5.0`、`ring-0.17.14` 仍按精确目录名，别的版本会被静默跳过，新程序锁了别的版本时要核对。
 
 旧名与现名对照（历史构建记录和提交中保留当时的旧名）：
 

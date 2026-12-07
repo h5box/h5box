@@ -22,6 +22,7 @@ CRAFT_CARGO_ARGS=()
 CRAFT_PREFETCH_PATCHES=()
 CRAFT_I18N_PATCHES=()
 CRAFT_STAGE_FILES=()
+CRAFT_REMOVE_FILES=()
 CRAFT_WORKSPACE_PATCHES=()
 CRAFT_VENDOR_PATCHES=()
 CRAFT_CFG_CRATES=('craft-*' eframe egui egui-winit egui_extras egui_glow egui-wgpu
@@ -33,11 +34,15 @@ CRAFT_CFG_CRATES=('craft-*' eframe egui egui-winit egui_extras egui_glow egui-wg
 CRAFT_SKIP_BROWSER_CFG=()
 CRAFT_FONT_FILES=()
 CRAFT_FONTCONFIG=1
+CRAFT_WEBGPU=0
 CRAFT_I18N_REPO=https://github.com/storytold/craft-i18n
 CRAFT_FONTS_REPO=https://github.com/storytold/craft-fonts
 CRAFT_LOCALES=(zh-hans)
 . "$config"
 : "${CRAFT_REPO:?set CRAFT_REPO in $config}" "${CRAFT_REV:?set CRAFT_REV in $config}"
+if [[ $CRAFT_WEBGPU == 1 ]]; then
+  CRAFT_CFG_CRATES+=(wgpu wgpu-core wgpu-hal wgpu-types)
+fi
 [[ ${#CRAFT_PACKAGES[@]} -gt 0 && ${#CRAFT_BINS[@]} -gt 0 ]] ||
   { echo "$config must select at least one package and binary" >&2; exit 1; }
 
@@ -118,6 +123,10 @@ prepare_sources() {
       craft_stage_fonts
     fi
   fi
+  if [[ $CRAFT_WEBGPU == 1 ]]; then
+    rm -rf "$build_dir/h5box-wgpu"
+    cp -a "$here/h5box-wgpu" "$build_dir/h5box-wgpu"
+  fi
   for path in "${CRAFT_PREFETCH_PATCHES[@]}"; do apply_craft_patch "$work" "$path"; done
 
   # Cargo normalizes both registry and Git manifests, including inherited workspace fields.
@@ -166,11 +175,15 @@ prepare_sources() {
   for entry in cap-primitives-4.0.3=cap-primitives-wali-openat2.patch \
                craft-proof-0.1.0=craft-proof-no-language-data.patch \
                dirs-sys-0.5.0=dirs-sys-0.5-no-option-ext.patch \
-               ring-0.17.14=ring-wali.patch \
-               rustix-1.1.6=rustix-1.1-wali-syscall.patch; do
+               ring-0.17.14=ring-wali.patch; do
     crate="$vendor/${entry%%=*}"
     [[ -d "$crate" ]] || continue
     patch --batch --forward --fuzz=0 --no-backup-if-mismatch -p1 -d "$crate" <"$here/patches/${entry#*=}"
+    "$here/patch-craft-platform.sh" --clear-checksum "$crate"
+  done
+  for crate in "$vendor"/rustix-1.1.*; do
+    [[ -d "$crate" ]] || continue
+    patch --batch --forward --fuzz=0 --no-backup-if-mismatch -p1 -d "$crate" <"$here/patches/rustix-1.1-wali-syscall.patch"
     "$here/patch-craft-platform.sh" --clear-checksum "$crate"
   done
   for crate in "$vendor"/libc-0.2.*; do
@@ -180,8 +193,18 @@ prepare_sources() {
   done
   for path in "${CRAFT_WORKSPACE_PATCHES[@]}"; do apply_craft_patch "$work" "$path"; done
   for entry in "${CRAFT_STAGE_FILES[@]}"; do
-    cp "$(dirname "$config")/${entry%%=*}" "$work/${entry#*=}"
+    local from="$(dirname "$config")/${entry%%=*}" to="$work/${entry#*=}"
+    if [[ -d "$from" ]]; then
+      mkdir -p "$to"
+      cp -a "$from/." "$to/"
+    else
+      cp "$from" "$to"
+    fi
     printf 'staged %s -> %s\n' "${entry%%=*}" "${entry#*=}"
+  done
+  for path in "${CRAFT_REMOVE_FILES[@]}"; do
+    rm -rf "${work:?}/$path"
+    printf 'removed %s\n' "$path"
   done
   for entry in "${CRAFT_VENDOR_PATCHES[@]}"; do
     crate="$vendor/${entry%%=*}"
@@ -225,15 +248,19 @@ for bin in "${CRAFT_BINS[@]}"; do bins+=(--bin "$bin"); done
 
 [[ -f "$wayland_src/wayland-root/usr/lib/libEGL.a" && -f "$wayland_src/wayland-root/usr/lib/libxkbcommon.a" ]] ||
   { echo "run build-wayland.sh and build-gles.sh with WAYLAND_SRC=$wayland_src first" >&2; exit 1; }
+if [[ $CRAFT_WEBGPU == 1 && ! -f "$wayland_src/wayland-root/usr/lib/libwebgpu.a" ]]; then
+  echo "run build-webgpu.sh with WAYLAND_SRC=$wayland_src first" >&2
+  exit 1
+fi
 command -v "$HOST_CC" >/dev/null && command -v "$HOST_CXX" >/dev/null ||
   { echo "install host gcc and g++ in the build container or set HOST_CC and HOST_CXX" >&2; exit 1; }
 if [[ $CRAFT_FONTCONFIG == 1 ]]; then
-  if [[ ! -f "$root/usr/lib/libfontconfig.a" ]]; then
+  if [[ ! -f "$root/usr/lib/libfontconfig.a" || ( $CRAFT_WEBGPU == 1 && ! -f "$root/usr/lib/libwebgpu.a" ) ]]; then
     rm -rf "$root" "$build_dir/font-libs"
     cp -a "$wayland_src/wayland-root" "$root"
     JOBS="$jobs" "$here/../build-font-libs.sh" "$wayland_src" "$build_dir/font-libs" "$root" "$out/font-libs.log"
   fi
-elif [[ ! -f "$root/usr/lib/libEGL.a" || -f "$root/usr/lib/libfontconfig.a" ]]; then
+elif [[ ! -f "$root/usr/lib/libEGL.a" || -f "$root/usr/lib/libfontconfig.a" || ( $CRAFT_WEBGPU == 1 && ! -f "$root/usr/lib/libwebgpu.a" ) ]]; then
   rm -rf "$root" "$build_dir/font-libs"
   cp -a "$wayland_src/wayland-root" "$root"
 fi
@@ -242,12 +269,16 @@ if [[ ! -f "$root/usr/lib/libdbus-1.a" ]]; then
   JOBS="$jobs" "$here/../build-dbus.sh" "$wayland_src" "$build_dir/dbus" "$root" "$out/dbus.log"
 fi
 . "$here/static-dl.sh"
+webgpu_libs=()
+if [[ $CRAFT_WEBGPU == 1 ]]; then
+  webgpu_libs=(-lwebgpu)
+fi
 if [[ $CRAFT_FONTCONFIG == 1 ]]; then
   static_dl "$build_dir" egl wayland_client wayland_egl xkbcommon fontconfig dbus
-  static_dl_link "$build_dir" -lEGL -lGLESv2 -lwayland-client -lwayland-egl -lxkbcommon -lfontconfig -lfreetype -lexpat -ldbus-1
+  static_dl_link "$build_dir" "${webgpu_libs[@]}" -lEGL -lGLESv2 -lwayland-client -lwayland-egl -lxkbcommon -lfontconfig -lfreetype -lexpat -ldbus-1
 else
   static_dl "$build_dir" egl wayland_client wayland_egl xkbcommon dbus
-  static_dl_link "$build_dir" -lEGL -lGLESv2 -lwayland-client -lwayland-egl -lxkbcommon -ldbus-1
+  static_dl_link "$build_dir" "${webgpu_libs[@]}" -lEGL -lGLESv2 -lwayland-client -lwayland-egl -lxkbcommon -ldbus-1
 fi
 
 (
