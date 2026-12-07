@@ -155,17 +155,20 @@ describe('/dev/dsp', () => {
       const rows = [...r.stdout.matchAll(/^t (\d+) odelay (\d+) played (\d+)$/gm)].map((m) => m.slice(1).map(Number));
       assert.equal(rows.length, 5);
       // 200 ms written (38400 bytes, of which the buffer took 36864 at once) plus 20 ms after the ring (3840): it goes
-      // down as the stream plays (about 9600 bytes each 50 ms on an idle machine), what has played goes up.
-      assert.ok(rows[0][1] <= 38400 + 3840 && rows[0][1] > 20000, r.stdout);
+      // down as the stream plays (about 9600 bytes each 50 ms on an idle machine), what has played goes up. Once the
+      // ring is empty only the 20 ms after it is left while the stream runs (0 once it stops), and nothing more plays:
+      // on a loaded machine that can be the case from 150 ms on.
+      const tail = 0.02 * 48000 * 4;
+      assert.ok(rows[0][1] <= 38400 + tail && rows[0][1] > 20000, r.stdout);
       for (let i = 1; i < 5; i++) {
-        assert.ok(rows[i][1] === 0 || rows[i][1] < rows[i - 1][1], r.stdout);
-        assert.ok(rows[i][2] > rows[i - 1][2] || rows[i][1] === 0, r.stdout);
+        assert.ok(rows[i][1] <= tail || rows[i][1] < rows[i - 1][1], r.stdout);
+        assert.ok(rows[i][2] > rows[i - 1][2] || rows[i][1] <= tail, r.stdout);
       }
       const s = await exec(['sync', '48000']);
       assert.equal(s.code, 0, s.stderr);
       const m = /^sync (\d+) ms odelay (\d+)\n$/.exec(s.stdout);
       // 300 ms written, the buffer (192 ms) played out at its rate.
-      assert.ok(m && Number(m[1]) >= 150 && Number(m[1]) < 5000 && Number(m[2]) <= 3840, s.stdout);
+      assert.ok(m && Number(m[1]) >= 150 && Number(m[1]) < 5000 && Number(m[2]) <= tail, s.stdout);
     } finally {
       sink.close();
       kernel.stop();
