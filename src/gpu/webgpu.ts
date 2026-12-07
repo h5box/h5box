@@ -47,6 +47,7 @@ const TEXTURE_RENDER_ATTACHMENT = 0x10;
 const BUFFER_MAP_READ = 1;
 const BUFFER_COPY_DST = 8;
 const MAP_READ = 1;
+const EMPTY_I32 = new Int32Array(0);
 
 const value = (e: string, v: string): number => ENUMS[e].indexOf(v);
 const camel = (s: string): string => s.replace(/_(\w)/g, (_, c: string) => c.toUpperCase());
@@ -524,7 +525,7 @@ export class WebGpuSession {
     if (this.deviceIds.get(o as GPUDevice) === id) this.deviceIds.set(o as GPUDevice, 0);
   }
 
-  /** The library says which process it is: its event ring, its version. Answers [same version, the worker's]. */
+  /** The library says which process it is: its event ring, its version. Answers [same version, the worker's, wgslLanguageFeatures bitmask (on match)]. */
   private instance(r: RingReader, c: Command): void {
     const [id, version, base] = [r.i32[c.at] >>> 0, r.i32[c.at + 1], r.i32[c.at + 2] >>> 0];
     if (version !== WEBGPU_VERSION) {
@@ -538,7 +539,16 @@ export class WebGpuSession {
     }
     // The instance is the library's: here only a name, what its methods are called on.
     this.objects.set(id, { instance: id });
-    r.answer([1, WEBGPU_VERSION]);
+    // Word 2 carries a bitmask of the browser's WGSL language features (enum values 1..31).
+    let wgslMask = 0;
+    const wgsl = this.host.gpu?.wgslLanguageFeatures;
+    if (wgsl) {
+      for (const f of wgsl) {
+        const idx = value('WGSL_language_feature_name', f);
+        if (idx > 0 && idx < 32) wgslMask |= 1 << idx;
+      }
+    }
+    r.answer([1, WEBGPU_VERSION, wgslMask >>> 0]);
   }
 
   /** The commands laid out by hand (OWN_ENCODING). */
@@ -597,7 +607,7 @@ export class WebGpuSession {
           } else pixels = this.mem.bytes(s.u32(), s.u32());
           if (!pixels) throw new RingError('texture data not in the memory');
           queue.writeTexture(dst, pixels, layout, size);
-        }, !inline);
+        }, !inline, true);
       }
       case GET_CURRENT_TEXTURE: {
         // [surface, the texture's id]
@@ -629,7 +639,7 @@ export class WebGpuSession {
    * as bytes and as words; what WebGPU throws goes to the device of `on` as `what`'s error. Answers the command if its
    * data came by pointer (or, `answers`, anyway): the process waits until it is read.
    */
-  private withData(r: RingReader, c: Command, head: number, on: unknown, what: string, f: (bytes: Uint8Array, words: Int32Array) => void, answers = false): boolean {
+  private withData(r: RingReader, c: Command, head: number, on: unknown, what: string, f: (bytes: Uint8Array, words: Int32Array) => void, answers = false, aligned = false): boolean {
     const i = r.i32;
     const at = c.at + head;
     const how = head < c.words ? i[at] : DATA_NONE;
@@ -640,14 +650,20 @@ export class WebGpuSession {
       bytes = r.u8.subarray((at + 2) * 4, (at + 2) * 4 + n);
     } else if (how === DATA_POINTER) {
       answers = true;
-      bytes = this.mem.bytes(i[at + 1] >>> 0, i[at + 2] >>> 0);
-      if (!bytes || bytes.byteOffset % 4) {
+      const ptr = i[at + 1] >>> 0;
+      const len = i[at + 2] >>> 0;
+      bytes = this.mem.bytes(ptr, len);
+      if (!bytes) {
         r.answer();
-        throw new RingError(`data at ${i[at + 1] >>> 0} (${i[at + 2] >>> 0} bytes) is not in the memory`);
+        throw new RingError(`data at ${ptr} (${len} bytes) is not in the memory`);
+      }
+      if (aligned && bytes.byteOffset % 4) {
+        r.answer();
+        throw new RingError(`data at ${ptr} (${len} bytes) is not 4-byte aligned`);
       }
     } else if (how !== DATA_NONE) throw new RingError(`data of kind ${how}`);
     try {
-      f(bytes, new Int32Array(bytes.buffer, bytes.byteOffset, bytes.length >> 2));
+      f(bytes, aligned ? new Int32Array(bytes.buffer, bytes.byteOffset, bytes.length >> 2) : EMPTY_I32);
     } catch (err) {
       if (isRingError(err)) throw err;
       this.uncaptured(this.deviceOf(on), 'validation', `${what}: ${(err as Error)?.message ?? err}`);

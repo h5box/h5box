@@ -360,7 +360,7 @@ impl InstanceInterface for Context {
         for &f in list {
             features |= match f {
                 n::READONLY_AND_READWRITE_STORAGE_TEXTURES => wgpu::WgslLanguageFeatures::ReadOnlyAndReadWriteStorageTextures,
-                n::PACKED4X8_INTEGER_DOT_PRODUCT => wgpu::WgslLanguageFeatures::Packed4x8IntegerDotProduct,
+                n::PACKED_4X8_INTEGER_DOT_PRODUCT => wgpu::WgslLanguageFeatures::Packed4x8IntegerDotProduct,
                 n::UNRESTRICTED_POINTER_PARAMETERS => wgpu::WgslLanguageFeatures::UnrestrictedPointerParameters,
                 n::POINTER_COMPOSITE_ACCESS => wgpu::WgslLanguageFeatures::PointerCompositeAccess,
                 _ => wgpu::WgslLanguageFeatures::empty(),

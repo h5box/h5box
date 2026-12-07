@@ -742,7 +742,7 @@ pub type WGPUWGSLLanguageFeatureName = u32;
 pub mod wgsl_language_feature_name {
     pub const UNDEFINED: u32 = 0;
     pub const READONLY_AND_READWRITE_STORAGE_TEXTURES: u32 = 1;
-    pub const PACKED4X8_INTEGER_DOT_PRODUCT: u32 = 2;
+    pub const PACKED_4X8_INTEGER_DOT_PRODUCT: u32 = 2;
     pub const UNRESTRICTED_POINTER_PARAMETERS: u32 = 3;
     pub const POINTER_COMPOSITE_ACCESS: u32 = 4;
     pub const UNIFORM_BUFFER_STANDARD_LAYOUT: u32 = 5;

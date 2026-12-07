@@ -25,6 +25,8 @@ static uint32_t next_id;
 /* Connected: 1, or -1 with the reason; 0 before the first instance. */
 static int connected;
 static char why[160];
+/* Bitmask of WGPUWGSLLanguageFeatureName values supported by the browser (from the instance handshake). */
+static uint32_t wgsl_features_mask;
 
 uint32_t h5w_new_id(void) { return __atomic_add_fetch(&next_id, 1, __ATOMIC_RELAXED); }
 int h5w_connected(void) { return connected > 0; }
@@ -629,6 +631,7 @@ void h5w_send(int op, int nwords, const uint32_t *words, struct h5w_buf *b) {
 
 static void forked(void) {
   connected = 0;
+  wgsl_features_mask = 0;
   ev.h = NULL;
   futures = NULL;
   devices = NULL;
@@ -684,6 +687,7 @@ static void connect_once(uint32_t instance) {
     connected = -1;
     return;
   }
+  wgsl_features_mask = answer[2];
   connected = 1;
 }
 
@@ -721,16 +725,25 @@ WGPU_EXPORT WGPUBool wgpuHasInstanceFeature(WGPUInstanceFeatureName feature) { r
 
 WGPU_EXPORT void wgpuSupportedInstanceFeaturesFreeMembers(WGPUSupportedInstanceFeatures f) { free((void *)f.features); }
 
-/* The WGSL language features: the browser's are not asked for (none said). */
+/* The WGSL language features reported by the browser during the instance handshake. */
 WGPU_EXPORT void wgpuInstanceGetWGSLLanguageFeatures(WGPUInstance instance, WGPUSupportedWGSLLanguageFeatures *features) {
   (void)instance;
-  features->featureCount = 0;
-  features->features = NULL;
+  uint32_t mask = connected > 0 ? wgsl_features_mask : 0;
+  size_t n = 0;
+  for (uint32_t i = 1; i < 32; i++)
+    if ((mask >> i) & 1u) n++;
+  WGPUWGSLLanguageFeatureName *f = n ? malloc(n * sizeof *f) : NULL;
+  size_t k = 0;
+  for (uint32_t i = 1; f && i < 32; i++)
+    if ((mask >> i) & 1u) f[k++] = (WGPUWGSLLanguageFeatureName)i;
+  features->featureCount = f ? n : 0;
+  features->features = f;
 }
 
 WGPU_EXPORT WGPUBool wgpuInstanceHasWGSLLanguageFeature(WGPUInstance instance, WGPUWGSLLanguageFeatureName feature) {
-  (void)instance, (void)feature;
-  return 0;
+  (void)instance;
+  uint32_t idx = (uint32_t)feature;
+  return connected > 0 && idx > 0 && idx < 32 && ((wgsl_features_mask >> idx) & 1u);
 }
 
 WGPU_EXPORT void wgpuSupportedWGSLLanguageFeaturesFreeMembers(WGPUSupportedWGSLLanguageFeatures f) { free((void *)f.features); }
@@ -1024,10 +1037,11 @@ WGPU_EXPORT WGPUFuture wgpuBufferMapAsync(WGPUBuffer buffer, WGPUMapMode mode, s
                     : (uint64_t)offset + size > b->size ? "the range is not in the buffer"
                     : connected <= 0                    ? why
                                                         : NULL;
-  if (!bad && size > b->copy_size) {
-    uint8_t *c = realloc(b->copy, size);
+  if (!bad && (size > b->copy_size || (size == 0 && !b->copy))) {
+    size_t want = size ? size : 1;
+    uint8_t *c = realloc(b->copy, want);
     if (!c) bad = "out of memory for the buffer's copy";
-    else b->copy = c, b->copy_size = size;
+    else b->copy = c, b->copy_size = want;
   }
   if (bad) {
     pthread_mutex_lock(&lock);

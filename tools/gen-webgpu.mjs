@@ -39,6 +39,11 @@ const FEATURES = {
   texture_formats_tier_2: 'texture-formats-tier2',
 };
 
+/** WGSL language feature names where webgpu.yml differs from WebGPU's JS name. */
+const WGSL_FEATURES = {
+  packed4x8_integer_dot_product: 'packed_4x8_integer_dot_product',
+};
+
 /** WebGPU's JS value of entry `name` of enum `e` (null: none, the entry that means "not given"). */
 export function jsEnum(e, name) {
   if (name === null || (name === 'undefined' && e !== 'optional_bool')) return null;
@@ -46,7 +51,7 @@ export function jsEnum(e, name) {
   if (e === 'texture_format') return textureFormat(name);
   if (e === 'vertex_format') return name.replace(/__/g, '-').replace('_B_G_R_A', '-bgra');
   if (e === 'feature_name' && FEATURES[name]) return FEATURES[name];
-  if (e === 'WGSL_language_feature_name') return name;
+  if (e === 'WGSL_language_feature_name') return WGSL_FEATURES[name] ?? name;
   return name.toLowerCase().replace(/_/g, '-');
 }
 
@@ -130,7 +135,12 @@ export function fromJson(json, { commit, sha256 }, earlier = '') {
     '/** The enums: entry `value` is WebGPU\'s JS value of value `value` (null: none). */',
     'export const ENUMS: Record<string, readonly (string | boolean | null)[]> = {',
   ];
-  for (const e of y.enums) out.push(`  ${e.name}: [${e.entries.map((x) => q(jsEnum(e.name, x?.name ?? null))).join(', ')}],`);
+  for (const e of y.enums) {
+    if (e.name === 'WGSL_language_feature_name' && e.entries.length > 32) {
+      throw new Error(`WGSL_language_feature_name has ${e.entries.length} entries (max enum value ${e.entries.length - 1} > 31)`);
+    }
+    out.push(`  ${e.name}: [${e.entries.map((x) => q(jsEnum(e.name, x?.name ?? null))).join(', ')}],`);
+  }
   out.push('};', '');
   // Sizes in wasm32: the asserts in wgpu-gen.h check the header has the members this says.
   const structs = new Map(y.structs.map((s) => [s.name, s]));
@@ -272,6 +282,9 @@ function cWord(k, a) {
 export async function generateC() {
   const api = await import(`${API}?${Date.now()}`);
   const ops = await import(path.join(here, '../src/gpu/webgpu-ops.ts'));
+  if (api.ENUMS.WGSL_language_feature_name.length > 32) {
+    throw new Error(`WGSL_language_feature_name has ${api.ENUMS.WGSL_language_feature_name.length} entries (max enum value ${api.ENUMS.WGSL_language_feature_name.length - 1} > 31)`);
+  }
   const names = Object.keys(api.STRUCTS);
   const idx = (s) => names.indexOf(s);
   const out = [

@@ -102,7 +102,11 @@ function fakeGpu() {
       return device;
     },
   };
-  const gpu = { requestAdapter: async () => adapter, getPreferredCanvasFormat: () => 'bgra8unorm' } as unknown as GPU;
+  const gpu = {
+    requestAdapter: async () => adapter,
+    getPreferredCanvasFormat: () => 'bgra8unorm',
+    wgslLanguageFeatures: new Set(['readonly_and_readwrite_storage_textures', 'packed_4x8_integer_dot_product', 'subgroup_id']),
+  } as unknown as GPU;
   return { calls, gpu, device, queue, lost: (reason: string, message: string) => lost({ reason, message }) };
 }
 
@@ -187,6 +191,10 @@ describe('webgpu: webgpu.yml\'s enums as WebGPU\'s JS has them', () => {
     for (const f of ['r8unorm', 'rgba8unorm-srgb', 'bgra8unorm', 'rgb10a2unorm', 'rg11b10ufloat', 'rgb9e5ufloat', 'depth24plus-stencil8', 'depth32float-stencil8', 'stencil8', 'bc1-rgba-unorm-srgb', 'bc6h-rgb-ufloat', 'etc2-rgb8a1unorm', 'eac-rg11snorm', 'astc-10x10-unorm-srgb', 'r16unorm']) assert.ok(formats.includes(f), f);
     for (const f of ['unorm10-10-10-2', 'unorm8x4-bgra', 'float32x3']) assert.ok(ENUMS.vertex_format.includes(f), f);
     for (const f of ['depth32float-stencil8', 'rg11b10ufloat-renderable', 'bgra8unorm-storage', 'texture-compression-bc-sliced-3d', 'texture-formats-tier1', 'shader-f16']) assert.ok(ENUMS.feature_name.includes(f), f);
+    for (const f of ['readonly_and_readwrite_storage_textures', 'packed_4x8_integer_dot_product', 'unrestricted_pointer_parameters', 'pointer_composite_access', 'uniform_buffer_standard_layout', 'subgroup_id']) {
+      assert.ok(ENUMS.WGSL_language_feature_name.includes(f), f);
+    }
+    assert.ok(ENUMS.WGSL_language_feature_name.length <= 32, 'WGSL_language_feature_name enum values must fit in 0..31');
     assert.deepEqual([ENUMS.load_op[0], ENUMS.load_op[1], ENUMS.load_op[2]], [null, 'load', 'clear']);
     assert.deepEqual(ENUMS.optional_bool, [false, true, null]);
     assert.equal(ENUMS.texture_view_dimension[3], '2d-array');
@@ -194,12 +202,89 @@ describe('webgpu: webgpu.yml\'s enums as WebGPU\'s JS has them', () => {
 });
 
 describe('webgpu: commands carried out on WebGPU', () => {
-  it('the instance: the event ring and the versions; another version gets no WebGPU', () => {
-    const h = harness();
+  it('the instance: the event ring, versions, and WGSL language features bitmask (unknown names ignored, no GPU gives 0); another version gets no WebGPU', () => {
+    const g = fakeGpu();
+    (g.gpu.wgslLanguageFeatures as unknown as Set<string>).add('no_such_wgsl_feature');
+    const h = harness(g.gpu);
     assert.deepEqual(Array.from(h.instance()[0]), [1, WEBGPU_VERSION]);
+    const mask = new Int32Array(h.buffer)[(1024 >> 2) + RESULT + 2] >>> 0;
+    const expected =
+      (1 << value('WGSL_language_feature_name', 'readonly_and_readwrite_storage_textures')) |
+      (1 << value('WGSL_language_feature_name', 'packed_4x8_integer_dot_product')) |
+      (1 << value('WGSL_language_feature_name', 'subgroup_id'));
+    assert.equal(mask, expected);
     h.w.put(OWN.instance, [2, WEBGPU_VERSION + 1, 65536]);
     assert.deepEqual(Array.from(h.run()[0]), [0, WEBGPU_VERSION]);
     assert.match(h.logs[0], /version/);
+
+    // No navigator.gpu: handshake succeeds and writes 0 into word 2.
+    const hNoGpu = harness(undefined);
+    new Int32Array(hNoGpu.buffer)[(1024 >> 2) + RESULT + 2] = 0x55aa55aa;
+    assert.deepEqual(Array.from(hNoGpu.instance()[0]), [1, WEBGPU_VERSION]);
+    assert.equal(new Int32Array(hNoGpu.buffer)[(1024 >> 2) + RESULT + 2] >>> 0, 0);
+  });
+
+  it('writeBuffer by pointer accepts unaligned host addresses (byteOffset % 4 != 0) and answers the command', () => {
+    const g = fakeGpu();
+    const h = harness(g.gpu);
+    (h.s as unknown as { objects: Map<number, unknown> }).objects.set(4, g.device);
+    (h.s as unknown as { objects: Map<number, unknown> }).objects.set(5, g.queue);
+    h.call('device.create_buffer', 4, [8], [{ label: 'w', usage: 0x28, size: 64, mapped_at_creation: false }]);
+    const ptr = 4097; // intentionally not 4-byte aligned
+    h.u8.set([10, 20, 30, 40, 50, 60, 70, 80], ptr);
+    h.w.put(op('queue.write_buffer'), [5, 8, 0, 0, DATA_POINTER, ptr, 8]);
+    assert.equal(h.run().length, 1, 'writeBuffer by pointer must advance REPLY');
+    assert.ok(g.calls.some((c) => c.startsWith('queue.writeBuffer("<buffer') && c.endsWith('0,"bytes:10,20,30,40,50,60,70,80")')), g.calls.join('\n'));
+  });
+
+  it('writeTexture: inline stream, 4-byte aligned pointer stream, and unaligned pointer stream (RingError)', () => {
+    const g = fakeGpu();
+    const h = harness(g.gpu);
+    (h.s as unknown as { objects: Map<number, unknown> }).objects.set(4, g.device);
+    (h.s as unknown as { objects: Map<number, unknown> }).objects.set(5, g.queue);
+    h.call('device.create_texture', 4, [11], [{ usage: 0x10, dimension: '2d', size: { width: 2, height: 1, depth_or_array_layers: 1 }, format: 'rgba8unorm', mip_level_count: 1, sample_count: 1 }]);
+    h.run();
+
+    const makeStream = (inline: boolean, pixelPtr?: number, pixels?: number[]) => {
+      const stream: number[] = [];
+      put(stream, 'P.texel_copy_texture_info', { texture: 11, mip_level: 0, origin: { x: 0, y: 0, z: 0 }, aspect: 'all' });
+      put(stream, 'P.texel_copy_buffer_layout', { offset: 0, bytes_per_row: 8, rows_per_image: 1 });
+      put(stream, 'P.extent_3D', { width: 2, height: 1, depth_or_array_layers: 1 });
+      if (inline) {
+        const b = new Uint8Array(pixels!);
+        stream.push(b.length);
+        const padded = new Uint8Array(Math.ceil(b.length / 4) * 4);
+        padded.set(b);
+        stream.push(...new Uint32Array(padded.buffer));
+      } else {
+        stream.push(pixelPtr!, pixels!.length);
+      }
+      return new Uint8Array(new Uint32Array(stream).buffer);
+    };
+
+    // 1. Inline stream + inline pixels: no REPLY needed.
+    const inlineBytes = makeStream(true, undefined, [1, 2, 3, 4, 5, 6, 7, 8]);
+    h.w.put(op('queue.write_texture'), [5, 1, DATA_INLINE, inlineBytes.length], inlineBytes);
+    assert.equal(h.run().length, 0);
+    assert.ok(g.calls.some((c) => c.startsWith('queue.writeTexture(') && c.includes('"bytes:1,2,3,4,5,6,7,8"')), g.calls.join('\n'));
+
+    // 2. 4-byte aligned DATA_POINTER stream + out-of-band pixels: advances REPLY.
+    const pixPtr = 12288;
+    h.u8.set([9, 10, 11, 12, 13, 14, 15, 16], pixPtr);
+    const ptrBytes = makeStream(false, pixPtr, [9, 10, 11, 12, 13, 14, 15, 16]);
+    const alignedPtr = 8192;
+    h.u8.set(ptrBytes, alignedPtr);
+    h.w.put(op('queue.write_texture'), [5, 0, DATA_POINTER, alignedPtr, ptrBytes.length]);
+    assert.equal(h.run().length, 1, 'aligned pointer writeTexture must advance REPLY');
+    assert.ok(g.calls.some((c) => c.startsWith('queue.writeTexture(') && c.includes('"bytes:9,10,11,12,13,14,15,16"')), g.calls.join('\n'));
+
+    // 3. Unaligned DATA_POINTER stream: throws RingError (proves aligned=true is enforced) and answers the ring.
+    const unalignedPtr = 8193;
+    h.u8.set(ptrBytes, unalignedPtr);
+    const replyBefore = Atomics.load(h.w.i32, (1024 >> 2) + 3);
+    h.w.put(op('queue.write_texture'), [5, 0, DATA_POINTER, unalignedPtr, ptrBytes.length]);
+    assert.throws(() => h.run(), (err) => err instanceof RingError && /not 4-byte aligned/.test(err.message));
+    assert.notEqual(Atomics.load(h.w.i32, (1024 >> 2) + 3), replyBefore, 'unaligned RingError still answers the waiting writer');
   });
 
   it('requestAdapter where the browser has no WebGPU: the future is done, unavailable, with why, and the bell rings', async () => {
