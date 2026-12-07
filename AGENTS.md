@@ -189,11 +189,11 @@ flowchart TB
 - `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
 - `docs/wasi.md`：内核直接运行 WASI preview1 程序：用法、描述符与路径、与 WALI 的差别、线程、wasi-testsuite、数字。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断、只读文件的租约。
-- `docs/compat/`：各条兼容道的记录（过了多少、修了什么、已知差异）：node-{data,fs,misc,net,proc}、
-  npm-{data,pm,tools,web}、python-{fs,net,proc,rest}。
+- `docs/compat/`：各条兼容道的记录（过了多少、修了什么、已知差异）：node-*、npm-*、python-*。
 - `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–7 步已做：wheel、C++ 异常、Rust 扩展、255 个库）。
 - `docs/go-wasm.md`、`go-threads.md`：Go 编到 Wasm 的实测（脚本 `prototypes/go-wasm/`）；真多线程要改哪些地方（两条路线、工作量）
 - `docs/craft-gpu.md`：PhotoCraft、CADCraft、SolidCraft 的显卡摸底：各功能要什么、WebGL 2 少什么、数字（原型 `prototypes/craft-gpu/`）
+- `docs/llama.md`：llama.cpp（CPU、WebGPU）进盒子的摸底：补丁、体积、正确性、速度与上限、真显卡的数（原型 `prototypes/llama/`）
 - `docs/jspi-threads.md`：把所有线程放进内核线程（每线程一条 JSPI 栈）的调研与原型：做得成、不能取代现有模型；12-07 用户提出取代精简 box，等想好。
 - `docs/portal-chooser.md`：会话总线与 FileChooser portal 的调研；②a、②b、③（办公程序，11-30）已做，现状以
   display.md“会话总线与 portal”、desktop.md“选择框”、toolchain-rust.md“选择框经 portal”为准。

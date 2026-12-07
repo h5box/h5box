@@ -71,9 +71,10 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
   （字符串是长度加字节，可选的指针先一个字，数组先个数，`nextInChain` 里认得的结构写 sType 与成员），短的放进环（≤ 32 KiB），长的按指针、
   命令等 Worker 读完再返回（GLES 的 `DATA_*` 约定）。只有 `write_texture` 与描述符流按字解码、要求 `DATA_POINTER` 4 字节对齐，`writeBuffer`
   （及 `unmap`、`set_immediates`）按字节读、不要求对齐。
-- **握手**：`wgpuCreateInstance` 建环时发 `OWN.instance`（报事件环地址与 `WEBGPU_VERSION`），Worker 回 3 个字：`[版本一致与否, Worker 版本, WGSL 语言特性位图]`。
-  握手第 3 字是位图，第 `n` 位对应 `WGPUWGSLLanguageFeatureName` 枚举值 `n`（1–31；不认识的浏览器特性名忽略）。前后兼容，不提 `WEBGPU_VERSION`：
-  旧库配新 Worker 只读前 2 字；新库配旧 Worker 时第 3 字未被写、位图为 0。
+- **握手**：`wgpuCreateInstance` 建环时发 `OWN.instance`（报事件环地址与 `WEBGPU_VERSION`），Worker 回 3 个字：
+  `[版本一致与否, Worker 版本, WGSL 语言特性位图]`。握手第 3 字是位图，第 `n` 位对应 `WGPUWGSLLanguageFeatureName`
+  枚举值 `n`（1–31；不认识的浏览器特性名忽略）。前后兼容，不提 `WEBGPU_VERSION`：旧库配新 Worker 只读前 2 字；新库配旧 Worker
+  时第 3 字未被写、位图为 0。
 - **生成**：`tools/gen-webgpu.mjs --from webgpu.json` 写 `src/gpu/webgpu-api.ts`（对象、枚举的 JS 值、结构的成员与种类与 wasm32 下的大小、
   方法与 op；给过的 op 不变）；不带参数时由它与 `webgpu-ops.ts` 写 C 一半 `tools/toolchain/webgpu/wgpu-gen.h`：结构表（偏移取自头文件的
   `offsetof`，大小与表对不上就编不过）、每个方法的编码器、只放命令的 89 个函数、23 种对象的 AddRef/Release。单元测试核对 `wgpu-gen.h`
@@ -557,9 +558,11 @@ Chromium 153 无头加上面的开关（SwiftShader），`99-display-webgpu.mjs`
 
 ## 限制
 
-- 只有核心 API；Dawn、wgpu-native 的扩展不做。`wgpuInstanceGetWGSLLanguageFeatures` 与 `wgpuInstanceHasWGSLLanguageFeature` 经握手第 3 字的
-  32 位位图返回浏览器 `navigator.gpu.wgslLanguageFeatures` 中属于 `webgpu.h` 核心枚举（1–31）的项，不认识的浏览器特性名忽略。SPIR-V 的着色器、Wayland 以外的表面、`MultipleDevicesPerAdapter`、`ShaderSourceSPIRV` 两个 instance 特性不给
-  （要了就 `wgpuCreateInstance` 返回 NULL）。`set_immediates` 只在浏览器有 `setImmediates` 时才行，否则是 uncaptured 错误。
+- 只有核心 API；Dawn、wgpu-native 的扩展不做。`wgpuInstanceGetWGSLLanguageFeatures` 与
+  `wgpuInstanceHasWGSLLanguageFeature` 经握手第 3 字的 32 位位图返回浏览器 `navigator.gpu.wgslLanguageFeatures` 中属于
+  `webgpu.h` 核心枚举（1–31）的项，不认识的浏览器特性名忽略。SPIR-V 的着色器、Wayland 以外的表面、
+  `MultipleDevicesPerAdapter`、`ShaderSourceSPIRV` 两个 instance 特性不给（要了就 `wgpuCreateInstance` 返回 NULL）。
+  `set_immediates` 只在浏览器有 `setImmediates` 时才行，否则是 uncaptured 错误。
 - **几个线程用 WebGPU**：命令的先后只按程序排好的（上文“几个线程”）；两个线程不排先后地同时用同一个对象（例如同时往一个 pass 里录），
   命令怎样交错不定，同原生实现（webgpu.h 的 encoder、pass 不能几个线程同时用）。几个线程轮流放命令时，每换一次线程等一次 Worker 读完上一个。
 - 一个进程的 WebGPU 与 GLES 共用一个 GPU Worker：进程先连 WebGPU、后用 GL 时，WebGL 2 没有探测，没有时到 `eglMakeCurrent` 才失败

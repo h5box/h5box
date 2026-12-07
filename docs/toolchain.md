@@ -1477,6 +1477,18 @@ libEGL、libGLESv2 与 Wayland 的库，用它的 wayland-scanner；imgui 链它
   （`function signature mismatch: lrintf`），链接出调用即陷入的桩，`-O0` 也一样。FFmpeg 的音频滤镜、编码器到处用它们。
   `wali-cc` 加 `-fno-builtin-lrint` 等六个参数，让它们按 `<math.h>` 的原型普通调用。看到 wasm-ld 的
   `signature mismatch` 警告就要查：那是运行时才陷入的调用。
+  **已知缺口（C++ `std::lrint` / `std::lround` 的非 `double` 重载）**：`-fno-builtin-*` 只对普通 C 调用有效；C++ 经
+  `<cmath>` / `<math.h>` 调用 `std::lround` / `std::lrint` 时，实测（`h5box-toolchain:sc3` 加 `-Wl,--fatal-warnings`）按实参类型分两种情形：
+  `double` 实参**不出桩**（libc++ 的 `double` 重载是 `template <class = int>`，按重载决议会选 musl 的非模板
+  `::lround(double)` / `::lrint(double)`，受 `-fno-builtin-*` 约束走普通调用）；`float`、`long double` 与整型实参**会出桩**
+  （sysroot 里 libc++ 的 `include/c++/v1/__math/rounding_functions.h` 及 `__cxx03/__math/rounding_functions.h` 直接写死
+  `__builtin_lroundf` / `__builtin_lroundl` / `__builtin_lround` 与 `__builtin_lrint*`，显式内建绕过 `-fno-builtin-*`，仍按 32 位 `long`
+  签名链接成陷入桩；加 `-Wl,--fatal-warnings` 可在链接期拦下，当前只能把这三类实参的调用处临时改为 `std::llround` / `std::llrint`）。
+  修法：在 `tools/toolchain/Dockerfile` 里修补 sysroot 安装的上述两份头文件，在 `#if defined(__wali__)` 下把 `lrint`/`lround`
+  改为调 `<math.h>` 的 `::lrint*`/`::lround*`（或因 WALI 上 `sizeof(long) == sizeof(long long) == 8` 而转发到
+  `__builtin_llrint*`/`__builtin_llround*`）；仅改 `wali-cc` 加编译参数挡不住显式 `__builtin_*`。牵动范围：经 `llvm-nm -u`
+  核实，工具链镜像里四套 `libc++.a` 与 `libc++abi.a`（默认、PIC、EH、EH+PIC）均未引用 `lround*` / `lrint*`（仅头文件内联函数），
+  因此只需更新 sysroot 两份头文件、**不需要重编四套 `libc++.a`**；不改现有 ABI，未用到这三类重载的已发布程序不受影响，曾静默链入陷入桩的 C++ 程序需重编。
 - **C++ 看到的 `pthread_t` 与 C 不一样宽**。musl 给 C++ 的 `pthread_t` 是 `unsigned long`（为了能比较、作键），在 musl
   支持的平台上与指针一样宽；WALI 上 `long` 64 位、指针 32 位，libc++ 调 `pthread_self()`、`pthread_join()` 时签名对不上
   （同上，链接出桩）。`patches/wali-musl-cxx-pthread-t.patch` 改为指针宽度，C 不受影响。
