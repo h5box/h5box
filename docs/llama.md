@@ -412,7 +412,7 @@ npm run serve
 
 | 项 | 具体改动 | 估计工作量 | 必要性 |
 | --- | --- | --- | --- |
-| 1. `libwebgpu` 与 GPU Worker | 已合入主干 `34ebdf4`（握手传 `wgslLanguageFeatures`、WGSL 特性名查表、放行非对齐 `writeBuffer` 指针、0 字节 `mapAsync`、全套单测与 `webgpu.md`），后续重建工具链镜像内的 `libwebgpu.a`（不提 `WEBGPU_VERSION`，已发布程序无需重编） | **已合入主干**（待重建镜像内 `libwebgpu.a`） | **必需** |
+| 1. `libwebgpu` 与 GPU Worker | 已合入主干 `34ebdf4`（握手传 `wgslLanguageFeatures`、WGSL 特性名查表、放行非对齐 `writeBuffer` 指针、0 字节 `mapAsync`、全套单测与 `webgpu.md`），`libwebgpu.a` 不在工具链镜像里，各程序构建时由 `tools/toolchain/build-webgpu.sh` 从仓库现编（`build-craft.sh` 只在 wayland-root 里没有时才编，复用旧 wayland-root 的要先删掉它；不提 `WEBGPU_VERSION`，已发布程序无需重编） | **已合入主干**（待重建镜像内 `libwebgpu.a`） | **必需** |
 | 2. 工具链 libc++ `std::lround`/`std::lrint` 缺口 | 按 [toolchain.md](toolchain.md)「坑」在 `Dockerfile` 修补 sysroot 两份 `__math/rounding_functions.h`（不需重编四套 `libc++.a`），去掉 `llama-wali.patch` 里 4 处 `float` `std::llround` 绕行 | 0.5 天 | 推荐（一并惠及后续 C++ 程序） |
 | 3. 内核 `>= 2 GiB` 线性内存无符号审计 | 修复 `src/kernel/mm.ts:46` `pageUp` 等有符号 32 位按位运算溢出，审计 `mm.ts` 与 `sys/misc.ts` 在 2–4 GiB 区间的 `mmap`/`munmap`/`mremap` 边界并加单测（支撑 3–4B 单文件模型） | 1–2 天 | 支持 3–4B 时必需 |
 | 4. Portal SW 透明支持 `Accept-Encoding: gzip`（可选） | 在 `src/portal/sw.ts` 对静态/一般请求补发 `Accept-Encoding: gzip` 并在响应带 `Content-Encoding: gzip` 时用 `DecompressionStream('gzip')` 解压（或保持 `llama` 构建用 `-DLLAMA_UI_GZIP=OFF`，gzip 后体积相当） | 0.5–1 天（可先跳过） | 可选 |
