@@ -931,7 +931,14 @@ export class Socket extends File implements ScmHolder {
       if (this.shutWrite || out.phase === 'closed' || this.out !== out) {
         if (written > 0) return written;
         if (this.soError) throw new KError(this.takeError());
-        throw broken();
+        if (this.shutWrite || this.out !== out || !out.orderly || this.pipeBroken) throw broken();
+        // The remote host closed in order (CLOSE_WAIT): as with TCP in the box (sendData), the write that draws the
+        // reset from its host succeeds and the next ones fail. A zero-length one sends nothing, so it draws nothing.
+        if (total > 0) {
+          this.pipeBroken = true;
+          this.changeWait.wake();
+        }
+        return total;
       }
       if (out.phase === 'open') {
         written += out.write((own ?? data).subarray(written));
@@ -1259,10 +1266,11 @@ export class Socket extends File implements ScmHolder {
     if (this.soError) mask |= A.POLLERR;
     const out = this.out;
     if (out) {
-      // As Linux reports TCP: writable once the send side is shut down or gone, hung up when both are.
-      if (out.phase === 'closed') mask |= A.POLLOUT | A.POLLHUP;
-      else if (this.shutWrite || out.writeRoom > 0) mask |= A.POLLOUT;
-      if (this.shutWrite && this.rx.writers === 0) mask |= A.POLLHUP;
+      // As Linux reports TCP: writable once the send side is shut down or gone; hung up once both directions are, or after
+      // a reset. The remote host's orderly close (CLOSE_WAIT) is no hang-up until a write has drawn the reset.
+      const closed = out.phase === 'closed';
+      if (closed || this.shutWrite || out.writeRoom > 0) mask |= A.POLLOUT;
+      if ((closed && (!out.orderly || this.pipeBroken)) || (this.shutWrite && this.rx.writers === 0)) mask |= A.POLLHUP;
       return mask;
     }
     const peer = this.peer;

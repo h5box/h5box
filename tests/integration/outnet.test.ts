@@ -100,6 +100,8 @@ class Servers {
     );
     // Never reads.
     await this.listen('stall', createServer((s) => s.pause()));
+    // Answers and closes: what comes after is answered with a reset.
+    await this.listen('closing', createServer((s) => s.once('data', () => s.end('bye', () => s.destroy()))));
     // (Reset at once, Linux may still report an orderly end.)
     await this.listen(
       'reset',
@@ -215,6 +217,10 @@ for (const [kind, makeNetwork] of KINDS) {
 
     it('keeps shutdown(SHUT_WR) local', async () => {
       assert.equal(await outnet('halfclose', HOST, servers.ports.echo), 'halfclose ok\n');
+    });
+
+    it('lets the first write after the server closed through, as Linux in CLOSE_WAIT', async () => {
+      assert.equal(await outnet('closewait', HOST, servers.ports.closing), 'closewait ok\n');
     });
 
     it('reports a reset connection', async () => {

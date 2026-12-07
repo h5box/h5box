@@ -16,6 +16,8 @@ export function errnoOf(code: string, fallback: number): number {
 export class Outbound implements NetSink {
   /** 'connecting' until the backend answers, 'open' while the connection lasts, then 'closed'. */
   phase: 'connecting' | 'open' | 'closed' = 'connecting';
+  /** The remote host closed the open connection in order (no error): TCP's CLOSE_WAIT, as far as the box can tell. */
+  orderly = false;
   /** An errno to report: the attempt failed or the connection broke. The socket takes it. */
   error = 0;
   private conn: NetConnection | null = null;
@@ -90,6 +92,7 @@ export class Outbound implements NetSink {
 
   onClose(error: string | null): void {
     if (this.phase === 'closed') return;
+    this.orderly = this.phase === 'open' && !error;
     this.phase = 'closed';
     this.conn = null;
     this.rx.writers = 0;

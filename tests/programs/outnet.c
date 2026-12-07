@@ -8,6 +8,7 @@
 //   outnet download IP PORT BYTES MS    waits MS, then reads BYTES and checks them
 //   outnet stall IP PORT                writes without blocking to a server that does not read
 //   outnet halfclose IP PORT            shutdown(SHUT_WR) next to an echo server: EPIPE, reads go on
+//   outnet closewait IP PORT            the server answers and closes: EOF, the first write goes through, later ones EPIPE
 //   outnet reset IP PORT ERRNO          the server resets the connection: ERRNO once (0: none), then EOF
 //   outnet expect IP PORT ERRNO         the connection fails with ERRNO, at connect() or right after
 //   outnet dns NAME A.B.C.D|standin     hand-made queries over UDP and TCP, and the PTR query back
@@ -24,6 +25,7 @@ WALI(SYS_getsockopt) i64 sys_getsockopt(int fd, int level, int name, void *val, 
 #define SHUT_RD 0
 #define SO_ERROR 4
 #define MSG_NOSIGNAL 0x4000
+#define POLLRDHUP 0x2000
 #define ECONNRESET 104
 #define EISCONN 106
 #define EALREADY 114
@@ -296,6 +298,29 @@ static void test_halfclose(const char *ip, int port) {
   print("halfclose ok\n");
 }
 
+// The server closes after its answer (TCP's CLOSE_WAIT here). As on Linux, the box's next write goes through: the
+// server's host answers it with a reset, and only the writes after that fail. SIGPIPE is not ignored: had the first
+// write raised it, the program would have ended there.
+static void test_closewait(const char *ip, int port) {
+  int fd = connect_to(ip, port);
+  write_all(fd, "x", 1);
+  char reply[3];
+  read_full(fd, reply, 3);
+  CHECK(!memcmp(reply, "bye", 3));
+  EXPECT(sys_read(fd, buf, sizeof buf), 0);
+  struct kpollfd p = {fd, POLLIN | POLLOUT | POLLRDHUP, 0};
+  EXPECT(sys_poll(&p, 1, 0), 1);
+  EXPECT(p.revents, POLLIN | POLLOUT | POLLRDHUP);
+  EXPECT(sys_write(fd, "y", 1), 1);
+  // A real host's reset takes a round trip.
+  i64 w;
+  for (int tries = 0; (w = sys_sendto(fd, "y", 1, MSG_NOSIGNAL, NULL, 0)) == 1 && tries < 300; tries++) sleep_ms(10);
+  EXPECT(w, -EPIPE);
+  EXPECT(sys_read(fd, buf, sizeof buf), 0);
+  sys_close(fd);
+  print("closewait ok\n");
+}
+
 static void test_reset(const char *ip, int port, int err) {
   int fd = connect_to(ip, port);
   write_all(fd, "x", 1);
@@ -305,6 +330,8 @@ static void test_reset(const char *ip, int port, int err) {
   }
   EXPECT(r, -err);
   if (err) EXPECT(sys_read(fd, buf, sizeof buf), 0);
+  // A reset the backend reports as an orderly close (wisp-js) is one to the box: the first write goes through.
+  else EXPECT(sys_sendto(fd, "y", 1, MSG_NOSIGNAL, NULL, 0), 1);
   EXPECT(sys_sendto(fd, "y", 1, MSG_NOSIGNAL, NULL, 0), -EPIPE);
   sys_close(fd);
   print("reset ok\n");
@@ -783,6 +810,7 @@ int app_main(int argc, char **argv) {
   else if (!strcmp(mode, "download") && argc > 5) test_download(argv[2], port, (u64)num(argv[4]), (int)num(argv[5]));
   else if (!strcmp(mode, "stall")) test_stall(argv[2], port);
   else if (!strcmp(mode, "halfclose")) test_halfclose(argv[2], port);
+  else if (!strcmp(mode, "closewait")) test_closewait(argv[2], port);
   else if (!strcmp(mode, "reset") && argc > 4) test_reset(argv[2], port, (int)num(argv[4]));
   else if (!strcmp(mode, "expect") && argc > 4) test_expect(argv[2], port, (int)num(argv[4]));
   else if (!strcmp(mode, "dns") && argc > 3) test_dns(argv[2], argv[3]);
