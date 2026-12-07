@@ -194,7 +194,7 @@ flowchart TB
 - `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–7 步已做：wheel、C++ 异常、Rust 扩展、255 个库）。
 - `docs/go-wasm.md`、`go-threads.md`：Go 编到 Wasm 的实测（脚本 `prototypes/go-wasm/`）；真多线程要改哪些地方（两条路线、工作量）
 - `docs/craft-gpu.md`：PhotoCraft、CADCraft、SolidCraft 的显卡摸底：各功能要什么、WebGL 2 少什么、数字（原型 `prototypes/craft-gpu/`）
-- `docs/jspi-threads.md`：把所有线程放进内核线程（每线程一条 JSPI 栈）的调研与原型：做得成、不能取代现有模型；11-29 定不立项。
+- `docs/jspi-threads.md`：把所有线程放进内核线程（每线程一条 JSPI 栈）的调研与原型：做得成、不能取代现有模型；12-07 定入后续计划，取代精简 box。
 - `docs/portal-chooser.md`：会话总线与 FileChooser portal 的调研；②a、②b、③（办公程序，11-30）已做，现状以
   display.md“会话总线与 portal”、desktop.md“选择框”、toolchain-rust.md“选择框经 portal”为准。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
@@ -272,7 +272,7 @@ flowchart TB
 - 11-30 用户定：05:55 键盘切换窗口去掉，Alt 一律给程序；附加键栏、只移光标的操作、可挂载 `.h5img` 暂不做。12-01 定：盒里 Node 的 WebCrypto 只做甲。
 - 11-17 用户决定：22:02 “网关解密注入”暂不做，优先考虑不部署网关的场景；22:38 上游的问题统一不上报（文档里只记“已知的上游问题与绕法”）；
   11-18 00:42 需要 git 时用户自己搭跨域代理（无网关时 git 走 `tools/cors-proxy.mjs`；REST 的远程助手、快照加 API 提交都不做）。
-- 11-18 06:43 用户决定：没有共享内存时回退到精简 box（已做，`docs/lite.md`）；Service Worker 补隔离头不做；“同线程内核”11-29 不立项。
+- 11-18 06:43 用户决定：没有共享内存时回退到精简 box（已做，`docs/lite.md`）；Service Worker 补隔离头不做；“同线程内核”12-07 入后续计划。
 - 11-18 用户决定（发布）：17:20 不发 npm，先发 GitHub release v0.1.0；17:35 带预编译的第三方程序包（附许可文本与清单，对应源码与
   构建脚本同放一个 release，旧程序不重编）；17:45 链进第三方程序的自有源文件 `Apache-2.0 OR MIT`；18:05 带上 WALI 预编译的 vim。
 - 已发布到 v0.9.0（12-07 01:42，c086812，回归树 517c89a：dist、程序包、校验和；源码附件用户定暂不上传，在工作站 `w85-rel090/out-1`；
