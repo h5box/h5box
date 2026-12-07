@@ -365,7 +365,7 @@ fork），关掉后直接用自带的 TLS（不校验证书）。有了 UAPI 头
 
 在 box 里验证过的（`tests/integration/busybox.test.ts`）：交互式 ash（行编辑、历史、补全、作业控制）、管道与脚本、`tar`、`awk`、`sed`、
 `find`、`vi`、`wget`、`httpd`、`df`、`pstree`、`dmesg`、`logger` 配合 `syslogd`、`mount`、`ipcs`、`chrt`、`top`，以及在伪终端上运行的 `script`。
-还不能用的：`logread` 和 `syslogd -C`（要共享内存）；`ip` 系列里列接口与地址的 `ip link`、`ip addr` 之外的（netlink 只答这两种查询）、
+编进来了但还不能用的：`logread` 和 `syslogd -C`（要共享内存）；`ip` 系列里列接口与地址的 `ip link`、`ip addr` 之外的（netlink 只答这两种查询）、
 `ifconfig`、`init`；要设备的 `hwclock`、`lspci`、`fdisk`；要 ICMP 的 `ping`。
 
 ## bash
@@ -555,7 +555,8 @@ node tools/prepare-wasm.mjs out/git/git-remote-http.wasm demo/apps/git-remote-ht
 
 本地操作全部可用（`tests/integration/git.test.ts`、`git-cases.ts`）：提交、分支、三种合并、`rebase`、`stash`、`blame`、从路径和 `file://` 克隆、
 本地仓库之间的 `fetch`/`pull`/`push`、`gc`。它要 BusyBox 作 `/bin/sh`（toolbox 自带的简易 shell 不展开 `"$@"`），以及 `/usr/libexec/git-core`
-下指向 git 的链接（[architecture.md](architecture.md)“默认系统”）。没有依赖 Perl、Python、Tcl 的命令。Chromium 里对一个
+下指向 git 的链接（[architecture.md](architecture.md)“默认系统”）。没有依赖 Perl、Python、Tcl 的命令。`ssh://` 与 `user@host:` 的仓库由 git 起镜像里的 `ssh`（OpenSSH 客户端，密钥见 [userland.md](userland.md)），
+只能经网关或 Node 直连出网，fetch 网络不行；这条路没有自动测试。Chromium 里对一个
 1000 个文件的仓库：`add` 约 0.3–0.7 秒，一次 `commit` 约 0.15–0.2 秒，`status` 约 0.1 秒，`gc` 约 1 秒。
 
 git 的 HTTP 部分是四个独立程序：`git-remote-http`（clone、fetch、push 走 http:// 与 https:// 时 git 启动的

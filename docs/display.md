@@ -889,7 +889,7 @@ await box.display.input([{ type: 'text', text: 'ls -l\n' }]);                   
   `key` 本身是键表里的名字时，页面当即发按下与松开（它的 `keyup` 可能不来或对不上）。输入法不经组字的换行与光标后的删除（`beforeinput` 的
   `insertLineBreak`、`insertParagraph`、带换行的 `insertText`、`deleteContentForward`；Gboard 的回车是 `keyCode` 229 之后来这个）成回车、
   删除的按键，不留在 textarea 里；光标前的删除见下一条。自动的验证只有 Chromium 的手机设备描述下造的事件序列（`99-display-ime-mobile.mjs`），
-  真机：项目所有者 11-30 在 Android 手机的 Edge 上经局域网开演示站（地址在 `chrome://flags` 里当作安全来源）手测过，“终端”里打命令、回车、进出 Python 都正常，iPhone 的 Safari 没测（要 HTTPS 地址），退格与中文见下一条；只移动选区的光标操作（空格滑动、触控板）到不了程序；程序没启用 text-input 时没有 textarea、软键盘不弹。开发者视图的 xterm.js 同样把收不到键的
+  真机：项目所有者 11-30 在 Android 手机的 Edge 上经局域网开演示站（地址在 `chrome://flags` 里当作安全来源）手测过，“终端”里打命令、回车、进出 Python 都正常，iPhone 的 Safari 没测（要 HTTPS 地址），改后打字、退格、中文的回话见下一条末尾；只移动选区的光标操作（空格滑动、触控板）到不了程序；程序没启用 text-input 时没有 textarea、软键盘不弹。开发者视图的 xterm.js 同样把收不到键的
   换行与删除改送回车与退格（`demo/main.ts`）；它没有垫空格，自己的 textarea 空着时输入法的这种删除同样到不了（没查它何时清空）。
 - **输入法删它提交过的字**（11-30）：没有组字时 textarea 不是空的，光标前常驻 16 个空格（`page.ts` 的 `PAD`；空格不是任何输入法的词；
   光标滚到看得见处，候选框照旧在程序的光标旁）。输入法删光标前的字，删掉的是这些空格：每少一个程序收到一次退格，随后补齐；空格之外

@@ -117,7 +117,7 @@ Portal 预览页）写得到，改了它们，以后起的 box 就会跑被改�
 | 有 `python3.wasm`、没有 `python3-lib.tar.gz` | 没有 python3（没有标准库起不来，以前会装上一个跑不起来的） | 警告 |
 | 有 `python3-lib.tar.gz`、没有 `python3.wasm` | 不解包 | 警告 |
 | 有 `git-remote-http.wasm`、没有 `git.wasm` | 不装（以前会装进 `/usr/bin`，没有链接） | 警告 |
-| 有 `git.wasm`、没有 `git-remote-http.wasm` | git 在，只能用本地与 ssh 仓库：https 克隆报 `'remote-https' is not a git command` | 警告 |
+| 有 `git.wasm`、没有 `git-remote-http.wasm` | git 在，只能用本地与 ssh 仓库（ssh 仓库没有实测）：https 克隆报 `'remote-https' is not a git command` | 警告 |
 | 有 HTTPS 客户端（curl、git、python3、node）、没有 `ca-certificates.crt` | 照装，没有 `/etc/ssl/certs/ca-certificates.crt` | 警告：经网关或直连的 HTTPS 验不了服务器证书；fetch 网络自带本次启动的 CA，不受影响 |
 | 有 `file.wasm`、`tput.wasm`，没有它们的数据 | 照装 | 警告 |
 | 既没有 BusyBox 也没有 bash（目录不空时） | toolbox 是整个用户态 | 警告 |
