@@ -159,6 +159,7 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
   （登记看着各 applications 目录，变了让桌面重列 `~/Desktop`，见“实时”）。嵌入方要别的默认图标，用 `--extra` 往 `/etc/skel/Desktop` 放
   （或自己拼条目时去掉不要的）。
 - 演示镜像（程序包里不点名就进的那些）只有 `sdl3-demo` 带条目，桌面上就是它一个；点名 foot、LVGL、GL 与 WebGPU 的示例时它们也在。
+  演示站桌面页的镜像装了程序包里的全部程序（见“演示站的桌面页”），新主文件夹的桌面上有每个图形示例的启动器。
 
 ## 怎样加程序
 
@@ -1690,8 +1691,7 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
   请联系网站的管理员”（不给重试），否则说“可能是网络的问题”。内核 Worker 跑起来后抛错（`ErrorEvent`，没有消息也算）是“没能启动”，不当成没下载下来。
   “重试”（重新载入）只给有用的：缺隔离头、浏览器不支持、嵌在别的页面里、文件 404 都不给。页面自己的脚本没下载下来时由 HTML 里的 `onerror` 说。
   文字行用 `text-wrap: balance`，不留一两个字单独一行。
-- **镜像** `demo/desktop.h5img`（`scripts/build.mjs`）：程序包里默认进镜像的命令行程序（带桌面条目的图形示例除外），加上程序包里有的
-  `DESKTOP_APPS`（foot、WordCraft、GridCraft、DeckCraft、PdfCraft、中文字体层；`pdfcraft.desktop` 带 `MimeType=application/pdf;`，文件窗口双击 `.pdf` 自动用“PDF”打开）；没有程序包时只有 toolbox，桌面照样能用（系统图标、文件窗口、任务管理器、记事本）。
+- **镜像** `demo/desktop.h5img`（`scripts/build.mjs`）：程序包里的全部程序，`NAMED_ONLY` 的也装（图形示例、`wl-copy`、`wl-paste`、foot 与办公程序、中文字体层），`wheels/` 里的 Python 包全装（12-08 用户定：演示站能装的都装，好用它找问题；用 `apps-sc3l-dnd` 是 12,293 项、203.0 MB，[architecture.md](architecture.md)“默认系统”）；`pdfcraft.desktop` 带 `MimeType=application/pdf;`，文件窗口双击 `.pdf` 自动用“PDF”打开。没有程序包时只有 toolbox，桌面照样能用（系统图标、文件窗口、任务管理器、记事本）。
 - **留得住的**：主文件夹 `/root`（连同 `~/Desktop`）是卷，存放处是页面源上的 IndexedDB 数据库 `h5box-desktop-home`（同名的卷 key；
   与开发者视图的 `h5box-demo-root` 分开）；别处每次从镜像重来。只存改过的内容（压缩的层，见 [volumes.md](volumes.md)）。
   另一个标签页占着时这一页的 `/root` 只在内存里，顶上一条提示。镜像的块另在 Cache API（`h5box-images`），不算主文件夹。
@@ -1730,6 +1730,7 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
   `<head>` 里把 `screen.js`、`shell.js`、`desktop.js` 写成 `<script type="module" async src>`（`demo/index.html`；不用 `modulepreload`：WebKit 里没下成的预载重载也救不回）让整条链是：页面 → `computer.js` 与这三个脚本 → `kernel.worker.js`、
   `process.worker.js`、`display.js`、`display.worker.js` 与镜像头 → 画出，到 `data-state=ready` 冷 2.7–2.8、热 2.8–3.0 个串行往返（以前 9.7 与 8.8）；
   桌面镜像把启动要读的桌面条目与图标排在数据区最前（`DESKTOP_FIRST`），随第一次读回来，`display.enable()`、`attach()` 之后不再有读镜像的请求（以前两段，132,631 与 45,343 B）。
+  12-08 桌面镜像装全以后索引变大（228,829 B），这一块超出第一次读 53,878 B，冷启动时内核另要一次；装全以后没有重量往返数。
   测试 `tests/e2e/steps/12-boot-order.mjs` 钉住请求的次序（`boot()` 返回时脚本都已发出、镜像头只发一次、`attach()` 不再发）。
   - 改前的链（产品代码 3cd52ff）：页面 → `computer.js` → `kernel.worker.js` 与 `process.worker.js`（并行）→ 镜像头 → `display.js`（`display.enable()` 时内核 `importScripts`）
     → 镜像的一段（132,631 B）→ `screen.js` → `shell.js` → `desktop.js` → `display.worker.js` 与镜像的另一段（45,343 B；并行），冷约 10 个、热约 9 个串行往返（热时文件都没变，仍各等一次 304）。

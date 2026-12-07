@@ -38,6 +38,7 @@ export const NEEDS: Record<string, string[]>;
 export const WANTS: Record<string, string[]>;
 /** The files of `appsDir` an image takes (file name -> host path) and the warnings; throws on an unknown name or a missing need. */
 export function appFiles(appsDir: string | undefined, programs?: string[]): { files: Map<string, string>; warnings: string[] };
+export function allPrograms(appsDir: string | undefined): string[];
 export function busyboxApplets(binary: string): Promise<string[]>;
 /** Program `name`'s desktop entry and icon in `appsDir` (<name>.desktop, .svg, .png), as image entries (docs/desktop.md). */
 export function desktopEntries(appsDir: string | undefined, name: string): ImageSpecEntry[];

@@ -123,6 +123,14 @@ const WHY = {
 
 export const programName = (file) => APP_FILE.exec(file)[1];
 
+/** The names of every file of `appsDir` an image can have, NAMED_ONLY's too: `programs` for an image with all of them (appFiles). */
+export function allPrograms(appsDir) {
+  const { files } = appFiles(appsDir);
+  const there = appsDir && fs.existsSync(appsDir) ? fs.readdirSync(appsDir) : [];
+  const named = there.filter((f) => NAMED_ONLY.has(f) && (NEEDS[f] ?? []).every((g) => there.includes(g)));
+  return [...new Set([...files.keys(), ...named].map(programName))];
+}
+
 /**
  * The files of `appsDir` an image is made of (file name -> host path, in name order) and warnings about
  * what falls short: every file of the directory but NAMED_ONLY's, or with `programs` (names: file names without

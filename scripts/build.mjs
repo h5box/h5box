@@ -8,10 +8,11 @@
 //                        draw itself, box.capturePortal()), frame.html + frame.js (a box on an origin
 //                        of its own: everything that origin serves is in this directory)
 //   demo/dist/           the demo app bundle (with its own copies of the above)
-//   demo/rootfs.h5img    the demo's root filesystem image: demo/apps' programs, with numpy and pandas
-//                        installed when the program package has their wheels (DEMO_WHEELS)
-//   demo/desktop.h5img   the desktop page's image (demo/index.html): the same programs without the graphical
-//                        examples, with the desktop's applications (DESKTOP_APPS) that demo/apps has
+//   demo/rootfs.h5img    the demo's root filesystem image (the developer view's, and the browser tests'):
+//                        demo/apps' programs, with numpy and pandas installed when the program package has
+//                        their wheels (DEMO_WHEELS)
+//   demo/desktop.h5img   the desktop page's image (demo/index.html): every program of demo/apps, with every
+//                        Python package of its wheels/ installed (desktopPrograms, wheelsOf)
 //
 // Flags: --watch (rebuild on change)  --serve (also start the dev server)
 //        --no-minify (readable output, for debugging without source maps)
@@ -22,7 +23,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 import { JUST_BASH_BROWSER, patchJustBash } from '../src/lite/just-bash-patch.ts';
-import { appFiles, buildRootfs, programName } from '../tools/mkrootfs.mjs';
+import { allPrograms, appFiles, buildRootfs, programName } from '../tools/mkrootfs.mjs';
 import { normalizeName, wheelName } from '../tools/wheels.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -141,37 +142,31 @@ export const builds = [
   { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts', 'portal.capture': 'src/portal/capture-draw.ts', 'portal.agent': 'src/browser/agent.ts' }, outdir: 'demo', format: 'iife', sourcemap: false },
 ];
 
-/** The Python packages the demo's image has installed, with what they need (mkrootfs --wheels). */
-const DEMO_WHEELS = ['numpy', 'pandas'];
-
-/** DEMO_WHEELS if the program package has Python and a wheel of each (one before them, or none, has not). */
-function demoWheels(appsDir) {
+/** The Python packages demo/apps has a wheel of, when it has Python (mkrootfs --wheels). */
+function wheelsOf(appsDir) {
   const dir = path.join(appsDir, 'wheels');
   if (!fs.existsSync(path.join(appsDir, 'python3.wasm')) || !fs.existsSync(dir)) return [];
-  const there = new Set(fs.readdirSync(dir).filter((f) => f.endsWith('.whl')).map((f) => normalizeName(wheelName(f).distribution)));
-  return DEMO_WHEELS.every((w) => there.has(w)) ? DEMO_WHEELS : [];
+  return [...new Set(fs.readdirSync(dir).filter((f) => f.endsWith('.whl')).map((f) => normalizeName(wheelName(f).distribution)))].sort();
 }
 
-/** The applications the desktop page's image has besides the command-line programs: terminal, documents, spreadsheets, presentations, PDF. */
-const DESKTOP_APPS = ['foot', 'wordcraft', 'gridcraft', 'deckcraft', 'pdfcraft', 'fonts-noto-sans-sc'];
+/** The Python packages the demo's image has installed, with what they need: when the program package has a wheel of each. */
+const DEMO_WHEELS = ['numpy', 'pandas'];
+
+/**
+ * The programs of the desktop page's image (mkrootfs --programs): every one demo/apps has, those an image leaves out
+ * unless named (NAMED_ONLY: the graphical examples, the desktop's applications) too, so that the demo's desktop has
+ * all there is to try. A file whose needs demo/apps lacks stays out. Null without demo/apps: the toolbox only.
+ */
+function desktopPrograms(appsDir) {
+  const { files } = appFiles(appsDir, allPrograms(appsDir));
+  return files.size ? [...new Set([...files.keys()].map(programName))] : null;
+}
 
 /**
  * What the desktop reads while it comes up: the programs' desktop entries (box.display.apps()) and their icons (attach()). They lead the
  * image's data (mkrootfs --first), where its first read brings them with the index, instead of two reads of their own after boot().
  */
 const DESKTOP_FIRST = ['/usr/share/applications', '/usr/share/icons/hicolor'];
-
-/**
- * The programs of the desktop page's image (mkrootfs --programs): what the demo's image has but the graphical examples
- * (a program with a desktop entry), and DESKTOP_APPS that demo/apps has. Null without demo/apps: the toolbox only.
- */
-function desktopPrograms(appsDir) {
-  const { files } = appFiles(appsDir);
-  if (files.size === 0) return null;
-  const has = (n, ext) => fs.existsSync(path.join(appsDir, `${n}.${ext}`));
-  const cli = [...files.keys()].map(programName).filter((n) => !has(n, 'desktop'));
-  return [...cli, ...DESKTOP_APPS.filter((n) => has(n, 'wasm') || has(n, 'tar.gz'))];
-}
 
 async function copyAssets() {
   for (const dir of ['dist', 'demo/dist']) {
@@ -183,7 +178,8 @@ async function copyAssets() {
     path.join(root, 'demo/dist/xterm.css'),
   );
   const appsDir = path.join(root, 'demo/apps');
-  const wheels = demoWheels(appsDir);
+  const there = wheelsOf(appsDir);
+  const wheels = DEMO_WHEELS.every((w) => there.includes(w)) ? DEMO_WHEELS : [];
   const m = await buildRootfs(path.join(root, 'demo/rootfs.h5img'), {
     appsDir,
     wheels,
@@ -195,10 +191,11 @@ async function copyAssets() {
   const d = await buildRootfs(path.join(root, 'demo/desktop.h5img'), {
     appsDir: programs ? appsDir : undefined,
     programs: programs ?? undefined,
+    wheels: programs ? there : [],
     first: programs ? DESKTOP_FIRST : undefined,
     onWarning: (w) => console.warn(`desktop rootfs: warning: ${w}`),
   });
-  console.log(`desktop rootfs: ${d.entries} entries, ${(d.size / 1024).toFixed(0)} KiB in a ${(d.bytes / 1024).toFixed(0)} KiB image, sha256 ${d.sha256}`);
+  console.log(`desktop rootfs: ${d.entries} entries, ${(d.size / 1024).toFixed(0)} KiB in a ${(d.bytes / 1024).toFixed(0)} KiB image, ${programs ? there.length : 0} Python packages, sha256 ${d.sha256}`);
 }
 
 if (import.meta.main) {

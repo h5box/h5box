@@ -15,7 +15,7 @@ import { bootH5Box, run, type Kernel } from '../../src/node/index.ts';
 import { AMARO_FILE } from '../../src/nodejs/lib.ts';
 import { IMAGE_EPOCH } from '../../tools/image-epoch.mjs';
 import { buildImage, entriesFromDirectory, writeImage } from '../../tools/mkimage.mjs';
-import { buildRootfs, busyboxApplets, fontCacheEntries, rootfsEntries } from '../../tools/mkrootfs.mjs';
+import { allPrograms, buildRootfs, busyboxApplets, fontCacheEntries, rootfsEntries } from '../../tools/mkrootfs.mjs';
 import { EXT_SUFFIX } from '../../tools/wheels.mjs';
 import { V010_LAYER, V010_PLAIN, digestOf } from '../unit/image-forge.ts';
 import { forgeWheel, PREPARED, UNPREPARED } from '../unit/wheel-forge.ts';
@@ -461,6 +461,16 @@ describe('an image of some programs (docs/images.md)', () => {
     const named = await build(d, ['bash', ...programs]);
     for (const n of programs) assert.ok(named.paths.has(`/usr/bin/${n}`), `${n} named`);
     assert.deepEqual(named.warnings, []);
+  });
+
+  it("allPrograms: every file's name, NAMED_ONLY's too, but one whose needs the directory lacks; named, an image of all of them", async () => {
+    const d = dir({ 'bash.wasm': 'b', 'lvgl-demo.wasm': 'l', 'wl-copy.wasm': 'w', 'foot.wasm': 'f', 'python3.wasm': 'p' });
+    const names = allPrograms(d);
+    assert.deepEqual([...names].sort(), ['bash', 'lvgl-demo', 'wl-copy']);
+    const all = await build(d, names);
+    for (const n of names) assert.ok(all.paths.has(`/usr/bin/${n}`), n);
+    assert.ok(!all.paths.has('/usr/bin/foot') && !all.paths.has('/usr/bin/python3'));
+    assert.deepEqual(allPrograms(join(tmp, 'none')), []);
   });
 
   it('the CJK font layer (fonts-noto-sans-sc): only when named (NAMED_ONLY), unpacked at /', async () => {
