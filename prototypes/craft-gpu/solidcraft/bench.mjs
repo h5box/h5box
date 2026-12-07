@@ -9,7 +9,7 @@ import {
   serveProbe,
   startUsageTracker,
   waitFor,
-} from './probe-harness.mjs';
+} from '../probe-harness.mjs';
 
 const args = process.argv.slice(2);
 const flag = (k, def = null) => {
