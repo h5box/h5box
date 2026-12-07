@@ -411,7 +411,9 @@ async function main(): Promise<void> {
   const { relay, network } = demoNetwork(params, false);
   // preload: the page shows the desktop, so its scripts and painter are asked for while the box starts.
   // serial: a serial device the user connected before (the launcher's "Connect a serial device…") is /dev/ttyUSB0 again.
-  const box = await boot({ rootfs: new URL('../desktop.h5img', import.meta.url), network, preload: 'desktop', serial: true });
+  // ?node=1: node and npm run (jsExecutables), as on the developer view; off unless asked for: Node.js on a page is not sandboxed.
+  const jsExecutables = params.get('node') === '1';
+  const box = await boot({ rootfs: new URL('../desktop.h5img', import.meta.url), network, preload: 'desktop', serial: true, jsExecutables });
   allowRelayHosts(box, relay);
   box.onLog((level, message) => {
     if (level === 'warn' || level === 'error') console.warn(`[kernel] ${message}`);

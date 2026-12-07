@@ -116,14 +116,20 @@ export default async function ({ page, step, assert, root, browserName }) {
       assert.ok(wins.some((x) => x.kind === 'notepad' && x.path === '/root/Desktop/欢迎.txt'), JSON.stringify(wins));
     });
 
-    await step('desktop page: in English, Welcome.txt', async () => {
+    await step('desktop page: in English, Welcome.txt; with ?node=1, node runs, as it does not without', async () => {
       const e = await open();
-      await e.goto(at(server, '?lang=en'));
+      await e.goto(at(server, '?lang=en&node=1'));
       await ready(e);
       await hasIcon(e, 'Welcome.txt');
       const names = (await e.evaluate(look)).icons.map((i) => i.name);
       assert.deepEqual(names.slice(0, 2), ['This PC', 'Recycle Bin'], names.join());
       assert.match(await e.evaluate(() => window.h5box.readFile('/root/Desktop/Welcome.txt', 'utf-8')), /^Welcome to h5box\n/);
+      if (fs.existsSync(path.join(root, 'demo/apps/node.jsexe'))) {
+        const node = (q) => q.evaluate(() => window.h5box.exec('node -e "console.log(6 * 7)"', { timeoutMs: 120_000 }));
+        const on = await node(e);
+        assert.deepEqual([on.exitCode, on.stdout], [0, '42\n'], on.stderr);
+        assert.notEqual((await node(p)).exitCode, 0, 'node without ?node=1');
+      }
     });
 
     await step("desktop page: the desktop's browser opens a page the box serves where the browser keeps it apart (DIP), else says why", async () => {

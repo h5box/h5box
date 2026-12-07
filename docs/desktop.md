@@ -1714,11 +1714,11 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
   页面模式下盒里的网页与本页同源，`web.links` 第一次被问时探一次：用 `box.portalUrl(1)`（没人监听，Portal 照样回一页带 DIP 的错误页）
   开一个隐藏 iframe，碰得到它的文档就是没隔开。隔得开（Chromium）才放行桌面的浏览器、网页窗口与应用窗口；隔不开（Firefox、WebKit）
   一律不开，顶上提示条说“请用新版的 Chrome 或 Edge”。探的那一下 Chromium 控制台有一行 502。
-- **地址参数**：`?lang=zh|en`（默认 `navigator.language`）、`#reset`（或 `?reset=1`）；网络的 `?net=`、`?relay=`、`?fetch=`、`&proxy=`、`&dns=` 与开发者视图
+- **地址参数**：`?lang=zh|en`（默认 `navigator.language`）、`#reset`（或 `?reset=1`）、`?node=1`（盒里能跑 `node`、`npm`，同开发者视图；页面模式下的 Node 没有沙箱，所以要点名才开，12-08 起）；网络的 `?net=`、`?relay=`、`?fetch=`、`&proxy=`、`&dns=` 与开发者视图
   同一份解析（`demo/network.ts`；桌面上没有分享按钮，`relay` 只让盒里的开发服务器认中继的域名）。
 - **部署**：要 COOP `same-origin` 与 COEP `require-corp` 两个响应头（`scripts/serve.mjs` 照发）；`demo/` 整个目录一起上（页面、`dist/`、
   `desktop.h5img`；`portal.sw.js` 在根上，两个页面都注册它），程序包解在 `demo/apps/` 后再构建。
-- **测试**：`tests/e2e/steps/99-desktop-page.mjs`（Chromium、Firefox）：画出、系统图标、欢迎文件与记事本（中英）、刷新后还在、删了不再放、
+- **测试**：`tests/e2e/steps/99-desktop-page.mjs`（Chromium、Firefox）：画出、系统图标、欢迎文件与记事本（中英）、`?node=1` 时 `node` 能跑而不带时不能、刷新后还在、删了不再放、
   `?reset=1` 的两种回答、带 `?net=` 的地址加 `#reset`（启动时与开着时，地址逐字不变）、`#reset=yes`／`#reset=1` 也先问、
   另一个标签页开着时不删（等时说“正在检查…”）并再试一次、
   写完立即刷新被拦与存好后不拦、没存的记事本也拦（Playwright 的 `dialog`）、注入 `QuotaExceededError` 时的提示条与收起、
