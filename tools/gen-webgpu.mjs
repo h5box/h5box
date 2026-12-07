@@ -44,6 +44,13 @@ const WGSL_FEATURES = {
   packed4x8_integer_dot_product: 'packed_4x8_integer_dot_product',
 };
 
+/** Asserts that `WGSL_language_feature_name` enum values fit in the 32-bit handshake bitmask (0..31). */
+export function assertWgslFeatureMask(entries) {
+  if (entries.length > 32) {
+    throw new Error(`WGSL_language_feature_name has ${entries.length} entries (max enum value ${entries.length - 1} > 31)`);
+  }
+}
+
 /** WebGPU's JS value of entry `name` of enum `e` (null: none, the entry that means "not given"). */
 export function jsEnum(e, name) {
   if (name === null || (name === 'undefined' && e !== 'optional_bool')) return null;
@@ -136,9 +143,7 @@ export function fromJson(json, { commit, sha256 }, earlier = '') {
     'export const ENUMS: Record<string, readonly (string | boolean | null)[]> = {',
   ];
   for (const e of y.enums) {
-    if (e.name === 'WGSL_language_feature_name' && e.entries.length > 32) {
-      throw new Error(`WGSL_language_feature_name has ${e.entries.length} entries (max enum value ${e.entries.length - 1} > 31)`);
-    }
+    if (e.name === 'WGSL_language_feature_name') assertWgslFeatureMask(e.entries);
     out.push(`  ${e.name}: [${e.entries.map((x) => q(jsEnum(e.name, x?.name ?? null))).join(', ')}],`);
   }
   out.push('};', '');
@@ -282,9 +287,7 @@ function cWord(k, a) {
 export async function generateC() {
   const api = await import(`${API}?${Date.now()}`);
   const ops = await import(path.join(here, '../src/gpu/webgpu-ops.ts'));
-  if (api.ENUMS.WGSL_language_feature_name.length > 32) {
-    throw new Error(`WGSL_language_feature_name has ${api.ENUMS.WGSL_language_feature_name.length} entries (max enum value ${api.ENUMS.WGSL_language_feature_name.length - 1} > 31)`);
-  }
+  assertWgslFeatureMask(api.ENUMS.WGSL_language_feature_name);
   const names = Object.keys(api.STRUCTS);
   const idx = (s) => names.indexOf(s);
   const out = [

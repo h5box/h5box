@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { describe, it } from 'node:test';
-import { generateC, generateRust, OUT, RUST_OUT } from '../../tools/gen-webgpu.mjs';
+import { assertWgslFeatureMask, generateC, generateRust, OUT, RUST_OUT } from '../../tools/gen-webgpu.mjs';
 import { DATA_INLINE, DATA_POINTER } from '../../src/gpu/commands.ts';
 import { GPU_API_GLES, GPU_API_WEBGPU, type ToGpu } from '../../src/gpu/protocol.ts';
 import { BELL, RESULT, RingError, RingReader, RingWriter, STATE, STATE_LOST, STATE_OK } from '../../src/gpu/ring.ts';
@@ -194,7 +194,8 @@ describe('webgpu: webgpu.yml\'s enums as WebGPU\'s JS has them', () => {
     for (const f of ['readonly_and_readwrite_storage_textures', 'packed_4x8_integer_dot_product', 'unrestricted_pointer_parameters', 'pointer_composite_access', 'uniform_buffer_standard_layout', 'subgroup_id']) {
       assert.ok(ENUMS.WGSL_language_feature_name.includes(f), f);
     }
-    assert.ok(ENUMS.WGSL_language_feature_name.length <= 32, 'WGSL_language_feature_name enum values must fit in 0..31');
+    assertWgslFeatureMask(ENUMS.WGSL_language_feature_name);
+    assert.throws(() => assertWgslFeatureMask(new Array(33)), /> 31/);
     assert.deepEqual([ENUMS.load_op[0], ENUMS.load_op[1], ENUMS.load_op[2]], [null, 'load', 'clear']);
     assert.deepEqual(ENUMS.optional_bool, [false, true, null]);
     assert.equal(ENUMS.texture_view_dimension[3], '2d-array');
@@ -213,8 +214,12 @@ describe('webgpu: commands carried out on WebGPU', () => {
       (1 << value('WGSL_language_feature_name', 'packed_4x8_integer_dot_product')) |
       (1 << value('WGSL_language_feature_name', 'subgroup_id'));
     assert.equal(mask, expected);
+    // Version mismatch answers 2 words; RingReader.answer() zeroes remaining RESULT words (RESULT+2 becomes 0),
+    // pinning backward compatibility with older workers that only answer 2 words.
+    new Int32Array(h.buffer)[(1024 >> 2) + RESULT + 2] = 0x55aa55aa;
     h.w.put(OWN.instance, [2, WEBGPU_VERSION + 1, 65536]);
     assert.deepEqual(Array.from(h.run()[0]), [0, WEBGPU_VERSION]);
+    assert.equal(new Int32Array(h.buffer)[(1024 >> 2) + RESULT + 2] >>> 0, 0);
     assert.match(h.logs[0], /version/);
 
     // No navigator.gpu: handshake succeeds and writes 0 into word 2.
@@ -429,6 +434,11 @@ describe('webgpu: commands carried out on WebGPU', () => {
     h.w.put(op('device.create_shader_module'), [4, 30, DATA_POINTER, 8192, stream.length * 4]);
     assert.equal(h.run().length, 1, 'answered');
     assert.ok(g.calls.some((c) => c.startsWith('device.createShaderModule({"label":"big","code":"xxx')));
+    // Unaligned descriptor pointer and out-of-bounds descriptor pointer report distinct RingErrors.
+    h.w.put(op('device.create_shader_module'), [4, 31, DATA_POINTER, 8193, stream.length * 4]);
+    assert.throws(() => h.run(), (err) => err instanceof RingError && /not 4-byte aligned/.test(err.message));
+    h.w.put(op('device.create_shader_module'), [4, 32, DATA_POINTER, h.buffer.byteLength, 16]);
+    assert.throws(() => h.run(), (err) => err instanceof RingError && /not in the memory/.test(err.message));
   });
 
   it('what WebGPU throws goes to the device\'s uncaptured errors; an id that is nothing, or a short command, ends the ring', async () => {

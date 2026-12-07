@@ -397,7 +397,8 @@ export class WebGpuSession {
     if (how !== DATA_POINTER) throw new RingError(`data of kind ${how}`);
     const ptr = i[at + 1] >>> 0;
     const len = i[at + 2] >>> 0;
-    if (ptr % 4 || !this.mem.bytes(ptr, len)) throw new RingError(`data at ${ptr} (${len} bytes) is not in the memory`);
+    if (!this.mem.bytes(ptr, len)) throw new RingError(`data at ${ptr} (${len} bytes) is not in the memory`);
+    if (ptr % 4) throw new RingError(`data at ${ptr} (${len} bytes) is not 4-byte aligned`);
     const all = new Int32Array(this.mem.buffer());
     this.stream.over(all, ptr / 4, (ptr + len) / 4);
     return true;
