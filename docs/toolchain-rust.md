@@ -729,7 +729,7 @@ node tools/toolchain/desktop.mjs demo/apps
 | Chromium 153 | 485–495 / 449 / 439–448 | 594–650 / 597–641 / 458–504 | 242–364 / 252–372 / 243–250 |
 | Firefox 155 | 334–341 / 351–362 / 322–327 | 591–602 / 537–605 / 366–457 | 242–253 / 241–248 / 244–252 |
 
-冷打开 B 快两到三成，A′ 与 A 相同，快的来自程序本身，不是页面代码。热打开一栏分不出快慢：脚本每 120 ms 查一次换帧，数只落在 233–253 与 362–388 ms 两档（每轮 3 次里第一次都在高的一档）。按 10 ms 记换帧时间线另量一遍（同一路径、不同路径各两次，每种 1 次）：开着一份再开第二份，最后一帧 A′ 在 Chromium 153–204 ms、Firefox 136–215 ms，B 在 106–163 ms、91–161 ms，B 约快四分之一；放映退出后再开，两者都在 261–278 ms。盒里 `deckcraft-cli bench` 渲染这 20 页，A′ 298 / 344 ms，B 31 / 32 ms（Chromium / Firefox）。20 页时的线程数 B 两轮量到 5、6（Chromium）与 6、7（Firefox），底包都是 2；20 页时的线性内存 B 少 15–24 MiB（Chromium 54.86–56.63 对 71.81–75.81，Firefox 58.04–60.03 对 78.37–82.03）。此前 [status.md](status.md) 里“演示”一行的热开 157 / 158 ms 是旧脚本量到的最后一帧，与这里 A′ 的 153 / 136 ms 相近，不能与上表的热打开一栏比。
+冷打开 B 快两到三成，A′ 与 A 相同，快的来自程序本身，不是页面代码。热打开一栏分不出快慢：脚本每 120 ms 查一次换帧，数只落在 233–253 与 362–388 ms 两档（每轮 3 次里第一次都在高的一档）。按 10 ms 记换帧时间线另量一遍（同一路径、不同路径各两次，每种 1 次）：开着一份再开第二份，最后一帧 A′ 在 Chromium 153–204 ms、Firefox 136–215 ms，B 在 106–163 ms、91–161 ms，B 约快四分之一；放映退出后再开，两者都在 261–278 ms。盒里 `deckcraft-cli bench` 渲染这 20 页，A′ 298 / 344 ms，B 31 / 32 ms（Chromium / Firefox）。20 页时的线程数 B 两轮量到 5、6（Chromium）与 6、7（Firefox），底包都是 2；20 页时的线性内存 B 少 15–24 MiB（Chromium 54.86–56.63 对 71.81–75.81，Firefox 58.04–60.03 对 78.37–82.03）。此前记下的“演示”热开 157 / 158 ms 是旧脚本量到的最后一帧，与这里 A′ 的 153 / 136 ms 相近，不能与上表的热打开一栏比。
 
 盒内中文桌面实机截图：[deckcraft-box-desktop-zh.png](deckcraft-box-desktop-zh.png)、[deckcraft-box-design-zh.png](deckcraft-box-design-zh.png)、[deckcraft-box-chooser-zh.png](deckcraft-box-chooser-zh.png)。程序包、许可说明与回归记录见 [第三方清单](third-party-programs.md)。
 

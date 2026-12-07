@@ -363,6 +363,11 @@ fork），关掉后直接用自带的 TLS（不校验证书）。有了 UAPI 头
 `vi` 不认 UTF-8（中文显示成 `.`），这几项管不到它。
 输出目录里有 `applets.txt`（350 个）和 `busybox.config`。编译产物约 1.35 MB，预处理后约 2.22 MB（镜像 g12）。
 
+在 box 里验证过的（`tests/integration/busybox.test.ts`）：交互式 ash（行编辑、历史、补全、作业控制）、管道与脚本、`tar`、`awk`、`sed`、
+`find`、`vi`、`wget`、`httpd`、`df`、`pstree`、`dmesg`、`logger` 配合 `syslogd`、`mount`、`ipcs`、`chrt`、`top`，以及在伪终端上运行的 `script`。
+还不能用的：`logread` 和 `syslogd -C`（要共享内存）；`ip` 系列里列接口与地址的 `ip link`、`ip addr` 之外的（netlink 只答这两种查询）、
+`ifconfig`、`init`；要设备的 `hwclock`、`lspci`、`fdisk`；要 ICMP 的 `ping`。
+
 ## bash
 
 ```sh
@@ -396,7 +401,7 @@ WCONTINUED 不可用……）；`mksignames` 等辅助程序用镜像里的 gcc 
 trap（EXIT、INT、ERR）、`set -euo pipefail`、`source`、`read`、`printf`、`time`、`ulimit`、`wait`、`exec`、
 花括号展开、通配与 extglob/globstar、`$RANDOM`、`/etc/profile` 与 `~/.bashrc`；终端上的提示符、readline
 编辑与历史（含 `^R`）、命令与文件名补全、作业控制（`&`、`jobs`、`fg`、`^Z`、`bg`、`kill %1`）、`^C`、
-窗口大小变化。
+窗口大小变化。与原生的差别：`time` 的 user 时间是近似值；`printf` 内建命令用 double（上面第二条）。
 
 ## curl 与 TLS
 
@@ -547,6 +552,11 @@ tools/toolchain/run.sh tools/toolchain/build-git.sh out/git   # 连同 build-cur
 node tools/prepare-wasm.mjs out/git/git.wasm demo/apps/git.wasm -O   # 约 2 分钟
 node tools/prepare-wasm.mjs out/git/git-remote-http.wasm demo/apps/git-remote-http.wasm -O   # 约 1.7 分钟
 ```
+
+本地操作全部可用（`tests/integration/git.test.ts`、`git-cases.ts`）：提交、分支、三种合并、`rebase`、`stash`、`blame`、从路径和 `file://` 克隆、
+本地仓库之间的 `fetch`/`pull`/`push`、`gc`。它要 BusyBox 作 `/bin/sh`（toolbox 自带的简易 shell 不展开 `"$@"`），以及 `/usr/libexec/git-core`
+下指向 git 的链接（[architecture.md](architecture.md)“默认系统”）。没有依赖 Perl、Python、Tcl 的命令。Chromium 里对一个
+1000 个文件的仓库：`add` 约 0.3–0.7 秒，一次 `commit` 约 0.15–0.2 秒，`status` 约 0.1 秒，`gc` 约 1 秒。
 
 git 的 HTTP 部分是四个独立程序：`git-remote-http`（clone、fetch、push 走 http:// 与 https:// 时 git 启动的
 远程助手）、`git-http-fetch`、`git-http-push`（经 WebDAV 推送到哑 HTTP 服务器，expat 只给它用）和服务器端的

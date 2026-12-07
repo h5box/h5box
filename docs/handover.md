@@ -10,7 +10,7 @@
   源码附件照旧不上传，留在工作站 `w85-rel090/out-1`（经过在 `w85-rel090/record/release.txt`）。**主干 `main` 与开发分支是同一个头**，标签之后只有发布后的文档
   （`git log --format='%h %s' -3 origin/main` 核对；开发分支随会话换名，这一个会话用 `claude/dreamy-fermat-l735gw`）。
   产品代码停在 `389b60b`；版本号的提交是 `517c89a3`，发版回归就是在它上面跑的整套（`rel090-517c89a3-1207-005827`，六道拦截道第一遍全过）。
-  这一版带了什么：release 说明与 `docs/status.md`“随 v0.9.0 发出的”。v0.8.0（12-01，标签在 `10ce817f`）及更早的见各标签与 status.md。
+  这一版带了什么：release 说明与 `docs/status.md`“随 v0.9.0 发出的”。v0.8.0（12-01，标签在 `10ce817f`）及更早的见各标签与 release 说明。
 - **嵌入方 12-07 报的两处已进主干**（门槛 `agentproc-6bac81c`，只败已知 pywebview）：`2281ac8` /proc 的线程目录不再套 `task`
   （`find /` 在 `/proc/1/task/1/task/…` 里走不完）；`bfa6bd1` agent 桌面工具的 `run` 带桌面的 `LANG`、`launch` 可带 `files`。
 - **程序包是 `w10/apps-sc3g-deck-pdf.tgz`**（12-06 “演示”返工合入起：`apps-sc3f2-pdf.tgz` 只换了“演示”的程序；sc3f2 是 `apps-sc3e2-deck.tgz` 加“PDF”的三个文件；
@@ -54,7 +54,7 @@ v0.8.0 发完之后，用户说下一批不着急（12-01 18:51；往下怎么�
 2. **开发依赖的审计**（12-01 做了，`875d9e33`，过了门槛进了主干）：`overrides` 把 `undici` 钉到 7.30.2、锁文件里 `cross-spawn` 升到 7.1.2，`npm audit` 0 条，产物逐字节不变（`docs/status.md` 已知限制里“依赖审计”一条）。
    v0.8.0 的发版说明里那一句写的还是 11-30 的结果：用户 12-01 定，已经发布了就先不改，前后的情形记在文档里。
 3. **“启动更快”没做的三处**：frame 模式里页面预取镜像开头、`exportSnapshot()` 指定排最前的路径、Firefox 与 WebKit 的启动时间没量
-   （`docs/status.md`“接着做与待定”启动成本一条）。
+   （`docs/status.md`“路线图”的“余项”启动成本一条）。
 4. **文档里已知过时的两处**：`docs/compat/node-proc.md` 把 4 个 JSStream 测试列为不支持而 `js_stream.ts` 已有；`docs/architecture.md` 的 Node 表里几行。
 5. **`reuse.test.ts` 杀 `cat` 的一例偶发**（12-05 门槛 `w48-54ba56e` 头一回见，176 !== 177：杀掉后内存没回池）：12-05 本机加负载没复现
    （满载下单跑这一条 40 遍、仿它的探针 60 轮、整份文件与三个集成文件同跑 10 遍都过）。读代码排除了两种说法：撞上启动阶段的短调用

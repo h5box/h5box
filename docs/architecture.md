@@ -72,6 +72,7 @@
 **读取**（`image.ts`）：`ImageSource` 有两种实现：`HttpSource`（Range 请求；服务器忽略 Range 回 200 时改为整份下载后从内存读；每个响应都核对 ETag 和总长，文件在服务器上变了就报错要求刷新）和 `BytesSource`（内存中的字节，Node 与测试用）。`ImageReader`：
 
 - 第一次读取 256 KiB（一个块，`HEAD_PROBE`）：头和（通常）整个索引；索引更大时再读一次剩余部分。这次读到的数据区开头留着（演示镜像里紧接索引的是 shell 的开头），后面读块时不再请求这部分。
+  浏览器里 `boot()` 起内核 Worker 的同时由页面去要这一段，一个 206 随挂载交给内核，内核当作自己第一次读的结果、检查一条不少，不对就丢掉自己读（`src/shared/image-head.ts`、`HttpSource.adopt`），省一个串行往返；frame 模式下镜像在 frame 里读，页面一侧不预取（还没做）。
 - 读文件时算出覆盖的块；内存里有的直接用，正在取的等同一个 Promise，其余的先查持久缓存，再把相邻的缺块合成一个 Range 请求。解压用 `DecompressionStream('deflate-raw')`。
   请求在网络层失败（含正文中途断开）或得 5xx、429、408 时隔约 100 ms、300 ms、1 s 再试（共 3 次，box 停了即止），仍不成才 `EIO`；
   ETag 变了、404、416、长度或 `Content-Range` 不对立刻 `EIO`。各次读互不等待：退避只让等同几块的读等着。
@@ -1133,7 +1134,7 @@ WebCodecs，量出上面的数字。
 
 **怎样跑**：`BROWSER=chromium|firefox|webkit`（默认 chromium）；`STEPS=<正则，不分大小写>` 只跑名字匹配的步骤和文件名匹配的步骤文件（例如 `STEPS=55-frame`、`STEPS='sysmisc|40-portal'`），启动和最后的控制台检查总跑；`STEP_TIMEOUT=<秒>`（默认 300）：`page.evaluate` 自己不超时，一步挂住就记失败、接着跑下一步；步骤文件在步骤之外的代码（查程序在不在、关 box）挂住同样的时间，这次运行就此结束，并报出页面是否还能求值、第一个 box 的内核是否还应答、它的每个线程在哪个内核调用里（`box.processes()` 的 `threads`）。步骤文件经 `ctx.browserName` 区分浏览器。结果逐步打印，最后一行是浏览器版本和通过、失败、跳过的数目。`tests/e2e/browser-quirks.mjs` 是下表里浏览器和 Playwright 行为的最小复现，不依赖 h5box，浏览器或 Playwright 升级后跑一遍就知道哪些还在。
 
-**支持矩阵**（v0.4.0 发版用的一轮在 [status.md](status.md) 的“回归与各浏览器”：各道同时跑，Chromium 341 步、Firefox 339 步全过，WebKit 337 步过 336。下面的表与各条是 v0.2.0 发版用的一轮，那时一个容器接一个容器跑：工作站 WSL 里的 Docker，`h5box-playwright:1.63-all`，与 v0.1.0 那轮同一个镜像，提交 5ad3112；之后到发版只多了一个测试的修正 d8b2de7 与文档、版本号。括号里是 v0.1.0 那轮（f678d45）的步数。合并与推进 `main` 的依据是 Node、Chromium、Firefox 全绿，WebKit 只作记录——项目所有者 11-18 定的，能小修的就修，其余记为下面的缺口。Chromium、Firefox 一个页面跑完全部；WebKit 分 25 组、每组一个新页面，用默认的 Worker 复用）：
+**支持矩阵**（v0.4.0 发版用的一轮在 [testing.md](testing.md) 门槛表的 6aa95a0 一行：各道同时跑，Chromium 341 步、Firefox 339 步全过，WebKit 337 步过 336。下面的表与各条是 v0.2.0 发版用的一轮，那时一个容器接一个容器跑：工作站 WSL 里的 Docker，`h5box-playwright:1.63-all`，与 v0.1.0 那轮同一个镜像，提交 5ad3112；之后到发版只多了一个测试的修正 d8b2de7 与文档、版本号。括号里是 v0.1.0 那轮（f678d45）的步数。合并与推进 `main` 的依据是 Node、Chromium、Firefox 全绿，WebKit 只作记录——项目所有者 11-18 定的，能小修的就修，其余记为下面的缺口。Chromium、Firefox 一个页面跑完全部；WebKit 分 25 组、每组一个新页面，用默认的 Worker 复用）：
 
 | 项目 | 步骤 | 通过 | 失败 | 整轮用时 |
 | --- | --: | --: | --: | --: |

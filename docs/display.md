@@ -889,7 +889,7 @@ await box.display.input([{ type: 'text', text: 'ls -l\n' }]);                   
   `key` 本身是键表里的名字时，页面当即发按下与松开（它的 `keyup` 可能不来或对不上）。输入法不经组字的换行与光标后的删除（`beforeinput` 的
   `insertLineBreak`、`insertParagraph`、带换行的 `insertText`、`deleteContentForward`；Gboard 的回车是 `keyCode` 229 之后来这个）成回车、
   删除的按键，不留在 textarea 里；光标前的删除见下一条。自动的验证只有 Chromium 的手机设备描述下造的事件序列（`99-display-ime-mobile.mjs`），
-  真机的情况见 status.md；只移动选区的光标操作（空格滑动、触控板）到不了程序；程序没启用 text-input 时没有 textarea、软键盘不弹。开发者视图的 xterm.js 同样把收不到键的
+  真机：项目所有者 11-30 在 Android 手机的 Edge 上经局域网开演示站（地址在 `chrome://flags` 里当作安全来源）手测过，“终端”里打命令、回车、进出 Python 都正常，iPhone 的 Safari 没测（要 HTTPS 地址），退格与中文见下一条；只移动选区的光标操作（空格滑动、触控板）到不了程序；程序没启用 text-input 时没有 textarea、软键盘不弹。开发者视图的 xterm.js 同样把收不到键的
   换行与删除改送回车与退格（`demo/main.ts`）；它没有垫空格，自己的 textarea 空着时输入法的这种删除同样到不了（没查它何时清空）。
 - **输入法删它提交过的字**（11-30）：没有组字时 textarea 不是空的，光标前常驻 16 个空格（`page.ts` 的 `PAD`；空格不是任何输入法的词；
   光标滚到看得见处，候选框照旧在程序的光标旁）。输入法删光标前的字，删掉的是这些空格：每少一个程序收到一次退格，随后补齐；空格之外
@@ -1081,7 +1081,7 @@ argN、一次广播只拆一次签名、没有规则带 argN 时不解正文：2
 发送立刻以 `EPIPE` 结束、没排进去的数据当场放掉（主机关自己那一头走 `closeFromHost()` 自己的路），主机那一头的接收缓冲（256 KiB）与它没读的一并放掉；
 程序那一侧已收到的照样可读，到它关掉或退出时放：每条至多是它自己的接收缓冲 256 KiB（Linux 也替不读的程序攒着）。127 条不读的连接各被塞
 7 MiB、被断开后程序攥着不关：每轮多 33 MB（改前 66 MB）；程序关掉再连 4 轮不累积。盒里的套接字照 Linux（另一个线程的发送正等着时）：本端 `shutdown(SHUT_WR)`，它以 `EPIPE` 结束，unix 流式不发 `SIGPIPE`、TCP 发；另一个
-线程 `close(fd)` 不结束它，它接着等，对端读了照样发完，写的一侧等最后一个挂着的发送完了（或对端关了）才关：对端读到全部字节之后才是 EOF，发送返回全长。原来就有的出入：unix 流式对端 close，Linux 得 `ECONNRESET`，盒里 `EPIPE`＋`SIGPIPE`；
+线程 `close(fd)` 不结束它，它接着等，对端读了照样发完，写的一侧等最后一个挂着的发送完了（或对端关了）才关：对端读到全部字节之后才是 EOF，发送返回全长（套接字热路径与改前在波动范围内：64 B 56 → 58、64 KiB 2310 → 2514 MB/s）。原来就有的出入：unix 流式对端 close，Linux 得 `ECONNRESET`，盒里 `EPIPE`＋`SIGPIPE`；
 对端 `SHUT_RD`，Linux 得 `EPIPE` 不发 `SIGPIPE`，盒里发；TCP 回环对端 close 或 `SHUT_RD`，Linux 得 `ECONNRESET` 或一直等，盒里返回已写的字节数。缩小的复现：16 条不读的连接被塞满、断开的 10 条上没有一条发送还挂着（改前一直挂到程序退出）；
 16 条连接各发 3000 次 `OpenFile` 不读：GC 后内核堆多 2 MB（改前多 128 MB），一对 `AddMatch`＋`RemoveMatch` 1.3 ms（改前 3.1 ms）。
 
