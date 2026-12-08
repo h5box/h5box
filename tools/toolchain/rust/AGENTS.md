@@ -3,7 +3,7 @@
 ## 项目导航
 - 在盒外构建 WALI Rust 程序与回归夹具。入口是各 `build-*.sh` 脚本。
 - 图形示例在 `h5box-toolchain-rust:g14` 构建，需要已装好的 Wayland、GLES 与 libwebgpu 静态库。
-- Craft 应用用 `build-craft.sh` 接 `craft/*.env`（办公四件与三维建模 `modeling.env`）；宿主 HarfBuzz 用 g++。
+- Craft 应用用 `build-craft.sh` 接 `craft/*.env`（办公四件、三维建模、CAD）；宿主 HarfBuzz 用 g++。
 - 三维建模图标与补丁验证：`node --test tests/unit/modeling-icons.test.ts tests/unit/modeling-patches.test.ts`。
 
 ## 项目目录树
@@ -18,11 +18,11 @@ rust/
 ├── wgpu-rs-triangle/    wgpu 30 的三角形：按特性编 gles、webgpu、两条都开三种
 ├── wgpu-rs-compute/     wgpu 计算示例，只走 WebGPU
 ├── wl-clipboard/        wl-copy、wl-paste 的上游锁文件，配方 build-wl-clipboard.sh
-├── craft/               应用配方（wordcraft、gridcraft、deckcraft、pdfcraft、modeling.env）
+├── craft/               应用配方（wordcraft、gridcraft、deckcraft、pdfcraft、modeling、cadcraft.env）
 │   ├── modeling-icons/  三维建模 504 枚自绘界面图标（Apache-2.0）；单测 modeling-icons.test.ts 验
 │   ├── modeling-third-party-licenses.txt  三维建模内置许可全文（由 gen-modeling-licenses.py 生成）
 │   └── gen-modeling-licenses.py           按 crates.txt 与 vendor 目录重生成三维建模许可全文
-└── patches/             Rust 标准库、第三方 crate 及各 Craft / 三维建模补丁（modeling-patches.test.ts 验）
+└── patches/             Rust 标准库、第三方 crate 及各 Craft / 三维建模 / CAD 补丁（modeling-patches.test.ts 验）
 ```
 
 ## 项目架构图

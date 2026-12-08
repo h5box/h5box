@@ -214,6 +214,7 @@ const CASES: Case[] = [
     files: {
       integration: [
         'tests/integration/agent-desktop.test.ts',
+        'tests/integration/cadcraft.test.ts',
         'tests/integration/deckcraft.test.ts',
         'tests/integration/desktop.test.ts',
         'tests/integration/display-data-control.test.ts',

@@ -86,6 +86,7 @@ export const NAMED_ONLY = new Set([
   'deckcraft.wasm',
   'pdfcraft.wasm',
   'modeling.wasm',
+  'cadcraft.wasm',
 ]);
 
 /**
@@ -99,6 +100,7 @@ export const CLI_ALIASES = {
   'deckcraft-cli': 'deckcraft',
   'pdfcraft-cli': 'pdfcraft',
   'modeling-cli': 'modeling',
+  'cadcraft-cli': 'cadcraft',
 };
 
 /** Files without which a part of a program does not work: the image has the program all the same. */
@@ -113,6 +115,7 @@ export const WANTS = {
   'deckcraft.wasm': ['fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz'],
   'pdfcraft.wasm': ['fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz'],
   'modeling.wasm': ['fonts-noto-sans-sc.tar.gz'],
+  'cadcraft.wasm': ['fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz'],
   ...Object.fromEntries(ON_DEMAND.filter((l) => l.app && l.data).map((l) => [`${l.app}.wasm`, [`${l.data}.tar.gz`]])),
 };
 

@@ -1,0 +1,741 @@
+Disable self-updater, SpaceMouse HID, X11, D-Bus theme/animation polling threads, and non-zh/en UI catalogs on WALI; wire non-blocking portal file chooser via rfd.
+
+diff --git a/apps/cadcraft/Cargo.toml b/apps/cadcraft/Cargo.toml
+index 8b397e9..9e2dc10 100644
+--- a/apps/cadcraft/Cargo.toml
++++ b/apps/cadcraft/Cargo.toml
+@@ -33,15 +33,17 @@ ron = "0.12"
+ [build-dependencies]
+ winresource = "0.1"
+ 
+-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
++[target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dependencies]
+ winit = { version = "0.30", default-features = false, features = ["x11"] }
+ # View ▸ Theme ▸ System: the desktop's light/dark choice from the XDG desktop portal
+ # (desktop_theme.rs). Already in Cargo.lock through accesskit; pinned to that version so nothing
+ # is built twice.
+ zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+ 
+-[target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies]
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ craft-update = { workspace = true }
++
++[target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies]
+ rfd = { workspace = true }
+ sys-locale = "0.3"
+ 
+@@ -82,5 +84,5 @@ wgpu = { version = "30", default-features = false, features = ["gles", "wgsl", "
+ h5box-wgpu = { path = "../../../h5box-wgpu" }
+ pollster = "0.4"
+ 
+-[target.'cfg(target_os = "linux")'.dependencies]
++[target.'cfg(all(target_os = "linux", not(target_arch = "wasm32")))'.dependencies]
+ hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev"] }
+diff --git a/apps/cadcraft/src/desktop_theme.rs b/apps/cadcraft/src/desktop_theme.rs
+index 78ecca1..6623808 100644
+--- a/apps/cadcraft/src/desktop_theme.rs
++++ b/apps/cadcraft/src/desktop_theme.rs
+@@ -72,11 +72,11 @@ impl DesktopTheme {
+ }
+ 
+ /// Where winit has no answer and the portal does.
+-const ASKS_THE_DESKTOP: bool = cfg!(all(unix, not(target_os = "macos")));
++const ASKS_THE_DESKTOP: bool = cfg!(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")));
+ 
+ /// Ask the portal once. D-Bus calls block, so this belongs off the UI thread: the watcher's
+ /// thread is its only caller.
+-#[cfg(all(unix, not(target_os = "macos")))]
++#[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+ fn read() -> Option<egui::Theme> {
+     const PORTAL: &str = "org.freedesktop.portal.Desktop";
+     const PATH: &str = "/org/freedesktop/portal/desktop";
+@@ -102,7 +102,7 @@ fn read() -> Option<egui::Theme> {
+ 
+ /// The portal's `color-scheme` answer: `Some(choice)` when it read as an answer (`Some(None)`
+ /// for "no preference"), `None` when it didn't. Variants are unwrapped a few levels deep.
+-#[cfg(all(unix, not(target_os = "macos")))]
++#[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+ fn parse(value: &zbus::zvariant::Value<'_>, depth: u8) -> Option<Option<egui::Theme>> {
+     use zbus::zvariant::Value;
+     match value {
+@@ -119,7 +119,7 @@ fn parse(value: &zbus::zvariant::Value<'_>, depth: u8) -> Option<Option<egui::Th
+     }
+ }
+ 
+-#[cfg(not(all(unix, not(target_os = "macos"))))]
++#[cfg(not(all(unix, not(target_os = "macos"), not(target_arch = "wasm32"))))]
+ fn read() -> Option<egui::Theme> {
+     None
+ }
+@@ -131,7 +131,7 @@ mod tests {
+     /// The standard key answers a number, GNOME's schema a string; either may come wrapped in
+     /// variants (the older `Read`). Only "dark" and "light" are a choice.
+     #[test]
+-    #[cfg(all(unix, not(target_os = "macos")))]
++    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+     fn the_portal_answer_reads_as_a_choice_or_as_none() {
+         use zbus::zvariant::Value;
+         assert_eq!(parse(&Value::U32(1), 0), Some(Some(egui::Theme::Dark)));
+diff --git a/apps/cadcraft/src/main.rs b/apps/cadcraft/src/main.rs
+index e7bf522..ccbab19 100644
+--- a/apps/cadcraft/src/main.rs
++++ b/apps/cadcraft/src/main.rs
+@@ -241,7 +241,13 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
+ 
+ /// The blocking dialog for `pick` (Windows, Linux, FreeBSD).
+ fn file_dialog(pick: &Pick) -> rfd::FileDialog {
+-    let dialog = filters(pick).iter().fold(rfd::FileDialog::new(), |d, (label, exts)| d.add_filter(*label, exts));
++    let title = match pick {
++        Pick::Open => i18n::t("Open"),
++        Pick::Save(_) => i18n::t("Save As"),
++        Pick::Lisp(_) => i18n::t("Load AutoLISP"),
++        Pick::Pgp(_) => i18n::t("Import..."),
++    };
++    let dialog = filters(pick).iter().fold(rfd::FileDialog::new().set_title(title), |d, (label, exts)| d.add_filter(*label, exts));
+     match pick {
+         Pick::Save(name) => dialog.set_file_name(name),
+         Pick::Lisp(dir) | Pick::Pgp(dir) if !dir.is_empty() => dialog.set_directory(dir),
+@@ -414,6 +420,7 @@ fn report_launch_profile_error(error: &str) {
+     let desktop_session = cfg!(windows)
+         || cfg!(target_os = "macos")
+         || (cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())));
++    #[cfg(not(target_arch = "wasm32"))]
+     if refusal_dialog(build_flavor::COMPILED, desktop_session, cfg!(target_os = "macos")) {
+         if let Err(error) = initialize_nightly_process_identity() {
+             eprintln!("CADCraft launch profile: {error}");
+@@ -426,6 +433,8 @@ fn report_launch_profile_error(error: &str) {
+             .set_buttons(rfd::MessageButtons::Ok)
+             .show();
+     }
++    #[cfg(target_arch = "wasm32")]
++    let _ = desktop_session;
+ }
+ 
+ /// Select the immutable launch profile before logging, updates, fonts or saved state, and answer
+@@ -477,7 +486,7 @@ fn main() -> eframe::Result {
+     let logger = logging::install();
+     // The update helper relaunches this binary after a self-update; it runs and exits here. A
+     // nightly build is updated by the Launcher only, so it never finishes a stable helper.
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_arch = "wasm32"))]
+     if !is_nightly()
+         && let Some(done) = craft_update::self_update::finish(&cadcraft_ui_egui::UPDATE_APP, &arguments)
+     {
+@@ -545,6 +554,7 @@ fn main() -> eframe::Result {
+     if previous_unclean {
+         log::warn!("the previous CADCraft Nightly ended without finishing its session record");
+     }
++    #[cfg(not(target_arch = "wasm32"))]
+     if let Some(dir) = &vars.config_dir {
+         cadcraft_ui_egui::fault::install_report_hook(dir.join(cadcraft_ui_egui::fault::REPORT_DIR));
+     }
+@@ -563,7 +573,7 @@ fn main() -> eframe::Result {
+         log::warn!("CADCRAFT_STENCIL is off: the window has no stencil buffer; clipped layout viewports draw unclipped");
+     }
+     // XWayland when it's there (see below), unless CADCRAFT_WAYLAND=1 keeps the native Wayland backend.
+-    let forced_x11 = cfg!(all(unix, not(target_os = "macos"))) && std::env::var_os("DISPLAY").is_some() && vars.wayland != Switch::On;
++    let forced_x11 = cfg!(all(unix, not(target_os = "macos"), not(target_arch = "wasm32"))) && std::env::var_os("DISPLAY").is_some() && vars.wayland != Switch::On;
+     let frame = cadcraft_ui_egui::framework::frame_decision(forced_x11);
+     let persistence_path = vars
+         .portable_storage_file
+@@ -611,7 +621,7 @@ fn main() -> eframe::Result {
+     // winit has no file drag-and-drop on Wayland (only on X11), so dropping files from the file
+     // manager showed a "no" cursor. Run through XWayland when it's there; CADCRAFT_WAYLAND=1
+     // keeps the native Wayland backend.
+-    #[cfg(all(unix, not(target_os = "macos")))]
++    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+     if forced_x11 {
+         options.event_loop_builder = Some(Box::new(|b| {
+             use winit::platform::x11::EventLoopBuilderExtX11;
+@@ -644,6 +654,30 @@ fn main() -> eframe::Result {
+             if let Some(window) = cc.winit_window().cloned() {
+                 app.services.start_pick = Some(sheet::start_pick(window, cc.egui_ctx.clone()));
+             }
++            // In h5box (WALI), run the portal file chooser off the UI thread so the window keeps
++            // painting while the desktop chooser is open; build the dialog here so localized labels
++            // read the active UI language.
++            #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++            {
++                let ctx = cc.egui_ctx.clone();
++                app.services.start_pick = Some(Box::new(move |pick, done| {
++                    let dialog = file_dialog(&pick);
++                    let (save, wake) = (matches!(pick, Pick::Save(_)), ctx.clone());
++                    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
++                    let bg = std::sync::Arc::clone(&slot);
++                    let spawned = std::thread::Builder::new().name("cadcraft-file-dialog".into()).spawn(move || {
++                        let path = if save { dialog.save_file() } else { dialog.pick_file() }
++                            .map(|p| p.to_string_lossy().to_string());
++                        if let Some(cb) = bg.lock().ok().and_then(|mut g| g.take()) {
++                            cb(path);
++                        }
++                        wake.request_repaint();
++                    });
++                    if spawned.is_err() && let Some(cb) = slot.lock().ok().and_then(|mut g| g.take()) {
++                        cb(None);
++                    }
++                }));
++            }
+             let (workspace, restored, workspace_error) = workspace::Workspace::load(vars.config_dir.as_deref());
+             if let Some(ui) = restored {
+                 app.ui = ui;
+@@ -682,6 +716,7 @@ fn main() -> eframe::Result {
+             if let Some(dir) = &vars.config_dir {
+                 app.enable_autosave(&dir.join("autosave"));
+                 // A nightly build is updated by the Launcher, never by the app's own update check.
++                #[cfg(not(target_arch = "wasm32"))]
+                 if !is_nightly() {
+                     app.enable_update_check();
+                 }
+diff --git a/apps/cadcraft/src/spacemouse.rs b/apps/cadcraft/src/spacemouse.rs
+index 5135296..eb5f316 100644
+--- a/apps/cadcraft/src/spacemouse.rs
++++ b/apps/cadcraft/src/spacemouse.rs
+@@ -1,11 +1,11 @@
+ //! Native 3Dconnexion input. The reader publishes one latest sample, never an input queue;
+ //! only movement starting/stopping or status/buttons wake egui. Active motion runs at 60 Hz.
+ 
+-#[cfg(any(target_os = "windows", target_os = "linux"))]
++#[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+ mod motion;
+ 
+ use cadcraft_ui_egui::{CadApp, spacemouse::Status};
+-#[cfg(any(target_os = "windows", target_os = "linux"))]
++#[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+ use std::time::Duration;
+ use std::{
+     sync::{
+@@ -20,9 +20,9 @@ struct Shared {
+     status: Status,
+     device: Option<String>,
+     detail: Option<String>,
+-    #[cfg(any(target_os = "windows", target_os = "linux"))]
++    #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+     motion: motion::Motion,
+-    #[cfg(any(target_os = "windows", target_os = "linux"))]
++    #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+     last_report: Option<Instant>,
+     buttons: u8,
+     recalibrate: bool,
+@@ -32,7 +32,7 @@ pub struct SpaceMouse {
+     shared: Arc<Mutex<Shared>>,
+     stop: Arc<AtomicBool>,
+     last_frame: Instant,
+-    #[cfg(any(target_os = "windows", target_os = "linux"))]
++    #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+     moving: bool,
+ }
+ 
+@@ -40,20 +40,20 @@ impl SpaceMouse {
+     pub fn start(ctx: egui::Context) -> Self {
+         let shared = Arc::new(Mutex::new(Shared::default()));
+         let stop = Arc::new(AtomicBool::new(false));
+-        #[cfg(any(target_os = "windows", target_os = "linux"))]
++        #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+         {
+             let (input, quit, context) = (Arc::clone(&shared), Arc::clone(&stop), ctx.clone());
+             if let Err(error) = std::thread::Builder::new().name("spacemouse-hid".into()).spawn(move || read(input, quit, context)) {
+                 set_status(&shared, &ctx, Status::Error, None, Some(error.to_string()));
+             }
+         }
+-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
++        #[cfg(not(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32")))))]
+         let _ = ctx;
+         Self {
+             shared,
+             stop,
+             last_frame: Instant::now(),
+-            #[cfg(any(target_os = "windows", target_os = "linux"))]
++            #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+             moving: false,
+         }
+     }
+@@ -74,7 +74,7 @@ impl SpaceMouse {
+             app.set_status(cadcraft_ui_egui::i18n::tr(app.language(), shared.status.message()));
+         }
+         let buttons = std::mem::take(&mut shared.buttons);
+-        #[cfg(any(target_os = "windows", target_os = "linux"))]
++        #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+         let motion = if shared.last_report.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(250)) {
+             shared.motion
+         } else {
+@@ -91,7 +91,7 @@ impl SpaceMouse {
+         if allowed && buttons & 1 != 0 {
+             let _ = app.run("zoom", serde_json::json!({"mode": "extents"}));
+         }
+-        #[cfg(any(target_os = "windows", target_os = "linux"))]
++        #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+         {
+             let moving = allowed && motion.active();
+             if moving {
+@@ -112,7 +112,7 @@ impl SpaceMouse {
+             }
+             self.moving = moving;
+         }
+-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
++        #[cfg(not(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32")))))]
+         let _ = elapsed;
+     }
+ }
+@@ -123,7 +123,7 @@ impl Drop for SpaceMouse {
+     }
+ }
+ 
+-#[cfg(any(target_os = "windows", target_os = "linux"))]
++#[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+ fn set_status(shared: &Mutex<Shared>, ctx: &egui::Context, status: Status, device: Option<String>, detail: Option<String>) {
+     let Ok(mut state) = shared.lock() else { return };
+     let changed = state.status != status || state.device != device || state.detail != detail;
+@@ -143,7 +143,7 @@ fn set_status(shared: &Mutex<Shared>, ctx: &egui::Context, status: Status, devic
+     ctx.request_repaint();
+ }
+ 
+-#[cfg(any(target_os = "windows", target_os = "linux"))]
++#[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+ fn retry(stop: &AtomicBool) {
+     for _ in 0..40 {
+         if stop.load(Ordering::Relaxed) {
+@@ -153,7 +153,7 @@ fn retry(stop: &AtomicBool) {
+     }
+ }
+ 
+-#[cfg(any(target_os = "windows", target_os = "linux"))]
++#[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+ fn read(shared: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>, ctx: egui::Context) {
+     while !stop.load(Ordering::Relaxed) {
+         let mut api = match hidapi::HidApi::new() {
+@@ -192,7 +192,7 @@ fn read(shared: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>, ctx: egui::Context) {
+     }
+ }
+ 
+-#[cfg(any(target_os = "windows", target_os = "linux"))]
++#[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+ fn read_device(device: &hidapi::HidDevice, shared: &Mutex<Shared>, stop: &AtomicBool, ctx: &egui::Context, name: &str) -> hidapi::HidResult<()> {
+     let mut filter = motion::Filter::default();
+     let mut buffer = [0; 64];
+diff --git a/apps/cadcraft/src/system_animations.rs b/apps/cadcraft/src/system_animations.rs
+index 0ea892d..1418cf1 100644
+--- a/apps/cadcraft/src/system_animations.rs
++++ b/apps/cadcraft/src/system_animations.rs
+@@ -69,7 +69,7 @@ impl SystemAnimations {
+                     Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+                 }
+             }
+-        } else if !ASKS_THE_PORTAL && self.asked.is_none_or(|at| at.elapsed() >= POLL) {
++        } else if cfg!(any(windows, target_os = "macos")) && self.asked.is_none_or(|at| at.elapsed() >= POLL) {
+             self.asked = Some(Instant::now());
+             if let Some(animate) = read() {
+                 self.current = Some(animate);
+@@ -80,7 +80,7 @@ impl SystemAnimations {
+ }
+ 
+ /// Where the answer comes over D-Bus, which can block: a thread asks. Elsewhere the UI thread asks.
+-const ASKS_THE_PORTAL: bool = cfg!(all(unix, not(target_os = "macos")));
++const ASKS_THE_PORTAL: bool = cfg!(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")));
+ 
+ /// Ask Windows once: `UISettings::AnimationsEnabled`, the setting behind
+ /// `SPI_GETCLIENTAREAANIMATION`.
+@@ -97,7 +97,7 @@ fn read() -> Option<bool> {
+ 
+ /// Ask the portal once. D-Bus calls block, so this belongs off the UI thread: the watcher's
+ /// thread is its only caller.
+-#[cfg(all(unix, not(target_os = "macos")))]
++#[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+ fn read() -> Option<bool> {
+     const PORTAL: &str = "org.freedesktop.portal.Desktop";
+     const PATH: &str = "/org/freedesktop/portal/desktop";
+@@ -124,7 +124,7 @@ fn read() -> Option<bool> {
+ /// The portal's answer as "show animations": `reduced-motion` is a number (1 asks for less
+ /// motion; 0 and values from a later version state no preference), `enable-animations` a
+ /// boolean. `None` when it reads as neither. Variants are unwrapped a few levels deep.
+-#[cfg(all(unix, not(target_os = "macos")))]
++#[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+ fn parse(value: &zbus::zvariant::Value<'_>, depth: u8) -> Option<bool> {
+     use zbus::zvariant::Value;
+     match value {
+@@ -135,7 +135,7 @@ fn parse(value: &zbus::zvariant::Value<'_>, depth: u8) -> Option<bool> {
+     }
+ }
+ 
+-#[cfg(not(any(unix, windows)))]
++#[cfg(not(any(all(unix, not(target_arch = "wasm32")), windows)))]
+ fn read() -> Option<bool> {
+     None
+ }
+@@ -162,7 +162,7 @@ mod tests {
+     /// The standard key answers a number, GNOME's switch a boolean; either may come wrapped in
+     /// variants (the older `Read`).
+     #[test]
+-    #[cfg(all(unix, not(target_os = "macos")))]
++    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+     fn the_portal_answer_reads_as_show_animations_or_as_none() {
+         use zbus::zvariant::Value;
+         assert_eq!(parse(&Value::U32(1), 0), Some(false));
+diff --git a/crates/ui-egui/Cargo.toml b/crates/ui-egui/Cargo.toml
+index eca3ae0..bdd2ffc 100644
+--- a/crates/ui-egui/Cargo.toml
++++ b/crates/ui-egui/Cargo.toml
+@@ -34,7 +34,7 @@ chrono = { workspace = true }
+ image = { workspace = true }
+ web-time = { workspace = true }
+ 
+-[target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies]
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ craft-update = { workspace = true }
+ 
+ [dev-dependencies]
+diff --git a/crates/ui-egui/src/exchange.rs b/crates/ui-egui/src/exchange.rs
+index 2232376..01bd843 100644
+--- a/crates/ui-egui/src/exchange.rs
++++ b/crates/ui-egui/src/exchange.rs
+@@ -416,6 +416,30 @@ mod tests {
+         assert_eq!(app.session.active, 0, "the drawing that asked is shown again");
+     }
+ 
++    /// Cancelling a deferred Open dialog and immediately queueing a Save As control request
++    /// must settle `pending_pick` first so the second dialog opens instead of being refused.
++    #[test]
++    fn back_to_back_control_dialog_runs_after_cancel_in_same_logic_tick() {
++        let (mut app, asked, answer) = deferred_app();
++        let ctx = egui::Context::default();
++        let (ctl_tx, ctl_rx) = std::sync::mpsc::channel();
++        app = app.with_control(ctl_rx);
++
++        // Start Open via menu invoke, cancel it, then immediately queue Save As.
++        crate::menus::activate(&mut app, "ui.open");
++        assert_eq!(*asked.borrow(), [Pick::Open]);
++        answer.borrow_mut().take().unwrap()(None);
++
++        let (req, pending) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"command": "ui.saveas"}));
++        ctl_tx.send(req).unwrap();
++        app.logic(&ctx);
++        let reply = pending.wait(std::time::Duration::from_secs(1));
++        assert_eq!(reply["ok"], json!(true), "reply={reply}");
++        assert!(status(&app).is_empty(), "unexpected status: {:?}", app.status);
++        assert_eq!(asked.borrow().len(), 2, "Save As should open right after Open cancelled");
++        assert!(matches!(asked.borrow()[1], Pick::Save(_)));
++    }
++
+     /// The drawing that asked was closed before the answer: nothing is done, and the status bar
+     /// says so. A dialog that opens a drawing (OPEN, NEW from a template) still acts.
+     #[test]
+diff --git a/crates/ui-egui/src/i18n.rs b/crates/ui-egui/src/i18n.rs
+index c083579..3fdbccf 100644
+--- a/crates/ui-egui/src/i18n.rs
++++ b/crates/ui-egui/src/i18n.rs
+@@ -57,6 +57,9 @@ pub enum Preference {
+     Tamil,
+ }
+ impl Preference {
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    pub const ALL: [Self; 3] = [Self::Auto, Self::English, Self::Chinese];
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     pub const ALL: [Self; 22] = [
+         Self::Auto,
+         Self::English,
+@@ -239,6 +242,13 @@ pub struct Language {
+     catalog: OnceLock<Catalog<'static>>,
+ }
+ 
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub static LANGUAGES: [Language; 2] = [
++    Language { code: "en", name: "English", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
++    Language { code: "zh", name: "简体中文", source: include_str!("i18n/zh.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
++];
++
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ pub static LANGUAGES: [Language; 21] = [
+     Language { code: "en", name: "English", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
+     Language { code: "pl", name: "Polski", source: include_str!("i18n/pl.tsv"), plural: plural_pl, plural_forms: 3, catalog: OnceLock::new() },
+@@ -427,6 +437,7 @@ pub fn plural_pt(n: u64) -> usize {
+ }
+ 
+ /// Korean uses the same count form for every integer.
++#[cfg_attr(all(target_arch = "wasm32", target_os = "linux"), allow(dead_code))]
+ fn plural_ko(_n: u64) -> usize {
+     0
+ }
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index cbb14f6..e337194 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -10,7 +10,7 @@
+ 
+ /// CADCraft as craft-update knows it, with its 128 px icon and accent colour: the update
+ /// prompt shows both, and an AppImage's menu entry gets the icon.
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
+     icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.cadcraft.png")),
+     accent: Some([0x3e, 0xa6, 0xe8]),
+@@ -73,7 +73,7 @@ pub mod quick;
+ pub mod save_loss;
+ pub mod shortcut_menus;
+ pub mod theme;
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ pub mod updates_ui;
+ pub mod viewcube;
+ pub mod vpscale;
+@@ -395,7 +395,7 @@ pub struct CadApp {
+     /// A file dialog shown with [`Services::start_pick`]: its answer, and what to do with it.
+     pending_pick: Option<PendingPick>,
+     /// The startup update check and its prompt (desktop; [`updates_ui`]).
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_arch = "wasm32"))]
+     pub updates_rt: updates_ui::Runtime,
+ }
+ 
+@@ -458,7 +458,7 @@ impl CadApp {
+             array_dlg: None,
+             bedit: bedit::State::default(),
+             wblock: wblock::State::default(),
+-            #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++            #[cfg(not(target_arch = "wasm32"))]
+             updates_rt: updates_ui::Runtime::default(),
+             pending_pick: None,
+         }
+@@ -1005,8 +1005,10 @@ impl CadApp {
+     pub fn logic(&mut self, ctx: &egui::Context) {
+         // Consume-based queues: each item is handled once, whichever callback delivers it. A
+         // reply arriving during a later pass is never starved until the next frame.
+-        self.drain_control(ctx);
++        // Settle answered file dialogs before draining control requests so a back-to-back
++        // dialog command arriving in the same tick after cancel/accept is not refused.
+         self.finish_pick(ctx);
++        self.drain_control(ctx);
+         self.finish_opening();
+         // Finishing an open switches to the new drawing.
+         capture::note_identity(self, ctx);
+@@ -1027,7 +1029,7 @@ impl CadApp {
+         self.session.lisp_tick();
+         // Time-based and idempotent by its own deadline; keeps autosave alive while hidden.
+         self.autosave_tick(ctx);
+-        #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++        #[cfg(not(target_arch = "wasm32"))]
+         updates_ui::tick(self, ctx);
+         if !self.synthetic.is_empty() || self.synthetic_injected {
+             request_paint_while_hidden(ctx);
+@@ -1232,7 +1234,7 @@ impl CadApp {
+             }
+         });
+         self.opening.show(ui.ctx());
+-        #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++        #[cfg(not(target_arch = "wasm32"))]
+         updates_ui::show(self, ui.ctx());
+         dialogs::show(self, ui.ctx());
+         palettes::patterns::prompt_picker(self, ui.ctx());
+diff --git a/crates/ui-egui/src/menus.rs b/crates/ui-egui/src/menus.rs
+index 0d4de95..7a774c7 100644
+--- a/crates/ui-egui/src/menus.rs
++++ b/crates/ui-egui/src/menus.rs
+@@ -77,8 +77,11 @@ pub const RECENT_CLEAR: &str = "ui.recent.clear";
+ 
+ /// UI-only commands: (id, label, menu path, shortcut).
+ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     ("ui.spacemouse", "3D Mouse...", &["Tools", "3D Mouse..."], None),
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     ("ui.spacemouse.calibrate", "Calibrate 3D Mouse", &[], None),
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     ("ui.spacemouse.navigate", "3D Mouse Navigation", &[], None),
+     ("ui.dock", "Arrange Panel", &[], None),
+     ("ui.dock.reset", "Reset Panel Layout", &["Window", "Reset Panel Layout"], None),
+@@ -126,7 +129,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
+     ("ui.dialog.qselect", "Quick Select...", &[], None),
+     ("ui.dialog.parameters", "Parameters Manager", &["Window", "Parameters Manager"], None),
+     ("ui.dialog.dsettings", "Drafting Settings...", &[], None),
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_arch = "wasm32"))]
+     ("ui.updates.check", "Check for Updates…", &["Help", "Check for Updates…"], None),
+     ("ui.dialog.about", "About CADCraft", &["Help", "About CADCraft"], None),
+     ("ui.dialog.commands", "Command Reference", &["Help", "CADCraft Help"], Some("F1")),
+@@ -555,7 +558,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
+             app.ui.dialog = Some(id.trim_start_matches("ui.dialog.").to_string());
+             Ok(Value::Null)
+         }
+-        #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++        #[cfg(not(target_arch = "wasm32"))]
+         "ui.updates.check" => {
+             crate::updates_ui::check_now(app);
+             Ok(Value::Null)
+diff --git a/crates/ui-egui/src/options/dialog.rs b/crates/ui-egui/src/options/dialog.rs
+index 78cba82..239d64d 100644
+--- a/crates/ui-egui/src/options/dialog.rs
++++ b/crates/ui-egui/src/options/dialog.rs
+@@ -579,7 +579,7 @@ fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>
+         right_click_window(&app.options, ui.ctx(), &mut right_click, changes);
+     }
+     // The web build is always the latest: there is nothing to check for there.
+-    if !cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) {
++    if !cfg!(target_arch = "wasm32") {
+         ui.add_space(6.0);
+         let mut check = app.options.check_updates_at_start;
+         if ui.checkbox(&mut check, crate::tl!("Check for updates when CADCraft starts")).changed() {
+diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
+index f4c5249..0e8ce32 100644
+--- a/crates/ui-egui/src/theme.rs
++++ b/crates/ui-egui/src/theme.rs
+@@ -430,7 +430,7 @@ fn system_ui_candidates() -> &'static [&'static str] {
+ /// The first of the `installed` interface fonts (see [`installed`]: the candidates' own paths,
+ /// then the same files found elsewhere) that, for the Vietnamese interface, has the Vietnamese
+ /// letters: the system interface font [`install_fonts`] loads ahead of egui's faces.
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ fn ui_font_choice(
+     installed: impl IntoIterator<Item = std::path::PathBuf>,
+     vietnamese: bool,
+@@ -441,7 +441,7 @@ fn ui_font_choice(
+ 
+ /// Whether `face` has every letter Vietnamese adds to Latin: the tone-marked vowels of Latin
+ /// Extended Additional (U+1EA0–U+1EF9), and ơ, ư, đ.
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ fn covers_vietnamese(face: &cadcraft_fonts::ttf::Face) -> bool {
+     ('\u{1ea0}'..='\u{1ef9}').chain(['ơ', 'Ơ', 'ư', 'Ư', 'đ', 'Đ']).all(|c| face.has_glyph(c))
+ }
+@@ -451,7 +451,7 @@ fn covers_vietnamese(face: &cadcraft_fonts::ttf::Face) -> bool {
+ /// Segoe UI, Arial, SF, DejaVu Sans and Noto Sans do; egui's bundled faces stop at Latin
+ /// Extended-A, so without one the interface stays English (as the web build does). Checked once.
+ pub fn vietnamese_font() -> Option<&'static std::path::Path> {
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_arch = "wasm32"))]
+     {
+         static FOUND: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+         FOUND
+@@ -465,7 +465,7 @@ pub fn vietnamese_font() -> Option<&'static std::path::Path> {
+             })
+             .as_deref()
+     }
+-    #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
++    #[cfg(target_arch = "wasm32")]
+     None
+ }
+ 
+@@ -473,12 +473,12 @@ pub fn vietnamese_font() -> Option<&'static std::path::Path> {
+ /// picker): the Vietnamese interface with [`vietnamese_font`], any other when the system interface
+ /// font it loads is that one.
+ pub fn shows_vietnamese(language: &str) -> bool {
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_arch = "wasm32"))]
+     {
+         let loaded = || ui_font_choice(installed(system_ui_candidates()), false, |_| true);
+         vietnamese_font().is_some_and(|v| language == "vi" || loaded().is_some_and(|p| p == v))
+     }
+-    #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
++    #[cfg(target_arch = "wasm32")]
+     {
+         let _ = language;
+         false
+@@ -599,7 +599,7 @@ pub fn cjk_font() -> Option<&'static std::path::Path> {
+ /// An installed font with Arabic glyphs, for the العربية interface; fonts are never bundled
+ /// (only looked for where the OS or common packages put them). Checked once.
+ pub fn arabic_font() -> Option<&'static std::path::Path> {
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_arch = "wasm32"))]
+     {
+         static FOUND: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+         FOUND
+@@ -635,11 +635,12 @@ pub fn arabic_font() -> Option<&'static std::path::Path> {
+             })
+             .as_deref()
+     }
+-    #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
++    #[cfg(target_arch = "wasm32")]
+     None
+ }
+ 
+ /// The Tamil letters the Tamil interface shows: its catalog and its own name.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ #[cfg_attr(all(target_arch = "wasm32", not(target_os = "linux")), allow(dead_code))]
+ fn tamil_letters() -> &'static std::collections::BTreeSet<char> {
+     static LETTERS: std::sync::OnceLock<std::collections::BTreeSet<char>> = std::sync::OnceLock::new();
+@@ -657,6 +658,7 @@ fn tamil_letters() -> &'static std::collections::BTreeSet<char> {
+ 
+ /// Whether `face` has every Tamil letter the Tamil interface shows (rejects malformed fonts and
+ /// faces without Tamil).
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ #[cfg_attr(all(target_arch = "wasm32", not(target_os = "linux")), allow(dead_code))]
+ fn covers_tamil(face: &cadcraft_fonts::ttf::Face) -> bool {
+     tamil_letters().iter().all(|c| face.has_glyph(*c))
+@@ -666,7 +668,7 @@ fn covers_tamil(face: &cadcraft_fonts::ttf::Face) -> bool {
+ /// (only looked for where the OS or common packages put them). The file's first face, the one
+ /// egui uses, must have every Tamil letter the interface shows. Checked once.
+ pub fn tamil_font() -> Option<&'static std::path::Path> {
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_arch = "wasm32"))]
+     {
+         static FOUND: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+         FOUND
+@@ -706,7 +708,7 @@ pub fn tamil_font() -> Option<&'static std::path::Path> {
+             })
+             .as_deref()
+     }
+-    #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
++    #[cfg(target_arch = "wasm32")]
+     None
+ }
+ 
+@@ -717,9 +719,9 @@ pub fn shows_tamil(language: &str) -> bool {
+ }
+ 
+ /// An installed Japanese font, for Japanese names in a non-Chinese interface. Checked once.
+-#[cfg_attr(all(target_arch = "wasm32", not(target_os = "linux")), allow(dead_code))]
++#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+ fn japanese_font() -> Option<&'static std::path::Path> {
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_arch = "wasm32"))]
+     {
+         static FOUND: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+         FOUND
+@@ -740,11 +742,12 @@ fn japanese_font() -> Option<&'static std::path::Path> {
+             })
+             .as_deref()
+     }
+-    #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
++    #[cfg(target_arch = "wasm32")]
+     None
+ }
+ 
+ /// The Hangul letters the Korean interface shows: its catalog and its own name.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn hangul_letters() -> &'static std::collections::BTreeSet<char> {
+     static LETTERS: std::sync::OnceLock<std::collections::BTreeSet<char>> = std::sync::OnceLock::new();
+     LETTERS.get_or_init(|| {
+@@ -760,11 +763,13 @@ fn hangul_letters() -> &'static std::collections::BTreeSet<char> {
+ 
+ /// Whether `face` has every Hangul letter the Korean interface shows (rejects malformed fonts
+ /// and Chinese- or Japanese-only faces).
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn covers_hangul(face: &cadcraft_fonts::ttf::Face) -> bool {
+     hangul_letters().iter().all(|c| face.has_glyph(*c))
+ }
+ 
+ /// The first face of a font file (the one egui uses) when it covers the Korean interface.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn korean_face(bytes: std::sync::Arc<Vec<u8>>) -> Option<cadcraft_fonts::ttf::Face> {
+     cadcraft_fonts::ttf::faces(&bytes).into_iter().find(covers_hangul)
+ }
+@@ -772,6 +777,11 @@ fn korean_face(bytes: std::sync::Arc<Vec<u8>>) -> Option<cadcraft_fonts::ttf::Fa
+ /// Whether the CJK fonts [`install_fonts`] loads in every language already show Hangul (Noto Sans
+ /// CJK, Microsoft YaHei, PingFang do). Only asked about Korean, so other interfaces never read the
+ /// font twice. Checked once.
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub fn cjk_covers_hangul() -> bool {
++    false
++}
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ pub fn cjk_covers_hangul() -> bool {
+     static COVERS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     *COVERS.get_or_init(|| {
+@@ -799,6 +809,11 @@ pub fn cjk_covers_hangul() -> bool {
+ /// Nothing is bundled or downloaded; without one the interface stays English. Only looked for
+ /// when Korean is asked about. Checked once; collections are scanned with the fonts crate's
+ /// face-count cap and reads are capped.
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++pub fn korean_font() -> Option<&'static cadcraft_fonts::ttf::Face> {
++    None
++}
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ pub fn korean_font() -> Option<&'static cadcraft_fonts::ttf::Face> {
+     static FOUND: std::sync::OnceLock<Option<cadcraft_fonts::ttf::Face>> = std::sync::OnceLock::new();
+     FOUND

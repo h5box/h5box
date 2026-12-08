@@ -1,0 +1,1105 @@
+Merge cadcraft-cli into cadcraft desktop binary with always-on per-PID Unix socket control channel, ctl subcommand, direct CAD command method dispatch, and no TCP control port on WALI.
+
+diff --git a/apps/cadcraft-cli/src/args.rs b/apps/cadcraft-cli/src/args.rs
+index 5b5b9ef..54f1d1e 100644
+--- a/apps/cadcraft-cli/src/args.rs
++++ b/apps/cadcraft-cli/src/args.rs
+@@ -64,7 +64,7 @@ fn convert_long_about() -> &'static str {
+     })
+ }
+ 
+-/// cadcraft-cli: headless CADCraft
++/// cadcraft-cli: headless CAD
+ #[derive(Parser)]
+ #[command(name = "cadcraft-cli", version = cadcraft_engine::build_version(), arg_required_else_help = true)]
+ pub(crate) struct Cli {
+diff --git a/apps/cadcraft-cli/src/error.rs b/apps/cadcraft-cli/src/error.rs
+index de15130..81321a8 100644
+--- a/apps/cadcraft-cli/src/error.rs
++++ b/apps/cadcraft-cli/src/error.rs
+@@ -25,11 +25,15 @@ pub(crate) enum CliError {
+     /// The engine and io crates take file names as text.
+     #[error("{}: the file name is not valid Unicode", .0.display())]
+     NotUnicode(std::path::PathBuf),
++    #[cfg_attr(all(target_arch = "wasm32", target_os = "linux"), allow(dead_code))]
+     #[error("cannot connect to {addr}: {source}")]
+     McpConnect { addr: String, source: std::io::Error },
+     /// An `--automation-*-root` that cannot be opened (missing, a file, a link that escapes).
+     #[error("{0}")]
+     AutomationRoots(String),
++    /// A CLI mode disabled on this platform.
++    #[error("{0}")]
++    Unsupported(String),
+ }
+ 
+ pub(crate) type Result<T = (), E = CliError> = std::result::Result<T, E>;
+diff --git a/apps/cadcraft-cli/src/lib.rs b/apps/cadcraft-cli/src/lib.rs
+index fbb4462..75f9675 100644
+--- a/apps/cadcraft-cli/src/lib.rs
++++ b/apps/cadcraft-cli/src/lib.rs
+@@ -79,6 +79,9 @@ fn open(s: &mut Session, path: &std::path::Path) -> Result {
+     Ok(())
+ }
+ 
++/// Subcommands that route `cadcraft <subcmd> ...` directly to the headless CLI.
++pub const SUBCOMMANDS: &[&str] = &["info", "convert", "run", "commands", "mcp", "perf", "sample", "roundtrip", "help"];
++
+ /// The command line's clap definition, for generating shell completions and man pages.
+ pub fn command() -> clap::Command {
+     args::Cli::command()
+diff --git a/apps/cadcraft-cli/src/mcp.rs b/apps/cadcraft-cli/src/mcp.rs
+index ea6849f..0962f8a 100644
+--- a/apps/cadcraft-cli/src/mcp.rs
++++ b/apps/cadcraft-cli/src/mcp.rs
+@@ -4,7 +4,15 @@ use super::error::{CliError, Result};
+ /// Serve MCP on stdin and stdout against the running app or a headless session held to any roots given.
+ pub(crate) fn mcp(a: &McpArgs) -> Result {
+     let backend: Box<dyn cadcraft_mcp::Backend> = match a.target() {
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        McpTarget::Connect { .. } => {
++            return Err(CliError::Unsupported(
++                "TCP --connect / --launch is disabled in the box; use headless `cadcraft mcp` or `cadcraft ctl`".into(),
++            ));
++        }
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         McpTarget::Connect { addr, lazy: true, launch } => Box::new(cadcraft_mcp::Remote::lazy(&addr, launch)),
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         McpTarget::Connect { addr, .. } => match cadcraft_mcp::Remote::connect(&addr) {
+             Ok(r) => Box::new(r),
+             Err(source) => return Err(CliError::McpConnect { addr, source }),
+diff --git a/apps/cadcraft/Cargo.toml b/apps/cadcraft/Cargo.toml
+index 9e2dc10..7135581 100644
+--- a/apps/cadcraft/Cargo.toml
++++ b/apps/cadcraft/Cargo.toml
+@@ -12,6 +12,7 @@ default-run = "cadcraft"
+ workspace = true
+ 
+ [dependencies]
++cadcraft-cli = { path = "../cadcraft-cli" }
+ cadcraft-engine = { workspace = true }
+ cadcraft-ui-egui = { workspace = true }
+ cadcraft-io = { workspace = true }
+diff --git a/apps/cadcraft/src/control_server.rs b/apps/cadcraft/src/control_server.rs
+index 09bc6d4..786f988 100644
+--- a/apps/cadcraft/src/control_server.rs
++++ b/apps/cadcraft/src/control_server.rs
+@@ -9,8 +9,11 @@
+ //! blocked on a write.
+ 
+ use std::io::{BufRead, BufReader, ErrorKind, Write};
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ use std::net::{TcpListener, TcpStream};
+ use std::sync::Arc;
++#[cfg(unix)]
++use std::sync::atomic::AtomicBool;
+ use std::sync::atomic::{AtomicUsize, Ordering};
+ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+ use std::time::Duration;
+@@ -27,6 +30,7 @@ struct Limits {
+     max_line: usize,
+     /// Longest request line until a request on the connection has carried the right token; a
+     /// longer one closes the connection (#1925).
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     preauth_line: usize,
+     /// Request-line bytes buffered at once across all connections; a request that would pass it
+     /// is refused with an error reply.
+@@ -47,6 +51,7 @@ impl Default for Limits {
+             max_clients: 16,
+             // Generous, so requests that carry whole drawings or images as base64 still fit.
+             max_line: 256 * 1024 * 1024,
++            #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+             preauth_line: cadcraft_mcp::control_token::MAX_UNAUTHENTICATED_LINE,
+             // Room for one maximal request plus smaller ones, not `max_clients` maximal ones.
+             total_bytes: 512 * 1024 * 1024,
+@@ -60,6 +65,7 @@ impl Default for Limits {
+ 
+ /// Start the loopback server with a fresh session token and a bounded request queue.
+ /// Binding or token-issuance failure returns a disconnected receiver.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ pub fn start(port: u16, ctx: egui::Context) -> Receiver<ControlRequest> {
+     match TcpListener::bind(("127.0.0.1", port)) {
+         Ok(l) => {
+@@ -86,6 +92,276 @@ pub fn start(port: u16, ctx: egui::Context) -> Receiver<ControlRequest> {
+     }
+ }
+ 
++/// Directory for per-process Unix control sockets: `$XDG_RUNTIME_DIR/cadcraft`, else `config_dir`
++/// or the platform settings directory. Both the desktop server and `ctl` call this with `Env::read().config_dir`.
++#[cfg(unix)]
++pub fn unix_socket_dir(config_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
++    unix_socket_dir_with(std::env::var_os("XDG_RUNTIME_DIR"), config_dir, |k| std::env::var_os(k))
++}
++
++#[cfg(unix)]
++fn unix_socket_dir_with(
++    xdg_runtime_dir: Option<std::ffi::OsString>,
++    config_dir: Option<&std::path::Path>,
++    var: impl Fn(&str) -> Option<std::ffi::OsString>,
++) -> Option<std::path::PathBuf> {
++    if let Some(dir) = xdg_runtime_dir.filter(|v| !v.is_empty()) {
++        return Some(std::path::PathBuf::from(dir).join("cadcraft"));
++    }
++    if let Some(dir) = config_dir {
++        return Some(dir.to_path_buf());
++    }
++    cadcraft_engine::settings_dir::platform(var)
++}
++
++/// Path to the Unix control socket for `pid`.
++#[cfg(unix)]
++pub fn unix_socket_path(dir: &std::path::Path, pid: u32) -> std::path::PathBuf {
++    dir.join(format!("control-{pid}.sock"))
++}
++
++#[cfg(unix)]
++struct UnixControl {
++    path: std::path::PathBuf,
++    stop: Arc<AtomicBool>,
++    accept: Option<std::thread::JoinHandle<()>>,
++}
++
++#[cfg(unix)]
++impl UnixControl {
++    fn shut_down_inner(&mut self) {
++        use std::os::unix::net::UnixStream;
++        if self.stop.swap(true, Ordering::AcqRel) {
++            return;
++        }
++        let woke = UnixStream::connect(&self.path).is_ok();
++        let _ = std::fs::remove_file(&self.path);
++        if woke && let Some(accept) = self.accept.take() {
++            let _ = accept.join();
++        }
++    }
++}
++
++#[cfg(unix)]
++impl Drop for UnixControl {
++    fn drop(&mut self) {
++        self.shut_down_inner();
++    }
++}
++
++/// Guard for the always-on per-PID Unix socket control channel; removes the socket file on exit.
++pub struct DefaultControl {
++    #[cfg(unix)]
++    unix: Option<UnixControl>,
++}
++
++impl DefaultControl {
++    pub fn shut_down(mut self) {
++        #[cfg(unix)]
++        if let Some(mut u) = self.unix.take() {
++            u.shut_down_inner();
++        }
++    }
++}
++
++impl Drop for DefaultControl {
++    fn drop(&mut self) {
++        #[cfg(unix)]
++        if let Some(mut u) = self.unix.take() {
++            u.shut_down_inner();
++        }
++    }
++}
++
++/// Start the always-on per-PID Unix control socket (when `enable_unix` is true) and, on non-WALI
++/// hosts when `tcp_port` is given, the upstream loopback TCP server sharing the same channel.
++pub fn start_default(
++    enable_unix: bool,
++    tcp_port: Option<u16>,
++    config_dir: Option<&std::path::Path>,
++    ctx: egui::Context,
++) -> Option<(Receiver<ControlRequest>, DefaultControl)> {
++    let limits = Limits::default();
++    let (tx, rx) = sync_channel::<ControlRequest>(limits.queue.max(1));
++    let mut started = false;
++    #[cfg(unix)]
++    let unix = if enable_unix {
++        let u = start_unix(tx.clone(), ctx.clone(), limits, config_dir);
++        if u.is_some() {
++            started = true;
++        }
++        u
++    } else {
++        None
++    };
++    #[cfg(not(unix))]
++    let _ = (enable_unix, config_dir);
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    if let Some(port) = tcp_port {
++        match TcpListener::bind(("127.0.0.1", port)) {
++            Ok(listener) => match cadcraft_mcp::control_token::issue(port) {
++                Ok(t) => {
++                    let token = Arc::new(t);
++                    if let Ok(path) = cadcraft_mcp::control_token::token_path(port) {
++                        log::info!("control server listening on 127.0.0.1:{port} (token in {})", path.display());
++                    }
++                    let tx_tcp = tx.clone();
++                    let ctx_tcp = ctx.clone();
++                    std::thread::spawn(move || accept_loop(listener, tx_tcp, ctx_tcp, limits, token));
++                    started = true;
++                }
++                Err(e) => log::error!("control server not started: could not write the control token: {e}"),
++            },
++            Err(e) => log::error!("control server failed to bind 127.0.0.1:{port}: {e}"),
++        }
++    }
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    let _ = tcp_port;
++    drop(tx);
++    if !started {
++        return None;
++    }
++    Some((
++        rx,
++        DefaultControl {
++            #[cfg(unix)]
++            unix,
++        },
++    ))
++}
++
++#[cfg(unix)]
++fn start_unix(
++    tx: SyncSender<ControlRequest>,
++    ctx: egui::Context,
++    limits: Limits,
++    config_dir: Option<&std::path::Path>,
++) -> Option<UnixControl> {
++    use std::os::unix::fs::PermissionsExt;
++    use std::os::unix::net::UnixListener;
++
++    let dir = unix_socket_dir(config_dir)?;
++    if let Err(e) = std::fs::create_dir_all(&dir) {
++        log::warn!("unix control channel off: cannot create {}: {e}", dir.display());
++        return None;
++    }
++    if let Err(e) = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)) {
++        log::warn!("unix control channel: chmod 0700 {} failed: {e}", dir.display());
++    }
++    let path = unix_socket_path(&dir, std::process::id());
++    let _ = std::fs::remove_file(&path);
++    let listener = match UnixListener::bind(&path) {
++        Ok(l) => l,
++        Err(e) => {
++            log::warn!("unix control channel failed to bind {}: {e}", path.display());
++            return None;
++        }
++    };
++    if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
++        log::warn!("unix control channel: chmod 0600 {} failed: {e}", path.display());
++    }
++    let stop = Arc::new(AtomicBool::new(false));
++    let stopped = Arc::clone(&stop);
++    let unix_limits = Limits { idle_timeout: Duration::from_secs(60), ..limits };
++    let accept = match std::thread::Builder::new().name("control-unix".into()).spawn(move || {
++        let open = Arc::new(AtomicUsize::new(0));
++        let budget = Budget::new(unix_limits.total_bytes);
++        for mut stream in accepted(listener.incoming(), || std::thread::sleep(ACCEPT_RETRY)) {
++            if stopped.load(Ordering::Acquire) {
++                break;
++            }
++            let _ = stream.set_write_timeout(Some(unix_limits.write_timeout));
++            if open.fetch_add(1, Ordering::SeqCst) >= unix_limits.max_clients {
++                open.fetch_sub(1, Ordering::SeqCst);
++                let _ = writeln!(stream, "{}", json!({"id": null, "ok": false, "error": "too many control connections"}));
++                continue;
++            }
++            let slot = Slot(Arc::clone(&open));
++            let tx = tx.clone();
++            let ctx = ctx.clone();
++            let budget = budget.clone();
++            let _ = std::thread::Builder::new().name("control-unix-conn".into()).spawn(move || {
++                let _slot = slot;
++                serve_unix(stream, &tx, &ctx, unix_limits, budget);
++            });
++        }
++    }) {
++        Ok(h) => h,
++        Err(e) => {
++            let _ = std::fs::remove_file(&path);
++            log::warn!("unix control channel off: cannot start accept thread ({e})");
++            return None;
++        }
++    };
++    log::info!("unix control channel listening on {}", path.display());
++    Some(UnixControl { path, stop, accept: Some(accept) })
++}
++
++#[cfg(unix)]
++fn serve_unix(
++    stream: std::os::unix::net::UnixStream,
++    tx: &SyncSender<ControlRequest>,
++    ctx: &egui::Context,
++    limits: Limits,
++    budget: Budget,
++) {
++    if stream.set_read_timeout(Some(limits.idle_timeout)).is_err() || stream.set_write_timeout(Some(limits.write_timeout)).is_err() {
++        return;
++    }
++    let Ok(read) = stream.try_clone() else { return };
++    let _ = read.set_read_timeout(Some(limits.idle_timeout));
++    let mut out = stream;
++    let mut reader = BufReader::new(read);
++    let mut buf = Vec::new();
++    let mut held = Held::new(budget);
++    loop {
++        let reject = match read_bounded_line(&mut reader, &mut buf, limits.max_line, &mut held) {
++            Ok(false) => break,
++            Err(_) if buf.is_empty() => break,
++            Err(e) => e,
++            Ok(true) => match parse_line(&buf) {
++                Line::Blank => continue,
++                Line::Reject(e) => e,
++                Line::Request { id, method, params, token } => {
++                    let _ = token;
++                    if method == "auth" {
++                        if writeln!(out, "{}", json!({"id": id, "ok": true, "result": {"authenticated": true}})).is_err() {
++                            break;
++                        }
++                        continue;
++                    }
++                    let params = match params.map(|r| serde_json::from_str::<Value>(r.get())) {
++                        None => json!({}),
++                        Some(Ok(v)) => v,
++                        Some(Err(e)) => {
++                            let _ = writeln!(out, "{}", json!({"ok": false, "error": format!("bad params ({e}); closing the connection"), "id": id}));
++                            break;
++                        }
++                    };
++                    let (req, pending) = ControlRequest::new(method, params);
++                    let mut r = match tx.try_send(req) {
++                        Ok(()) => {
++                            ctx.request_repaint();
++                            pending.wait(limits.reply_timeout)
++                        }
++                        Err(TrySendError::Full(_)) => json!({"ok": false, "error": "busy: too many queued requests", "state": "not-run"}),
++                        Err(TrySendError::Disconnected(_)) => break,
++                    };
++                    if let Some(o) = r.as_object_mut() {
++                        o.insert("id".into(), id);
++                    }
++                    if writeln!(out, "{r}").is_err() {
++                        break;
++                    }
++                    continue;
++                }
++            },
++        };
++        let _ = writeln!(out, "{}", json!({"id": null, "ok": false, "error": reject}));
++        break;
++    }
++}
++
+ /// How long the accepting thread waits after a failed accept. Accepting can keep failing, for
+ /// example while the process has no file descriptors left, and retrying at once would keep a
+ /// core busy until it recovers.
+@@ -97,6 +373,7 @@ fn accepted<T>(incoming: impl Iterator<Item = std::io::Result<T>>, mut wait: imp
+ }
+ 
+ /// Accept connections on `listener` under `limits`; requests arrive on the returned receiver.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn serve_listener(listener: TcpListener, limits: Limits, ctx: egui::Context, token: Arc<String>) -> Receiver<ControlRequest> {
+     let (tx, rx) = sync_channel::<ControlRequest>(limits.queue.max(1));
+     std::thread::spawn(move || accept_loop(listener, tx, ctx, limits, token));
+@@ -114,6 +391,7 @@ impl Drop for Slot {
+ }
+ 
+ /// Accept clients within the connection limit and give each worker the same session token.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn accept_loop(listener: TcpListener, tx: SyncSender<ControlRequest>, ctx: egui::Context, limits: Limits, token: Arc<String>) {
+     let open = Arc::new(AtomicUsize::new(0));
+     let budget = Budget::new(limits.total_bytes);
+@@ -340,6 +618,7 @@ fn is_http_request_line(text: &str) -> bool {
+ 
+ /// Serve bounded JSON lines, authenticating each request before enqueueing it for the UI.
+ /// Invalid credentials close the connection; queue and reply limits report whether a request ran.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context, limits: Limits, token: &str, budget: Budget) {
+     if stream.set_read_timeout(Some(limits.idle_timeout)).is_err() || stream.set_write_timeout(Some(limits.write_timeout)).is_err() {
+         return;
+@@ -757,3 +1036,26 @@ mod tests {
+         drop(held);
+     }
+ }
++
++#[cfg(all(unix, test))]
++mod unix_socket_dir_tests {
++    use super::unix_socket_dir_with;
++    use std::ffi::OsString;
++    use std::path::{Path, PathBuf};
++
++    #[test]
++    fn prefers_xdg_runtime_dir_else_shared_config_dir_or_platform() {
++        let cfg = Path::new("/tmp/custom-cadcraft-cfg");
++        let with_rt = unix_socket_dir_with(Some(OsString::from("/run/user/0")), Some(cfg), |_| None);
++        assert_eq!(with_rt, Some(PathBuf::from("/run/user/0/cadcraft")));
++
++        let no_rt_with_cfg = unix_socket_dir_with(None, Some(cfg), |_| None);
++        assert_eq!(no_rt_with_cfg, Some(PathBuf::from("/tmp/custom-cadcraft-cfg")));
++
++        let empty_rt_with_cfg = unix_socket_dir_with(Some(OsString::new()), Some(cfg), |_| None);
++        assert_eq!(empty_rt_with_cfg, Some(PathBuf::from("/tmp/custom-cadcraft-cfg")));
++
++        let platform = unix_socket_dir_with(None, None, |k| (k == "HOME").then(|| OsString::from("/root")));
++        assert!(platform.is_some(), "falls back to platform settings dir when HOME is set");
++    }
++}
+diff --git a/apps/cadcraft/src/ctl.rs b/apps/cadcraft/src/ctl.rs
+new file mode 100644
+index 0000000..34efa79
+--- /dev/null
++++ b/apps/cadcraft/src/ctl.rs
+@@ -0,0 +1,418 @@
++//! `cadcraft ctl`: drive a running CAD window over its per-PID Unix domain control socket.
++#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
++
++use std::io::Write;
++use std::process::ExitCode;
++
++const USAGE: &str = "\
++Usage:
++  cadcraft ctl --list
++  cadcraft ctl [--pid <pid>] [--out <file>] <method> [params-json]
++
++Drive a running CAD window over its Unix control socket ($XDG_RUNTIME_DIR/cadcraft/control-<pid>.sock).
++Without --pid, targets the most recently started live window.
++
++Options:
++  --list          List live CAD windows as JSON lines (pid, socket, documents)
++  --pid <pid>     Target a specific window by process id
++  --out <file>    Save image output from ui.screenshot or ui.render to <file>
++  -h, --help      Show this help
++
++Discovering commands:
++  cadcraft ctl control.methods   List all control protocol methods
++  cadcraft ctl engine.commands   List all CAD drawing and UI commands (params and aliases)
++  cadcraft commands              List all CAD commands offline (no window needed)
++
++Any CAD command name, alias, or ui.* command may also be passed directly as <method>.
++
++Examples:
++  cadcraft ctl --list
++  cadcraft ctl ui.inspect
++  cadcraft ctl drawing.inspect '{\"entities\":true,\"limit\":20}'
++  cadcraft ctl circle '{\"center\":[0,0],\"radius\":5}'
++  cadcraft ctl zoom.extents
++  cadcraft ctl --out shot.png ui.screenshot
++  cadcraft ctl --out render.png ui.render '{\"width\":1280,\"height\":800}'
++";
++
++#[cfg(unix)]
++mod unix_impl {
++    use std::io::{BufRead, BufReader, ErrorKind, Write};
++    use std::os::unix::net::UnixStream;
++    use std::path::{Path, PathBuf};
++    use std::time::{Duration, SystemTime};
++
++    use serde_json::{Value, json};
++
++    use super::USAGE;
++
++    const CTL_READ_TIMEOUT: Duration = Duration::from_secs(70);
++    const CONNECT_RETRY_DELAYS_MS: &[u64] = &[20, 40, 80, 120, 200];
++
++    enum ConnectOutcome {
++        Connected(UnixStream),
++        StaleRemoved(std::io::Error),
++        Failed(std::io::Error),
++    }
++
++    fn owner_process_gone(pid: u32) -> bool {
++        let proc_root = Path::new("/proc");
++        if !proc_root.is_dir() {
++            return false;
++        }
++        matches!(std::fs::metadata(proc_root.join(pid.to_string())), Err(e) if e.kind() == ErrorKind::NotFound)
++    }
++
++    fn connect_socket(pid: u32, path: &Path) -> ConnectOutcome {
++        let mut last_err = match UnixStream::connect(path) {
++            Ok(s) => return ConnectOutcome::Connected(s),
++            Err(e) => e,
++        };
++        if last_err.kind() == ErrorKind::ConnectionRefused && owner_process_gone(pid) {
++            let _ = std::fs::remove_file(path);
++            return ConnectOutcome::StaleRemoved(last_err);
++        }
++        if !matches!(last_err.kind(), ErrorKind::ConnectionRefused | ErrorKind::WouldBlock | ErrorKind::Interrupted) {
++            return ConnectOutcome::Failed(last_err);
++        }
++        let jitter = u64::from(std::process::id() % 15);
++        for &base_ms in CONNECT_RETRY_DELAYS_MS {
++            std::thread::sleep(Duration::from_millis(base_ms + jitter));
++            match UnixStream::connect(path) {
++                Ok(s) => return ConnectOutcome::Connected(s),
++                Err(e) => {
++                    last_err = e;
++                    if last_err.kind() == ErrorKind::ConnectionRefused && owner_process_gone(pid) {
++                        let _ = std::fs::remove_file(path);
++                        return ConnectOutcome::StaleRemoved(last_err);
++                    }
++                    if !matches!(last_err.kind(), ErrorKind::ConnectionRefused | ErrorKind::WouldBlock | ErrorKind::Interrupted) {
++                        break;
++                    }
++                }
++            }
++        }
++        ConnectOutcome::Failed(last_err)
++    }
++
++    fn parse_pid(s: &str) -> Result<u32, String> {
++        let pid: u32 = s.trim().parse().map_err(|_| format!("--pid must be a positive process id, got {s:?}"))?;
++        if pid == 0 {
++            return Err("--pid must be a positive process id, got 0".to_string());
++        }
++        Ok(pid)
++    }
++
++    fn socket_dir() -> Result<PathBuf, String> {
++        let vars = crate::env::Env::read();
++        crate::control_server::unix_socket_dir(vars.config_dir.as_deref())
++            .ok_or_else(|| "cannot locate control socket directory (set XDG_RUNTIME_DIR or HOME)".to_string())
++    }
++
++    fn list_socket_candidates(dir: &Path) -> Result<Vec<(SystemTime, u32, PathBuf)>, String> {
++        let entries = match std::fs::read_dir(dir) {
++            Ok(it) => it,
++            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
++            Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
++        };
++        let mut found = Vec::new();
++        for entry in entries.flatten() {
++            let name = entry.file_name();
++            let Some(name_str) = name.to_str() else { continue };
++            let Some(rest) = name_str.strip_prefix("control-") else { continue };
++            let Some(pid_str) = rest.strip_suffix(".sock") else { continue };
++            let Ok(pid) = pid_str.parse::<u32>() else { continue };
++            if pid == 0 {
++                continue;
++            }
++            let mtime = entry.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
++            found.push((mtime, pid, entry.path()));
++        }
++        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
++        Ok(found)
++    }
++
++    fn exchange(mut stream: UnixStream, method: &str, params: &Value, timeout: Duration) -> Result<String, String> {
++        let _ = stream.set_read_timeout(Some(timeout));
++        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
++        let read_stream = stream.try_clone().map_err(|e| format!("clone socket failed: {e}"))?;
++        let _ = read_stream.set_read_timeout(Some(timeout));
++        let mut reader = BufReader::new(read_stream);
++        let req_line = json!({"id": 1, "method": method, "params": params}).to_string();
++        writeln!(stream, "{req_line}").and_then(|()| stream.flush()).map_err(|e| format!("write request failed: {e}"))?;
++        let mut reply_line = String::new();
++        let n = reader.read_line(&mut reply_line).map_err(|e| format!("read reply failed: {e}"))?;
++        if n == 0 {
++            return Err("connection closed before reply".to_string());
++        }
++        Ok(reply_line.trim_end_matches(['\r', '\n']).to_string())
++    }
++
++    fn run_list() -> Result<(Vec<String>, Option<String>), String> {
++        let dir = socket_dir()?;
++        let candidates = list_socket_candidates(&dir)?;
++        let mut lines = Vec::new();
++        let mut first_err: Option<String> = None;
++        for (_, pid, path) in candidates {
++            let stream = match connect_socket(pid, &path) {
++                ConnectOutcome::Connected(s) => s,
++                ConnectOutcome::StaleRemoved(_) => continue,
++                ConnectOutcome::Failed(e) => {
++                    let msg = format!("failed to connect to CAD window pid {pid} ({}): {e}", path.display());
++                    let _ = writeln!(std::io::stderr(), "cadcraft ctl: {msg}");
++                    if first_err.is_none() {
++                        first_err = Some(msg);
++                    }
++                    continue;
++                }
++            };
++            let Ok(reply) = exchange(stream, "ui.inspect", &json!({}), CTL_READ_TIMEOUT) else {
++                continue;
++            };
++            let Ok(parsed) = serde_json::from_str::<Value>(&reply) else {
++                continue;
++            };
++            if parsed.get("ok") != Some(&Value::Bool(true)) {
++                continue;
++            }
++            let docs = parsed
++                .get("result")
++                .and_then(|r| r.get("session"))
++                .and_then(|s| s.get("documents"))
++                .cloned()
++                .unwrap_or_else(|| json!([]));
++            lines.push(json!({"pid": pid, "socket": path.display().to_string(), "documents": docs}).to_string());
++        }
++        Ok((lines, first_err))
++    }
++
++    fn connect_target(explicit_pid: Option<u32>) -> Result<(UnixStream, PathBuf), String> {
++        let dir = socket_dir()?;
++        if let Some(pid) = explicit_pid {
++            let path = crate::control_server::unix_socket_path(&dir, pid);
++            match std::fs::symlink_metadata(&path) {
++                Ok(_) => {}
++                Err(e) if e.kind() == ErrorKind::NotFound => {
++                    return Err(format!("no running CAD window with pid {pid} (no socket {})", path.display()));
++                }
++                Err(e) => {
++                    return Err(format!("cannot access CAD socket for pid {pid} ({}): {e}", path.display()));
++                }
++            }
++            return match connect_socket(pid, &path) {
++                ConnectOutcome::Connected(s) => Ok((s, path)),
++                ConnectOutcome::StaleRemoved(e) => {
++                    Err(format!("no running CAD window with pid {pid} (removed stale socket {}: {e})", path.display()))
++                }
++                ConnectOutcome::Failed(e) => Err(format!("failed to connect to CAD window pid {pid} ({}): {e}", path.display())),
++            };
++        }
++        let candidates = list_socket_candidates(&dir)?;
++        if candidates.is_empty() {
++            return Err(format!("no running CAD window found (looked in {})", dir.display()));
++        }
++        let mut first_live_err: Option<(u32, PathBuf, std::io::Error)> = None;
++        for (_, pid, path) in candidates {
++            match connect_socket(pid, &path) {
++                ConnectOutcome::Connected(s) => return Ok((s, path)),
++                ConnectOutcome::StaleRemoved(_) => {}
++                ConnectOutcome::Failed(e) => {
++                    if first_live_err.is_none() {
++                        first_live_err = Some((pid, path, e));
++                    }
++                }
++            }
++        }
++        if let Some((pid, path, e)) = first_live_err {
++            return Err(format!("failed to connect to running CAD window pid {pid} ({}): {e}", path.display()));
++        }
++        Err(format!("no running CAD window found (looked in {})", dir.display()))
++    }
++
++    fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
++        let mut out = Vec::with_capacity(input.len() * 3 / 4);
++        let mut buf: u32 = 0;
++        let mut bits: u32 = 0;
++        for b in input.bytes() {
++            let v = match b {
++                b'A'..=b'Z' => b - b'A',
++                b'a'..=b'z' => b - b'a' + 26,
++                b'0'..=b'9' => b - b'0' + 52,
++                b'+' => 62,
++                b'/' => 63,
++                b'=' | b'\n' | b'\r' | b' ' | b'\t' => continue,
++                _ => return Err("invalid base64 in image reply".to_string()),
++            };
++            buf = (buf << 6) | u32::from(v);
++            bits += 6;
++            if bits >= 8 {
++                bits -= 8;
++                out.push(((buf >> bits) & 0xff) as u8);
++            }
++        }
++        Ok(out)
++    }
++
++    fn resolve_dest(dest: &str) -> PathBuf {
++        let p = PathBuf::from(dest);
++        if p.is_absolute() {
++            p
++        } else {
++            std::env::current_dir().map(|cwd| cwd.join(&p)).unwrap_or(p)
++        }
++    }
++
++    pub fn run(args: &[String]) -> Result<(Option<Vec<String>>, bool), String> {
++        let mut pid: Option<u32> = None;
++        let mut out_file: Option<&str> = None;
++        let mut list = false;
++        let mut positional: Vec<&str> = Vec::new();
++        let mut i = 0;
++        while i < args.len() {
++            let a = args[i].as_str();
++            if a == "-h" || a == "--help" {
++                let mut out = std::io::stdout().lock();
++                let _ = out.write_all(USAGE.as_bytes());
++                let _ = out.flush();
++                return Ok((None, false));
++            } else if a == "--list" {
++                list = true;
++                i += 1;
++            } else if a == "--pid" {
++                let val = args.get(i + 1).ok_or_else(|| "--pid requires a process id".to_string())?;
++                pid = Some(parse_pid(val)?);
++                i += 2;
++            } else if let Some(val) = a.strip_prefix("--pid=") {
++                pid = Some(parse_pid(val)?);
++                i += 1;
++            } else if a == "--out" {
++                let val = args.get(i + 1).ok_or_else(|| "--out requires a file path".to_string())?;
++                out_file = Some(val.as_str());
++                i += 2;
++            } else if let Some(val) = a.strip_prefix("--out=") {
++                out_file = Some(val);
++                i += 1;
++            } else if a.starts_with('-') && positional.is_empty() {
++                return Err(format!("unknown option {a}"));
++            } else {
++                positional.push(a);
++                i += 1;
++            }
++        }
++        if list {
++            if pid.is_some() || out_file.is_some() || !positional.is_empty() {
++                return Err("--list takes no other arguments".to_string());
++            }
++            let (lines, had_err) = run_list()?;
++            if lines.is_empty() && had_err.is_none() {
++                let _ = writeln!(std::io::stderr(), "cadcraft ctl: no running CAD windows");
++            }
++            return Ok((Some(lines), had_err.is_some()));
++        }
++        let Some(&method) = positional.first() else {
++            return Err(format!("missing method\n\n{USAGE}"));
++        };
++        if positional.len() > 2 {
++            return Err(format!("unexpected extra argument {:?}", positional[2]));
++        }
++        let mut params = match positional.get(1) {
++            Some(&raw) => serde_json::from_str::<Value>(raw).map_err(|e| format!("invalid JSON params: {e}"))?,
++            None => json!({}),
++        };
++        if let Some(dest) = out_file
++            && method == "ui.screenshot"
++            && let Some(obj) = params.as_object_mut()
++            && !obj.contains_key("path")
++        {
++            let abs = resolve_dest(dest);
++            obj.insert("path".into(), json!(abs.to_string_lossy()));
++        }
++        let (stream, path) = connect_target(pid)?;
++        let reply = exchange(stream, method, &params, CTL_READ_TIMEOUT)
++            .map_err(|e| format!("{} ({}): {e}", method, path.display()))?;
++        let mut parsed: Value = serde_json::from_str(&reply).map_err(|e| format!("invalid reply JSON: {e}"))?;
++        if parsed.get("ok") == Some(&Value::Bool(true)) {
++            if let Some(dest) = out_file {
++                let b64_key = parsed
++                    .get("result")
++                    .and_then(|r| {
++                        if r.get("pngBase64").and_then(Value::as_str).is_some() {
++                            Some("pngBase64")
++                        } else if r.get("base64").and_then(Value::as_str).is_some() {
++                            Some("base64")
++                        } else {
++                            None
++                        }
++                    });
++                if let Some(key) = b64_key {
++                    let b64 = parsed.get("result").and_then(|r| r.get(key)).and_then(Value::as_str).unwrap_or_default();
++                    let bytes = decode_base64(b64)?;
++                    std::fs::write(dest, &bytes).map_err(|e| format!("write {dest}: {e}"))?;
++                    if let Some(obj) = parsed.get_mut("result").and_then(Value::as_object_mut) {
++                        obj.remove(key);
++                        obj.insert("written".into(), json!(dest));
++                        obj.insert("bytes".into(), json!(bytes.len()));
++                    }
++                    return Ok((Some(vec![parsed.to_string()]), false));
++                }
++                if let Some(written_path) = parsed.get("result").and_then(|r| r.get("path")).and_then(Value::as_str).map(str::to_string) {
++                    let dest_abs = resolve_dest(dest);
++                    let src_path = Path::new(&written_path);
++                    if src_path != dest_abs {
++                        std::fs::copy(src_path, &dest_abs).map_err(|e| format!("copy {} -> {dest}: {e}", src_path.display()))?;
++                    }
++                    let size = std::fs::metadata(&dest_abs).map(|m| m.len()).unwrap_or(0);
++                    if let Some(obj) = parsed.get_mut("result").and_then(Value::as_object_mut) {
++                        obj.insert("written".into(), json!(dest));
++                        obj.insert("bytes".into(), json!(size));
++                    }
++                    return Ok((Some(vec![parsed.to_string()]), false));
++                }
++                return Err("reply has no image data or path for --out".to_string());
++            }
++            Ok((Some(vec![reply]), false))
++        } else {
++            let msg = parsed.get("error").and_then(Value::as_str).unwrap_or(&reply);
++            Err(msg.to_string())
++        }
++    }
++}
++
++pub fn main_code() -> ExitCode {
++    let mut raw_args: Vec<String> = Vec::new();
++    for a in std::env::args_os().skip(2) {
++        match a.into_string() {
++            Ok(s) => raw_args.push(s),
++            Err(bad) => {
++                let _ = writeln!(std::io::stderr(), "cadcraft ctl: argument is not valid Unicode: {}", bad.to_string_lossy());
++                return ExitCode::FAILURE;
++            }
++        }
++    }
++    #[cfg(unix)]
++    let outcome = unix_impl::run(&raw_args);
++    #[cfg(not(unix))]
++    let outcome: Result<(Option<Vec<String>>, bool), String> = {
++        let _ = raw_args;
++        Err("Unix socket control channel is only supported on Unix platforms".to_string())
++    };
++    match outcome {
++        Ok((Some(lines), had_err)) => {
++            let mut out = std::io::stdout().lock();
++            for line in lines {
++                if writeln!(out, "{line}").is_err() {
++                    return if had_err { ExitCode::FAILURE } else { ExitCode::SUCCESS };
++                }
++            }
++            let _ = out.flush();
++            if had_err { ExitCode::FAILURE } else { ExitCode::SUCCESS }
++        }
++        Ok((None, had_err)) => {
++            if had_err { ExitCode::FAILURE } else { ExitCode::SUCCESS }
++        }
++        Err(e) => {
++            let _ = writeln!(std::io::stderr(), "cadcraft ctl: {e}");
++            ExitCode::FAILURE
++        }
++    }
++}
+diff --git a/apps/cadcraft/src/env.rs b/apps/cadcraft/src/env.rs
+index 6af615a..b5750ba 100644
+--- a/apps/cadcraft/src/env.rs
++++ b/apps/cadcraft/src/env.rs
+@@ -125,13 +125,27 @@ impl Env {
+     }
+ }
+ 
+-/// The `--help` section that lists [`VARS`].
++/// The `--help` section that lists subcommands and [`VARS`].
+ pub(crate) fn help() -> String {
+     let width = VARS.iter().map(|(name, _)| name.len()).max().unwrap_or(0) + 3;
+-    VARS.iter().fold(String::from("Environment:"), |mut help, (name, line)| {
++    let mut help = String::from(
++        "Subcommands:\n  \
++         ctl        Drive a running CAD window over its Unix control socket (`cadcraft ctl --help`)\n  \
++         info       Print a drawing summary as JSON\n  \
++         convert    Convert a drawing (DXF, DWG, SVG, PNG, PDF)\n  \
++         run        Run scripts and commands headlessly on drawings\n  \
++         commands   List all CAD commands\n  \
++         mcp        Serve MCP headlessly on stdin/stdout\n  \
++         sample     Generate a built-in sample drawing\n  \
++         roundtrip  Round-trip a drawing through DXF/DWG\n  \
++         perf       Run headless rendering benchmarks\n  \
++         help       Show CLI subcommand help\n\n\
++         Environment:",
++    );
++    for (name, line) in VARS {
+         let _ = write!(help, "\n  {name:<width$}{line}");
+-        help
+-    })
++    }
++    help
+ }
+ 
+ #[cfg(test)]
+diff --git a/apps/cadcraft/src/launch_args.rs b/apps/cadcraft/src/launch_args.rs
+index a666098..785b6cd 100644
+--- a/apps/cadcraft/src/launch_args.rs
++++ b/apps/cadcraft/src/launch_args.rs
+@@ -11,20 +11,27 @@ use std::path::PathBuf;
+ use cadcraft_mcp::args::{blank_env_is_unset, name_env_vars};
+ use clap::{Command, CommandFactory, FromArgMatches, Parser};
+ 
+-/// Opens CADCraft with the given files
++/// Opens CAD with the given files
+ #[derive(Parser)]
+ #[command(name = "cadcraft", version = cadcraft_engine::build_version(), after_help = crate::env::help())]
+ pub(crate) struct LaunchArgs {
+     /// Files to open. Put `--` before a name that starts with `-`
+     pub(crate) files: Vec<PathBuf>,
+-    /// Start the localhost JSON-lines control server on this port
++    /// Start the localhost JSON-lines control server on this port (disabled in the box; use `cadcraft ctl`)
+     // allow_negative_numbers makes `--control -1` a bad value rather than a missing one.
+-    #[arg(long, value_name = "PORT", env = "CADCRAFT_CONTROL_PORT", value_parser = control_port, allow_negative_numbers = true)]
++    #[cfg_attr(
++        not(all(target_arch = "wasm32", target_os = "linux")),
++        arg(long, value_name = "PORT", env = "CADCRAFT_CONTROL_PORT", value_parser = control_port, allow_negative_numbers = true)
++    )]
++    #[cfg_attr(
++        all(target_arch = "wasm32", target_os = "linux"),
++        arg(long, value_name = "PORT", value_parser = control_port, allow_negative_numbers = true)
++    )]
+     pub(crate) control: Option<u16>,
+     /// Open with the sample drawing
+     #[arg(long)]
+     pub(crate) sample: bool,
+-    /// Open the files in a new window, even if CADCraft is already running (Windows)
++    /// Open the files in a new window, even if CAD is already running (Windows)
+     #[arg(long)]
+     pub(crate) new_window: bool,
+ }
+diff --git a/apps/cadcraft/src/main.rs b/apps/cadcraft/src/main.rs
+index ccbab19..b445d89 100644
+--- a/apps/cadcraft/src/main.rs
++++ b/apps/cadcraft/src/main.rs
+@@ -20,6 +20,7 @@ mod apple_events;
+ mod build_channel;
+ mod build_flavor;
+ mod control_server;
++mod ctl;
+ mod desktop_theme;
+ mod env;
+ #[cfg(any(target_os = "windows", test))]
+@@ -473,13 +474,50 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
+     Some(early.args)
+ }
+ 
++/// Route `cadcraft-cli` (by argv[0] basename), `ctl`, or CLI subcommands before desktop init.
++fn dispatch_cli_or_ctl() -> Option<std::process::ExitCode> {
++    let mut args = std::env::args_os();
++    let invoked_as_cli = args
++        .next()
++        .and_then(|a| std::path::Path::new(&a).file_name().map(|n| n.to_string_lossy().into_owned()))
++        .is_some_and(|n| n.eq_ignore_ascii_case("cadcraft-cli") || n.eq_ignore_ascii_case("cadcraft-cli.exe"));
++    if invoked_as_cli {
++        cadcraft_io::dwg_worker::use_own_worker();
++        let code = cadcraft_cli::run(std::env::args_os().skip(1), &mut std::io::stdout(), &mut std::io::stderr());
++        return Some(std::process::ExitCode::from(u8::try_from(code).unwrap_or(1)));
++    }
++    let first = args.next()?.into_string().ok()?;
++    if first == "ctl" {
++        return Some(ctl::main_code());
++    }
++    if cadcraft_cli::SUBCOMMANDS.contains(&first.as_str()) {
++        cadcraft_io::dwg_worker::use_own_worker();
++        let code = cadcraft_cli::run(std::env::args_os().skip(1), &mut std::io::stdout(), &mut std::io::stderr());
++        return Some(std::process::ExitCode::from(u8::try_from(code).unwrap_or(1)));
++    }
++    None
++}
++
+ /// Parse CLI options (`--control`, `--sample`, files, `--version`), install logging and I/O hooks, build the services and app, and run eframe.
+-fn main() -> eframe::Result {
++fn main() -> std::process::ExitCode {
+     // A copy of this program started to read or write a DWG file does only that. It is started
+-    // with `--dwg-worker` alone, so it is answered before the launch profile is required.
++    // with `--dwg-worker` alone, so it is answered before CLI dispatch or launch profile.
+     if let Some(code) = cadcraft_io::dwg_worker::serve_if_asked() {
+         std::process::exit(code);
+     }
++    if let Some(code) = dispatch_cli_or_ctl() {
++        return code;
++    }
++    match run_desktop() {
++        Ok(()) => std::process::ExitCode::SUCCESS,
++        Err(e) => {
++            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("Error: {e:?}\n"));
++            std::process::ExitCode::FAILURE
++        }
++    }
++}
++
++fn run_desktop() -> eframe::Result {
+     let Some(arguments) = prepare_launch() else { return Ok(()) };
+     cadcraft_io::dwg_worker::use_own_worker();
+     // First, so every start-up record is captured; see `logging`.
+@@ -502,9 +540,18 @@ fn main() -> eframe::Result {
+     let launch = launch_args::parse(launch_args::command(), arguments).unwrap_or_else(|e| e.exit());
+     let vars = env::Env::read();
+     let (control_port, sample, files) = (launch.control, launch.sample, launch.files);
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    let control_port: Option<u16> = {
++        if control_port.is_some() {
++            eprintln!("cadcraft: TCP --control is disabled in the box; use `cadcraft ctl` over the Unix control socket");
++            std::process::exit(2);
++        }
++        None
++    };
+     // A nightly launch accepts no control server: the inherited CADCRAFT_CONTROL_PORT and the
+     // Launcher's agent link belong to the stable app, and a second unauthenticated surface over
+     // the nightly profile is not part of the protocol.
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     let control_port = if is_nightly() {
+         if control_port.is_some() {
+             eprintln!("CADCraft Nightly: the control server is off in this channel; the option is ignored");
+@@ -642,9 +689,19 @@ fn main() -> eframe::Result {
+         Box::new(move |cc| {
+             cadcraft_ui_egui::framework::install(&cc.egui_ctx, forced_x11, frame.clone())?;
+             let mut app = CadApp::new(Session::empty(), services());
++            let control_handle: std::sync::Arc<std::sync::Mutex<Option<control_server::DefaultControl>>> =
++                std::sync::Arc::new(std::sync::Mutex::new(None));
++            let exit_control = std::sync::Arc::clone(&control_handle);
+             // The exit hook runs in `on_exit`: macOS ends the process inside AppKit's terminate after
+             // it, so nothing after `run_native` can be relied on there.
+-            app.services.at_exit = Some(Box::new(move || nightly_session::finish_once(&exit_watch, previous_unclean)));
++            app.services.at_exit = Some(Box::new(move || {
++                if let Ok(mut guard) = exit_control.lock()
++                    && let Some(c) = guard.take()
++                {
++                    c.shut_down();
++                }
++                nightly_session::finish_once(&exit_watch, previous_unclean);
++            }));
+             if previous_unclean {
+                 app.set_status("CADCraft Nightly ended unexpectedly last time; your drawings were recovered where autosave had them.");
+             }
+@@ -738,9 +795,11 @@ fn main() -> eframe::Result {
+                 log::info!("cadcraft: wgpu backend={:?} stencil={:?}", rs.adapter.get_info().backend, st_fmt);
+                 app.set_wgpu(rs, st_fmt);
+             }
+-            if let Some(port) = control_port {
+-                let rx = control_server::start(port, cc.egui_ctx.clone());
++            if let Some((rx, started)) = control_server::start_default(!is_nightly(), control_port, vars.config_dir.as_deref(), cc.egui_ctx.clone()) {
+                 app = app.with_control(rx);
++                if let Ok(mut guard) = control_handle.lock() {
++                    *guard = Some(started);
++                }
+             }
+             if sample {
+                 let _ = app.run("ui.sample", serde_json::json!({}));
+diff --git a/crates/mcp/src/backend.rs b/crates/mcp/src/backend.rs
+index 0d8a26e..e3eea94 100644
+--- a/crates/mcp/src/backend.rs
++++ b/crates/mcp/src/backend.rs
+@@ -502,7 +502,7 @@ impl Headless {
+                 .map(|(method, params, description)| json!({"method": method, "params": params, "description": description}))
+                 .collect()),
+             "ping" => Ok(json!("pong")),
+-            other => Err(format!("unknown method `{other}`; `control.methods` lists them (docs/control-protocol.md)")),
++            other => Err(format!("unknown method `{other}`; `control.methods` lists them")),
+         }
+     }
+ }
+diff --git a/crates/ui-egui/src/control.rs b/crates/ui-egui/src/control.rs
+index b3a9e71..3d341b8 100644
+--- a/crates/ui-egui/src/control.rs
++++ b/crates/ui-egui/src/control.rs
+@@ -560,7 +560,22 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
+         }
+         "control.methods" => ok(methods_json()),
+         "ping" => ok(json!("pong")),
+-        other => err(format!("unknown method `{other}`; `control.methods` lists them (docs/control-protocol.md)")),
++        other => {
++            if crate::menus::is_ui_command(other) || cadcraft_engine::find_command(other).is_some() {
++                let params = if p.is_null() { json!({}) } else { p.clone() };
++                wrap(app.run(other, params))
++            } else {
++                let resolved = cadcraft_engine::cmd::resolve_alias(other);
++                if cadcraft_engine::find_command(&resolved).is_some() {
++                    let params = if p.is_null() { json!({}) } else { p.clone() };
++                    wrap(app.run(&resolved, params))
++                } else {
++                    err(format!(
++                        "unknown method `{other}`; run `control.methods` for control methods or `engine.commands` for CAD commands"
++                    ))
++                }
++            }
++        }
+     }
+ }
+ 

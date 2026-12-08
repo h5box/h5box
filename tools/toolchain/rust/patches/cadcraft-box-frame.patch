@@ -1,0 +1,38 @@
+Always keep native window decorations and disable integrated titlebar on WALI so h5box draws the window frame.
+
+diff --git a/crates/ui-egui/src/framework.rs b/crates/ui-egui/src/framework.rs
+index d7f3183..89f1e7c 100644
+--- a/crates/ui-egui/src/framework.rs
++++ b/crates/ui-egui/src/framework.rs
+@@ -58,6 +58,9 @@ fn install_with(ctx: &egui::Context, shell: ShellInfo, windows: Arc<dyn WindowSy
+ /// `CADCRAFT_TITLEBAR=system` keeps the macOS title bar. `None` where the system decides alone.
+ #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+ pub fn frame_decision(forced_x11: bool) -> Option<Decision> {
++    if cfg!(all(target_arch = "wasm32", target_os = "linux")) {
++        return None;
++    }
+     use craft_host::target::Backend;
+     let backend = if forced_x11 { Backend::X11 } else { Backend::from_env() };
+     cfg!(target_os = "macos").then(|| craft_window::policy::decide_for(PREFIX, backend, craft_window::policy::TitleBarPref::Integrated))
+@@ -241,14 +244,19 @@ pub(crate) fn window_cancel_pending(ctx: &egui::Context) -> bool {
+ pub use craft_window::policy::Decision;
+ 
+ /// `builder` with the decided `frame` applied: the macOS inset frame's full-size content view and hidden title.
++/// On WALI (h5box), the box's display always frames every window regardless of launch method or env vars.
+ pub fn apply_frame(builder: egui::ViewportBuilder, frame: Option<&Decision>) -> egui::ViewportBuilder {
++    if cfg!(all(target_arch = "wasm32", target_os = "linux")) {
++        return builder.with_decorations(true);
++    }
+     match frame {
+         Some(decision) => craft_window::policy::apply(builder, &decision.frame),
+         None => builder,
+     }
+ }
+ 
+-/// Whether CADCraft draws the title row: the frame is not the system's.
++/// Whether CAD draws the title row: the frame is not the system's. Always false on WALI (h5box).
+ pub fn draws_title_row(frame: Option<&Decision>) -> bool {
+-    frame.is_some_and(|decision| !matches!(decision.frame, craft_window::policy::Frame::Native))
++    !cfg!(all(target_arch = "wasm32", target_os = "linux"))
++        && frame.is_some_and(|decision| !matches!(decision.frame, craft_window::policy::Frame::Native))
+ }

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=CAD
+Name[zh_CN]=CAD
+GenericName=2D CAD
+GenericName[zh_CN]=二维 CAD
+Comment=View, draft and edit 2D DXF and DWG drawings
+Comment[zh_CN]=查看、绘制和编辑二维 DXF 与 DWG 图纸
+Exec=cadcraft %F
+TryExec=cadcraft
+Icon=cadcraft
+Terminal=false
+StartupWMClass=ai.storyteller.cadcraft
+Categories=Graphics;2DGraphics;Engineering;
+MimeType=image/vnd.dxf;application/dxf;image/vnd.dwg;application/acad;application/x-acad;

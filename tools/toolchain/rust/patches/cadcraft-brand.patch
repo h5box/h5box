@@ -1,0 +1,544 @@
+Rebrand visible UI and dynamic window title to CAD, remove Share button and credits/egui_extras, add About -> License tab, and localize Units and Plot Preview dialogs.
+
+diff --git a/Cargo.toml b/Cargo.toml
+index c3139bb..c2a73a0 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -137,7 +137,6 @@ egui = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896
+ egui-winit = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+ egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+ egui_glow = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+-egui_extras = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+ egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+ eframe = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+ winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
+diff --git a/crates/ui-egui/Cargo.toml b/crates/ui-egui/Cargo.toml
+index bdd2ffc..9c780fb 100644
+--- a/crates/ui-egui/Cargo.toml
++++ b/crates/ui-egui/Cargo.toml
+@@ -5,6 +5,7 @@ version.workspace = true
+ edition.workspace = true
+ license.workspace = true
+ rust-version = "1.95"
++build = false
+ 
+ [lints]
+ workspace = true
+@@ -24,7 +25,6 @@ cadcraft-io = { workspace = true }
+ cadcraft-fonts = { workspace = true }
+ craft-window = { workspace = true }
+ egui = { workspace = true }
+-egui_extras = { workspace = true }
+ # GPU canvas paint callback (same egui-wgpu/wgpu eframe uses with its "wgpu" feature).
+ egui-wgpu = { workspace = true }
+ serde = { workspace = true }
+@@ -43,7 +43,3 @@ craft-update = { workspace = true }
+ egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
+ # Validates the canvas WGSL and its GLSL ES 3.0 (WebGL2) translation in tests (same naga wgpu uses).
+ naga = { version = "30", features = ["wgsl-in", "glsl-out"] }
+-
+-[build-dependencies]
+-serde_json = { workspace = true }
+-toml = "1"
+diff --git a/crates/ui-egui/src/aliasdlg.rs b/crates/ui-egui/src/aliasdlg.rs
+index 6fe2874..1c1d043 100644
+--- a/crates/ui-egui/src/aliasdlg.rs
++++ b/crates/ui-egui/src/aliasdlg.rs
+@@ -248,7 +248,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+             Some(f) => ui.label(crate::tf!("Alias file: {file}", file = f)),
+             None => ui.label(crate::tl!("No alias file loaded. REINIT replaces these aliases with a file's.")),
+         };
+-        ui.label(RichText::new(crate::tl!("Aliases are saved in your CADCraft profile and survive restarts.")).small());
++        ui.label(RichText::new(crate::tl!("Aliases are saved in your CAD profile and survive restarts.")).small());
+         ui.horizontal(|ui| {
+             let label = ui.label(crate::tl!("Filter"));
+             ui.text_edit_singleline(&mut st.filter).labelled_by(label.id);
+diff --git a/crates/ui-egui/src/autosave.rs b/crates/ui-egui/src/autosave.rs
+index b4b078f..581b0e2 100644
+--- a/crates/ui-egui/src/autosave.rs
++++ b/crates/ui-egui/src/autosave.rs
+@@ -295,22 +295,22 @@ pub fn failure_notice(app: &mut CadApp, ctx: &egui::Context) {
+     let Some(n) = app.autosave_notice.as_ref().filter(|n| !n.dismissed) else { return };
+     let t = Tokens::get();
+     let mut dismiss = false;
+-    egui::Window::new("Autosave failed")
++    egui::Window::new(crate::tl!("Autosave failed"))
+         .id(egui::Id::unique("cc_autosave_notice"))
+         .collapsible(false)
+         .resizable(false)
+         .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 48.0))
+         .show(ctx, |ui| {
+             ui.set_width(440.0);
+-            ui.label("CADCraft could not write a recovery copy, so recent changes would be lost if the app stopped now.");
+-            ui.label(RichText::new("Save your work. Autosave tries again after the SAVETIME interval; its folder is in Options.").strong());
++            ui.label(crate::tl!("CAD could not write a recovery copy, so recent changes would be lost if the app stopped now."));
++            ui.label(RichText::new(crate::tl!("Save your work. Autosave tries again after the SAVETIME interval; its folder is in Options.")).strong());
+             ui.add_space(4.0);
+-            ui.collapsing("Details", |ui| {
++            ui.collapsing(crate::tl!("Details"), |ui| {
+                 ui.label(RichText::new(&n.message).color(t.text_dim).monospace());
+             });
+             // A row just as tall as the button (a plain right-to-left layout takes the rest).
+             ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+-                if ui.button("Dismiss").clicked() {
++                if ui.button(crate::tl!("Dismiss")).clicked() {
+                     dismiss = true;
+                 }
+             });
+diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
+index 927f96b..db80d2a 100644
+--- a/crates/ui-egui/src/chrome.rs
++++ b/crates/ui-egui/src/chrome.rs
+@@ -28,7 +28,6 @@ const TOOLBAR: &[&[(Icon, &str, &str, Option<&str>)]] = &[
+         (Icon::Import, "import", "Import", None),
+         (Icon::Export, "export", "Export", None),
+         (Icon::Attach, "attach", "Attach", None),
+-        (Icon::Share, "share", "Share", None),
+     ],
+     &[(Icon::ZoomWindow, "zoom.window", "Zoom Window", None), (Icon::Pan, "pan", "Pan", None), (Icon::Orbit, "3dorbit", "Orbit", None)],
+     &[
+@@ -57,8 +56,8 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
+         if title_h > 0.0 {
+             // The window's title bar: its free area moves the window and follows the system's double-click setting.
+             let title = match app.session.state() {
+-                Ok(st) if !app.ui.start_tab => format!("CADCraft      {}{}", st.title, if st.title.contains('.') { "" } else { ".dwg" }),
+-                _ => format!("CADCraft      {}", crate::tl!("Start")),
++                Ok(st) if !app.ui.start_tab => format!("CAD      {}{}", st.title, if st.title.contains('.') { "" } else { ".dwg" }),
++                _ => format!("CAD      {}", crate::tl!("Start")),
+             };
+             let row = Rect::from_min_size(r.min, vec2(r.width(), title_h));
+             ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| {
+diff --git a/crates/ui-egui/src/closing.rs b/crates/ui-egui/src/closing.rs
+index 1189030..ef6f276 100644
+--- a/crates/ui-egui/src/closing.rs
++++ b/crates/ui-egui/src/closing.rs
+@@ -238,7 +238,7 @@ pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
+     let mut choice = None;
+     crate::modal::instant(ctx, egui::Id::unique("cc_close_prompt")).show(ctx, |ui| {
+         ui.set_width(360.0);
+-        ui.label(RichText::new(crate::tl!("CADCraft")).strong());
++        ui.label(RichText::new(crate::os_window::drawn_name()).strong());
+         ui.add_space(4.0);
+         ui.label(crate::tf!("Save changes to {name}?", name = title));
+         ui.label(RichText::new(crate::tl!("Your changes will be lost if you don't save them.")).color(t.text_dim));
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index 789f776..c88074f 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -279,33 +279,33 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+             .unwrap_or([2, 4, 0, 0, 1])
+     });
+     let (mut apply, mut cancel) = (false, false);
+-    egui::Window::new("Drawing Units").open(open).resizable(false).collapsible(false).show(ctx, |ui| {
++    egui::Window::new(crate::tl!("Drawing Units")).id(egui::Id::unique("Drawing Units")).open(open).resizable(false).collapsible(false).show(ctx, |ui| {
+         let [lu, lp, au, ap, ins] = &mut v;
+-        let types = |t: &[(i64, &str)]| t.iter().map(|(k, l)| (*k, l.to_string())).collect::<Vec<_>>();
++        let types = |t: &[(i64, &str)]| t.iter().map(|(k, l)| (*k, crate::i18n::t(l).to_string())).collect::<Vec<_>>();
+         egui::Grid::new("units_grid").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
+-            ui.strong("Length");
++            ui.strong(crate::tl!("Length"));
+             ui.end_row();
+-            ui.label("Type");
++            ui.label(crate::tl!("Type"));
+             pick(ui, "units_lunits", lu, &types(&LENGTH_TYPES));
+             ui.end_row();
+-            ui.label("Precision");
++            ui.label(crate::tl!("Precision"));
+             pick(ui, "units_luprec", lp, &length_precisions(*lu));
+             ui.end_row();
+-            ui.strong("Angle");
++            ui.strong(crate::tl!("Angle"));
+             ui.end_row();
+-            ui.label("Type");
++            ui.label(crate::tl!("Type"));
+             pick(ui, "units_aunits", au, &types(&ANGLE_TYPES));
+             ui.end_row();
+-            ui.label("Precision");
++            ui.label(crate::tl!("Precision"));
+             pick(ui, "units_auprec", ap, &(0..=8).map(|p| (p, format_angle(45f64.to_radians(), *au, p))).collect::<Vec<_>>());
+             ui.end_row();
+-            ui.strong("Insertion scale");
++            ui.strong(crate::tl!("Insertion scale"));
+             ui.end_row();
+-            ui.label("Units to scale inserted content");
+-            let names = INSERTION_UNITS.iter().enumerate().map(|(k, l)| (k as i64, l.to_string())).collect::<Vec<_>>();
++            ui.label(crate::tl!("Units to scale inserted content"));
++            let names = INSERTION_UNITS.iter().enumerate().map(|(k, l)| (k as i64, crate::i18n::t(l).to_string())).collect::<Vec<_>>();
+             pick(ui, "units_insunits", ins, &names);
+             ui.end_row();
+-            ui.strong("Sample output");
++            ui.strong(crate::tl!("Sample output"));
+             ui.end_row();
+             ui.label("");
+             ui.label(format!("{},{},{}", format_distance(1.5, *lu, *lp), format_distance(2.0039, *lu, *lp), format_distance(0.0, *lu, *lp)));
+@@ -316,8 +316,8 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+         });
+         ui.separator();
+         ui.horizontal(|ui| {
+-            apply = ui.button("OK").clicked();
+-            cancel = ui.button("Cancel").clicked();
++            apply = ui.button(crate::tl!("OK")).clicked();
++            cancel = ui.button(crate::tl!("Cancel")).clicked();
+         });
+     });
+     if apply {
+@@ -332,19 +332,25 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+     }
+ }
+ 
+-/// About window with About, Contributors and Models tabs, version, licence and project links.
++const UPSTREAM_SOURCE_URL: &str = "https://github.com/storytold/cadcraft";
++const UPSTREAM_COPYRIGHT: &str = "Copyright (c) 2026 ArtCraft Team and the CADCraft contributors";
++const NOTICE_TEXT: &str = include_str!("../../../NOTICE");
++const LICENSE_MIT_TEXT: &str = include_str!("../../../LICENSE-MIT");
++const LICENSE_APACHE_TEXT: &str = include_str!("../../../LICENSE-APACHE");
++
++/// About window with About and License tabs, version, upstream origin and verbatim license texts.
+ fn about(ctx: &egui::Context, open: &mut bool) {
+     let t = Tokens::get();
+     let tab_id = egui::Id::unique("about_tab");
+-    egui::Window::new(crate::tl!("About CADCraft"))
+-        .id(egui::Id::unique("About CADCraft"))
++    egui::Window::new(crate::tl!("About CAD"))
++        .id(egui::Id::unique("About CAD"))
+         .open(open)
+-        .default_size(vec2(820.0, 420.0))
++        .default_size(vec2(640.0, 420.0))
+         .collapsible(false)
+         .show(ctx, |ui| {
+             let mut tab = ui.data_mut(|d| d.get_temp::<u8>(tab_id)).unwrap_or(0);
+             ui.horizontal(|ui| {
+-                for (i, l) in ["About", "Contributors", "Models"].iter().enumerate() {
++                for (i, l) in ["About", "License"].iter().enumerate() {
+                     if ui.selectable_label(tab == i as u8, crate::i18n::t(l)).clicked() {
+                         tab = i as u8;
+                     }
+@@ -353,17 +359,23 @@ fn about(ctx: &egui::Context, open: &mut bool) {
+             ui.data_mut(|d| d.insert_temp(tab_id, tab));
+             ui.separator();
+             match tab {
+-                1 => crate::credits::contributors_ui(ui),
+-                2 => crate::credits::models_ui(ui),
++                1 => {
++                    ui.label(crate::tf!("Source code: {url}", url = UPSTREAM_SOURCE_URL));
++                    ui.add_space(6.0);
++                    egui::ScrollArea::vertical().id_salt("about_license_scroll").show(ui, |ui| {
++                        for (title, text) in [("NOTICE", NOTICE_TEXT), ("MIT License", LICENSE_MIT_TEXT), ("Apache License 2.0", LICENSE_APACHE_TEXT)] {
++                            ui.collapsing(title, |ui| {
++                                ui.label(RichText::new(text.trim()).small().color(t.text_dim));
++                            });
++                        }
++                    });
++                }
+                 _ => {
+-                    // The channel name, so a Nightly bug report names the channel it came from.
+                     ui.heading(crate::os_window::drawn_name());
+-                    ui.label(crate::tf!("Version {version}", version = env!("CARGO_PKG_VERSION")));
+-                    ui.label(crate::tl!("Computer-aided design and drafting: an open-source, clean-room CAD application written in pure Rust."));
++                    ui.label(crate::tf!("Version {version}", version = concat!("v", env!("CARGO_PKG_VERSION"))));
++                    ui.label(crate::tl!("Based on the open-source project CADCraft, MIT OR Apache-2.0."));
+                     ui.add_space(6.0);
+-                    ui.label(RichText::new(crate::tl!("One of the Crafting Apps by the ArtCraft team and community.")).color(t.text_dim));
+-                    ui.hyperlink_to("getartcraft.com/apps/cadcraft", "https://getartcraft.com/apps/cadcraft");
+-                    ui.hyperlink_to(crate::tl!("Join us on Discord"), "https://discord.gg/artcraft");
++                    ui.label(RichText::new(UPSTREAM_COPYRIGHT).color(t.text_dim));
+                     ui.add_space(6.0);
+                     ui.label(RichText::new(crate::tl!("MIT OR Apache-2.0. Not affiliated with Autodesk, Inc.")).small().color(t.text_faint));
+                 }
+diff --git a/crates/ui-egui/src/exchange.rs b/crates/ui-egui/src/exchange.rs
+index 01bd843..1afb278 100644
+--- a/crates/ui-egui/src/exchange.rs
++++ b/crates/ui-egui/src/exchange.rs
+@@ -196,7 +196,8 @@ fn render(app: &mut CadApp, ctx: &egui::Context) -> Result<(TextureHandle, Strin
+     let tex = preview_texture(ctx, &png)?;
+     let mut info = format!("{} · {}", r["layout"].as_str().unwrap_or(""), r["paper"].as_str().unwrap_or(""));
+     if r["landscape"].as_bool() == Some(true) {
+-        info.push_str(" · landscape");
++        info.push_str(" · ");
++        info.push_str(crate::tl!("Landscape"));
+     }
+     Ok((tex, info))
+ }
+@@ -224,7 +225,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+         }
+     };
+     let (mut close, mut print) = (false, false);
+-    egui::Window::new("Plot Preview").open(open).collapsible(false).resizable(false).show(ctx, |ui| {
++    egui::Window::new(crate::tl!("Plot Preview")).id(egui::Id::unique("Plot Preview")).open(open).collapsible(false).resizable(false).show(ctx, |ui| {
+         match &preview.shown {
+             Ok((tex, info)) => {
+                 ui.label(info);
+@@ -238,8 +239,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+         }
+         ui.add_space(4.0);
+         ui.horizontal(|ui| {
+-            print = ui.button("Print...").clicked();
+-            close = ui.button("Close").clicked();
++            print = ui.button(crate::tl!("Print...")).clicked();
++            close = ui.button(crate::tl!("Close")).clicked();
+         });
+     });
+     if crate::framework::escape_pressed(ctx) {
+diff --git a/crates/ui-egui/src/fault.rs b/crates/ui-egui/src/fault.rs
+index 125945e..ea95c4c 100644
+--- a/crates/ui-egui/src/fault.rs
++++ b/crates/ui-egui/src/fault.rs
+@@ -91,21 +91,21 @@ fn notice(app: &mut CadApp, ctx: &egui::Context) {
+     let Some(message) = app.fault.message.clone() else { return };
+     let t = Tokens::get();
+     let mut dismiss = false;
+-    egui::Window::new("Internal error")
++    egui::Window::new(crate::tl!("Internal error"))
+         .id(egui::Id::unique("cc_fault_notice"))
+         .collapsible(false)
+         .resizable(false)
+         .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 48.0))
+         .show(ctx, |ui| {
+             ui.set_width(440.0);
+-            ui.label("Part of CADCraft failed, and the app kept running.");
++            ui.label(crate::tl!("Part of CAD failed, and the app kept running."));
+             ui.label(saved_text(app.fault.autosaved));
+-            ui.label(RichText::new("Save your work and restart CADCraft.").strong());
++            ui.label(RichText::new(crate::tl!("Save your work and restart CAD.")).strong());
+             ui.add_space(4.0);
+             details(ui, t, &message);
+             // A row just as tall as the button (a plain right-to-left layout takes the rest).
+             ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+-                if ui.button("Dismiss").clicked() {
++                if ui.button(crate::tl!("Dismiss")).clicked() {
+                     dismiss = true;
+                 }
+             });
+@@ -118,22 +118,22 @@ fn notice(app: &mut CadApp, ctx: &egui::Context) {
+ /// All that's left once the interface keeps panicking.
+ fn broken_window(app: &CadApp, ctx: &egui::Context) {
+     let t = Tokens::get();
+-    egui::Window::new("CADCraft has to close")
++    egui::Window::new(crate::tl!("CAD has to close"))
+         .id(egui::Id::unique("cc_fault_broken"))
+         .collapsible(false)
+         .resizable(false)
+         .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+         .show(ctx, |ui| {
+             ui.set_width(440.0);
+-            ui.label("Part of CADCraft keeps failing, so it can't continue.");
++            ui.label(crate::tl!("Part of CAD keeps failing, so it can't continue."));
+             ui.label(saved_text(app.fault.autosaved));
+-            ui.label(RichText::new("Drawing Recovery offers them at the next start.").strong());
++            ui.label(RichText::new(crate::tl!("Drawing Recovery offers them at the next start.")).strong());
+             ui.add_space(4.0);
+             if let Some(message) = &app.fault.message {
+                 details(ui, t, message);
+             }
+             ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+-                if ui.button("Close CADCraft").clicked() {
++                if ui.button(crate::tl!("Close CAD")).clicked() {
+                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                 }
+             });
+@@ -142,14 +142,14 @@ fn broken_window(app: &CadApp, ctx: &egui::Context) {
+ 
+ fn saved_text(autosaved: usize) -> String {
+     match autosaved {
+-        0 => "No drawing needed a new recovery copy.".to_string(),
+-        1 => "A recovery copy of the drawing with unsaved changes was autosaved.".to_string(),
+-        k => format!("Recovery copies of {k} drawings with unsaved changes were autosaved."),
++        0 => crate::tl!("No drawing needed a new recovery copy.").to_string(),
++        1 => crate::tl!("A recovery copy of the drawing with unsaved changes was autosaved.").to_string(),
++        k => crate::tf!("Recovery copies of {count} drawings with unsaved changes were autosaved.", count = k),
+     }
+ }
+ 
+ fn details(ui: &mut egui::Ui, t: Tokens, message: &str) {
+-    ui.collapsing("Details", |ui| {
++    ui.collapsing(crate::tl!("Details"), |ui| {
+         ui.label(RichText::new(message).color(t.text_dim).monospace());
+         #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+         if let Some(path) = report::last() {
+diff --git a/crates/ui-egui/src/framework.rs b/crates/ui-egui/src/framework.rs
+index 8c83ca3..d7f3183 100644
+--- a/crates/ui-egui/src/framework.rs
++++ b/crates/ui-egui/src/framework.rs
+@@ -82,7 +82,7 @@ pub fn install_headless(ctx: &egui::Context) {
+ /// Who CADCraft is to the framework's dock and dialogs (the update dialogs show its name and icon).
+ pub(crate) fn host() -> Arc<Host> {
+     Arc::new(
+-        Host::builder(AppInfo { id: "cadcraft", name: "CADCraft", version: env!("CARGO_PKG_VERSION") })
++        Host::builder(AppInfo { id: "cadcraft", name: "CAD", version: env!("CARGO_PKG_VERSION") })
+             .icon_png(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.cadcraft.png"))
+             .build(),
+     )
+diff --git a/crates/ui-egui/src/i18n/tests.rs b/crates/ui-egui/src/i18n/tests.rs
+index b0c6842..57f4546 100644
+--- a/crates/ui-egui/src/i18n/tests.rs
++++ b/crates/ui-egui/src/i18n/tests.rs
+@@ -141,13 +141,16 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
+     let catalog = catalog(language).unwrap();
+     let modules = [
+         "xrefs",
++        "autosave",
+         "blocks_palette",
+         "canvas",
+         "chrome",
++        "closing",
+         "cmdline",
+-        "credits",
+         "docking",
+         "dialogs",
++        "exchange",
++        "fault",
+         "hatchdlg",
+         "arraydlg",
+         "aliasdlg",
+@@ -197,7 +200,7 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
+                     .unwrap();
+                 let key: String = serde_json::from_str(&rest[..end]).unwrap();
+                 // Coordinate axes, glyph buttons and product names are not translated.
+-                if !["X", "Y", "B", "CADCraft"].contains(&key.as_str()) && !catalog.contains_key(&("", key.as_str())) {
++                if !["X", "Y", "B", "CAD", "CADCraft"].contains(&key.as_str()) && !catalog.contains_key(&("", key.as_str())) {
+                     missing.insert(key);
+                 }
+             }
+diff --git a/crates/ui-egui/src/keys.rs b/crates/ui-egui/src/keys.rs
+index 3291432..faac262 100644
+--- a/crates/ui-egui/src/keys.rs
++++ b/crates/ui-egui/src/keys.rs
+@@ -402,7 +402,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+                             let _ = assign(&mut app.ui.shortcuts, id, "");
+                         }
+                         if app.ui.shortcuts.contains_key(*id)
+-                            && ui.small_button(crate::tl!("Default")).on_hover_text(crate::tl!("Back to CADCraft's shortcut")).clicked()
++                            && ui.small_button(crate::tl!("Default")).on_hover_text(crate::tl!("Back to CAD's shortcut")).clicked()
+                         {
+                             app.ui.shortcuts.remove(*id);
+                         }
+@@ -423,7 +423,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+                 reset_all = ui.button(crate::tl!("Reset to Defaults")).clicked();
+             });
+             ui.label(
+-                RichText::new(crate::tl!("A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time."))
++                RichText::new(crate::tl!("A shortcut you give wins over CAD's own. Changes apply at once and are kept for next time."))
+                     .color(t.text_dim)
+                     .small(),
+             );
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index e337194..011f6e7 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -30,7 +30,6 @@ pub mod closing;
+ pub mod cmdline;
+ pub mod context_menu;
+ pub mod control;
+-pub mod credits;
+ pub mod dialogs;
+ pub mod docking;
+ mod drawing_fonts;
+@@ -359,6 +358,8 @@ pub struct CadApp {
+     shown_follows_system: bool,
+     /// Whether egui was last told to animate (`None` until the first frame).
+     shown_animations: Option<bool>,
++    /// Window title last sent to the host viewport (`None` until the first frame).
++    shown_title: Option<String>,
+     pub frame_ms: f64,
+     pub quit_requested: bool,
+     /// The app may close although drawings have unsaved changes (they were dealt with, or the
+@@ -441,6 +442,7 @@ impl CadApp {
+             shown_theme: None,
+             shown_follows_system: false,
+             shown_animations: None,
++            shown_title: None,
+             frame_ms: 0.0,
+             quit_requested: false,
+             quit_confirmed: false,
+@@ -932,7 +934,7 @@ impl CadApp {
+     pub fn open_size_error(name: &str, len: u64) -> Option<String> {
+         (len > Self::MAX_OPEN_BYTES).then(|| {
+             format!(
+-                "Open: {name} is {:.1} MB, larger than the {} MB CADCraft opens in the browser",
++                "Open: {name} is {:.1} MB, larger than the {} MB CAD opens in the browser",
+                 len as f64 / 1048576.0,
+                 Self::MAX_OPEN_BYTES >> 20
+             )
+@@ -1157,6 +1159,19 @@ impl CadApp {
+             ctx.set_language(Some(language.to_string()));
+             self.shown_language = Some(language);
+         }
++        let title = if !self.ui.start_tab
++            && let Ok(st) = self.session.state()
++            && !st.title.trim().is_empty()
++        {
++            let mark = if st.is_dirty() { " •" } else { "" };
++            format!("{}{mark} — {}", st.title.trim(), os_window::drawn_name())
++        } else {
++            os_window::drawn_name().to_string()
++        };
++        if self.shown_title.as_deref() != Some(title.as_str()) {
++            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
++            self.shown_title = Some(title);
++        }
+         // Resolved every frame, so a System choice follows the OS appearance live (winit and the
+         // browser report changes as input); the saved choice itself never changes here.
+         let shown = self.ui.theme.resolve(ctx.system_theme());
+diff --git a/crates/ui-egui/src/menus.rs b/crates/ui-egui/src/menus.rs
+index 7a774c7..1e0508d 100644
+--- a/crates/ui-egui/src/menus.rs
++++ b/crates/ui-egui/src/menus.rs
+@@ -131,8 +131,8 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
+     ("ui.dialog.dsettings", "Drafting Settings...", &[], None),
+     #[cfg(not(target_arch = "wasm32"))]
+     ("ui.updates.check", "Check for Updates…", &["Help", "Check for Updates…"], None),
+-    ("ui.dialog.about", "About CADCraft", &["Help", "About CADCraft"], None),
+-    ("ui.dialog.commands", "Command Reference", &["Help", "CADCraft Help"], Some("F1")),
++    ("ui.dialog.about", "About CAD", &["Help", "About CAD"], None),
++    ("ui.dialog.commands", "Command Reference", &["Help", "CAD Help"], Some("F1")),
+     ("ui.toggle.history", "Command History", &["Window", "Command History"], Some("F2")),
+     ("ui.cmdline.lines", "Command Line History Lines", &[], None),
+     ("ui.cmdline.clear", "Clear Command History", &[], None),
+@@ -141,7 +141,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
+     ("ui.shortcuts", "Keyboard Shortcuts...", &["Tools", "Customize", "Keyboard Shortcuts..."], None),
+     ("ui.language", "Language", &[], None),
+     ("ui.noop", "", &[], None),
+-    ("ui.quit", "Quit CADCraft", &[], Some("Cmd+Q")),
++    ("ui.quit", "Quit CAD", &[], Some("Cmd+Q")),
+ ];
+ 
+ pub fn is_ui_command(id: &str) -> bool {
+diff --git a/crates/ui-egui/src/options/dialog.rs b/crates/ui-egui/src/options/dialog.rs
+index 239d64d..ea4d8ec 100644
+--- a/crates/ui-egui/src/options/dialog.rs
++++ b/crates/ui-egui/src/options/dialog.rs
+@@ -685,7 +685,7 @@ fn right_click_window(o: &super::UiOptions, ctx: &egui::Context, open: &mut bool
+ 
+ fn profiles(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+     ui.label(crate::tl!(
+-        "CADCraft keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts."
++        "CAD keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts."
+     ));
+     ui.add_space(8.0);
+     ui.horizontal(|ui| {
+diff --git a/crates/ui-egui/src/os_window.rs b/crates/ui-egui/src/os_window.rs
+index 1bea276..e4821e2 100644
+--- a/crates/ui-egui/src/os_window.rs
++++ b/crates/ui-egui/src/os_window.rs
+@@ -44,8 +44,8 @@ pub fn app_id() -> &'static str {
+ 
+ pub const fn name_for(identity: LaunchIdentity) -> &'static str {
+     match identity {
+-        LaunchIdentity::Stable => "CADCraft",
+-        LaunchIdentity::NightlyV1 => "CADCraft Nightly",
++        LaunchIdentity::Stable => "CAD",
++        LaunchIdentity::NightlyV1 => "CAD Nightly",
+     }
+ }
+ 
+@@ -71,8 +71,8 @@ mod tests {
+     fn nightly_identity_is_distinct_and_never_enables_stable_services() {
+         assert_eq!(id_for(LaunchIdentity::Stable), APP_ID);
+         assert_ne!(id_for(LaunchIdentity::NightlyV1), APP_ID);
+-        assert_eq!(name_for(LaunchIdentity::Stable), "CADCraft");
+-        assert_eq!(name_for(LaunchIdentity::NightlyV1), "CADCraft Nightly");
++        assert_eq!(name_for(LaunchIdentity::Stable), "CAD");
++        assert_eq!(name_for(LaunchIdentity::NightlyV1), "CAD Nightly");
+         assert!(stable_services_for(LaunchIdentity::Stable));
+         assert!(!stable_services_for(LaunchIdentity::NightlyV1));
+     }

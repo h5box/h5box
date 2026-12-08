@@ -1,0 +1,711 @@
+Complete Simplified Chinese (zh) UI and command-line prompt translations (0 gaps under i18n::tests::translation_gaps) and update CAD brand strings.
+
+diff --git a/crates/ui-egui/src/i18n/zh.tsv b/crates/ui-egui/src/i18n/zh.tsv
+index bd89cb6..265070f 100644
+--- a/crates/ui-egui/src/i18n/zh.tsv
++++ b/crates/ui-egui/src/i18n/zh.tsv
+@@ -1527,3 +1527,704 @@ menu	View	视图
+ 
+ # ArtCraft feature naming
+ 	Additional Tools	其他工具
++	About CAD	关于 CAD
++	CAD Help	CAD 帮助
++	Quit CAD	退出 CAD
++	License	许可
++	Based on the open-source project CADCraft, MIT OR Apache-2.0.	基于开源项目 CADCraft，采用 MIT 或 Apache-2.0 许可。
++	Source code: {url}	源代码：{url}
++	CAD keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts.	CAD 会为当前用户保留这些偏好设置、对象捕捉模式和绘图开关，并在启动时恢复。
++	Aliases are saved in your CAD profile and survive restarts.	别名会保存在 CAD 配置文件中，重启后依然保留。
++	Back to CAD's shortcut	恢复 CAD 默认快捷键
++	A shortcut you give wins over CAD's own. Changes apply at once and are kept for next time.	自定义快捷键优先于 CAD 默认快捷键。更改立即生效并在下次启动时保留。
++	CAD could not write a recovery copy, so recent changes would be lost if the app stopped now.	CAD 无法写入恢复副本，如果程序此时退出，最近的更改将会丢失。
++	Autosave failed	自动保存失败
++	Save your work. Autosave tries again after the SAVETIME interval; its folder is in Options.	请保存您的工作。自动保存将在 SAVETIME 间隔后重试；保存位置可在“选项”中设置。
++	Dismiss	忽略
++	Check for updates when CADCraft starts	启动时检查更新
++	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	关闭后不会自动提示更新；仍可通过“帮助 ▸ 检查更新…”手动检查。
++	Alias files (PGP)	别名文件 (PGP)
++	Load AutoLISP	加载 AutoLISP
++	PDF files (PDF)	PDF 文件 (PDF)
++	(select)	（选择）
++	<style overrides>	<样式替代>
++	A dimension style with this name already exists.	已存在同名的标注样式。
++	All properties of {style}	{style} 的全部特性
++	All styles	全部样式
++	Alt enabled	启用换算单位
++	Alt format	换算单位格式
++	Alt precision	换算单位精度
++	Alt prefix	换算单位前缀
++	Alt prefix and suffix	换算单位前缀和后缀
++	Alt round	换算单位舍入
++	Alt scale factor	换算比例因子
++	Alt suffix	换算单位后缀
++	Alt zero suppression	换算单位消零
++	Alternate Units	换算单位
++	Angle format	角度格式
++	Angle precision	角度精度
++	Angular zero suppression	角度消零
++	Annotative	注释性
++	Arc length symbol	弧长符号
++	Architectural stacked	建筑堆叠
++	Architectural tick	建筑标记
++	Arrow 1	箭头 1
++	Arrow 2	箭头 2
++	Arrowheads	箭头
++	Arrows	箭头
++	At Ext Line 1	在尺寸界线 1 处
++	At Ext Line 2	在尺寸界线 2 处
++	At least	至少
++	Above	上方
++	Above text	文字上方
++	Baseline spacing	基线间距
++	Before text	文字之前
++	Below	下方
++	Best fit	最佳调整
++	Bottom	底端
++	Bottom center	下中
++	Box blank	空心框
++	Box filled	实心框
++	Center mark size	圆心标记大小
++	Closed blank	空心闭合
++	Closed filled	实心闭合
++	Comma	逗号
++	Compare	比较
++	Compare Dimension Styles	比较标注样式
++	Compare...	比较...
++	Create New Dimension Style	创建新标注样式
++	Current dimension style: {style}	当前标注样式：{style}
++	Datum triangle	基准三角形
++	Datum triangle filled	实心基准三角形
++	Decimal degrees	十进制度数
++	Decimal separator	小数分隔符
++	Degrees Minutes Seconds	度/分/秒
++	Diagonal stacking	斜线堆叠
++	Dim line color	尺寸线颜色
++	Dim line ext	尺寸线延伸
++	Dim line forced	强制绘制尺寸线
++	Dim line linetype	尺寸线线型
++	Dim line lineweight	尺寸线线宽
++	Dim prefix	标注前缀
++	Dim roundoff	标注舍入
++	Dim scale linear	线性标注比例
++	Dim suffix	标注后缀
++	Dim units	标注单位
++	Dimension Style Manager	标注样式管理器
++	Dot	点
++	Dot blank	空心点
++	Dot small	小点
++	Exactly	精确
++	Ext line 1 linetype	尺寸界线 1 线型
++	Ext line 2 linetype	尺寸界线 2 线型
++	Ext line color	尺寸界线颜色
++	Ext line ext	尺寸界线延伸
++	Ext line fixed	固定尺寸界线长度
++	Ext line length	尺寸界线长度
++	Ext line lineweight	尺寸界线线宽
++	Ext line offset	尺寸界线起点偏移
++	Fit	调整
++	Fraction format	分数格式
++	Fractional stacked	分数堆叠
++	Gradians	百分度
++	Hide dim line 1	隐藏尺寸线 1
++	Hide dim line 2	隐藏尺寸线 2
++	Hide ext line 1	隐藏尺寸界线 1
++	Hide ext line 2	隐藏尺寸界线 2
++	Horizontal stacking	水平堆叠
++	Integral	积分符号
++	JIS	JIS
++	Jog angle	折弯角度
++	Justification	对正
++	Keep dim line with text	文字移动时保持尺寸线
++	Leader arrow	引线箭头
++	Leading	前导
++	Line space distance	行距距离
++	Line space factor	行距比例
++	Line space style	行距样式
++	Lines	直线
++	Lines & Arrows	直线和箭头
++	Lower tolerance	下偏差
++	Measurement	测量值
++	Middle	正中
++	Middle center	正中
++	Middle left	左中
++	Middle right	右中
++	Misc	其他
++	Modify Dimension Style: {style}	修改标注样式：{style}
++	Modify...	修改...
++	Move text, add leader	移动文字并添加引线
++	Move text, no leader	移动文字但不添加引线
++	New Dimension Style: {style}	新建标注样式：{style}
++	New style name	新样式名
++	New...	新建...
++	Not stacked	不堆叠
++	Obliquing	倾斜
++	Open 30	30 度打开
++	Open arrow	打开箭头
++	Origin indicator	原点标记
++	Origin indicator 2	原点标记 2
++	Outside	外部
++	Over Ext Line 1	在尺寸界线 1 上方
++	Over Ext Line 2	在尺寸界线 2 上方
++	Override Current Style: {style}	替代当前样式：{style}
++	Override...	替代...
++	Overrides the dimension style. Right-click to use the style's value.	替代标注样式。右键单击可恢复样式默认值。
++	Period	句点
++	Prefix and suffix	前缀和后缀
++	Preview of: {style}	预览：{style}
++	Preview of: {style} (overrides)	预览：{style}（已替代）
++	Primary Units	主单位
++	Right angle	直角
++	Save to current style	保存到当前样式
++	Scale factor	比例因子
++	Set by text style "{style}", which has a fixed height. Give the style a height of 0 to use the dimension text height.	由具有固定高度的文字样式“{style}”决定。将文字样式高度设为 0 即可使用标注文字高度。
++	Small	小
++	Some of these dimensions take their text height from a fixed-height text style.	其中部分标注的文字高度来自具有固定高度的文字样式。
++	Space	空格
++	Start with	基础样式
++	Style	样式
++	Styles	样式
++	Styles in use	正在使用的样式
++	Suppress arrows	隐藏箭头
++	Symbols and Arrows	符号和箭头
++	Text alignment X	文字对齐 X
++	Text alignment Y	文字对齐 Y
++	Text and arrows	文字和箭头
++	Text inside	文字置内
++	Text inside align	内部文字对齐
++	Text movement	文字移动
++	Text offset	文字偏移
++	Text outside align	外部文字对齐
++	Text pos hor	文字水平位置
++	Text pos vert	文字垂直位置
++	Text position X	文字位置 X
++	Text position Y	文字位置 Y
++	Text rotation	文字旋转
++	Text vertical position	文字垂直位置
++	Tick size	斜线大小
++	Tolerance height	公差高度
++	Tolerance pos vert	公差垂直位置
++	Tolerance precision	公差精度
++	Tolerance zero suppression	公差消零
++	Tolerances	公差
++	Top	顶端
++	Top center	上中
++	Trailing	后续
++	Upper tolerance	上偏差
++	Use the style's value	使用样式默认值
++	Variable	变量
++	Windows desktop	桌面
++	With	比较对象
++	Zero suppression	消零
++	{count} differences	{count} 处差异
++	{property}: that value can't be used here.	{property}：此处不能使用该值。
++	Command Mode	命令模式
++	Default Mode	默认模式
++	ENTER	Enter 键
++	Edit Mode	编辑模式
++	Import and replace	导入并替换
++	Import: there is no file dialog here; run ALIASEDIT with the file's contents using its text parameter.	导入：当前环境无文件对话框；请使用 text 参数以文件内容运行 ALIASEDIT。
++	Importing a file replaces your {n} aliases, and any changes not applied yet.	导入文件将替换现有的 {n} 个别名及尚未应用的更改。
++	Import…	导入…
++	Keep my aliases	保留现有别名
++	Keyboard Shortcuts	键盘快捷键
++	Longer click duration:	长按持续时间：
++	Needs Ctrl, Alt or a function key	需要包含 Ctrl、Alt 或功能键
++	No objects selected and no command running:	未选择对象且无命令运行时：
++	Objects selected and no command running:	已选择对象且无命令运行时：
++	Press the keys	请按下按键
++	Rename	重命名
++	Repeat last command	重复上一个命令
++	Replaces the shortcut of {commands}	将替换 {commands} 的快捷键
++	Right-Click Customization	右键自定义
++	Right-Click Customization...	右键自定义...
++	Run ALIASEDIT with the file's contents using its text parameter.	请使用 text 参数以文件内容运行 ALIASEDIT。
++	Shortcut Menu	快捷菜单
++	Shortcut Menu: always enabled	快捷菜单：始终启用
++	Shortcut Menu: enabled when command options are present	快捷菜单：存在命令选项时启用
++	Turn on time-sensitive right-click	启用时间敏感右键单击
++	Turned off, a right-click while a command runs does what Right-Click Customization sets for Command mode.	关闭后，命令运行期间右键单击将按“右键自定义”中命令模式的设置执行。
++	While a command runs, a quick click is Enter and a longer click opens the shortcut menu.	命令运行时，快速单击相当于按 Enter，长按打开快捷菜单。
++	While a command runs:	命令运行时：
++	With no command running, a quick click repeats the last command or runs what was typed.	无命令运行时，快速单击将重复上一命令或执行已输入的文本。
++	milliseconds	毫秒
++	A file path is required.	必须指定文件路径。
++	Angle between	项目间夹角
++	Backup copies are off, so the current file will be replaced.	未开启备份副本，当前文件将被直接替换。
++	Base point	基点
++	Block name:	块名：
++	Column spacing	列间距
++	Columns	列数
++	DXF 2007 and later keep them. Use Save As to keep them in the drawing.	DXF 2007 及更高版本支持保留这些对象。请使用“另存为”保留它们。
++	DXF 2010 and earlier keep them. Use Save As to keep them in the drawing.	DXF 2010 及更早版本支持保留这些对象。请使用“另存为”保留它们。
++	DXF 2013 and later keep them. Use Save As to keep them in the drawing.	DXF 2013 及更高版本支持保留这些对象。请使用“另存为”保留它们。
++	DXF keeps them. Use Save As to keep them in the drawing.	DXF 格式支持保留这些对象。请使用“另存为”保留它们。
++	Destination	目标
++	Edit Attributes	编辑属性
++	File name and path	文件名和路径
++	Fill angle	填充角度
++	Import PDF	导入 PDF
++	Import Page	导入页面
++	Import failed: {error}	导入失败：{error}
++	Import filled shapes as solid hatches	将填充图形导入为实体填充
++	Import text as TEXT	将文字导入为单行文字 (TEXT)
++	Invalid base X coordinate.	无效的基点 X 坐标。
++	Invalid base Y coordinate.	无效的基点 Y 坐标。
++	Items	项目数
++	Level spacing	层间距
++	Levels	层数
++	No objects selected	未选择对象
++	Objects	对象
++	Page number	页码
++	Paper units	图纸单位
++	Password	密码
++	Pick center	拾取中心点
++	Pick point	拾取点
++	Rotate items	旋转项目
++	Row elevation	行标高
++	Row spacing	行间距
++	Rows	行数
++	Save Anyway	仍然保存
++	Save cancelled: {path} was not changed.	已取消保存：{path} 未被修改。
++	Saving {name} will remove content	保存 {name} 将移除部分内容
++	Select a block.	请选择一个块。
++	Select objects first	请先选择对象
++	Source	源
++	Tag: {tag}	标记：{tag}
++	The current file doesn't look whole, so {name} stays as it is and the current file will be replaced.	当前文件似乎不完整，因此将保留 {name} 不变并替换当前文件。
++	The current file is kept as {name} until the next save.	在下次保存前，当前文件将保留为 {name}。
++	The drawing this window was opened for is closed; nothing was imported.	此窗口对应的图形已关闭；未导入任何内容。
++	This format can't keep these objects yet: {objects}.	此格式暂不支持保存以下对象：{objects}。
++	Type something to find	输入要查找的内容
++	Unnamed	未命名
++	Use the PDF's line widths	使用 PDF 中的线宽
++	Values typed at the command line work too	在命令行中输入数值同样有效
++	What one paper-space unit is on this layout	此布局中 1 个图纸空间单位对应的实际长度
++	Write Block was opened on another drawing; open it again.	写块对话框是在另一图形中打开的；请重新打开。
++	{count} more types	其余 {count} 种类型
++	{n} more warnings; see the command line.	另有 {n} 条警告；请查看命令行。
++	{objects} written to "{path}".	已将 {objects} 写入“{path}”。
++	(1, 2, 4, 8, 16, 32, 64, 128, or 256)	（1、2、4、8、16、32、64、128 或 256）
++	<Offset>	<偏移>
++	>> Expression	>> 表达式
++	Align block with object?	是否将块与对象对齐？
++	Annotation	注释
++	Associate the hatch with the new boundary?	是否将填充与新边界关联？
++	Associative dimension priority	关联标注优先级
++	Back	后视
++	Breakline extension distance	折断线延伸距离
++	Breakline symbol size	折断线符号大小
++	Bring to front	置于最前
++	Calculate rectangle dimensions based on	计算矩形尺寸的依据
++	Choose mode for selected object conversion	选择所选对象的转换模式
++	Combine collinear objects that meet end to end	合并首尾相连的共线对象
++	Combine collinear objects that partially overlap	合并部分重叠的共线对象
++	Combine identical rows?	是否合并相同行？
++	Combine layer property changes into one undo step?	是否将图层特性更改合并为一个放弃步骤？
++	Combine text into a single MTEXT?	是否将文字合并为单个多行文字 (MTEXT)？
++	Combine zooms and pans into one undo step?	是否将缩放和平移合并为一个放弃步骤？
++	Constant?	是否为固定值？
++	Continuous	连续
++	Convert Lines and Arcs to polylines	将直线和圆弧转换为多段线
++	Create	创建
++	Create associative array	创建关联阵列
++	Delete old boundary(s)?	是否删除旧边界？
++	Dimensions	标注
++	Drafting mode?	是否为绘图模式？
++	Edit attributes one at a time?	是否逐个编辑属性？
++	Edit only attributes visible on screen?	是否仅编辑屏幕上可见的属性？
++	Edit path for which xref(s)	要编辑哪些外部参照的路径
++	Enter Trim mode option	输入修剪模式选项
++	Enter UNDO Auto mode	输入 UNDO 自动模式
++	Enter X scale factor, specify opposite corner	输入 X 比例因子或指定对角点
++	Enter Y scale factor	输入 Y 比例因子
++	Enter a boundary loop number to remove (starting at 1)	输入要移除的边界环编号（从 1 开始）
++	Enter a configuration option	输入配置选项
++	Enter a default viewport visibility option	输入默认视口可见性选项
++	Enter a group description	输入编组说明
++	Enter a group name	输入编组名称
++	Enter a group option	输入编组选项
++	Enter a hatch option	输入填充选项
++	Enter a loaded linetype name	输入已加载的线型名称
++	Enter a name for the new plotter	输入新绘图仪的名称
++	Enter a new name for the group	输入编组的新名称
++	Enter a plotter option	输入绘图仪选项
++	Enter a plotting preference	输入打印偏好设置
++	Enter a projection option	输入投影选项
++	Enter a property to turn on or off	输入要打开或关闭的特性
++	Enter a scale factor (nX or nXP)	输入比例因子（nX 或 nXP）
++	Enter a text edit mode option	输入文字编辑模式选项
++	Enter an UNDO control option	输入 UNDO 控制选项
++	Enter an annotation option	输入注释选项
++	Enter an implied edge extension mode	输入隐含边延伸模式
++	Enter an option [Add/Remove] <Add>	输入选项 [添加(Add)/删除(Remove)] <Add>
++	Enter an option to change	输入要更改的选项
++	Enter array type	输入阵列类型
++	Enter attribute tag	输入属性标记
++	Enter attribute tag specification	输入属性标记规范
++	Enter attribute value specification	输入属性值规范
++	Enter attribute visibility setting	输入属性可见性设置
++	Enter block name or select a block reference	输入块名或选择块参照
++	Enter block name or select a block reference [?]	输入块名或选择块参照 [?]
++	Enter block name specification	输入块名规范
++	Enter block(s) to list	输入要列出的块名
++	Enter choice, 1 to 5	输入选项（1 到 5）
++	Enter clipping option	输入剪裁选项
++	Enter color name or number (1-255)	输入颜色名称或编号（1-255）
++	Enter column type	输入列类型
++	Enter decimal places of accuracy (0 to 16)	输入小数位数精度（0 到 16）
++	Enter distance between rows or specify unit cell (---)	输入行间距或指定单元矩形 (---)
++	Enter file name	输入文件名
++	Enter first angle constraint	输入第一个角度约束
++	Enter first line of annotation text or	输入第一行注释文字或
++	Enter first tolerance value	输入第一个公差值
++	Enter fit tolerance	输入拟合公差
++	Enter fuzz distance	输入模糊距离
++	Enter group description	输入编组说明
++	Enter group name	输入编组名称
++	Enter group name(s) to list	输入要列出的编组名称
++	Enter inspection rate	输入检验率
++	Enter inspection shape	输入检验框形状
++	Enter justification	输入对正方式
++	Enter knot parameterization	输入节点参数化方式
++	Enter label (press ENTER for none)	输入标签（按 ENTER 表示无）
++	Enter layer description	输入图层说明
++	Enter layer name	输入图层名称
++	Enter layer name to make current	输入要置为当前的图层名称
++	Enter layer name(s) to change default viewport visibility	输入要更改默认视口可见性的图层名称
++	Enter layer name(s) to list	输入要列出的图层名称
++	Enter layer option for offset objects	输入偏移对象的图层选项
++	Enter layout name for copy	输入布局副本的名称
++	Enter layout name(s) to list	输入要列出的布局名称
++	Enter layout option	输入布局选项
++	Enter layout to make current	输入要置为当前的布局名称
++	Enter layout to rename	输入要重命名的布局名称
++	Enter layout to save to template	输入要保存为样板的布局名称
++	Enter leader format option	输入引线格式选项
++	Enter line spacing factor or distance	输入行距比例或距离
++	Enter line spacing type	输入行距类型
++	Enter linetype(s) to load	输入要加载的线型名称
++	Enter lineweight (0.0mm - 2.11mm)	输入线宽（0.0mm - 2.11mm）
++	Enter magnification or height	输入放大倍数或高度
++	Enter maximum part height	输入最大零件高度
++	Enter mline editing option	输入多线编辑选项
++	Enter mline style name or [?]	输入多线样式名称或 [?]
++	Enter name for new layer (becomes the current layer)	输入新图层名称（将设为当前图层）
++	Enter name for new scale	输入新比例名称
++	Enter name for new viewport configuration	输入新视口配置的名称
++	Enter name list for new layer(s)	输入新图层名称列表
++	Enter name of block to manage	输入要管理的块名
++	Enter name of block to sync	输入要同步的块名
++	Enter name of breakline symbol block (. for the built-in symbol)	输入折断线符号块名称（输入 . 使用内置符号）
++	Enter name of drawing file to recover	输入要修复的图形文件名
++	Enter name of existing block	输入已有块的名称
++	Enter name of layout to copy	输入要复制的布局名称
++	Enter name of layout to delete	输入要删除的布局名称
++	Enter name of linetype file	输入线型文件名
++	Enter name of new layout	输入新布局名称
++	Enter name of output file	输入输出文件名
++	Enter name of scale to delete	输入要删除的比例名称
++	Enter name of script file	输入脚本文件名
++	Enter name of viewport configuration to restore	输入要恢复的视口配置名称
++	Enter name(s) of new layers frozen in all viewports	输入要在所有视口中冻结的新图层名称
++	Enter name(s) of viewport configurations to delete	输入要删除的视口配置名称
++	Enter name(s) of viewport configurations to list	输入要列出的视口配置名称
++	Enter name(s) to purge	输入要清理的名称
++	Enter named scale to add	输入要添加的命名比例
++	Enter named scale to delete	输入要删除的命名比例
++	Enter new attribute value	输入新属性值
++	Enter new color	输入新颜色
++	Enter new default value	输入新默认值
++	Enter new dimension text	输入新标注文字
++	Enter new group name	输入新编组名称
++	Enter new layer name	输入新图层名称
++	Enter new layout name	输入新布局名称
++	Enter new linetype name	输入新线型名称
++	Enter new linetype scale factor	输入新线型比例因子
++	Enter new lineweight	输入新线宽
++	Enter new order	输入新顺序
++	Enter new prompt	输入新提示
++	Enter new string	输入新字符串
++	Enter new tag	输入新标记
++	Enter new text style	输入新文字样式
++	Enter new value for CONSTRAINTINFER	输入 CONSTRAINTINFER 的新值
++	Enter new value for PICKSTYLE	输入 PICKSTYLE 的新值
++	Enter new value for THICKNESS	输入 THICKNESS 的新值
++	Enter new value for XCLIPFRAME	输入 XCLIPFRAME 的新值
++	Enter next line of annotation text	输入下一行注释文字
++	Enter next line of text (empty line to finish)	输入下一行文字（空行结束）
++	Enter number of actions	输入操作数量
++	Enter number of columns (|||)	输入列数 (|||)
++	Enter number of digits to right of decimal point (0 to 8)	输入小数点后的位数（0 到 8）
++	Enter number of fractional places for display of angles (0 to 8)	输入角度显示的小数位数（0 到 8）
++	Enter number of items in array	输入阵列中的项目数
++	Enter number of rows (---)	输入行数 (---)
++	Enter object ordering option	输入对象排序选项
++	Enter object type to rename	输入要重命名的对象类型
++	Enter obliquing angle (press ENTER for none)	输入倾斜角度（按 ENTER 表示无）
++	Enter old group name	输入旧编组名称
++	Enter old layer name	输入旧图层名称
++	Enter option	输入选项
++	Enter option [Save/Discard reference changes] <Save>	输入选项 [保存(Save)/放弃参照更改(Discard)] <Save>
++	Enter properties to match (SELECTSIMILARMODE bit code)	输入要匹配的特性（SELECTSIMILARMODE 位码）
++	Enter property to change	输入要更改的特性
++	Enter scale ratio (paper units:drawing units)	输入比例（图纸单位:图形单位）
++	Enter second angle constraint	输入第二个角度约束
++	Enter second tolerance value	输入第二个公差值
++	Enter spline creation method	输入样条曲线创建方式
++	Enter string to change	输入要替换的字符串
++	Enter style name	输入样式名称
++	Enter symbol type to bind	输入要绑定的符号类型
++	Enter target layer name	输入目标图层名称
++	Enter template file name	输入样板文件名
++	Enter the distance between rows or specify unit cell (---)	输入行间距或指定单元矩形 (---)
++	Enter the drawing to compare with (an open drawing's name or a file path)	输入要比较的图形（已打开图形名称或文件路径）
++	Enter the maximum points for leader line	输入引线的最大点数
++	Enter the name of the block to replace	输入要替换的块名
++	Enter the number of columns	输入列数
++	Enter the number of columns (|||)	输入列数 (|||)
++	Enter the number of items in the array	输入阵列中的项目数
++	Enter the number of levels	输入层数
++	Enter the number of operations to undo	输入要放弃的操作次数
++	Enter the number of rows	输入行数
++	Enter the number of rows (---)	输入行数 (---)
++	Enter the output	输入输出选项
++	Enter the paper name	输入图纸名称
++	Enter the paper width,height in mm	输入图纸尺寸（宽,高，单位 mm）
++	Enter the plotter to add a paper size to	输入要添加图纸尺寸的绘图仪名称
++	Enter the plotter to delete	输入要删除的绘图仪名称
++	Enter the type of array	输入阵列类型
++	Enter tolerance location	输入公差位置
++	Enter transparency value	输入透明度值
++	Enter transparency value (0-90)	输入透明度值（0-90）
++	Enter trim method	输入修剪方式
++	Enter type of dimension editing	输入标注编辑类型
++	Enter type of unused objects to purge	输入要清理的未使用对象类型
++	Enter type of value modification	输入数值修改类型
++	Enter value	输入数值
++	Enter variable name	输入变量名
++	Enter view name to restore	输入要恢复的视图名称
++	Enter view name to save	输入要保存的视图名称
++	Enter view name(s) to delete	输入要删除的视图名称
++	Enter view name(s) to list	输入要列出的视图名称
++	Enter viewport arrangement	输入视口排列方式
++	Enter viewport configuration name	输入视口配置名称
++	Enter what to pick	输入要拾取的对象
++	Enter xref(s) to list	输入要列出的外部参照名称
++	Erase polyline?	是否删除原多段线？
++	Erase source object after offsetting?	偏移后是否删除源对象？
++	Erase source objects?	是否删除源对象？
++	Face	面
++	First point of mid	中点第一点
++	First tracking point	第一个追踪点
++	Fix any errors detected?	是否修复检测到的错误？
++	Front	前视
++	Get from the drawing or [Point/Distance/Angle/Intersection]	从图形获取或 [点(Point)/距离(Distance)/角度(Angle)/交点(Intersection)]
++	Grid	栅格
++	Guide crosshairs along cloud path	沿修订云线路径移动十字光标
++	Hidden	隐藏
++	Hide	隐藏
++	Indicate dimension point to add	指定要添加的标注点
++	Indicate dimension point to remove	指定要移除的标注点
++	Insertion point	插入点
++	Internal error; press Enter to end the command	内部错误；按 Enter 结束命令
++	Invisible?	是否不可见？
++	Island detection style	孤岛检测样式
++	Isometric plane?	等轴测平面？
++	Keep associative objects	保留关联对象
++	Linetype Manager	线型管理器
++	Lock the view of viewports?	是否锁定视口视图？
++	Measure angles clockwise?	是否按顺时针方向测量角度？
++	New color	新颜色
++	Next point (Press ENTER to end tracking)	下一点（按 ENTER 结束追踪）
++	No mark: undo everything?	未找到标记：是否放弃全部操作？
++	Number of objects to move	要移动的对象数量
++	Object selected is not a polyline. Do you want to turn it into one?	选定的对象不是多段线。是否将其转换为多段线？
++	Optimize segments within polylines	优化多段线中的线段
++	Ortho	正交
++	Pick a table cell	拾取表格单元格
++	Pick an internal point for the new boundary	为新边界拾取内部点
++	Pick internal point	拾取内部点
++	Polar	极轴
++	Position	位置
++	Purple	紫色
++	Red, Green, Blue	红、绿、蓝
++	Red,Green,Blue	红,绿,蓝
++	Remove objects	移除对象
++	Reset	重置
++	Reset the scale list to the defaults?	是否将比例列表重置为默认值？
++	Rotate arrayed items?	是否旋转阵列项目？
++	Rotate arrayed objects?	是否旋转阵列对象？
++	Save changes to array?	是否保存对阵列的更改？
++	Save layer settings with views?	是否随视图保存图层设置？
++	Scale objects based on alignment points?	是否根据对齐点缩放对象？
++	Second point of mid	中点第二点
++	Select a block	选择一个块
++	Select a block reference	选择一个块参照
++	Select a content type	选择内容类型
++	Select a leader type	选择引线类型
++	Select a multileader	选择一个多重引线
++	Select a table	选择一个表格
++	Select a viewport	选择一个视口
++	Select an item in array to replace	选择阵列中要替换的项目
++	Select an object to copy	选择要复制的对象
++	Select annotative objects	选择注释性对象
++	Select array	选择阵列
++	Select attributes	选择属性
++	Select base dimension	选择基准标注
++	Select base point of replacement objects	选择替换对象的基点
++	Select block reference	选择块参照
++	Select boundary objects (Enter finds them)	选择边界对象（按 Enter 自动查找）
++	Select clipping object	选择剪裁对象
++	Select closed boundary objects to add	选择要添加的闭合边界对象
++	Select destination object(s)	选择目标对象
++	Select dimension	选择标注
++	Select dimension to add jog	选择要添加折弯的标注
++	Select dimension to add/remove break	选择要添加或移除打断的标注
++	Select dimensions to space	选择要调整间距的标注
++	Select first mline	选择第一条多线
++	Select geometry to dimension	选择要标注的几何图形
++	Select grip to edit array	选择夹点以编辑阵列
++	Select group	选择编组
++	Select hatch object	选择填充对象
++	Select item in array	选择阵列中的项目
++	Select jog to remove	选择要移除的折弯
++	Select mline	选择多线
++	Select multileader to align to or [Options]	选择要对齐的多重引线或 [选项(Options)]
++	Select new datum point	选择新的基准点
++	Select object on target layer	选择目标图层上的对象
++	Select object to break dimension	选择用于打断标注的对象
++	Select object to clip viewport	选择用于剪裁视口的对象
++	Select object to count or [List/Spaces]	选择要计数的对象或 [列表(List)/空间(Spaces)]
++	Select objects or	选择对象或
++	Select objects to add to the group	选择要添加到编组的对象
++	Select objects to erase or	选择要删除的对象或
++	Select objects to remove from the group	选择要从编组中移除的对象
++	Select reference objects	选择参照对象
++	Select replacement objects	选择替换对象
++	Select second mline	选择第二条多线
++	Select source object	选择源对象
++	Select viewport to clip	选择要剪裁的视口
++	Select viewports	选择视口
++	Settings	设置
++	Sort text top-down?	是否按从上到下排序文字？
++	Specify X scale factor	指定 X 比例因子
++	Specify Z scale factor or	指定 Z 比例因子或
++	Specify a fit tolerance	指定拟合公差
++	Specify a point on the spline <exit>	指定样条曲线上的点 <退出>
++	Specify a precision	指定精度
++	Specify angle for dimension text	指定标注文字的角度
++	Specify base point of objects	指定对象的基点
++	Specify block attachment	指定块附着点
++	Specify center location override	指定圆心位置替代
++	Specify center of isocircle	指定等轴测圆的圆心
++	Specify center of view box	指定视图框中心
++	Specify center point	指定中心点
++	Specify chamfer angle from the first line	指定第一条直线的倒角角度
++	Specify chamfer length on the first line	指定第一条直线的倒角长度
++	Specify change point	指定修改点
++	Specify clipping boundary or select invert option	指定剪裁边界或选择反转选项
++	Specify collected multileader location or [Vertical/Horizontal/Wrap]	指定合并后多重引线的位置或 [垂直(Vertical)/水平(Horizontal)/自动换行(Wrap)]
++	Specify column height	指定列高
++	Specify column width	指定列宽
++	Specify control point	指定控制点
++	Specify control point <exit>	指定控制点 <退出>
++	Specify diameter of isocircle	指定等轴测圆的直径
++	Specify dimension line position	指定尺寸线位置
++	Specify direction	指定方向
++	Specify direction (first point)	指定方向（第一点）
++	Specify direction (second point)	指定方向（第二点）
++	Specify direction of chord for arc	指定圆弧弦的方向
++	Specify direction of vertex tangent	指定顶点切线方向
++	Specify displacement	指定位移
++	Specify displacement base point	指定位移基点
++	Specify distance between columns (|||)	指定列间距 (|||)
++	Specify end tangent	指定端点切向
++	Specify endpoint of the arc	指定圆弧端点
++	Specify existing fit point <exit>	指定已有拟合点 <退出>
++	Specify first break point	指定第一个打断点
++	Specify first corner of the unit cell	指定单元矩形的第一个角点
++	Specify first fence point	指定第一个栏选点
++	Specify first point for arc length dimension	指定弧长标注的第一点
++	Specify first point for breakline	指定折断线的第一点
++	Specify first point or [Options]	指定第一点或 [选项(Options)]
++	Specify fit point	指定拟合点
++	Specify fourth point or	指定第四点或
++	Specify gutter width	指定列间距
++	Specify included angle for arc	指定圆弧包含角
++	Specify insertion point of the table	指定表格的插入点
++	Specify jog location	指定折弯位置
++	Specify jog location (or press ENTER)	指定折弯位置（或按 ENTER）
++	Specify leader arrowhead location or [Remove leaders]	指定引线箭头位置或 [移除引线(Remove leaders)]
++	Specify leader start point	指定引线起点
++	Specify leaders to remove	指定要移除的引线
++	Specify leaders to remove or [Add leaders]	指定要移除的引线或 [添加引线(Add leaders)]
++	Specify length of line	指定直线长度
++	Specify linetype name	指定线型名称
++	Specify location for break symbol	指定折断符号位置
++	Specify location of the text	指定文字位置
++	Specify new angle	指定新角度
++	Specify new block insertion point	指定新的块插入点
++	Specify new block rotation angle	指定新的块旋转角度
++	Specify new circle radius	指定新的圆半径
++	Specify new elevation	指定新标高
++	Specify new fit point <exit>	指定新的拟合点 <退出>
++	Specify new height	指定新高度
++	Specify new length	指定新长度
++	Specify new linetype scale	指定新线型比例
++	Specify new location	指定新位置
++	Specify new location for dimension text	指定标注文字的新位置
++	Specify new point on spline <exit>	指定样条曲线上的新点 <退出>
++	Specify new rotation angle	指定新旋转角度
++	Specify new text insertion point	指定新的文字插入点
++	Specify new thickness	指定新厚度
++	Specify next fence point	指定下一个栏选点
++	Specify number of columns	指定列数
++	Specify other corner	指定另一角点
++	Specify quadrant	指定象限点
++	Specify radius	指定半径
++	Specify radius of isocircle	指定等轴测圆的半径
++	Specify reference angle	指定参照角
++	Specify reference length	指定参照长度
++	Specify rotation around major axis	指定绕长轴的旋转角度
++	Specify scale factor for XYZ axes	指定 XYZ 轴的比例因子
++	Specify second point for arc length dimension	指定弧长标注的第二点
++	Specify second point for breakline	指定折断线的第二点
++	Specify second point on arc	指定圆弧上的第二点
++	Specify size of view box	指定视图框大小
++	Specify spacing	指定间距
++	Specify start tangent	指定起点切向
++	Specify temporary OTRACK point	指定临时对象捕捉追踪点
++	Specify text height	指定文字高度
++	Specify the angle between items	指定项目间夹角
++	Specify the angle to fill (+=ccw, -=cw)	指定填充角度（+ 为逆时针，- 为顺时针）
++	Specify the distance between columns (|||)	指定列间距 (|||)
++	Specify the incrementing elevation between rows	指定行间递增标高
++	Specify the new angle	指定新角度
++	Specify the pattern origin	指定图案原点
++	Specify the reference angle	指定参照角
++	Specify the tangent direction for the start point of arc	指定圆弧起点的切线方向
++	Specify third point	指定第三点
++	Specify tolerance	指定公差
++	Specify total width	指定总宽度
++	Specify view twist angle	指定视图扭曲角度
++	Specify width	指定宽度
++	Specify zoom scale factor	指定缩放比例因子
++	Type of boundary object	边界对象类型
++	Undo Group of commands	放弃命令组
++	Use landing	使用基线
++	Verify each name to be purged?	是否逐一确认要清理的名称？
++	Where should the data go?	数据应输出到何处？
++	Width	宽度
++	Word-wrap text?	文字是否自动换行？
++	Internal error	内部错误
++	Part of CAD failed, and the app kept running.	CAD 的部分功能出现故障，程序已继续运行。
++	Save your work and restart CAD.	请保存当前工作并重启 CAD。
++	CAD has to close	CAD 必须关闭
++	Part of CAD keeps failing, so it can't continue.	CAD 的部分功能持续出错，无法继续运行。
++	Drawing Recovery offers them at the next start.	下次启动时可在“图形修复”中恢复。
++	Close CAD	关闭 CAD
++	No drawing needed a new recovery copy.	没有需要新建恢复副本的图形。
++	A recovery copy of the drawing with unsaved changes was autosaved.	已自动保存一份含未保存更改图形的恢复副本。
++	Recovery copies of {count} drawings with unsaved changes were autosaved.	已自动保存 {count} 份含未保存更改图形的恢复副本。

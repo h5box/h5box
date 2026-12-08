@@ -1,0 +1,235 @@
+Use wgpu with WebGPU first (h5box-wgpu) and GLES fallback, disable egui-wgpu default Vulkan features, and pair stencil with 24-bit depth (Depth24PlusStencil8) on WALI.
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 7294622..c3139bb 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -85,7 +85,7 @@ egui = { version = "0.37", default-features = false, features = ["default_fonts"
+ egui_extras = { version = "0.37", default-features = false }
+ egui_kittest = "0.37"
+ eframe = { version = "0.37", default-features = false }
+-egui-wgpu = "0.37"
++egui-wgpu = { version = "0.37", default-features = false }
+ # Monotonic time on native and web (performance.now on wasm).
+ web-time = "1.1"
+ # craft-update: app-specific pretend versions apply to startup and manual checks.
+diff --git a/apps/cadcraft/Cargo.toml b/apps/cadcraft/Cargo.toml
+index 636598c..8b397e9 100644
+--- a/apps/cadcraft/Cargo.toml
++++ b/apps/cadcraft/Cargo.toml
+@@ -17,7 +17,7 @@ cadcraft-ui-egui = { workspace = true }
+ cadcraft-io = { workspace = true }
+ # For the shared per-session control-token helper (control_server.rs authentication).
+ cadcraft-mcp = { workspace = true }
+-eframe = { workspace = true, features = ["clipboard", "wgpu", "accesskit", "wayland", "x11", "links", "persistence"] }
++eframe = { workspace = true, features = ["clipboard", "wgpu_no_default_features", "wayland", "persistence"] }
+ egui = { workspace = true }
+ serde_json = { workspace = true }
+ # The control request parser reads only its own keys (control_server.rs `Fields`).
+@@ -77,5 +77,10 @@ uds_windows = "1.2.1"
+ # AppUserModelID, which only a nightly launch sets.
+ winsafe = { version = "0.0.29", features = ["user", "shell"] }
+ 
++[target.'cfg(all(target_arch = "wasm32", target_os = "linux"))'.dependencies]
++wgpu = { version = "30", default-features = false, features = ["gles", "wgsl", "std", "parking_lot"] }
++h5box-wgpu = { path = "../../../h5box-wgpu" }
++pollster = "0.4"
++
+ [target.'cfg(target_os = "linux")'.dependencies]
+ hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev"] }
+diff --git a/apps/cadcraft/src/main.rs b/apps/cadcraft/src/main.rs
+index 807d46a..e7bf522 100644
+--- a/apps/cadcraft/src/main.rs
++++ b/apps/cadcraft/src/main.rs
+@@ -307,7 +307,7 @@ const MIN_INNER_SIZE: [f32; 2] = [900.0, 560.0];
+ /// The main window: its size, title bar, placement and rendering needs. `restoring`: a window state
+ /// saved by the last session is restored instead of opening centred. `stencil`: the stencil bits of
+ /// its render pass ([`stencil_bits`]).
+-fn window_options(restoring: bool, stencil: u8, frame: Option<&cadcraft_ui_egui::framework::Decision>) -> eframe::NativeOptions {
++fn window_options(restoring: bool, depth: u8, stencil: u8, frame: Option<&cadcraft_ui_egui::framework::Decision>) -> eframe::NativeOptions {
+     let viewport = egui::ViewportBuilder::default()
+         .with_title(os_window::name_for(os_window::identity()))
+         .with_inner_size([1600.0, 1000.0])
+@@ -326,7 +326,12 @@ fn window_options(restoring: bool, stencil: u8, frame: Option<&cadcraft_ui_egui:
+         // CADCraft installs its own capped font chain (`theme::install_fonts`); never run
+         // system-font discovery as a hidden fallback.
+         system_font_fallback: false,
+-        // A stencil buffer clips the contents of clipped layout viewports on the GPU.
++        // A stencil buffer clips the contents of clipped layout viewports on the GPU. On WALI
++        // (WebGL 2 fallback), wgpu creates depth/stencil attachments with `TEXTURE_BINDING` via
++        // `GL_TEXTURE_2D`, and WebGL 2 does not allow `GL_STENCIL_INDEX8` as a `GL_TEXTURE_2D`
++        // texture format. Pairing 24-bit depth (`Depth24PlusStencil8` -> `GL_DEPTH24_STENCIL8`)
++        // keeps GPU stencil clipping working on both WebGPU and WebGL 2.
++        depth_buffer: depth,
+         stencil_buffer: stencil,
+         ..Default::default()
+     }
+@@ -553,6 +558,7 @@ fn main() -> eframe::Result {
+     // The window's render pass and the canvas's pipelines must agree on it; a mismatch is a wgpu
+     // validation error.
+     let stencil = stencil_bits(vars.stencil);
++    let depth: u8 = if cfg!(all(target_arch = "wasm32", target_os = "linux")) && stencil > 0 { 24 } else { 0 };
+     if stencil == 0 {
+         log::warn!("CADCRAFT_STENCIL is off: the window has no stencil buffer; clipped layout viewports draw unclipped");
+     }
+@@ -568,7 +574,7 @@ fn main() -> eframe::Result {
+         // swapchains hold two frames back under vsync (`CADCRAFT_VSYNC=1` restores vsync).
+         wgpu_options: eframe::egui_wgpu::WgpuConfiguration::default().with_surface_config(surface),
+         persistence_path: persistence_path.clone(),
+-        ..window_options(restores_window(persistence_path.as_deref()), stencil, frame.as_ref())
++        ..window_options(restores_window(persistence_path.as_deref()), depth, stencil, frame.as_ref())
+     };
+     if let Some(icon) = app_icon() {
+         options.viewport = options.viewport.with_icon(icon);
+@@ -580,6 +586,10 @@ fn main() -> eframe::Result {
+     // buffer outgrew wgpu's default 256 MiB cap; the validation error is fatal. Ask for what the
+     // adapter actually supports.
+     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
++        #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++        {
++            create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
++        }
+         let base = std::sync::Arc::clone(&create.device_descriptor);
+         create.device_descriptor = std::sync::Arc::new(move |adapter| {
+             let mut d = base(adapter);
+@@ -587,6 +597,17 @@ fn main() -> eframe::Result {
+             d
+         });
+     }
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    {
++        if std::env::var_os("H5BOX_FORCE_GL").is_none() {
++            match h5box_pick_webgpu() {
++                Ok(setup) => options.wgpu_options.wgpu_setup = setup,
++                Err(why) => log::info!("h5box-wgpu: backend gl ({why})"),
++            }
++        } else {
++            log::info!("h5box-wgpu: backend gl (H5BOX_FORCE_GL)");
++        }
++    }
+     // winit has no file drag-and-drop on Wayland (only on X11), so dropping files from the file
+     // manager showed a "no" cursor. Run through XWayland when it's there; CADCRAFT_WAYLAND=1
+     // keeps the native Wayland backend.
+@@ -677,7 +698,10 @@ fn main() -> eframe::Result {
+                 app.frame_cap = Some(cadcraft_ui_egui::gpu::FrameCap::new(240));
+             }
+             if let Some(rs) = &cc.wgpu_render_state {
+-                app.set_wgpu(rs, eframe::egui_wgpu::depth_format_from_bits(0, stencil));
++                let st_fmt = eframe::egui_wgpu::depth_format_from_bits(depth, stencil);
++                #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++                log::info!("cadcraft: wgpu backend={:?} stencil={:?}", rs.adapter.get_info().backend, st_fmt);
++                app.set_wgpu(rs, st_fmt);
+             }
+             if let Some(port) = control_port {
+                 let rx = control_server::start(port, cc.egui_ctx.clone());
+@@ -734,6 +758,24 @@ fn main() -> eframe::Result {
+     result
+ }
+ 
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++fn h5box_pick_webgpu() -> Result<eframe::egui_wgpu::WgpuSetup, String> {
++    use eframe::egui_wgpu::{WgpuSetup, WgpuSetupExisting, wgpu};
++    let gl = wgpu::InstanceDescriptor::new_without_display_handle;
++    let h5box_wgpu::Picked { instance, adapter, .. } = h5box_wgpu::pick(wgpu::PowerPreference::None, gl, |_| Ok(None))?;
++    let limits = adapter.limits();
++    let desc = wgpu::DeviceDescriptor {
++        label: Some("cadcraft wgpu device"),
++        required_limits: wgpu::Limits {
++            max_buffer_size: wgpu::Limits::default().max_buffer_size.max(limits.max_buffer_size),
++            ..wgpu::Limits::default().or_worse_values_from(&limits)
++        },
++        ..Default::default()
++    };
++    let (device, queue) = pollster::block_on(adapter.request_device(&desc)).map_err(|e| format!("webgpu: {e}"))?;
++    Ok(WgpuSetup::Existing(WgpuSetupExisting { instance, adapter, device, queue }))
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::{
+@@ -760,7 +802,7 @@ mod tests {
+     /// #1129: the first launch opens centred, not cascaded from the top-left corner.
+     #[test]
+     fn the_first_launch_opens_centred() {
+-        let o = window_options(false, STENCIL_BITS, None);
++        let o = window_options(false, 0, STENCIL_BITS, None);
+         assert!(o.centered, "centred on launch");
+         assert!(o.persist_window, "the window state is saved for the next launch");
+     }
+@@ -768,7 +810,7 @@ mod tests {
+     /// #2595: a saved window state (size, position, maximized) is restored, not centred over.
+     #[test]
+     fn a_saved_window_reopens_where_it_was() {
+-        let o = window_options(true, STENCIL_BITS, None);
++        let o = window_options(true, 0, STENCIL_BITS, None);
+         assert!(!o.centered, "centring would move a restored window");
+         assert!(o.persist_window);
+     }
+@@ -793,11 +835,16 @@ mod tests {
+     #[test]
+     fn the_window_carries_the_chosen_stencil_bits() {
+         for bits in [0, STENCIL_BITS] {
+-            assert_eq!(window_options(false, bits, None).stencil_buffer, bits);
+-            assert_eq!(window_options(true, bits, None).stencil_buffer, bits);
++            assert_eq!(window_options(false, 0, bits, None).stencil_buffer, bits);
++            assert_eq!(window_options(true, 0, bits, None).stencil_buffer, bits);
+         }
+         let format = |bits| eframe::egui_wgpu::depth_format_from_bits(0, bits);
+         assert_eq!(format(0), None, "no stencil: the canvas builds no clip pipelines");
++        assert_eq!(
++            eframe::egui_wgpu::depth_format_from_bits(24, STENCIL_BITS),
++            Some(eframe::wgpu::TextureFormat::Depth24PlusStencil8),
++            "24-bit depth + 8-bit stencil pairs into Depth24PlusStencil8 for WebGL 2",
++        );
+         assert!(format(STENCIL_BITS).is_some_and(|f| f.has_stencil_aspect()));
+     }
+ 
+diff --git a/crates/ui-egui/src/gpu.rs b/crates/ui-egui/src/gpu.rs
+index 31e22db..b16369b 100644
+--- a/crates/ui-egui/src/gpu.rs
++++ b/crates/ui-egui/src/gpu.rs
+@@ -507,6 +507,18 @@ fn instance_layout() -> wgpu::VertexBufferLayout<'static> {
+     wgpu::VertexBufferLayout { array_stride: INSTANCE_SIZE as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &ATTRS }
+ }
+ 
++/// Build a pipeline's depth-stencil state for `format`: combined depth+stencil formats
++/// (`Depth24PlusStencil8` on WALI/WebGL 2) require explicit depth write/compare settings.
++fn stencil_depth_state(format: wgpu::TextureFormat, stencil: wgpu::StencilState) -> wgpu::DepthStencilState {
++    wgpu::DepthStencilState {
++        format,
++        depth_write_enabled: format.has_depth_aspect().then_some(false),
++        depth_compare: format.has_depth_aspect().then_some(wgpu::CompareFunction::Always),
++        stencil,
++        bias: wgpu::DepthBiasState::default(),
++    }
++}
++
+ impl Resources {
+     fn new(device: &wgpu::Device, target: GpuTarget) -> Self {
+         let module =
+@@ -558,7 +570,7 @@ impl Resources {
+                         wgpu::StencilState { front: f, back: f, read_mask: 1, write_mask: 0 }
+                     }
+                 };
+-                wgpu::DepthStencilState { format, depth_write_enabled: None, depth_compare: None, stencil, bias: wgpu::DepthBiasState::default() }
++                stencil_depth_state(format, stencil)
+             })
+         };
+         let pipeline = |label: &str, vs: &str, topology: wgpu::PrimitiveTopology, buffer: wgpu::VertexBufferLayout<'static>, s: Stencil| {
+@@ -985,6 +997,16 @@ mod tests {
+         assert_eq!(m.quad_instances(), 1);
+     }
+ 
++    #[test]
++    fn stencil_depth_state_sets_depth_fields_only_when_format_has_depth() {
++        let combined = super::stencil_depth_state(wgpu::TextureFormat::Depth24PlusStencil8, wgpu::StencilState::default());
++        assert_eq!(combined.depth_write_enabled, Some(false));
++        assert_eq!(combined.depth_compare, Some(wgpu::CompareFunction::Always));
++        let stencil_only = super::stencil_depth_state(wgpu::TextureFormat::Stencil8, wgpu::StencilState::default());
++        assert_eq!(stencil_only.depth_write_enabled, None);
++        assert_eq!(stencil_only.depth_compare, None);
++    }
++
+     #[test]
+     fn batch_ranges_cover_a_range_across_batches() {
+         assert_eq!(batch_ranges([4, 4, 4], 2..9), vec![(0, 2..4), (1, 0..4), (2, 0..1)]);

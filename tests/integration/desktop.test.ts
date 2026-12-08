@@ -443,3 +443,29 @@ describe("3D Modeling's own entry and icon", { skip: !MODELING && 'needs modelin
     assert.deepEqual([svg?.type, Buffer.from(svg?.data ?? []).equals(own('modeling.svg'))], ['image/svg+xml', true]);
   });
 });
+
+const CADCRAFT = ['wasm', 'desktop', 'svg'].every((x) => existsSync(join(APPS_DIR, `cadcraft.${x}`)));
+
+describe("cadcraft's own entry and icon", { skip: !CADCRAFT && 'needs cadcraft with its desktop entry and icon in demo/apps (apps-sc3n-cad)' }, () => {
+  let box: H5Box;
+  before(async () => {
+    ({ box } = bootH5Box());
+    await box.mountImage(await cachedRootfsImage({ label: 'cadcraft-desktop', appsDir: APPS_DIR, programs: ['busybox', 'cadcraft'] }));
+    await box.display.enable();
+  });
+  after(() => box?.shutdown());
+
+  it("is h5box's, under the interface name CAD with DXF/DWG MIME associations", async () => {
+    const own = (f: string): Buffer => readFileSync(new URL(`../../tools/toolchain/desktop/${f}`, import.meta.url));
+    const plain = (await box.display.apps()).find((a) => a.id === 'cadcraft.desktop');
+    const zh = (await box.display.apps({ lang: 'zh-CN' })).find((a) => a.id === 'cadcraft.desktop');
+    assert.deepEqual([plain?.name, zh?.name], ['CAD', 'CAD']);
+    assert.equal(plain?.startupWMClass, 'ai.storyteller.cadcraft');
+    assert.equal(plain?.exec, 'cadcraft %F');
+    assert.deepEqual(plain?.mimeTypes, ['image/vnd.dxf', 'application/dxf', 'image/vnd.dwg', 'application/acad', 'application/x-acad']);
+    assert.equal(Buffer.from(await box.readFile('/usr/share/applications/cadcraft.desktop')).equals(own('cadcraft.desktop')), true);
+    assert.equal(Buffer.from(await box.readFile('/usr/share/icons/hicolor/scalable/apps/cadcraft.svg')).equals(own('cadcraft.svg')), true);
+    const svg = await box.display.icon('cadcraft', { size: 96 });
+    assert.deepEqual([svg?.type, Buffer.from(svg?.data ?? []).equals(own('cadcraft.svg'))], ['image/svg+xml', true]);
+  });
+});

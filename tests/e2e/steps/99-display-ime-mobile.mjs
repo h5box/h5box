@@ -213,6 +213,11 @@ export default async function ({ page, step, skip, assert, has, url, root, reque
       await since(from, /^key 28 1\nkey 28 0$/, 'a physical Enter');
 
       // The notepad, the shell's own textarea: the browser's; nothing of the screen's takes the keys.
+      // Close the finished Wayland client window first so it cannot occlude the n.txt desktop icon on the narrow phone viewport.
+      await p.evaluate(async () => {
+        for (const w of await window.h5box.display.windows()) await window.h5box.display.close(w.id);
+      });
+      await p.waitForFunction(() => document.querySelector('#screen > div').shadowRoot.querySelectorAll('.frame').length === 0, null, { timeout: 15_000 });
       await p.evaluate(() => window.h5box.writeFile('/root/Desktop/n.txt', 'ab\n'));
       const iconAt = () => {
         const b = [...document.querySelector('#screen > div').shadowRoot.querySelectorAll('.desk .icon')].find((x) => x.textContent.includes('n.txt'));

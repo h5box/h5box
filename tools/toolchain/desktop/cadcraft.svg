@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <!-- h5box's 2D CAD icon, installed for CADCraft (docs/desktop.md). SPDX-License-Identifier: Apache-2.0 -->
+  <clipPath id="cad-page"><path d="M12 4h17l11 11v25a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4z"/></clipPath>
+  <path d="M12 4h17l11 11v25a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4z" fill="#5642a8" stroke="#382975" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M14 4v40M20 4v40M26 4v40M32 4v40M8 14h32M8 20h32M8 26h32M8 32h32M8 38h32" stroke="#6b56be" stroke-width="0.7" clip-path="url(#cad-page)"/>
+  <path d="M29 4v8a3 3 0 0 0 3 3h8z" fill="#c2b5f7" stroke="#382975" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M13.5 18.5h12.5a6.5 6.5 0 0 1 6.5 6.5v8.5h-19z" fill="#6752bf" stroke="#f4f1ff" stroke-width="1.9" stroke-linejoin="round"/>
+  <circle cx="26" cy="25" r="2.7" fill="#5642a8" stroke="#f4f1ff" stroke-width="1.6"/>
+  <path d="M26 20.5v9M21.5 25h9" stroke="#d4c9ff" stroke-width="0.95" stroke-linecap="round"/>
+  <path d="M13.5 38.5h19M13.5 36.5v4M32.5 36.5v4" stroke="#ffb547" stroke-width="1.5" stroke-linecap="round"/>
+</svg>

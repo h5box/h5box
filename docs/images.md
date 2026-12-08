@@ -89,7 +89,7 @@ Portal 预览页）写得到，改了它们，以后起的 box 就会跑被改�
 | `curl.wasm`、`python3.wasm`、`node.jsexe` | `ca-certificates.crt` |
 | `file.wasm`、`tput.wasm` | `file-magic.tar.gz`、`terminfo.tar.gz`（登记表里的 `data`） |
 | `wordcraft.wasm`、`wordcraft-cli.wasm` | `foot-data.tar.gz`、`fonts-noto-sans-sc.tar.gz`、`fonts-office.tar.gz` |
-| `gridcraft.wasm`、`deckcraft.wasm`、`pdfcraft.wasm` | `fonts-noto-sans-sc.tar.gz`、`fonts-office.tar.gz`（经上表再带 `foot-data.tar.gz`） |
+| `gridcraft.wasm`、`deckcraft.wasm`、`pdfcraft.wasm`、`cadcraft.wasm` | `fonts-noto-sans-sc.tar.gz`、`fonts-office.tar.gz`（经上表再带 `foot-data.tar.gz`） |
 
 不自动带上的，要用就自己写上：
 
@@ -100,6 +100,7 @@ Portal 预览页）写得到，改了它们，以后起的 box 就会跑被改�
   程序目录里 WordCraft 的镜像多出这层（原先连同警告略去），所以不挪，GridCraft、DeckCraft 与 PdfCraft 的镜像因此多 410 KB 的 `foot-data`。
 - `deckcraft`、`deckcraft-cli` 同 GridCraft，按名字安装并在镜像内建立 `/usr/bin/deckcraft-cli -> deckcraft`（`box.display.launch('deckcraft.desktop')` 启动“演示”），不内嵌中文字体，依赖上表的 `fonts-noto-sans-sc.tar.gz` 与 `fonts-office.tar.gz`（详见 [craft-onebin.md](craft-onebin.md)）。
 - `pdfcraft`、`pdfcraft-cli` 同样按名字安装，点名任一名字都安装 `pdfcraft.wasm` 并建立 `/usr/bin/pdfcraft-cli -> pdfcraft`（`box.display.launch('pdfcraft.desktop')` 启动“PDF”），带上 `fonts-noto-sans-sc.tar.gz` 与 `fonts-office.tar.gz`（经上表再带 `foot-data.tar.gz`）；桌面版与 CLI 均直接读这两个字体层（不用 fontconfig），无内嵌字体的中文 PDF 可正常渲染与导出 PNG。
+- `cadcraft`、`cadcraft-cli` 同样按名字安装，点名任一名字都安装 `cadcraft.wasm` 并建立 `/usr/bin/cadcraft-cli -> cadcraft`（`box.display.launch('cadcraft.desktop')` 启动“CAD”），带上 `fonts-noto-sans-sc.tar.gz` 与 `fonts-office.tar.gz`（经上表再带 `foot-data.tar.gz`）；桌面版与 CLI 均直接读这两个字体层（不用 fontconfig），图纸 SHX 字体走纯 Rust 解析器与内置 `CADCraft Stroke`，中文标签与界面直接命中 `NotoSansSC-Regular.otf`。
 - `busybox` 或 `bash`：没有它们 `/bin/sh` 是 toolbox 的小 shell，agent 的 shell 会话起不来（`ShellSession` 要 bash 或 BusyBox），
   npm 的脚本也只能跑最简单的。
 - `tlsproxy`：fetch 网络（`boot({ network: { fetch } })`）上的 HTTPS 由它终结（[fetch-network.md](fetch-network.md)）；

@@ -151,8 +151,8 @@ export function filterOf(f: PickFilter | undefined, table: Pick<FileShell, 'type
       if ((!globs.length && !mimes.length) || (left.steps -= name.length) < 0) return true;
       const [s, low] = chars(name);
       if (globs.some((g) => matches(g, s, low, left))) return true;
-      const mime = typeOf(name).mime;
-      return mime !== null && mimes.some((m) => --left.steps < 0 || m === mime || (m.endsWith('/*') && mime.startsWith(m.slice(0, -1))));
+      const { kind, mime } = typeOf(name);
+      return mime !== null && mimes.some((m) => --left.steps < 0 || m === mime || (m.endsWith('/*') && mime.startsWith(m.slice(0, -1)) && (m !== 'image/*' || kind === 'image')));
     };
   };
 }

@@ -1,0 +1,38 @@
+Disable X11 x11rb/XKB Caps Lock probing on WALI (h5box speaks Wayland only).
+
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -69,7 +69,7 @@
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
+ wayland-client = "0.31"
+ 
+-[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies.x11rb]
++[target.'cfg(all(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"), not(target_arch = "wasm32")))'.dependencies.x11rb]
+ version = "0.13"
+ features = ["xkb"]
+ default-features = false
+diff --git a/src/lock_state.rs b/src/lock_state.rs
+--- a/src/lock_state.rs
++++ b/src/lock_state.rs
+@@ -31,7 +31,7 @@
+     }
+ }
+ 
+-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
++#[cfg(all(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"), not(target_arch = "wasm32")))]
+ mod imp {
+     use std::sync::OnceLock;
+     use x11rb::protocol::xkb;
+@@ -67,10 +67,10 @@
+ #[cfg(not(any(
+     all(feature = "appkit", target_os = "macos"),
+     windows,
+-    target_os = "linux",
++    all(target_os = "linux", not(target_arch = "wasm32")),
+     target_os = "freebsd",
+     target_os = "openbsd",
+     target_os = "netbsd"
+ )))]
+ mod imp {
+     pub(super) fn caps_lock(_: super::Backend) -> bool {

@@ -1,0 +1,26 @@
+Discover Noto Sans SC at /usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf for UI and prioritize notosanssc in drawing TTF fallback.
+
+diff --git a/crates/fonts/src/ttf.rs b/crates/fonts/src/ttf.rs
+index 4fc80a4..ded5a18 100644
+--- a/crates/fonts/src/ttf.rs
++++ b/crates/fonts/src/ttf.rs
+@@ -166,6 +166,7 @@ pub(crate) const MAX_SHAPED_POINTS: usize = 8_000_000;
+ /// CJK-capable font of NixOS's default set) for what FreeSerif lacks. Both come before the
+ /// alphabetical rest, which the bounded search never gets through.
+ const PREFERRED_FALLBACK: &[&str] = &[
++    "notosanssc",
+     "notosanscjk",
+     "sourcehansans",
+     "notoserifcjk",
+diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
+index 0e8ce32..09d035e 100644
+--- a/crates/ui-egui/src/theme.rs
++++ b/crates/ui-egui/src/theme.rs
+@@ -577,6 +577,7 @@ pub fn cjk_font() -> Option<&'static std::path::Path> {
+                     &["C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\msyh.ttf", "C:\\Windows\\Fonts\\simsun.ttc"]
+                 } else {
+                     &[
++                        "/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf",
+                         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                         "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",

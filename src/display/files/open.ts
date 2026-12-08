@@ -7,7 +7,7 @@ import type { AppInfo } from '../apps.ts';
 /** What a file is drawn as: the shell's own pictures (icons.ts), and its words for the type (words.ts). */
 export type FileKind = 'folder' | 'file' | 'text' | 'code' | 'image' | 'audio' | 'video' | 'archive' | 'pdf' | 'doc' | 'sheet' | 'slides' | 'app';
 
-/** Extensions by kind, each with its MIME type (the first of a kind's list is what a bare kind means). */
+/** Extensions by kind, each with its MIME type (the first of a kind's list is what a bare kind means; 'file' holds extensions with a known MIME type and no dedicated icon kind). */
 const TYPES: [FileKind, Record<string, string>][] = [
   ['text', { txt: 'text/plain', md: 'text/markdown', markdown: 'text/markdown', log: 'text/plain', ini: 'text/plain', conf: 'text/plain', cfg: 'text/plain', rtf: 'application/rtf' }],
   [
@@ -46,6 +46,7 @@ const TYPES: [FileKind, Record<string, string>][] = [
       sc: 'application/x-modeling', scprt: 'application/x-modeling', scasm: 'application/x-modeling',
       step: 'model/step', stp: 'model/step', iges: 'model/iges', igs: 'model/iges',
       stl: 'model/stl', '3mf': 'model/3mf', obj: 'model/obj', glb: 'model/gltf-binary', gltf: 'model/gltf+json',
+      dxf: 'image/vnd.dxf', dwg: 'image/vnd.dwg', dwt: 'image/vnd.dwg',
     },
   ],
 ];
@@ -65,7 +66,7 @@ export function extOf(name: string): string {
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
 }
 
-/** What a file named `name` is, by its extension: its kind and MIME type ('file', none: not known). */
+/** What a file named `name` is, by its extension: its kind and MIME type (`'file'` with `null` mime when unknown; CAD drawings keep `'file'` with their MIME type). */
 export function typeOf(name: string): { kind: FileKind; mime: string | null } {
   return BY_EXT.get(extOf(name)) ?? { kind: 'file', mime: null };
 }
