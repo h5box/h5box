@@ -1112,8 +1112,10 @@ export class KernelService {
     const name = r.path[r.path.length - 1].name;
     let blob: Blob;
     if (inode instanceof ExtFile) blob = await inode.blob();
-    else if (inode instanceof MemFile) blob = new Blob([(await inode.readAsync(0, inode.size)) as Uint8Array<ArrayBuffer>]);
-    else blob = new Blob([(await this.kernel.readFile(path)) as Uint8Array<ArrayBuffer>]);
+    else if (inode instanceof MemFile) {
+      blob = new Blob([(await inode.readAsync(0, inode.size)) as Uint8Array<ArrayBuffer>]);
+      inode.sb.trimCache();
+    } else blob = new Blob([(await this.kernel.readFile(path)) as Uint8Array<ArrayBuffer>]);
     return new globalThis.File([blob], name, { lastModified: inode.mtime });
   }
   // --- external storage (end) ---

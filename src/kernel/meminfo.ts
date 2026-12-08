@@ -21,9 +21,15 @@ export interface MemInfo {
   /** Bytes. */
   total: number;
   free: number;
+  /** Reclaimable page cache: unchanged image contents currently in memory (MemFs.cachedBytes). */
+  cached: number;
+  /** Memory available without swapping: total less what running processes hold (cached is reclaimable). */
+  available: number;
 }
 
 export function memInfo(k: Kernel): MemInfo {
   const total = Math.min(k.memory, k.limits.memoryBytes);
-  return { total, free: Math.max(0, total - k.limits.boxMemory()) };
+  const available = Math.max(0, total - k.limits.boxMemory());
+  const cached = k.rootfs.cachedBytes;
+  return { total, free: Math.max(0, available - cached), cached, available };
 }

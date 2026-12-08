@@ -61,7 +61,18 @@ box 用来执行别人写的命令（例如 AI agent 写的），这些命令可
 - Chromium：进程的 Worker 里没有 `performance.memory`，也没有 `measureUserAgentSpecificMemory`（Chromium 153，跨源隔离的演示页里实测）；页面上的 `performance.memory` 有，但即使跨源隔离读数也是粗粒度的（读到整 10000000）。所以 Worker 报不了自己的堆，读一次的开销也就无从谈起。只能由页面用 `measureUserAgentSpecificMemory()` 统计（异步、要等垃圾回收，几秒一次，不适合执行上限），留作后续。
 - Firefox、WebKit：没有这类接口。失控的 Node 脚本仍能把标签页的内存撑到浏览器自己的上限（标签页崩溃）；超时和 CPU 上限对它照常有效。
 
-**dlopen 装的库**：内核为进程持有的库文件内容（[dynamic-loading.md](dynamic-loading.md) 的“内核持有库”）也算作它的内存，受 box 与命令的内存上限约束（`dl_open` 时检查，超了 dlopen 失败、`errno 12`；fork 的子进程同样计入，`dl_drop`、execve、退出时退还），但不在地址空间里，RLIMIT_AS/DATA 不管它；库的数据与 TLS 块经 `mmap`，照常计入线性内存。
+**dlopen 装的库**：内核为进程持有的库文件内容（[dynamic-loading.md](dynamic-loading.md) 的“内核持有库”）也算作它的内存，受 box 与命令的内存上限约束（`dl_open` 时检查，超了 dlopen 失败、`errno 12`；fork 的子进程同样计入，`dl_drop`、execve、退出时退还），但不在地址空间里，RLIMIT_AS/DATA 不管它；库的数据与 TLS 块经 `mmap`，照常计入线性内存。对 memfs 里的 `.so`，内核持有库与 `MemFile` 写时复制共享同一缓冲，不再留两份。
+
+**镜像文件内容缓存与 `Cached`**（`src/kernel/fs/memfs.ts`、`src/kernel/loader.ts`）：根文件系统里来自镜像、读入内存且未改动的文件内容不计入 `fsBytes`，另受 `imageCacheBytes`（`boot({ imageCacheBytes })`、`createKernel`/`bootH5Box` 透传）约束：默认 **64 MiB**，`0` 为关闭（用完即放），`Infinity` 为不设上限。合计超过上限时按最近使用释放空闲文件（与卷共用 `MemFs.reclaim`），下次使用再从镜像读回；改过的、打开着的、经 `MAP_SHARED` 映射的、持有租约的（`lease.ts`）或正在载入的都不放。可执行文件编译完后（除非设为 `Infinity`）优先释放 memfs 副本，再次执行直接命中编译缓存不重读。`/proc/meminfo` 的 `Cached` 报根文件系统当前驻留内存的未改动镜像文件字节数（同 Linux 页缓存），`MemAvailable` 为总量减进程内存（可回收缓存仍算可用），`MemFree` 为 `max(0, MemAvailable - Cached)`。
+
+浏览器渲染进程实测（桌面页 `?lang=zh`，`demo/desktop.h5img` 含 Python 3.14 及 numpy、pandas 等 23 个 wheel，镜像缓存收紧前基线，每场景 3 次中位数，`tests/e2e/memory-bench.mjs`；括号内为 `measureUserAgentSpecificMemory()` 触发 GC 后）：
+
+- 空闲：Chromium 渲染进程 RSS 239.6（198.1）MiB、PSS 142.1 MiB，Firefox 200.0 MiB；
+- 首次 `python3 -c pass`：Chromium 395.7（289.0）MiB（435 ms；次次 307.9 / 290.6 MiB、44 ms），Firefox 336.3 MiB（339 ms；次次 31 ms）；`/usr/bin/python3` 本体 20.7 MB（19.77 MiB）；
+- 两个常驻进程：2 个 sleep Python 盒内 `box.usage()` 15.3 MiB（单进程 7.6 MiB），Chromium 309.0（305.2）MiB、Firefox 351.9 MiB；2 个 `python3 -i` 盒内 23.0 MiB（单进程 11.5 MiB），Chromium 347.3（327.2）MiB、Firefox 392.3 MiB；
+- `import numpy`（累计读入文件 27.9 MiB，其中 2 个 `.so` 共 4.9 MiB）：Chromium 390.1（357.0）MiB（444 ms），Firefox 574.6 MiB（397 ms）；2 个 `import numpy` 后 sleep 盒内 40.8 MiB（单进程 20.4 MiB），Chromium 406.2（400.1）MiB、Firefox 511.5 MiB；
+- `import pandas`（累计读入 54.6 MiB，其中 54 个 `.so` 共 20.5 MiB）：Chromium 535.7（499.6）MiB（1403 ms），Firefox 657.2 MiB（1601 ms）；10 万行 groupby：Chromium 542.3（533.6）MiB、Firefox 691.3 MiB；
+- 读遍 `/usr/lib/python3.14`（7,395 个文件共 175.5 MiB）并安静 40 s 后：无上限时 Chromium 890.2 → 732.4 MiB、Firefox 946.6 → 736.4 MiB；设 64 MiB 上限并去除可执行文件与 `.so` 重复副本后，Chromium 降至 740.5 → 591.3 MiB（`-141 MiB`）、Firefox 安静后降至 594.9 MiB（`-141.5 MiB`），`Cached` 封顶在 63.9 MiB。
 
 RLIMIT_AS、RLIMIT_DATA（不含库文件的内容）、box 与命令的内存上限、`/proc/<pid>/status` 的 VmSize/VmRSS（VmPeak/VmHWM 含 execve 之前的映像）、`statm`、`stat` 的 vsize/rss、`ru_maxrss`、`/proc/meminfo` 与 `sysinfo` 的已用量、`box.usage()` 都是这一个数。检查放在线性内存增长的唯一入口（`Mm` 的 `limit` 钩子：`mmap`、`mremap`）、新映像（spawn、execve、fork）与另两处（`memory_held`、`dl_open`）上；并发的 fork 先预留字节，不会一起越过上限。
 
@@ -73,7 +84,7 @@ RLIMIT_AS、RLIMIT_DATA（不含库文件的内容）、box 与命令的内存�
 
 内存文件系统（根文件系统、`/dev`、tmpfs 挂载）里文件内容的字节数，各文件系统共用 box 的一个额度：
 
-- 镜像里的文件是下层，读进来但没改动的内容不计；第一次修改时整份计入（相当于 copy-up）。
+- 镜像里的文件是下层，读进来但没改动的内容不计入此额度（另受 `imageCacheBytes` 缓存上限约束，见上节“内存”）；第一次修改时整份计入（相当于 copy-up）。
 - 持久卷（[volumes.md](volumes.md)）只计在内存里的部分：读进来的、写了的（落没落盘都算）；只在存放处的层里的不计。
   到顶时先让卷放掉已落盘、此后没改、没打开着的文件在内存里的那份（最久没用的先放，再用时从层里读），还不够才 `ENOSPC`；
   读进来的不受上限拦（超出的由别的文件让出）。卷的大小（`size`）另按它的全部内容计。

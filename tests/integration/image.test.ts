@@ -78,8 +78,9 @@ describe('root filesystem images', () => {
       assert.match(r.stdout, /\n-rwxr-xr-x\s+1\s+307 \/root\/demo\.sh\n/);
       assert.match(r.stdout, /\nreplaced\nREADME\.txt\napp\.js\nindex\.html\nnew\nstyle\.css\n\s*2\n$/);
       assert.equal(new TextDecoder().decode(await kernel.readFile('/srv/www/new/page.html')), 'fresh\n');
-      // Only what was used was read.
-      assert.equal(loaded(kernel, '/bin/toolbox'), true);
+      // Only what was used was read; compiled executables release their memfs copy once compiled.
+      assert.equal(loaded(kernel, '/bin/toolbox'), false);
+      assert.equal(loaded(kernel, '/tmp/moved.css'), true);
       assert.equal(loaded(kernel, '/opt/tests/fs'), false);
       assert.equal(loaded(kernel, '/srv/www/app.js'), false);
       assert.equal(inode(kernel, '/root').mode & 0o7777, 0o700);

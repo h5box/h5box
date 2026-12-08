@@ -385,6 +385,7 @@ export class Snapshots {
       if (!inode.isDir) inode.evict();
     }
     this.settle();
+    k.rootfs.trimCache();
     this.keepMountPoints();
     k.rootfs.changed(k.rootfs.root);
     return { changed, killed, ms: performance.now() - started };

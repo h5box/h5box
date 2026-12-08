@@ -27,6 +27,7 @@ export interface FrameBoot {
   workerReuse?: boolean | WorkerReuse;
   fileLeases?: boolean;
   memory?: number;
+  imageCacheBytes?: number;
   limits?: BoxLimits;
   audit?: boolean | AuditOptions;
   webcodecs?: boolean;

@@ -24,6 +24,10 @@ import { RegularFile, type File } from './file.ts';
 import { Inode, SuperBlock, type DirEntry, type StatFs } from './inode.ts';
 
 const EMPTY = new Uint8Array(0);
+/** Default cap on unchanged image file contents kept in memory on the root filesystem (64 MiB). */
+export const DEFAULT_IMAGE_CACHE_BYTES = 64 << 20;
+/** Backing buffers shared read-only with long-lived kernel holders (dl.ts): copied before any write (MemFile.reserve). */
+const frozenBuffers = new WeakSet<ArrayBufferLike>();
 
 /** Services a filesystem needs from the kernel to open special nodes. */
 export interface FsHost {
@@ -83,6 +87,10 @@ export class MemFs extends SuperBlock {
    * contents files had before they were changed or removed.
    */
   retained = 0;
+  /** Unchanged image file contents currently loaded in memory (not a volume's: !chargeImages); reported as /proc/meminfo Cached. */
+  cachedBytes = 0;
+  /** Cap on cachedBytes: least recently used idle image files drop past this (Infinity: no cap; 0: drop as soon as unused). */
+  cacheLimit = Infinity;
   /** The filesystem's size (tmpfs size=): writing past it fails with ENOSPC. */
   capacityBytes = MEMFS_CAPACITY;
   /**
@@ -113,6 +121,8 @@ export class MemFs extends SuperBlock {
   private madeNodes = new WeakSet<Inode>();
   /** Nodes a snapshot holds: removed, they stay charged as retainedFiles. */
   private keptNodes = new WeakSet<Inode>();
+  /** Files whose contents are in memory and can be reloaded from their source (an image or volume layer), least recently used first. */
+  private readonly loaded = new Set<MemFile>();
 
   constructor(host: FsHost, fstype = 'tmpfs') {
     super();
@@ -136,6 +146,7 @@ export class MemFs extends SuperBlock {
 
   /** `node` has lost its last name: what it was charged is given back, or stays the snapshots'. */
   releaseNode(node: Inode): void {
+    if (node.nlink === 0) this.loaded.delete(node as MemFile);
     if (!this.madeNodes.has(node)) return;
     if (this.keptNodes.has(node)) {
       this.retainedFiles++;
@@ -219,8 +230,27 @@ export class MemFs extends SuperBlock {
     if (q) q.fsUsed += bytes;
   }
 
-  /** Lets go of contents in memory it can load again, `bytes` of them if it can (`keep` stays): a volume does (volume.ts). */
-  reclaim(_bytes: number, _keep?: MemFile): void {}
+  /** Lets go of contents in memory it can load again, `bytes` of them if it can (`keep` stays), least recently used first. */
+  reclaim(bytes: number, keep?: MemFile): void {
+    // Those that cannot let go now (open, leased, loading) go to the end.
+    const later: MemFile[] = [];
+    for (const file of this.loaded) {
+      if (bytes <= 0) break;
+      if (file === keep) continue;
+      const size = file.size;
+      if (file.drop()) bytes -= size;
+      else {
+        this.loaded.delete(file);
+        if (file.nlink > 0 && file.reclaimable) later.push(file);
+      }
+    }
+    for (const file of later) this.loaded.add(file);
+  }
+
+  /** Drops least recently used cached image contents past `cacheLimit` (`keep` stays). */
+  trimCache(keep?: MemFile): void {
+    if (this.cachedBytes > this.cacheLimit) this.reclaim(this.cachedBytes - this.cacheLimit, keep);
+  }
 
   /** reclaim() is asked of it when the box's quota is short, while `on`. */
   protected reclaiming(on: boolean): void {
@@ -232,8 +262,17 @@ export class MemFs extends SuperBlock {
     else all.delete(this);
   }
 
-  /** `file`'s contents were loaded, or it was opened: a volume keeps those used last longest. */
-  used(_file: MemFile): void {}
+  /** `file`'s contents were loaded, or it was opened: keeps those used last longest. */
+  used(file: MemFile): void {
+    this.loaded.delete(file);
+    // One removed while its contents were on their way is none of the tree's: nothing would take it off again.
+    if (file.nlink > 0 && file.reclaimable) this.loaded.add(file);
+  }
+
+  /** Removes `file` from the reclaimable LRU (dropped, changed, or unlinked). */
+  forget(file: MemFile): void {
+    this.loaded.delete(file);
+  }
 
   /** Whether statfs()'s total is a limit set on it (tmpfs size=, the box's limits.fsBytes), not MEMFS_CAPACITY alone. */
   sized(): boolean {
@@ -265,7 +304,8 @@ export class MemFs extends SuperBlock {
   /** Unmounted for good: its files no longer count against the box's limit. */
   release(): void {
     this.hold(-this.heldBytes);
-    this.usedBytes = this.retained = 0;
+    this.usedBytes = this.retained = this.cachedBytes = 0;
+    this.loaded.clear();
     const q = this.host.quota;
     if (q) q.filesUsed -= this.usedFiles;
     this.usedFiles = this.retainedFiles = 0;
@@ -481,6 +521,8 @@ export class MemFile extends Inode {
   private charged = 0;
   /** Of `charged`: what the box's quota counts (MemFs.heldBytes): all of it, but for a volume's contents not in memory. */
   private held = 0;
+  /** Bytes currently counted in MemFs.cachedBytes (unchanged loaded image contents, not a volume's). */
+  private cached = 0;
   /** Open files of it (MemFileOpen): while there are any, its contents stay in memory (drop()). */
   opens = 0;
 
@@ -509,6 +551,7 @@ export class MemFile extends Inode {
     this.source = loader;
     this.since = this.blocks = null;
     this.shared = false;
+    this.settleCached();
   }
 
   /**
@@ -517,9 +560,12 @@ export class MemFile extends Inode {
    * then on, if they are not loaded nor being loaded.
    */
   markSource(source: unknown): void {
+    const wasReclaimable = this.reclaimable;
     this.source = source;
     this.since = this.blocks = null;
     if (this.lazy && !this.loading && typeof source === 'function') this.lazy = source as LazyContent;
+    this.settleCached();
+    if (!wasReclaimable && this.reclaimable) this.sb.used(this);
   }
 
   /** The blocks (MemFs.changeBlock) changed since the contents were `since`, if they are noted. */
@@ -555,6 +601,21 @@ export class MemFile extends Inode {
     else if (this.source === from) this.markSource(to);
   }
 
+  /** Whether the contents are in memory and can be loaded from their source again (an image or a volume layer). */
+  get reclaimable(): boolean {
+    return this.lazy === null && typeof this.source === 'function';
+  }
+
+  /** Keeps MemFs.cachedBytes and the reclaimable LRU in step with this file's state. */
+  private settleCached(): void {
+    const want = this.nlink > 0 && !this.sb.chargeImages && this.reclaimable ? this.len : 0;
+    if (want !== this.cached) {
+      this.sb.cachedBytes += want - this.cached;
+      this.cached = want;
+    }
+    if (!this.reclaimable || this.nlink === 0) this.sb.forget(this);
+  }
+
   /** Whether the contents are still an image's, loaded or not: not charged, and to be had from the image again. */
   private get fromImage(): boolean {
     return this.lazy !== null || typeof this.source === 'function';
@@ -582,9 +643,11 @@ export class MemFile extends Inode {
       if (this.lazy === c.source || (this.lazy === null && this.source === c.source && this.len === c.size)) return;
       this.lazy = c.source as LazyContent;
       this.data = EMPTY;
+      this.shared = false;
     } else {
       if (this.data === c.data && this.len === c.size && this.lazy === null) {
         this.source = c.source;
+        this.settleCached();
         return;
       }
       this.lazy = null;
@@ -594,6 +657,7 @@ export class MemFile extends Inode {
     this.len = c.size;
     this.source = c.source;
     this.since = this.blocks = null;
+    this.settleCached();
   }
 
   /** No snapshot holds the buffer any longer: changes need not copy it. */
@@ -611,6 +675,8 @@ export class MemFile extends Inode {
     this.sb.charge(want - this.charged, true, held - this.held);
     this.charged = want;
     this.held = held;
+    this.settleCached();
+    if (this.nlink > 0 && this.reclaimable) this.sb.used(this);
   }
 
   get isLoaded(): boolean {
@@ -631,6 +697,7 @@ export class MemFile extends Inode {
     this.shared = false;
     this.data = bytes;
     this.len = bytes.byteLength;
+    this.settleCached();
     this.touchModified();
     this.sb.changed(this);
     fsnotify(this, IN_MODIFY);
@@ -642,6 +709,7 @@ export class MemFile extends Inode {
       const loader = this.lazy;
       this.loading = Promise.resolve(loader()).then(
         (bytes) => {
+          this.loading = null;
           if (this.lazy === loader) {
             // The image's contents: not charged until they change. A volume's are, and in memory now, the box's
             // quota counts them: what goes over it, other files let go of, if they can load theirs again.
@@ -650,10 +718,11 @@ export class MemFile extends Inode {
             this.len = bytes.byteLength;
             this.sb.hold(this.charged - this.held);
             this.held = this.charged;
+            this.settleCached();
             this.sb.used(this);
             this.sb.makeRoom(0, this);
+            this.sb.trimCache(this);
           }
-          this.loading = null;
         },
         (err) => {
           this.loading = null;
@@ -688,15 +757,17 @@ export class MemFile extends Inode {
 
   /**
    * Lets go of the contents, which it loads again when they are used, if it can: they are in memory, unchanged
-   * since their loader (markSource), and no file of it is open (opens). Whether it did.
+   * since their loader (markSource), linked in the tree, and no file of it is open (opens, including shared
+   * mappings), leased (leases) or being loaded. Whether it did.
    */
   drop(): boolean {
-    if (this.lazy || this.loading || this.opens > 0 || typeof this.source !== 'function') return false;
+    if (this.lazy || this.loading || this.opens > 0 || this.leases !== null || this.nlink === 0 || typeof this.source !== 'function') return false;
     this.sb.hold(-this.held);
     this.held = 0;
     this.lazy = this.source as LazyContent;
     this.data = EMPTY;
     this.shared = false;
+    this.settleCached();
     return true;
   }
 
@@ -714,16 +785,19 @@ export class MemFile extends Inode {
       for (let b = Math.floor(from / block); this.blocks && b * block < to; b++) this.blocks.add(b);
     }
     this.source = null;
+    this.settleCached();
   }
 
   /**
-   * The buffer to change the contents in, with room for `capacity` bytes: the file's own (a snapshot's is copied
-   * first). The caller is about to change bytes in place, so nobody reads the file without the kernel from here on.
+   * The buffer to change the contents in, with room for `capacity` bytes: the file's own (a snapshot's or
+   * kernel-held shared copy is copied first). The caller is about to change bytes in place, so nobody reads
+   * the file without the kernel from here on.
    */
   private reserve(capacity: number): Uint8Array {
     this.leasesEnd();
-    if (capacity <= this.data.byteLength && !this.shared) return this.data;
-    let cap = Math.max(256, this.shared ? this.len : this.data.byteLength);
+    const cow = this.shared || (this.len > 0 && frozenBuffers.has(this.data.buffer));
+    if (capacity <= this.data.byteLength && !cow) return this.data;
+    let cap = Math.max(256, cow ? this.len : this.data.byteLength);
     while (cap < capacity) cap = cap < 1 << 20 ? cap * 2 : Math.ceil(cap * 1.5);
     const next = new Uint8Array(cap);
     next.set(this.data.subarray(0, this.len));
@@ -788,10 +862,14 @@ export class MemFile extends Inode {
     } else if (size < this.len) {
       this.chargeTo(size);
       this.changing(size, this.len);
-      // Zero the tail so that growing the file again exposes zeros.
-      this.reserve(size).fill(0, size, this.len);
+      if (size === 0) {
+        this.data = EMPTY;
+        this.shared = false;
+      } else {
+        // Zero the tail so that growing the file again exposes zeros.
+        this.reserve(size).fill(0, size, this.len);
+      }
       this.len = size;
-      if (size === 0) this.data = EMPTY;
     } else if (size > this.len) {
       this.chargeTo(size);
       this.changing(this.len, size);
@@ -801,11 +879,22 @@ export class MemFile extends Inode {
     this.touchModified();
     this.sb.changed(this);
     fsnotify(this, IN_MODIFY);
+    if (this.opens === 0 && this.reclaimable) this.sb.trimCache();
   }
 
   /** Direct access for kernel-internal consumers (exec, the fetch network's bundle). */
   contents(): Uint8Array {
     this.requireLoaded();
+    return this.data.subarray(0, this.len);
+  }
+
+  /**
+   * Read-only view for long-lived kernel holders (dl.ts): shares the backing
+   * buffer until the file's next write or truncation, which copies it first.
+   */
+  shareContents(): Uint8Array {
+    this.requireLoaded();
+    if (this.len > 0) frozenBuffers.add(this.data.buffer);
     return this.data.subarray(0, this.len);
   }
 
@@ -819,6 +908,7 @@ export class MemFile extends Inode {
     // The last name is gone: the space is the filesystem's again (an open
     // file keeps the contents, uncharged, until its last reference drops).
     this.chargeTo(0);
+    this.settleCached();
   }
 }
 
@@ -833,6 +923,7 @@ class MemFileOpen extends RegularFile {
 
   protected release(): void {
     this.inode.opens--;
+    if (this.inode.opens === 0) this.inode.sb.trimCache();
   }
 }
 

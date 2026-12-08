@@ -163,6 +163,8 @@ export interface BootMessage {
   /** The memory the box reports, in bytes (BootOptions.memory). */
   memory?: number;
   // --- kernel gaps (end) ---
+  /** Cap on cached unchanged rootfs image contents, in bytes (BootOptions.imageCacheBytes). */
+  imageCacheBytes?: number;
   /** What the box may use (BootOptions.limits). */
   limits?: BoxLimits;
   /** Keep an audit record (BootOptions.audit). */

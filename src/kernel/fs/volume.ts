@@ -284,39 +284,12 @@ async function parseManifest(blob: Blob, key: string): Promise<Manifest> {
  */
 class VolumeFs extends MemFs {
   onRelease: () => void = () => {};
-  /** Files whose contents are in memory, used longest ago first. */
-  private readonly loaded = new Set<MemFile>();
 
   constructor(host: FsHost) {
     super(host, 'volume');
     this.chargeImages = true;
     this.changeBlock = BLOCK;
     this.reclaiming(true);
-  }
-
-  used(file: MemFile): void {
-    this.loaded.delete(file);
-    // One removed while its contents were on their way is none of the tree's: nothing would take it off again.
-    if (file.nlink > 0) this.loaded.add(file);
-  }
-
-  reclaim(bytes: number, keep?: MemFile): void {
-    // Those that cannot let go now (open, changed since they were stored) go to the end.
-    const later: MemFile[] = [];
-    for (const file of this.loaded) {
-      if (bytes <= 0) break;
-      if (file === keep) continue;
-      const size = file.size;
-      if (file.drop()) bytes -= size;
-      else if (file.isLoaded) later.push(file);
-      this.loaded.delete(file);
-    }
-    for (const file of later) this.loaded.add(file);
-  }
-
-  releaseNode(node: Inode): void {
-    super.releaseNode(node);
-    if (node.nlink === 0) this.loaded.delete(node as MemFile);
   }
 
   /** Its size is its own (the box's quota counts only what is in memory): set when it was mounted with one. */
@@ -337,7 +310,6 @@ class VolumeFs extends MemFs {
   /** What a memory filesystem gives back for good. */
   releaseCharges(): void {
     super.release();
-    this.loaded.clear();
     this.reclaiming(false);
   }
 }

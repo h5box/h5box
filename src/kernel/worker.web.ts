@@ -244,6 +244,7 @@ function boot(msg: BootMessage): void {
       // --- kernel gaps (begin) ---
       memory: msg.memory,
       // --- kernel gaps (end) ---
+      imageCacheBytes: msg.imageCacheBytes,
       limits: msg.limits,
       audit: msg.audit,
       serial: msg.serial,

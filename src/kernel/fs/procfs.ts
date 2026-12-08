@@ -340,9 +340,16 @@ export class ProcFs extends SuperBlock {
       const mem = memInfo(k);
       const line = (name: string, bytes: number): string =>
         `${(name + ':').padEnd(16)}${String(Math.floor(bytes / 1024)).padStart(8)} kB\n`;
-      const zero = ['Buffers', 'Cached', 'SwapCached', 'Active', 'Inactive', 'SwapTotal', 'SwapFree', 'Dirty',
+      const zero = ['SwapCached', 'Active', 'Inactive', 'SwapTotal', 'SwapFree', 'Dirty',
         'Writeback', 'AnonPages', 'Mapped', 'Shmem', 'Slab', 'SReclaimable', 'SUnreclaim'];
-      return line('MemTotal', mem.total) + line('MemFree', mem.free) + line('MemAvailable', mem.free) + zero.map((n) => line(n, 0)).join('');
+      return (
+        line('MemTotal', mem.total) +
+        line('MemFree', mem.free) +
+        line('MemAvailable', mem.available) +
+        line('Buffers', 0) +
+        line('Cached', mem.cached) +
+        zero.map((n) => line(n, 0)).join('')
+      );
     }));
     m.set('stat', this.file(() => {
       // CPU time of the processes there are (acct.ts), as if on the first CPU; the rest is idle.

@@ -34,9 +34,10 @@ import {
 import { type File, type Path, pathToString } from './fs/file.ts';
 import type { Inode } from './fs/inode.ts';
 import { recordLocks } from './fs/locks.ts';
-import { MemFile, MemFs, MemNode, type FsHost, type LazyContent } from './fs/memfs.ts';
+import { DEFAULT_IMAGE_CACHE_BYTES, MemFile, MemFs, MemNode, type FsHost, type LazyContent } from './fs/memfs.ts';
 import { ProcFs } from './fs/procfs.ts';
 import { Vfs } from './fs/vfs.ts';
+import { fsnotify } from './inotify.ts';
 import { reapClosed, revokeLeases } from './lease.ts';
 import { Loader, type ExecImage, type LoadedExecutable } from './loader.ts';
 import { MemoryPool, POOL_MAX_MEMORY_BYTES, stepDown, type Pooled } from './mempool.ts';
@@ -167,6 +168,12 @@ export interface KernelOptions {
   stats?: boolean;
   /** Overrides Platform.threadReserveBytes (0: no reserve), for tests. */
   threadReserveBytes?: number;
+  /**
+   * Bytes of unchanged rootfs image file contents kept in memory before least recently used idle files are
+   * dropped and reloaded on next use (fs/memfs.ts). Default: 64 MiB; 0 drops immediately when unused;
+   * Infinity keeps all loaded image files in memory (previous behavior).
+   */
+  imageCacheBytes?: number;
   // --- limits (begin) ---
   /** What the box may use: memory, processes and threads, file data (limits.ts). */
   limits?: BoxLimits;
@@ -393,6 +400,15 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
     this.rootfs = new MemFs(this, 'rootfs');
     this.rootfs.clock = this.clock;
+    if (opts.imageCacheBytes === undefined) {
+      this.rootfs.cacheLimit = DEFAULT_IMAGE_CACHE_BYTES;
+    } else if (opts.imageCacheBytes === Infinity) {
+      this.rootfs.cacheLimit = Infinity;
+    } else if (typeof opts.imageCacheBytes !== 'number' || Number.isNaN(opts.imageCacheBytes) || opts.imageCacheBytes < 0) {
+      throw new RangeError('imageCacheBytes must be a non-negative number or Infinity');
+    } else {
+      this.rootfs.cacheLimit = Math.floor(opts.imageCacheBytes);
+    }
     this.vfs = new Vfs(this.rootfs);
     this.hostCtx = this.vfs.rootContext();
     this.loader = new Loader(this.vfs, !!opts.jsExecutables);
@@ -643,28 +659,33 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /** Creates or replaces a regular file. */
   writeFile(path: string, data: Uint8Array | string, mode = 0o644): void {
     const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
-    const file = this.createFileNode(path, mode, bytes.byteLength);
+    const { file } = this.createFileNode(path, mode, bytes.byteLength);
     file.setContents(bytes.slice());
   }
 
   /** Creates a regular file whose contents are produced on first use. */
   writeLazyFile(path: string, size: number, loader: LazyContent, mode = 0o644): void {
-    const file = this.createFileNode(path, mode, size);
+    const { file, existed } = this.createFileNode(path, mode, size);
     file.setLazy(size, loader);
+    if (existed) {
+      file.touchModified();
+      fsnotify(file, A.IN_MODIFY);
+    }
     file.sb.changed(file);
   }
 
-  private createFileNode(path: string, mode: number, size: number): MemFile {
+  private createFileNode(path: string, mode: number, size: number): { file: MemFile; existed: boolean } {
     const slash = path.lastIndexOf('/');
     if (slash > 0) this.mkdirp(path.slice(0, slash));
     const { dir, name } = this.vfs.walkParent(this.hostCtx, this.vfs.root, path, null);
     const parent = dir[dir.length - 1].inode;
     let inode = parent.lookup(name, null);
     if (inode && !(inode instanceof MemFile)) throw new KError(inode.isDir ? E.ISDIR : E.EXIST);
-    this.audit?.wroteFile(dir, name, size, !inode);
+    const existed = inode !== null;
+    this.audit?.wroteFile(dir, name, size, !existed);
     if (!inode) inode = parent.create(name, mode, this.hostCred);
     else inode.mode = (inode.mode & A.S_IFMT) | (mode & 0o7777);
-    return inode as MemFile;
+    return { file: inode as MemFile, existed };
   }
 
   async readFile(path: string): Promise<Uint8Array> {

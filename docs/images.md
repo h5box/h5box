@@ -441,7 +441,7 @@ node tools/mkrootfs.mjs box.h5img --apps demo/apps --programs busybox,wordcraft,
 `$MPLCONFIGDIR`，没设时 `~/.cache/matplotlib/fontlist-v3.11.0.json`（只有自带字体时 26,961 字节）：HOME 是 `/root` 的进程用镜像带的这份，
 HOME 是别处的进程第一次 `import matplotlib.pyplot` 时自己建一份（Node 里约 1 s）。
 
-**下载多少**：box 按块按需下载（块 256 KiB）：启动时取头和索引，之后读到哪块取哪块，加进去的文件不读就不下，只让索引变大。
+**下载多少**：box 按块按需下载（块 256 KiB）：启动时取头和索引，之后读到哪块取哪块，加进去的文件不读就不下，只让索引变大。读入内存的未改动镜像文件另受内存缓存上限约束（`boot({ imageCacheBytes })`，默认 64 MiB，见 [limits.md](limits.md)）。
 实测：Chromium、`scripts/serve.mjs`，照 `tests/e2e/image-bench.mjs` 的做法从空缓存启动演示页到 shell 的提示符，各三次，数字三次相同：
 
 | 镜像 | 条目 | 镜像大小 | 启动到 shell 下载的 |

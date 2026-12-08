@@ -38,6 +38,7 @@ import { MAX_IO_BYTES, ST_IDLE } from '../shared/channel.ts';
 import { E, KError } from '../shared/errno.ts';
 import { parseWasm } from '../wasm/module.ts';
 import type { Inode } from './fs/inode.ts';
+import { MemFile } from './fs/memfs.ts';
 import type { DlModule } from './platform.ts';
 import type { Process, Task } from './task.ts';
 
@@ -61,6 +62,7 @@ interface Content {
   inode: WeakRef<Inode>;
   mtime: number;
   ctime: number;
+  modCount: number;
   /** Declares exception tags: workers that ran it are not reused (workerpool.ts). */
   exceptions: boolean;
   module: DlModule | null;
@@ -101,30 +103,72 @@ export class Libraries {
   /** dl_open: holds for `proc` the content of `inode` (a regular file the caller has open). Returns [id, size]. */
   async open(proc: Process, inode: Inode): Promise<[number, number]> {
     if (!inode.isRegular) throw new KError(E.ACCES);
-    const pending = inode.load();
-    if (pending) await pending;
-    const known = this.byInode.get(inode);
-    if (known && known.mtime === inode.mtime && known.ctime === inode.ctime && known.bytes.length === inode.size) {
-      this.hold(proc, known, true);
-      return [known.id, known.bytes.length];
+    const matches = (c: Content): boolean =>
+      c.mtime === inode.mtime && c.ctime === inode.ctime && c.modCount === inode.modCount && c.bytes.length === inode.size;
+    if (inode instanceof MemFile) {
+      const known = this.byInode.get(inode);
+      if (known && matches(known)) {
+        // Re-deduplicate if the MemFile was dropped and reloaded since.
+        if (inode.isLoaded) known.bytes = inode.shareContents();
+        this.hold(proc, known, true);
+        return [known.id, known.bytes.length];
+      }
+    } else {
+      const pending = inode.load();
+      if (pending) await pending;
+      const known = this.byInode.get(inode);
+      if (known && matches(known)) {
+        this.hold(proc, known, true);
+        return [known.id, known.bytes.length];
+      }
     }
-    const { mtime, ctime, size } = inode;
-    if (size > MAX_LIBRARY_FILE) throw new KError(E.FBIG);
+    let reserved = inode.size;
+    if (reserved > MAX_LIBRARY_FILE) throw new KError(E.FBIG);
     // Counted from here on: a process that may not hold the file does not have it read.
-    this.host.account(proc, size, true);
+    this.host.account(proc, reserved, true);
     const image = proc.image;
+    let mtime = inode.mtime;
+    let ctime = inode.ctime;
+    let modCount = inode.modCount;
+    let size = reserved;
     let bytes: Uint8Array;
     try {
-      const read = inode.readAsync(0, size);
-      // A copy of its own: what readAsync gives may be the file system's own buffer (memfs hands out a view of the
-      // file, which later writes change; a storage may answer from chunks it shares), and nothing says when it is
-      // not. Only a storage that answers with a fresh buffer makes this two for a moment.
-      bytes = (read instanceof Promise ? await read : read).slice();
+      if (inode instanceof MemFile) {
+        // Re-check byInode after every await: a concurrent cold dlopen may have loaded and registered it meanwhile.
+        for (;;) {
+          const pending = inode.load();
+          if (!pending) break;
+          await pending;
+          if (proc.state !== 'running' || proc.image !== image) throw new KError(E.INTR);
+          const known = this.byInode.get(inode);
+          if (known && matches(known)) {
+            if (inode.isLoaded) known.bytes = inode.shareContents();
+            return this.holdReserved(proc, known, reserved);
+          }
+        }
+        // Snapshot metadata after load() settles so concurrent modifications cannot produce stale Content keys.
+        ({ mtime, ctime, modCount, size } = inode);
+        if (size > MAX_LIBRARY_FILE) throw new KError(E.FBIG);
+        if (size !== reserved) {
+          this.host.account(proc, size - reserved, size > reserved);
+          reserved = size;
+        }
+        // Share the MemFile's buffer (copy-on-write on later writes) so a loaded .so is not held twice in memory.
+        bytes = inode.shareContents();
+        if (inode.opens === 0) inode.sb.trimCache();
+      } else {
+        const read = inode.readAsync(0, size);
+        // A copy of its own: external storage may answer from chunks it shares or reuse its buffer.
+        bytes = (read instanceof Promise ? await read : read).slice();
+        if (proc.state !== 'running' || proc.image !== image) throw new KError(E.INTR);
+        const known = this.byInode.get(inode);
+        if (known && matches(known)) return this.holdReserved(proc, known, reserved);
+      }
       if (bytes.length !== size) throw new KError(E.IO);
       // It exited or ran another program meanwhile (and gave back what it held).
       if (proc.state !== 'running' || proc.image !== image) throw new KError(E.INTR);
     } catch (err) {
-      this.host.account(proc, -size, false);
+      if (reserved !== 0) this.host.account(proc, -reserved, false);
       throw err;
     }
     let exceptions = false;
@@ -133,7 +177,7 @@ export class Libraries {
     } catch {
       // Not a module: the loader says so.
     }
-    const c: Content = { id: this.nextId++, bytes, inode: new WeakRef(inode), mtime, ctime, exceptions, module: null, holders: 0, waiting: [] };
+    const c: Content = { id: this.nextId++, bytes, inode: new WeakRef(inode), mtime, ctime, modCount, exceptions, module: null, holders: 0, waiting: [] };
     this.byInode.set(inode, c);
     this.byId.set(c.id, c);
     this.hold(proc, c, false, true);
@@ -249,6 +293,18 @@ export class Libraries {
     const c = this.byId.get(id);
     if (!c || !this.held.get(proc)?.has(c)) throw new KError(E.INVAL);
     return c;
+  }
+
+  /** Settles a pre-accounted `reserved` byte count when hitting an existing `known` Content after an await. */
+  private holdReserved(proc: Process, known: Content, reserved: number): [number, number] {
+    if (this.held.get(proc)?.has(known)) {
+      if (reserved !== 0) this.host.account(proc, -reserved, false);
+    } else {
+      const len = known.bytes.length;
+      if (len !== reserved) this.host.account(proc, len - reserved, len > reserved);
+      this.hold(proc, known, false, true);
+    }
+    return [known.id, known.bytes.length];
   }
 
   /** `proc` holds `c` (once), counted as its memory: checked against the limits if `check`, already if `counted`. */

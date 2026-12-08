@@ -48,7 +48,7 @@
 - **内存回收**（`src/kernel/mempool.ts`）。浏览器每页只能同时持有约 120 个 Wasm 内存，退出进程的内存要等 GC 才释放，所以内核把用完的内存放进一个小池（≤ 8 个、合计 ≤ 128 MiB、单个 ≤ 64 MiB，都按写过的部分算），给下一次 spawn、execve、fork 用（`maximum` 相同才复用）：给 exec/spawn 的在空闲时间里一片一片清零，给 fork 子进程的不清零、由父进程的内容盖住、余下的旧内容再清掉（细节与数字见 [process-start.md](process-start.md)）。能否复用由通道的 DEAD 标记判定：进程死亡时内核把各线程的通道状态换成 DEAD；线程只有在系统调用返回或本地等待（futex、sleep）结束时用 CAS 回到 IDLE 才会重入用户代码，CAS 失败就停住（`park()`；Worker 要留给下一个进程时才被叫醒、展开，见下一条）。死亡时每个线程都在系统调用或本地等待里，内存才可复用，否则交给 GC。池里没有合适的且新建失败时，先改用较小的最大值（逐次减半，不低于 64 MiB 和映像的初始大小：WebKit 按最大值算一页的额度，见[浏览器差异](#浏览器差异)的缺口 3；程序声明的最大值只是它导入的内存的上限，内核按实际的最大值管 `mmap`），这样的内存回到池里只给声明同一最大值的程序；仍不行才最多重试 2 秒再报 `ENOMEM`。
 - **进程 Worker 复用**（`src/kernel/workerpool.ts`）。进程或线程干净结束时，内核把它通道的状态字换成 RELEASED，停着的线程在 `park()` 里抛 `ThreadReleased`，异常穿过 Wasm 栈回到 Worker 的事件循环，Worker 回到池子，下一个 fork、exec 或线程直接用（复用的 Worker 里实例化也快一个量级）。跑过 JavaScript 可执行文件的、映像或装过的库带异常标签（段或导入）的、在用户代码里被杀的照旧结束。Worker 堆里拖住的旧内存按内存的身份记账、有上限；安静 30 秒后用过的 Worker 全部结束。开关 `workerReuse`（默认开）；设计、界限、各浏览器的数字见 [process-start.md](process-start.md)。
 - **信号**在系统调用边界和循环头（见[信号送达不做系统调用的线程](#信号送达不做系统调用的线程)）递送给 handler；默认动作（终止、停止）由内核直接执行，所以死循环的进程也能被 `SIGKILL`/`^C` 杀掉。
-- **文件系统**（`src/kernel/fs/`）：VFS + 内存文件系统 + devfs + procfs。根文件系统是一个镜像文件，文件内容第一次打开时才按需下载（见下一节）。页面的文件、OPFS、宿主目录和用户电脑上的项目目录可以挂进来，就地读写（见[外部存储](#外部存储大文件挂进-box)与 [local-dir.md](local-dir.md)）。
+- **文件系统**（`src/kernel/fs/`）：VFS + 内存文件系统 + devfs + procfs。根文件系统是一个镜像文件，文件内容第一次打开时才按需下载（见下一节）；根文件系统上读入内存且未改动的空闲镜像文件内容按最近使用上限回收（默认 64 MiB，`imageCacheBytes`，计入 `/proc/meminfo` 的 `Cached`），可执行文件编译后优先释放 memfs 副本。页面的文件、OPFS、宿主目录和用户电脑上的项目目录可以挂进来，就地读写（见[外部存储](#外部存储大文件挂进-box)与 [local-dir.md](local-dir.md)）。
 - **声音**（`src/kernel/dsp.ts`、`src/audio/`）：OSS 的 `/dev/dsp`，每个流一个共享内存里的环；页面（或 frame 的文档）按流的采样率建 AudioContext，AudioWorklet 直接读环（见 [audio.md](audio.md)）。
 - **串口**（`src/kernel/serial.ts`、`src/serial/`）：用户在浏览器里授权的口（Web Serial）成 `/dev/ttyUSB<n>`。每个口一个内核的 `Tty`（行规程照旧），驱动是它的“硬件一侧”（`TtyPeer`）：改波特率等参数时关了重开浏览器的口，控制线、break、拔插照 Linux 的 usb-serial。驱动是按需的 `serial.js`（内核 Worker 用 `importScripts` 载，内核自己的类由入口交给它），第一次用 `box.serial` 或开机发现授权过的口时才载；页面一侧的选择框与 frame 里的条在 `serial.page.js`（见 [serial.md](serial.md)）。
 - **出站网络**：内核不直接联网，经 `NetBackend` 交给 Wisp 网关、Node 直连或免网关的 fetch 网络（见[出站网络](#出站网络)与 [fetch-network.md](fetch-network.md)）。
@@ -87,7 +87,7 @@
 
 **层**：快照导出成的镜像是一层（版本 3；v0.1.0 导出的是版本 2），叠在它记下的镜像之上（按 id，版本 3 还记下它们的摘要 `lowerSha256`），多了 whiteout、不透明目录和对下层内容的引用，还可带本地目录挂载里 `local` 子目录的树（再挂同一路径时接回）；各种损坏与改动怎样发现，见 [snapshots.md](snapshots.md)“格式与完整性”。
 
-**限制**：文件第一次使用时整份读入并常驻内存（大文件没有部分读取）；没有独立的 overlay 文件系统，改动不会写回镜像。
+**限制**：文件第一次使用时整份读入（大文件没有部分读取）；根文件系统上未改动且未打开、无映射与租约的镜像文件内容合计超过上限（默认 64 MiB，`imageCacheBytes`）时按最近使用释放并在下次使用时重读（编译后的可执行文件优先释放，侧模块与 memfs 写时复制共享同一缓冲）；没有独立的 overlay 文件系统，改动不会写回镜像。
 
 ## 能运行什么程序
 

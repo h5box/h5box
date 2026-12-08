@@ -56,8 +56,7 @@ export function backendKernel(k: Kernel): BackendKernel {
         path,
         original.size + extra.byteLength,
         async () => {
-          await original.load();
-          const head = original.contents();
+          const head = await original.readAsync(0, original.size);
           const all = new Uint8Array(head.byteLength + extra.byteLength);
           all.set(head);
           all.set(extra, head.byteLength);

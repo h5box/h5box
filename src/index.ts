@@ -267,6 +267,13 @@ export interface BootOptions {
   memory?: number;
   // --- kernel gaps (end) ---
   /**
+   * Bytes of unchanged rootfs image file contents kept in memory before least
+   * recently used idle files are dropped and reloaded on next use. Default:
+   * 64 MiB; 0 drops immediately when unused; Infinity keeps all loaded image
+   * files in memory.
+   */
+  imageCacheBytes?: number;
+  /**
    * What the box may use: memory of all its processes together, processes
    * (96 unless given) and processes with their threads (256 unless given;
    * Infinity for no limit), bytes of files it writes into memory. Past one,
@@ -427,8 +434,8 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
   if (options.frame) {
     const frame = typeof options.frame === 'object' && 'url' in options.frame ? options.frame : { url: options.frame };
     const connect = (frame.connect ?? []).map((u) => new URL(String(u), location.href).href);
-    const { hostname, trace, jsExecutables, workerReuse, fileLeases, memory, limits, audit, webcodecs, serial, fallback, preload } = options;
-    ({ link, portals, screens } = await openFrame(frame, { hostname, trace, network, jsExecutables, workerReuse, fileLeases, memory, limits, audit, webcodecs, serial, connect, fallback, preload }));
+    const { hostname, trace, jsExecutables, workerReuse, fileLeases, memory, imageCacheBytes, limits, audit, webcodecs, serial, fallback, preload } = options;
+    ({ link, portals, screens } = await openFrame(frame, { hostname, trace, network, jsExecutables, workerReuse, fileLeases, memory, imageCacheBytes, limits, audit, webcodecs, serial, connect, fallback, preload }));
   } else {
     // The images' first requests go out with the kernel's worker, which would make them once it had started (docs/images.md).
     firsts = images.map(({ image, sha256 }) => (typeof image === 'string' || image instanceof URL ? prefetchImageHead(new URL(String(image), location.href).href, sha256) : null));
@@ -511,6 +518,7 @@ async function bootMessage(processUrl: URL, network: BootMessage['network'], opt
     // --- kernel gaps (begin) ---
     memory: options.memory,
     // --- kernel gaps (end) ---
+    imageCacheBytes: options.imageCacheBytes,
     limits: options.limits,
     audit: options.audit,
     webcodecs: options.webcodecs,

@@ -175,7 +175,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - 按需的模块各自的体积与增量在各手册：显示 [display.md](display.md)“数字”、桌面 [desktop.md](desktop.md)“数字”、GPU 与 WebGPU [gui.md](gui.md)、[webgpu.md](webgpu.md)、声音 [audio.md](audio.md)、串口 [serial.md](serial.md)、agent [agent.md](agent.md)“桌面工具”。
 - 演示镜像（`demo/apps` 全部程序，7088a6d 时 75,081,872 字节）里的程序与预装的包不用就不取；启动只取头和索引，刷新后 Chromium 只发一个 304，
   Firefox（实测）与 WebKit（读源码）每次重下那 256 KiB：给了摘要时免掉，没给的仍重下（11-27 的取舍；[architecture.md](architecture.md)“根文件系统镜像”，[snapshots.md](snapshots.md)“格式与完整性”）。
-- 盒里的程序第一次用到一个 `.wasm` 就整个取下、编译：Python 约 6.7 MB、Node 运行时约 2.7 MB（下一节的增量），大程序（办公程序、FFmpeg）的体积在各自手册。
+- 盒里的程序第一次用到一个 `.wasm` 就整个取下、编译：Python 下载量约 6.7 MB（镜像压缩块，解压后的 `/usr/bin/python3` 本体约 20.7 MB / 19.77 MiB）、Node 运行时约 2.7 MB（下一节的增量），大程序（办公程序、FFmpeg）的体积在各自手册。
 
 ### 嵌入方启动成本
 

@@ -9,13 +9,14 @@
 import { O_RDONLY, X_OK } from '../shared/abi.ts';
 import { utf8Decode } from '../shared/codec.ts';
 import { E, KError } from '../shared/errno.ts';
-import { WASI_MODULES, WASI_THREADS_MODULE, isWasm, prepareModule, type WasmInfo } from '../wasm/module.ts';
+import { WASI_MODULES, WASI_THREADS_MODULE, isWasm, prepareModule, type PreparedModule, type WasmInfo } from '../wasm/module.ts';
 // --- signal poll (begin) ---
 import { SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../wasm/module.ts';
 // --- signal poll (end) ---
 import { DL_REGISTRY } from './dl.ts';
 import type { Path } from './fs/file.ts';
 import type { Inode } from './fs/inode.ts';
+import { MemFile } from './fs/memfs.ts';
 import type { Vfs } from './fs/vfs.ts';
 import type { ModuleDescriptor } from './platform.ts';
 import type { Cred, FsContext, Task } from './task.ts';
@@ -41,6 +42,7 @@ export interface LoadedExecutable {
 interface CacheEntry {
   mtime: number;
   size: number;
+  modCount: number;
   image: Promise<ExecImage>;
 }
 
@@ -75,8 +77,20 @@ export class Loader {
     if (!inode.isRegular) throw new KError(E.ACCES);
     this.vfs.mayAccess(inode, cred, X_OK);
 
-    const pending = inode.load();
-    if (pending) await pending;
+    const absolute = nodes.length <= 1 ? '/' : nodes.slice(1).map((n) => '/' + n.name).join('');
+    const hit = (e: CacheEntry | undefined): e is CacheEntry =>
+      e !== undefined && e.mtime === inode.mtime && e.size === inode.size && e.modCount === inode.modCount;
+
+    // A MemFile's metadata is already authoritative in memory: check the compiled-module cache first so
+    // re-executing a program whose memfs copy was dropped after compilation does not reload it from the image.
+    if (inode instanceof MemFile) {
+      const cached = this.cache.get(inode);
+      if (hit(cached)) {
+        const image = await cached.image;
+        return { image: { ...image, path: absolute }, argv };
+      }
+    }
+
     const head = await inode.readAsync(0, 256);
 
     if (head.length >= 2 && head[0] === 0x23 && head[1] === 0x21) {
@@ -84,6 +98,7 @@ export class Loader {
       let end = head.indexOf(10);
       if (end < 0) end = head.length;
       const line = utf8Decode(head.subarray(2, end)).trim();
+      if (inode instanceof MemFile) inode.sb.trimCache();
       if (line.length === 0) throw new KError(E.NOEXEC);
       const space = line.search(/[ \t]/);
       const interp = space < 0 ? line : line.slice(0, space);
@@ -95,33 +110,55 @@ export class Loader {
     }
 
     const script = isScript(head);
-    if (script && !this.scripts) throw new KError(E.ACCES, 'JavaScript executables are not enabled');
-    if (!isWasm(head) && !script) throw new KError(E.NOEXEC);
+    if (script && !this.scripts) {
+      if (inode instanceof MemFile) inode.sb.trimCache();
+      throw new KError(E.ACCES, 'JavaScript executables are not enabled');
+    }
+    if (!isWasm(head) && !script) {
+      if (inode instanceof MemFile) inode.sb.trimCache();
+      throw new KError(E.NOEXEC);
+    }
 
-    const absolute = nodes.length <= 1 ? '/' : nodes.slice(1).map((n) => '/' + n.name).join('');
     let entry = this.cache.get(inode);
-    if (!entry || entry.mtime !== inode.mtime || entry.size !== inode.size) {
+    if (!hit(entry)) {
       // Files on external storage may answer later; the others at once, so nothing comes between here and the cache.
+      // compileImage() calls prepareModule() and scriptImage() calls utf8Decode() synchronously before any await,
+      // neither mutating nor retaining `bytes`, so no defensive `.slice()` copy is needed.
       const read = inode.readAsync(0, inode.size);
-      const bytes = (read instanceof Promise ? await read : read).slice();
-      entry = { mtime: inode.mtime, size: inode.size, image: script ? scriptImage(bytes) : compileImage(bytes) };
-      this.cache.set(inode, entry);
-      entry.image.catch(() => {
-        if (this.cache.get(inode) === entry) this.cache.delete(inode);
-      });
+      const bytes = read instanceof Promise ? await read : read;
+      // Another concurrent load may have compiled and cached the same inode while read awaited.
+      entry = this.cache.get(inode);
+      if (!hit(entry)) {
+        const imagePromise = script ? scriptImage(bytes) : compileImage(bytes);
+        // Once prepared/decoded, the executable's memfs bytes are no longer needed to run it: release them unless
+        // image caching is unbounded (imageCacheBytes: Infinity).
+        if (inode instanceof MemFile && inode.sb.cacheLimit !== Infinity) inode.drop();
+        entry = { mtime: inode.mtime, size: inode.size, modCount: inode.modCount, image: imagePromise };
+        this.cache.set(inode, entry);
+        entry.image.catch(() => {
+          if (this.cache.get(inode) === entry) this.cache.delete(inode);
+        });
+      } else if (inode instanceof MemFile && inode.sb.cacheLimit !== Infinity) {
+        inode.drop();
+      }
     }
     const image = await entry.image;
     return { image: { ...image, path: absolute }, argv };
   }
 }
 
-async function compileImage(bytes: Uint8Array): Promise<ExecImage> {
-  let prepared;
+function compileImage(bytes: Uint8Array): Promise<ExecImage> {
+  let prepared: PreparedModule;
   try {
     prepared = prepareModule(bytes);
   } catch (err) {
-    throw new KError(E.NOEXEC, String((err as Error).message ?? err));
+    return Promise.reject(new KError(E.NOEXEC, String((err as Error).message ?? err)));
   }
+  // Keep `bytes` out of the async frame so dropping the MemFile frees it before WebAssembly.compile finishes.
+  return compilePrepared(prepared);
+}
+
+async function compilePrepared(prepared: PreparedModule): Promise<ExecImage> {
   const info = prepared.info;
   const modules = new Set(info.imports.map((imp) => imp.module));
   // Anything from wali makes a WALI program, whatever else it imports.
@@ -214,7 +251,7 @@ const NO_MODULE: ModuleDescriptor = {
   funcImports: [],
 };
 
-async function scriptImage(bytes: Uint8Array): Promise<ExecImage> {
+function scriptImage(bytes: Uint8Array): Promise<ExecImage> {
   const info: WasmInfo = {
     types: [],
     imports: [],
@@ -226,7 +263,7 @@ async function scriptImage(bytes: Uint8Array): Promise<ExecImage> {
     hasActiveData: false,
     exceptions: false,
   };
-  return { path: '', descriptor: NO_MODULE, info, initialPages: 0, maxPages: 0, script: utf8Decode(bytes) };
+  return Promise.resolve({ path: '', descriptor: NO_MODULE, info, initialPages: 0, maxPages: 0, script: utf8Decode(bytes) });
 }
 // --- nodejs (end) ---
 

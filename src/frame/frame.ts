@@ -189,6 +189,7 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
     workerReuse: boot.workerReuse,
     fileLeases: boot.fileLeases,
     memory: boot.memory,
+    imageCacheBytes: boot.imageCacheBytes,
     limits: boot.limits,
     audit: boot.audit,
     webcodecs: boot.webcodecs,
