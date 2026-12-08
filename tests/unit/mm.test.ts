@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, MREMAP_MAYMOVE, PAGE_SIZE } from '../../src/shared/abi.ts';
+import { MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, MREMAP_MAYMOVE, PAGE_SIZE, PROT_READ, PROT_WRITE } from '../../src/shared/abi.ts';
 import { Mm } from '../../src/kernel/mm.ts';
 
 const FLAGS = MAP_PRIVATE | MAP_ANONYMOUS;
+const RW = PROT_READ | PROT_WRITE;
 
 function makeMm(maxPages = 64): { mm: Mm; memory: WebAssembly.Memory } {
   const memory = new WebAssembly.Memory({ initial: 2, maximum: maxPages, shared: true });
@@ -39,7 +40,7 @@ describe('address space manager', () => {
     mm.mmap(0, PAGE_SIZE, 0, FLAGS, null, 0); // keeps `a` from being the tail
     mm.bytes.fill(0xaa, a, a + 4 * PAGE_SIZE);
     mm.munmap(a, 4 * PAGE_SIZE);
-    const b = mm.mmap(0, 2 * PAGE_SIZE, 0, FLAGS, null, 0);
+    const b = mm.mmap(0, 2 * PAGE_SIZE, RW, FLAGS, null, 0);
     assert.equal(b, a, 'first fit reuses the hole');
     assert.ok(mm.bytes.subarray(b, b + 2 * PAGE_SIZE).every((x) => x === 0));
     // The rest of the hole is still free and adjacent frees coalesce.
@@ -52,7 +53,7 @@ describe('address space manager', () => {
     const a = mm.mmap(0, 2 * PAGE_SIZE, 0, FLAGS, null, 0);
     mm.bytes.fill(0x55, a, a + 2 * PAGE_SIZE);
     mm.munmap(a, 2 * PAGE_SIZE);
-    const b = mm.mmap(0, 2 * PAGE_SIZE, 0, FLAGS, null, 0);
+    const b = mm.mmap(0, 2 * PAGE_SIZE, RW, FLAGS, null, 0);
     assert.equal(b, a);
     assert.ok(mm.bytes.subarray(b, b + 2 * PAGE_SIZE).every((x) => x === 0));
   });
@@ -71,20 +72,96 @@ describe('address space manager', () => {
     assert.ok(pin > a);
   });
 
+  it('mremap: an address not at a page is EINVAL, one not mapped EFAULT; shrinking unmaps the rest of the old length, as Linux', () => {
+    const { mm } = makeMm();
+    const a = mm.mmap(0, PAGE_SIZE, 0, FLAGS, null, 0);
+    const b = mm.mmap(0, PAGE_SIZE, 0, FLAGS, null, 0);
+    assert.throws(() => mm.mremap(a + 1, PAGE_SIZE, PAGE_SIZE, 0), /EINVAL/);
+    assert.throws(() => mm.mremap(mm.base - PAGE_SIZE, PAGE_SIZE, 2 * PAGE_SIZE, MREMAP_MAYMOVE), /EFAULT/);
+    mm.munmap(a, PAGE_SIZE);
+    assert.throws(() => mm.mremap(a, PAGE_SIZE, PAGE_SIZE, 0), /EFAULT/, 'unmapped');
+    assert.throws(() => mm.mremap(b + PAGE_SIZE, PAGE_SIZE, 2 * PAGE_SIZE, MREMAP_MAYMOVE), /EFAULT/, 'past the end');
+    assert.equal(mm.mmap(0, PAGE_SIZE, 0, FLAGS, null, 0), a);
+    const d = mm.mmap(0, PAGE_SIZE, 0, FLAGS, null, 0);
+    // Growing takes all of the old length as mapped: a, then b gone, are not.
+    mm.munmap(b, PAGE_SIZE);
+    assert.throws(() => mm.mremap(a, 2 * PAGE_SIZE, 3 * PAGE_SIZE, MREMAP_MAYMOVE), /EFAULT/);
+    assert.equal(mm.mmap(0, PAGE_SIZE, 0, FLAGS, null, 0), b);
+    assert.equal(d, b + PAGE_SIZE);
+    assert.equal(mm.mremap(b, 0x80000000, PAGE_SIZE, 0), b);
+    assert.equal(mm.mmap(0, PAGE_SIZE, 0, FLAGS, null, 0), d, 'what followed b went, as munmap would have it');
+  });
+
   it('honours MAP_FIXED inside the managed area', () => {
     const { mm } = makeMm();
     const a = mm.mmap(0, 4 * PAGE_SIZE, 0, FLAGS, null, 0);
     mm.bytes.fill(1, a, a + 4 * PAGE_SIZE);
-    assert.equal(mm.mmap(a + PAGE_SIZE, PAGE_SIZE, 0, FLAGS | MAP_FIXED, null, 0), a + PAGE_SIZE);
+    assert.equal(mm.mmap(a + PAGE_SIZE, PAGE_SIZE, RW, FLAGS | MAP_FIXED, null, 0), a + PAGE_SIZE);
     assert.equal(mm.bytes[a], 1);
     assert.equal(mm.bytes[a + PAGE_SIZE], 0, 'a fixed mapping replaces what was there');
     assert.throws(() => mm.mmap(4096, PAGE_SIZE, 0, FLAGS | MAP_FIXED, null, 0), /ENOMEM/);
+  });
+
+  it('clears a mapping without access only when it is given access: mprotect, a mapping over it, mremap', () => {
+    const { mm, memory } = makeMm();
+    const a = mm.mmap(0, 8 * PAGE_SIZE, RW, FLAGS, null, 0);
+    mm.mmap(0, PAGE_SIZE, RW, FLAGS, null, 0); // keeps `a` from being the tail
+    mm.bytes.fill(0xaa, a, a + 8 * PAGE_SIZE);
+    mm.munmap(a, 8 * PAGE_SIZE);
+    // A reservation (PROT_NONE) over what was used: nothing can read it, and it is left as it was.
+    assert.equal(mm.mmap(0, 8 * PAGE_SIZE, 0, FLAGS, null, 0), a);
+    assert.equal(mm.bytes[a], 0xaa);
+    // Access given to part of it clears that part, and only that.
+    mm.mprotect(a + PAGE_SIZE, 100, RW);
+    assert.ok(mm.bytes.subarray(a + PAGE_SIZE, a + 2 * PAGE_SIZE).every((x) => x === 0));
+    assert.equal(mm.bytes[a], 0xaa);
+    assert.equal(mm.bytes[a + 2 * PAGE_SIZE], 0xaa);
+    // Cleared once: what is written after it stays.
+    mm.bytes[a + PAGE_SIZE] = 9;
+    mm.mprotect(a, 2 * PAGE_SIZE, PROT_READ);
+    assert.ok(mm.bytes.subarray(a, a + PAGE_SIZE).every((x) => x === 0));
+    assert.equal(mm.bytes[a + PAGE_SIZE], 9);
+    // Taking access away does nothing.
+    mm.mprotect(a + 2 * PAGE_SIZE, PAGE_SIZE, 0);
+    assert.equal(mm.bytes[a + 2 * PAGE_SIZE], 0xaa);
+    // A mapping put over it with access is cleared as any new mapping.
+    mm.mmap(a + 2 * PAGE_SIZE, PAGE_SIZE, RW, FLAGS | MAP_FIXED, null, 0);
+    assert.ok(mm.bytes.subarray(a + 2 * PAGE_SIZE, a + 3 * PAGE_SIZE).every((x) => x === 0));
+    // A forked child has what is uncleared in its copy as well.
+    const child = new WebAssembly.Memory({ initial: memory.buffer.byteLength / 65536, maximum: 64, shared: true });
+    new Uint8Array(child.buffer).set(mm.bytes);
+    const forked = mm.clone(child, 64 * 65536);
+    forked.mprotect(a + 3 * PAGE_SIZE, PAGE_SIZE, RW);
+    assert.ok(forked.bytes.subarray(a + 3 * PAGE_SIZE, a + 4 * PAGE_SIZE).every((x) => x === 0));
+    assert.equal(mm.bytes[a + 3 * PAGE_SIZE], 0xaa, 'the parent\'s is its own');
+    // Moved or grown, the mapping has its contents: what was uncleared is cleared before it moves.
+    const moved = mm.mremap(a + 3 * PAGE_SIZE, 5 * PAGE_SIZE, 40 * PAGE_SIZE, MREMAP_MAYMOVE);
+    assert.ok(mm.bytes.subarray(moved, moved + 40 * PAGE_SIZE).every((x) => x === 0));
+    // Unmapped, it is forgotten: a mapping with access there later is cleared as any.
+    const c = mm.mmap(0, 4 * PAGE_SIZE, 0, FLAGS, null, 0);
+    mm.munmap(c, 4 * PAGE_SIZE);
+    assert.equal(mm.mmap(0, 4 * PAGE_SIZE, RW, FLAGS, null, 0), c);
+    assert.ok(mm.bytes.subarray(c, c + 4 * PAGE_SIZE).every((x) => x === 0));
+    assert.throws(() => mm.mprotect(a + 1, PAGE_SIZE, RW), /EINVAL/);
   });
 
   it('fails with ENOMEM at the memory limit', () => {
     const { mm } = makeMm(4);
     mm.mmap(0, 65536, 0, FLAGS, null, 0);
     assert.throws(() => mm.mmap(0, 4 * 65536, 0, FLAGS, null, 0), /ENOMEM/);
+  });
+
+  it('fails with ENOMEM for 2 GiB or more, which a malloc() of that much asks for, and maps nothing', () => {
+    const { mm } = makeMm();
+    const a = mm.mmap(0, PAGE_SIZE, RW, FLAGS, null, 0);
+    mm.munmap(mm.mmap(0, 2 * PAGE_SIZE, RW, FLAGS, null, 0), 2 * PAGE_SIZE);
+    const mapped = mm.mappedBytes;
+    // Lengths are unsigned: 2^31 and more were negative once rounded up to pages, and fitted in any free range.
+    for (const len of [2 ** 31, 2 ** 31 + 21, 2 ** 32 - 1]) {
+      assert.throws(() => mm.mmap(0, len, RW, FLAGS, null, 0), /ENOMEM/, `mmap ${len}`);
+      assert.throws(() => mm.mremap(a, PAGE_SIZE, len, MREMAP_MAYMOVE), /ENOMEM/, `mremap ${len}`);
+    }
+    assert.equal(mm.mappedBytes, mapped);
   });
 
   it('copies its bookkeeping for a forked child', () => {

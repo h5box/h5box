@@ -14,9 +14,8 @@
 - 进程间不共享内存：描述符 `net/scm.ts`、命名信号量 `sys/psem.ts`、文件锁 `fs/locks.ts`；`MAP_SHARED` 是副本，冲突得 `ENODEV`。
 - agent 接口：`box.exec`（超时、AbortSignal 结束整棵进程树，输出截头尾）、`writeStdin`、`kill`、`terminate`；`src/agent/`
   （`h5box/agent`、`h5box/agent/mcp`）：shell 会话、后台进程、文件工具、三种适配、远程通道与 MCP，见 `src/agent/AGENTS.md`。
-- 出站网络（`NetBackend`，`net/backend.ts`）：Wisp 网关 `gateway/`（`network: { wisp, dns }`，UDP 按端口放行）；
-  Node 用 `--net direct`；免网关 fetch 网络（`network: { fetch }`，`net/fetch*.ts`：tlsproxy 终结 TLS，`inject`、
-  按主机的 `handler`、`allow` 白名单、`route.ts` 分流）；不许跨域的站点（git）经 `tools/cors-proxy.mjs`（用户自己部署）。
+- 出站网络（`NetBackend`，`net/backend.ts`）：Wisp 网关 `gateway/`；Node `--net direct`；
+  免网关 fetch 网络（`net/fetch*.ts`：tlsproxy、inject、handler、allow）；跨域 git 经 `tools/cors-proxy.mjs`。
 - Portal（`src/portal/`）：SW 把 `/__portal__/<box>/<端口>/` 转进 box，前端路由不用配 base（`routing.ts`）；
   `enablePortals({ csp })` 追加 CSP（非边界）；`stopPortal` 停服务；`capturePortal` 截图（页面自绘）；`share` 走 `relay/`
 - 媒体：`/dev/webcodecs`（`kernel/webcodecs*.ts`，ffmpeg 经它）；声音 `/dev/dsp`（`kernel/dsp.ts`，只播放）。
@@ -34,6 +33,8 @@
 - 精简 box（`docs/lite.md`、`src/lite/`）：没有共享内存时 `boot({ fallback: 'lite' })` 给 `LiteBox`（看 `mode`）：
   just-bash 加内存文件，在专用 Worker 里（跨源时从 blob: 起）；能挂页面给的目录（`lite/dirfs.ts`）、认 `#!`；要内核的接口报 `EOPNOTSUPP`。
 - Node.js（`src/nodejs/`）：`npm run build:node` 生成 `node.jsexe` 等 3 个文件；默认关（`jsExecutables`）。
+- AArch64 程序（`src/arm64/`，`docs/arm64-jit.md`）：`boot({ arm64 })` 默认关，开了默认翻译、`{ jit: false }` 只解释；
+  Rust 核心（`core.wasm` 入库，改源码跑 `tools/arm64/build-core.mjs`）；测 `arm64-*.test.ts` 与集成 `arm64`。
 - 镜像（`fs/image.ts`，`.h5img` 版本 3：每块带 SHA-256）：`boot({ rootfs, rootfsSha256 })` 按嵌入方给的摘要
   核对读到的每个字节；`tools/mkrootfs.mjs` 打（`--programs`、`--wheels` 按清单带依赖，`--extra` 放文件，`docs/images.md`）。
 - 用户态：默认 BusyBox（`/bin/sh` 是 ash，自带 `/bin/toolbox <applet>`）；GNU 工具、rg、fd 等按需下载（登记表
@@ -41,22 +42,17 @@
 - 工具链：C/C++ `tools/toolchain/`、Rust 在其 `rust/`，工作站 Docker 镜像 `sc3`（Rust 的 `-rust:sc3`；LLVM 23、
   dlopen 255 个库、共享库与 C++ 异常、`posix_spawn` 不 fork；升级后重跑 `check-dl.py`），集成一道用 `w10`。测试程序无 libc。
 - 常用命令（`npm run`）：`build`、`serve`、`build:programs`、`build:rootfs`、`pack:dist`、`test:compat`。
-- 核心验证命令：`npm run regress`（按相对 `origin/main` 的改动挑；`-- --plan` 看计划、`-- full` 整套、`-- --lane <道>` 单跑）；
-  有 Docker 的机器上 `npm run regress:docker`（各道一个容器同时跑；工作站入口见记忆的环境一条）；手册 `docs/testing.md`。
-  单个文件换 `test:unit`、`test:integration` 的通配或 `test:e2e` 的 `STEPS=`、`STEP_FILES=`；程序包解进 `demo/apps/`。
-- 测试：共用用例 `tests/integration/*-cases.ts`（Node 和浏览器都跑），环境 `http-box.ts`；夹具 `tests/fixtures/<名>/`
-  （lockfile 入库，`tools/nodejs/fetch-fixtures.mjs` 取，缺了就跳过）；对真实互联网的手工检查 `tests/e2e/demo-smoke.mjs`。
-- 运行环境：页面（或 frame）要跨源隔离且是安全上下文（https 或 localhost）；否则 boot() 以 `EOPNOTSUPP` 拒绝或回退到精简 box。
-  测的 WebKit 是 Linux 构建（矩阵见 architecture.md“浏览器差异”）；真 Safari 与移动版没测。
-- 排查卡住：`boot({ trace: true })` 打印每个系统调用；`box.processes()` 的 `threads`（`request` 是内核没接手，`response`
-  是线程没取走）；`dmesg` 的 `waitAsync:` 行；`KernelOptions.stats` 记调用与耗时；池子 `KernelService.workerPool()`。
+- 核心验证命令：`npm run regress`（相对 `origin/main`；`--plan`/`full`/`--lane`）；Docker 用 `regress:docker`
+  （`docs/testing.md`）；单文件换 `test:unit`/`test:integration` 或 `STEPS=`/`STEP_FILES=`；包解 `demo/apps/`。
+- 测试：共用 `integration/*-cases.ts`，环境 `http-box.ts`；夹具 `fetch-fixtures.mjs`；手检 `demo-smoke.mjs`。
+- 运行环境：页面/frame 需跨源隔离且安全上下文（否则 `EOPNOTSUPP` 或退精简）；WebKit 为 Linux 构建，真 Safari 未测。
+- 排查卡住：`boot({ trace: true })`、`processes().threads`、`dmesg` `waitAsync:`、`stats`、`workerPool()`。
 
 ## 项目目录树
 ```text
 h5box/
 ├── src/
-│   ├── api/          公共 API（H5Box、exec、Terminal、Process）、内核链路 link、fetch 注入、git 覆盖层、frame、
-│   │                 hostcmd（宿主命令的页面一侧）、isolation（共享内存自查）、audit（box.audit）
+│   ├── api/          公共 API（H5Box/exec/Terminal/Process）、link、fetch 注入、git 覆盖、frame、hostcmd、audit
 │   ├── agent/        给外部 agent 的工具（子项目，有 AGENTS.md）：会话、文件工具、适配、MCP、remote/（远程通道）
 │   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、IPC、上限与计量、快照、审计
 │   │                 禁：import Node 模块；浏览器专有的 API 出 *.web.ts
@@ -71,6 +67,8 @@ h5box/
 │   ├── shared/       内核与进程共用：errno、ABI、编解码、SAB 通道、kcall 编号、目录句柄访问与重叠分组、统计、hosts、netif（接口表）；
 │   │                 wisp、tls-hello（ClientHello）、wsframe（WebSocket 帧）。禁：别处另写这三样的编解码
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
+│   ├── arm64/        AArch64→Wasm 翻译（runtime、engine、cache、elf、syscalls、core/→core.wasm）
+│   │                 禁：kernel 只导 elf/cache；arm64.js 经 Arm64Deps 注入；核心禁可变静态量
 │   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、截图、公网分享
 │   ├── frame/        frame 页面（专用源上）：启动内核、加 CSP、注册并回答 Portal 的 SW
 │   ├── display/      显示：合成、仲裁、登记、画师；screen、shell、desktop、webwin、tasks、notepad、files/。内核只经 host.ts
@@ -88,14 +86,12 @@ h5box/
 │   ├── e2e/          Playwright 驱动演示页（三种浏览器）；steps/ 每组一个文件
 │   ├── compat/       agent 常用命令清单、与真实 Linux 的比对与基线、系统调用画像；fixtures/ 是夹具的来源
 │   └── programs/     C 测试程序及产物 bin/（进镜像；子目录 dl/、py/、cxx/ 的夹具不进）；native/ 在真实 Linux 上编
-├── tools/            prepare-wasm、build-programs、mkimage、mkrootfs、wheels、userland.mjs（按需程序登记表）、
-│                     cors-proxy.mjs（跨域代理）、empty-package/（空包）、release/（出发版附件）。禁：被 src/ 导入
+├── tools/            prepare-wasm/mkimage/mkrootfs/wheels/userland/cors-proxy/release。禁：被 src/ 导入
 │   ├── toolchain/    C/C++ 工具链：wali-cc、构建脚本、补丁、node-native/、ffmpeg/、wheels/（包配方）、wayland/（显示的客户）
 │   │   └── rust/     Rust 工具链、std 与 rustix 补丁、rg、fd、ArtCraft、wgpu、eframe、h5box-wgpu（接 libwebgpu）
 │   └── nodejs/       Node.js 运行时的构建（含打包 npm）、夹具获取、Node 自带测试的运行器
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（静态服务器：COOP/COEP，frame 页面另发 DIP）
-├── demo/             演示站：首页 index.html 是桌面（desktop.ts，只用公开接口）；dev.html 是开发者视图（xterm、进程、
-│                     Files、Portal、活动面板），浏览器步骤都开它；apps/ 放第三方产物，禁入库
+├── demo/             演示站：index.html 桌面（desktop.ts），dev.html 开发者视图（步骤开它）；apps/ 放第三方产物，禁入库
 ├── gateway/          Wisp 网关（子项目，有 AGENTS.md）：出站网络的服务器端。禁：wisp-js（LGPL）出这里
 ├── relay/            公网 Portal 中继（子项目，有 AGENTS.md）
 ├── LICENSES/         MIT.txt：链接进第三方程序的自有源文件可另按 MIT（`Apache-2.0 OR MIT`；wali_rt.c 是 MIT）
@@ -176,8 +172,7 @@ flowchart TB
 - `docs/security/`：三份安全审查（网关与中继；盒里页面到内核的边界；内核，附复现脚本 `kernel-repro/`），文首是结论与各条现状。
 - `docs/tasks/`：交出去做的任务书（自包含：目标、先读、要做、不做、验收、交付），共用的规矩在 `README.md`；做完并进手册后删。
 - `docs/display.md`：显示：`box.display` 的用法、窗口与屏幕（含贴边）、外壳、剪贴板、键盘、输入法、指针锁与全屏、拖入、常亮、agent 与用户的仲裁、协议。
-- `docs/desktop.md`：桌面：程序的登记、图标与启动，桌面模式，网页窗口及安全，文件窗口，回收站与撤销，任务管理器，记事本，
-  此电脑与属性，选择框，图标的位置，贴边与显示桌面，键盘归谁，分步与待定项。
+- `docs/desktop.md`：桌面：程序登记/图标/启动、桌面模式、网页/文件窗口、回收站/撤销、任务管理器、记事本、此电脑、选择框、贴边与键盘。
 - `docs/browser.md`：盒里的浏览器：页面宿主、冒充 Chromium（CDP 子集）、浏览器应用、pywebview 后端、DIP 隔离。
 - `docs/browser-capabilities.md`：浏览器轻量能力的核实、实测与取舍；已做：指针锁全屏、frame 的 `allow`、存储、声音、输入法、拖入、常亮、串口
 - `docs/audio.md`：声音（只播放）：`box.audio` 的用法、`/dev/dsp` 与 ioctl 表、采样率与缓冲、手势、frame、数字、要人测、以后。
@@ -188,15 +183,15 @@ flowchart TB
 - `docs/third-party-programs.md`：release 附带程序包（两个附件）的组件、许可与构建提交，出附件用 `tools/release/`；发版时更新。
 - `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
 - `docs/wasi.md`：内核直接运行 WASI preview1 程序：用法、描述符与路径、与 WALI 的差别、线程、wasi-testsuite、数字。
+- `docs/arm64-jit.md`、`arm64-jit-survey.md`：AArch64→Wasm 翻译的设计、用法、数字、测法、接手与同类项目对照。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断、只读文件的租约。
 - `docs/compat/`：各条兼容道的记录（过了多少、修了什么、已知差异）：node-*、npm-*、python-*。
 - `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–7 步已做：wheel、C++ 异常、Rust 扩展、255 个库）。
 - `docs/go-wasm.md`、`go-threads.md`：Go 编到 Wasm 的实测（脚本 `prototypes/go-wasm/`）；真多线程要改哪些地方（两条路线、工作量）
-- `docs/craft-gpu.md`：PhotoCraft、CADCraft、SolidCraft 的显卡摸底：各功能要什么、WebGL 2 少什么、数字（原型 `prototypes/craft-gpu/`）
+- `docs/craft-gpu.md`：PhotoCraft/CADCraft/SolidCraft 显卡摸底：WebGL 2 缺口与数字（`prototypes/craft-gpu/`）
 - `docs/llama.md`：llama.cpp（CPU、WebGPU）进盒子的摸底：补丁、体积、正确性、速度与上限、真显卡的数（原型 `prototypes/llama/`）
-- `docs/jspi-threads.md`：把所有线程放进内核线程（每线程一条 JSPI 栈）的调研与原型：做得成、不能取代现有模型；12-07 用户提出取代精简 box，等想好。
-- `docs/portal-chooser.md`：会话总线与 FileChooser portal 的调研；②a、②b、③（办公程序，11-30）已做，现状以
-  display.md“会话总线与 portal”、desktop.md“选择框”、toolchain-rust.md“选择框经 portal”为准。
+- `docs/jspi-threads.md`：同线程内核（每线程 JSPI 栈）调研与原型：不能取代现有模型；12-07 拟取代精简 box，待定。
+- `docs/portal-chooser.md`：会话总线与 FileChooser 调研；已做，现状见 display.md、desktop.md、toolchain-rust.md。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。
 - 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`、`tools/toolchain/rust/`。
@@ -205,8 +200,7 @@ flowchart TB
 - `docs/demo.png`：演示页截图（README 引用）。`LICENSE`、`NOTICE`：Apache-2.0 与第三方材料的说明。
 
 ## 项目约束
-- 源码以 `.ts` 扩展名互相导入，由 Node 类型擦除直接运行；产物默认 minify，盒内可见的名字不得取自类名或函数名。
-  错误类在各包里各有一份：判断用 `isH5BoxError`、`isToolError`，不用 instanceof。
+- 源码以 `.ts` 导入（Node 类型擦除直跑）；产物默认 minify，盒内名禁取类名/函数名；错误用 `isH5BoxError`/`isToolError` 判。
 - 内核的宿主差异经 `platform.ts` 注入；包装或转发对象时用展开保留未知成员；嵌入方的 Blob 一律经 `shared/handoff.ts` 进内核。
 - 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试；并行开发时号段先分好再用（已用 124–126、
   140–142、150–178、180–184、190–200、215、230–231、240–241）；通道头第 15 字 `CH_CANCEL`，末尾 64 个字是租约字。
@@ -247,13 +241,12 @@ flowchart TB
   是唯一的信任根、不存 box 的源上；启动时读这个源上存储的东西列在 architecture.md 的表里。
 - 资源上限的检查只放在增长入口（`Mm.limit`、`limits.startTask`、`MemFs.charge`/`chargeNode`），计量只读通道状态字、不进系统调用路径。
 - 盒里程序能撑大内核内存或 CPU 的路径（连接、请求、缓冲、开框）都要有全局上限；新的内核侧大模块按需载入（如 `display.bus.js`）。
-- 审计只挂 null 判断的字段（`k.audit` 等），不加 kcall、不进分发；内核事件只经 `Audit` 与 `mark()`。
-  exec、exit 只在内核的 `setImage`、`exitHooks` 记，宿主命令靠桩关描述符中止：都与 Worker 是否复用无关，别挪进 Worker。
-- Worker 复用（`kernel/workerpool.ts`）：跑过 JS 可执行文件、映像或装过的库带异常标签（段或导入）、在用户代码里被杀的不复用；`release()`
-  只在池子决定留下之后调（Node 运行时的通道不认 `ST_RELEASED`）；按状态字采样的把 RELEASED 当作不在跑；await 之后用进程内存前核对 `task.exited`、
-  `proc.mm` 没换（或 `Mm.hold`）。穿过用户帧的抛出只经 `shared/unwind.ts` 的 `unwind()`、接处先 `unwound()`。
-- 内存池：fork 的子进程内存不清零，先复制父映像（`Mm.dirtyBytes`）再实例化（带主动数据段的先清 `Pooled.dirty`）；线程预留与按写过的
-  部分清零、复制只在 `Platform.threadReserveBytes > 0`（WebKit）时生效，别的平台的行为与复制量不得变。
+- 审计只挂 null 判断字段（`k.audit`），不加 kcall；事件经 `Audit`/`mark()`；exec/exit 与宿主命令中止别挪 Worker。
+- Worker 复用（`workerpool.ts`）：JS 可执行、带异常标签、用户代码里被杀的不复用；`release()` 仅留用后调；采样把 RELEASED 当未跑；
+  await 后用进程内存先核 `task.exited`/`proc.mm`（或 `Mm.hold`）；穿用户帧抛只经 `unwind()`、接处先 `unwound()`。
+- 内存池：fork 不清零，先拷父映像（`Mm.dirtyBytes`）再实例化（主动段先清 `Pooled.dirty`）；预留与按脏清/拷仅 WebKit 生效。
+- AArch64 翻译：改翻译器须过随机程序对拍；语义只写核心（`arm64.js` 禁写），新增登记 `called()`/`effects()` 与测试表；
+  有序访存（`LDAR`/`STLR`、屏障、原子）禁改普通访存或挪并；生成代码只看 `region.rs` 副本（源与模块须一致）。
 
 ## 项目记忆
 - 11-17 用户决定：06:20 演示镜像的 git 不改成默认单线程，`/dev/webcodecs` 默认开；18:00 agent 跑在 box 外、box 当执行沙箱，手机端以后再测。

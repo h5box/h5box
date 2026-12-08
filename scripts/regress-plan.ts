@@ -63,6 +63,8 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   // The serial ports' driver, which the kernel's worker loads when a box's serial ports are first asked for.
   serial: { bundles: ['serial.js', 'serial.page.js'], source: /\.serial\.\w|\bserial\.js\b|\/dev\/ttyUSB/ },
   browser: { bundles: ['browser.host.js', 'desktop.browser.js', 'portal.agent.js'], source: /\b(?:browser\.host|desktop\.browser|portal\.agent)\.js\b|\bopenBrowser\b|playwright|display-browser|appwin|pywebview|webview-nodejs/i },
+  // The runtime of AArch64 Linux programs, which a process worker loads when it first runs one (docs/arm64-jit.md).
+  arm64: { bundles: ['arm64.js'], source: /\barm64\b/ },
   // The site's front page, the desktop (demo/index.html, demo/desktop.ts): the steps that open it name its script.
   'desktop-page': { bundles: ['computer.js'], source: /\bcomputer\.js\b/ },
 };
@@ -140,6 +142,7 @@ export const RULES: Rule[] = [
     why: 'the step runner, the page server and the build every step runs on',
     select: [{ steps: 'all' }],
   },
+  { id: 'arm64-core-build', match: /^src\/arm64\/core\.wasm$/, why: 'scripts/build.mjs copies it next to arm64.js (the Node lanes read it where it is)', select: [{ uses: 'arm64' }] },
   { id: 'frame-page', match: /^src\/frame\/frame\.html$/, why: 'scripts/build.mjs copies it next to frame.js', select: [{ uses: 'frame' }] },
   {
     id: 'node-runtime',
@@ -151,6 +154,13 @@ export const RULES: Rule[] = [
     id: 'toolchain',
     match: /^tools\/(toolchain\/|build-programs\.mjs$|prepare-wasm\.mjs$|fetch-wali-apps\.mjs$|nodejs\/(build|run-node-tests)\.mjs$)/,
     why: 'builds programs: what it builds is in the repository (tests/programs/bin, userland/bin) or outside it (demo/apps), and changes there select',
+    select: [],
+    follow: false,
+  },
+  {
+    id: 'arm64-core',
+    match: /^(src\/arm64\/core\/|tools\/arm64\/)/,
+    why: "the source of the AArch64 translator's core (Rust) and its build: what they build is src/arm64/core.wasm, in the repository, and a change there selects",
     select: [],
     follow: false,
   },

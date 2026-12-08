@@ -220,6 +220,12 @@ function boot(msg: BootMessage): void {
     platform.loadBus = lazy('display.bus.js', 'h5boxBus');
     // PNG encoder for Display.capture() / screenshot(), loaded on first capture.
     platform.loadPng = lazy('display.png.js', 'h5boxPng');
+    // The AArch64 translator's core (docs/arm64-jit.md), next to the worker scripts, when the first such program is loaded.
+    platform.loadArm64Core = async () => {
+      const response = await fetch(new URL('arm64.core.wasm', msg.processWorkerUrl).href);
+      if (!response.ok) throw new Error(`arm64.core.wasm: HTTP ${response.status}`);
+      return response.arrayBuffer();
+    };
     // The serial ports' driver (docs/serial.md), when the box's are first asked for; navigator.serial is read only then.
     platform.loadSerial = lazy('serial.js', 'h5boxSerial');
     platform.serial = () => (navigator as unknown as { serial?: SerialHost }).serial;
@@ -239,6 +245,8 @@ function boot(msg: BootMessage): void {
       network: network(msg.network, pageFetch),
       dns: msg.network?.dns,
       jsExecutables: msg.jsExecutables,
+      // The runtime is a script next to the process worker's, which a worker started from a blob: could not find by itself.
+      arm64: msg.arm64 ? { ...(typeof msg.arm64 === 'object' ? msg.arm64 : {}), runtime: new URL('arm64.js', msg.processWorkerUrl).href } : undefined,
       workerReuse: msg.workerReuse,
       fileLeases: msg.fileLeases,
       // --- kernel gaps (begin) ---

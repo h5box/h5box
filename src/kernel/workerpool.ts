@@ -98,6 +98,7 @@ export class WorkerPool {
   /** The memories processes are using now. */
   private readonly inUse: () => Iterable<WebAssembly.Memory | null>;
   private readonly log: (level: 'info' | 'warn', message: string) => void;
+  private readonly late: ((msg: unknown) => void) | undefined;
   /** Idle workers, oldest first. */
   private readonly idle: Slot[] = [];
   /** Every worker that is not ended. */
@@ -113,13 +114,17 @@ export class WorkerPool {
   private refilling = false;
   private readonly counts = { made: 0, reused: 0, ended: 0 };
 
-  /** `floor`: fresh workers kept at least (KernelOptions.workerPool). */
+  /**
+   * `floor`: fresh workers kept at least (KernelOptions.workerPool). `late`: what an idle worker says besides that it
+   * is ready, which its thread posted before it ended and the kernel had stopped listening for it.
+   */
   constructor(opts: {
     create: () => WorkerLike;
     floor: number;
     reuse: boolean | WorkerReuse;
     inUse: () => Iterable<WebAssembly.Memory | null>;
     log: (level: 'info' | 'warn', message: string) => void;
+    late?: (msg: unknown) => void;
   }) {
     this.create = opts.create;
     this.floor = Math.max(0, opts.floor);
@@ -128,6 +133,7 @@ export class WorkerPool {
     this.target = this.floor;
     this.inUse = opts.inUse;
     this.log = opts.log;
+    this.late = opts.late;
   }
 
   start(): void {
@@ -309,6 +315,7 @@ export class WorkerPool {
     worker.onmessage = (data) => {
       const msg = data as { type?: string; held?: [number, number][]; received?: number };
       if (msg?.type === 'ready') this.ready(worker, msg.held ?? [], msg.received ?? 0);
+      else this.late?.(msg);
     };
     worker.onerror = (err) => {
       const i = this.idle.findIndex((s) => s.worker === worker);

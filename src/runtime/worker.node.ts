@@ -16,6 +16,7 @@ startProcessWorker(
       port.on('message', (message) => code.take(message) || callback(message));
     },
     compiler: code.compiler,
+    arm64: () => import('../arm64/runtime.ts'),
   },
   availableParallelism(),
 );

@@ -12,6 +12,13 @@ import { ThreadReleased } from '../shared/channel.ts';
 import { unwound } from '../shared/unwind.ts';
 import type { WaitAsync } from '../shared/wait-async.ts';
 import { ProcessRuntime } from './process.ts';
+// --- arm64 (begin) ---
+import { Channel, SyscallClient, alignHostClock, hostNow } from '../shared/channel.ts';
+import { K } from '../shared/kcalls.ts';
+import type { Arm64Deps, Arm64Runtime } from '../arm64/runtime.ts';
+import { Mem } from './mem.ts';
+import { createWaliSyscalls } from './wali/syscalls.ts';
+// --- arm64 (end) ---
 // --- nodejs (begin) ---
 import { runScript, type ScriptCompiler, type ScriptContext } from './script.ts';
 // --- nodejs (end) ---
@@ -21,15 +28,37 @@ export interface WorkerPort {
   onMessage(callback: (message: KernelToWorker | RelayMessage) => void): void;
   /** Makes Atomics.waitAsync for a JavaScript executable, given whether the host's own works: for hosts where it may not. */
   waitAsync?(native: boolean): WaitAsync;
+  // --- arm64 (begin) ---
+  /** Loads the AArch64 runtime (src/arm64/runtime.ts) when a program first needs it; `url`: where a browser's worker finds arm64.js. */
+  arm64(url: string | undefined): Promise<Arm64Module> | Arm64Module;
+  // --- arm64 (end) ---
   // --- nodejs (begin) ---
   /** Compiles a JavaScript executable's own code (ScriptContext.compile). */
   compiler: ScriptCompiler;
   // --- nodejs (end) ---
 }
 
+// --- arm64 (begin) ---
+/** The module of the AArch64 runtime. */
+export interface Arm64Module {
+  Arm64Runtime: new (post: (msg: WorkerToKernel) => void, cpuCount: number, deps: Arm64Deps) => Arm64Runtime;
+}
+
+/** The parts of this worker's own runtime that the AArch64 one uses. */
+const ARM64_DEPS: Arm64Deps = {
+  connect: (msg) => {
+    const sys = new SyscallClient(new Channel(msg.channel!), msg.doorbell!);
+    alignHostClock(hostNow, msg.wallAhead, () => sys.call(K.host_time) as number);
+    return sys;
+  },
+  mem: (memory) => new Mem(memory),
+  wali: createWaliSyscalls,
+};
+// --- arm64 (end) ---
+
 export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
   // The runtime of the image running here: a new one for each process or thread, kept across exec.
-  let runtime: ProcessRuntime | null = null;
+  let runtime: ProcessRuntime | Arm64Runtime | null = null;
   let go: (() => void) | null = null;
   // Memories this worker was given that its heap has not collected yet, by id: how many wrappers, and the size
   // when last used here (WorkerPool).
@@ -110,8 +139,19 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
       if (msg.type === 'exec') done();
       current = { id: msg.memoryId, memory: msg.memory };
     }
-    if (msg.type !== 'exec' || !runtime) runtime = new ProcessRuntime((m) => port.post(m), cpuCount);
-    const rt = runtime;
+    // --- arm64 (begin) ---
+    // An image for the other kind of runtime than the one here (an exec from one into the other) gets a new one, on the thread's channel.
+    const arm64 = msg.image.abi === 'arm64';
+    const fresh = msg.type !== 'exec' || !runtime || arm64 !== !(runtime instanceof ProcessRuntime);
+    if (fresh && msg.type === 'exec') msg = { ...msg, channel: channel!, doorbell: doorbell! };
+    try {
+      if (fresh && arm64) runtime = new (await port.arm64(msg.image.arm64?.runtime)).Arm64Runtime((m) => port.post(m), cpuCount, ARM64_DEPS);
+      else if (fresh) runtime = new ProcessRuntime((m) => port.post(m), cpuCount);
+    } catch (err) {
+      return fault(err);
+    }
+    // --- arm64 (end) ---
+    const rt = runtime!;
     try {
       rt.load(msg);
       // exec: the previous image is gone for good, so the kernel may reuse
@@ -120,7 +160,7 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
       port.post({ type: msg.type === 'exec' || msg.type === 'fork' ? 'instantiated' : 'started' });
       if (msg.type === 'fork') {
         await new Promise<void>((resolve) => (go = resolve));
-        rt.resumeAsForkChild(msg.forkState as Parameters<ProcessRuntime['resumeAsForkChild']>[0]);
+        rt.resumeAsForkChild(msg.forkState as never);
       }
       const outcome = rt.run();
       if (outcome === 'done') {

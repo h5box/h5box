@@ -150,6 +150,8 @@ export interface BootMessage {
   // --- outbound networking (end) ---
   /** Whether JavaScript executables may run in the box (BootOptions.jsExecutables). */
   jsExecutables?: boolean;
+  /** Whether AArch64 Linux programs may run in the box (BootOptions.arm64). */
+  arm64?: boolean | { jit?: boolean };
   /** Reuse of process workers (BootOptions.workerReuse). */
   workerReuse?: boolean | WorkerReuse;
   /** Files read without the kernel (BootOptions.fileLeases). */

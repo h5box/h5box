@@ -95,6 +95,7 @@ export const K = {
   munmap: 91,
   mremap: 92,
   msync: 93,
+  mprotect: 94,
 
   // --- sockets -------------------------------------------------------------
   socket: 100,

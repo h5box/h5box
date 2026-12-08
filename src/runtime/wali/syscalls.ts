@@ -1029,7 +1029,8 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     SYS_msync: (addr, len, flags) => n(K.msync, addr >>> 0, len >>> 0, flags),
     // The break never moves: libc falls back to mmap for all allocations.
     SYS_brk: () => 0,
-    SYS_mprotect: () => 0,
+    // Pages have no protection; only access given to a mapping that had none is the kernel's business (mm.ts).
+    SYS_mprotect: (addr, len, prot) => (prot === 0 ? 0 : n(K.mprotect, addr >>> 0, len >>> 0, prot)),
     SYS_madvise: () => 0,
     SYS_mlock: () => 0,
     SYS_munlock: () => 0,

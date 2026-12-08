@@ -24,6 +24,7 @@ export interface FrameBoot {
   trace?: boolean;
   network?: NetworkBoot;
   jsExecutables?: boolean;
+  arm64?: boolean | { jit?: boolean };
   workerReuse?: boolean | WorkerReuse;
   fileLeases?: boolean;
   memory?: number;

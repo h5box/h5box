@@ -117,6 +117,9 @@ function targets(outdir, entry) {
     // serial.js: the serial ports' driver (src/serial/driver.ts, docs/serial.md), which the kernel's worker loads (importScripts)
     // when a box's serial ports are first asked for.
     { ...common, entryPoints: { serial: 'src/serial/driver.ts' }, outdir, format: 'iife', globalName: 'h5boxSerial' },
+    // arm64.js: the runtime of AArch64 Linux programs (src/arm64/runtime.ts, docs/arm64-jit.md), which a process worker loads
+    // (importScripts) when it first runs one.
+    { ...common, entryPoints: { arm64: 'src/arm64/runtime.ts' }, outdir, format: 'iife', globalName: 'h5boxArm64' },
     // gpu.webgpu.js: a GPU worker's webgpu.h (src/gpu/webgpu.ts, docs/webgpu.md), which it loads (importScripts) when a process first asks.
     { ...common, entryPoints: { 'gpu.webgpu': 'src/gpu/webgpu.ts' }, outdir, format: 'iife', globalName: 'h5boxWebGpu' },
     // A lite box's worker: just-bash, whose browser build imports node:zlib for commands it leaves out, with h5box's patches.
@@ -172,6 +175,8 @@ async function copyAssets() {
   for (const dir of ['dist', 'demo/dist']) {
     fs.mkdirSync(path.join(root, dir), { recursive: true });
     fs.copyFileSync(path.join(root, 'src/frame/frame.html'), path.join(root, dir, 'frame.html'));
+    // The core of the AArch64 translator (docs/arm64-jit.md), which the kernel fetches when the first such program is loaded.
+    fs.copyFileSync(path.join(root, 'src/arm64/core.wasm'), path.join(root, dir, 'arm64.core.wasm'));
   }
   fs.copyFileSync(
     path.join(root, 'node_modules/@xterm/xterm/css/xterm.css'),

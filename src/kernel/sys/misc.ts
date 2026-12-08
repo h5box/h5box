@@ -56,6 +56,12 @@ export function installMiscSyscalls(k: Kernel): void {
     return mm.mremap(oldAddr >>> 0, oldLen >>> 0, newLen >>> 0, flags);
   };
 
+  // Pages have no protection here; what mprotect does is give contents to a mapping that had no access (mm.ts).
+  h[K.mprotect] = (task, addr: number, len: number, prot: number) => {
+    task.proc.mm?.mprotect(addr >>> 0, len >>> 0, prot);
+    return 0;
+  };
+
   h[K.msync] = (task, addr: number, len: number, flags = 0) => {
     if (flags & ~(A.MS_ASYNC | A.MS_INVALIDATE | A.MS_SYNC)) throw new KError(E.INVAL);
     if (flags & A.MS_ASYNC && flags & A.MS_SYNC) throw new KError(E.INVAL);

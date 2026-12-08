@@ -39,7 +39,7 @@ import { ProcFs } from './fs/procfs.ts';
 import { Vfs } from './fs/vfs.ts';
 import { fsnotify } from './inotify.ts';
 import { reapClosed, revokeLeases } from './lease.ts';
-import { Loader, type ExecImage, type LoadedExecutable } from './loader.ts';
+import { Loader, checkArm64Args, keepArm64Module, type Arm64Option, type ExecImage, type LoadedExecutable } from './loader.ts';
 import { MemoryPool, POOL_MAX_MEMORY_BYTES, stepDown, type Pooled } from './mempool.ts';
 import { Mm } from './mm.ts';
 import { NetStack, Socket, type NetHost } from './net/socket.ts';
@@ -157,6 +157,14 @@ export interface KernelOptions {
    * WebAssembly, it runs in its worker with the embedder's privileges.
    */
   jsExecutables?: boolean;
+  // --- arm64 (begin) ---
+  /**
+   * Lets AArch64 Linux executables (ELF, static or dynamically linked) run in their process's worker, the code they
+   * run often translated (src/arm64, docs/arm64-jit.md). Off by default: without it such a file is not executable
+   * (ENOEXEC), as before.
+   */
+  arm64?: boolean | Arm64Option;
+  // --- arm64 (end) ---
   // --- kernel gaps (begin) ---
   /**
    * Bytes of memory the box reports (sysinfo, /proc/meminfo), which
@@ -392,6 +400,16 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       reuse: opts.workerReuse ?? this.platform.workerReuse ?? true,
       inUse: () => [...this.procs.values()].map((p) => (p.state === 'running' ? p.memory : null)),
       log: (level, m) => this.platform.log(level, m),
+      // A module compiled just before the thread ended, which the worker sent before it went back to the pool.
+      late: (msg) => {
+        const m = msg as WorkerToKernel | undefined;
+        // --- dynamic loading (begin) ---
+        if (m?.type === 'dl-module') this.libraries.received(m.module);
+        // --- dynamic loading (end) ---
+        // --- arm64 (begin) ---
+        if (m?.type === 'arm64-module') keepArm64Module(m.cache, m.record, m.module);
+        // --- arm64 (end) ---
+      },
     });
     this.threadReserveBytes = opts.threadReserveBytes ?? this.platform.threadReserveBytes ?? 0;
     this.doorbellSab = createDoorbell();
@@ -411,7 +429,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     }
     this.vfs = new Vfs(this.rootfs);
     this.hostCtx = this.vfs.rootContext();
-    this.loader = new Loader(this.vfs, !!opts.jsExecutables);
+    this.loader = new Loader(this.vfs, !!opts.jsExecutables, opts.arm64 ? { ...(opts.arm64 === true ? {} : opts.arm64), loadCore: this.platform.loadArm64Core && (() => this.platform.loadArm64Core!()) } : false);
     this.net = new NetStack(this, opts.network ?? null, opts.dns ?? null);
     opts.network?.attach?.(backendKernel(this));
 
@@ -988,6 +1006,11 @@ export class Kernel implements FsHost, TtyHost, NetHost {
         this.libraries.received(msg.module);
         break;
       // --- dynamic loading (end) ---
+      // --- arm64 (begin) ---
+      case 'arm64-module':
+        keepArm64Module(msg.cache, msg.record, msg.module);
+        break;
+      // --- arm64 (end) ---
     }
   }
 
@@ -1162,6 +1185,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       ctx.cwd = cwd;
     }
     const loaded = await this.loader.load(ctx, cred, ctx.cwd, opts.path, argv, null);
+    // --- arm64 (begin) ---
+    checkArm64Args(loaded.image, loaded.argv, env);
+    // --- arm64 (end) ---
     const release = this.limits.startTask(null, cred, null, imageBytes(loaded.image));
     let memory: Pooled | null;
     try {
@@ -1235,6 +1261,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const proc = task.proc;
     const loaded = await this.loader.load(proc.fs, proc.cred, proc.fs.cwd, path, argv, task);
     if (task.exited) return NO_REPLY;
+    // --- arm64 (begin) ---
+    checkArm64Args(loaded.image, loaded.argv, env);
+    // --- arm64 (end) ---
     // Everything that can fail happens before the old image is torn down.
     const held = this.limits.memoryOf(proc);
     this.limits.checkMemory(proc, proc.group, imageBytes(loaded.image) - held);
@@ -1425,6 +1454,14 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     let loaded: LoadedExecutable;
     if (req.posix) ({ fs, loaded } = made = await posixSpawnSetup(this, task, req, fs, cred));
     else loaded = await this.loader.load(fs, cred, fs.cwd, req.path, req.argv, task);
+    // --- arm64 (begin) ---
+    try {
+      checkArm64Args(loaded.image, loaded.argv, req.env);
+    } catch (err) {
+      if (made) abandonChild(made);
+      throw err;
+    }
+    // --- arm64 (end) ---
     const group = parent.childGroup ?? parent.group;
     let release = (): void => {};
     let memory: Pooled | null;
@@ -1513,7 +1550,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   // --- node workers (end) ---
 
   /** Creates a new thread in the calling process; `makeWorker` is called for its worker once nothing can refuse it. */
-  spawnThread(task: Task, fn: number, arg: number, makeWorker: (() => WorkerLike) | null = null): number {
+  spawnThread(task: Task, fn: number, arg: number, makeWorker: (() => WorkerLike) | null = null, state?: unknown): number {
     const proc = task.proc;
     const release = this.limits.startTask(proc, proc.cred, proc.group, null);
     const channel = this.newChannel(release);
@@ -1527,6 +1564,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const msg = this.startMessage(t, 'thread', channel);
     msg.threadFn = fn;
     msg.threadArg = arg;
+    if (state !== undefined) msg.threadState = state;
     t.worker!.postMessage(msg);
     return t.tid;
   }

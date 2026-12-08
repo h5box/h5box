@@ -36,6 +36,7 @@ let netAllowPrivate = false;
 // An upstream DNS resolver for the box's DNS server (MX, TXT, SRV, ... queries).
 let dns;
 let jsExecutables = false;
+let arm64 = false;
 while (argv.length && argv[0].startsWith('--')) {
   const flag = argv.shift();
   if (flag === '--add') adds.push(argv.shift());
@@ -48,12 +49,14 @@ while (argv.length && argv[0].startsWith('--')) {
   else if (flag === '--net-allow-private') netAllowPrivate = true;
   else if (flag === '--dns') dns = argv.shift();
   else if (flag === '--js-executables') jsExecutables = true;
+  else if (flag === '--arm64') arm64 = true;
+  else if (flag === '--arm64-no-jit') arm64 = { jit: false };
   else if (flag === '--help') {
     console.log(
       'usage: h5box [--rootfs file.h5img] [--add file.wasm]... [--mount hostdir:/path[:ro]]... [--copy hostdir:/path]...\n' +
         '             [--image file.h5img]... [--trace]\n' +
         '             [--net direct [--net-allow-private] | --net fetch | --net ws(s)://host/token/] [--dns host[:port]]\n' +
-        '             [--js-executables]\n' +
+        '             [--js-executables] [--arm64 | --arm64-no-jit]\n' +
         '             [command [args...]]\n' +
         '  --rootfs FILE        boot from an image alone, as the demo does; without a command, a login shell\n' +
         '  --mount DIR:PATH     the host directory DIR at PATH in the box, read and written in place (:ro, read-only);\n' +
@@ -66,7 +69,10 @@ while (argv.length && argv[0].startsWith('--')) {
         '  --dns HOST[:PORT]    a resolver for the record types the box\'s DNS server does not answer itself\n' +
         '                       (MX, TXT, SRV, ...), asked over TCP through the network\n' +
         '  --js-executables     let JavaScript executables run (the experimental Node.js runtime): they are\n' +
-        '                       not sandboxed, their code runs in this Node.js process with all its access',
+        '                       not sandboxed, their code runs in this Node.js process with all its access\n' +
+        '  --arm64              let AArch64 Linux programs (ELF executables) run, the code they run often\n' +
+        '                       translated to WebAssembly (docs/arm64-jit.md)\n' +
+        '  --arm64-no-jit       the same, every instruction interpreted',
     );
     process.exit(0);
   } else {
@@ -83,6 +89,7 @@ const kernel = createKernel({
   trace,
   network,
   jsExecutables,
+  arm64,
   log: (level, message) => (trace || level !== 'debug') && level !== 'info' && console.error(`[${level}] ${message}`),
 });
 const readImage = (file) => {
