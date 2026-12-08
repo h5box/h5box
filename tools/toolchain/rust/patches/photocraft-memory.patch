@@ -1,0 +1,237 @@
+--- a/apps/photocraft/src/main.rs
++++ b/apps/photocraft/src/main.rs
+@@ -427,6 +427,11 @@
+     } = launch;
+ 
+     attach_log_file(logger);
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    if std::env::var_os("RAYON_NUM_THREADS").is_none() {
++        let n = std::thread::available_parallelism().map_or(2, |c| c.get().clamp(1, 4));
++        let _ = photocraft_engine::rayon_init_threads(n);
++    }
+ 
+     // An adapter named in the environment is chosen at startup, which a forwarded launch never reaches.
+     let rendering_mode = gpu_startup::read_rendering_prefs(services::prefs_file().as_deref()).1;
+--- a/apps/photocraft-cli/src/lib.rs
++++ b/apps/photocraft-cli/src/lib.rs
+@@ -52,6 +52,13 @@
+             return e.exit_code();
+         }
+     };
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    if matches!(&cli.command, Command::Convert(_) | Command::Run(_) | Command::Batch(_) | Command::Droplet(_))
++        && std::env::var_os("RAYON_NUM_THREADS").is_none()
++    {
++        let n = std::thread::available_parallelism().map_or(2, |c| c.get().clamp(1, 4));
++        let _ = photocraft_engine::rayon_init_threads(n);
++    }
+     let result = match &cli.command {
+         Command::Convert(a) => convert(a, out, err),
+         Command::Info(a) => info(a, out),
+--- a/crates/codecs/src/codecs/png.rs
++++ b/crates/codecs/src/codecs/png.rs
+@@ -1408,7 +1408,8 @@
+ 
+ /// Worker threads for the banded encoders: one on wasm (no threads), else the machine's cores.
+ fn encode_threads() -> usize {
+-    if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 32) }
++    let cap = if cfg!(all(target_os = "linux", target_arch = "wasm32")) { 4 } else { 32 };
++    if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, cap) }
+ }
+ 
+ /// [`parallel_idat`] on `threads` worker threads.
+--- a/crates/compose/src/effects/blur.rs
++++ b/crates/compose/src/effects/blur.rs
+@@ -128,7 +128,7 @@
+         return;
+     }
+     let threads =
+-        if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) || src.len() < 1 << 16 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16) };
++        if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) || src.len() < 1 << 16 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, if cfg!(all(target_os = "linux", target_arch = "wasm32")) { 4 } else { 16 }) };
+     if threads == 1 {
+         dst.chunks_mut(w).zip(src.chunks(w)).for_each(|(d, s)| f(s, d));
+         return;
+--- a/crates/compose/src/effects/distance.rs
++++ b/crates/compose/src/effects/distance.rs
+@@ -66,7 +66,8 @@
+     if let Some(n) = THREADS.with(std::cell::Cell::get) {
+         return n;
+     }
+-    if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) || work < PAR_MIN { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, PAR_THREADS) }
++    let cap = if cfg!(all(target_os = "linux", target_arch = "wasm32")) { PAR_THREADS.min(4) } else { PAR_THREADS };
++    if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) || work < PAR_MIN { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, cap) }
+ }
+ 
+ /// Runs `f(scratch, u, a_u, b_u)` for every unit `u` of two slices: unit `u` of `a` is
+--- a/crates/engine/src/cmd/smart_cmds/stack_cache.rs
++++ b/crates/engine/src/cmd/smart_cmds/stack_cache.rs
+@@ -30,7 +30,9 @@
+ static STAGES: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+ const ENTRIES: usize = 64;
+ /// Accounted tile bytes; a stage larger than this on its own isn't kept.
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++pub const BUDGET: usize = 128 << 20;
++#[cfg(not(target_arch = "wasm32"))]
+ pub const BUDGET: usize = 768 << 20;
+ #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
+ pub const BUDGET: usize = 256 << 20;
+--- a/crates/engine/src/lib.rs
++++ b/crates/engine/src/lib.rs
+@@ -380,3 +380,8 @@
+ pub mod command_hints;
+ #[cfg(test)]
+ mod pencil_auto_erase_exact_tests;
++
++/// Cap the global rayon thread pool on WALI (before any parallel work starts).
++pub fn rayon_init_threads(num_threads: usize) -> std::result::Result<(), rayon::ThreadPoolBuildError> {
++    rayon::ThreadPoolBuilder::new().num_threads(num_threads).build_global()
++}
+--- a/crates/engine/src/prefs.rs
++++ b/crates/engine/src/prefs.rs
+@@ -762,7 +762,7 @@
+     /// [`Performance::memory_usage_mb`] as the build can honour it: capped on the web, where the
+     /// stored preference (a saved 8192 still loads) is larger than the module's address space.
+     pub fn effective_memory_usage_mb(&self) -> u32 {
+-        honoured_memory_usage_mb(self.memory_usage_mb, cfg!(all(target_arch = "wasm32", not(target_os = "linux"))))
++        honoured_memory_usage_mb(self.memory_usage_mb, cfg!(target_arch = "wasm32"))
+     }
+ 
+     /// Pixel memory a document and its History may hold (Memory Usage), in bytes: beyond it
+@@ -814,7 +814,7 @@
+             low_latency_drawing: false,
+             linux_display_server: LinuxDisplayServer::Auto,
+             gpu_memory_mb: 0,
+-            effect_cache_mb: 768,
++            effect_cache_mb: if cfg!(all(target_os = "linux", target_arch = "wasm32")) { 128 } else { 768 },
+             legacy_compositing: false,
+         }
+     }
+--- a/crates/engine/src/preset_store.rs
++++ b/crates/engine/src/preset_store.rs
+@@ -498,7 +498,7 @@
+ }
+ 
+ /// The default byte budget of decoded full-size tips kept for reuse ([`PresetStore::load_tile`]).
+-pub const TIP_CACHE_BYTES: u64 = 256 << 20;
++pub const TIP_CACHE_BYTES: u64 = if cfg!(all(target_os = "linux", target_arch = "wasm32")) { 32 << 20 } else { 256 << 20 };
+ 
+ /// Full-size tips decoded on demand, least recently used evicted first once over budget.
+ #[derive(Default)]
+--- a/crates/format/src/store.rs
++++ b/crates/format/src/store.rs
+@@ -1033,7 +1033,8 @@
+ 
+ /// Compresses `objects` on scoped worker threads (sequentially on wasm).
+ fn par_compress<'a>(objects: &[(&'a String, &'a Object)]) -> Result<Vec<Compressed<'a>>> {
+-    let threads = if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 32) };
++    let cap = if cfg!(all(target_os = "linux", target_arch = "wasm32")) { 4 } else { 32 };
++    let threads = if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, cap) };
+     if threads < 2 || objects.len() < 2 {
+         let mut compressor = Compressor::new();
+         return Ok(objects.iter().map(|(p, o)| (*p, Arc::new(o.compressed(&mut compressor)))).collect());
+--- a/crates/io/src/pixels.rs
++++ b/crates/io/src/pixels.rs
+@@ -265,7 +265,8 @@
+ 
+ /// `0..n` split into about one band per core.
+ pub fn bands(n: usize) -> Vec<std::ops::Range<usize>> {
+-    let k = if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) { 1 } else { std::thread::available_parallelism().map_or(1, |v| v.get()).clamp(1, 32) };
++    let cap = if cfg!(all(target_os = "linux", target_arch = "wasm32")) { 4 } else { 32 };
++    let k = if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) { 1 } else { std::thread::available_parallelism().map_or(1, |v| v.get()).clamp(1, cap) };
+     let step = n.div_ceil(k).max(1);
+     (0..n).step_by(step).map(|a| a..(a + step).min(n)).collect()
+ }
+--- a/crates/psd/src/compression.rs
++++ b/crates/psd/src/compression.rs
+@@ -378,7 +378,8 @@
+     // measures each packed row, so the output is allocated once at its exact size and the second
+     // packs every row straight into its place. Collecting packed chunks and then copying them into
+     // the output held the encoded image twice, with growth slack, at the save's peak (#6607).
+-    let threads = if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) { 1 } else { std::thread::available_parallelism().map_or(1, |v| v.get()).clamp(1, 32) };
++    let cap = if cfg!(all(target_os = "linux", target_arch = "wasm32")) { 4 } else { 32 };
++    let threads = if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) { 1 } else { std::thread::available_parallelism().map_or(1, |v| v.get()).clamp(1, cap) };
+     let chunk_rows = rows.div_ceil(threads).max(1);
+     let row = |r: usize| &decoded[r * rb..(r + 1) * rb];
+     let mut lens = vec![0usize; rows];
+--- a/crates/raster/src/scratch.rs
++++ b/crates/raster/src/scratch.rs
+@@ -20,13 +20,25 @@
+ pub const MIN_POOLED_BYTES: usize = 64 * 1024;
+ /// Default cap on the bytes the pool retains: about the working set of a 36 MP filter (tiles,
+ /// halo images and result bands); a browser's wasm heap never shrinks, so there it is small.
+-pub const DEFAULT_BUDGET: usize = if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) { 256 << 20 } else { 2 << 30 };
++pub const DEFAULT_BUDGET: usize = if cfg!(all(target_os = "linux", target_arch = "wasm32")) {
++    128 << 20
++} else if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) {
++    256 << 20
++} else {
++    2 << 30
++};
+ 
+ /// Pooled bytes a miss never evicts. A filter's output tiles are all misses (the old tiles stay
+ /// in the undo history); evicting every byte they need also dropped the scratch planes the next
+ /// tile reuses. On a 36 MP Gaussian Blur with the trim threshold set, 256 MiB keeps the timings
+ /// at glibc's defaults (128 MiB: r 40 ~17% slower) for ~10% more peak memory (0: ~20% slower).
+-pub const DEFAULT_MISS_FLOOR: usize = if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) { 64 << 20 } else { 256 << 20 };
++pub const DEFAULT_MISS_FLOOR: usize = if cfg!(all(target_os = "linux", target_arch = "wasm32")) {
++    32 << 20
++} else if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) {
++    64 << 20
++} else {
++    256 << 20
++};
+ 
+ static BUDGET: AtomicUsize = AtomicUsize::new(DEFAULT_BUDGET);
+ static MISS_FLOOR: AtomicUsize = AtomicUsize::new(DEFAULT_MISS_FLOOR);
+--- a/crates/raster/src/scratch_file.rs
++++ b/crates/raster/src/scratch_file.rs
+@@ -202,7 +202,8 @@
+             // The same file opened again by path: std shares read, write and delete, so this
+             // works while `main` (opened delete-on-close) is alive. A failure leaves fewer
+             // handles, never an error.
+-            let count = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16) - 1;
++            let cap = if cfg!(all(target_os = "linux", target_arch = "wasm32")) { 3 } else { 16 };
++            let count = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, cap) - 1;
+             (0..count).map_while(|_| std::fs::OpenOptions::new().read(true).open(&self.path).ok()).collect()
+         });
+         match thread_slot() % (extra.len() + 1) {
+--- a/crates/ui-egui/src/canvas/gpu_canvas/compositor_build.rs
++++ b/crates/ui-egui/src/canvas/gpu_canvas/compositor_build.rs
+@@ -24,7 +24,11 @@
+     let (device, ctx, out) = (device.clone(), ctx.clone(), slot.clone());
+     let worker_completion = completion.clone();
+     let spawned = std::thread::Builder::new().name("gpu-compositor-build".into()).spawn(move || {
+-        let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1));
++        let threads = if cfg!(all(target_os = "linux", target_arch = "wasm32")) {
++            1
++        } else {
++            std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1))
++        };
+         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+             photocraft_gpu::Compositor::try_new_with_format_threads_classified(&device, format, threads)
+         }));
+--- a/crates/ui-egui/src/canvas/gpu_canvas/texels.rs
++++ b/crates/ui-egui/src/canvas/gpu_canvas/texels.rs
+@@ -52,7 +52,8 @@
+     out.resize(px.len() * bpp, 0);
+     #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+     if px.len() > 1 << 18 {
+-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
++        let cap = if cfg!(all(target_os = "linux", target_arch = "wasm32")) { 4 } else { 16 };
++        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(cap);
+         let chunk = px.len().div_ceil(threads);
+         std::thread::scope(|s| {
+             for (src, dst) in px.chunks(chunk).zip(out.chunks_mut(chunk * bpp)) {
+--- a/crates/vector/src/feather.rs
++++ b/crates/vector/src/feather.rs
+@@ -161,7 +161,8 @@
+     if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) || lines.saturating_mul(len) < 1 << 16 {
+         1
+     } else {
+-        std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16).min(lines.max(1))
++        let cap = if cfg!(all(target_os = "linux", target_arch = "wasm32")) { 4 } else { 16 };
++        std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, cap).min(lines.max(1))
+     }
+ }
+ 

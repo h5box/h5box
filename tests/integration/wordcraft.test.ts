@@ -3,8 +3,9 @@ import { it } from 'node:test';
 import { bootH5Box } from '../../src/node/index.ts';
 import { APPS_DIR, hasApp } from './helpers.ts';
 import { cachedRootfsImage } from './image-cache.ts';
+import { NO_EGL_GPU } from './display-cases.ts';
 import {
-  DOCUMENT_PATH, LATEX_HEADER, LATEX_PATH, NO_WORDCRAFT_GPU, SOURCE_PATH, SOURCE_TEXT, WORDCRAFT, WORDCRAFT_CLI, WORDCRAFT_ENV,
+  DOCUMENT_PATH, LATEX_HEADER, LATEX_PATH, SOURCE_PATH, SOURCE_TEXT, WORDCRAFT, WORDCRAFT_CLI, WORDCRAFT_ENV,
 } from './wordcraft-cases.ts';
 
 it('wordcraft-cli converts UTF-8 text to DOCX and reads back both lines, and exports LaTeX naming Documents', { skip: !hasApp(WORDCRAFT) && !hasApp(WORDCRAFT_CLI) && 'demo/apps has no wordcraft.wasm' }, async () => {
@@ -39,7 +40,7 @@ it('wordcraft reports the missing GPU and exits under Node', { skip: !hasApp(WOR
     assert.equal(result.timedOut, false, output);
     assert.equal(result.signal, null, output);
     assert.ok(result.exitCode !== null && result.exitCode > 0, output);
-    assert.match(output, NO_WORDCRAFT_GPU);
+    assert.match(output, NO_EGL_GPU);
   } finally {
     await box.shutdown();
   }

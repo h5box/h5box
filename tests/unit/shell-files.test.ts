@@ -5,7 +5,9 @@
 // the clipboard; the words in both languages (files/words.ts).
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
+import { list as desktopList, parseEntry } from '../../src/display/desktop-entry.ts';
 import type { AppInfo } from '../../src/display/apps.ts';
 import type { FilePlace } from '../../src/display/host.ts';
 import { placeNames } from '../../src/kernel/display.ts';
@@ -26,8 +28,8 @@ const engine = async (): Promise<typeof engineModule> => engineModule;
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 const app = (id: string, over: Partial<AppInfo> = {}): AppInfo => ({ id, type: 'Application', name: id.replace('.desktop', ''), categories: [], mimeTypes: [], file: `/usr/share/applications/${id}`, ...over });
 const failure = (code: string, text = 'no'): Error => new Error(`${code}: ${text}`);
-/** The bound of desktop.js gzipped (-9), what it was once slimmed (27 266 with the engine and the cards moved out), the drag's own picture and its ends (27 928), and a little; the icons where the user put them (27 958, the drag itself moved out to desktop.files.js); after their review (27 994: 排序方式 moved out, the drag that waits for its script and the idle preload in); the keyboard's word in order, not by time (27 951: CLAIM_MS out, a press always said); the preload at most 2 s after the desktop is drawn (27 963); slimmed again with the windows' snapping (27 138), then the launches' words and the keyboard's one way in (27 436, 11-30), 3D Modeling MIME types (28 079), and DXF/DWG/DWT MIME types in files/open.ts (28 100). */
-const DESKTOP_GZ = 28_150;
+/** The bound of desktop.js gzipped (-9), what it was once slimmed (27 266 with the engine and the cards moved out), the drag's own picture and its ends (27 928), and a little; the icons where the user put them (27 958, the drag itself moved out to desktop.files.js); after their review (27 994: 排序方式 moved out, the drag that waits for its script and the idle preload in); the keyboard's word in order, not by time (27 951: CLAIM_MS out, a press always said); the preload at most 2 s after the desktop is drawn (27 963); slimmed again with the windows' snapping (27 138), then the launches' words and the keyboard's one way in (27 436, 11-30; later desktop additions to 27 985 before 3D Modeling); files/open.ts MIME tables: 3D Modeling (+93 B, 28 078), CAD DXF/DWG/DWT (+22 B, 28 100), and Image Editor 27 non-previewable image/RAW extensions (+267 B, 28 367, 12-08). */
+const DESKTOP_GZ = 28_450;
 
 /**
  * Files in memory: paths to bytes, a directory's null, a symbolic link's target (absolute, or from its directory); `dev`
@@ -271,6 +273,56 @@ describe("the desktop's files: what a file is and what opens it (files/open.ts)"
 
   it('previews pictures and texts itself, looks at what has no extension, downloads the rest', () => {
     assert.deepEqual(['a.png', 'a.SVG', 'a.txt', 'a.rs', 'a.csv', 'README', 'a.zip', 'a.docx', 'a.mp4', 'a.sc', 'a.step', 'a.stl', 'a.dxf', 'a.dwg'].map(previewOf), ['image', 'image', 'text', 'text', 'text', 'sniff', 'download', 'download', 'download', 'download', 'download', 'download', 'download', 'download']);
+  });
+
+  it('keeps shell-previewable images on shell preview and maps non-previewable image/RAW formats to Image Editor', () => {
+    const entry = parseEntry(readFileSync(new URL('../../tools/toolchain/desktop/photocraft.desktop', import.meta.url), 'utf8'));
+    const photo = app('photocraft.desktop', { name: 'Image Editor', mimeTypes: desktopList(entry.get('MimeType')) });
+    const apps = [photo];
+    // Shell-previewable images stay on shell preview and do not offer Image Editor in Open With.
+    for (const file of ['a.png', 'a.jpg', 'a.jpeg', 'a.gif', 'a.webp', 'a.svg', 'a.bmp', 'a.ico', 'a.avif']) {
+      assert.equal(previewOf(file), 'image', file);
+      assert.equal(appFor(apps, file), undefined, `${file} must not open in Image Editor`);
+    }
+    // Non-previewable formats that PhotoCraft decodes map to Image Editor.
+    const expected: Record<string, string> = {
+      'a.psd': 'image/vnd.adobe.photoshop',
+      'a.psb': 'image/x-psb',
+      'a.tif': 'image/tiff',
+      'a.tiff': 'image/tiff',
+      'a.pcraft': 'application/x-photocraft',
+      'a.tga': 'image/x-tga',
+      'a.qoi': 'image/qoi',
+      'a.pnm': 'image/x-portable-anymap',
+      'a.pbm': 'image/x-portable-bitmap',
+      'a.pgm': 'image/x-portable-graymap',
+      'a.ppm': 'image/x-portable-pixmap',
+      'a.kra': 'application/x-krita',
+      'a.krz': 'application/x-krita',
+      'a.ora': 'image/openraster',
+      'a.pdn': 'image/x-paintnet',
+      'a.exr': 'image/x-exr',
+      'a.hdr': 'image/vnd.radiance',
+      'a.dng': 'image/x-adobe-dng',
+      'a.cr2': 'image/x-canon-cr2',
+      'a.nef': 'image/x-nikon-nef',
+      'a.nrw': 'image/x-nikon-nef',
+      'a.arw': 'image/x-sony-arw',
+      'a.pef': 'image/x-pentax-pef',
+      'a.rw2': 'image/x-panasonic-rw2',
+      'a.raf': 'image/x-fuji-raf',
+      'a.3fr': 'image/x-hasselblad-3fr',
+      'a.fff': 'image/x-hasselblad-3fr',
+    };
+    for (const [file, mime] of Object.entries(expected)) {
+      assert.deepEqual(typeOf(file), { kind: 'file', mime }, file);
+      assert.equal(previewOf(file), 'download', file);
+      assert.equal(appFor(apps, file)?.id, 'photocraft.desktop', file);
+    }
+    // Formats PhotoCraft does not fully sensor-decode in this build (heif feature off; jxl encode-only; cr3/srf/sr2/orf preview-only) are not claimed.
+    for (const file of ['a.heif', 'a.heic', 'a.jxl', 'a.cr3', 'a.srf', 'a.sr2', 'a.orf']) {
+      assert.equal(appFor(apps, file), undefined, file);
+    }
   });
 
   it('tells a text by what it holds: UTF-8, UTF-16 by its mark; what is no UTF-8 as an older encoding of the language, unless its name does not say it is text; nothing with a NUL', () => {

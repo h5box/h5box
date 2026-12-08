@@ -1,0 +1,702 @@
+--- a/apps/photocraft/src/main.rs
++++ b/apps/photocraft/src/main.rs
+@@ -152,7 +152,7 @@
+     eframe::NativeOptions {
+         viewport: viewport
+             .with_app_id(APP_ID)
+-            .with_title("PhotoCraft")
++            .with_title(photocraft_ui_egui::i18n::tr(photocraft_ui_egui::i18n::system_lang(), "Image Editor"))
+             .with_inner_size([1440.0, 900.0])
+             .with_min_inner_size(photocraft_ui_egui::MIN_WINDOW_SIZE)
+             .with_drag_and_drop(true)
+@@ -518,7 +518,7 @@
+     let created_in_callback = app_created.clone();
+     let started_sentinel = sentinel.clone();
+     let result = eframe::run_native(
+-        "PhotoCraft",
++        "Image Editor",
+         options,
+         Box::new(move |cc| {
+             created_in_callback.store(true, std::sync::atomic::Ordering::Relaxed);
+--- a/apps/photocraft/src/services.rs
++++ b/apps/photocraft/src/services.rs
+@@ -42,7 +42,7 @@
+ /// picker defaults to another filter.
+ const OPEN_FILTERS: &[(&str, &[&str])] = &[
+     ("Photoshop", &["psd", "psb", "psdt"]),
+-    ("PhotoCraft", &["pcraft"]),
++    ("Image Editor", &["pcraft"]),
+     ("Affinity", &["af", "afdesign", "afphoto", "afpub"]),
+     ("Amiga IFF", &["iff", "lbm", "ilbm"]),
+     ("BMP", &["bmp", "dib"]),
+@@ -92,7 +92,7 @@
+ const SAVE_FILTERS: &[(&str, &[&str])] = &[
+     ("PSD Document", &["psd", "psb"]),
+     ("PSB Large Document", &["psb"]),
+-    ("PhotoCraft", &["pcraft"]),
++    ("Image Editor", &["pcraft"]),
+     ("Amiga IFF", &["iff"]),
+     ("BMP", &["bmp", "dib"]),
+     ("Cineon", &["cin"]),
+--- a/apps/photocraft/src/startup_report.rs
++++ b/apps/photocraft/src/startup_report.rs
+@@ -38,7 +38,7 @@
+ /// The dialog's text: the error, the renderer that was tried and why it wasn't the preference,
+ /// the version and, when one was opened, the log file.
+ pub fn text(error: &str, renderer: &str, note: Option<&str>, version: &str, log: Option<&Path>) -> String {
+-    let mut text = format!("PhotoCraft could not start.\n\n{error}\n\nRenderer: {renderer}");
++    let mut text = format!("Image Editor could not start.\n\n{error}\n\nRenderer: {renderer}");
+     if let Some(note) = note {
+         text.push_str(&format!("\nStartup: {note}"));
+     }
+@@ -57,7 +57,7 @@
+     log::info!("showing the startup-failure dialog");
+     let _ = rfd::MessageDialog::new()
+         .set_level(rfd::MessageLevel::Error)
+-        .set_title(photocraft_ui_egui::i18n::t("PhotoCraft could not start"))
++        .set_title(photocraft_ui_egui::i18n::t("Image Editor could not start"))
+         .set_description(body)
+         .set_buttons(rfd::MessageButtons::Ok)
+         .show();
+--- a/apps/photocraft-cli/src/actions.rs
++++ b/apps/photocraft-cli/src/actions.rs
+@@ -108,7 +108,7 @@
+         .unsupported
+         .iter()
+         .filter(|u| u.action == action.name)
+-        .map(|u| format!("`{}` step {}: Photoshop's \"{}\" ({}) has no PhotoCraft equivalent yet", u.action, u.step + 1, u.name, u.event))
++        .map(|u| format!("`{}` step {}: Photoshop's \"{}\" ({}) has no Image Editor equivalent yet", u.action, u.step + 1, u.name, u.event))
+         .chain(imp.warnings.iter().cloned())
+         .collect();
+     let play = vec![("actions.play".to_string(), json!({"action": action.name}))];
+--- a/crates/engine/src/cmd/atn_cmds.rs
++++ b/crates/engine/src/cmd/atn_cmds.rs
+@@ -100,7 +100,7 @@
+ /// Photoshop's Insert Stop: `{"message", "allowContinue"}`.
+ pub const STOP_MESSAGE: &str = "actions.stopMessage";
+ /// The set name Save Actions uses for actions that came from no set.
+-pub const DEFAULT_SET: &str = "PhotoCraft Actions";
++pub const DEFAULT_SET: &str = "Image Editor Actions";
+ 
+ fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
+     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
+@@ -122,7 +122,7 @@
+ fn photoshop_step_run(_: &mut Session, p: &Value) -> Result<Value> {
+     let name = jstr(p, "name").filter(|n| !n.is_empty()).unwrap_or("this step");
+     let event = jstr(p, "event").unwrap_or("?");
+-    Err(EngineError::Other(format!("Photoshop step \"{name}\" ({event}) has no PhotoCraft equivalent yet; switch it off in the Actions panel to skip it")))
++    Err(EngineError::Other(format!("Photoshop step \"{name}\" ({event}) has no Image Editor equivalent yet; switch it off in the Actions panel to skip it")))
+ }
+ 
+ pub fn specs() -> Vec<CommandSpec> {
+--- a/crates/engine/src/cmd/automate_cmds.rs
++++ b/crates/engine/src/cmd/automate_cmds.rs
+@@ -35,7 +35,7 @@
+ 
+ fn reject_extendscript(cmd: &str, path: &str) -> Result<()> {
+     match extendscript_ext(path) {
+-        Some(_) => Err(bad(cmd, "PhotoCraft scripts are JSON or command lists (one command.id {json} per line), not Photoshop ExtendScript (.js/.jsx)")),
++        Some(_) => Err(bad(cmd, "Image Editor scripts are JSON or command lists (one command.id {json} per line), not Photoshop ExtendScript (.js/.jsx)")),
+         None => Ok(()),
+     }
+ }
+@@ -438,7 +438,7 @@
+     let path = p.get("droplet").or_else(|| p.get("path")).and_then(Value::as_str).ok_or_else(|| bad(cmd, "missing \"droplet\""))?;
+     let v: Value = serde_json::from_slice(&read_file(path)?).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
+     if v.get("photocraftDroplet").is_none() {
+-        return Err(bad(cmd, format!("{path} is not a PhotoCraft droplet")));
++        return Err(bad(cmd, format!("{path} is not an Image Editor droplet")));
+     }
+     let steps = v.get("action").and_then(|a| a.get("steps")).cloned().ok_or_else(|| bad(cmd, "droplet has no action"))?;
+     let opts = v.get("options").cloned().unwrap_or(json!({}));
+--- a/crates/engine/src/cmd/preset_import_cmds.rs
++++ b/crates/engine/src/cmd/preset_import_cmds.rs
+@@ -419,7 +419,7 @@
+         warnings.push("colour and opacity midpoints other than 50 % are drawn at 50 %".to_string());
+     }
+     if items.is_empty() {
+-        return Err(bad(cmd, "the file holds no gradients PhotoCraft can use (noise gradients only)"));
++        return Err(bad(cmd, "the file holds no gradients Image Editor can use (noise gradients only)"));
+     }
+     let names: Vec<String> = items.iter().map(|g| g.name.clone()).collect();
+     let st = &mut s.presets;
+--- a/crates/engine/src/cmd/smart_cmds/filters.rs
++++ b/crates/engine/src/cmd/smart_cmds/filters.rs
+@@ -209,7 +209,7 @@
+         let i = filter_index(CMD, p, sm)?;
+         let f = &mut sm.smart_filters[i];
+         if f.command == photocraft_io::smart_map::UNSUPPORTED_FILTER {
+-            return Err(bad(CMD, "this smart filter isn't implemented in PhotoCraft: it is kept as is (it can be hidden, moved or deleted)"));
++            return Err(bad(CMD, "this smart filter isn't implemented in Image Editor: it is kept as is (it can be hidden, moved or deleted)"));
+         }
+         if let Some(params) = shape_params {
+             f.params = params;
+--- a/crates/engine/src/cmd/smart_svg_cmds.rs
++++ b/crates/engine/src/cmd/smart_svg_cmds.rs
+@@ -138,7 +138,7 @@
+     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+     let contents = smart(doc, id)?.contents_id;
+     if s.smart_links.iter().any(|link| link.parent == doc.id && link.contents_id == contents) {
+-        return Err(EngineError::Other("these smart-object contents are already open in PhotoCraft".into()));
++        return Err(EngineError::Other("these smart-object contents are already open in Image Editor".into()));
+     }
+     let ids: Vec<_> =
+         doc.walk().into_iter().filter_map(|(_, _, l)| matches!(&l.content, LayerContent::Smart(sm) if sm.contents_id == contents).then_some(l.id)).collect();
+--- a/crates/engine/src/cmd/swatch_cmds.rs
++++ b/crates/engine/src/cmd/swatch_cmds.rs
+@@ -498,7 +498,7 @@
+             let books = f.swatches.iter().filter(|s| matches!(s.color, AcoColor::Other { .. })).count();
+             if books > 0 {
+                 warnings.push(format!(
+-                    "{books} swatches use a colour book or colour space PhotoCraft can't show; they are kept (shown gray) and saved back unchanged"
++                    "{books} swatches use a colour book or colour space Image Editor can't show; they are kept (shown gray) and saved back unchanged"
+                 ));
+             }
+             let items = f
+--- a/crates/engine/src/error.rs
++++ b/crates/engine/src/error.rs
+@@ -76,13 +76,25 @@
+ /// The text after "hard limit": where the limit comes from and, where another build could open
+ /// the file, where to get it. Its sentences stand apart so the action isn't lost in the cause.
+ fn build_limit_scope(limit: BuildMemoryLimit) -> String {
+-    let releases = crate::updates_cmds::RELEASES;
+-    match limit {
+-        BuildMemoryLimit::Measured => " on this machine".to_owned(),
+-        BuildMemoryLimit::Desktop32Bit => format!(
+-            " on this machine. This 32-bit build of PhotoCraft can use at most 2 GiB of memory for a file, or less if the computer has less memory free. The 64-bit build may be able to open it: download it from {releases}"
+-        ),
+-        BuildMemoryLimit::FixedWeb => format!(" of the browser version of PhotoCraft. To open it, download the desktop app from {releases}"),
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    {
++        match limit {
++            BuildMemoryLimit::Measured => " on this machine".to_owned(),
++            BuildMemoryLimit::Desktop32Bit | BuildMemoryLimit::FixedWeb => {
++                " on this machine. This 32-bit build of Image Editor can use at most 2 GiB of memory for a file, or less if the system has less memory free".to_owned()
++            }
++        }
++    }
++    #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
++    {
++        let releases = crate::updates_cmds::RELEASES;
++        match limit {
++            BuildMemoryLimit::Measured => " on this machine".to_owned(),
++            BuildMemoryLimit::Desktop32Bit => format!(
++                " on this machine. This 32-bit build of PhotoCraft can use at most 2 GiB of memory for a file, or less if the computer has less memory free. The 64-bit build may be able to open it: download it from {releases}"
++            ),
++            BuildMemoryLimit::FixedWeb => format!(" of the browser version of PhotoCraft. To open it, download the desktop app from {releases}"),
++        }
+     }
+ }
+ 
+--- a/crates/engine/src/shell_commands.rs
++++ b/crates/engine/src/shell_commands.rs
+@@ -93,13 +93,18 @@
+     ("window.theme.softLight", "Soft", &["Window", "Theme", "Light Theme"], None),
+     ("window.theme.system", "Sync with system", &["Window", "Theme"], None),
+     ("edit.search", "Search…", &["Edit"], Some("Cmd+F")),
++    #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+     ("help.discord", "Join the ArtCraft Discord…", &["Help"], None),
++    #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+     ("help.website", "PhotoCraft Website", &["Help"], None),
++    #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+     ("help.artcraftWebsite", "ArtCraft Website", &["Help"], None),
++    #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+     ("help.github", "PhotoCraft on GitHub", &["Help"], None),
++    #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+     ("help.reportIssue", "Report an Issue…", &["Help"], None),
+     ("help.systemInfo", "System Info…", &["Help"], None),
+-    ("help.about", "About PhotoCraft", &["Help"], None),
++    ("help.about", "About Image Editor", &["Help"], None),
+ ];
+ 
+ /// The tools, in toolbar order: shortcut id (`tools.select.<tool>`), Photoshop's name for it
+--- a/crates/engine/src/shortcut_sets.rs
++++ b/crates/engine/src/shortcut_sets.rs
+@@ -18,7 +18,7 @@
+ use crate::prefs::{Preferences, alternate_keys, normalize_shortcut};
+ 
+ /// The built-in set's name: the default bindings.
+-pub const DEFAULTS_NAME: &str = "PhotoCraft Defaults";
++pub const DEFAULTS_NAME: &str = "Image Editor Defaults";
+ /// Saved sets are small; the cap keeps a hostile settings file or call bounded.
+ pub const MAX_SETS: usize = 64;
+ /// Longest set name, in characters.
+--- a/crates/ui-egui/src/canvas/start_screen.rs
++++ b/crates/ui-egui/src/canvas/start_screen.rs
+@@ -142,6 +142,10 @@
+ 
+     ui.add_space(4.0);
+ 
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    let _ = sep_w;
++    #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
++    {
+     // 4. "Learn" Nav Item
+     let (learn_rect, learn_resp) = ui.allocate_exact_size(egui::vec2(rail_w, 32.0), Sense::click());
+     let learn_resp = learn_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+@@ -177,6 +181,7 @@
+     render_rail_link(app, ui, rail_w, tl!("Website"), "link", crate::links::APP_PAGE);
+     render_rail_link(app, ui, rail_w, tl!("Discord"), "message-square", crate::links::DISCORD);
+     render_rail_link(app, ui, rail_w, tl!("GitHub"), "link-2", crate::links::GITHUB);
++    }
+ }
+ 
+ fn render_rail_link(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail_w: f32, label: &str, icon_name: &str, url: &str) {
+@@ -208,7 +213,7 @@
+ 
+         ui.add_space(10.0);
+ 
+-        let title_galley = ui.painter().layout_no_wrap(tl!("PhotoCraft").into(), crate::theme::semibold(20.0), t.text);
++        let title_galley = ui.painter().layout_no_wrap(tl!("Image Editor").into(), crate::theme::semibold(20.0), t.text);
+         let (title_r, _) = ui.allocate_exact_size(title_galley.size(), Sense::hover());
+         ui.painter().galley(title_r.min, title_galley, t.text);
+     });
+--- a/crates/ui-egui/src/dialogs/credits.rs
++++ b/crates/ui-egui/src/dialogs/credits.rs
+@@ -334,12 +334,20 @@
+ /// (the platform browser service) rather than `ui.hyperlink_to`'s `ctx.open_url`, which the
+ /// desktop build can't rely on (egui_winit needs its "links" feature, which we don't enable).
+ fn link(app: &mut PhotocraftApp, ui: &mut egui::Ui, c: &Contributor, names: NameMode) -> egui::Response {
+-    let url = format!("https://github.com/{}", c.login);
+-    let r = ui.add(egui::Link::new(c.name(names))).on_hover_text(c.summary());
+-    if r.clicked() {
+-        crate::links::open(app, ui.ctx(), &url);
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    {
++        let _ = app;
++        ui.label(c.name(names)).on_hover_text(c.summary())
++    }
++    #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
++    {
++        let url = format!("https://github.com/{}", c.login);
++        let r = ui.add(egui::Link::new(c.name(names))).on_hover_text(c.summary());
++        if r.clicked() {
++            crate::links::open(app, ui.ctx(), &url);
++        }
++        r
+     }
+-    r
+ }
+ 
+ fn text_width(ui: &egui::Ui, text: &str, font: &egui::FontId) -> f32 {
+--- a/crates/ui-egui/src/dialogs/file_ui/print.rs
++++ b/crates/ui-egui/src/dialogs/file_ui/print.rs
+@@ -30,7 +30,7 @@
+ pub fn open_print(app: &mut PhotocraftApp) -> u64 {
+     let mut f = Map::new();
+     f.insert("__print".into(), json!(true));
+-    f.insert("__label".into(), json!("PhotoCraft Print Settings"));
++    f.insert("__label".into(), json!("Image Editor Print Settings"));
+     // The settings of the last print, also from an earlier session (#7410).
+     if let Some(Value::Object(m)) = photocraft_engine::print_cmds::last_print(&app.session) {
+         f.extend(m);
+@@ -543,7 +543,7 @@
+                 "colorHandling",
+                 &[
+                     ("printerManages", tl!("Printer Manages Colors")),
+-                    ("photocraftManages", tl!("PhotoCraft Manages Colors")),
++                    ("photocraftManages", tl!("Image Editor Manages Colors")),
+                     ("noColorManagement", tl!("No Color Management")),
+                 ],
+                 240.0,
+--- a/crates/ui-egui/src/dialogs/new_doc_ui.rs
++++ b/crates/ui-egui/src/dialogs/new_doc_ui.rs
+@@ -17,7 +17,7 @@
+ 
+ /// Photoshop's New Document categories and their blank-document presets.
+ pub const CATEGORIES: &[(&str, &[Preset])] = &[
+-    ("Recent", &[("Default PhotoCraft Size", 2100, 1500, 300.0), ("HDTV 1080p", 1920, 1080, 72.0)]),
++    ("Recent", &[("Default Image Editor Size", 2100, 1500, 300.0), ("HDTV 1080p", 1920, 1080, 72.0)]),
+     (
+         "Photo",
+         &[
+--- a/crates/ui-egui/src/dialogs/open_prompt.rs
++++ b/crates/ui-egui/src/dialogs/open_prompt.rs
+@@ -418,7 +418,7 @@
+     message.push_str(tl!("Opening this document uses more memory and may slow down your computer or other running applications."));
+     if available.is_some_and(|a| a.saturating_sub(prompt.estimated) < photocraft_io::memory::LOW_MEMORY_WARNING_MARGIN) {
+         message.push_str("\n\n");
+-        message.push_str(tl!("Little memory would be left after opening this file. Close other apps first, or PhotoCraft may run out of memory."));
++        message.push_str(tl!("Little memory would be left after opening this file. Close other apps first, or Image Editor may run out of memory."));
+     }
+     if prompt.uncertain_capacity_warning {
+         message.push_str("\n\n");
+--- a/crates/ui-egui/src/dialogs/rasterize_prompt.rs
++++ b/crates/ui-egui/src/dialogs/rasterize_prompt.rs
+@@ -124,7 +124,7 @@
+     let mut f = Map::new();
+     f.insert(MARK.into(), json!(kind.key()));
+     f.insert("__command".into(), json!(kind.command()));
+-    f.insert("__label".into(), json!("PhotoCraft"));
++    f.insert("__label".into(), json!("Image Editor"));
+     f.insert("message".into(), json!(kind.message()));
+     f.insert("layer".into(), json!(layer.0));
+     f.insert("tool".into(), json!(format!("{tool:?}")));
+@@ -168,7 +168,7 @@
+     }
+     let mut f = Map::new();
+     f.insert(MARK.into(), json!(Kind::Type.key()));
+-    f.insert("__label".into(), json!("PhotoCraft"));
++    f.insert("__label".into(), json!("Image Editor"));
+     f.insert("message".into(), json!(Kind::Type.message()));
+     f.insert("layer".into(), json!(layer.0));
+     f.insert("filter".into(), json!(id));
+--- a/crates/ui-egui/src/dialogs/screen_picker.rs
++++ b/crates/ui-egui/src/dialogs/screen_picker.rs
+@@ -262,7 +262,7 @@
+ /// The picker window: hidden until its snapshot has been painted (#3210).
+ fn viewport_builder(ctx: &Context, image: &ScreenImage) -> egui::ViewportBuilder {
+     let mut builder = crate::os_window::builder()
+-        .with_title(tl!("PhotoCraft — Screen Color Picker"))
++        .with_title(tl!("Image Editor — Screen Color Picker"))
+         .with_decorations(false)
+         .with_resizable(false)
+         .with_position(image.position / ctx.zoom_factor())
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -405,7 +405,7 @@
+             let tab = about_tab(fields);
+             let mut chosen = tab;
+             ui.horizontal(|ui| {
+-                for (key, label) in [("about", tl!("About")), ("contributors", tl!("Contributors")), ("models", tl!("Models"))] {
++                for (key, label) in [("about", tl!("About")), ("contributors", tl!("Contributors")), ("models", tl!("Models")), ("license", tl!("License"))] {
+                     if crate::widgets::pill_tab(ui, label, tab == key).clicked() {
+                         chosen = key;
+                     }
+@@ -826,7 +826,7 @@
+ }
+ 
+ /// The About window's tabs, as stored in its `tab` field.
+-pub const ABOUT_TABS: [&str; 3] = ["about", "contributors", "models"];
++pub const ABOUT_TABS: [&str; 4] = ["about", "contributors", "models", "license"];
+ 
+ /// The About tab to show: the `tab` field when it names one, otherwise "about".
+ fn about_tab(fields: &serde_json::Map<String, Value>) -> &'static str {
+@@ -834,22 +834,38 @@
+     ABOUT_TABS.iter().copied().find(|t| *t == want).unwrap_or("about")
+ }
+ 
+-/// One About tab's contents: the credits lists, or the product blurb and links.
++const UPSTREAM_SOURCE_URL: &str = "https://github.com/storytold/photocraft";
++const UPSTREAM_COPYRIGHT: &str = "Copyright (c) 2026 ArtCraft Team and the PhotoCraft contributors.";
++const NOTICE_TEXT: &str = include_str!("../../../NOTICE");
++const LICENSE_MIT_TEXT: &str = include_str!("../../../LICENSE-MIT");
++const LICENSE_APACHE_TEXT: &str = include_str!("../../../LICENSE-APACHE");
++
++/// One About tab's contents: the credits lists, licenses, or the product blurb.
+ fn about_tab_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, tab: &str) {
+     match tab {
+         "contributors" => crate::credits::contributors_ui(app, ui),
+         "models" => crate::credits::models_ui(ui),
++        "license" => {
++            egui::ScrollArea::vertical().max_height(300.0).id_salt("about-license").show(ui, |ui| {
++                ui.label(egui::RichText::new(tl!("Third-Party Notices")).strong());
++                ui.add(egui::Label::new(egui::RichText::new(NOTICE_TEXT).font(crate::theme::mono(11.0))).selectable(true));
++                ui.add_space(10.0);
++                ui.label(egui::RichText::new("MIT License").strong());
++                ui.add(egui::Label::new(egui::RichText::new(LICENSE_MIT_TEXT).font(crate::theme::mono(11.0))).selectable(true));
++                ui.add_space(10.0);
++                ui.label(egui::RichText::new("Apache License 2.0").strong());
++                ui.add(egui::Label::new(egui::RichText::new(LICENSE_APACHE_TEXT).font(crate::theme::mono(11.0))).selectable(true));
++            });
++        }
+         _ => {
+-            ui.label(tl!("PhotoCraft — an open-source, native image editor written in Rust."));
++            ui.label(tl!("Image Editor — an open-source image editor built from PhotoCraft."));
+             ui.label(crate::i18n::fmt(tl!("Version {version}"), &[("version", &photocraft_engine::build_info::long_version())]));
+-            ui.add_space(12.0);
+-            ui.vertical_centered(|ui| {
+-                crate::links::discord_button(app, ui, 220.0);
+-                ui.add_space(8.0);
+-                crate::links::link_row(app, ui);
+-            });
++            ui.add_space(8.0);
++            ui.add(egui::Label::new(UPSTREAM_COPYRIGHT).selectable(true));
++            ui.add(egui::Label::new(format!("{} {UPSTREAM_SOURCE_URL}", tl!("Source:"))).selectable(true));
++            ui.add(egui::Label::new(format!("{} MIT OR Apache-2.0", tl!("License:"))).selectable(true));
+             ui.add_space(10.0);
+-            ui.weak("egui · wgpu · photocraft-engine");
++            ui.weak("egui · wgpu");
+         }
+     }
+ }
+@@ -880,7 +896,7 @@
+     match d.kind {
+         DialogKind::NewDocument => "New Document".into(),
+         DialogKind::About if d.fields.get("systemInfo").and_then(Value::as_bool) == Some(true) => "System Info".into(),
+-        DialogKind::About => "About PhotoCraft".into(),
++        DialogKind::About => "About Image Editor".into(),
+         DialogKind::LayerStyle => "Layer Style".into(),
+         DialogKind::Command => d.fields.get("__label").and_then(Value::as_str).unwrap_or("Command").trim_end_matches('…').to_string(),
+         DialogKind::Error => "Error".into(),
+--- a/crates/ui-egui/src/gpu_status.rs
++++ b/crates/ui-egui/src/gpu_status.rs
+@@ -178,7 +178,7 @@
+ 
+ /// Help › System Info's on-screen text: version, platform and the graphics state.
+ pub fn system_info_ui(app: &PhotocraftApp) -> Vec<String> {
+-    let mut v = vec![format!("PhotoCraft {}", photocraft_engine::build_info::long_version()), {
++    let mut v = vec![format!("Image Editor {}", photocraft_engine::build_info::long_version()), {
+         let template = "Platform: {os} {arch}";
+         crate::i18n::fmt(tl!(template), &[("os", std::env::consts::OS), ("arch", std::env::consts::ARCH)])
+     }];
+@@ -252,7 +252,7 @@
+         crate::notices::post(
+             app,
+             "GPU retry scheduled",
+-            vec!["Save your work and restart PhotoCraft to retry GPU acceleration. CPU rendering remains active for this session.".into()],
++            vec!["Save your work and restart Image Editor to retry GPU acceleration. CPU rendering remains active for this session.".into()],
+             false,
+             None,
+         );
+@@ -274,7 +274,7 @@
+         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+         .show(ctx, |ui| {
+             ui.label(egui::RichText::new(tl!("GPU acceleration could not continue. Your documents are unchanged.")).color(t.warning));
+-            ui.label(tl!("PhotoCraft is using the CPU image compositor. The window may still use your graphics adapter."));
++            ui.label(tl!("Image Editor is using the CPU image compositor. The window may still use your graphics adapter."));
+             ui.collapsing(tl!("Details"), |ui| {
+                 ui.label(&reason);
+             });
+--- a/crates/ui-egui/src/links.rs
++++ b/crates/ui-egui/src/links.rs
+@@ -14,6 +14,9 @@
+ pub const ISSUES: &str = "https://github.com/storytold/photocraft/issues";
+ 
+ /// Help-menu link commands: (id, url). Labels live in `menus::UI_COMMANDS`.
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++pub const COMMANDS: &[(&str, &str)] = &[];
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ pub const COMMANDS: &[(&str, &str)] =
+     &[("help.discord", DISCORD), ("help.website", APP_PAGE), ("help.artcraftWebsite", ARTCRAFT_WEBSITE), ("help.github", GITHUB), ("help.reportIssue", ISSUES)];
+ 
+@@ -54,7 +57,7 @@
+ /// platform browser service) rather than `ui.hyperlink_to`, which uses the unreliable `ctx.open_url`.
+ pub fn link_row(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+     let t = crate::theme::Tokens::get(ui.ctx());
+-    let links = [(tl!("PhotoCraft website"), APP_PAGE), (tl!("GitHub"), GITHUB), (tl!("ArtCraft"), ARTCRAFT_WEBSITE)];
++    let links = [(tl!("Website"), APP_PAGE), (tl!("GitHub"), GITHUB), (tl!("ArtCraft"), ARTCRAFT_WEBSITE)];
+     let font = egui::FontId::proportional(12.5);
+     let sep = "  ·  ";
+     let width: f32 = links.iter().map(|(l, _)| ui.painter().layout_no_wrap((*l).into(), font.clone(), t.text).size().x).sum::<f32>()
+--- a/crates/ui-egui/src/menus/items.rs
++++ b/crates/ui-egui/src/menus/items.rs
+@@ -181,6 +181,19 @@
+             items.insert(after + 1 + k, it);
+         }
+     }
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    items.retain(|i| !matches!(
++        i.id.as_str(),
++        "help.discord"
++            | "help.website"
++            | "help.artcraftWebsite"
++            | "help.github"
++            | "help.reportIssue"
++            | "help.checkForUpdates"
++            | "file.print"
++            | "file.printOneCopy"
++            | "layer.smartObjects.revealInFinder"
++    ));
+     // Keep the update command with the links, ahead of System Info and About.
+     if let Some(at) = items.iter().position(|i| i.id == "help.checkForUpdates") {
+         let update = items.remove(at);
+@@ -188,7 +201,9 @@
+         items.insert(before, update);
+     }
+     // Help: the link items and update check, a separator, then System Info and About.
+-    if let Some(at) = items.iter().position(|i| i.id == "help.systemInfo" || i.id == "help.about") {
++    if let Some(at) = items.iter().position(|i| i.id == "help.systemInfo" || i.id == "help.about")
++        && items[..at].iter().any(|i| i.path.first().map(String::as_str) == Some("Help"))
++    {
+         items.insert(
+             at,
+             MenuItem { id: "---".into(), label: "---".into(), path: vec!["Help".into()], shortcut: None, enabled: false, checked: None, color: None },
+--- a/crates/ui-egui/src/menus/native_menu.rs
++++ b/crates/ui-egui/src/menus/native_menu.rs
+@@ -30,7 +30,7 @@
+ use crate::i18n::{Lang, tr, tr_id};
+ use crate::menus::MenuItem;
+ 
+-pub const APP_NAME: &str = "PhotoCraft";
++pub const APP_NAME: &str = "Image Editor";
+ 
+ #[derive(Clone, Debug, Default, PartialEq)]
+ pub struct MenuBar {
+--- a/crates/ui-egui/src/notices.rs
++++ b/crates/ui-egui/src/notices.rs
+@@ -83,17 +83,17 @@
+ /// fall back to, so the clipboard may hold an image all the same. Say so, and give the command
+ /// that starts this install under XWayland, where the X11 clipboard works, when there is one.
+ pub fn clipboard_unreadable(app: &mut PhotocraftApp) {
+-    app.ui.status = tl!("Nothing to paste: PhotoCraft can't read the system clipboard here").into();
++    app.ui.status = tl!("Nothing to paste: Image Editor can't read the system clipboard here").into();
+     app.ui.status_error = false;
+     if app.ui.notices.iter().any(|notice| notice.title == CLIPBOARD_UNREADABLE) {
+         return;
+     }
+     // English templates, translated when drawn, as in `wayland_file_drop_guidance`.
+     let mut lines =
+-        vec!["PhotoCraft can't reach the system clipboard in this session. On Wayland, a Flatpak sandbox hides the protocol that images from other apps are read through.".to_owned()];
++        vec!["Image Editor can't reach the system clipboard in this session. On Wayland, a Flatpak sandbox hides the protocol that images from other apps are read through.".to_owned()];
+     let mut args = Vec::new();
+     if let Some(command) = &app.services.xwayland_command {
+-        lines.push("To paste from other apps, start PhotoCraft under XWayland: `{command}`".to_owned());
++        lines.push("To paste from other apps, start Image Editor under XWayland: `{command}`".to_owned());
+         args.push(("command".to_owned(), command.clone()));
+     }
+     let id = post(app, CLIPBOARD_UNREADABLE, lines, false, None);
+--- a/crates/ui-egui/src/panels/actions.rs
++++ b/crates/ui-egui/src/panels/actions.rs
+@@ -839,8 +839,8 @@
+         let note = crate::i18n::trn(
+             crate::i18n::current(),
+             unsupported as u64,
+-            "{n} step has no PhotoCraft equivalent yet",
+-            "{n} steps have no PhotoCraft equivalent yet",
++            "{n} step has no Image Editor equivalent yet",
++            "{n} steps have no Image Editor equivalent yet",
+         );
+         let template = "{message} ({note})";
+         crate::i18n::fmt(tl!(template), &[("message", &loaded), ("note", &note)])
+@@ -922,7 +922,7 @@
+         let files = crate::i18n::trn(lang, loaded as u64, "{n} action file loaded", "{n} action files loaded");
+         let mut notes = vec![crate::i18n::trn(lang, actions as u64, "{n} action", "{n} actions")];
+         if unsupported > 0 {
+-            notes.push(crate::i18n::trn(lang, unsupported as u64, "{n} step has no PhotoCraft equivalent yet", "{n} steps have no PhotoCraft equivalent yet"));
++            notes.push(crate::i18n::trn(lang, unsupported as u64, "{n} step has no Image Editor equivalent yet", "{n} steps have no Image Editor equivalent yet"));
+         }
+         notes.extend(replaced);
+         if !errors.is_empty() {
+--- a/crates/ui-egui/src/panels/title_bar.rs
++++ b/crates/ui-egui/src/panels/title_bar.rs
+@@ -48,8 +48,8 @@
+             let title = app
+                 .session
+                 .active()
+-                .map(|d| format!("{}{}", if show_name { d.doc.name.as_str() } else { "PhotoCraft" }, if d.is_dirty() { "  •" } else { "" }))
+-                .unwrap_or_else(|| "PhotoCraft".into());
++                .map(|d| format!("{}{}", if show_name { d.doc.name.as_str() } else { tl!("Image Editor") }, if d.is_dirty() { "  •" } else { "" }))
++                .unwrap_or_else(|| tl!("Image Editor").into());
+             // The menus and the far-end controls are laid out first; the title is centred in
+             // whatever room is left between them (`free`, left to right: menus then controls, or
+             // controls then menus in a right-to-left UI), shortened or dropped rather than drawn
+@@ -169,10 +169,11 @@
+ /// document open. With Preferences › Interface › Show File Name In Title off, the file name
+ /// drops out and only the app name (and the `*`) remains (#5037).
+ pub fn window_title(app: &PhotocraftApp) -> String {
++    let app_name = tl!("Image Editor");
+     if !app.session.prefs().interface.show_file_name_in_title {
+-        return format!("{}PhotoCraft", if app.session.active().is_some_and(|d| d.is_dirty()) { "*" } else { "" });
++        return format!("{}{app_name}", if app.session.active().is_some_and(|d| d.is_dirty()) { "*" } else { "" });
+     }
+-    app.session.active().map(|d| format!("{}{} \u{2014} PhotoCraft", if d.is_dirty() { "*" } else { "" }, d.doc.name)).unwrap_or_else(|| "PhotoCraft".into())
++    app.session.active().map(|d| format!("{}{} \u{2014} {app_name}", if d.is_dirty() { "*" } else { "" }, d.doc.name)).unwrap_or_else(|| app_name.into())
+ }
+ 
+ /// Keep the OS window title (and the taskbar / Alt-Tab entry) on the active file. Sends
+--- a/crates/ui-egui/src/prefs/kys_import.rs
++++ b/crates/ui-egui/src/prefs/kys_import.rs
+@@ -86,7 +86,7 @@
+     if !plan.unknown.is_empty() || !unknown_tools.is_empty() {
+         let u = (plan.unknown.len() + unknown_tools.len()).to_string();
+         message.push(' ');
+-        message.push_str(&crate::i18n::fmt(tl!("{n} commands are not in PhotoCraft."), &[("n", &u)]));
++        message.push_str(&crate::i18n::fmt(tl!("{n} commands are not in Image Editor."), &[("n", &u)]));
+     }
+     f.insert("tab".into(), json!(0));
+     f.insert("overrides".into(), json!(overrides));
+@@ -216,7 +216,7 @@
+     let n = offer.changes.to_string();
+     let line = crate::i18n::fmt(
+         tl!(
+-            "PhotoCraft found your keyboard shortcut set {set} from another image editor on this computer: {n} of its shortcuts differ from PhotoCraft's. Import it?"
++            "Image Editor found your keyboard shortcut set {set} from another image editor on this computer: {n} of its shortcuts differ from Image Editor's. Import it?"
+         ),
+         &[("set", &offer.set), ("n", &n)],
+     );
+--- a/crates/ui-egui/src/prefs/prefs_ui/fields.rs
++++ b/crates/ui-egui/src/prefs/prefs_ui/fields.rs
+@@ -249,7 +249,7 @@
+                     f.get("__order").and_then(|o| o.get(&section)).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+                 if !has_visible_fields(&values, &section) {
+                     ui.add_space(4.0);
+-                    ui.label(RichText::new(tl!("These settings aren't available in PhotoCraft yet.")).color(t.text_faint));
++                    ui.label(RichText::new(tl!("These settings aren't available in Image Editor yet.")).color(t.text_faint));
+                 } else if let Some(obj) = values.get_mut(&section).and_then(Value::as_object_mut) {
+                     section_fields(ui, &section, obj, &order, lang, system, filter);
+                     if section == "fileHandling" {
+@@ -571,7 +571,7 @@
+                     if scratch.free_space_unmeasured {
+                         let dir = scratch.dir.as_deref().map(|p| p.display().to_string()).unwrap_or_else(|| tl!("Unknown").into());
+                         let warning = crate::i18n::fmt(
+-                            tl!("The current scratch directory ({path}) doesn't report its free space, so PhotoCraft can't stop before it fills up, and large files get no extra room from it without a Scratch Size Limit. This warning applies to the current configuration; changes above take effect on Apply or OK. Set a limit or use a local disk."),
++                            tl!("The current scratch directory ({path}) doesn't report its free space, so Image Editor can't stop before it fills up, and large files get no extra room from it without a Scratch Size Limit. This warning applies to the current configuration; changes above take effect on Apply or OK. Set a limit or use a local disk."),
+                             &[("path", &dir)],
+                         );
+                         ui.add(egui::Label::new(RichText::new(warning).color(t.warning)).wrap());
+--- a/crates/ui-egui/src/prefs/prefs_ui/save.rs
++++ b/crates/ui-egui/src/prefs/prefs_ui/save.rs
+@@ -100,7 +100,7 @@
+                 app.ui.status = crate::i18n::fmt(tl!(template), &[("error", &e)]);
+                 app.ui.status_error = true;
+             } else if failures == SAVE_NOTICE_AFTER {
+-                let lines = vec![e, "PhotoCraft keeps retrying; until a save succeeds, preference changes are lost when it closes.".into()];
++                let lines = vec![e, "Image Editor keeps retrying; until a save succeeds, preference changes are lost when it closes.".into()];
+                 let id = crate::notices::post(app, "Preferences can't be saved", lines, true, None);
+                 app.prefs_rt.save_retry.notice = Some(id);
+             }
+--- a/crates/ui-egui/src/prefs/prefs_ui/shortcuts.rs
++++ b/crates/ui-egui/src/prefs/prefs_ui/shortcuts.rs
+@@ -467,7 +467,7 @@
+             if ui.button(tl!("Reset All to Defaults")).clicked() {
+                 overrides.clear();
+                 alt_overrides.clear();
+-                message = tl!("All shortcuts reset to PhotoCraft defaults.").into();
++                message = tl!("All shortcuts reset to Image Editor defaults.").into();
+                 message_warning = false;
+             }
+             // A Photoshop set (`.kys`) fills the overrides; the file arrives after this frame
+@@ -599,7 +599,7 @@
+     // The engine decides what a set holds and when it is modified (not the actions' F-keys).
+     let now = ShortcutSet::from_bindings(overrides, alternates);
+     let modified = shortcut_sets::differs(&sets, &active, overrides, alternates);
+-    let defaults = tl!("PhotoCraft Defaults").to_string();
++    let defaults = tl!("Image Editor Defaults").to_string();
+     let shown = |name: &str| -> String {
+         let base = if name.is_empty() { defaults.clone() } else { name.to_string() };
+         if name == active && modified { crate::i18n::fmt(tl!("{set} (modified)"), &[("set", &base)]) } else { base }
+--- a/crates/ui-egui/src/prefs/prefs_ui/startup.rs
++++ b/crates/ui-egui/src/prefs/prefs_ui/startup.rs
+@@ -106,7 +106,7 @@
+     let paths = invalid.iter().map(prefs::InvalidPref::path).collect::<Vec<_>>().join(", ");
+     let (title, line) = (
+         "Some preferences were reset",
+-        "The preferences file held values PhotoCraft can't read for {paths}. Those settings are back to their defaults; the rest of your preferences loaded.",
++        "The preferences file held values Image Editor can't read for {paths}. Those settings are back to their defaults; the rest of your preferences loaded.",
+     );
+     // Notices keep their English source and are translated when drawn.
+     let id = crate::notices::post(app, title, vec![line.into()], false, None);
+--- a/crates/ui-egui/src/smart_svg_ui.rs
++++ b/crates/ui-egui/src/smart_svg_ui.rs
+@@ -284,7 +284,7 @@
+             (Editor::VectorCraft, "VectorCraft"),
+             (Editor::Illustrator, "Adobe Illustrator"),
+             (Editor::Program, "Other application"),
+-            (Editor::Internal, "PhotoCraft (internal editor)"),
++            (Editor::Internal, "Image Editor (internal editor)"),
+         ] {
+             // The desktop shell discovers Illustrator installations only on Windows and macOS.
+             if choice == Editor::Illustrator && !cfg!(any(windows, target_os = "macos")) {
+@@ -303,9 +303,9 @@
+         ui.add_space(8.0);
+         ui.label(
+             egui::RichText::new(tr(if pending.target.extension == "svg" {
+-                "Save to the opened SVG file. Each saved change becomes one undo step in PhotoCraft."
++                "Save to the opened SVG file. Each saved change becomes one undo step in Image Editor."
+             } else {
+-                "Save to the opened original-format file. Each saved change becomes one undo step in PhotoCraft."
++                "Save to the opened original-format file. Each saved change becomes one undo step in Image Editor."
+             }))
+             .small()
+             .color(tokens.text_dim),

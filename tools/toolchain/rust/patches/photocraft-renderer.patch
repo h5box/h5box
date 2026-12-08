@@ -1,0 +1,135 @@
+--- a/apps/photocraft/Cargo.toml
++++ b/apps/photocraft/Cargo.toml
+@@ -35,7 +35,7 @@
+ wgpu = { version = "30", default-features = false, features = ["gles", "wgsl", "std", "parking_lot"] }
+ h5box-wgpu = { path = "../../../h5box-wgpu" }
+ pollster = "0.4"
+-eframe = { workspace = true, features = ["wgpu", "accesskit", "wayland", "x11", "persistence", "clipboard"] }
++eframe = { workspace = true, features = ["wgpu_no_default_features", "wayland", "persistence", "clipboard"] }
+ egui = { workspace = true }
+ serde = { workspace = true }
+ serde_json = { workspace = true }
+@@ -106,7 +106,7 @@
+ async-io = "=2.6.0"
+ # Open the window through Xwayland for a pen on Wayland (`tablet.rs`, #639): eframe doesn't
+ # re-export winit's `EventLoopBuilderExtX11`. Already in Cargo.lock (eframe); pinned exactly.
+-winit = { version = "=0.30.13", default-features = false, features = ["wayland-csd-adwaita-notitle", "x11"] }
++winit = { version = "=0.30.13", default-features = false }
+ 
+ # FreeBSD runs the same Wayland and X11 stack, so the System Title Bar preference should get winit's
+ # font-free Adwaita controls there as well: without them winit draws sctk's plain fallback frame on
+--- a/apps/photocraft/src/main.rs
++++ b/apps/photocraft/src/main.rs
+@@ -435,13 +435,15 @@
+     let custom_titlebar = custom_titlebar(services::prefs_file().as_deref());
+     let mut options = native_options(custom_titlebar);
+     // winit picks Wayland whenever `WAYLAND_DISPLAY` is set; open on X11 when that was chosen.
+-    #[cfg(target_os = "linux")]
++    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+     if session == linux_libs::DisplaySession::X11 {
+         use winit::platform::x11::EventLoopBuilderExtX11 as _;
+         options.event_loop_builder = Some(Box::new(|builder| {
+             builder.with_x11();
+         }));
+     }
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    let _ = session;
+     // eframe restores the saved window layout before our code runs; drop values that would crash it.
+     ui_state::sanitize(options.persistence_path.as_deref());
+     // Centre only the first window: eframe centres after restoring the saved position, so a
+@@ -468,6 +470,20 @@
+     let wanted_adapter =
+         gpu_startup::wanted_adapter(std::env::var("PHOTOCRAFT_GPU_ADAPTER").ok().as_deref(), &gpu_startup::read_gpu_adapter(services::prefs_file().as_deref()));
+     gpu_startup::configure(&mut options.wgpu_options.wgpu_setup, &plan, os, wanted_adapter, sentinel.clone(), gpu_note.clone());
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    {
++        if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
++            create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
++        }
++        if std::env::var_os("H5BOX_FORCE_GL").is_none() {
++            match h5box_pick_webgpu(&sentinel) {
++                Ok(setup) => options.wgpu_options.wgpu_setup = setup,
++                Err(why) => eprintln!("h5box-wgpu: backend gl ({why})"),
++            }
++        } else {
++            eprintln!("h5box-wgpu: backend gl (H5BOX_FORCE_GL)");
++        }
++    }
+     // Preferences › Performance › Low-Latency Drawing (#1343): without vsync a stroke shows about
+     // 50 ms sooner; wgpu picks Immediate, else Mailbox, else Fifo by what the driver offers.
+     if gpu_startup::read_low_latency(services::prefs_file().as_deref()) {
+@@ -572,7 +588,8 @@
+                 // Every egui texture uploads through this adapter, whichever canvas draws:
+                 // Iris Xe on DX12 shows stale memory in all-zero texels (texel_guard.rs).
+                 photocraft_ui_egui::texel_guard::install(&cc.egui_ctx, &rs.adapter.get_info());
+-                let software_window = rs.adapter.get_info().device_type == eframe::wgpu::DeviceType::Cpu;
++                let force_gpu = std::env::var_os("PHOTOCRAFT_FORCE_GPU").is_some();
++                let software_window = !force_gpu && rs.adapter.get_info().device_type == eframe::wgpu::DeviceType::Cpu;
+                 if software_window && mode != photocraft_engine::prefs::RenderingMode::Cpu {
+                     // Keep an earlier note, such as a requested adapter that couldn't be used.
+                     let software = "No compatible hardware graphics adapter; using software graphics.";
+@@ -759,6 +776,31 @@
+     result
+ }
+ 
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++fn h5box_pick_webgpu(sentinel: &gpu_startup::SharedSentinel) -> Result<eframe::egui_wgpu::WgpuSetup, String> {
++    use eframe::egui_wgpu::{WgpuSetup, WgpuSetupExisting, wgpu};
++    let gl = wgpu::InstanceDescriptor::new_without_display_handle;
++    let h5box_wgpu::Picked { instance, adapter, .. } = h5box_wgpu::pick(wgpu::PowerPreference::None, gl, |_| Ok(None))?;
++    {
++        let info = adapter.get_info();
++        let mut guard = sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++        if let Some(s) = guard.as_mut() {
++            let mut m = gpu_startup::Marker {
++                backend: "webgpu".into(),
++                adapter: info.name.clone(),
++                adapter_backend: photocraft_ui_egui::gpu_canvas::backend_name(info.backend).to_string(),
++                driver: [info.driver.as_str(), info.driver_info.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" "),
++                version: photocraft_engine::build_info::long_version().to_string(),
++            };
++            let _ = s.write(std::mem::take(&mut m));
++        }
++    }
++    let desc = photocraft_ui_egui::gpu_canvas::device_descriptor(&adapter);
++    let (device, queue) = pollster::block_on(adapter.request_device(&desc))
++        .map_err(|e| format!("webgpu: {e}"))?;
++    Ok(WgpuSetup::Existing(WgpuSetupExisting { instance, adapter, device, queue }))
++}
++
+ /// Tests that spawn child processes hold this for reading, tests that check who holds a file lock
+ /// for writing ([`no_child_spawns`]): until its `exec`, a child holds a copy of every open file,
+ /// `flock`s included, so a spawn in another test could keep a lock this process just dropped held
+--- a/crates/ui-egui/Cargo.toml
++++ b/crates/ui-egui/Cargo.toml
+@@ -36,7 +36,7 @@
+ photocraft-psd = { workspace = true }
+ egui = { workspace = true }
+ egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
+-eframe = { workspace = true, features = ["wgpu", "accesskit", "clipboard"] }
++eframe = { workspace = true, features = ["wgpu_no_default_features", "clipboard"] }
+ serde = { workspace = true }
+ serde_json = { workspace = true }
+ log = { workspace = true }
+--- a/crates/ui-egui/src/canvas/gpu_canvas.rs
++++ b/crates/ui-egui/src/canvas/gpu_canvas.rs
+@@ -248,7 +248,7 @@
+     /// Start compositor compilation off the UI thread on native hardware.
+     pub fn start_compositor(&self, ctx: &egui::Context) {
+         #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+-        if self.rs.adapter.get_info().device_type != wgpu::DeviceType::Cpu && std::env::var_os("PHOTOCRAFT_CPU_COMPOSE").is_none() {
++        if (self.rs.adapter.get_info().device_type != wgpu::DeviceType::Cpu || std::env::var_os("PHOTOCRAFT_FORCE_GPU").is_some()) && std::env::var_os("PHOTOCRAFT_CPU_COMPOSE").is_none() {
+             compositor_build::start(
+                 &self.rs.device,
+                 photocraft_gpu::Compositor::preferred_acc_format(&self.rs.adapter),
+--- a/crates/ui-egui/src/dialogs/camera_raw_gpu.rs
++++ b/crates/ui-egui/src/dialogs/camera_raw_gpu.rs
+@@ -32,7 +32,7 @@
+         if cfg!(all(target_arch = "wasm32", not(target_os = "linux"))) {
+             return false;
+         }
+-        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
++        if adapter.get_info().device_type == wgpu::DeviceType::Cpu && std::env::var_os("PHOTOCRAFT_FORCE_GPU").is_none() {
+             log::info!("RAW Develop develops on the CPU: software graphics adapter");
+             return false;
+         }

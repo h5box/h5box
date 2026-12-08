@@ -1,0 +1,15 @@
+--- a/crates/raster/src/memory/system.rs
++++ b/crates/raster/src/memory/system.rs
+@@ -196,6 +196,12 @@
+     /// cgroup namespace's root are not visible to an unprivileged reader (the kernel still
+     /// enforces them), so only visible ancestors can be accounted for. The widest visible view of
+     /// the hierarchy is used, not merely the deepest matching mount point.
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    pub(super) fn cgroup_limits(_proc_root: &Path, _sys_root: &Path) -> CgroupLimits {
++        CgroupLimits::NotConstrained
++    }
++
++    #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+     pub(super) fn cgroup_limits(proc_root: &Path, sys_root: &Path) -> CgroupLimits {
+         let Ok(groups) = std::fs::read_to_string(proc_root.join("self/cgroup")) else {
+             // Without membership we cannot prove that no memory cgroup applies.

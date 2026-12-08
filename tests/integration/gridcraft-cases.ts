@@ -5,7 +5,6 @@ export const GRIDCRAFT_ENV = {
   LANG: 'zh_CN.UTF-8',
   GRIDCRAFT_FILE_DIALOG: 'builtin',
 };
-export const NO_GRIDCRAFT_GPU = /libEGL: no GPU here.*OpenGL ES needs a browser page with WebGL 2 in workers/i;
 
 export const SAMPLE_XLSX = '/tmp/gridcraft-sales.xlsx';
 export const SAMPLE_CSV = '/tmp/gridcraft-sales.csv';

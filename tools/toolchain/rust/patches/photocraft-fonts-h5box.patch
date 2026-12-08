@@ -1,0 +1,106 @@
+--- a/crates/io/src/svg.rs
++++ b/crates/io/src/svg.rs
+@@ -212,14 +212,14 @@
+ 
+ /// The family Fontconfig sets a generic family in (`fc-match sans-serif`), as the rest of the
+ /// desktop does; `None` without Fontconfig.
+-#[cfg(all(target_os = "linux", not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn system_generic_family(generic: &str) -> Option<String> {
+     let out = std::process::Command::new("fc-match").args(["--format=%{family[0]}", generic]).output().ok()?;
+     let name = String::from_utf8(out.stdout).ok()?;
+     Some(name.trim().to_string()).filter(|n| out.status.success() && !n.is_empty())
+ }
+ 
+-#[cfg(not(all(target_os = "linux", not(all(target_arch = "wasm32", not(target_os = "linux"))))))]
++#[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+ fn system_generic_family(_generic: &str) -> Option<String> {
+     None
+ }
+--- a/crates/text/src/cjk.rs
++++ b/crates/text/src/cjk.rs
+@@ -267,7 +267,10 @@
+     SCAN.get_or_init(|| FontconfigCjkScan { started: std::sync::atomic::AtomicBool::new(false), result: std::sync::Mutex::new(None) })
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++pub fn start_fontconfig_cjk_scan() {}
++
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ /// Start the optional Fontconfig CJK-family lookup in the background.
+ ///
+ /// The scan uses `fc-match` when available and leaves the built-in path candidates unchanged
+@@ -296,7 +299,10 @@
+ /// No-op outside Linux, where the Fontconfig lookup is unavailable.
+ pub fn start_fontconfig_cjk_scan() {}
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++pub fn fontconfig_cjk_scan_pending() -> bool { false }
++
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ /// Whether the optional background Fontconfig CJK lookup is still running.
+ pub fn fontconfig_cjk_scan_pending() -> bool {
+     let scan = fontconfig_cjk_scan();
+@@ -309,7 +315,7 @@
+     false
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn fontconfig_match(script: CjkScript) -> Option<FontFile> {
+     use std::ffi::OsString;
+     use std::io::Read as _;
+@@ -358,7 +364,7 @@
+     Some(FontFile { path: path.canonicalize().unwrap_or(path), family })
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn fontconfig_font_covers_sample(bytes: &[u8], family: &str, script: CjkScript) -> bool {
+     use skrifa::MetadataProvider;
+ 
+@@ -376,7 +382,10 @@
+     sample.chars().all(|character| font.charmap().map(character).is_some())
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++fn fontconfig_cjk_font(_: CjkScript) -> Option<FontFile> { None }
++
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn fontconfig_cjk_font(script: CjkScript) -> Option<FontFile> {
+     use std::sync::atomic::Ordering;
+ 
+@@ -424,6 +433,8 @@
+             TraditionalChinese => vec![w("msjh.ttc", "Microsoft JhengHei"), w("msjh.ttf", ""), w("mingliu.ttc", "")],
+             Korean => vec![w("malgun.ttf", ""), w("gulim.ttc", "")],
+         }
++    } else if cfg!(all(target_os = "linux", target_arch = "wasm32")) {
++        vec![f("/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf", "")]
+     } else {
+         // One Noto Sans CJK collection covers all four scripts; the face picks the glyph forms.
+         let noto = match script {
+@@ -509,6 +520,7 @@
+         vec![FontFile { path: std::path::Path::new(&dir).join("Fonts").join("ARIALUNI.TTF"), family: String::new() }]
+     } else {
+         with_flatpak_host_fonts(vec![
++            f("/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf"),
+             f("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"),
+             f("/usr/share/fonts/google-droid-sans-fonts/DroidSansFallbackFull.ttf"),
+         ])
+--- a/crates/text/src/fonts.rs
++++ b/crates/text/src/fonts.rs
+@@ -885,7 +885,10 @@
+ /// Fontconfig knows about configured font directories that are not in our portable path list.
+ /// Keep this optional and shell-free: directory scans remain the fallback when `fc-list` is not
+ /// installed or Fontconfig cannot enumerate fonts.
+-#[cfg(all(target_os = "linux", not(all(target_arch = "wasm32", not(target_os = "linux")))))]
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++fn fontconfig_font_paths() -> Vec<std::path::PathBuf> { Vec::new() }
++
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn fontconfig_font_paths() -> Vec<std::path::PathBuf> {
+     let Ok(output) = std::process::Command::new("fc-list").arg("--format=%{file}\\n").output() else {
+         return Vec::new();

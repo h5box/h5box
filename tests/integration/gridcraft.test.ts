@@ -3,6 +3,7 @@ import { it } from 'node:test';
 import { bootH5Box } from '../../src/node/index.ts';
 import { APPS_DIR, hasApp } from './helpers.ts';
 import { cachedRootfsImage } from './image-cache.ts';
+import { NO_EGL_GPU } from './display-cases.ts';
 import {
   CHINESE_LABEL,
   FORMULA_TEXT,
@@ -10,7 +11,6 @@ import {
   GRIDCRAFT,
   GRIDCRAFT_CLI,
   GRIDCRAFT_ENV,
-  NO_GRIDCRAFT_GPU,
   SAMPLE_CSV,
   SAMPLE_PDF,
   SAMPLE_XLSX,
@@ -88,7 +88,7 @@ it(
       assert.equal(result.timedOut, false, output);
       assert.equal(result.signal, null, output);
       assert.ok(result.exitCode !== null && result.exitCode > 0, output);
-      assert.match(output, NO_GRIDCRAFT_GPU);
+      assert.match(output, NO_EGL_GPU);
     } finally {
       await box.shutdown();
     }

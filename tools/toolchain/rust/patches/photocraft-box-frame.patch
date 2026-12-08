@@ -1,0 +1,47 @@
+--- a/apps/photocraft/src/main.rs
++++ b/apps/photocraft/src/main.rs
+@@ -89,6 +89,10 @@
+ /// Whether this start draws its own title bar: Windows and Linux do, unless Preferences ›
+ /// Interface › System Title Bar asks for the system's (#1271, #1316). Read from the saved
+ /// preferences before the window opens; a missing or unreadable file keeps the default.
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++fn custom_titlebar(_prefs_file: Option<&std::path::Path>) -> bool { false }
++
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ fn custom_titlebar(prefs_file: Option<&std::path::Path>) -> bool {
+     let prefs: photocraft_engine::prefs::Preferences =
+         prefs_file.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+--- a/crates/engine/src/prefs/validate.rs
++++ b/crates/engine/src/prefs/validate.rs
+@@ -48,7 +48,16 @@
+ 
+ /// Is the preference at `path` (`"section.key"`) hidden from the Preferences dialog?
+ pub fn is_hidden(path: &str) -> bool {
+-    HIDDEN_UNTIL_IMPLEMENTED.contains(&path) || (!cfg!(target_os = "linux") && LINUX_ONLY.contains(&path))
++    HIDDEN_UNTIL_IMPLEMENTED.contains(&path)
++        || (!cfg!(all(target_os = "linux", not(target_arch = "wasm32"))) && LINUX_ONLY.contains(&path))
++        || (cfg!(all(target_os = "linux", target_arch = "wasm32"))
++            && matches!(
++                path,
++                "interface.systemTitleBar"
++                    | "general.automaticallyCheckUpdates"
++                    | "integrations.allowAgentControl"
++                    | "integrations.controlPort"
++            ))
+ }
+ 
+ /// Preferences that only do something on Linux; the dialog doesn't show them elsewhere. They
+--- a/crates/ui-egui/src/panels/title_bar.rs
++++ b/crates/ui-egui/src/panels/title_bar.rs
+@@ -161,7 +161,10 @@
+ /// does the web build (the browser tab has no document title), nor an embedder or the snapshot
+ /// example that never turned the preference on.
+ pub fn system_title_bar(app: &PhotocraftApp) -> bool {
+-    !app.custom_titlebar && app.session.prefs().interface.system_title_bar && !cfg!(any(target_os = "macos", all(target_arch = "wasm32", not(target_os = "linux"))))
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    { let _ = app; return true; }
++    #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
++    { !app.custom_titlebar && app.session.prefs().interface.system_title_bar && !cfg!(any(target_os = "macos", all(target_arch = "wasm32", not(target_os = "linux")))) }
+ }
+ 
+ /// The OS window title: the active document's name suffixed with the app name (a `*` prefix

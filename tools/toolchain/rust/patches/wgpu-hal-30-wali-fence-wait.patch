@@ -1,0 +1,177 @@
+WALI (wasm32-wali-linux-musl) GLES unbounded fence wait fix for wgpu-hal 30.x.
+
+What this fixes:
+  In wgpu-hal's GLES backend, Device::wait converts `timeout: None` to u32::MAX
+  (src/gles/device.rs) and Fence::wait further clamps timeout_ns to i32::MAX
+  nanoseconds (~2.147 s, src/gles/fence.rs). On WALI, `cfg!(any(webgl, Emscripten))`
+  is false, so unbounded `device.poll(PollType::Wait { timeout: None })` calls
+  hit this ~2.147 s cap whenever WebGL 2 software rendering (e.g. Firefox + llvmpipe
+  under load) takes longer than 2.147 s for a submission or readback, causing
+  spurious PollError::Timeout and MapRangeError("Buffer is not mapped") across
+  Camera Raw, exports, readbacks, and batch operations.
+
+How locking is kept safe:
+  wgpu-hal's AdapterContext::lock() (src/gles/egl.rs:10,317-323) uses
+  `try_lock_for(6 s).expect(...)` and panics (aborting the WALI process) if
+  another thread cannot acquire the context lock within 6 s. Therefore the WALI
+  unbounded wait acquires `self.shared.context.lock()` inside each 2.147 s slice
+  and drops it at scope exit (before logging or yielding via `yield_now()`),
+  so concurrent threads (e.g. compositor build or background shader compilation)
+  can acquire the GL context between slices and never hit the 6 s lock-timeout
+  panic. The cloned `Arc<glow::Fence>` keeps the GL sync object alive across
+  slices (`Fence::maintain` retains fences whose `Arc::get_mut` returns None).
+
+Why WALI-only:
+  Gated strictly on `#[cfg(all(target_arch = "wasm32", target_os = "linux"))]`.
+  Native platforms and explicit `timeout: Some(..)` calls keep upstream behavior
+  untouched. On WebGL context loss, h5box's gles.ts returns GL_WAIT_FAILED
+  immediately, which exits the loop (with the context lock already released) and
+  propagates Ok(false) as upstream does. Both the >1-slice pending notice and
+  the completion notice with total elapsed time use `log::warn!` so they appear
+  under default app log filters (e.g. `warn,photocraft*=info`).
+
+diff --git a/src/gles/device.rs b/src/gles/device.rs
+index de63697..6982939 100644
+--- a/src/gles/device.rs
++++ b/src/gles/device.rs
+@@ -1749,6 +1749,57 @@ impl crate::Device for super::Device {
+             return Ok(true);
+         }
+ 
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        if timeout.is_none() {
++            let (sync, fence_value) = match fence.resolve_wait(wait_value) {
++                super::fence::WaitTarget::Done(done) => return Ok(done),
++                super::fence::WaitTarget::Pending(sync, value) => (sync, value),
++            };
++            let start = std::time::Instant::now();
++            let mut slices = 0u32;
++            let signalled = loop {
++                if fence.satisfied(wait_value) {
++                    break true;
++                }
++                let status = {
++                    let gl = self.shared.context.lock();
++                    unsafe {
++                        gl.client_wait_sync(*sync, glow::SYNC_FLUSH_COMMANDS_BIT, i32::MAX)
++                    }
++                };
++                match status {
++                    glow::ALREADY_SIGNALED | glow::CONDITION_SATISFIED => break true,
++                    glow::TIMEOUT_EXPIRED => {
++                        slices = slices.saturating_add(1);
++                        if slices == 1 {
++                            log::warn!(
++                                "wgpu-hal gles fence wait still pending after {:.2} s (value {wait_value}); continuing",
++                                start.elapsed().as_secs_f64(),
++                            );
++                        }
++                        std::thread::yield_now();
++                    }
++                    glow::WAIT_FAILED => break false,
++                    _ => {
++                        log::warn!("Unexpected result from client_wait_sync: {status}");
++                        break false;
++                    }
++                }
++            };
++            drop(sync);
++            if signalled {
++                fence.mark_completed(fence_value);
++                if slices > 0 {
++                    log::warn!(
++                        "wgpu-hal gles fence wait finished after {:.2} s ({} slices, value {wait_value})",
++                        start.elapsed().as_secs_f64(),
++                        slices + 1,
++                    );
++                }
++            }
++            return Ok(signalled);
++        }
++
+         let gl = &self.shared.context.lock();
+         // MAX_CLIENT_WAIT_TIMEOUT_WEBGL is:
+         // - 1s in Gecko https://searchfox.org/mozilla-central/rev/754074e05178e017ef6c3d8e30428ffa8f1b794d/dom/canvas/WebGLTypes.h#1386
+diff --git a/src/gles/fence.rs b/src/gles/fence.rs
+index 0470e5b..eb98304 100644
+--- a/src/gles/fence.rs
++++ b/src/gles/fence.rs
+@@ -20,6 +20,11 @@ struct GLFence {
+     value: crate::FenceValue,
+ }
+ 
++pub(super) enum WaitTarget {
++    Done(bool),
++    Pending(Arc<glow::Fence>, crate::FenceValue),
++}
++
+ #[derive(Debug)]
+ pub struct Fence {
+     last_completed: AtomicFenceValue,
+@@ -122,21 +127,16 @@ impl Fence {
+         });
+     }
+ 
+-    pub fn wait(
+-        &self,
+-        gl: &glow::Context,
+-        wait_value: crate::FenceValue,
+-        timeout_ns: u32,
+-    ) -> Result<bool, crate::DeviceError> {
++    pub(super) fn resolve_wait(&self, wait_value: crate::FenceValue) -> WaitTarget {
+         let last_completed = self.last_completed.load(Ordering::Acquire);
+ 
+         if self.fence_behavior.is_auto_finish() {
+-            return Ok(last_completed >= wait_value);
++            return WaitTarget::Done(last_completed >= wait_value);
+         }
+ 
+         // We already know this fence has been signalled to that value. Return signalled.
+         if last_completed >= wait_value {
+-            return Ok(true);
++            return WaitTarget::Done(true);
+         }
+ 
+         let pending = self.pending.read();
+@@ -146,7 +146,7 @@ impl Fence {
+ 
+         let Some(gl_fence) = gl_fence else {
+             log::warn!("Tried to wait for {wait_value} but that value has not been signalled yet");
+-            return Ok(false);
++            return WaitTarget::Done(false);
+         };
+ 
+         // clone to show we're using the fence
+@@ -154,6 +154,23 @@ impl Fence {
+         let fence_value = gl_fence.value;
+ 
+         drop(pending);
++        WaitTarget::Pending(sync, fence_value)
++    }
++
++    pub(super) fn mark_completed(&self, fence_value: crate::FenceValue) {
++        self.last_completed.fetch_max(fence_value, Ordering::AcqRel);
++    }
++
++    pub fn wait(
++        &self,
++        gl: &glow::Context,
++        wait_value: crate::FenceValue,
++        timeout_ns: u32,
++    ) -> Result<bool, crate::DeviceError> {
++        let (sync, fence_value) = match self.resolve_wait(wait_value) {
++            WaitTarget::Done(done) => return Ok(done),
++            WaitTarget::Pending(sync, value) => (sync, value),
++        };
+ 
+         let status = unsafe {
+             gl.client_wait_sync(
+@@ -175,7 +192,7 @@ impl Fence {
+         };
+ 
+         if signalled {
+-            self.last_completed.fetch_max(fence_value, Ordering::AcqRel);
++            self.mark_completed(fence_value);
+         }
+ 
+         Ok(signalled)

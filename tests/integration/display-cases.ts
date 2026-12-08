@@ -616,29 +616,72 @@ export function quadrant(x: number, y: number, width: number, height: number, rg
   return [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
 }
 
-/** Pixels of a PNG this display wrote (8-bit RGBA, filter 0): width, height and the RGBA bytes. */
+/** Error emitted by libEGL when a browser worker has no WebGL 2 context (headless Node / WebKit). */
+export const NO_EGL_GPU = /libEGL: no GPU here.*OpenGL ES needs a browser page with WebGL 2 in workers/i;
+
+function paeth(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+}
+
+/** Pixels of an 8-bit non-interlaced RGB or RGBA PNG (filters 0–4): width, height and RGBA bytes. */
 export function decodePng(png: Uint8Array): { width: number; height: number; rgba: Uint8Array } {
+  assert.ok(png.byteLength >= 33 && png[0] === 0x89 && png[1] === 0x50 && png[2] === 0x4e && png[3] === 0x47, 'not a PNG');
   const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
   let p = 8;
   let width = 0;
   let height = 0;
+  let colorType = 0;
   const idat: Uint8Array[] = [];
-  while (p < png.byteLength) {
+  while (p + 12 <= png.byteLength) {
     const len = view.getUint32(p);
     const type = String.fromCharCode(...png.subarray(p + 4, p + 8));
     if (type === 'IHDR') {
       width = view.getUint32(p + 8);
       height = view.getUint32(p + 12);
-      assert.deepEqual([...png.subarray(p + 16, p + 21)], [8, 6, 0, 0, 0]);
+      colorType = png[p + 17];
+      assert.equal(png[p + 16], 8, `unsupported PNG bit depth ${png[p + 16]}`);
+      assert.ok(colorType === 2 || colorType === 6, `unsupported PNG colorType ${colorType}`);
+      assert.deepEqual([...png.subarray(p + 18, p + 21)], [0, 0, 0]);
     }
     if (type === 'IDAT') idat.push(png.subarray(p + 8, p + 8 + len));
     p += 12 + len;
+    if (type === 'IEND') break;
   }
+  const bpp = colorType === 6 ? 4 : 3;
+  const stride = width * bpp;
   const raw = inflateSync(Buffer.concat(idat));
-  const rgba = new Uint8Array(width * height * 4);
+  const recon = new Uint8Array(height * stride);
   for (let y = 0; y < height; y++) {
-    assert.equal(raw[y * (width * 4 + 1)], 0);
-    rgba.set(raw.subarray(y * (width * 4 + 1) + 1, (y + 1) * (width * 4 + 1)), y * width * 4);
+    const filter = raw[y * (stride + 1)];
+    const srcOff = y * (stride + 1) + 1;
+    const dstOff = y * stride;
+    if (filter === 0) {
+      recon.set(raw.subarray(srcOff, srcOff + stride), dstOff);
+    } else {
+      for (let x = 0; x < stride; x++) {
+        const a = x >= bpp ? recon[dstOff + x - bpp] : 0;
+        const b = y > 0 ? recon[dstOff - stride + x] : 0;
+        const c = x >= bpp && y > 0 ? recon[dstOff - stride + x - bpp] : 0;
+        const v = raw[srcOff + x];
+        if (filter === 1) recon[dstOff + x] = (v + a) & 255;
+        else if (filter === 2) recon[dstOff + x] = (v + b) & 255;
+        else if (filter === 3) recon[dstOff + x] = (v + ((a + b) >> 1)) & 255;
+        else if (filter === 4) recon[dstOff + x] = (v + paeth(a, b, c)) & 255;
+        else assert.fail(`unknown PNG filter ${filter}`);
+      }
+    }
+  }
+  if (bpp === 4) return { width, height, rgba: recon };
+  const rgba = new Uint8Array(width * height * 4);
+  for (let i = 0, j = 0; i < recon.length; i += 3, j += 4) {
+    rgba[j] = recon[i];
+    rgba[j + 1] = recon[i + 1];
+    rgba[j + 2] = recon[i + 2];
+    rgba[j + 3] = 255;
   }
   return { width, height, rgba };
 }

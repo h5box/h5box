@@ -469,3 +469,32 @@ describe("cadcraft's own entry and icon", { skip: !CADCRAFT && 'needs cadcraft w
     assert.deepEqual([svg?.type, Buffer.from(svg?.data ?? []).equals(own('cadcraft.svg'))], ['image/svg+xml', true]);
   });
 });
+
+const PHOTOCRAFT = ['wasm', 'desktop', 'svg'].every((x) => existsSync(join(APPS_DIR, `photocraft.${x}`)));
+
+describe("photocraft's own entry and icon", { skip: !PHOTOCRAFT && 'needs photocraft with its desktop entry and icon in demo/apps (apps-sc3o-photo)' }, () => {
+  let box: H5Box;
+  before(async () => {
+    ({ box } = bootH5Box());
+    await box.mountImage(await cachedRootfsImage({ label: 'photocraft-desktop', appsDir: APPS_DIR, programs: ['busybox', 'photocraft'] }));
+    await box.display.enable();
+  });
+  after(() => box?.shutdown());
+
+  it("is h5box's, under the interface name Image Editor / 图像编辑 with non-previewable image/RAW MIME associations", async () => {
+    const own = (f: string): Buffer => readFileSync(new URL(`../../tools/toolchain/desktop/${f}`, import.meta.url));
+    const plain = (await box.display.apps()).find((a) => a.id === 'photocraft.desktop');
+    const zh = (await box.display.apps({ lang: 'zh-CN' })).find((a) => a.id === 'photocraft.desktop');
+    assert.deepEqual([plain?.name, zh?.name], ['Image Editor', '图像编辑']);
+    for (const mime of ['application/x-photocraft', 'image/vnd.adobe.photoshop', 'image/tiff', 'image/x-exr', 'image/openraster', 'application/x-krita', 'image/x-paintnet', 'image/vnd.radiance', 'image/x-adobe-dng']) {
+      assert.ok(plain?.mimeTypes?.includes(mime), `missing MIME ${mime} in ${JSON.stringify(plain?.mimeTypes)}`);
+    }
+    for (const excluded of ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml', 'image/bmp', 'image/x-icon', 'image/avif', 'image/x-canon-cr3', 'image/x-sony-srf', 'image/x-olympus-orf']) {
+      assert.ok(!plain?.mimeTypes?.includes(excluded), `excluded MIME ${excluded} must not be claimed by photocraft.desktop`);
+    }
+    assert.equal(Buffer.from(await box.readFile('/usr/share/applications/photocraft.desktop')).equals(own('photocraft.desktop')), true);
+    assert.equal(Buffer.from(await box.readFile('/usr/share/icons/hicolor/scalable/apps/photocraft.svg')).equals(own('photocraft.svg')), true);
+    const svg = await box.display.icon('photocraft', { size: 96 });
+    assert.deepEqual([svg?.type, Buffer.from(svg?.data ?? []).equals(own('photocraft.svg'))], ['image/svg+xml', true]);
+  });
+});

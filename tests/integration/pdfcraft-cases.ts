@@ -7,7 +7,6 @@ export const PDFCRAFT_ENV = {
   LANG: 'zh_CN.UTF-8',
   PDFCRAFT_FILE_DIALOG: 'builtin',
 };
-export const NO_PDFCRAFT_GPU = /libEGL: no GPU here.*OpenGL ES needs a browser page with WebGL 2 in workers/i;
 
 export const DOC_A_PATH = '/tmp/pdfcraft-a.pdf';
 export const DOC_B_PATH = '/tmp/pdfcraft-b.pdf';

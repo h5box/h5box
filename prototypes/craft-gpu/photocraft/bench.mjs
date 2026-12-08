@@ -97,7 +97,6 @@ async function runSingle(server, kind, { forceGpu, round, saveShots }) {
       XDG_CONFIG_HOME: '/tmp/cfg',
       XDG_DATA_HOME: '/tmp/data',
       XDG_CACHE_HOME: '/tmp/cache',
-      PHOTOCRAFT_SKIP_LIB_CHECK: '1',
       ...(forceGpu ? { PHOTOCRAFT_FORCE_GPU: '1' } : {}),
     };
     const argv = [

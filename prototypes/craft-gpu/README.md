@@ -9,7 +9,14 @@
   - `photocraft-gpu-probe.patch`：切 `eframe` 到 `wgpu_no_default_features`、接 `h5box_wgpu::pick`（先 WebGPU、无 adapter 退 GLES）、加 `PHOTOCRAFT_FORCE_GPU=1` 绕过软件渲染器保护以便在 SwiftShader/llvmpipe 下实测 GPU 通路、以及 `crates/raster/src/memory/system.rs` 绕过 h5box 无 `/proc/self/cgroup` 的 fail-closed。
   - `build.sh`：在 `h5box-toolchain-rust:sc3` 里拉取、vendor、打平台与原型补丁并构建 `photocraft.raw.wasm` 与 `ctl.raw.wasm`。
   - `ctl.c`：盒内连 `127.0.0.1:<port>` 与 `--control` 通信的最小 C 客户端（PhotoCraft 与 CADCraft 共用）。
-  - `bench.mjs`：在 `h5box-playwright:1.63-all` 里跑四条浏览器通路并记录首帧、缩放平移、滤镜与 Camera Raw 指标及截图。
+  - `bench.mjs`：摸底期在 `h5box-playwright:1.63-all` 里跑四条浏览器通路并记录首帧、缩放平移、滤镜与 Camera Raw 指标及截图。
+  - `bench-final.mjs`：正式移植版（经 Unix 套接字 `ctl`）在 `h5box-playwright:1.63-all` 里跑空闲两轮双后端实测（`--mode full`）、10 MP / 24 MP 峰值内存与线程对比（`--mode memory-only`）、Firefox 首次 Camera Raw 对比（`--mode firefox-cameraraw`）以及 Chromium WebGPU 与 Firefox WebGL 2 截图 MAD/PSNR 逐像素核对；接受 `--repo`、`--out-dir`、`--image`、`--samples`、`--shots`、`--out` 参数。
+  - `bench-cli-caps.mjs`：在 Node 宿主真实内核里对比 `photocraft.wasm` 与 `photocraft-nothreadcap.wasm` 在 10 MP PNG 编码、PSD 压缩保存与高斯模糊（r=12）上的耗时、峰值内存与任务数；接受 `--out-dir`、`--sample`、`--tuned`、`--nothreadcap`、`--out`、`--rounds` 参数。
+  - `compare-firefox-fence.mjs`：在 `h5box-playwright:1.63-all` 里于相同 CPU 配额（如 `--cpus 8-9` 或 `8-11`）起两个独立 `HOME`/Mesa 缓存的 Firefox `99-display-photocraft.mjs` 分片，交替对比修前/修后（或单测修后）`photocraft.wasm` 的 Camera Raw GPU 耗时、轻推次数、CPU 回退与 `wgpu-hal` 栅栏跨片 `WARN` 日志，产出 `compare-ff-*.json`；接受 `--repo`、`--before`、`--after`、`--rounds`、`--cpus`、`--image`、`--rust-log`、`--out` 参数。
+  - 两个单变量对照变体（均以正式 `photocraft.env` 为底，仅撤回 `photocraft-memory.patch` 对应 hunk）：
+    - `photocraft-nothreadcap.wasm`：仅撤回 9 处局部线程池上限（`texels`、`scratch_file`、`io/pixels`、`codecs/png`、`format/store`、`psd/compression`、`compose/effects/{blur,distance}`、`vector/feather`），保留其余全部补丁；
+    - `photocraft-compdefault.wasm`：仅撤回 `compositor_build = 1`（恢复上游 `(n/2).max(1)`），保留其余全部补丁。
+  - 样本：`great-wave.jpg` 取自上游 `docs/images/multi-channel-editing/great-wave.jpg`（3859×2594，10.01 MP，2,354,187 B）；`photo-24mp.jpg`（6000×4000，24.00 MP，3,906,211 B）由其经 `ffmpeg -loglevel error -y -i great-wave.jpg -vf scale=6000:4000:flags=lanczos -q:v 4 photo-24mp.jpg` 确定性生成。
 - `cadcraft/`：CADCraft 0.21.0（`8c0f7658`）
   - `cadcraft-gpu-probe.patch`：根 `Cargo.toml` 关 `egui-wgpu` 默认特性、`apps/cadcraft` 切 `eframe/wgpu_no_default_features` 并接 `h5box_wgpu::pick`、对 WALI 条件禁用 `hidapi`（SpaceMouse）与 `winit/x11`。
   - `build.sh`：在 `h5box-toolchain-rust:sc3` 里拉取、vendor、打平台补丁（含 `craft-dwg-0.1.0/build.rs` 条件修正）与原型补丁并构建 `cadcraft.raw.wasm` 与 `ctl.raw.wasm`。

@@ -1,0 +1,53 @@
+--- a/crates/gpu/src/camera_raw_tone.wgsl
++++ b/crates/gpu/src/camera_raw_tone.wgsl
+@@ -430,7 +430,7 @@
+             if S.misc.z == 0u {
+                 v = vec4(v.r);
+             }
+-            out.a += select(vec4(0u), vec4(1u), key4(v) <= m0);
++            out.a += vec4<u32>(key4(v) <= m0);
+         }
+     }
+     let end2 = min((t + vec2(1)) * f, vec2<i32>(S.sizes2.xy));
+@@ -439,7 +439,7 @@
+         let m1 = threshold(i1[0], i1[1], split);
+         for (var y = t.y * f; y < end2.y; y++) {
+             for (var x = t.x * f; x < end2.x; x++) {
+-                out.b += select(vec4(0u), vec4(1u), vec4(key(textureLoad(plane_b, vec2(x, y), 0).r)) <= m1);
++                out.b += vec4<u32>(vec4(key(textureLoad(plane_b, vec2(x, y), 0).r)) <= m1);
+             }
+         }
+     }
+@@ -468,6 +468,13 @@
+     return out;
+ }
+ 
++// GLSL ES 3.00 (WebGL 2) has no `mix(uvec4, uvec4, bvec4)` overload, which naga emits for
++// WGSL `select(vec4<u32>, vec4<u32>, vec4<bool>)`. Use a bitmask instead.
++fn select_u4(f: vec4<u32>, t: vec4<u32>, c: vec4<bool>) -> vec4<u32> {
++    let m = vec4<u32>(c) * 0xffffffffu;
++    return (f & ~m) | (t & m);
++}
++
+ // One round: texel (0, bank) is the interval's low end, (1, bank) its high end. `uint_a` is the
+ // interval, `uint_b` and `uint_c` the two banks' counts (all their tiles summed here). The new
+ // interval is the part ending at the first threshold with more than `rank` keys at or below it.
+@@ -495,15 +502,15 @@
+         }
+         let thr = threshold(i[0], i[1], s);
+         let take = !found & (count > rank);
+-        hi = select(hi, thr, take);
++        hi = select_u4(hi, thr, take);
+         if s > 0u {
+-            lo = select(lo, prev + vec4(1u), take);
++            lo = select_u4(lo, prev + vec4(1u), take);
+         }
+         found = found | take;
+         prev = thr;
+     }
+     // Past the last threshold (below `hi`, or it would have been taken).
+-    lo = select(prev + vec4(1u), lo, found);
++    lo = select_u4(prev + vec4(1u), lo, found);
+     return select(hi, lo, p.x == 0);
+ }
+ 

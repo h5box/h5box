@@ -265,7 +265,10 @@ wgpu-core、wgpu-hal 或 naga，脚本失败。三件事：
    | `rg.wasm` | 5,492,242 | 1,712,853 | 3,914,302 | 1,254,558 | 1.18 秒 |
    | `fd.wasm` | 4,137,395 | 1,312,701 | 2,888,755 | 972,719 | 0.84 秒 |
    | `wl-paste.wasm` | 1,679,383 | 559,469 | 1,129,579 | 380,812 | 0.43 秒 |
-4. **坑**：wali-musl 没有 `gettid()`（链得上，调用是陷阱：弱的未定义符号）；`cargo fetch --target` 在改条件之前取不全（见 1）。
+4. **坑**：
+   - wali-musl 没有 `gettid()`（链得上，调用是陷阱：弱的未定义符号）；`cargo fetch --target` 在改条件之前取不全（见 1）。
+   - **wgpu-hal GLES 无上限等待被截断为 2.147 秒（共用坑）**：wgpu-hal 30 在 `src/gles/device.rs:1742-1764` 将 `timeout: None` 转为 `u32::MAX`，再在 `src/gles/fence.rs:159-163` 截断为 `i32::MAX` 纳秒（约 2.147 秒）。WALI 上 `cfg!(any(webgl, Emscripten))` 为假，因此所有经 GLES/WebGL 2 路径的无上限 `device.poll(PollType::Wait { timeout: None })`（含不经应用封装层的直接调用，如导出、读回、批处理等）都会在单次提交/读回超过 2.147 秒（例如并发无头 Firefox + llvmpipe 负载下）时触发 `PollError::Timeout` 及随后的 `MapRangeError("Buffer is not mapped")`（在 PhotoCraft 中，该异常仅使本次 Camera Raw 对话框实例退回 CPU——`gpu_canvas.rs:299` 每次打开对话框新建 `CameraRawGpu`，并非全局永久退回）。
+     统一修法为 vendor 补丁 `tools/toolchain/rust/patches/wgpu-hal-30-wali-fence-wait.patch`（`--fuzz=0` 0 偏移，严格限定 `#[cfg(all(target_arch = "wasm32", target_os = "linux"))]`）：`Device::wait` 遇到 `timeout: None` 时经 `Fence::resolve_wait` 取出 `Arc<glow::Fence>` 克隆，循环每片（`i32::MAX` 纳秒，约 2.147 秒）在独立作用域内拿 `self.shared.context.lock()` 调 `gl.client_wait_sync`、出作用域即放锁并 `yield_now()`，直至 `ALREADY_SIGNALED`/`CONDITION_SATISFIED` 或 `WAIT_FAILED`/出错（每片之间放开上下文锁，所以别的线程不会因为 `egl.rs` 的 6 秒锁超时而 panic；WebGL 上下文丢失时 `src/gpu/gles.ts:589-592` 立即返回 `GL_WAIT_FAILED`，循环立即退出并照上游返回 `Ok(false)`；GPU Worker 整体消失的情形与是否有此补丁无关）；超过第一片（约 2.15 秒）与跨片完成时均记 `log::warn!` 带时长与片数（默认 `RUST_LOG` 如 `warn,photocraft*=info` 下直接可见）；非 WALI 平台与显式 `timeout: Some(..)` 均保持原样。受争用的 2 分片 Firefox 负载（`--cpuset-cpus 8-9`，10 轮 = 20 次 `page`）下，修前 `page` 0/20 通过、20/20 退回 CPU；本轮逐片加解锁重编后 20/20 通过、0/20 退回 CPU，到 GPU 最长 11.0 秒（5.68–11.02 秒，中位 10.17 秒），单次栅栏等待 3.48–4.43 秒（2–3 片，20/20 次落盘两条 `WARN`）；独立 4 线程负载（`--cpuset-cpus 8-11`）下两边均 20/20 通过（复现脚本 `prototypes/craft-gpu/photocraft/compare-firefox-fence.mjs`）；另以独立 `wgpu-hal-30.0.2`（与 `30.0.1` 的 `device.rs`/`egl.rs` 锁与等待代码一致）WALI 探针在 Firefox WebGL 2（单逻辑线程、`Device::wait` 6–7 秒）下让后台线程在等待开始 500 ms 后并发执行 `create_buffer`/`create_texture`/`create_render_pipeline` 对照实测，旧单锁补丁在 6 秒锁超时触发 `Could not lock adapter context` panic（`SIGABRT`），逐片加解锁补丁 2/2 正常通过（退出码 0，等待 7.06 秒 / 4 片与 6.05 秒 / 3 片期间后台 GL 调用全部完成，后台实等 6.54 秒与 5.53 秒，首轮确切跨过 6 秒锁超时边界）；真实 PhotoCraft 在单核负载下对 10 MP 样图显影另实测单次等待跨 5 片 / 9.78 秒并落盘两条 `WARN`（因 `gpu-compositor-build` 已在 10 MP 解码前结束，该场景未触发锁争用）。PhotoCraft（`wgpu-hal-30.0.1`）已在 `craft/photocraft.env` 登记；三维建模（SolidCraft，`wgpu-hal 30.0.2`）与 CAD（CADCraft）在 Firefox 走 GLES 时也会遇到同一路径，下次重编时先核线程并按各自锁文件版本在 `CRAFT_VENDOR_PATCHES` 登记即可（本轮不动它们）。
 
 ## eframe 与 winit 0.30
 
@@ -919,6 +922,76 @@ node tools/toolchain/desktop.mjs demo/apps
 
 下次重编 CADCraft 时一并做：关于框的版权行从 `LICENSE-MIT` 读出首行，不写死（`cadcraft-brand.patch:191`）；depth 位数的选择（`cadcraft-renderer.patch:71`）抽成函数，测 `stencil` 为 0 与 8 两种。
 
+### PhotoCraft
+
+`craft/photocraft.env` 钉住 PhotoCraft `v0.23.1` 的提交 `45066c48292e92229ada3459a83453439514c83d`（`MIT OR Apache-2.0`），外部翻译仓库 `craft-i18n` 由源码中的 `craft-i18n.rev` 钉住 `e02939ef009218e81c44e8ec001fbb7603461de4`，应用自身的 `Cargo.lock` 钉住 `storytold/craft-libs@6e03f65b`（及 `b8f7d93b`）、`storytold/egui@6d518fc7`、`storytold/winit@a517b384` 与 `storytold/winprint.rs@64e7afd4`。与 GridCraft、DeckCraft、PdfCraft 同形，经 `photocraft-one-program.patch` 将 `photocraft-cli`、常驻每进程 Unix 域套接字控制通道（`$XDG_RUNTIME_DIR/photocraft/control-<pid>.sock`）与 `ctl` 子命令合入单个 `photocraft.wasm`（镜像内建 `/usr/bin/photocraft-cli -> photocraft` 符号链接），盒里禁用 TCP `--control`，以 `opt-level=z`、`lto=fat`、`codegen-units=1` 控体积。
+
+与前四个办公程序不同，PhotoCraft 的画布与滤镜直接依赖 `wgpu`（`eframe` 开 `wgpu` 渲染器）：构建时设置 `CRAFT_WEBGPU=1`（`build-craft.sh` 同步暂存 `h5box-wgpu`、向 `CRAFT_CFG_CRATES` 追加 `wgpu`/`wgpu-core`/`wgpu-hal`/`wgpu-types` 并链 `-lwebgpu`），同时开启 `wgpu` 的 `webgpu` 与 `gles` 两条后端，运行时经 `h5box_wgpu::pick` 优先选 WebGPU（Chromium），拿不到 adapter 自动退 GLES / WebGL 2（Firefox），亦支持 `H5BOX_FORCE_GL=1` 强制退 GLES。上游遇到 `DeviceType::Cpu`（软件渲染器）时跳过 GPU 画布的保护原样保留；真显卡上 Chromium 自动走 WebGPU、Firefox 自动退 WebGL 2，无头容器的软件渲染测试与量数则通过 `PHOTOCRAFT_FORCE_GPU=1` 覆盖。
+
+实编命令（在 `h5box-toolchain-rust:sc3` 镜像里跑，`HOST_CC=/opt/llvm/bin/clang HOST_CXX=/opt/llvm/bin/clang++`，先准备 Wayland、GLES 与 WebGPU 静态库）：
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:sc3 tools/toolchain/run.sh sh -ec '
+  tools/toolchain/build-wayland.sh out/wayland
+  tools/toolchain/build-gles.sh out/gles
+  tools/toolchain/build-webgpu.sh out/webgpu
+  HOST_CC=/opt/llvm/bin/clang HOST_CXX=/opt/llvm/bin/clang++ \
+    tools/toolchain/rust/build-craft.sh tools/toolchain/rust/craft/photocraft.env out/photocraft
+'
+node tools/prepare-wasm.mjs out/photocraft/photocraft.wasm demo/apps/photocraft.wasm
+node tools/toolchain/desktop.mjs demo/apps
+```
+
+配方 `tools/toolchain/rust/craft/photocraft.env` 复用主干统一后的 `build-craft.sh`（`CRAFT_WEBGPU=1`、`CRAFT_CFG_CRATES+=(sysinfo)`、`PHOTOCRAFT_BUILD_SHA` 钉至上游提交 `45066c48...`；`rustix-1.1-wali-syscall.patch` 与 `winit-0.30-wayland-dnd.patch` 由脚本自动覆盖 `rustix-1.1.5` 与 `winit@a517b384`，`libwebgpu.a` 由 `build-webgpu.sh` 从仓库 `tools/toolchain/webgpu/wgpu.c` 现编为 `113,390 B`，sha256 `d27733b8...`）。补丁清单（共 12 份 PhotoCraft 专用工作区/译文补丁 + 1 份版本化 vendor 补丁 `craft-print-no-spool-6e03f65b.patch` + 复用 5 份通用 vendor 补丁，全部通过 `--fuzz=0`；除取依赖前引入 `h5box-wgpu`/`photocraft-cli`/`base64` 外不动锁文件）：
+
+- **`photocraft-h5box-wgpu-dep.patch`**（取依赖前）：在 `apps/photocraft/Cargo.toml` 与 `Cargo.lock` 接入 `photocraft-cli`（`default-features = false`）、`photocraft-gpu`、`wgpu`、`h5box-wgpu`、`pollster = "0.4"` 与 `base64 = "0.23"`。
+- **`photocraft-renderer.patch`**：WALI 上 `eframe` 切至 `wgpu_no_default_features` + `wayland`，去掉 `accesskit`、`x11`、`wayland-csd-adwaita-notitle`；经 `h5box_wgpu::pick` 优先 WebGPU、拿不到退 GLES，支持 `H5BOX_FORCE_GL=1` 并将选定适配器写入 `gpu_startup` 哨兵；保留上游 `DeviceType::Cpu` 保护与 `crates/gpu/src/health.rs` 原样（WALI GLES 2.147 秒无上限栅栏截断已统一由 `wgpu-hal-30-wali-fence-wait.patch` 在 `wgpu-hal` 层解决，见上文 `wgpu 与 winit` 坑 4），支持 `PHOTOCRAFT_FORCE_GPU=1` 供测试与量数。
+- **`photocraft-cgroup-wali.patch`**（摸底修复）：`crates/raster/src/memory/system.rs` 的 `cgroup_limits()` 拆为 WALI / 非 WALI 双 `cfg` 函数，WALI 上读不到 `/proc/self/cgroup` 时直接返回 `CgroupLimits::NotConstrained`，避免把空闲内存误判为 0 字节而拒开图片。
+- **`photocraft-cameraraw-webgl2.patch`**（摸底修复）：将 `crates/gpu/src/camera_raw_tone.wgsl` 中 5 处 `select(vec4<u32>, ...)` 改写为位掩码与算术运算（`vec4<u32>(cond)` 与 `select_u4`），解决 Naga GLSL 后端在 WebGL 2 上编不过、Camera Raw 预览退回 CPU 的问题；盒内 Chromium（WebGPU）与 Firefox（WebGL 2）同参数 GPU 显影逐像素核对：画布内 MAD `0.225/255`、最大单通道差 `2`、`100.00%` 像素误差 ≤ 2、PSNR `54.57 dB`，全窗口 `1280×730` MAD `0.193/255`、最大单通道差 `5`、`100.00%` 像素误差 ≤ 2、PSNR `55.25 dB`。另经逐文件核查，上游 4 份 `.wgsl` 与 `shaders.rs` 中 3 份内联 WGSL 着色器均未使用 `@invariant` 或 multiview，且三维建模所用的 `wgpu-hal-30-gles-is-webgl.patch` 不处理 Naga GLSL 对 `select(vec4<u32>, ...)` 的生成缺陷，故 PhotoCraft 不需要引入该补丁。
+- **`photocraft-desktop-services.patch`**：WALI 上停用 `craft-update`、联网、外链、单实例 TCP、`--safe-gpu` 子进程重启、`gsettings`/`ldconfig`/`nvidia-smi`/X11/打印/数位板，并在 `Cargo.toml` 中按目标条件剔出 `craft-update`、`ureq`、`rustls`、`ring`、`photocraft-ipp`、`plist`、`open`、`photocraft-tablet`；**保留** `arboard`（`wayland-data-control`）与 `wl-clipboard-rs` 系统图片剪贴板（与 PdfCraft、GridCraft 一致：盒内经 Wayland `ext_data_control_v1` 读写图片剪贴板，盒外到宿主机系统剪贴板由桌面外壳与嵌入方 API 管，不引入任何 `fork`）；打开/另存为经 portal 走桌面选择框（`portal_save.rs` 对响应码 2 返回 `Unavailable`；PhotoCraft 无内置文件选择框回退，portal 不可用时在状态栏报错而不卡死）。
+- **`craft-print-no-spool-6e03f65b.patch`**（vendor `craft-print-0.1.0`，对应 `craft-libs@6e03f65b`）：恢复 `not(target_arch = "wasm32")` 条件，去掉 `lpstat`/`lpoptions`/`lp`。
+- **`photocraft-fonts-h5box.patch`**：`CRAFT_FONTCONFIG=0`，停用 `fc-match`/`fc-list`，界面简中优先读 `/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf`。
+- **`photocraft-size.patch`**：WALI 上关闭 `crates/text` 的 `parley/complex-scripts`（保留 `rayon`），由 LTO 剔除 3.63 MiB 的 `icu_segmenter_data` 词典数据（`photocraft.map` 中占 `0 B`）。
+- **`photocraft-brand.patch`**：界面与窗口标题中英文统一为 `图像编辑` / `Image Editor`，清理英文提示中的上游品牌名，在 `SHELL_COMMANDS`、`menus/items.rs` 与 `links::COMMANDS` 中彻底移除 `help.discord`/`help.website`/`help.artcraftWebsite`/`help.github`/`help.reportIssue`，重写“关于”并内置纯文本开源许可页；窗口图标经 `CRAFT_STAGE_FILES` 换为自绘 `tools/toolchain/desktop/photocraft-256.png`（由 `photocraft.svg` 经 `resvg` 渲染），`tools/release/check-upstream-icons.py` 对 `assets/app-icon/`（14 项）与 `docs/brand/`（9 项）均核查 `0` 残留；桌面条目 `tools/toolchain/desktop/photocraft.desktop` 仅认领外壳预览不了的 27 项扩展名（25 个 MIME），含 17 项专业位图/工程（`pcraft`/`psd`/`psb`/`tif`/`tiff`/`tga`/`exr`/`qoi`/`pnm`/`pbm`/`pgm`/`ppm`/`ora`/`kra`/`krz`/`pdn`/`hdr`）及 `crates/raw` 真能解出完整传感器像素的 **10 种相机 RAW**（`dng`/`cr2`/`nef`/`nrw`/`arw`/`pef`/`rw2`/`raf`/`3fr`/`fff`；已核对解码实现裁去仅退回内嵌 JPEG 预览的 `cr3`/`srf`/`sr2`/`orf`），不认领外壳可预览的常见位图与仅支持编码的 `jxl`。**HEIF 取舍**：上游桌面正式版在 `apps/photocraft/Cargo.toml:11-13` 默认启用 `heif` 特性，本配方为控制体量与依赖未开启 `heif`，故盒内不能打开 `.heic`/`.heif`。
+- **`photocraft-box-frame.patch`**：WALI 上窗框固定交由盒子绘制（`decorated = true`，不画自绘窗口按钮）。
+- **`photocraft-one-program.patch`**：合入 `photocraft-cli`（WALI 去掉 `mcp`/`serve` 及 `rmcp`/`tokio`/`schemars`，传入 `mcp`/`serve`/`help` 时报错并退出码 2）、每进程 Unix 域套接字控制口（`ConnectionLimiter` 16 连接上限、`take(4 MiB + 1).read_until` 有界读行、60 s 读超时、坏 UTF-8/坏 JSON/缺 `method` 立即断开、原地命令名派发，不再另建请求）与 `ctl` 子命令（仅在 `ECONNREFUSED` 且 `/proc/<pid>` 不在时删陈旧套接字、进程仍在时退避重试；`--list` 空窗口输出 stderr 提示；`base64` 0.23 解码；隐藏 `--new-instance` 与 `--automation-*-root`；拒绝 TCP `--control`；`--help` 不指向镜像外文档，`ctl --help` 写明查方法与命令清单的方式）。注意：WALI 上 `automation` 路径不套上游工作区白名单（Unix 套接字仅限盒内本用户，与盒内文件隔离模型一致）。
+- **`photocraft-memory.patch`**：WALI 上将 `rayon_init_threads(1..=4)` 推迟到 CLI/`ctl`/标志派发之后（CLI 仅对并行子命令 `convert`/`run`/`batch`/`droplet` 初始化）、GPU 合成器构建线程设为 1、9 处按核心数扩展的局部线程池（`texels`、`scratch_file`、`io/pixels`、`codecs/png`、`format/store`、`psd/compression`、`compose/effects/{blur,distance}`、`vector/feather`）上限由 16–32 收紧至 4（`scratch_file` 上限 3，即至多 2 个额外读句柄），并调低光栅暂存预算（128 MiB / 下限 32 MiB）、效果/堆叠缓存（128 MiB）与画笔缓存（32 MiB）；恢复上游默认的 `history_states = 50` 与 `memory_usage_mb = DEFAULT_MEMORY_USAGE_MB`（保留 32 位 1,536 MiB 封顶）；`malloc_tuning::apply()` 在 musl/WALI 上本身即为空操作。
+- **`photocraft-i18n-zh-hans.patch`**（`CRAFT_I18N_PATCHES`）：按 `(src.lower(), ctx, src)` 排序增补 1,089 条简中词条、删去 19 条无用品牌旧行并校对术语（`Blade Curvature`→`叶片弯度`、统一`许可：`）；**简中统计口径**：使用上游自带 `cargo xtask i18n-report --locale zh-hans`（PhotoCraft 无 `translation_gaps_report`），其 `source_keys()` 从 `crates/ui-egui/src` 与 `crates/engine/src` 提取 `tl!()`、`trn()`（计入 `@plural`）、`menu_catalog.rs`、`menus.rs` 与 `CommandSpec` 标签，实测 `zh-hans: 2523/2523 (100.00%), kept=27, zh-hans: none missing`（0 条目录校验错误；`de` 的 2,906 行与 `zh-hans` 的 3,680 行多出动态 `tr()` 键、上下文键与历史词条；`smart_svg_ui.rs` 用文件内 `fn tr(&str)` 不计入分母且 WALI 已禁用外部 SVG 编辑器）。默认语言走上游 `crates/ui-egui/src/i18n/system.rs` 的 `system_lang()`（经 `sys_locale::get_locales()` 读 `LANG`/`LC_*`）：盒内实测 `LANG=zh_CN.UTF-8` 显示简中与标题 `图像编辑`，`LANG=C.UTF-8` 显示英文与 `Image Editor`，`LANG=zh_TW.UTF-8` 因只带 `zh-hans` 目录退回英文并显示 `Image Editor`。
+- **复用通用 vendor 补丁**：`rfd-0.17-no-zenity.patch`、`rfd-0.17-wali-portal.patch`、`zbus-5.19-no-spawn.patch`、`wgpu-hal-30-wali-fence-wait.patch`（`wgpu-hal-30.0.1`）、`pdfcraft-rustix-1.1-statx.patch`（`rustix-1.1.5`；该补丁目前由 PdfCraft 与 PhotoCraft 共用，保留现名待主会话统一去前缀改名）。
+- **遥测与崩溃上报审计**：通扫上游工作区源码 0 处遥测、Sentry、Crashpad 或网络崩溃上报；仅有本地 panic hook（`apps/photocraft/src/crash_guard.rs` 写入本地 `~/.config/photocraft/logs/photocraft.log` 并以 `catch_unwind` 保护打开的文档）与本地启动哨兵 `gpu-starting.json`，联网自更新（`craft-update`）与外链提单（`help.reportIssue`）已全部编掉。
+
+`h5box-toolchain-rust:sc3`（16 核）实编（`crates.txt` 共 **442** 个依赖，含恢复系统剪贴板带回的 `arboard`/`wl-clipboard-rs`/`x11rb`；零 `craft-update`、`ureq`、`rustls`、`ring`、`rmcp`、`tokio`、`schemars`、`photocraft-ipp`、`plist`、`open`、`photocraft-tablet`；**0 个 `wali.SYS_fork`/`SYS_vfork`/`SYS_clone`/`SYS_h5box_spawn` 导入**，`prepare-wasm.mjs` 在 62,034 处循环插信号检查、不走 Asyncify，耗时 13.1 秒）：
+
+| 产物 | 字节 | GNU `gzip -n -6` | GNU `gzip -n -9` | `brotli -11` | 导入 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 基线对照（摸底补丁，未合入 CLI，预处理后） | 49,083,802（46.81 MiB） | — | 19,901,862（18.98 MiB） | — | 176 |
+| **当前默认（`apps-sc3o-photo`）** `photocraft.raw.wasm` | 56,922,630（54.29 MiB） | 18,700,837（17.83 MiB） | 18,623,257（17.76 MiB） | — | 174 |
+| **当前默认（`apps-sc3o-photo`）** `photocraft.wasm` | **43,886,831（41.85 MiB）** | **16,913,948（16.13 MiB）** | **16,861,253（16.08 MiB）** | **12,770,007（12.18 MiB）** | **176** |
+
+注：恢复 `arboard` + `wl-clipboard-rs` + `x11rb` 系统剪贴板（连同 `ctl` 与 `base64` 修订）较首轮无剪贴板版净增 `+0.35 MiB`（`gzip -n -6` `+0.13 MiB`）；本轮合入 `winit-0.30-wayland-dnd.patch`、现编 `libwebgpu.a` 并改由逐片加解锁版 `wgpu-hal-30-wali-fence-wait.patch` 处理 GLES 栅栏等待后，预处理产物较摸底基线减少 **4.96 MiB（−10.6%）**，`gzip -9` 减少 **2.90 MiB（−15.3%）**。
+
+暂保留的可选大块（按 `wasm-ld --Map` 原始占比，**本轮全部保留**，供后续按需裁剪）：
+
+| 可选大块 | 涉及 crate / 资源 | 原始占比（link map） | 关闭影响与建议 |
+| --- | --- | ---: | --- |
+| RAW + JPEG XL | `photocraft_raw` (0.203 MiB) + `jxl_*` (0.544 MiB) + `brotli` 字典 (0.117 MiB) | **~0.86 MiB** | 关闭后不能直接打开相机 RAW / 导出 `.jxl`；视定位决定 |
+| Wasm 插件宿主 | `photocraft_plugins` (0.050 MiB) + `wasmi*` (0.567 MiB) + `wasmparser` (0.250 MiB) | **~0.87 MiB** | 盒内无插件商店，较适合默认关闭 |
+| PDF 导入栅格化 | `craft_pdf` + `hayro*`（含 Foxit 14 字体与 CMap） | **~0.85 MiB** | 关闭后不能把 PDF 当图片导入（盒内已有独立“PDF”程序） |
+| 滤镜算法与人脸液化 | `photocraft_algo` (0.860 MiB) + `libfacedetection.bin` (0.102 MiB) | **~0.96 MiB** | 核心滤镜功能，建议保留 |
+| PSD / Affinity 格式 | `photocraft_psd` (0.176 MiB) + `photocraft_affinity` (0.079 MiB) | **~0.26 MiB** | 专业工程格式，建议保留 |
+| 英文拼写词典 | `assets/dict/en_US-scowl-50.txt.gz` | **0.209 MiB** | 文字图层英文拼写检查，可按需关闭 |
+
+盒内实测（`h5box-playwright:1.63-all`，`LANG=zh_CN.UTF-8`，软件渲染下加 `PHOTOCRAFT_FORCE_GPU=1` 走真 GPU 路径；空闲时两轮交换浏览器顺序——第 1 轮 Chromium → Firefox，第 2 轮 Firefox → Chromium；10 MP 样本 `great-wave.jpg` 取自上游 `docs/images/multi-channel-editing/great-wave.jpg` 3859×2594，24 MP 样本 `photo-24mp.jpg` 6000×4000 / 3,906,211 B 由其经 `ffmpeg -loglevel error -y -i great-wave.jpg -vf scale=6000:4000:flags=lanczos -q:v 4 photo-24mp.jpg` 生成并另起干净进程独立量峰值；复现脚本见 `prototypes/craft-gpu/photocraft/bench-final.mjs` 与 `bench-cli-caps.mjs`）：
+
+| 浏览器（后端） | 点图标到首帧（ms） | 开 10 MP（ms） | 10 MP 缩放平移帧间隔 / GPU Worker 忙（ms） | Camera Raw GPU 显影（ms） | 静止 10 秒换帧 | 10 MP 峰值内存 / 线程 | 24 MP 峰值内存 / 线程 |
+| --- | ---: | ---: | --- | ---: | ---: | --- | --- |
+| Chromium 153（WebGPU） | 721.9 / 784.4 | 3,154.1 / 2,973.0 | 44.0–51.4 / 0.5–0.6（756 命令/帧） | 2,458 / 2,458 | 0 / 0 | 248–250 MiB / 19–20 | 334–346 MiB / 15–25 |
+| Firefox 155（WebGL 2） | 779.4 / 797.7 | 1,101.2 / 820.9 | 26.3–27.1 / 18.5–19.0（3,186–3,187 命令/帧） | 608 / 346 | 0 / 0 | 166 MiB / 9 | 255 MiB / 11 |
+
+内存与局部线程池单项对照（两份单变量变体均以正式 `photocraft.env` 为底，仅撤回 `photocraft-memory.patch` 对应 hunk）：① **`photocraft-nothreadcap.wasm`**（仅撤回 `photocraft-memory.patch` 中 9 处局部线程池上限 hunk：`crates/codecs/src/codecs/png.rs`、`crates/compose/src/effects/{blur,distance}.rs`、`crates/format/src/store.rs`、`crates/io/src/pixels.rs`、`crates/psd/src/compression.rs`、`crates/raster/src/scratch_file.rs`、`crates/ui-egui/src/canvas/gpu_canvas/texels.rs`、`crates/vector/src/feather.rs`，保留全局 `rayon_init_threads(1..=4)`、`compositor_build = 1` 与缓存预算）：Chromium 10 MP 峰值升至 `291 MiB / 46 线程`（打开 `3,422 ms`）、24 MP 升至 `389 MiB / 43 线程`（打开 `3,338 ms`），即 9 处上限单独省下 **42–49 MiB** 与 **25–27 线程**并提速约 10%–14%；CLI 10 MP 单项（两轮）显示 10 MP PSD 保存（`psd/compression`）从 `3,025–4,072 ms`（54–66 任务）提速至 `1,586–1,613 ms`（24 任务，快 **2.2×** 且避免触发默认 64 任务上限），10 MP PNG 编码从 `1,135–1,147 ms`（171–174 MiB / 22 任务）变为 `1,193–1,279 ms`（153–155 MiB / 10 任务），10 MP 高斯模糊（r=12）保持同速（`1,441–1,464 ms` vs `1,453–1,483 ms`）而任务数减半（10 vs 22）。② **`photocraft-compdefault.wasm`**（仅撤回 `crates/ui-egui/src/canvas/gpu_canvas/compositor_build.rs` 1 处 hunk，恢复上游 `(n/2).max(1)`）：Firefox 首次 Camera Raw 仅差约 130 ms（`3,351–3,401 ms` vs `3,194–3,273 ms`）。不加 `PHOTOCRAFT_FORCE_GPU` 时，两家浏览器在软件渲染器下均自动回退 CPU 画布，验证上游 `DeviceType::Cpu` 保护未失效。
+
+盒内简体中文工作区、Camera Raw GPU 显影与“关于图像编辑”截图见 [photocraft-workspace.png](photocraft-workspace.png)、[photocraft-cameraraw.png](photocraft-cameraraw.png)、[photocraft-about.png](photocraft-about.png)（说明：状态栏右下黄色“CPU 渲染”角标来自无头容器的软件渲染适配器加 `PHOTOCRAFT_FORCE_GPU=1`，上游 `render_path.rs` 在 `DeviceType::Cpu` 下始终展示该角标、真显卡上不出现；图层面板中的 `Background` 是引擎给打开图片起的默认图层名，见上游 `crates/engine/src/cmd/image_cmds.rs:1195`，属于文档数据而非界面译文）。端到端测试 `tests/e2e/steps/99-display-photocraft.mjs` 在 Chromium（WebGPU，页面与跨源 frame）、Firefox（WebGL 2，页面与跨源 frame）及 WebKit（无 GPU Worker 时干净退出）上全面验证：后端识别与连启哨兵、`LANG=zh_CN.UTF-8`/`C.UTF-8`/`zh_TW.UTF-8`、Unix 套接字 `ctl`（含直接命令调用与零 TCP/TCP6 监听）、双向系统图片剪贴板（`writeClipboard`→`edit.paste` 与 `edit.copy`→`readClipboard` 像素核对）、Camera Raw GPU 提交像素变化、静止 3 秒 0 换帧、默认 CPU 回退、桌面双击 `.psd` 打开及真实 portal 打开（35 项筛选）/编辑/保存/另存为（切换格式 `current_filter`）/取消/断连；集成测试 `tests/integration/photocraft.test.ts` 验证 CLI/`--help`/`ctl --help`/`mcp`/`serve`/`help` 退出码 2、`ctl --list` 空窗口提示、拒绝 `--control`、`.pcraft` 中文图层 `edit.fill` 及 JPG/WebP 转换逐像素读回。程序包（`w10/apps-sc3o-photo.tgz`）、许可核查与回归记录见 [第三方清单](third-party-programs.md)。
+
 ### 给新程序要做的补丁
 
 补丁均在 `tools/toolchain/rust/patches/`，命名规矩：
@@ -951,8 +1024,8 @@ node tools/toolchain/desktop.mjs demo/apps
 | GridCraft（`296a4bf9`） | `storytold/winit@a517b384`（0.30.13） | 是 | **能共用**（偏移 0） | 下次重编自动带上 |
 | DeckCraft（`078493b2`） | `storytold/winit@0dfcec0e`（0.30.13） | 是 | **能共用**（偏移 0） | 下次重编自动带上 |
 | PdfCraft（`1955e563`） | `storytold/winit@0dfcec0e`（0.30.13） | 是 | **能共用**（4/4 hunks，偏移 0） | 已重编验证（默认包内未打补丁版本亦支持盒内拖放；打补丁重编版在 Chromium 页面/跨源 frame 与 Firefox 页面上盒内拖放、盒外悬停 DropVeil 亮起与离开恢复、盒外拖放打开 PDF 均通过） |
-| PhotoCraft（`v0.23.1`） | `storytold/winit@a517b384`（0.30.13） | 是 | **能共用**（偏移 0） | 与 WordCraft / GridCraft 同提交 |
 | CADCraft（`v0.21.0`） | `storytold/winit@a517b384`（0.30.13） | 是 | **已重编带入**（偏移 0） | `apps-sc3n-cad.tgz`（沿用 `out-2` `cadcraft.wasm`）已由 `patch-craft-platform.sh` 自动打上并验证 |
+| PhotoCraft（`v0.23.1`） | `storytold/winit@a517b384`（0.30.13） | 是 | **已重编带入**（偏移 0） | 与 WordCraft / GridCraft 同提交；已随 `apps-sc3o-photo.tgz`（沿用 `out-4` `photocraft.wasm`）带此补丁重编验证 |
 | SolidCraft（`v0.57.0`，`7e2995b7`） | 本地路径 `vendor/winit`（0.30.13） | **否** | **不能共用**（无 `seat/dnd.rs`） | 基于上游 winit 0.30.13 加本地手势改动，缺少 `DataDeviceManagerState` 与 `seat/dnd.rs`；且其 `vendor/egui` 用 `smithay-clipboard`，后续单补 `DataDeviceManagerState` + `dnd.rs` 即可（`WinitState::new` 先于 `smithay-clipboard` 建 `wl_data_device`，命中 h5box 的 `deviceOf`） |
 
 旧名与现名对照（历史构建记录和提交中保留当时的旧名）：
@@ -971,16 +1044,16 @@ node tools/toolchain/desktop.mjs demo/apps
 
 工作区补丁改各程序自己的目录（`apps/<程序>/`、`crates/ui-egui/` 等），不合并也不做模板；按类别照下面清单逐项编写（各补丁的细则见上文对应程序小节）：
 
-| 类别 | 做什么 | WordCraft | GridCraft | DeckCraft | PdfCraft | 三维建模（`modeling`） | CADCraft |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 渲染器与窗口后端 | WALI 上切目标渲染后端（Glow/Wayland 或 WebGPU+GLES），剥离 X11、AccessKit、不用的渲染器与 CSD | `wordcraft-renderer.patch`、`wordcraft-glow-exit.patch` | `gridcraft-renderer.patch` | `deckcraft-renderer.patch` | `pdfcraft-renderer.patch` | `modeling-h5box-wgpu-dep.patch`（取依赖前）、`modeling-renderer.patch` | `cadcraft-renderer.patch`（含 `Depth24PlusStencil8`） |
-| 桌面服务与子进程 | 停用自更新、外链、打印/主题轮询、音频/硬件/沙箱及盒内不可跑的子进程与宿主服务 | `wordcraft-desktop-services.patch`、`wordcraft-web-services.patch` | `gridcraft-desktop-services.patch`、`gridcraft-sandbox-wali.patch` | `deckcraft-desktop-services.patch` | `pdfcraft-desktop-services.patch` | `modeling-trim.patch` | `cadcraft-desktop-services.patch`（含非阻塞门户 `rfd`） |
-| 字体发现与界面字库 | 对接盒内字体层（`/usr/share/fonts/noto-sans-sc`、`/usr/share/fonts/office`）或界面字集，跳过 `fc-match` | `wordcraft-ui-font.patch` | `gridcraft-fonts-h5box.patch` | `deckcraft-fonts-h5box.patch` | `pdfcraft-fonts-h5box.patch` | `modeling-portal-fonts.patch` | `cadcraft-fonts-h5box.patch` |
-| 品牌、外链与关于页 | 改为盒内统一界面名，去上游商标/Discord/外链，重写“关于”并加许可页（图标另经 `CRAFT_STAGE_FILES` 替换） | `wordcraft-brand.patch` | `gridcraft-brand.patch` | `deckcraft-brand.patch` | `pdfcraft-brand.patch` | `modeling-brand.patch`（504 界面图标经 `CRAFT_STAGE_FILES` 覆盖、`CRAFT_REMOVE_FILES` 删商标） | `cadcraft-brand.patch` |
-| 桌面与 CLI 合一 | 将 `*-cli` 合入桌面二进制，增加每进程 Unix 套接字控制口与 `ctl` 子命令（见 [craft-onebin.md](craft-onebin.md)） | `wordcraft-one-program.patch` | `gridcraft-one-program.patch` | `deckcraft-one-program.patch` | `pdfcraft-one-program.patch` | `modeling-one-program.patch` | `cadcraft-one-program.patch` |
-| 系统窗框 | WALI 上强制由盒子画标题栏与窗口按钮，不因启动方式出现双套按钮 | —（默认系统框） | `gridcraft-box-frame.patch` | —（默认系统框） | `pdfcraft-box-frame.patch` | `modeling-box-frame.patch` | `cadcraft-box-frame.patch` |
-| 翻译与语言跟随 | 补齐简中词条、去掉上游社区词条、默认跟随系统语言或补窗口标题本地化 | `wordcraft-i18n-brand.patch`、`wordcraft-i18n-start-screen.patch`（`CRAFT_I18N_PATCHES`） | `gridcraft-language.patch`（内置 19 语种） | `deckcraft-i18n.patch`、`deckcraft-i18n-zh-hans.patch`（`CRAFT_I18N_PATCHES`） | `pdfcraft-i18n-zh-hans.patch`（`CRAFT_I18N_PATCHES`） | `modeling-i18n-zh.patch` | `cadcraft-i18n-zh.patch`（内置 `en` + `zh`） |
-| 按需专项补丁 | 取依赖前补锁、选择框接入、静止零换帧、功能裁剪（OCR/脚本/编解码/加密）与性能优化 | `wordcraft-idle.patch` | `gridcraft-craft-dialogs-dep.patch`（取依赖前）、`gridcraft-file-chooser.patch` | `deckcraft-perf.patch` | `pdfcraft-winprint-dedup.patch`（取依赖前）、`pdfcraft-no-ocr.patch`、`pdfcraft-no-boa.patch`、`pdfcraft-rsa-sign.patch` | `modeling-trim.patch`、`modeling-portal-fonts.patch`（`rfd-0.17-wali-portal.patch` + `wgpu-hal-30-gles-is-webgl.patch`） | `cadcraft-no-extra-codecs.patch` |
+| 类别 | 做什么 | WordCraft | GridCraft | DeckCraft | PdfCraft | 三维建模（`modeling`） | CADCraft | PhotoCraft |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 渲染器与窗口后端 | WALI 上切目标渲染后端（Glow/Wayland 或 WebGPU+GLES），剥离 X11、AccessKit、不用的渲染器与 CSD | `wordcraft-renderer.patch`、`wordcraft-glow-exit.patch` | `gridcraft-renderer.patch` | `deckcraft-renderer.patch` | `pdfcraft-renderer.patch` | `modeling-h5box-wgpu-dep.patch`（取依赖前）、`modeling-renderer.patch` | `cadcraft-renderer.patch`（含 `Depth24PlusStencil8`） | `photocraft-renderer.patch` |
+| 桌面服务与子进程 | 停用自更新、外链、打印/主题轮询、音频/硬件/沙箱及盒内不可跑的子进程与宿主服务 | `wordcraft-desktop-services.patch`、`wordcraft-web-services.patch` | `gridcraft-desktop-services.patch`、`gridcraft-sandbox-wali.patch` | `deckcraft-desktop-services.patch` | `pdfcraft-desktop-services.patch` | `modeling-trim.patch` | `cadcraft-desktop-services.patch`（含非阻塞门户 `rfd`） | `photocraft-desktop-services.patch`、`craft-print-no-spool-6e03f65b.patch` |
+| 字体发现与界面字库 | 对接盒内字体层（`/usr/share/fonts/noto-sans-sc`、`/usr/share/fonts/office`）或界面字集，跳过 `fc-match` | `wordcraft-ui-font.patch` | `gridcraft-fonts-h5box.patch` | `deckcraft-fonts-h5box.patch` | `pdfcraft-fonts-h5box.patch` | `modeling-portal-fonts.patch` | `cadcraft-fonts-h5box.patch` | `photocraft-fonts-h5box.patch` |
+| 品牌、外链与关于页 | 改为盒内统一界面名，去上游商标/Discord/外链，重写“关于”并加许可页（图标另经 `CRAFT_STAGE_FILES` 替换） | `wordcraft-brand.patch` | `gridcraft-brand.patch` | `deckcraft-brand.patch` | `pdfcraft-brand.patch` | `modeling-brand.patch`（504 界面图标经 `CRAFT_STAGE_FILES` 覆盖、`CRAFT_REMOVE_FILES` 删商标） | `cadcraft-brand.patch` | `photocraft-brand.patch` |
+| 桌面与 CLI 合一 | 将 `*-cli` 合入桌面二进制，增加每进程 Unix 套接字控制口与 `ctl` 子命令（见 [craft-onebin.md](craft-onebin.md)） | `wordcraft-one-program.patch` | `gridcraft-one-program.patch` | `deckcraft-one-program.patch` | `pdfcraft-one-program.patch` | `modeling-one-program.patch` | `cadcraft-one-program.patch` | `photocraft-one-program.patch` |
+| 系统窗框 | WALI 上强制由盒子画标题栏与窗口按钮，不因启动方式出现双套按钮 | —（默认系统框） | `gridcraft-box-frame.patch` | —（默认系统框） | `pdfcraft-box-frame.patch` | `modeling-box-frame.patch` | `cadcraft-box-frame.patch` | `photocraft-box-frame.patch` |
+| 翻译与语言跟随 | 补齐简中词条、去掉上游社区词条、默认跟随系统语言或补窗口标题本地化 | `wordcraft-i18n-brand.patch`、`wordcraft-i18n-start-screen.patch`（`CRAFT_I18N_PATCHES`） | `gridcraft-language.patch`（内置 19 语种） | `deckcraft-i18n.patch`、`deckcraft-i18n-zh-hans.patch`（`CRAFT_I18N_PATCHES`） | `pdfcraft-i18n-zh-hans.patch`（`CRAFT_I18N_PATCHES`） | `modeling-i18n-zh.patch` | `cadcraft-i18n-zh.patch`（内置 `en` + `zh`） | `photocraft-i18n-zh-hans.patch`（`CRAFT_I18N_PATCHES`） |
+| 按需专项补丁 | 取依赖前补锁、选择框接入、静止零换帧、功能裁剪（OCR/脚本/编解码/加密）与性能优化 | `wordcraft-idle.patch` | `gridcraft-craft-dialogs-dep.patch`（取依赖前）、`gridcraft-file-chooser.patch` | `deckcraft-perf.patch` | `pdfcraft-winprint-dedup.patch`（取依赖前）、`pdfcraft-no-ocr.patch`、`pdfcraft-no-boa.patch`、`pdfcraft-rsa-sign.patch` | `modeling-trim.patch`、`modeling-portal-fonts.patch`（`rfd-0.17-wali-portal.patch` + `wgpu-hal-30-gles-is-webgl.patch`） | `cadcraft-no-extra-codecs.patch` | `photocraft-h5box-wgpu-dep.patch`（取依赖前）、`photocraft-cgroup-wali.patch`、`photocraft-cameraraw-webgl2.patch`、`photocraft-size.patch`、`photocraft-memory.patch` |
 
 ## 第三方 crate
 

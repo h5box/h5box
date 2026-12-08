@@ -75,6 +75,7 @@ export const ON_DEMAND = [
   { app: 'pdfcraft' },
   { app: 'modeling' },
   { app: 'cadcraft' },
+  { app: 'photocraft' },
   // Font configuration and layers can be shared by multiple programs or selected directly.
   { data: 'foot-data' },
   { data: 'fonts-noto-sans-sc' },

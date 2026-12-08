@@ -4,7 +4,6 @@ export const DECKCRAFT_ENV = {
   HOME: '/root',
   LANG: 'zh_CN.UTF-8',
 };
-export const NO_DECKCRAFT_GPU = /libEGL: no GPU here.*OpenGL ES needs a browser page with WebGL 2 in workers/i;
 
 export const SAMPLE_PPTX = '/tmp/deckcraft-sample.pptx';
 export const SAMPLE_PDF = '/tmp/deckcraft-sample.pdf';

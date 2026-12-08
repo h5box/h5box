@@ -47,6 +47,12 @@ const TYPES: [FileKind, Record<string, string>][] = [
       step: 'model/step', stp: 'model/step', iges: 'model/iges', igs: 'model/iges',
       stl: 'model/stl', '3mf': 'model/3mf', obj: 'model/obj', glb: 'model/gltf-binary', gltf: 'model/gltf+json',
       dxf: 'image/vnd.dxf', dwg: 'image/vnd.dwg', dwt: 'image/vnd.dwg',
+      pcraft: 'application/x-photocraft', psd: 'image/vnd.adobe.photoshop', psb: 'image/x-psb', tif: 'image/tiff', tiff: 'image/tiff',
+      tga: 'image/x-tga', exr: 'image/x-exr', qoi: 'image/qoi', pnm: 'image/x-portable-anymap', pbm: 'image/x-portable-bitmap',
+      pgm: 'image/x-portable-graymap', ppm: 'image/x-portable-pixmap', ora: 'image/openraster', kra: 'application/x-krita', krz: 'application/x-krita',
+      pdn: 'image/x-paintnet', hdr: 'image/vnd.radiance', dng: 'image/x-adobe-dng', cr2: 'image/x-canon-cr2',
+      nef: 'image/x-nikon-nef', nrw: 'image/x-nikon-nef', arw: 'image/x-sony-arw', pef: 'image/x-pentax-pef',
+      rw2: 'image/x-panasonic-rw2', raf: 'image/x-fuji-raf', '3fr': 'image/x-hasselblad-3fr', fff: 'image/x-hasselblad-3fr',
     },
   ],
 ];
@@ -66,7 +72,7 @@ export function extOf(name: string): string {
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
 }
 
-/** What a file named `name` is, by its extension: its kind and MIME type (`'file'` with `null` mime when unknown; CAD drawings keep `'file'` with their MIME type). */
+/** What a file named `name` is, by its extension: its kind and MIME type (`'file'` with `null` mime when unknown; 3D/CAD and non-previewable image/RAW formats keep `'file'` with their MIME type). */
 export function typeOf(name: string): { kind: FileKind; mime: string | null } {
   return BY_EXT.get(extOf(name)) ?? { kind: 'file', mime: null };
 }

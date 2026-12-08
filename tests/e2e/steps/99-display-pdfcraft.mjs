@@ -4,11 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { writeImage } from '../../../tools/mkimage.mjs';
 import { rootfsEntries } from '../../../tools/mkrootfs.mjs';
+import { NO_EGL_GPU } from '../../integration/display-cases.ts';
 import {
   CHINESE_NOTE,
   CHINESE_SECOND,
   CHINESE_TITLE,
-  NO_PDFCRAFT_GPU,
   PDFCRAFT,
   PDFCRAFT_CLI,
   PDFCRAFT_ENV,
@@ -211,7 +211,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         assert.equal(result.timedOut, false, JSON.stringify(result));
         assert.equal(result.signal, null, JSON.stringify(result));
         assert.ok(result.exitCode > 0, JSON.stringify(result));
-        assert.match(result.stdout + result.stderr, NO_PDFCRAFT_GPU);
+        assert.match(result.stdout + result.stderr, NO_EGL_GPU);
       }));
       return;
     }

@@ -1,0 +1,78 @@
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2973,6 +2973,14 @@
+ ]
+ 
+ [[package]]
++name = "h5box-wgpu"
++version = "0.1.0"
++dependencies = [
++ "pollster 0.4.0",
++ "wgpu",
++]
++
++[[package]]
+ name = "hayro"
+ version = "0.7.1"
+ source = "git+https://github.com/storytold/craft-libs?rev=6e03f65bf45181db77ba6229716e6624db9eb25b#6e03f65bf45181db77ba6229716e6624db9eb25b"
+@@ -5329,6 +5337,7 @@
+  "arboard",
+  "async-io",
+  "base64 0.22.1",
++ "base64 0.23.1",
+  "blake3",
+  "chrono",
+  "clap",
+@@ -5339,6 +5348,7 @@
+  "egui",
+  "fmv-macos-events",
+  "futures-lite",
++ "h5box-wgpu",
+  "log",
+  "muda",
+  "objc2 0.6.5",
+@@ -5346,6 +5356,7 @@
+  "objc2-foundation 0.3.2",
+  "open",
+  "photocraft-automation",
++ "photocraft-cli",
+  "photocraft-cms",
+  "photocraft-codecs",
+  "photocraft-color",
+@@ -5354,11 +5365,13 @@
+  "photocraft-engine",
+  "photocraft-format",
+  "photocraft-geom",
++ "photocraft-gpu",
+  "photocraft-io",
+  "photocraft-raster",
+  "photocraft-tablet",
+  "photocraft-ui-egui",
+  "plist",
++ "pollster 0.4.0",
+  "resvg",
+  "rfd",
+  "ron",
+@@ -5368,6 +5381,7 @@
+  "serde_json",
+  "tempfile",
+  "thiserror 2.0.21",
++ "wgpu",
+  "winit",
+  "winresource",
+  "winsafe",
+--- a/apps/photocraft/Cargo.toml
++++ b/apps/photocraft/Cargo.toml
+@@ -29,6 +29,12 @@
+ photocraft-ui-egui = { workspace = true }
+ # Pen tablet pressure/tilt on macOS and X11 (the workspace's one isolated unsafe helper crate).
+ photocraft-tablet = { workspace = true }
++photocraft-cli = { path = "../photocraft-cli", default-features = false }
++photocraft-gpu = { workspace = true }
++base64 = "0.23"
++wgpu = { version = "30", default-features = false, features = ["gles", "wgsl", "std", "parking_lot"] }
++h5box-wgpu = { path = "../../../h5box-wgpu" }
++pollster = "0.4"
+ eframe = { workspace = true, features = ["wgpu", "accesskit", "wayland", "x11", "persistence", "clipboard"] }
+ egui = { workspace = true }
+ serde = { workspace = true }

@@ -4,6 +4,7 @@ import { it } from 'node:test';
 import { bootH5Box } from '../../src/node/index.ts';
 import { APPS_DIR, hasApp } from './helpers.ts';
 import { cachedRootfsImage } from './image-cache.ts';
+import { NO_EGL_GPU } from './display-cases.ts';
 import {
   ANNOTATED_PATH,
   CHINESE_NOTE,
@@ -13,7 +14,6 @@ import {
   DOC_A_PATH,
   DOC_B_PATH,
   EXTRACTED_PATH,
-  NO_PDFCRAFT_GPU,
   PDFCRAFT,
   PDFCRAFT_CLI,
   PDFCRAFT_ENV,
@@ -251,7 +251,7 @@ it(
       assert.equal(result.timedOut, false, output);
       assert.equal(result.signal, null, output);
       assert.ok(result.exitCode !== null && result.exitCode > 0, output);
-      assert.match(output, NO_PDFCRAFT_GPU);
+      assert.match(output, NO_EGL_GPU);
     } finally {
       await box.shutdown();
     }

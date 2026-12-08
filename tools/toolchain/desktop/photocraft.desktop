@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=Image Editor
+Name[zh_CN]=图像编辑
+GenericName=Image Editor
+GenericName[zh_CN]=图像编辑器
+Comment=Edit photos, raster artwork and layered images
+Comment[zh_CN]=编辑照片、位图作品和多层图像
+Exec=photocraft %F
+TryExec=photocraft
+Icon=photocraft
+Terminal=false
+StartupWMClass=ai.storyteller.photocraft
+Categories=Graphics;2DGraphics;RasterGraphics;Photography;
+MimeType=application/x-photocraft;image/vnd.adobe.photoshop;image/x-psd;image/x-psb;image/tiff;image/x-tga;image/x-exr;image/qoi;image/x-qoi;image/x-portable-anymap;image/x-portable-bitmap;image/x-portable-graymap;image/x-portable-pixmap;image/openraster;application/x-krita;image/x-paintnet;image/vnd.radiance;image/x-adobe-dng;image/x-canon-cr2;image/x-nikon-nef;image/x-sony-arw;image/x-pentax-pef;image/x-panasonic-rw2;image/x-fuji-raf;image/x-hasselblad-3fr;

@@ -1,0 +1,1143 @@
+--- a/apps/photocraft/src/control_server.rs
++++ b/apps/photocraft/src/control_server.rs
+@@ -2,14 +2,18 @@
+ //! Loopback only. This is the transport the MCP server will wrap.
+ 
+ use std::io::{BufReader, Write};
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ use std::net::{TcpListener, TcpStream};
+ use std::sync::Arc;
+ use std::sync::mpsc::{Receiver, Sender, channel};
+ use std::time::{Duration, Instant};
+ 
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ use photocraft_automation::budgets::write_reply;
++use photocraft_automation::security::{ConnectionLimiter, MAX_CONNECTIONS};
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ use photocraft_automation::security::{
+-    AUTH_DEADLINE, AuthDeadlineStream, AuthStep, ConnectionLimiter, LineRead, MAX_CONNECTIONS, MAX_REQUEST_BYTES, ServerHandshake, configure_stream,
++    AUTH_DEADLINE, AuthDeadlineStream, AuthStep, LineRead, MAX_REQUEST_BYTES, ServerHandshake, configure_stream,
+     read_bounded_line, repeat_auth_reply,
+ };
+ use photocraft_ui_egui::ControlRequest;
+@@ -17,6 +21,7 @@
+ use serde_json::{Value, json};
+ 
+ /// Start serving a listener already bound during startup, before a window is opened.
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ pub fn start(listener: TcpListener, token: String, ctx: egui::Context) -> Receiver<ControlRequest> {
+     let (tx, rx) = channel::<ControlRequest>();
+     let port = listener.local_addr().map_or(0, |a| a.port());
+@@ -45,6 +50,7 @@
+ /// The address `listener` is bound to: with `--control 0` the OS picks the port, and a client
+ /// needs that one, not the requested 0 (#6427). Falls back to the requested port if the OS
+ /// can't report it.
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ fn listening_addr(listener: &TcpListener, requested_port: u16) -> String {
+     match listener.local_addr() {
+         Ok(addr) => addr.to_string(),
+@@ -52,12 +58,14 @@
+     }
+ }
+ 
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ fn serve(stream: TcpStream, token: &str, tx: Sender<ControlRequest>, ctx: egui::Context) {
+     serve_with_auth_deadline(stream, token, tx, ctx, AUTH_DEADLINE);
+ }
+ 
+ /// [`serve`] for a connection that must complete `auth` within `auth_deadline` of connecting,
+ /// however much it sends meanwhile (#4965); after that only the idle timeout applies.
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ fn serve_with_auth_deadline(stream: TcpStream, token: &str, tx: Sender<ControlRequest>, ctx: egui::Context, auth_deadline: Duration) {
+     if configure_stream(&stream).is_err() {
+         return;
+@@ -130,6 +138,195 @@
+             break;
+         }
+     }
++}
++
++
++#[cfg(unix)]
++pub struct UnixControl {
++    path: std::path::PathBuf,
++    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
++}
++
++#[cfg(unix)]
++impl UnixControl {
++    pub fn shutdown(&self) {
++        self.stop.store(true, std::sync::atomic::Ordering::Release);
++        let _ = std::os::unix::net::UnixStream::connect(&self.path);
++        let _ = std::fs::remove_file(&self.path);
++    }
++}
++
++#[cfg(unix)]
++impl Drop for UnixControl {
++    fn drop(&mut self) {
++        self.shutdown();
++    }
++}
++
++#[cfg(unix)]
++pub fn unix_socket_dir() -> Option<std::path::PathBuf> {
++    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
++        return Some(std::path::PathBuf::from(dir).join("photocraft"));
++    }
++    crate::services::config_dir()
++}
++
++#[cfg(unix)]
++pub fn unix_socket_path(dir: &std::path::Path, pid: u32) -> std::path::PathBuf {
++    dir.join(format!("control-{pid}.sock"))
++}
++
++#[cfg(unix)]
++pub fn start_unix(ctx: egui::Context) -> Option<(Receiver<ControlRequest>, UnixControl)> {
++    use std::os::unix::fs::PermissionsExt;
++    use std::os::unix::net::UnixListener;
++    use std::sync::atomic::{AtomicBool, Ordering};
++
++    let dir = unix_socket_dir()?;
++    if let Err(e) = std::fs::create_dir_all(&dir) {
++        log::warn!("unix control channel off: cannot create {}: {e}", dir.display());
++        return None;
++    }
++    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
++    let path = unix_socket_path(&dir, std::process::id());
++    let _ = std::fs::remove_file(&path);
++    let listener = match UnixListener::bind(&path) {
++        Ok(l) => l,
++        Err(e) => {
++            log::warn!("unix control channel failed to bind {}: {e}", path.display());
++            return None;
++        }
++    };
++    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
++    let (tx, rx) = channel::<ControlRequest>();
++    let stop = Arc::new(AtomicBool::new(false));
++    let stopped = Arc::clone(&stop);
++    let _ = std::thread::Builder::new().name("control-unix".into()).spawn(move || {
++        let limiter = ConnectionLimiter::new(MAX_CONNECTIONS);
++        for stream in listener.incoming() {
++            if stopped.load(Ordering::Acquire) {
++                break;
++            }
++            let Ok(mut stream) = stream else {
++                std::thread::sleep(Duration::from_millis(50));
++                continue;
++            };
++            if stopped.load(Ordering::Acquire) {
++                break;
++            }
++            let Some(permit) = limiter.try_acquire() else {
++                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
++                let _ = writeln!(stream, "{}", json!({"id": null, "ok": false, "error": "connection limit reached"}));
++                let _ = stream.flush();
++                continue;
++            };
++            let tx = tx.clone();
++            let ctx = ctx.clone();
++            let _ = std::thread::Builder::new().name("control-unix-conn".into()).spawn(move || {
++                let _permit = permit;
++                serve_unix(stream, tx, ctx);
++            });
++        }
++    });
++    Some((rx, UnixControl { path, stop }))
++}
++
++#[cfg(unix)]
++const MAX_UNIX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
++
++#[cfg(unix)]
++enum UnixLine {
++    Eof,
++    Line(String),
++    TooLong,
++    InvalidUtf8,
++}
++
++#[cfg(unix)]
++fn read_unix_line(reader: &mut impl std::io::BufRead) -> std::io::Result<UnixLine> {
++    use std::io::{BufRead as _, Read as _};
++    let mut bytes = Vec::new();
++    let n = reader.take((MAX_UNIX_REQUEST_BYTES + 1) as u64).read_until(b'\n', &mut bytes)?;
++    if n == 0 {
++        return Ok(UnixLine::Eof);
++    }
++    if n > MAX_UNIX_REQUEST_BYTES {
++        return Ok(UnixLine::TooLong);
++    }
++    match String::from_utf8(bytes) {
++        Ok(s) => Ok(UnixLine::Line(s)),
++        Err(_) => Ok(UnixLine::InvalidUtf8),
++    }
++}
++
++#[cfg(unix)]
++fn serve_unix(stream: std::os::unix::net::UnixStream, tx: Sender<ControlRequest>, ctx: egui::Context) {
++    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
++    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
++    let Ok(read) = stream.try_clone() else { return };
++    let mut reader = BufReader::new(read);
++    let mut out = stream;
++    loop {
++        let line = match read_unix_line(&mut reader) {
++            Ok(UnixLine::Eof) | Err(_) => break,
++            Ok(UnixLine::TooLong) => {
++                let _ = writeln!(out, "{}", json!({"id": null, "ok": false, "error": "request too large"}));
++                let _ = out.flush();
++                break;
++            }
++            Ok(UnixLine::InvalidUtf8) => {
++                let _ = writeln!(out, "{}", json!({"id": null, "ok": false, "error": "request is not valid UTF-8"}));
++                let _ = out.flush();
++                break;
++            }
++            Ok(UnixLine::Line(s)) if s.trim().is_empty() => continue,
++            Ok(UnixLine::Line(s)) => s,
++        };
++        let msg = match serde_json::from_str::<Value>(&line) {
++            Ok(v) if v.is_object() => v,
++            Ok(_) => {
++                let _ = writeln!(out, "{}", json!({"id": null, "ok": false, "error": "request must be a JSON object"}));
++                let _ = out.flush();
++                break;
++            }
++            Err(e) => {
++                let _ = writeln!(out, "{}", json!({"id": null, "ok": false, "error": format!("bad JSON: {e}")}));
++                let _ = out.flush();
++                break;
++            }
++        };
++        let id = msg.get("id").cloned().unwrap_or(Value::Null);
++        let Some(method) = msg.get("method").and_then(Value::as_str).filter(|m| !m.is_empty()).map(str::to_string) else {
++            let _ = writeln!(out, "{}", json!({"id": id, "ok": false, "error": "missing or empty `method`"}));
++            let _ = out.flush();
++            break;
++        };
++        if method == "auth" {
++            let r = json!({"id": id, "ok": true, "result": {"authenticated": true}});
++            if writeln!(out, "{r}").is_err() || out.flush().is_err() {
++                break;
++            }
++            continue;
++        }
++        let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
++        let deadline = Instant::now() + REPLY_DEADLINE;
++        let (mut req, rrx) = ControlRequest::new(method, params);
++        req.deadline = Some(deadline);
++        let dispatch = req.dispatch.clone();
++        if tx.send(req).is_err() {
++            break;
++        }
++        ctx.request_repaint();
++        let mut reply = rrx
++            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
++            .unwrap_or_else(|_| json!({"ok": false, "error": dispatch.give_up()}));
++        if let Some(o) = reply.as_object_mut() {
++            o.insert("id".into(), id);
++        }
++        if writeln!(out, "{reply}").is_err() || out.flush().is_err() {
++            break;
++        }
++    }
+ }
+ 
+ #[cfg(test)]
+--- a/apps/photocraft/src/ctl.rs
++++ b/apps/photocraft/src/ctl.rs
+@@ -0,0 +1,338 @@
++//! `photocraft ctl`: Unix-socket JSON-lines control client for a running Image Editor window.
++
++use std::io::{BufRead, BufReader, ErrorKind, Write};
++use std::os::unix::net::UnixStream;
++use std::path::{Path, PathBuf};
++use std::time::{Duration, SystemTime};
++
++use base64::Engine as _;
++use serde_json::{Value, json};
++
++const CTL_READ_TIMEOUT: Duration = Duration::from_secs(70);
++
++const USAGE: &str = r#"Usage:
++  photocraft ctl --list
++  photocraft ctl [--pid PID] <method> [PARAMS_JSON] [--out FILE.png]
++
++Control a running Image Editor window over its per-process Unix socket.
++Any engine or UI command id can be passed directly as <method> (as well as via engine.execute).
++
++Discovering methods and commands:
++  photocraft ctl methods                list control protocol methods
++  photocraft ctl engine.commands        list engine commands with current enablement
++  photocraft ctl ui.menu.list           list menu items and command ids
++  photocraft commands [--json]          list all engine commands offline
++
++Examples:
++  photocraft ctl --list
++  photocraft ctl ui.inspect
++  photocraft ctl layer.new '{"name":"Layer 1"}'
++  photocraft ctl ui.screenshot --out /tmp/shot.png
++
++Options:
++  --list          List running Image Editor windows (JSON lines: pid, socket, documents)
++  --pid <PID>     Target a specific running process (default: newest live window)
++  --out <FILE>    Decode a base64 PNG from ui.screenshot and write it to FILE
++  -h, --help      Show this help"#;
++
++pub fn run(args: &[String]) -> i32 {
++    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
++        let _ = writeln!(std::io::stdout(), "{USAGE}");
++        return 0;
++    }
++    let mut list_only = false;
++    let mut target_pid: Option<u32> = None;
++    let mut out_path: Option<PathBuf> = None;
++    let mut positional: Vec<String> = Vec::new();
++    let mut i = 0;
++    while i < args.len() {
++        match args[i].as_str() {
++            "--list" => {
++                list_only = true;
++                i += 1;
++            }
++            "--pid" => {
++                i += 1;
++                let Some(val) = args.get(i) else {
++                    let _ = writeln!(std::io::stderr(), "photocraft ctl: --pid requires a numeric PID");
++                    return 2;
++                };
++                match val.parse::<u32>() {
++                    Ok(p) if p > 0 => target_pid = Some(p),
++                    _ => {
++                        let _ = writeln!(std::io::stderr(), "photocraft ctl: invalid --pid `{val}`");
++                        return 2;
++                    }
++                }
++                i += 1;
++            }
++            "--out" => {
++                i += 1;
++                let Some(val) = args.get(i) else {
++                    let _ = writeln!(std::io::stderr(), "photocraft ctl: --out requires a file path");
++                    return 2;
++                };
++                out_path = Some(PathBuf::from(val));
++                i += 1;
++            }
++            flag if flag.starts_with("--") => {
++                let _ = writeln!(std::io::stderr(), "photocraft ctl: unknown option `{flag}` (run `photocraft ctl --help`)");
++                return 2;
++            }
++            arg => {
++                positional.push(arg.to_string());
++                i += 1;
++            }
++        }
++    }
++
++    if list_only {
++        if !positional.is_empty() || target_pid.is_some() || out_path.is_some() {
++            let _ = writeln!(std::io::stderr(), "photocraft ctl: --list does not take a method or other options");
++            return 2;
++        }
++        return match run_list() {
++            Ok((lines, first_err)) => {
++                if lines.is_empty() {
++                    if let Some(err) = first_err {
++                        let _ = writeln!(std::io::stderr(), "photocraft ctl: {err}");
++                    } else {
++                        let _ = writeln!(std::io::stderr(), "photocraft ctl: no running Image Editor windows");
++                    }
++                    return 0;
++                }
++                let mut out = std::io::stdout();
++                for line in lines {
++                    let _ = writeln!(out, "{line}");
++                }
++                0
++            }
++            Err(e) => {
++                let _ = writeln!(std::io::stderr(), "photocraft ctl: {e}");
++                1
++            }
++        };
++    }
++
++    let Some(method) = positional.first().cloned() else {
++        let _ = writeln!(std::io::stderr(), "photocraft ctl: missing <method> (run `photocraft ctl --help`)");
++        return 2;
++    };
++    if positional.len() > 2 {
++        let _ = writeln!(std::io::stderr(), "photocraft ctl: expected at most one JSON params argument");
++        return 2;
++    }
++    let params: Value = match positional.get(1) {
++        None => json!({}),
++        Some(raw) => match serde_json::from_str::<Value>(raw) {
++            Ok(v) if v.is_object() => v,
++            Ok(_) => {
++                let _ = writeln!(std::io::stderr(), "photocraft ctl: params must be a JSON object");
++                return 2;
++            }
++            Err(e) => {
++                let _ = writeln!(std::io::stderr(), "photocraft ctl: invalid JSON params: {e}");
++                return 2;
++            }
++        },
++    };
++
++    let (stream, _sock) = match connect_target(target_pid) {
++        Ok(pair) => pair,
++        Err(e) => {
++            let _ = writeln!(std::io::stderr(), "photocraft ctl: {e}");
++            return 1;
++        }
++    };
++    let reply = match exchange(stream, &method, &params, CTL_READ_TIMEOUT) {
++        Ok(r) => r,
++        Err(e) => {
++            let _ = writeln!(std::io::stderr(), "photocraft ctl: {e}");
++            return 1;
++        }
++    };
++    let parsed: Value = match serde_json::from_str(&reply) {
++        Ok(v) => v,
++        Err(_) => {
++            let _ = writeln!(std::io::stdout(), "{reply}");
++            return 1;
++        }
++    };
++    let ok = parsed.get("ok") == Some(&Value::Bool(true));
++    if ok {
++        if let Some(path) = out_path {
++            let b64 = parsed
++                .get("result")
++                .and_then(|r| r.get("png").or_else(|| r.get("base64")).or_else(|| r.get("data")))
++                .and_then(Value::as_str);
++            let Some(b64) = b64 else {
++                let _ = writeln!(std::io::stderr(), "photocraft ctl: reply contained no base64 PNG field");
++                return 1;
++            };
++            match base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
++                Ok(bytes) => {
++                    if let Err(e) = std::fs::write(&path, &bytes) {
++                        let _ = writeln!(std::io::stderr(), "photocraft ctl: failed to write {}: {e}", path.display());
++                        return 1;
++                    }
++                }
++                Err(e) => {
++                    let _ = writeln!(std::io::stderr(), "photocraft ctl: invalid base64 PNG: {e}");
++                    return 1;
++                }
++            }
++        }
++        let _ = writeln!(std::io::stdout(), "{reply}");
++        0
++    } else {
++        let _ = writeln!(std::io::stdout(), "{reply}");
++        1
++    }
++}
++
++fn socket_dir() -> Result<PathBuf, String> {
++    crate::control_server::unix_socket_dir().ok_or_else(|| "cannot determine runtime/config directory for control sockets".to_string())
++}
++
++enum ConnectOutcome {
++    Connected(UnixStream),
++    StaleRemoved(std::io::Error),
++    Failed(std::io::Error),
++}
++
++fn pid_alive(pid: u32) -> bool {
++    Path::new(&format!("/proc/{pid}")).exists()
++}
++
++fn connect_socket(pid: u32, path: &Path) -> ConnectOutcome {
++    // Only remove a socket when connect reports ECONNREFUSED and /proc/<pid> is confirmed gone.
++    // A live process can momentarily return ECONNREFUSED under backlog pressure; retry briefly
++    // and report failure without deleting its socket.
++    const BACKOFF_MS: [u64; 5] = [20, 40, 80, 120, 160];
++    let mut attempt = 0;
++    loop {
++        match UnixStream::connect(path) {
++            Ok(s) => return ConnectOutcome::Connected(s),
++            Err(e) if e.kind() == ErrorKind::NotFound => return ConnectOutcome::StaleRemoved(e),
++            Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
++                if !pid_alive(pid) {
++                    let _ = std::fs::remove_file(path);
++                    return ConnectOutcome::StaleRemoved(e);
++                }
++                if let Some(&ms) = BACKOFF_MS.get(attempt) {
++                    attempt += 1;
++                    std::thread::sleep(Duration::from_millis(ms));
++                    continue;
++                }
++                return ConnectOutcome::Failed(e);
++            }
++            Err(e) => return ConnectOutcome::Failed(e),
++        }
++    }
++}
++
++fn list_socket_candidates(dir: &Path) -> Result<Vec<(SystemTime, u32, PathBuf)>, String> {
++    let entries = match std::fs::read_dir(dir) {
++        Ok(rd) => rd,
++        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
++        Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
++    };
++    let mut out = Vec::new();
++    for entry in entries.flatten() {
++        let path = entry.path();
++        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
++        let Some(rest) = name.strip_prefix("control-").and_then(|s| s.strip_suffix(".sock")) else { continue };
++        let Ok(pid) = rest.parse::<u32>() else { continue };
++        let mtime = entry.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
++        out.push((mtime, pid, path));
++    }
++    out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
++    Ok(out)
++}
++
++fn exchange(mut stream: UnixStream, method: &str, params: &Value, timeout: Duration) -> Result<String, String> {
++    let _ = stream.set_read_timeout(Some(timeout));
++    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
++    let read_stream = stream.try_clone().map_err(|e| format!("clone socket failed: {e}"))?;
++    let _ = read_stream.set_read_timeout(Some(timeout));
++    let mut reader = BufReader::new(read_stream);
++    let req_line = json!({"id": 1, "method": method, "params": params}).to_string();
++    writeln!(stream, "{req_line}").and_then(|()| stream.flush()).map_err(|e| format!("write request failed: {e}"))?;
++    let mut reply_line = String::new();
++    let n = reader.read_line(&mut reply_line).map_err(|e| format!("read reply failed: {e}"))?;
++    if n == 0 {
++        return Err("connection closed before reply".to_string());
++    }
++    Ok(reply_line.trim_end_matches(['\r', '\n']).to_string())
++}
++
++fn run_list() -> Result<(Vec<String>, Option<String>), String> {
++    let dir = socket_dir()?;
++    let candidates = list_socket_candidates(&dir)?;
++    let mut lines = Vec::new();
++    let mut first_err: Option<String> = None;
++    for (_, pid, path) in candidates {
++        let stream = match connect_socket(pid, &path) {
++            ConnectOutcome::Connected(s) => s,
++            ConnectOutcome::StaleRemoved(_) => continue,
++            ConnectOutcome::Failed(e) => {
++                let msg = format!("failed to connect to Image Editor pid {pid} ({}): {e}", path.display());
++                if first_err.is_none() {
++                    first_err = Some(msg);
++                }
++                continue;
++            }
++        };
++        let Ok(reply) = exchange(stream, "ui.inspect", &json!({}), CTL_READ_TIMEOUT) else { continue };
++        let Ok(parsed) = serde_json::from_str::<Value>(&reply) else { continue };
++        if parsed.get("ok") != Some(&Value::Bool(true)) {
++            continue;
++        }
++        let docs = parsed
++            .get("result")
++            .and_then(|r| r.get("session").and_then(|s| s.get("documents")).or_else(|| r.get("documents")))
++            .cloned()
++            .unwrap_or_else(|| json!([]));
++        lines.push(json!({"pid": pid, "socket": path.display().to_string(), "documents": docs}).to_string());
++    }
++    Ok((lines, first_err))
++}
++
++fn connect_target(explicit_pid: Option<u32>) -> Result<(UnixStream, PathBuf), String> {
++    let dir = socket_dir()?;
++    if let Some(pid) = explicit_pid {
++        let path = crate::control_server::unix_socket_path(&dir, pid);
++        match std::fs::symlink_metadata(&path) {
++            Ok(_) => {}
++            Err(e) if e.kind() == ErrorKind::NotFound => {
++                return Err(format!("no running Image Editor window with pid {pid} (no socket {})", path.display()));
++            }
++            Err(e) => return Err(format!("cannot access socket for pid {pid} ({}): {e}", path.display())),
++        }
++        return match connect_socket(pid, &path) {
++            ConnectOutcome::Connected(s) => Ok((s, path)),
++            ConnectOutcome::StaleRemoved(e) => Err(format!("no running Image Editor window with pid {pid} (removed stale socket {}: {e})", path.display())),
++            ConnectOutcome::Failed(e) => Err(format!("failed to connect to Image Editor pid {pid} ({}): {e}", path.display())),
++        };
++    }
++    let candidates = list_socket_candidates(&dir)?;
++    if candidates.is_empty() {
++        return Err(format!("no running Image Editor window found (looked in {})", dir.display()));
++    }
++    let mut first_live_err: Option<(u32, PathBuf, std::io::Error)> = None;
++    for (_, pid, path) in candidates {
++        match connect_socket(pid, &path) {
++            ConnectOutcome::Connected(s) => return Ok((s, path)),
++            ConnectOutcome::StaleRemoved(_) => {}
++            ConnectOutcome::Failed(e) => {
++                if first_live_err.is_none() {
++                    first_live_err = Some((pid, path, e));
++                }
++            }
++        }
++    }
++    if let Some((pid, path, e)) = first_live_err {
++        return Err(format!("failed to connect to running Image Editor pid {pid} ({}): {e}", path.display()));
++    }
++    Err(format!("no running Image Editor window found (looked in {})", dir.display()))
++}
+--- a/apps/photocraft/src/launch_args.rs
++++ b/apps/photocraft/src/launch_args.rs
+@@ -21,11 +21,11 @@
+ 
+ use crate::presentation;
+ 
+-/// Opens PhotoCraft with the given files
++/// Opens Image Editor with the given files (or runs `ctl` / CLI subcommands)
+ #[derive(Parser)]
+ #[command(name = "photocraft", version = photocraft_engine::build_info::long_version_static(), after_help = ENVIRONMENT)]
+ pub(crate) struct LaunchArgs {
+-    /// Files to open. On Windows and Linux they open as new tabs in the PhotoCraft already running.
++    /// Files to open.
+     /// Put `--` before a name that starts with `-`
+     pub(crate) files: Vec<PathBuf>,
+     /// Start with the CPU renderer for this launch (after a graphics driver crash)
+@@ -35,7 +35,7 @@
+     /// or off is off; empty is unset)
+     #[arg(long, env = "PHOTOCRAFT_IN_WINDOW_MENUS", value_parser = FalseyValueParser::new())]
+     pub(crate) in_window_menus: bool,
+-    /// Windows and Linux: start a separate PhotoCraft instead of opening the files in the one
++    /// Windows and Linux: start a separate Image Editor instead of opening the files in the one
+     /// already running
+     #[arg(long)]
+     pub(crate) new_instance: bool,
+@@ -65,7 +65,12 @@
+ 
+ /// The variables that aren't a flag's fallback, for the end of `--help`.
+ const ENVIRONMENT: &str = "\
+-Environment: PHOTOCRAFT_NEW_INSTANCE (anything but 0 or empty: as --new-instance), PHOTOCRAFT_CONFIG_DIR (the settings folder)";
++Subcommands:
++  photocraft ctl --help             Control a running window over its Unix socket
++  photocraft commands [--json]      List engine commands
++  photocraft convert|info|run|batch|droplet ...   Headless image CLI (also via photocraft-cli)
++
++Environment: PHOTOCRAFT_CONFIG_DIR (the settings folder)";
+ 
+ /// An option that applies only to the process it's given to: a launch with any of them keeps its
+ /// own process instead of handing its files to the running one (`single_instance`). Shown as the
+@@ -146,10 +151,19 @@
+ /// The command line, with the desktop app's variables for the automation roots. An empty or blank
+ /// variable counts as unset.
+ pub(crate) fn command() -> Command {
+-    LaunchArgs::command()
++    let cmd = LaunchArgs::command()
+         .mut_arg("automation_read_root", |a| a.env("PHOTOCRAFT_AUTOMATION_READ_ROOT"))
+         .mut_arg("automation_write_root", |a| a.env("PHOTOCRAFT_AUTOMATION_WRITE_ROOT"))
+-        .mut_args(blank_env_is_unset)
++        .mut_args(blank_env_is_unset);
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    let cmd = cmd
++        .mut_arg("new_instance", |a| a.hide(true))
++        .mut_arg("control", |a| a.env(None::<&str>).hide(true))
++        .mut_arg("control_token", |a| a.env(None::<&str>).hide(true))
++        .mut_arg("control_token_file", |a| a.env(None::<&str>).hide(true))
++        .mut_arg("automation_read_root", |a| a.env(None::<&str>).hide(true))
++        .mut_arg("automation_write_root", |a| a.env(None::<&str>).hide(true));
++    cmd
+ }
+ 
+ /// Parse the launch arguments (without the binary name) with `cmd`, from [`command`]. Old macOS
+@@ -166,7 +180,28 @@
+         .collect();
+     let argv = std::iter::once(OsString::from("photocraft")).chain(args.iter().cloned());
+     let matches = cmd.try_get_matches_from_mut(argv).map_err(|e| name_env_vars(e, &cmd, &args))?;
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    {
++        for (id, flag) in [
++            ("control", "--control"),
++            ("control_token", "--control-token"),
++            ("control_token_file", "--control-token-file"),
++        ] {
++            if matches.value_source(id) == Some(ValueSource::CommandLine) {
++                return Err(cmd.error(
++                    clap::error::ErrorKind::ArgumentConflict,
++                    format!("{flag} is disabled in h5box; use `photocraft ctl` over the per-process Unix socket instead"),
++                ));
++            }
++        }
++    }
+     let mut launch = LaunchArgs::from_arg_matches(&matches)?;
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    {
++        launch.control = None;
++        launch.auth.control_token = None;
++        launch.auth.control_token_file = None;
++    }
+     // Only the control server reads a token, so a stale exported pair doesn't stop a launch.
+     if launch.control.is_some() {
+         conflict(&mut cmd, &matches, "control_token", "control_token_file")?;
+--- a/apps/photocraft/src/main.rs
++++ b/apps/photocraft/src/main.rs
+@@ -37,6 +37,8 @@
+ mod caps_lock;
+ mod caption_style;
+ mod control_server;
++#[cfg(unix)]
++mod ctl;
+ mod crash_guard;
+ mod cursor;
+ mod file_dialog_probe;
+@@ -288,6 +290,7 @@
+ }
+ 
+ /// The control server's port, token and workspace, when it is on (exits 2 on a bad configuration).
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ fn control_setup(
+     cli_port: Option<u16>,
+     auth: photocraft_automation::args::ControlArgs,
+@@ -344,10 +347,51 @@
+     }
+ }
+ 
++fn is_cli_subcommand(arg: &str) -> bool {
++    matches!(arg, "convert" | "info" | "run" | "batch" | "droplet" | "commands")
++}
++
+ fn main() -> eframe::Result {
+     // Before anything starts a thread: may re-execute this process with glibc tuned to return
+     // the memory of closed documents (#8743).
+     photocraft_engine::malloc_tuning::apply();
++    {
++        let mut raw_args = std::env::args_os();
++        let argv0 = raw_args.next();
++        let rest: Vec<std::ffi::OsString> = raw_args.collect();
++        let invoked_as_cli = argv0
++            .as_deref()
++            .and_then(|p| std::path::Path::new(p).file_stem())
++            .and_then(|s| s.to_str())
++            .is_some_and(|s| s.eq_ignore_ascii_case("photocraft-cli"));
++        if invoked_as_cli {
++            let code = photocraft_cli::run(rest, &mut std::io::stdout(), &mut std::io::stderr());
++            std::process::exit(code);
++        }
++        #[cfg(unix)]
++        if rest.first().and_then(|s| s.to_str()) == Some("ctl") {
++            let ctl_args: Vec<String> = rest.into_iter().skip(1).map(|s| s.to_string_lossy().into_owned()).collect();
++            std::process::exit(ctl::run(&ctl_args));
++        }
++        if rest.first().and_then(|s| s.to_str()).is_some_and(is_cli_subcommand) {
++            let code = photocraft_cli::run(rest, &mut std::io::stdout(), &mut std::io::stderr());
++            std::process::exit(code);
++        }
++        #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++        if let Some(sub) = rest.first().and_then(|s| s.to_str()) {
++            match sub {
++                "mcp" | "serve" => {
++                    eprintln!("photocraft: subcommand `{sub}` is disabled in h5box; use `photocraft ctl` over the per-process Unix socket instead");
++                    std::process::exit(2);
++                }
++                "help" => {
++                    eprintln!("photocraft: use `photocraft --help`, `photocraft ctl --help`, or `photocraft-cli --help`");
++                    std::process::exit(2);
++                }
++                _ => {}
++            }
++        }
++    }
+     // Then, so the panic hook and every start-up warning are recorded (`logging`).
+     let logger = logging::install();
+     crash_guard::install_hook();
+@@ -407,6 +451,12 @@
+     #[cfg(target_os = "macos")]
+     let _ = (new_instance, &launch_options);
+ 
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    let control = {
++        let _ = (control_port, &auth, &automation);
++        None::<()>
++    };
++    #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+     // Bind and authenticate the authorized control listener before display/GPU initialization.
+     let control = control_setup(control_port, auth, &automation);
+ 
+@@ -519,6 +569,10 @@
+     let started_renderer = plan.env.clone().unwrap_or_else(|| plan.backend.name().to_string());
+     let started_note = plan.reason.clone();
+     let app_created = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    let unix_control_slot: std::sync::Arc<std::sync::Mutex<Option<control_server::UnixControl>>> = Default::default();
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    let unix_control_for_cb = unix_control_slot.clone();
+     let created_in_callback = app_created.clone();
+     let started_sentinel = sentinel.clone();
+     let result = eframe::run_native(
+@@ -526,8 +580,16 @@
+         options,
+         Box::new(move |cc| {
+             created_in_callback.store(true, std::sync::atomic::Ordering::Relaxed);
+-            let automation = control.as_ref().map(|(_, _, workspace)| workspace.clone());
+-            let mut services = services::native(automation);
++            #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
++            let mut services = {
++                let automation = control.as_ref().map(|(_, _, workspace)| workspace.clone());
++                services::native(automation)
++            };
++            #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++            let mut services = {
++                let _ = &control;
++                services::native(None)
++            };
+             services.preset_store = presets;
+             #[cfg(target_os = "linux")]
+             let display = tablet::DisplayKind::of(cc);
+@@ -650,10 +712,16 @@
+                     log::warn!("couldn't remember GPU backend {}: {e}", b.name());
+                 }
+             });
++            #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+             if let Some((listener, token, _)) = control {
+                 let rx = control_server::start(listener, token, cc.egui_ctx.clone());
+                 app = app.with_control(rx);
+             }
++            #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++            if let Some((rx, guard)) = control_server::start_unix(cc.egui_ctx.clone()) {
++                *unix_control_for_cb.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(guard);
++                app = app.with_control(rx);
++            }
+             #[cfg(target_os = "macos")]
+             {
+                 app.services.os_events = Some(apple_events.connect(&cc.egui_ctx));
+@@ -735,6 +803,10 @@
+     // The window is gone: refuse further files and free the lock, so a launch that is waiting (or
+     // the CPU-compatibility relaunch below) becomes the primary instead of handing its files to a
+     // process that is exiting.
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    if let Some(guard) = unix_control_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
++        guard.shutdown();
++    }
+     #[cfg(not(target_os = "macos"))]
+     if let Some(primary) = single_instance {
+         primary.shutdown();
+--- a/apps/photocraft/src/services.rs
++++ b/apps/photocraft/src/services.rs
+@@ -771,35 +771,58 @@
+ pub fn native(automation: Option<photocraft_automation::AuthorizedWorkspace>) -> Services {
+     let clip: Rc<RefCell<Option<arboard::Clipboard>>> = Rc::default();
+     let clip_unreadable: Rc<Cell<bool>> = Rc::default();
+-    let automation_read = automation.clone().map(|workspace| {
+-        Box::new(move |path: &str| {
+-            let (bytes, save_path) = workspace.read_with_save_path(path).map_err(|error| error.to_string())?;
+-            let name = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path).to_string();
+-            Ok(photocraft_ui_egui::AutomationReadResult { name, bytes, save_path })
+-        }) as photocraft_ui_egui::AutomationReadFn
+-    });
+-    let automation_write = automation.clone().map(|workspace| {
+-        Box::new(move |path: &str, bytes: &[u8]| workspace.write(path, bytes).map_err(|error| error.to_string())) as photocraft_ui_egui::AutomationWriteFn
+-    });
+-    let automation_open_pcraft = automation.clone().map(|workspace| {
+-        Box::new(move |path: &str| {
+-            let name = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path).to_string();
+-            let opened = crate::crash_guard::guard("Open", || workspace.open_pcraft(path).map_err(|e| e.to_string()))?;
+-            Ok(opened.map(|doc| (name, doc)))
+-        }) as photocraft_ui_egui::AutomationOpenPcraftFn
+-    });
+-    let automation_save = automation.clone().map(|workspace| {
+-        std::sync::Arc::new(move |doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings, ctl: &photocraft_ui_egui::jobs_ui::SaveCtl| {
+-            save_through(doc, path, settings, ctl, |p, encoded, _| workspace.write_stream(p, &mut |w| encoded.write_to(w)).map_err(|e| e.to_string()))
+-        }) as photocraft_ui_egui::SaveFileFn
+-    });
+-    let step: fn(&str, &serde_json::Value) -> photocraft_engine::Result<()> = photocraft_automation::workspace::authorize_desktop_engine_step;
+-    let automation_authorize = automation.is_some().then_some(step);
+-    let automation_command = automation.map(|_| {
+-        Box::new(|id: &str, params: &serde_json::Value| {
+-            photocraft_automation::workspace::authorize_desktop_engine_command(id, params).map_err(|error| error.to_string())
+-        }) as photocraft_ui_egui::AutomationCommandFn
+-    });
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    let (automation_read, automation_write, automation_open_pcraft, automation_save, automation_authorize, automation_command) = {
++        let _ = automation;
++        let read: photocraft_ui_egui::AutomationReadFn = Box::new(|path: &str| {
++            let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
++            let name = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string();
++            Ok(photocraft_ui_egui::AutomationReadResult { name, bytes, save_path: Some(path.to_string()) })
++        });
++        let write: photocraft_ui_egui::AutomationWriteFn = Box::new(|path: &str, bytes: &[u8]| write_atomic(Path::new(path), bytes));
++        let open_pcraft: photocraft_ui_egui::AutomationOpenPcraftFn = Box::new(|path: &str| {
++            let p = Path::new(path);
++            if !p.is_dir() { return Ok(None); }
++            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string();
++            let doc = crate::crash_guard::guard("Open", || photocraft_format::load_path(p).map_err(|e| e.to_string()))?;
++            Ok(Some((name, doc)))
++        });
++        let save: photocraft_ui_egui::SaveFileFn = Arc::new(save_file);
++        (Some(read), Some(write), Some(open_pcraft), Some(save), None, None)
++    };
++    #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
++    let (automation_read, automation_write, automation_open_pcraft, automation_save, automation_authorize, automation_command) = {
++        let automation_read = automation.clone().map(|workspace| {
++            Box::new(move |path: &str| {
++                let (bytes, save_path) = workspace.read_with_save_path(path).map_err(|error| error.to_string())?;
++                let name = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path).to_string();
++                Ok(photocraft_ui_egui::AutomationReadResult { name, bytes, save_path })
++            }) as photocraft_ui_egui::AutomationReadFn
++        });
++        let automation_write = automation.clone().map(|workspace| {
++            Box::new(move |path: &str, bytes: &[u8]| workspace.write(path, bytes).map_err(|error| error.to_string())) as photocraft_ui_egui::AutomationWriteFn
++        });
++        let automation_open_pcraft = automation.clone().map(|workspace| {
++            Box::new(move |path: &str| {
++                let name = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path).to_string();
++                let opened = crate::crash_guard::guard("Open", || workspace.open_pcraft(path).map_err(|e| e.to_string()))?;
++                Ok(opened.map(|doc| (name, doc)))
++            }) as photocraft_ui_egui::AutomationOpenPcraftFn
++        });
++        let automation_save = automation.clone().map(|workspace| {
++            std::sync::Arc::new(move |doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings, ctl: &photocraft_ui_egui::jobs_ui::SaveCtl| {
++                save_through(doc, path, settings, ctl, |p, encoded, _| workspace.write_stream(p, &mut |w| encoded.write_to(w)).map_err(|e| e.to_string()))
++            }) as photocraft_ui_egui::SaveFileFn
++        });
++        let step: fn(&str, &serde_json::Value) -> photocraft_engine::Result<()> = photocraft_automation::workspace::authorize_desktop_engine_step;
++        let automation_authorize = automation.is_some().then_some(step);
++        let automation_command = automation.map(|_| {
++            Box::new(|id: &str, params: &serde_json::Value| {
++                photocraft_automation::workspace::authorize_desktop_engine_command(id, params).map_err(|error| error.to_string())
++            }) as photocraft_ui_egui::AutomationCommandFn
++        });
++        (automation_read, automation_write, automation_open_pcraft, automation_save, automation_authorize, automation_command)
++    };
+     Services {
+         import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
+             crate::crash_guard::guard("Open", || {
+--- a/apps/photocraft-cli/Cargo.toml
++++ b/apps/photocraft-cli/Cargo.toml
+@@ -40,6 +40,8 @@
+ clap = { workspace = true }
+ serde_json = { workspace = true }
+ thiserror = { workspace = true }
++
++[target.'cfg(not(all(target_os = "linux", target_arch = "wasm32")))'.dependencies]
+ tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+ 
+ [dev-dependencies]
+--- a/apps/photocraft-cli/src/args.rs
++++ b/apps/photocraft-cli/src/args.rs
+@@ -20,7 +20,7 @@
+ use photocraft_io::{DdsCompression, DpxBits, TgaBits, XmpEmbed};
+ use serde_json::Value;
+ 
+-/// photocraft-cli: headless PhotoCraft
++/// photocraft-cli: headless Image Editor
+ #[derive(Parser)]
+ #[command(name = "photocraft-cli", version = photocraft_engine::build_info::long_version_static(), arg_required_else_help = true)]
+ pub(crate) struct Cli {
+@@ -36,7 +36,9 @@
+     Batch(BatchArgs),
+     Droplet(DropletArgs),
+     Commands(CommandsArgs),
++    #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+     Mcp(McpArgs),
++    #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+     Serve(ServeArgs),
+ }
+ 
+@@ -297,7 +299,7 @@
+ /// Each request is a JSON line {"id", "method", "params"}. Methods: engine.execute,
+ /// jobs.list/cancel, engine.commands,
+ /// doc.open/new/place/save/exportLayers/exportDataSets/importDataSets/inspect/render/select/close,
+-/// session.list, batch, methods (docs/control-protocol.md#headless-server). The token flags require
++/// session.list, batch, methods. The token flags require
+ /// --port (or PHOTOCRAFT_CONTROL_PORT); stdio needs no control token.
+ #[derive(Args)]
+ pub(crate) struct ServeArgs {
+@@ -489,6 +491,7 @@
+             r.steps = steps(m);
+             check_gpu_env(&mut cmd, m)?;
+         }
++        #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+         (Command::Mcp(a), Some((name, m))) => {
+             a.bridge_from_env = from_env(m, "bridge");
+             if a.bridge_from_env
+@@ -521,6 +524,7 @@
+                 check_gpu_env(&mut cmd, m)?;
+             }
+         }
++        #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+         (Command::Serve(a), Some((name, m))) => {
+             a.port_from_env = from_env(m, "port");
+             if let Some(sub) = cmd.find_subcommand_mut(name) {
+--- a/apps/photocraft-cli/src/automation.rs
++++ b/apps/photocraft-cli/src/automation.rs
+@@ -1,13 +1,18 @@
+ use std::io::Write;
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ use std::net::{Ipv4Addr, SocketAddr};
+ 
+ use serde_json::Value;
+ 
+-use photocraft_automation::{Headless, PhotocraftMcp, security};
++use photocraft_automation::Headless;
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
++use photocraft_automation::{PhotocraftMcp, security};
+ 
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
++use crate::args::{McpArgs, ServeArgs};
+ use crate::{
+     Result,
+-    args::{CommandsArgs, McpArgs, ServeArgs},
++    args::CommandsArgs,
+     output::{JsonStyle, print_json},
+ };
+ 
+@@ -32,6 +37,7 @@
+     Ok(())
+ }
+ 
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ pub(crate) fn serve(a: &ServeArgs, err: &mut dyn Write) -> Result {
+     use std::sync::{Arc, Mutex};
+     let mut h = Headless::with_workspace(a.automation.workspace()?);
+@@ -68,6 +74,7 @@
+     }
+ }
+ 
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ pub(crate) fn mcp(a: &McpArgs, err: &mut dyn Write) -> Result {
+     let server = match &a.bridge {
+         Some(addr) => {
+--- a/apps/photocraft-cli/src/lib.rs
++++ b/apps/photocraft-cli/src/lib.rs
+@@ -19,7 +19,9 @@
+ 
+ pub use actions::{ActionsError, Steps, load_actions, load_actions_file, parse_actions};
+ use args::{Command, parse};
+-use automation::{commands, mcp, serve};
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
++use automation::{mcp, serve};
++use automation::commands;
+ use batch::{batch, droplet};
+ use document::{convert, info, run_cmds};
+ pub(crate) use error::{CliError, Result};
+@@ -57,7 +59,9 @@
+         Command::Batch(a) => batch(a, out, err),
+         Command::Droplet(a) => droplet(a, out, err),
+         Command::Commands(a) => commands(a, out),
++        #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+         Command::Mcp(a) => mcp(a, err),
++        #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+         Command::Serve(a) => serve(a, err),
+     };
+     match result {
+--- a/crates/automation/Cargo.toml
++++ b/crates/automation/Cargo.toml
+@@ -29,10 +29,7 @@
+ serde = { workspace = true }
+ serde_json = { workspace = true }
+ thiserror = { workspace = true }
+-rmcp = { version = "3.5", default-features = false, features = ["server", "macros", "transport-io"] }
+-tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "sync", "net", "io-util", "time"] }
+ base64 = "0.23"
+-schemars = "1"
+ getrandom = { workspace = true }
+ # HMAC-SHA256 for the control channel's challenge authentication: the token never crosses the wire (NV-6).
+ hmac = "0.12"
+@@ -45,6 +42,11 @@
+ wgpu = { version = "30", default-features = false, features = ["std", "wgsl"], optional = true }
+ pollster = { version = "1", optional = true }
+ 
++[target.'cfg(not(all(target_os = "linux", target_arch = "wasm32")))'.dependencies]
++rmcp = { version = "3.5", default-features = false, features = ["server", "macros", "transport-io"] }
++tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "sync", "net", "io-util", "time"] }
++schemars = "1"
++
+ [dev-dependencies]
+ photocraft-color = { workspace = true }
+ photocraft-geom = { workspace = true }
+--- a/crates/automation/src/lib.rs
++++ b/crates/automation/src/lib.rs
+@@ -17,17 +17,21 @@
+ #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+ 
+ pub mod args;
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ pub mod bridge;
+ pub mod budgets;
+ pub mod files;
+ pub mod headless;
+ pub mod rpc;
+ pub mod security;
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ pub mod server;
+ pub mod workspace;
+ 
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ pub use bridge::BridgeClient;
+ pub use headless::Headless;
++#[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+ pub use server::{Backend, PhotocraftMcp};
+ pub use workspace::AuthorizedWorkspace;
+ 
+--- a/crates/ui-egui/src/control/dispatch.rs
++++ b/crates/ui-egui/src/control/dispatch.rs
+@@ -12,7 +12,13 @@
+ 
+ pub(super) fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
+     const HANDLERS: [Handler; 5] = [engine_methods, shell_methods, dialog_methods, input_methods, app_methods];
+-    HANDLERS.iter().find_map(|handler| handler(app, ctx, req)).unwrap_or_else(|| err(photocraft_engine::command_hints::unknown_method(&req.method, METHODS)))
++    if let Some(outcome) = HANDLERS.iter().find_map(|handler| handler(app, ctx, req)) {
++        return outcome;
++    }
++    if crate::menus::is_live(&req.method) || photocraft_engine::commands::find(&req.method).is_some() {
++        return execute_command_id(app, ctx, "engine.execute", &req.method, req.params.clone(), true);
++    }
++    err(photocraft_engine::command_hints::unknown_method(&req.method, METHODS))
+ }
+ 
+ fn str_param<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
+@@ -33,6 +39,7 @@
+     Some(match req.method.as_str() {
+         "ui.context.choose" => context_choose(app, ctx, &req.params),
+         "engine.execute" | "ui.menu.invoke" => execute_command(app, ctx, req),
++        "methods" => ok(json!({"methods": METHODS, "note": "Any command id from engine.commands or ui.menu.list can also be invoked directly as <method>."})),
+         "engine.commands" => wrap(app.run("command.list", json!({}))),
+         // Background jobs (#210): running ones with progress, then the last few that ended.
+         "jobs.list" => wrap(app.session.execute("jobs.list", json!({})).map_err(|e| e.to_string())),
+@@ -90,11 +97,15 @@
+ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
+     let p = &req.params;
+     let Some(id) = str_param(p, "command").or(str_param(p, "id")) else { return err("missing `command`") };
+-    if req.method == "engine.execute" && METHODS.contains(&id) && photocraft_engine::commands::find(id).is_none() {
+-        return err(photocraft_engine::command_hints::protocol_method_as_command(id));
+-    }
+     let params = p.get("params").cloned().unwrap_or(json!({}));
+     let wait = wait_param(p);
++    execute_command_id(app, ctx, &req.method, id, params, wait)
++}
++
++fn execute_command_id(app: &mut PhotocraftApp, ctx: &egui::Context, method: &str, id: &str, params: Value, wait: bool) -> Outcome {
++    if method == "engine.execute" && METHODS.contains(&id) && photocraft_engine::commands::find(id).is_none() {
++        return err(photocraft_engine::command_hints::protocol_method_as_command(id));
++    }
+     // A control-channel menu click must respect the same modal gate as the native menu.
+     // The documented `ui` requests of Camera Raw and the full-window workspaces operate
+     // the already-open one rather than click a menu. Only that continuation may pass its
+@@ -116,7 +127,7 @@
+     // `engine.execute` is programmatic: engine commands run directly with their default
+     // params and never open a dialog (an agent would otherwise get a modal instead of a
+     // result). `ui.menu.invoke` behaves like a menu click, so it may open the dialog.
+-    if req.method == "engine.execute" && photocraft_engine::commands::find(id).is_some() {
++    if method == "engine.execute" && photocraft_engine::commands::find(id).is_some() {
+         return run_waiting(app, wait, |app| {
+             // These bypass `menus::invoke`: a Type box drag in progress applies its box first.
+             crate::type_box_preview::end_drag(app);
+--- a/crates/ui-egui/src/control.rs
++++ b/crates/ui-egui/src/control.rs
+@@ -191,6 +191,7 @@
+     "engine.execute",
+     "jobs.cancel",
+     "jobs.list",
++    "methods",
+     "ui.click",
+     "ui.context.choose",
+     "ui.dialog.apply",

@@ -2,10 +2,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CLIPBOARD_TOOLS } from '../../integration/display-data-control-cases.ts';
-import { keysFor } from '../../integration/display-cases.ts';
+import { NO_EGL_GPU, keysFor } from '../../integration/display-cases.ts';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import {
-  DOCUMENT_PATH, NO_WORDCRAFT_GPU, WORDCRAFT, WORDCRAFT_CLI, WORDCRAFT_ENV,
+  DOCUMENT_PATH, WORDCRAFT, WORDCRAFT_CLI, WORDCRAFT_ENV,
 } from '../../integration/wordcraft-cases.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn, pointerReaches } from '../frame-focus.mjs';
@@ -396,7 +396,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         assert.equal(result.timedOut, false, JSON.stringify(result));
         assert.equal(result.signal, null, JSON.stringify(result));
         assert.ok(result.exitCode > 0, JSON.stringify(result));
-        assert.match(result.stdout + result.stderr, NO_WORDCRAFT_GPU);
+        assert.match(result.stdout + result.stderr, NO_EGL_GPU);
       }));
       return;
     }

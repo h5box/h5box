@@ -834,7 +834,7 @@ describe('tools/toolchain/desktop.mjs', () => {
     const own = (f: string): Buffer => fs.readFileSync(new URL(`../../tools/toolchain/desktop/${f}`, import.meta.url));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-desktop-'));
     try {
-      for (const p of ['wordcraft', 'gridcraft', 'deckcraft', 'pdfcraft', 'modeling', 'cadcraft', 'foot', 'es2gears']) fs.writeFileSync(path.join(dir, `${p}.wasm`), '');
+      for (const p of ['wordcraft', 'gridcraft', 'deckcraft', 'pdfcraft', 'modeling', 'cadcraft', 'photocraft', 'foot', 'es2gears']) fs.writeFileSync(path.join(dir, `${p}.wasm`), '');
       fs.writeFileSync(path.join(dir, 'wordcraft.svg'), 'stale');
       execFileSync(process.execPath, [new URL('../../tools/toolchain/desktop.mjs', import.meta.url).pathname, dir], { stdio: 'pipe' });
       const same = (out: string, src: string): boolean => fs.readFileSync(path.join(dir, out)).equals(own(src));
@@ -846,12 +846,14 @@ describe('tools/toolchain/desktop.mjs', () => {
           ['pdfcraft.desktop', 'pdfcraft.desktop'], ['pdfcraft.svg', 'pdfcraft.svg'],
           ['modeling.desktop', 'modeling.desktop'], ['modeling.svg', 'modeling.svg'],
           ['cadcraft.desktop', 'cadcraft.desktop'], ['cadcraft.svg', 'cadcraft.svg'],
+          ['photocraft.desktop', 'photocraft.desktop'], ['photocraft.svg', 'photocraft.svg'],
           ['foot.desktop', 'foot.desktop'], ['foot.svg', 'foot.svg'], ['foot.png', 'foot.png'],
           ['es2gears.desktop', 'es2gears.desktop'], ['es2gears.svg', 'app.svg'],
         ].map(([out, src]) => [out, same(out, src)]),
         [['wordcraft.desktop', true], ['wordcraft.svg', true], ['gridcraft.desktop', true], ['gridcraft.svg', true],
           ['deckcraft.desktop', true], ['deckcraft.svg', true], ['pdfcraft.desktop', true], ['pdfcraft.svg', true],
-          ['modeling.desktop', true], ['modeling.svg', true], ['cadcraft.desktop', true], ['cadcraft.svg', true], ['foot.desktop', true],
+          ['modeling.desktop', true], ['modeling.svg', true], ['cadcraft.desktop', true], ['cadcraft.svg', true],
+          ['photocraft.desktop', true], ['photocraft.svg', true], ['foot.desktop', true],
           ['foot.svg', true], ['foot.png', true], ['es2gears.desktop', true], ['es2gears.svg', true]],
       );
     } finally {

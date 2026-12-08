@@ -12,10 +12,9 @@ import {
   GRIDCRAFT,
   GRIDCRAFT_CLI,
   GRIDCRAFT_ENV,
-  NO_GRIDCRAFT_GPU,
   WORKBOOK_PATH,
 } from '../../integration/gridcraft-cases.ts';
-import { keysFor } from '../../integration/display-cases.ts';
+import { NO_EGL_GPU, keysFor } from '../../integration/display-cases.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { pointerReaches } from '../frame-focus.mjs';
 import { officeChooser, setup as officeSetup, startDesktop } from '../office-chooser.mjs';
@@ -337,7 +336,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         assert.equal(result.timedOut, false, JSON.stringify(result));
         assert.equal(result.signal, null, JSON.stringify(result));
         assert.ok(result.exitCode > 0, JSON.stringify(result));
-        assert.match(result.stdout + result.stderr, NO_GRIDCRAFT_GPU);
+        assert.match(result.stdout + result.stderr, NO_EGL_GPU);
       }));
       return;
     }

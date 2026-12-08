@@ -213,19 +213,17 @@ export default async function ({ page, step, skip, assert, has, url, root, reque
       await since(from, /^key 28 1\nkey 28 0$/, 'a physical Enter');
 
       // The notepad, the shell's own textarea: the browser's; nothing of the screen's takes the keys.
-      // Close the finished Wayland client window first so it cannot occlude the n.txt desktop icon on the narrow phone viewport.
+      // Close the finished Wayland client window first so it cannot take focus, then open the notepad
+      // directly via the display channel (like 99-display-shell-snap.mjs and 99-display-shell-keys.mjs)
+      // instead of double-clicking a desktop icon so adding more desktop apps never overflows the phone grid.
       await p.evaluate(async () => {
         for (const w of await window.h5box.display.windows()) await window.h5box.display.close(w.id);
       });
       await p.waitForFunction(() => document.querySelector('#screen > div').shadowRoot.querySelectorAll('.frame').length === 0, null, { timeout: 15_000 });
-      await p.evaluate(() => window.h5box.writeFile('/root/Desktop/n.txt', 'ab\n'));
-      const iconAt = () => {
-        const b = [...document.querySelector('#screen > div').shadowRoot.querySelectorAll('.desk .icon')].find((x) => x.textContent.includes('n.txt'));
-        const r = b?.getBoundingClientRect();
-        return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
-      };
-      const ic = await (await p.waitForFunction(iconAt, null, { timeout: 15_000 })).jsonValue();
-      await p.mouse.dblclick(ic.x, ic.y);
+      await p.evaluate(async () => {
+        await window.h5box.writeFile('/root/Desktop/n.txt', 'ab\n');
+        await window.h5box.link.call('display', 'openNotepad', '/root/Desktop/n.txt', 'n.txt');
+      });
       const np = () => p.evaluate(() => {
         const s = document.querySelector('#screen > div').shadowRoot;
         const t = s.querySelector('textarea.np-text');

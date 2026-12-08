@@ -408,6 +408,8 @@ describe('an image of some programs (docs/images.md)', () => {
       'pdfcraft.desktop': '[Desktop Entry]\nType=Application\nName=PDF\nExec=pdfcraft %F\n',
       'cadcraft.wasm': 'c',
       'cadcraft.desktop': '[Desktop Entry]\nType=Application\nName=CAD\nExec=cadcraft %F\n',
+      'photocraft.wasm': 'ph',
+      'photocraft.desktop': '[Desktop Entry]\nType=Application\nName=Image Editor\nExec=photocraft %F\n',
     };
     const combined = dir(shared);
     const legacy = dir({ ...shared, 'wordcraft-cli.wasm': 'wc', 'gridcraft-cli.wasm': 'gc' });
@@ -419,12 +421,12 @@ describe('an image of some programs (docs/images.md)', () => {
 
     // Combined package: still NAMED_ONLY by default.
     const def = await inspect(combined);
-    for (const p of ['/usr/bin/wordcraft', '/usr/bin/wordcraft-cli', '/usr/bin/gridcraft', '/usr/bin/gridcraft-cli', '/usr/bin/deckcraft', '/usr/bin/deckcraft-cli', '/usr/bin/pdfcraft', '/usr/bin/pdfcraft-cli', '/usr/bin/cadcraft', '/usr/bin/cadcraft-cli']) {
+    for (const p of ['/usr/bin/wordcraft', '/usr/bin/wordcraft-cli', '/usr/bin/gridcraft', '/usr/bin/gridcraft-cli', '/usr/bin/deckcraft', '/usr/bin/deckcraft-cli', '/usr/bin/pdfcraft', '/usr/bin/pdfcraft-cli', '/usr/bin/cadcraft', '/usr/bin/cadcraft-cli', '/usr/bin/photocraft', '/usr/bin/photocraft-cli']) {
       assert.equal(def.byPath.has(p), false, p);
     }
 
     // Naming either desktop or *-cli installs the desktop binary + symlink + desktop entry + fonts.
-    for (const [app, cli] of [['wordcraft', 'wordcraft-cli'], ['gridcraft', 'gridcraft-cli'], ['deckcraft', 'deckcraft-cli'], ['pdfcraft', 'pdfcraft-cli'], ['cadcraft', 'cadcraft-cli']]) {
+    for (const [app, cli] of [['wordcraft', 'wordcraft-cli'], ['gridcraft', 'gridcraft-cli'], ['deckcraft', 'deckcraft-cli'], ['pdfcraft', 'pdfcraft-cli'], ['cadcraft', 'cadcraft-cli'], ['photocraft', 'photocraft-cli']]) {
       for (const req of [[app], [cli], [app, cli]]) {
         const res = await inspect(combined, ['bash', ...req]);
         assert.deepEqual(res.warnings, []);

@@ -1,0 +1,798 @@
+--- a/apps/photocraft/Cargo.toml
++++ b/apps/photocraft/Cargo.toml
+@@ -28,7 +28,6 @@
+ photocraft-automation = { workspace = true }
+ photocraft-ui-egui = { workspace = true }
+ # Pen tablet pressure/tilt on macOS and X11 (the workspace's one isolated unsafe helper crate).
+-photocraft-tablet = { workspace = true }
+ photocraft-cli = { path = "../photocraft-cli", default-features = false }
+ photocraft-gpu = { workspace = true }
+ base64 = "0.23"
+@@ -48,10 +47,8 @@
+ [target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies]
+ tempfile = "=3.27.0"
+ roxmltree = "0.21"
+-craft-update = { workspace = true }
+ rfd = { workspace = true }
+ arboard = { version = "3.7", features = ["wayland-data-control"] }
+-open = "5"
+ # Reads the saved window layout (eframe persistence) to drop values that would abort startup.
+ ron = "0.12"
+ # Background release checks; HTTPS with Rust TLS, no async runtime.
+@@ -78,13 +75,15 @@
+ # Already in Cargo.lock (winit, objc2-app-kit); pinned exactly to the same version.
+ dispatch2 = { version = "=0.3.1", default-features = false, features = ["std"] }
+ 
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
++photocraft-tablet = { workspace = true }
++craft-update = { workspace = true }
++open = "5"
++
+ [target.'cfg(unix)'.dependencies]
+ rustix = { version = "=1.1.5", features = ["fs"] }
+-# Reads CFBundleExecutable from a chosen macOS application bundle's Info.plist (XML or binary) for
+-# external vector editing. Already in Cargo.lock (craft-update); built on every Unix so Linux CI
+-# compiles and tests the bundle checks. The event-stream reader (behind plist's "unstable"
+-# feature) lets us cap nesting: building a `Value`, or serde's ignored fields, recurses per level.
+-# Pinned exactly because that API may change in a minor release: review the diff before bumping.
++
++[target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
+ plist = { version = "=1.10.3", features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
+ 
+ # Drop position on X11 (`cursor.rs`): pure-Rust X client, already in Cargo.lock; pinned exactly.
+@@ -92,15 +91,11 @@
+ photocraft-cms = { workspace = true }
+ # The print portal's PDF: a private (0600) temporary file, removed when the dialog is done.
+ tempfile = "3"
+-x11rb = { version = "=0.13.2", default-features = false, features = ["image", "randr", "xkb"] }
+ # Clipboard images in types other than PNG on Wayland (`services.rs`, #2546): arboard asks for
+ # image/png only. Already in Cargo.lock (arboard's wayland-data-control); pinned exactly.
+ wl-clipboard-rs = { version = "=0.9.4", default-features = false }
+ # Wayland desktop color selection through the existing XDG portal transport.
+ zbus = "=5.19.0"
+-# Caption button glyphs from the desktop's icon theme (`caption_style.rs`): SVG paths only, no
+-# text or images. Already in Cargo.lock (photocraft-io); pinned exactly.
+-resvg = { version = "=0.45.1", default-features = false }
+ # Already used by the portal stack; bounded waits let cancelling close the OS request.
+ futures-lite = "=2.6.1"
+ async-io = "=2.6.0"
+@@ -108,6 +103,10 @@
+ # re-export winit's `EventLoopBuilderExtX11`. Already in Cargo.lock (eframe); pinned exactly.
+ winit = { version = "=0.30.13", default-features = false }
+ 
++[target.'cfg(all(target_os = "linux", not(target_arch = "wasm32")))'.dependencies]
++x11rb = { version = "=0.13.2", default-features = false, features = ["image", "randr", "xkb"] }
++resvg = { version = "=0.45.1", default-features = false }
++
+ # FreeBSD runs the same Wayland and X11 stack, so the System Title Bar preference should get winit's
+ # font-free Adwaita controls there as well: without them winit draws sctk's plain fallback frame on
+ # compositors without server-side decorations (GNOME). Already in Cargo.lock (eframe); pinned exactly.
+--- a/apps/photocraft/src/appearance.rs
++++ b/apps/photocraft/src/appearance.rs
+@@ -78,7 +78,7 @@
+ /// Reads the colour scheme once, then follows the portal's `SettingChanged` signal. There is no
+ /// polling: the worker sleeps in the signal iterator and wakes the UI only when the value changes.
+ pub fn service() -> Option<photocraft_ui_egui::SystemThemeFn> {
+-    #[cfg(target_os = "linux")]
++    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+     {
+         start(|publisher| {
+             let proxy = portal_proxy();
+@@ -101,7 +101,7 @@
+             }
+         })
+     }
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+     {
+         None
+     }
+--- a/apps/photocraft/src/caps_lock.rs
++++ b/apps/photocraft/src/caps_lock.rs
+@@ -44,7 +44,12 @@
+     }
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++mod platform {
++    pub fn service(_cc: &eframe::CreationContext<'_>) -> Option<photocraft_ui_egui::CapsLockFn> { None }
++}
++
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ mod platform {
+     use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+     use photocraft_ui_egui::CapsLockFn;
+--- a/apps/photocraft/src/caption_style.rs
++++ b/apps/photocraft/src/caption_style.rs
+@@ -7,10 +7,10 @@
+ //! `PHOTOCRAFT_CAPTION_STYLE` (`windows`, `adwaita`, `breeze`, `generic`) and
+ //! `PHOTOCRAFT_CAPTION_LAYOUT` (a GTK layout such as `close,minimize:`) override what is found.
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ use photocraft_ui_egui::{CaptionFamily, CaptionIcon, CaptionIcons, CaptionStyle};
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+ enum Desktop {
+     Gnome,
+@@ -20,7 +20,7 @@
+ 
+ /// The desktop, from the first of its variables that is set: `ubuntu:GNOME`, `Budgie:GNOME` and
+ /// the like count as GNOME.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn desktop(var: &dyn Fn(&str) -> Option<String>) -> Desktop {
+     for key in ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"] {
+         let Some(v) = var(key).map(|v| v.to_ascii_lowercase()).filter(|v| !v.trim().is_empty()) else { continue };
+@@ -43,7 +43,7 @@
+ 
+ /// GNOME's apps are libadwaita's whatever the GTK theme, and KWin draws Breeze; elsewhere the GTK
+ /// theme says (Adwaita, adw-gtk3, Yaru, Breeze), and any other theme gets the plain buttons.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn family(desktop: Desktop, gtk_theme: Option<&str>) -> CaptionFamily {
+     match desktop {
+         Desktop::Gnome => CaptionFamily::Adwaita,
+@@ -62,7 +62,7 @@
+ }
+ 
+ /// The value of `key` in `[section]` of an INI-style file (GTK's `settings.ini`, KDE's `kwinrc`).
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn ini_value(text: &str, section: &str, key: &str) -> Option<String> {
+     let mut inside = false;
+     for line in text.lines().map(str::trim) {
+@@ -81,7 +81,7 @@
+ /// KWin's button order (`[org.kde.kdecoration2]` `ButtonsOnLeft` / `ButtonsOnRight`, one letter a
+ /// button: `I` minimize, `A` maximize, `X` close), as a GTK layout. Missing keys keep KWin's
+ /// defaults: the window menu on the left, minimize, maximize and close on the right.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn kwin_layout(kwinrc: &str) -> String {
+     let side = |key: &str, default: &str| {
+         let letters = ini_value(kwinrc, "org.kde.kdecoration2", key).unwrap_or_else(|| default.to_string());
+@@ -100,7 +100,7 @@
+ }
+ 
+ /// What the style is worked out from.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ #[derive(Clone, Default)]
+ struct Found {
+     gtk_theme: Option<String>,
+@@ -111,7 +111,7 @@
+ 
+ /// The icon theme the glyphs come from: `PHOTOCRAFT_CAPTION_ICONS` (`none` draws PhotoCraft's own),
+ /// the desktop's setting, or its default theme.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn icon_theme_name(desktop: Desktop, found: &Found, var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+     match var("PHOTOCRAFT_CAPTION_ICONS") {
+         Some(name) if name.trim().eq_ignore_ascii_case("none") => None,
+@@ -121,7 +121,7 @@
+ }
+ 
+ /// The style from what was found; `icons` loads a theme's glyphs.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn resolve(desktop: Desktop, found: &Found, var: &dyn Fn(&str) -> Option<String>, icons: &dyn Fn(&str) -> Option<CaptionIcons>) -> CaptionStyle {
+     let family = var("PHOTOCRAFT_CAPTION_STYLE").and_then(|s| CaptionFamily::parse(&s)).unwrap_or_else(|| family(desktop, found.gtk_theme.as_deref()));
+     // GNOME's own default shows Close only; GTK's shows all three.
+@@ -132,14 +132,14 @@
+     style
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn read_text(path: &std::path::Path) -> Option<String> {
+     crate::icon_theme::read_small(path).map(|b| String::from_utf8_lossy(&b).into_owned())
+ }
+ 
+ /// The themes and layout from the desktop's files: `kwinrc` and `kdeglobals` on KDE, GTK 3's
+ /// `settings.ini` elsewhere (where GNOME's portal answers, read later, replace them).
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn from_files(desktop: Desktop, var: &dyn Fn(&str) -> Option<String>) -> Found {
+     let config = var("XDG_CONFIG_HOME")
+         .filter(|d| std::path::Path::new(d).is_absolute())
+@@ -160,7 +160,7 @@
+ 
+ /// The caption glyphs of icon theme `theme` (`window-*-symbolic.svg`), read now and rendered at
+ /// whatever size the bar asks for. `None` when the theme (with its parents) has none of them.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn load_icons(theme: &str) -> Option<CaptionIcons> {
+     use crate::icon_theme::{IconTheme, base_dirs, rasterize_mask, read_small};
+     let found = IconTheme::load(theme, &base_dirs(&|k: &str| std::env::var(k).ok()))?;
+@@ -182,11 +182,11 @@
+ }
+ 
+ /// [`load_icons`] for the last theme asked for, kept, so a layout change doesn't reread it.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ #[derive(Default)]
+ struct IconCache(std::sync::Mutex<Option<(String, Option<CaptionIcons>)>>);
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ impl IconCache {
+     fn get(&self, theme: &str) -> Option<CaptionIcons> {
+         let mut last = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+@@ -201,17 +201,17 @@
+     }
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ const WM_NAMESPACE: &str = "org.gnome.desktop.wm.preferences";
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ const LAYOUT_KEY: &str = "button-layout";
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ const INTERFACE_NAMESPACE: &str = "org.gnome.desktop.interface";
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ const ICONS_KEY: &str = "icon-theme";
+ 
+ /// A string setting from the portal, unwrapping the variants some portals nest it in.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn portal_string(value: zbus::zvariant::OwnedValue) -> Option<String> {
+     let mut value: zbus::zvariant::Value<'_> = value.into();
+     for _ in 0..4 {
+@@ -229,7 +229,7 @@
+ /// work and wakes the UI only when the style changes; the first answer usually lands before the
+ /// first frame.
+ pub fn service() -> Option<photocraft_ui_egui::CaptionStyleFn> {
+-    #[cfg(target_os = "linux")]
++    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+     {
+         use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+         let var = |k: &str| std::env::var(k).ok();
+@@ -287,7 +287,7 @@
+             current.lock().unwrap_or_else(PoisonError::into_inner).clone()
+         }))
+     }
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+     {
+         None
+     }
+--- a/apps/photocraft/src/cursor.rs
++++ b/apps/photocraft/src/cursor.rs
+@@ -43,7 +43,12 @@
+     }
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++mod platform {
++    pub fn service(_cc: &eframe::CreationContext<'_>) -> Option<photocraft_ui_egui::CursorPosFn> { None }
++}
++
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ mod platform {
+     use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+     use photocraft_ui_egui::CursorPosFn;
+--- a/apps/photocraft/src/linux_libs.rs
++++ b/apps/photocraft/src/linux_libs.rs
+@@ -267,18 +267,30 @@
+ 
+ /// Whether the linker cache lists `soname`; `None` when the cache can't be read, which proves
+ /// nothing (musl, NixOS, some containers).
++#[cfg(target_arch = "wasm32")]
++pub fn cached(_soname: &str) -> Option<bool> { Some(true) }
++
++#[cfg(not(target_arch = "wasm32"))]
+ pub fn cached(soname: &str) -> Option<bool> {
+     read_ldconfig().map(|text| ldconfig_has(&text, soname, ldconfig_arch_tag()))
+ }
+ 
+ /// Are all the libraries `session` needs found on this system? (For choosing a display server:
+ /// libraries the check can't find count as missing.)
++#[cfg(target_arch = "wasm32")]
++pub fn available(_session: DisplaySession) -> bool { true }
++
++#[cfg(not(target_arch = "wasm32"))]
+ pub fn available(session: DisplaySession) -> bool {
+     check(session, &system_probe(), |p| p.exists()) == Verdict::Ok
+ }
+ 
+ /// Run the check for the display server the window opens on against this system. `Err` carries
+ /// the message to print before exiting with a non-zero status.
++#[cfg(target_arch = "wasm32")]
++pub fn preflight(_session: DisplaySession) -> Result<(), String> { Ok(()) }
++
++#[cfg(not(target_arch = "wasm32"))]
+ pub fn preflight(session: DisplaySession) -> Result<(), String> {
+     if std::env::var_os("PHOTOCRAFT_SKIP_LIB_CHECK").is_some_and(|v| !v.is_empty() && v != "0") {
+         return Ok(());
+--- a/apps/photocraft/src/main.rs
++++ b/apps/photocraft/src/main.rs
+@@ -41,7 +41,7 @@
+ mod cursor;
+ mod file_dialog_probe;
+ mod gpu_startup;
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ mod icon_theme;
+ mod launch_args;
+ #[cfg(target_os = "macos")]
+@@ -49,7 +49,7 @@
+ #[cfg(target_os = "macos")]
+ mod mac_window;
+ // Pure logic is tested on every platform; only Linux runs the check.
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ mod external_svg;
+ #[cfg(any(target_os = "linux", test))]
+ mod linux_libs;
+@@ -72,6 +72,7 @@
+ // Tablet support (macOS AppKit monitor, Linux X11/Wayland, Windows barrel button).
+ mod tablet;
+ mod ui_state;
++#[cfg(not(target_arch = "wasm32"))]
+ mod updates;
+ mod window_frame;
+ 
+@@ -346,7 +347,7 @@
+     // Then, so the panic hook and every start-up warning are recorded (`logging`).
+     let logger = logging::install();
+     crash_guard::install_hook();
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_arch = "wasm32"))]
+     if let Some(done) = craft_update::self_update::finish(&photocraft_ui_egui::UPDATE_APP, &std::env::args_os().skip(1).collect::<Vec<_>>()) {
+         if let Err(e) = done {
+             eprintln!("PhotoCraft update helper failed: {e}");
+@@ -387,11 +388,16 @@
+     // One PhotoCraft per user (#3708): files opened from Explorer or a file manager while it runs
+     // become tabs in its window. Lives until the event loop returns, then `shutdown` lets the next
+     // launch become the primary.
+-    #[cfg(not(target_os = "macos"))]
++    #[cfg(all(not(target_os = "macos"), not(target_arch = "wasm32")))]
+     let single_instance = match claim_single_instance(&files, new_instance, control_port.is_some(), !unreadable_paths.is_empty(), launch_options) {
+         std::ops::ControlFlow::Break(()) => return Ok(()),
+         std::ops::ControlFlow::Continue(primary) => primary,
+     };
++    #[cfg(all(not(target_os = "macos"), target_arch = "wasm32"))]
++    let single_instance: Option<single_instance::Primary> = {
++        let _ = (new_instance, &launch_options);
++        None
++    };
+     #[cfg(not(target_os = "macos"))]
+     let single_instance = &single_instance;
+     #[cfg(target_os = "macos")]
+@@ -501,6 +507,7 @@
+     log::info!("presentation: {present_desc}");
+     let sentinel_ms = t_sentinel.elapsed().as_secs_f64() * 1000.0;
+     log::info!("GPU startup: {:?} ({sentinel_ms:.2} ms)", plan);
++    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+     let retry_cpu = !safe_gpu && plan.backend != photocraft_engine::prefs::GpuBackend::Cpu;
+     let keep_marker = gpu_startup::keep_marker_after_error(&plan, os);
+     // For the failure dialog below: the plan itself moves into the window closure. With
+@@ -523,6 +530,7 @@
+             #[cfg(target_os = "linux")]
+             {
+                 services.is_wayland = display == Some(tablet::DisplayKind::Wayland);
++                #[cfg(not(target_arch = "wasm32"))]
+                 file_dialog_probe::start();
+                 if services.is_wayland {
+                     let var = |name| std::env::var(name).ok();
+@@ -533,7 +541,10 @@
+             #[cfg(target_os = "linux")]
+             let session = {
+                 let mut session = Session::new();
+-                session.print_spooler = print_portal::spooler();
++                #[cfg(not(target_arch = "wasm32"))]
++                {
++                    session.print_spooler = print_portal::spooler();
++                }
+                 session
+             };
+             #[cfg(not(target_os = "linux"))]
+@@ -695,8 +706,10 @@
+             {
+                 app.services.tablet_poll = Some(poll);
+             }
+-            #[cfg(target_os = "linux")]
++            #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+             tablet::spawn_x11(&app.stylus.feed, display);
++            #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++            let _ = display;
+             app.services.right_button_down = tablet::right_button_service();
+             app.services.pen_end = tablet::pen_end_service();
+             app.services.pen_screen_px = tablet::pen_screen_service();
+@@ -744,6 +757,7 @@
+     }
+     // Retry in a fresh process: winit event loops cannot be recreated reliably in-process.
+     // Only renderer initialization failures qualify; never restart after editing has begun.
++    #[cfg(not(target_arch = "wasm32"))]
+     if retry_cpu && !app_created.load(std::sync::atomic::Ordering::Relaxed) && matches!(&result, Err(eframe::Error::Wgpu(_))) {
+         let reason = result.as_ref().err().map(ToString::to_string).unwrap_or_default();
+         if let Some(s) = sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+--- a/apps/photocraft/src/monitor_profile.rs
++++ b/apps/photocraft/src/monitor_profile.rs
+@@ -36,7 +36,10 @@
+ /// Linux display profile reads are supported only for an X11 session. In particular, an app
+ /// window opened through Xwayland still belongs to the Wayland desktop and must not apply a
+ /// compositor-managed output profile a second time.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++pub fn detect_async_for_session(_session: crate::linux_libs::DisplaySession) -> Option<Receiver<Detection>> { None }
++
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ pub fn detect_async_for_session(session: crate::linux_libs::DisplaySession) -> Option<Receiver<Detection>> {
+     (session == crate::linux_libs::DisplaySession::X11).then(|| spawn_reader(detect))
+ }
+@@ -133,12 +136,17 @@
+     Ok(String::from_utf8_lossy(&out).into_owned())
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++fn detect() -> Detection {
++    Ok(Vec::new())
++}
++
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn detect() -> Detection {
+     linux::detect()
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ mod linux {
+     use std::collections::{BTreeMap, HashMap};
+     use std::io::Read as _;
+--- a/apps/photocraft/src/portal_save.rs
++++ b/apps/photocraft/src/portal_save.rs
+@@ -111,7 +111,11 @@
+ fn answer(code: u32, results: &HashMap<String, OwnedValue>) -> Result<Option<Saved>, String> {
+     match code {
+         0 => {}
+-        1 | 2 => return Ok(None),
++        1 => return Ok(None),
++        #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++        2 => return Err("file dialog unavailable".into()),
++        #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
++        2 => return Ok(None),
+         _ => return Err(format!("the save dialog failed (portal response {code})")),
+     }
+     let uris: Vec<String> = results
+--- a/apps/photocraft/src/screen_color.rs
++++ b/apps/photocraft/src/screen_color.rs
+@@ -8,6 +8,13 @@
+ use photocraft_ui_egui::screen_picker::ScreenImage;
+ 
+ pub fn service(cc: &eframe::CreationContext<'_>, wayland: bool) -> Option<Service> {
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    {
++        let _ = (cc, wayland);
++        return None;
++    }
++    #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
++    {
+     if !cfg!(any(target_os = "linux", target_os = "macos", target_os = "windows")) {
+         return None;
+     }
+@@ -37,6 +44,7 @@
+         }
+         Pending { receiver: rx, cancelled }
+     }))
++    }
+ }
+ /// Whether to pick through the desktop portal: on a Wayland desktop, whichever display server the
+ /// window opened on. Xwayland serves only its own windows, so reading its root window fails (#8977).
+@@ -76,7 +84,7 @@
+     };
+     (profile.color_space == photocraft_cms::ColorSpace::Rgb).then_some(bytes)
+ }
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn icc_profile_atom<C: x11rb::connection::RequestConnection>(conn: &C, name: &str) -> Option<u32> {
+     use x11rb::protocol::xproto::ConnectionExt as _;
+     let cookie = match conn.intern_atom(true, name.as_bytes()) {
+@@ -89,7 +97,7 @@
+     };
+     (atom != 0).then_some(atom)
+ }
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn output_icc_profile<C: x11rb::connection::RequestConnection>(conn: &C, output: u32, atom: u32) -> Option<Vec<u8>> {
+     use x11rb::protocol::{randr::ConnectionExt as _, xproto::AtomEnum};
+     let cookie = match conn.randr_get_output_property(output, atom, AtomEnum::CARDINAL, 0, ICC_PROFILE_PROPERTY_LONG_LENGTH, false, false) {
+@@ -105,7 +113,7 @@
+     }
+     icc_profile(reply.data)
+ }
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn root_icc_profile<C: x11rb::connection::RequestConnection>(conn: &C, root: u32, atom: u32) -> Option<Vec<u8>> {
+     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+     let cookie = match conn.get_property(false, root, atom, AtomEnum::ANY, 0, ICC_PROFILE_PROPERTY_LONG_LENGTH) {
+@@ -121,7 +129,7 @@
+     }
+     icc_profile(reply.value)
+ }
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ fn capture(wayland: bool, scale: f32, stop: &std::sync::atomic::AtomicBool, placements: &[Placement]) -> Result<Capture, String> {
+     if wayland {
+         return portal(stop);
+--- a/apps/photocraft/src/services.rs
++++ b/apps/photocraft/src/services.rs
+@@ -30,7 +30,7 @@
+ /// portal or zenity, so every letter becomes a character class, as the portal spec suggests
+ /// (`*.[iI][cC][oO]`). Windows and macOS take literal extensions and ignore case already.
+ fn open_filter_extensions(extensions: &[&str]) -> Vec<String> {
+-    let case_sensitive_globs = cfg!(all(unix, not(target_os = "macos")));
++    let case_sensitive_globs = cfg!(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")));
+     let class = |c: char| if c.is_ascii_alphabetic() { format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase()) } else { c.to_string() };
+     extensions.iter().map(|ext| if case_sensitive_globs { ext.chars().map(class).collect() } else { ext.to_string() }).collect()
+ }
+@@ -240,20 +240,59 @@
+             } else {
+                 open_filters().into_iter().fold(dialog, |dialog, (name, extensions)| dialog.add_filter(name, &extensions))
+             };
+-            if multiple {
+-                let picked = dialog.pick_files();
+-                Box::pin(async move { picked.await.map(|files| answer(files.iter().map(|f| f.path()), false, FileDialogAnswer::Paths)) })
+-            } else {
+-                let picked = dialog.pick_file();
+-                Box::pin(async move { picked.await.map(|file| answer([file.path()], false, FileDialogAnswer::Paths)) })
++            #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++            {
++                if multiple {
++                    let picked = dialog.pick_files_portal();
++                    Box::pin(async move {
++                        match picked.await {
++                            Ok(Some(files)) => Some(answer(files.iter().map(|f| f.path()), false, FileDialogAnswer::Paths)),
++                            Ok(None) => None,
++                            Err(()) => Some(FileDialogAnswer::Unavailable("file dialog unavailable".into())),
++                        }
++                    })
++                } else {
++                    let picked = dialog.pick_file_portal();
++                    Box::pin(async move {
++                        match picked.await {
++                            Ok(Some(file)) => Some(answer([file.path()], false, FileDialogAnswer::Paths)),
++                            Ok(None) => None,
++                            Err(()) => Some(FileDialogAnswer::Unavailable("file dialog unavailable".into())),
++                        }
++                    })
++                }
++            }
++            #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
++            {
++                if multiple {
++                    let picked = dialog.pick_files();
++                    Box::pin(async move { picked.await.map(|files| answer(files.iter().map(|f| f.path()), false, FileDialogAnswer::Paths)) })
++                } else {
++                    let picked = dialog.pick_file();
++                    Box::pin(async move { picked.await.map(|file| answer([file.path()], false, FileDialogAnswer::Paths)) })
++                }
+             }
+         }
+         FileDialogRequest::Folder { initial_dir } => {
+             if let Some(dir) = initial_dir {
+                 dialog = dialog.set_directory(dir);
+             }
+-            let picked = dialog.pick_folder();
+-            Box::pin(async move { picked.await.map(|folder| answer_one(folder.path(), true, FileDialogAnswer::FolderTo)) })
++            #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++            {
++                let picked = dialog.pick_folder_portal();
++                Box::pin(async move {
++                    match picked.await {
++                        Ok(Some(folder)) => Some(answer_one(folder.path(), true, FileDialogAnswer::FolderTo)),
++                        Ok(None) => None,
++                        Err(()) => Some(FileDialogAnswer::Unavailable("file dialog unavailable".into())),
++                    }
++                })
++            }
++            #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
++            {
++                let picked = dialog.pick_folder();
++                Box::pin(async move { picked.await.map(|folder| answer_one(folder.path(), true, FileDialogAnswer::FolderTo)) })
++            }
+         }
+         FileDialogRequest::Save { suggested } => {
+             let suggested = netpbm_as_pnm(&suggested);
+@@ -291,8 +330,16 @@
+                     match portal {
+                         Ok(path) => path.map(|p| answer_one(&p, true, FileDialogAnswer::SaveTo)),
+                         Err(e) => {
+-                            log::info!("portal save dialog unavailable ({e}), using rfd");
+-                            dialog.save_file().await.map(|file| answer_one(file.path(), true, FileDialogAnswer::SaveTo))
++                            #[cfg(target_arch = "wasm32")]
++                            {
++                                let _ = dialog;
++                                Some(FileDialogAnswer::Unavailable(e))
++                            }
++                            #[cfg(not(target_arch = "wasm32"))]
++                            {
++                                log::info!("portal save dialog unavailable ({e}), using rfd");
++                                dialog.save_file().await.map(|file| answer_one(file.path(), true, FileDialogAnswer::SaveTo))
++                            }
+                         }
+                     }
+                 })
+@@ -783,10 +830,19 @@
+             photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &EncodeOptions::default()).map_err(|e| e.to_string())
+         })),
+         inbox: None,
++        #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+         open_url: Some(Box::new(|url: &str| open::that(url).map_err(|e| e.to_string()))),
++        #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++        open_url: None,
+         beep: Some(platform_beep),
++        #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+         check_updates: Some(crate::updates::service()),
++        #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++        check_updates: None,
++        #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+         last_update: Some(crate::updates::last_update),
++        #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++        last_update: None,
+         clipboard_set_image: Some({
+             let clip = clip.clone();
+             guarded_clipboard_set(move |w: u32, h: u32, px: &[u8]| {
+@@ -798,7 +854,10 @@
+                 cb.set_image(arboard::ImageData { width: w as usize, height: h as usize, bytes: std::borrow::Cow::Borrowed(px) }).map_err(|e| e.to_string())
+             })
+         }),
++        #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
+         open_external_svg: Some(Box::new(crate::external_svg::open)),
++        #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++        open_external_svg: None,
+         clipboard_get_image: Some({
+             let clip = clip.clone();
+             let unreadable = clip_unreadable.clone();
+--- a/apps/photocraft/src/tablet.rs
++++ b/apps/photocraft/src/tablet.rs
+@@ -19,16 +19,20 @@
+ 
+ #[cfg(any(target_os = "linux", test))]
+ use crate::linux_libs::DisplaySession;
++#[cfg(not(target_arch = "wasm32"))]
+ use photocraft_tablet::Sample;
++#[cfg(not(target_arch = "wasm32"))]
+ use photocraft_ui_egui::stylus::{PenSample, StylusFeed};
+ 
+ /// A tablet sample as the UI's pen sample.
++#[cfg(not(target_arch = "wasm32"))]
+ #[allow(dead_code)]
+ pub fn pen_sample(s: Sample) -> PenSample {
+     PenSample { pressure: s.pressure, tilt_x: s.tilt_x, tilt_y: s.tilt_y, rotation: s.rotation, eraser: s.eraser }.sanitized()
+ }
+ 
+ /// Writes tablet samples into `feed` (`None` = a mouse).
++#[cfg(not(target_arch = "wasm32"))]
+ #[allow(dead_code)]
+ pub fn sink(feed: StylusFeed) -> impl Fn(Option<Sample>) + Send + 'static {
+     move |s| feed.set(s.map(pen_sample))
+@@ -126,7 +130,12 @@
+ /// The display server to open the window on: the session's own, except Xwayland on Wayland when
+ /// a pen is attached (see the module docs) and Xwayland can run the window: `$DISPLAY` is set
+ /// and the X11 libraries are installed. `PHOTOCRAFT_NATIVE_WAYLAND=1` keeps native Wayland.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++pub fn display_session() -> DisplaySession {
++    DisplaySession::Wayland
++}
++
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ pub fn display_session() -> DisplaySession {
+     let var = |k: &str| std::env::var(k).ok();
+     let session = crate::linux_libs::session_from_env(var);
+@@ -183,7 +192,7 @@
+ /// Start the XInput2 reader when eframe runs on X11 (Xwayland included). On native Wayland,
+ /// `$DISPLAY` is Xwayland, which sees none of this window's input (and a pen sample from another
+ /// X app would outlive a mouse stroke here), so nothing starts.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ pub fn spawn_x11(feed: &StylusFeed, display: Option<DisplayKind>) {
+     if display != Some(DisplayKind::X11) {
+         log::info!("tablet pressure: not available on this display server ({display:?})");
+--- a/crates/engine/Cargo.toml
++++ b/crates/engine/Cargo.toml
+@@ -60,7 +60,7 @@
+ winsafe = { version = "=0.0.29", default-features = false, features = ["kernel"] }
+ 
+ # Printing on Unix: an IPP client for CUPS (pure Rust); the web build cannot print.
+-[target.'cfg(all(not(all(target_arch = "wasm32", not(target_os = "linux"))), not(target_os = "windows")))'.dependencies]
++[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))'.dependencies]
+ photocraft-ipp = { workspace = true }
+ 
+ [dev-dependencies]
+--- a/crates/engine/src/cmd/print_cmds.rs
++++ b/crates/engine/src/cmd/print_cmds.rs
+@@ -299,6 +299,10 @@
+ /// printers. Each `lpstat` is killed and reaped at the deadline, so a hung one never outlives
+ /// the job.
+ fn lp_printers(timeout: std::time::Duration) -> Option<Vec<craft_print::Printer>> {
++    #[cfg(target_arch = "wasm32")]
++    { let _ = timeout; return None; }
++    #[cfg(not(target_arch = "wasm32"))]
++    {
+     let deadline = std::time::Instant::now() + timeout;
+     let (_, queues) = output_by(craft_print::lpstat_command(), deadline)?;
+     // `lpstat -e`, as craft-print runs it (its builder is private): the driverless printers.
+@@ -306,6 +310,7 @@
+     driverless.arg("-e").env("LC_ALL", "C").env("LANG", "C").env("SOFTWARE", "Craft");
+     let (listed, available) = output_by(driverless, deadline)?;
+     listed.then(|| craft_print::printers_parsed(&queues, Some(&available)))
++    }
+ }
+ 
+ /// Whether `command` succeeded, and its standard output; `None` when it can't start, prints more
+--- a/crates/ui-egui/Cargo.toml
++++ b/crates/ui-egui/Cargo.toml
+@@ -53,7 +53,6 @@
+ [target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies]
+ # Floating panels open in their own OS windows on the desktop; the web keeps them in the page.
+ craft-ui = { workspace = true, features = ["native-windows"] }
+-craft-update = { workspace = true }
+ rayon = { workspace = true }
+ # Safe native UI-language APIs (Windows/macOS); no subprocess or web dependency.
+ sys-locale = "=0.3.2"
+@@ -91,3 +90,6 @@
+ [[example]]
+ name = "flat_open_bench"
+ test = true
++
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
++craft-update = { workspace = true }
+--- a/crates/ui-egui/src/canvas/gpu_canvas/budget.rs
++++ b/crates/ui-egui/src/canvas/gpu_canvas/budget.rs
+@@ -147,7 +147,10 @@
+ /// NVIDIA's own memory size on Linux, from `nvidia-smi` (installed with the driver that put this
+ /// adapter there in the first place): absent, slower than [`NVIDIA_SMI_DEADLINE`] or odd output
+ /// all read as `None`, never a hang or a panic.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++pub(super) fn nvidia_video_memory(_vendor: u32, _device: u32) -> Option<u64> { None }
++
++#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+ pub(super) fn nvidia_video_memory(vendor: u32, device: u32) -> Option<u64> {
+     if vendor != NVIDIA_VENDOR {
+         return None;
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -11,7 +11,7 @@
+ 
+ /// PhotoCraft as craft-update knows it, with its 128 px icon and accent colour: the update
+ /// prompt shows both, and an AppImage's menu entry gets the icon.
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_arch = "wasm32"))]
+ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
+     icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.photocraft.png")),
+     accent: Some([0x2f, 0x7b, 0xf5]),
+--- a/crates/ui-egui/src/links.rs
++++ b/crates/ui-egui/src/links.rs
+@@ -24,6 +24,13 @@
+ /// Open `url` in the system browser (a new tab on the web) and note it in the status bar. Prefers
+ /// the platform `open_url` service (reliable on Windows/macOS/Linux); falls back to `ctx.open_url`.
+ pub fn open(app: &mut PhotocraftApp, ctx: &egui::Context, url: &str) -> Value {
++    #[cfg(all(target_os = "linux", target_arch = "wasm32"))]
++    {
++        let _ = (app, ctx);
++        return json!({"url": url, "disabled": true});
++    }
++    #[cfg(not(all(target_os = "linux", target_arch = "wasm32")))]
++    {
+     let opened = app.services.open_url.as_ref().map(|f| f(url).is_ok()).unwrap_or(false);
+     if !opened {
+         ctx.open_url(egui::OpenUrl::new_tab(url));
+@@ -31,6 +38,7 @@
+     let template = "Opened {url}";
+     app.ui.status = crate::i18n::fmt(tl!(template), &[("url", url)]);
+     json!({"url": url})
++    }
+ }
+ 
+ /// The prominent "Join us on Discord" button.

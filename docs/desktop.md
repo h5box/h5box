@@ -123,7 +123,7 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
 - **foot 里的 bash 与 ash**（提示符、报错）、**`ls -l`**、**`date`**、**`git status`**、**`sort`**：输出与退出码均与 `C.UTF-8` 相同（镜像不带 gettext 译文目录，wali-musl 接受任意 `*.UTF-8` 名称且按 UTF-8 处理字符类，`strerror`、日期格式与字节序排序均保持 C 行为；`git status` 对中文文件名默认仍转义，与 `LANG` 无关）。
 - **`python3`**：`locale.setlocale(locale.LC_ALL, "")` 与 `locale.getlocale()` 从 `C.UTF-8;C;C;C;C;C` / `('C', 'UTF-8')` 变为 `zh_CN.UTF-8` / `('zh_CN', 'UTF-8')`（不抛 `locale.Error`），`time.strftime("%c")` 仍为英文日期格式。
 - **`node`**（`--js-executables`）：`process.env.LANG` 随盒内环境变为 `zh_CN.UTF-8`；`Intl.DateTimeFormat().resolvedOptions().locale` 与 `toLocaleString()` 走宿主 JS 引擎（浏览器区域或 Node 宿主），不受盒内 `LANG` 影响。
-- **WordCraft、GridCraft、DeckCraft、PdfCraft、三维建模（`modeling`）、CAD（`cadcraft`）**：在 `lang: 'zh-CN'` 桌面下启动都显示简中界面；在 `lang: 'zh-TW'`（`LANG=zh_TW.UTF-8`）下，GridCraft、DeckCraft、三维建模（`modeling`）与 CAD（`cadcraft`）按主语言子标签回退显示简体中文（三维建模实测 `LANG=zh_TW.UTF-8` 窗题为 `… — 三维建模`，实绘词条含 `实体`、`原点`、0 处 `Bodies`；CAD 盒内仅保留 `en` 与 `zh` 两套译文），WordCraft 与 PdfCraft 盒里都只带 `zh-hans` 译文目录（不将 `zh-TW`/`zh-Hant` 回退到简中）、均退回英文界面（已实测）。
+- **WordCraft、GridCraft、DeckCraft、PdfCraft、三维建模（`modeling`）、CAD（`cadcraft`）、PhotoCraft**：在 `lang: 'zh-CN'` 桌面下启动都显示简中界面（PhotoCraft 窗口标题亦本地化为“图像编辑”）；在 `lang: 'zh-TW'`（`LANG=zh_TW.UTF-8`）下，GridCraft、DeckCraft、三维建模（`modeling`）与 CAD（`cadcraft`）按主语言子标签回退显示简体中文（三维建模实测 `LANG=zh_TW.UTF-8` 窗题为 `… — 三维建模`，实绘词条含 `实体`、`原点`、0 处 `Bodies`；CAD 盒内仅保留 `en` 与 `zh` 两套译文），WordCraft、PdfCraft 与 PhotoCraft 盒里都只带 `zh-hans` 译文目录（不将 `zh-TW`/`zh-Hant` 回退到简中）、均退回英文界面（已实测）。
 
 **图标**（`icon()`）：
 - 绝对路径：就是那个文件。名字：去掉 `.png`/`.svg`/`.xpm` 的扩展名（不少条目这样写），在 `~/.icons`、`~/.local/share/icons`、
@@ -874,7 +874,7 @@ frame 里不离开 iframe（`window.ts` 的 `round()`，问话框、选择框用
    不算）；它的 `Exec` 里的 `%f`、`%F`、`%u`、`%U` 得到盒里的路径。例：条目写 `MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;`
    就接 `.docx`。右键菜单的第一项这时是“用‘某某’打开”。
 3. 没有程序：文本（文本、代码、CSV 等，及名字说不出类型而内容是 UTF-8 的）进外壳自己的记事本（见“记事本”；右键菜单第一项是“用记事本打开”）；
-   图片（PNG、JPEG、GIF、WebP、BMP、ICO、AVIF）与超过 1 MiB 的文本由外壳自己预览——一个浮在最上面的框，随内容定大小，Esc、点
+   外壳可预览的图片（PNG、JPEG、GIF、WebP、SVG、BMP、ICO、AVIF；这些不进“图像编辑”的 `MimeType`，双击仍走外壳预览，右键菜单也不列“图像编辑”；专业位图与 RAW 如 PSD/PSB/TIFF/TGA/EXR/QOI/PNM/ORA/KRA/PDN/HDR/DNG 等及 `.pcraft` 经 `files/open.ts` 映射至“图像编辑”）与超过 1 MiB 的文本由外壳自己预览——一个浮在最上面的框，随内容定大小，Esc、点
    旁边、关闭按钮收起，可以下载。没开过文件窗口也能预览（窗口模块连同它的样式这时载入）。
    - 图片用 `createImageBitmap` 画进 canvas（frame 的 CSP 不放行 `blob:` 的图）。先读文件开头得到宽高（PNG、GIF、BMP、WebP、JPEG、AVIF），按显示的大小
      解码（比屏幕大的在解码时就缩小）；超过 5000 万像素或文件超过 64 MiB（符号链接按它指向的文件算）的不读不解码，只说“这张图片太大”，标题栏照旧能下载。JPEG 的帧头在
@@ -1329,18 +1329,19 @@ frame 模式下外壳收不到内核给嵌入方的事件，像“启动中”�
 步骤里由 `onWindows` 记下每个框第一次的标题，页面与 frame 都核。
 本机（11-29）：Chromium 153 页面与 frame 各 1 步过（`99-display-shell-picker.mjs`、`89-display-portal.mjs` 照旧过），Firefox 155 页面过（frame 跳过：Playwright 进不去跨源 frame）；`portal-demo` 选一个文件得
 `Some("/tmp/中文 文件#1 %?.txt")`（83 ms），取消得 `None`，`craft-save` 选与取消得响应码 0、1。
-**“文档”“表格”“演示”“PDF”用它**（第 3 步，11-30 起，候选包 `apps-sc1j-chooser.tgz`、“演示”随 `apps-sc3e2-deck.tgz`、“PDF”随 `apps-sc3f2-pdf.tgz`；做法在 [toolchain-rust.md](toolchain-rust.md)“选择框经 portal”）：四个程序的打开、保存、另存为经 portal 来问，
+**“文档”“表格”“演示”“PDF”“图像编辑”用它**（第 3 步，11-30 起，候选包 `apps-sc1j-chooser.tgz`、“演示”随 `apps-sc3e2-deck.tgz`、“PDF”随 `apps-sc3f2-pdf.tgz`、“图像编辑”随 `apps-sc3o-photo.tgz`；做法在 [toolchain-rust.md](toolchain-rust.md)“选择框经 portal”）：五个程序的打开、保存、另存为经 portal 来问，
 长得和记事本的一样，模态、盖在程序的窗口上、键盘归它；选的路径就是程序打开或写的文件，另存为里换了类型程序拿到那个类型（portal 的 `current_filter`）；Esc、取消不开任何东西。
 **退回自己的框**：页面断开（`detach()`）后 portal 放掉名字（还有 `Response` 没发出时至多晚 500 ms，其间的调用它自己答 `ServiceUnknown`），程序启动或下一次要框时 `ServiceUnknown`；页面接着但没有桌面也没有处理函数时 portal 立即答 2；程序起时 `DBUS_SESSION_BUS_ADDRESS` 指到不存在的
-套接字（没有总线）时连不上。三种情形程序都不挂住，改画自己的选择框（上面写着“系统的框开不出来”），本机 Chromium 里从按键到那个框画出来 0.4–1.3 秒（含每 0.1 秒一次的截图轮询），
+套接字（没有总线）时连不上。三种情形下四个办公程序（“文档”“表格”“演示”“PDF”）都不挂住，改画自己的选择框（上面写着“系统的框开不出来”），本机 Chromium 里从按键到那个框画出来 0.4–1.3 秒（含每 0.1 秒一次的截图轮询），
 在它里面键入路径回车能打开。嵌入方的处理函数一直不答：程序一直等（不设时限替用户取消，窗口照常能用）。“文档”“表格”“演示”：处理函数取消登记时那一个请求答 2，程序当作取消；
 **取消要在框出现 300 ms 之后**：craft-dialogs 把更快的空回答当成 portal 没能显示，重问一次（上游的做法，测试里 Esc 前等 500 ms）。
-**“PDF”不看时间**：它用了 WALI 门户补丁（`rfd-0.17-wali-portal.patch`、`craft-dialogs-wali-portal.patch`，其中 `rfd-0.17-wali-portal.patch` 现由 `pdfcraft.env`、`modeling.env` 与 `cadcraft.env` 共用，见 [toolchain-rust.md](toolchain-rust.md#pdfcraft) 的 vendor 补丁），
+**“PDF”不看时间**：它用了 WALI 门户补丁（`rfd-0.17-wali-portal.patch`、`craft-dialogs-wali-portal.patch`，其中 `rfd-0.17-wali-portal.patch` 现由 `pdfcraft.env`、`modeling.env`、`cadcraft.env` 与 `photocraft.env` 共用，见 [toolchain-rust.md](toolchain-rust.md#pdfcraft) 的 vendor 补丁），
 按回复码判：答 1 多快都是取消；答 2（含处理函数取消登记的那一个）是 portal 不行，打开退回自己的框，保存、另存为经 rfd 再问一次 portal，仍不行才退回。
 **“CAD”同样经门户**：`cadcraft.env` 启用 `rfd-0.17-wali-portal.patch`，打开与另存为由后台线程经 `rfd` → `libdbus-1` 调桌面选择框（筛选含 DXF、DWG 与 DWT；`Response(1)` 取消即恢复，门户返回 `2` 或无会话总线时程序不挂住、照常可用，但不设内置选择框回退；由 `99-display-cadcraft.mjs` 单独测试打开、另存为、取消与无门户/无总线情形，不走 `office-chooser.mjs`）。
 消息框（`Save changes?` 之类）portal 没有，仍是程序自己的。
 **“三维建模”也用它**（`modeling.env` 共用 `rfd-0.17-no-zenity.patch` 与 `rfd-0.17-wali-portal.patch`）：打开框筛选设计（`.sc`/`.scprt`/`.scasm`/旧 `.solidcraft`/`.json`）、工程图（`.scdwg`）与 STEP/IGES/STL/3MF/OBJ/GLB/glTF/DXF 等可导入格式；另存为框仅筛选设计（`.sc`、`.scprt`、`.scasm`、`.json`，旧 `.solidcraft` 仅支持打开、不出现在另存为筛选器中）与工程图（`.scdwg`），STEP/IGES/STL/3MF/OBJ/GLB/DXF 等交换格式由“导出”经 `pick_save` 按单一目标格式写出（桌面外壳 `open.ts` 与 `modeling.desktop` 不认领旧 `.solidcraft` 与归属 CAD 的 `.dxf`）。三维建模没有自带文件选择框，门户不可用（没有处理函数答 2，或没有会话总线）时写一条 stderr 日志并将其当作取消、不退回自带框也不挂住，窗口照常可用。
-测试 `99-display-wordcraft.mjs`、`99-display-gridcraft.mjs`、`99-display-deckcraft.mjs`、`99-display-pdfcraft.mjs`（共用 `tests/e2e/office-chooser.mjs`；PdfCraft 另存为只提供 PDF 一种格式，跳过切换下拉）与 `99-display-modeling.mjs`（Chromium 与 Firefox 的页面及跨源 frame 模式、`Ctrl+O` 经门户返回示例 STEP 并确认导入选项框后校验完整窗口标题与几何，以及先观测 `file_picker_busy === true` 后退订得 Response 2 与无总线匹配 stderr 失败日志两种门户不可用情形）。
+**“图像编辑”无内置选择框回退**：它同样按响应码判取消（`Response(1)` 不报错）与不可用（`Response(2)` 或 portal 断开返回 `ServiceUnknown` 时在状态栏提示错误，不挂死也不崩溃，不弹出自绘文件框）。
+测试 `99-display-wordcraft.mjs`、`99-display-gridcraft.mjs`、`99-display-deckcraft.mjs`、`99-display-pdfcraft.mjs`（共用 `tests/e2e/office-chooser.mjs`；PdfCraft 另存为只提供 PDF 一种格式，跳过切换下拉）、`99-display-modeling.mjs`（Chromium 与 Firefox 的页面及跨源 frame 模式、`Ctrl+O` 经门户返回示例 STEP 并确认导入选项框后校验完整窗口标题与几何，以及先观测 `file_picker_busy === true` 后退订得 Response 2 与无总线匹配 stderr 失败日志两种门户不可用情形）与 `99-display-photocraft.mjs`（验证打开框精确 35 项筛选、打开→编辑→Ctrl+S→另存为切换格式读回像素、取消按钮、`Response(1)` 与断开 portal 后的状态栏报错）。
 
 以后可加的（这一步不做）：~~另存为、打开对话框~~（11-29 做了，见“选择框”）、多标签、语法高亮、替换、打印、最近文件、给 agent 的接口、编码与换行的切换、改旧编码的文件
 （要先问存成什么）、字号、跟着改名或移动的文件走（现在路径固定，改名后当作被删了）、没有 `createWritable()` 的浏览器里 OPFS 上的保存。
@@ -1569,6 +1570,7 @@ const a = await box.display.pick({ kind: 'save', currentName: 'a.md', filters: [
   `open.ts` 1.1、`model.ts` 0.8、`client.ts` 0.5、`spots.ts` 0.4、`trash.ts` 0.25。演示站桌面页冷启动（本机 Chromium 153，空配置，两棵树交替 7 轮中位数）：
   画出（`state=ready`、启动画面消失）675 → 691 ms，桌面自己画出（`h5boxDesktop.drawn`）323 → 304 ms，两头范围重叠；演示页等两帧才报 ready，
   `desktop.files.js` 在那之前已被空闲预载，所以画出之前与预载之后传的都是 1.59 MB（未压缩，少 337 字节）。
+- 12-08（12-07 初加，按解码核对裁去仅出预览的 4 种 RAW 后实为 27 项）`files/open.ts` 补齐 27 项非外壳预览图片与相机 RAW 扩展名到“图像编辑”的 MIME 映射（`gzip -9`）：`shell-files.test.ts` 自己打的包 `27 985 → 28 261`（+276 B），`dist/desktop.js` `28 032 B`；上限由 `28 000` 调至 `28 350`。
 - `attach()` 到桌面画出来（两个启动器的镜像，本机 Chromium 158，4 核，同一个脚本两棵树各 8 轮，中位数与范围）：页面 48 ms（35–70）→ 56 ms（47–63），
   frame 50 ms（45–62）→ 54 ms（47–61）。多的几毫秒里有多读的一个目录（`~/Desktop`）与位置，和大了的脚本；两头的范围是重叠的。
 - 不用桌面的人一个字节也不多下载（`desktop.js`、`desktop.files.js` 都是要桌面时才取）；用显示而不用桌面的多 `display.js`、`screen.js` 的那几百字节。
@@ -1693,7 +1695,7 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
   请联系网站的管理员”（不给重试），否则说“可能是网络的问题”。内核 Worker 跑起来后抛错（`ErrorEvent`，没有消息也算）是“没能启动”，不当成没下载下来。
   “重试”（重新载入）只给有用的：缺隔离头、浏览器不支持、嵌在别的页面里、文件 404 都不给。页面自己的脚本没下载下来时由 HTML 里的 `onerror` 说。
   文字行用 `text-wrap: balance`，不留一两个字单独一行。
-- **镜像** `demo/desktop.h5img`（`scripts/build.mjs`）：程序包里的全部程序，`NAMED_ONLY` 的也装（图形示例、`wl-copy`、`wl-paste`、foot 与办公程序、中文字体层），`wheels/` 里的 Python 包全装（12-08 用户定：演示站能装的都装，好用它找问题；用 `apps-sc3l-dnd` 是 12,293 项、203.0 MB，[architecture.md](architecture.md)“默认系统”）；`pdfcraft.desktop` 带 `MimeType=application/pdf;`，文件窗口双击 `.pdf` 自动用“PDF”打开；`modeling.desktop` 带 `MimeType=application/x-modeling;model/step;model/iges;model/stl;model/3mf;model/obj;model/gltf-binary;model/gltf+json;` 与 `Exec=modeling %F`（`src/display/files/open.ts` 同步映射 `.sc`/`.scprt`/`.scasm`、`.step`/`.stp`、`.iges`/`.igs`、`.stl`、`.3mf`、`.obj`、`.glb`/`.gltf`，双击直接用“三维建模”打开；DXF 归 CAD，不认领但程序内打开框照常导入；`%F` 一次传入多个文件时全部按独立标签页打开，已实测）；`cadcraft.desktop` 带 `MimeType=image/vnd.dxf;application/dxf;image/vnd.dwg;application/acad;application/x-acad;` 与 `Exec=cadcraft %F`（`src/display/files/open.ts` 同步映射 `.dxf`/`.dwg`/`.dwt`，双击直接用“CAD”打开）。没有程序包时只有 toolbox，桌面照样能用（系统图标、文件窗口、任务管理器、记事本）。
+- **镜像** `demo/desktop.h5img`（`scripts/build.mjs`）：程序包里的全部程序，`NAMED_ONLY` 的也装（图形示例、`wl-copy`、`wl-paste`、foot 与办公程序、三维建模、CAD、图像编辑、中文字体层），`wheels/` 里的 Python 包全装（12-08 用户定：演示站能装的都装，好用它找问题；用 `apps-sc3l-dnd` 是 12,293 项、203.0 MB，[architecture.md](architecture.md)“默认系统”）；`pdfcraft.desktop` 带 `MimeType=application/pdf;`，文件窗口双击 `.pdf` 自动用“PDF”打开；`modeling.desktop` 带 `MimeType=application/x-modeling;model/step;model/iges;model/stl;model/3mf;model/obj;model/gltf-binary;model/gltf+json;` 与 `Exec=modeling %F`（`src/display/files/open.ts` 同步映射 `.sc`/`.scprt`/`.scasm`、`.step`/`.stp`、`.iges`/`.igs`、`.stl`、`.3mf`、`.obj`、`.glb`/`.gltf`，双击直接用“三维建模”打开；DXF 归 CAD，不认领但程序内打开框照常导入；`%F` 一次传入多个文件时全部按独立标签页打开，已实测）；`cadcraft.desktop` 带 `MimeType=image/vnd.dxf;application/dxf;image/vnd.dwg;application/acad;application/x-acad;` 与 `Exec=cadcraft %F`（`src/display/files/open.ts` 同步映射 `.dxf`/`.dwg`/`.dwt`，双击直接用“CAD”打开）；`photocraft.desktop` 仅带外壳预览不了的专业图片/RAW 与 `.pcraft` 的 `MimeType`，PNG/JPEG/GIF/WebP/SVG/BMP/ICO/AVIF 双击仍走外壳预览且右键菜单不列“图像编辑”；在同一份合入含 CAD 主干的树上用只差 PhotoCraft 三个文件的 `apps-sc3n-cad.tgz` 与 `apps-sc3o-photo.tgz`（均不含 `node.jsexe` 与 `npm`）实测，加入图像编辑使 `demo/desktop.h5img` 净增 `+17,101,859 B`（`+16.31 MiB` / `+17.10 MB`，`244.65 → 260.96 MiB`，`9,612 → 9,617` 项）。没有程序包时只有 toolbox，桌面照样能用（系统图标、文件窗口、任务管理器、记事本）。
 - **留得住的**：主文件夹 `/root`（连同 `~/Desktop`）是卷，存放处是页面源上的 IndexedDB 数据库 `h5box-desktop-home`（同名的卷 key；
   与开发者视图的 `h5box-demo-root` 分开）；别处每次从镜像重来。只存改过的内容（压缩的层，见 [volumes.md](volumes.md)）。
   另一个标签页占着时这一页的 `/root` 只在内存里，顶上一条提示。镜像的块另在 Cache API（`h5box-images`），不算主文件夹。
