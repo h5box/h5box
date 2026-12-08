@@ -1,0 +1,361 @@
+{
+ "meta": {
+  "date": "2026-12-08T23:16:50.298Z",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "cores": 4,
+  "memGB": 15.7,
+  "kernel": "Linux 6.18.44-fc-v1362 x64",
+  "h5boxNode": "v24.23.0",
+  "node24": "v24.23.0",
+  "wasmtime": null,
+  "sandbox-b": "0.3.0-261208-e33fa0c",
+  "h5box": "3c348c0 2026-12-08",
+  "h5boxJit": "",
+  "pythonNative": "Python 3.14.10",
+  "browser": "none (headless server; browser runs not measured)"
+ },
+ "infos": {
+  "h5box": {
+   "bash": "5.3.20"
+  }
+ },
+ "problems": [],
+ "samples": [
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 1,
+   "name": "nbody",
+   "ms": 198.8,
+   "check": "fffffffff5ecdd12"
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 1,
+   "name": "fannkuch",
+   "ms": 399.1,
+   "check": "00000000011dec26"
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 1,
+   "name": "sha256",
+   "ms": 409.8,
+   "check": "4803d846773e0422"
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 1,
+   "name": "trees",
+   "ms": 215.6,
+   "check": "0000000000e0aaaf"
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 1,
+   "name": "mandel",
+   "ms": 226.8,
+   "check": "547b2e33b853943a"
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 1,
+   "name": "qsort",
+   "ms": 528.4,
+   "check": "85620409ca132ed4"
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 1,
+   "name": "words",
+   "ms": 353.8,
+   "check": "cdcf41bcc3e895ca"
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 1,
+   "name": "memops",
+   "ms": 164.2,
+   "check": "ef4d2a33058dcd4a"
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 1,
+   "name": "kernels-wall",
+   "ms": 3305.573248,
+   "check": ""
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 1,
+   "name": "kernels-overhead",
+   "ms": 809.0732480000001,
+   "check": ""
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 1,
+   "name": "py-start",
+   "ms": 1055.8,
+   "check": "ok"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 1,
+   "name": "py-start-site",
+   "ms": 218.2,
+   "check": "1"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 1,
+   "name": "py-nbody",
+   "ms": 1751.3,
+   "check": "23226305"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 1,
+   "name": "py-fannkuch",
+   "ms": 1959.2,
+   "check": "862930"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 1,
+   "name": "py-json",
+   "ms": 985.8,
+   "check": "11020008"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 1,
+   "name": "py-regex",
+   "ms": 878.4,
+   "check": "98700394"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 1,
+   "name": "py-words",
+   "ms": 807.3,
+   "check": "1008017799"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 1,
+   "name": "py-sqlite",
+   "ms": 698.5,
+   "check": "20000184208"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 1,
+   "name": "py-bigint",
+   "ms": 596.8,
+   "check": "680406"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 1,
+   "name": "python-wall",
+   "ms": 10100.254793999999,
+   "check": ""
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 1,
+   "name": "python-overhead",
+   "ms": 1148.9547939999993,
+   "check": ""
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 2,
+   "name": "nbody",
+   "ms": 197.9,
+   "check": "fffffffff5ecdd12"
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 2,
+   "name": "fannkuch",
+   "ms": 390.5,
+   "check": "00000000011dec26"
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 2,
+   "name": "sha256",
+   "ms": 452.4,
+   "check": "4803d846773e0422"
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 2,
+   "name": "trees",
+   "ms": 233.6,
+   "check": "0000000000e0aaaf"
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 2,
+   "name": "mandel",
+   "ms": 235.6,
+   "check": "547b2e33b853943a"
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 2,
+   "name": "qsort",
+   "ms": 552.3,
+   "check": "85620409ca132ed4"
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 2,
+   "name": "words",
+   "ms": 321.6,
+   "check": "cdcf41bcc3e895ca"
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 2,
+   "name": "memops",
+   "ms": 165.9,
+   "check": "ef4d2a33058dcd4a"
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 2,
+   "name": "kernels-wall",
+   "ms": 3185.441216000001,
+   "check": ""
+  },
+  {
+   "runtime": "h5box",
+   "part": "kernels",
+   "rep": 2,
+   "name": "kernels-overhead",
+   "ms": 635.6412160000014,
+   "check": ""
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 2,
+   "name": "py-start",
+   "ms": 944.1,
+   "check": "ok"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 2,
+   "name": "py-start-site",
+   "ms": 236.1,
+   "check": "1"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 2,
+   "name": "py-nbody",
+   "ms": 1711.9,
+   "check": "23226305"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 2,
+   "name": "py-fannkuch",
+   "ms": 1542.6,
+   "check": "862930"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 2,
+   "name": "py-json",
+   "ms": 936.7,
+   "check": "11020008"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 2,
+   "name": "py-regex",
+   "ms": 876.4,
+   "check": "98700394"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 2,
+   "name": "py-words",
+   "ms": 621.2,
+   "check": "1008017799"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 2,
+   "name": "py-sqlite",
+   "ms": 545.2,
+   "check": "20000184208"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 2,
+   "name": "py-bigint",
+   "ms": 503.2,
+   "check": "680406"
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 2,
+   "name": "python-wall",
+   "ms": 9060.362183000001,
+   "check": ""
+  },
+  {
+   "runtime": "h5box",
+   "part": "python",
+   "rep": 2,
+   "name": "python-overhead",
+   "ms": 1142.9621830000015,
+   "check": ""
+  }
+ ]
+}
