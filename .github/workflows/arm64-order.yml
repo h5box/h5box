@@ -1,0 +1,59 @@
+# ARM 宿主上跑 ARM64 翻译的多线程内存序测试（smp order，docs/arm64-jit.md“多线程·内存序”）。
+# x86 宿主只露出先写后读那一类错，消息传递一类只有 ARM 宿主测得出。
+# 只手动触发。分钟数有限：同一天（UTC）至多跑 3 次，第 4 次起开头就结束。macOS 那项要等仓库公开（公开仓库免费）。
+name: arm64-order
+
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: 轮数（每轮解释、翻译各一遍，约 1 秒）
+        default: '20'
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: arm64-order
+
+jobs:
+  order:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event.repository.private && '["ubuntu-24.04-arm"]' || '["ubuntu-24.04-arm","macos-14"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: 今天的次数
+        id: cap
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh api "repos/${{ github.repository }}/actions/workflows/arm64-order.yml/runs?created=>=$(date -u +%F)&per_page=1" --jq .total_count)
+          echo "今天（UTC）第 $n 次"
+          if [ "$n" -le 3 ]; then echo run=1 >> "$GITHUB_OUTPUT"; else echo "今天已满 3 次，不跑"; fi
+      - if: steps.cap.outputs.run == '1'
+        uses: actions/checkout@v4
+      - if: steps.cap.outputs.run == '1'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - if: steps.cap.outputs.run == '1'
+        run: npm ci
+      - if: steps.cap.outputs.run == '1'
+        name: smp order
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+        run: |
+          [[ "$ROUNDS" =~ ^[0-9]+$ ]] && [ "$ROUNDS" -ge 1 ] && [ "$ROUNDS" -le 100 ] || { echo "轮数要 1–100"; exit 2; }
+          bad=0
+          for i in $(seq "$ROUNDS"); do
+            out=$(node --test --test-name-pattern="order of two threads" tests/integration/arm64.test.ts 2>&1) || true
+            echo "$out" | grep -E "^# (pass|fail)|order: sb" | sed "s/^/[$i] /"
+            if ! { echo "$out" | grep -q "^# pass 2" && echo "$out" | grep -q "^# fail 0"; }; then bad=$((bad + 1)); fi
+          done
+          echo "没过的轮数：$bad / $ROUNDS"
+          [ "$bad" -eq 0 ]

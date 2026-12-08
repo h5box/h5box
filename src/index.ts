@@ -245,6 +245,16 @@ export interface BootOptions {
    */
   jsExecutables?: boolean;
   /**
+   * Lets AArch64 Linux programs (ELF executables, statically or dynamically
+   * linked) run, on the box's own system calls and confined like its
+   * WebAssembly programs (docs/arm64-jit.md). What runs them comes when the
+   * first such program starts: arm64.js and arm64.core.wasm, which
+   * interprets them and translates the code they run often to WebAssembly.
+   * Default: false, and then such a file is not executable (ENOEXEC).
+   * `{ jit: false }` interprets every instruction.
+   */
+  arm64?: boolean | { jit?: boolean };
+  /**
    * Whether the worker of a process that ended cleanly runs the next one
    * (default true), and how far: `{ pinned, pinnedBytes, shareHeld }` bound
    * the memories old instances in idle workers may keep alive
@@ -434,8 +444,8 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
   if (options.frame) {
     const frame = typeof options.frame === 'object' && 'url' in options.frame ? options.frame : { url: options.frame };
     const connect = (frame.connect ?? []).map((u) => new URL(String(u), location.href).href);
-    const { hostname, trace, jsExecutables, workerReuse, fileLeases, memory, imageCacheBytes, limits, audit, webcodecs, serial, fallback, preload } = options;
-    ({ link, portals, screens } = await openFrame(frame, { hostname, trace, network, jsExecutables, workerReuse, fileLeases, memory, imageCacheBytes, limits, audit, webcodecs, serial, connect, fallback, preload }));
+    const { hostname, trace, jsExecutables, arm64, workerReuse, fileLeases, memory, imageCacheBytes, limits, audit, webcodecs, serial, fallback, preload } = options;
+    ({ link, portals, screens } = await openFrame(frame, { hostname, trace, network, jsExecutables, arm64, workerReuse, fileLeases, memory, imageCacheBytes, limits, audit, webcodecs, serial, connect, fallback, preload }));
   } else {
     // The images' first requests go out with the kernel's worker, which would make them once it had started (docs/images.md).
     firsts = images.map(({ image, sha256 }) => (typeof image === 'string' || image instanceof URL ? prefetchImageHead(new URL(String(image), location.href).href, sha256) : null));
@@ -513,6 +523,7 @@ async function bootMessage(processUrl: URL, network: BootMessage['network'], opt
     stats: options.stats,
     network,
     jsExecutables: options.jsExecutables,
+    arm64: options.arm64,
     workerReuse: options.workerReuse,
     fileLeases: options.fileLeases,
     // --- kernel gaps (begin) ---

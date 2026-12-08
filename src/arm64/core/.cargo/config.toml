@@ -1,0 +1,20 @@
+[build]
+target = "wasm32-unknown-unknown"
+
+# The module imports the process's memory (shared between the process's threads, each of which has an instance) and
+# keeps nothing of its own in it but constants, which the linker puts at 1024: below the 64 KiB no Linux program
+# maps (elf.ts). Its stack and everything it changes are in the thread's block, whose address every call is given;
+# the embedder sets __stack_pointer. The table is exported and can grow: translated blocks go into it.
+[target.wasm32-unknown-unknown]
+rustflags = [
+  "-C", "target-feature=+atomics,+bulk-memory,+mutable-globals,+nontrapping-fptoint,+sign-ext,+simd128",
+  "-C", "link-arg=--import-memory",
+  "-C", "link-arg=--shared-memory",
+  "-C", "link-arg=--max-memory=4294967296",
+  "-C", "link-arg=--global-base=1024",
+  "-C", "link-arg=--export-table",
+  "-C", "link-arg=--growable-table",
+  "-C", "link-arg=--export=__stack_pointer",
+  "-C", "link-arg=--export=__data_end",
+  "-C", "link-arg=-zstack-size=16",
+]

@@ -24,6 +24,10 @@
 // inherited mappings cannot be refused and stay as they are. Files in
 // /dev/shm are exempt: musl keeps named semaphores there (sem_open), whose
 // count is the kernel's; shm_open, the other use, fails with ENOSYS.
+//
+// A mapping without access (PROT_NONE) is not cleared when it is handed out: nothing may read it before it is made
+// accessible (mprotect, a mapping put over it), which clears it then. Programs that reserve address space this way
+// (Go's heap, its address hints that are all refused here, a thread stack's guard) do not pay for clearing it.
 
 import { MAP_ANONYMOUS, MAP_FIXED, MAP_SHARED, MREMAP_MAYMOVE, PAGE_SIZE, PROT_WRITE, WASM_PAGE_SIZE } from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
@@ -43,7 +47,24 @@ interface SharedMapping extends Range {
   synced: Uint8Array;
 }
 
-const pageUp = (n: number): number => (n + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+/** `n` rounded up to whole pages: lengths are unsigned and can be 2 GiB or more, beyond what bitwise operators keep. */
+const pageUp = (n: number): number => Math.ceil(n / PAGE_SIZE) * PAGE_SIZE;
+
+/** `ranges` (sorted) without [addr, addr+len). */
+function cut(ranges: Range[], addr: number, len: number): Range[] {
+  const end = addr + len;
+  const next: Range[] = [];
+  for (const r of ranges) {
+    const rEnd = r.addr + r.len;
+    if (rEnd <= addr || r.addr >= end) {
+      next.push(r);
+      continue;
+    }
+    if (r.addr < addr) next.push({ addr: r.addr, len: addr - r.addr });
+    if (rEnd > end) next.push({ addr: end, len: rEnd - end });
+  }
+  return next;
+}
 
 /** The address spaces (processes) with shared mappings of each file. */
 const sharers = new Map<Inode, Set<Mm>>();
@@ -96,6 +117,8 @@ export class Mm {
   mayChange: ((sb: SuperBlock) => boolean) | null = null;
   /** Free ranges inside [base, end), sorted by address and coalesced. */
   private free: Range[] = [];
+  /** Ranges handed out without access whose old contents are still there (see the top of the file), sorted. */
+  private uncleared: Range[] = [];
   private shared: SharedMapping[] = [];
 
   constructor(memory: WebAssembly.Memory, base: number, maxBytes: number) {
@@ -243,18 +266,37 @@ export class Mm {
 
   /** Removes [addr, addr+len) from the free list (for MAP_FIXED). */
   private carve(addr: number, len: number): void {
-    const end = addr + len;
-    const next: Range[] = [];
-    for (const r of this.free) {
-      const rEnd = r.addr + r.len;
-      if (rEnd <= addr || r.addr >= end) {
-        next.push(r);
-        continue;
-      }
-      if (r.addr < addr) next.push({ addr: r.addr, len: addr - r.addr });
-      if (rEnd > end) next.push({ addr: end, len: rEnd - end });
+    this.free = cut(this.free, addr, len);
+  }
+
+  /** [at, at+size) is handed out without access: what it held before stays until it is made accessible. */
+  private leaveUncleared(at: number, size: number): void {
+    const stop = Math.min(at + size, this.highWater);
+    const next = cut(this.uncleared, at, size);
+    if (stop > at) {
+      let i = 0;
+      while (i < next.length && next[i].addr < at) i++;
+      next.splice(i, 0, { addr: at, len: stop - at });
     }
-    this.free = next;
+    this.uncleared = next;
+    if (at + size > this.highWater) this.highWater = at + size;
+  }
+
+  /** What of [addr, addr+len) was left uncleared is cleared now: it becomes accessible. */
+  private clearUncleared(addr: number, len: number): void {
+    const end = addr + len;
+    for (const r of this.uncleared) {
+      const from = Math.max(r.addr, addr);
+      const to = Math.min(r.addr + r.len, end);
+      if (to > from) this.bytes.fill(0, from, to);
+    }
+    this.uncleared = cut(this.uncleared, addr, len);
+  }
+
+  /** mprotect: access given to what had none clears what it held (see the top of the file). */
+  mprotect(addr: number, len: number, prot: number): void {
+    if (addr % PAGE_SIZE !== 0) throw new KError(E.INVAL);
+    if (prot !== 0 && len > 0) this.clearUncleared(addr, pageUp(len));
   }
 
   /**
@@ -295,9 +337,14 @@ export class Mm {
         this.end = at + size;
       }
     }
-    this.zeroIfDirty(at, size);
+    const fromFile = file !== null && !(flags & MAP_ANONYMOUS);
+    if (prot === 0 && !fromFile) this.leaveUncleared(at, size);
+    else {
+      this.zeroIfDirty(at, size);
+      this.uncleared = cut(this.uncleared, at, size);
+    }
     const mem = this.bytes;
-    if (file && !(flags & MAP_ANONYMOUS)) {
+    if (fromFile) {
       let done = 0;
       while (done < len) {
         const chunk = file.pread(Math.min(len - done, 1 << 20), offset + done);
@@ -445,6 +492,7 @@ export class Mm {
     const start = Math.max(addr, this.base);
     const end = Math.min(addr + size, this.end);
     this.unmapShared(start, end - start);
+    this.uncleared = cut(this.uncleared, start, end - start);
     this.carve(start, end - start);
     this.addFree(start, end - start);
   }
@@ -452,11 +500,17 @@ export class Mm {
   mremap(oldAddr: number, oldLen: number, newLen: number, flags: number): number {
     const oldSize = pageUp(oldLen);
     const newSize = pageUp(newLen);
-    if (newSize === 0) throw new KError(E.INVAL);
+    if (newSize === 0 || oldAddr % PAGE_SIZE !== 0) throw new KError(E.INVAL);
+    // As Linux: the first page has to be mapped; shrinking then unmaps the rest of the old length whatever is there.
+    if (!this.isMapped(oldAddr, PAGE_SIZE)) throw new KError(E.FAULT);
     if (newSize <= oldSize) {
       if (newSize < oldSize) this.munmap(oldAddr + newSize, oldSize - newSize);
       return oldAddr;
     }
+    // Growing: all of the old length is to be one mapping.
+    if (!this.isMapped(oldAddr, oldSize)) throw new KError(E.FAULT);
+    // The mapping stays accessible as it was; one without access is given its contents now (they move or grow).
+    this.clearUncleared(oldAddr, oldSize);
     const grow = newSize - oldSize;
     const tail = oldAddr + oldSize;
     // Extend in place when the mapping is the last one or is followed by free space.
@@ -474,11 +528,17 @@ export class Mm {
       return oldAddr;
     }
     if (!(flags & MREMAP_MAYMOVE)) throw new KError(E.NOMEM);
-    const at = this.mmap(0, newSize, 0, MAP_ANONYMOUS, null, 0);
+    const at = this.mmap(0, newSize, PROT_WRITE, MAP_ANONYMOUS, null, 0);
     const mem = this.bytes;
     mem.copyWithin(at, oldAddr, oldAddr + oldSize);
     this.munmap(oldAddr, oldSize);
     return at;
+  }
+
+  /** Whether all of [addr, addr+len) is handed out. */
+  private isMapped(addr: number, len: number): boolean {
+    const end = addr + len;
+    return addr >= this.base && end <= this.end && !this.free.some((r) => r.addr < end && r.addr + r.len > addr);
   }
 
   /** Copies the bookkeeping for a forked child that owns `memory`, which may have a smaller maximum (mempool.ts). */
@@ -491,6 +551,7 @@ export class Mm {
     // The parent's contents, copied.
     mm.written = this.dirtyBytes;
     mm.free = this.free.map((r) => ({ ...r }));
+    mm.uncleared = this.uncleared.map((r) => ({ ...r }));
     mm.shared = this.shared.map((m) => ({ ...m, file: m.file.ref(), synced: m.synced.slice() }));
     for (const m of mm.shared) mm.noteSharer(m.file);
     return mm;

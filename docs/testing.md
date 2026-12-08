@@ -73,7 +73,9 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
 - **取夹具**：跑测试的道之前照工作站的准备阶段跑 `node tools/nodejs/fetch-fixtures.mjs`（已有的跳过，取不到就停）：
   不取的话，没取过夹具的机器上 Tailwind、Next.js 等几例与 `66-tailwind` 会跳过，与工作站不一样。
   `playwright`（`playwright-cli` 与 `@playwright/test`，按 lockfile）、`pywebview`（PyPI 上的纯 Python 包，按 SHA-256 核对）也在这里取，
-  缺了时用到它们的测试与步骤登记跳过。
+  缺了时用到它们的测试与步骤登记跳过。AArch64 翻译器用到的可选第三方程序（Alpine 静态/动态 BusyBox、OpenSSL、Python 3、Lua、SQLite、bash，
+  Debian coreutils 与 glibc，以及本机有 `go` 时编出的 `go-test`）由 `node tests/programs/arm64/fetch.mjs` 按摘要取到 `demo/apps/arm64/`（不入库），
+  缺了时 `tests/integration/arm64.test.ts` 与 `52-arm64.mjs` 里依赖它们的用例跳过。
 - **去掉宿主的堆参数**：`NODE_OPTIONS` 里的 `--max-old-space-size`、`--max-semi-space-size`、`--max-heap-size` 不传给
   各道（容器里没有它们，V8 按自己的上限），开头打一行 `note:` 说去掉了哪些；`--use-openssl-ca` 之类照留。
 - 计划用同一份：本地 `npm run --silent regress -- --plan --json > plan.json`，工作站 `--plan-file plan.json`。工作站只给
@@ -122,7 +124,8 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
   不含别的步骤与测试文件）看（`scripts/regress-plan.ts` 的 `USES`）：
   - `lite.js`、`lite.worker.js` 看 `fallback: 'lite'` 或包名；`frame.js`（及 `frame.html`）看 `frame:`、`frame.html`、`?frame=`；
     `portal.sw.js`、`portal.capture.js` 看 `portal`；`agent.js` 看包名；`audio.js` 看 `.audio.`、`/dev/dsp`。
-    浏览器的 `browser.host.js`、`desktop.browser.js`、`portal.agent.js` 看包名、`openBrowser`、`playwright`、`display-browser`。
+    浏览器的 `browser.host.js`、`desktop.browser.js`、`portal.agent.js` 看包名、`openBrowser`、`playwright`、`display-browser`；
+    AArch64 运行时的 `arm64.js` 看 `\barm64\b`。
   - 显示拆成五样，各看触发它加载的写法：`display.js`、`display.png.js`（第一次截图时载入）、`screen.js`、`display.worker.js`、`shell.js` 看 `.display.`；
     `desktop.js`、`desktop.files.js`（第一个文件窗口时载入）看 `desktop:`（不是 `false`）；`webwin.js` 看 web window；`gpu.worker.js` 看 GPU、GL ES、WebGL 与
     画 GL 的程序名（`es2gears`、`raylib`、`imgui`、`egui`、`sdl3-gl`、`wordcraft`）；`gpu.webgpu.js` 看 `webgpu`、`wgpu`。
@@ -151,6 +154,7 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
 | desktop-page | `demo/index.html`（站点首页的桌面） | 开它的步骤（源码里写到 `computer.js` 的） |
 | demo-page、browsers、harness | `demo/dev.html`；`tests/e2e/Dockerfile`；`run.mjs`、`serve.mjs`、`build.mjs` | 全部步骤 |
 | frame-page | `src/frame/frame.html` | 用 frame 的步骤文件（构建把它复制到 `frame.js` 旁边） |
+| arm64-core-build、arm64-core | `src/arm64/core.wasm`；`src/arm64/core/` 与 `tools/arm64/` | 产物 `core.wasm` 改动触发用 `arm64` 的测试与步骤（构建把它复制到 `arm64.js` 旁边）；Rust 核心源码与构建脚本本身不触发（改完重编产物时触发） |
 | toolchain | `tools/toolchain/`、`build-programs`、`prepare-wasm`、`fetch-wali-apps`、`tools/nodejs/build.mjs` 等 | 不跑：它们造的东西或在仓库里（改了另有规则）或在仓库外；它们写出的文件名也不算测试的输入（`tools/nodejs/build.mjs` 另按 node-runtime 选） |
 | compat、by-hand | `tests/compat/`；量具、手工检查、命令行、跨域代理、示例 | 不跑（手动跑；`.ts` 的有类型检查） |
 | release | `tools/release/` | 不跑（发版时在构建机上手动跑，出程序包的附件） |
@@ -850,6 +854,9 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   sdl3-demo 的镜像，跑完即删；程序包里没有 foot 的条目（`apps-dk1` 起）时带原因跳过。Playwright 的 Firefox 对跨源 frame 既不能执行脚本也不送输入：
   那里只核对页面截图的像素与 `apps()`、`launch()`，其余带原因跳过。单元与集成 `desktop.test.ts`：解析、登记、图标、启动、等窗口、看目录（单元里的
   时间用假时钟，不看机器快慢），Node 里演示镜像与点名 foot 的镜像上的登记与启动。
+- 浏览器步骤 `52-arm64.mjs`（[arm64-jit.md](arm64-jit.md)）：核对 `boot()` 关着 `arm64` 时拒绝 AArch64 ELF 且不加载 `arm64.js`；
+  开着时按需加载 `arm64.js` 与 `arm64.core.wasm`，分别在只解释（`{ jit: false }`）与默认翻译下跑静态夹具（启动、线程、信号、fork、`smp` 内存序与热改代码、
+  `compute` 二次执行复用翻译缓存）；若 `node tests/programs/arm64/fetch.mjs` 已取到 `demo/apps/arm64/alpine/`，再跑动态链接的 BusyBox 连 musl `ld.so` 三遍，缺了时该步跳过。
 - 浏览器步骤 `97-display-lock`：无头浏览器里 Esc 不放开指针锁与全屏（步骤在屏幕的文档里调 `exitPointerLock()`、`exitFullscreen()`），锁着时真鼠标的
   移动量不可信（在页面里派发带 `movementX/Y` 的 `pointermove`）；Playwright 的 WebKit 没有窗口焦点、锁不了指针，Firefox 够不着跨源 frame 的文档、
   也不往里送输入，这几处带原因跳过；raylib 一步在两次 F 之间等 300 ms（松开与下一次按下落在它的同一帧里就看不到），程序包里的 raylib-demo 没有

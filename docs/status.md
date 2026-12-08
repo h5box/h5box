@@ -90,6 +90,7 @@
 | 用户态（[toolchain.md](toolchain.md)、[userland.md](userland.md)）：BusyBox 1.36.1、bash 5.3、curl 8.23（HTTP/2）、git 2.56.1（含 HTTP 传输）、sqlite3、GNU coreutils 等、jq、rsync、ssh、ripgrep、fd，Lua、Vim；第一次用到才下载；`sudo`、`apt`、`docker` 一类给出说明；agent 常发的命令（参考端有工具的 477 条）435 条与 Ubuntu 完全一致（[compat.md](compat.md)） | ✅（91.2%，按权重 93.9%） |
 | Python（[toolchain.md](toolchain.md)“Python”）：CPython 3.14，ssl、sqlite3、pip、线程、`multiprocessing`、asyncio；C、C++、Rust 写的扩展经 `dlopen` 装（[dynamic-loading.md](dynamic-loading.md)），编好的 numpy、pandas、Pillow、lxml、matplotlib、pydantic 等由 `mkrootfs --wheels` 装进镜像；演示站开发者视图预装 numpy、pandas，桌面页装上程序包里全部 23 个 | ✅（速度是原生的 1/2 到 1/4） |
 | WASI preview1（[wasi.md](wasi.md)）：`wasm32-wasip1` 的程序（C、Rust、Go、Zig、TypeScript 7 的 `tsc.wasm`）加执行权限直接运行，不经盒里的 `node`；wasi-threads 也能起 | ✅ |
+| AArch64 程序（[arm64-jit.md](arm64-jit.md)）：内核认出静态与动态链接的 aarch64 Linux ELF，进程 Worker 按需载入 Rust 核心解释并把热代码翻译成 Wasm；`boot({ arm64 })` 默认关，开了默认翻译（`{ jit: false }` 只解释） | 🧪 实验性（默认关；三浏览器 `52-arm64` 已过，未在 ARM 宿主实测） |
 | Rust 程序在盒外用上游的 `wasm32-wali-linux-musl` 目标编（[toolchain-rust.md](toolchain-rust.md)）；盒内没有 C、Rust 编译器 | ✅ |
 | Node.js（[architecture.md](architecture.md)“Node.js（原型）”）：用户的 JS 跑在浏览器的引擎上，内置模块用 Node v26 自己的 `lib/`；npm（真实 registry）、https、`worker_threads`、`node:http2`（含 gRPC）、`node:sqlite`，Vite 8、Next.js 16、Tailwind 4 能开发与构建；原生插件用 Wasm 版或替身（[node-addons.md](node-addons.md)）。默认关闭（不在 WebAssembly 沙箱内，见已知限制），`jsExecutables: true` 打开 | 🧪 实验性 |
 

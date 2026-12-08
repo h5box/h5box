@@ -375,6 +375,17 @@ describe('dynamic loading: the kernel holds the libraries', () => {
     assert.deepEqual(phases(), { compile: 6, replay: 7 });
   });
 
+  it('a module a worker sends just before its thread ends reaches the kernel by way of the worker pool, as one sent while it ran', async () => {
+    await runCase(t, DL_CASES[2]);
+    const k = t.kernel as unknown as { libraries: { byId: Map<number, { module: unknown }> }; workers: { late: (msg: unknown) => void } };
+    const [content] = [...k.libraries.byId.values()].filter((c) => c.module);
+    const module = content.module;
+    content.module = null;
+    // What the pool hands on of what an idle worker says (WorkerPool listen()).
+    k.workers.late({ type: 'dl-module', module });
+    assert.equal(content.module, module);
+  });
+
   it('a process that loaded 255 libraries leaves them compiled for the next one', async () => {
     const lots = DL_CASES.find((c) => c.args[0] === 'lots')!;
     await runCase(t, lots);

@@ -88,6 +88,13 @@ export interface Platform {
   serial?(): SerialHost | undefined;
   /** Loads the serial ports' driver (serial.js: src/serial/driver.ts) when the box's are first asked for. */
   loadSerial?(): Promise<typeof import('../serial/driver.ts')>;
+  // --- arm64 (begin) ---
+  /**
+   * The bytes of the AArch64 translator's core (src/arm64/core.wasm; arm64.core.wasm in a build), asked for when the
+   * first AArch64 program is loaded (kernel/loader.ts). Without it such programs do not run (ENOEXEC).
+   */
+  loadArm64Core?(): Promise<BufferSource>;
+  // --- arm64 (end) ---
 }
 
 /** Atomics.waitAsync(view, index, value) through the platform's, if it has one. */
@@ -99,7 +106,8 @@ export function waitAsync(platform: Platform, view: Int32Array, index: number, v
 
 export interface ModuleDescriptor {
   module: WebAssembly.Module;
-  abi: 'wali' | 'wasi';
+  /** 'arm64': `module` is the AArch64 translator's core, with which the worker's AArch64 runtime runs the ELF image of `arm64` (src/arm64). */
+  abi: 'wali' | 'wasi' | 'arm64';
   /** Export names of mutable globals (stack pointer, TLS base, ...). */
   globalExports: { index: number; name: string; valtype: number }[];
   tableExport: string | null;
@@ -115,6 +123,17 @@ export interface ModuleDescriptor {
   /** Can load shared libraries: exports the registry of loaded libraries (runtime/dl.ts). */
   dl?: boolean;
   // --- dynamic loading (end) ---
+  // --- arm64 (begin) ---
+  /**
+   * An AArch64 Linux program (abi 'arm64'): the bytes of its ELF file, shared with every worker that runs it.
+   * `module` is the translator's core (src/arm64/core.wasm), which the worker instantiates on the process's memory
+   * for each thread. `interp`: the program interpreter (ld.so) of a dynamically linked program, and the address it
+   * goes at. `cache` (with `jit`): the translations of the file's code, which the workers that run it enter and take
+   * from (src/arm64/cache.ts); `modules`: those translations compiled, by where their records start in the cache
+   * (words), as the workers that compiled them gave them to the kernel ('arm64-module').
+   */
+  arm64?: { elf: SharedArrayBuffer; interp?: { elf: SharedArrayBuffer; base: number }; runtime?: string; jit?: boolean; cache?: SharedArrayBuffer; modules?: Map<number, WebAssembly.Module> };
+  // --- arm64 (end) ---
 }
 
 // --- dynamic loading (begin) ---
@@ -147,9 +166,10 @@ export interface StartMessage {
   env: string[];
   /** fork: state captured by the parent's runtime. */
   forkState?: unknown;
-  /** thread: entry point and argument. */
+  /** thread: entry point, argument, and optional host-side state (AArch64 clone flags/ctid). */
   threadFn?: number;
   threadArg?: number;
+  threadState?: unknown;
   /** A WASI image's: what its threads share (wasm/module.ts, WASI_SHARED_BYTES). */
   wasiShared?: SharedArrayBuffer;
   /** Wall-clock time (ms) the kernel booted: the origin of CLOCK_MONOTONIC. */
@@ -195,8 +215,12 @@ export type WorkerToKernel =
   | { type: 'log'; message: string }
   // --- dynamic loading (begin) ---
   /** A library this worker compiled, for the kernel to keep (kernel/dl.ts). */
-  | { type: 'dl-module'; module: DlModule };
+  | { type: 'dl-module'; module: DlModule }
 // --- dynamic loading (end) ---
+// --- arm64 (begin) ---
+  /** A translation this worker compiled: the record at `record` (words) of the cache whose id is `cache` (src/arm64/cache.ts). */
+  | { type: 'arm64-module'; cache: number; record: number; module: WebAssembly.Module };
+// --- arm64 (end) ---
 
 // --- node workers (begin) ---
 // Threads of JavaScript programs (sys/spawn.ts).

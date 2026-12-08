@@ -28,6 +28,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
 function pool(opts: { floor?: number; inUse?: WebAssembly.Memory[]; reuse?: boolean | WorkerReuse } = {}) {
   const made: FakeWorker[] = [];
   const logs: string[] = [];
+  const late: unknown[] = [];
   const p = new WorkerPool({
     create: () => {
       const w = new FakeWorker();
@@ -38,8 +39,9 @@ function pool(opts: { floor?: number; inUse?: WebAssembly.Memory[]; reuse?: bool
     reuse: opts.reuse ?? true,
     inUse: () => opts.inUse ?? [],
     log: (_level, m) => logs.push(m),
+    late: (msg) => late.push(msg),
   });
-  return { p, made, logs };
+  return { p, made, logs, late };
 }
 
 /** A worker given back: its thread is released, it unwinds and says it is ready, holding `held`. */
@@ -76,6 +78,22 @@ describe('worker pool', () => {
     p.giveBack(w, null);
     assert.equal((w as FakeWorker).ended, true);
     p.stop();
+  });
+
+  it('passes on what a worker given back says besides that it is ready: its thread posted it before it ended', async () => {
+    const { p, late } = pool();
+    p.start();
+    await tick();
+    const w = p.take() as FakeWorker;
+    let released = false;
+    p.giveBack(w, () => (released = true));
+    assert.ok(released);
+    // The kernel stopped listening when the thread ended; this was on its way then.
+    const module = { type: 'arm64-module', cache: 1, record: 2048, module: null };
+    w.onmessage!(module);
+    w.ready();
+    assert.deepEqual(late, [module]);
+    assert.equal(p.take(), w, 'and it is ready');
   });
 
   it('never reuses a worker that ran a JavaScript executable', async () => {
