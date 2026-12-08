@@ -1,6 +1,6 @@
 # 盒里的浏览器：页面宿主、桌面浏览器应用、Playwright、pywebview 与应用窗口
 
-> 任务书：[tasks/browser.md](tasks/browser.md)。现状：**第 0 段（测量）、第 1 段（页面宿主、桌面浏览器应用与原版 `playwright-cli` / `@playwright/test`）、第 2 段（`pywebview` 后端与“装成桌面应用”）、`playwright-cli` 命令提速与第 3 段（应用窗口底层能力：公开协议 v1、多窗口／无边框拖动区／精简菜单栏／文件拖入／真桌面模态对话框／剪贴板、盒内纯 JS `webview-nodejs` 库）均已完成**（2026-12-04，东八）。
+> 现状：**第 0 段（测量）、第 1 段（页面宿主、桌面浏览器应用与原版 `playwright-cli` / `@playwright/test`）、第 2 段（`pywebview` 后端与“装成桌面应用”）、`playwright-cli` 命令提速与第 3 段（应用窗口底层能力：公开协议 v1、多窗口／无边框拖动区／精简菜单栏／文件拖入／真桌面模态对话框／剪贴板、盒内纯 JS `webview-nodejs` 库）均已完成**（2026-12-04，东八）。
 
 ## 这是什么
 

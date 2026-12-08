@@ -6,6 +6,19 @@
 ## 1. 现在停在哪
 
 <!-- 状态：接手后先核对这一节，再往下做（写于 12-08 16:49） -->
+<!-- 12-09 起由临时统筹接手（随时可交还）；下面第一条是 12-09 的现状，其后各条写于 12-08 -->
+- **12-09 进主干**：ARM64 用户态翻译（`boot({ arm64: true })`，默认关；[arm64-jit.md](arm64-jit.md)）与公开前的文档整理（英文 README、
+  [docs/README.md](README.md) 目录）。门槛 `bea8159a9029-1209-065116`（整套）只败 GridCraft 一步，按计划单跑 `-1209-071901` 通过；WebKit 只作记录。
+  `.github/workflows/arm64-order.yml`：手动触发，ubuntu-24.04-arm 上跑 smp order 20 轮，同一 UTC 日至多 3 次（用户定，分钟数有限），
+  macOS 那项仓库公开后才跑。
+- **v0.10.0 即公开版（12-09 用户同意）**：收 ARM64（默认关）与 CI、fork 只抄写过的区间、ash 长循环修复、安全中危修复（修不完的写进已知问题）、
+  新文档；发版带 GPL 源码附件，说明里放基准数（赢的输的都写）。可插拔 MMU、翻译缓存落盘、加密扩展、llama.cpp + WebGPU 进 v0.11。
+  周四晚定稿，周五整套门槛与换演示，周六公开。缺源码附件的旧版本由用户自己下架；历史不重写。
+- **12-09 定的做法**：很长期的功能先出方案、统筹先看再做；所有任务都要让统筹知道；审查归统筹，只有合主干、换演示、真要拍板的事问用户。
+  工作站省时：执行器只跑类型检查、单元、自己改到或新加的集成文件与复现脚本，不跑整道集成、不跑浏览器；审过的几条合进一个集成分支，
+  整套门槛一批只跑一次，挂了再二分；吃多核的经 `with-lock.mjs`，同时编 C/Rust 的至多 2 条。
+- **接下来的合入次序**（都碰 `mm.ts`）：fork 只抄写过的区间（与 ARM64 有 2 处冲突）→ 安全修复各条（新测试放 `security-<名>.test.ts`）
+  → ash 长循环修复 → 基准套件 `bench/`。可插拔 MMU 从 ARM64 头开分支，方案落定前不合。
 - **v0.9.0 已发布**（12-07 01:42；[release](https://github.com/h5box/h5box/releases/tag/v0.9.0)，标签在 `c0868128`）：`dist` 发布件、程序包、`SHA256SUMS` 三个附件，
   源码附件照旧不上传，留在工作站 `w85-rel090/out-1`（经过在 `w85-rel090/record/release.txt`）。**主干 `main` 与开发分支是同一个头**，标签之后只有发布后的文档
   （`git log --format='%h %s' -3 origin/main` 核对；开发分支随会话换名，这一个会话用 `claude/dreamy-fermat-l735gw`）。
@@ -44,7 +57,7 @@
   发 v0.9.0 用的那次主机授权到 12-12 03:27，主机上的临时文件发完就删了。
 - 12-05 合入浏览器的标签页移进窗口标题栏（`520c2fa`；门槛在工作站，`docs/testing.md` 门槛表 520c2fa 一行与偶发清单 12-05 的两条）。
   同日修了它首跑露出的偶发：盒里浏览器的首个空白页在路上时不再另赋地址（`8cc291b`，门槛表同名一行）；办公程序合一的原型合入（`a39e59d`，结论 [craft-onebin.md](craft-onebin.md)，等用户定，第 3 节）。
-- 12-04 合入盒里浏览器第 1、2 段（[browser.md](browser.md)）；12-04 又合入命令提速与第 3 段（应用窗口的底层能力），任务书的四段都做完了（任务书 [tasks/browser.md](tasks/browser.md)），交来照第 5 节审、过门槛、合入。
+- 12-04 合入盒里浏览器第 1、2 段（[browser.md](browser.md)）；12-04 又合入命令提速与第 3 段（应用窗口的底层能力），任务书的四段都做完了（任务书已删，结论在 browser.md），交来照第 5 节审、过门槛、合入。
 - **下次发版说明要写的不兼容改动**：新程序包里 11 个程序（sc3 上重编的 9 个命令行程序及 `deckcraft.wasm`、`pdfcraft.wasm`）导入 `wali.SYS_h5box_spawn`，放在旧 dist 上回 `ENOSYS`、起不了子进程（`make` 跑不了 recipe；第三方清单“候选包 `apps-sc3a-spawn.tgz`”的“发版时”）。盒里浏览器第 1 段：页面模式与同站 frame 下 Portal 的文档带 `Document-Isolation-Policy: isolate-and-credentialless`（跨站 frame 不加）；Chromium 里嵌入方脚本读 Portal `<iframe>` 的 `contentDocument` 会抛 `SecurityError`，盒里的页面也碰不到嵌入页的 DOM；`postMessage`、`box.fetch()`、`box.capturePortal()` 不受影响。直接操作 Portal iframe DOM 的集成改用 `postMessage`，或把 frame 部署到独立的跨站源。
 
 ## 2. 接下来
@@ -131,7 +144,7 @@ v0.8.0 这一轮的备查：
   12-04 04:15 用户定：不做 Electron 兼容（有现成的 Electron 程序要跑再说）；第 3 段之前先给盒里的 playwright-cli 命令提速。
   12-04 04:58 用户定：应用包的形态还没想好，第 3 段改做应用窗口（webview）的底层能力。没定的提议：应用＝前端网页加清单（Web App Manifest），
   要后端带 Node 或 Python；打成一个 zip 文件（如 `.h5app`），带代码与依赖、不带运行环境与数据，清单有 `id`、`version`，再装即升级；
-  装别人的应用弹一次确认，盒里不另加隔离；“另一个盒子”是自己的、发给别人，还是嵌入方上架（要公开接口）没定。任务书 [tasks/browser.md](tasks/browser.md)（12-03 交出去）。
+  装别人的应用弹一次确认，盒里不另加隔离；“另一个盒子”是自己的、发给别人，还是嵌入方上架（要公开接口）没定。任务书 12-03 交出去，做完已删，结论在 [browser.md](browser.md)。
 - **12-06 定了的：办公与图形程序**：“演示”（DeckCraft）、“PDF”（PdfCraft）12-06 已合入（第 1 节）；PhotoCraft（盒里叫“图像编辑”）、CADCraft（叫“CAD”）
   后面做，用户同意的排期在 status.md 路线图“图像编辑与 CAD”一行：前两个合入后先合并共用补丁，再一起摸底显卡通路，再正式做（12-07 改成三个并行，见下）。
   前两个合入后由主会话直接起下一步，不再问；只有“只能在 Chromium 里用”这类取舍带数字回来问。
