@@ -1,7 +1,7 @@
 # 盒子页面到内核的边界：安全审查
 
 > 审查对象：`main` 的 e0b9088（文件管理器应用包与页面的 `files` 接口合入之后）。只读审查，没改被审的代码。
-> 依据的设计：[app-packages.md](../app-packages.md)“安全”“第 5 步怎样做的”，[desktop.md](../desktop.md)“网页窗口”，[local-dir.md](../local-dir.md)。
+> 依据的设计：`app-packages.md`（已删，见下）“安全”“第 5 步怎样做的”，[desktop.md](../desktop.md)“网页窗口”，[local-dir.md](../local-dir.md)。
 > 复现：附录 A 的脚本当时在 Node 下跑（11-28 删了，见文首表）；附录 B 是要浏览器的，复核见文首表。
 > 之后：应用包这一层（`window.h5box`、包窗口、`appFile`、frame 通道的 `open`/`read`/`close`）已删，`app-packages.md` 不在了，
 > 它“安全”一节里仍成立的部分搬到 [desktop.md](../desktop.md)“网页窗口/安全”。F1 说的那条路（经包窗口）随之没有了，F2 仍在；

@@ -1,7 +1,7 @@
 # AGENTS.md
 
 ## 项目导航
-- 简介：h5box 是跑在浏览器标签页里的 Linux 兼容内核（对标 BrowserPod，独立实现）；也给外部 AI agent
+- 简介：h5box 是跑在浏览器标签页里、给 WebAssembly 程序的 Linux 兼容内核（不模拟 CPU、不要服务器）；也给外部 AI agent
   当执行沙箱：模型循环在 box 外，box 只执行命令、改文件（`docs/agent.md`）。仓库 `h5box/h5box`，默认分支 `main`。
 - 技术栈：TypeScript（Node ≥ 22.18 直接运行 .ts）、esbuild、Binaryen；程序用 C/C++、Rust 编（clang + wasm-ld）。
 - ABI：WALI，每个 Linux 系统调用是 Wasm import `wali.SYS_*`，布局同 x86-64；WASI preview1 程序也直接跑（`docs/wasi.md`）。
@@ -150,6 +150,7 @@ flowchart TB
 ```
 
 ## 项目文档
+- `docs/README.md`：全部文档的目录（英文，公开读者的入口），增删手册时同改；`docs/embedding.md`：嵌入方的部署与页面条件。
 - `docs/status.md`：功能现状、回归与各浏览器、与 BrowserPod 对照、性能与下载体积、已知限制、路线图；功能变化时改这里。
 - `docs/testing.md`：回归手册：两档（按改动、整套）、命令、选择规则、收尾检查、结果文件、在 Docker 里各道同时跑。
 - `docs/architecture.md`：架构、镜像格式、Portal 与中继、出站网络、隔离的源、信号、进程之间、Node.js、浏览器差异与缺口。
@@ -157,10 +158,8 @@ flowchart TB
 - `docs/toolchain-rust.md`：Rust/WALI、rustix、wgpu 与 eframe 构建、ArtCraft 配方与 WordCraft 实测。
 - `docs/agent.md`：给外部 agent 的执行沙箱：`box.exec` 与进程控制、`h5box/agent` 的会话、文件与桌面工具、各家适配。
 - `docs/agent-remote.md`：agent 在服务器、box 在浏览器：部署、断线语义、MCP 与边车、协议（可照着实现另一端）、安全边界。
-- `docs/craft-mcp-explore.md`：两个办公程序自带 MCP 的探索（盒里通、耗时、互相覆盖、三个方案），原型在 `prototypes/craft-mcp/`。
-- `docs/gridcraft-explore.md`：GridCraft 进盒子的探索（已移植，定案处有标注）；`docs/wordcraft-size.md`：WordCraft 的体积。
+- 调研记录（不是现状手册，如 `craft-mcp-explore`、`inbox-cc`）：分组见 `docs/README.md`。
 - `docs/craft-onebin.md`：办公程序把 CLI 合进桌面版的原型（体积、启动、`wordcraft ctl`），原型在 `prototypes/craft-onebin/`。
-- `docs/inbox-cc.md`：盒内 C 编译器的探索（11-27 定先不做）；`docs/rolldown-wasm-panic.md`：Rolldown 绑定偶发 panic 的查因。
 - `docs/fetch-network.md`：免网关的 fetch 网络：分流、TLS 终结、证书与信任、头的规则、失败时、密钥注入与白名单。
 - `docs/local-dir.md`：本地目录挂载：用法、语义映射、覆盖层、写入与缓存、句柄报的错、自己写的句柄、同一个目录挂两处。
 - `docs/images.md`：打镜像：`--programs` 与依赖的两张表、放自己的文件（`--extra` 或手拼，签名是对嵌入方的承诺）、摘要、CJK 字体层。
@@ -196,7 +195,7 @@ flowchart TB
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。
 - 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`、`tools/toolchain/rust/`。
 - `docs/handover.md`：主会话的交接（11-30）：停在哪、接下来、等用户定的事，合入、回归、部署、发版的做法，红线与待办。
-- `README.md`：简介、快速开始、嵌入方法；保持精简，不随功能更新。`CLAUDE.md`：工作流约定。
+- `README.md`（英文）与 `README.zh.md`：定位、快速开始、嵌入与 agent 的例子、性能；保持精简、两份同改。`CLAUDE.md`：工作流约定。
 - `docs/demo.png`：演示页截图（README 引用）。`LICENSE`、`NOTICE`：Apache-2.0 与第三方材料的说明。
 
 ## 项目约束

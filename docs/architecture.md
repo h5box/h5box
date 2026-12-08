@@ -95,7 +95,7 @@
 
 三种拿到可运行程序的方式：
 
-1. **无 libc 的小程序**（本仓库的测试程序和自带 userland 就是这样写的）。包含 [`userland/include/wali.h`](userland/include/wali.h)，用任意带 wasm32 目标的 clang 即可编译：
+1. **无 libc 的小程序**（本仓库的测试程序和自带 userland 就是这样写的）。包含 [`userland/include/wali.h`](../userland/include/wali.h)，用任意带 wasm32 目标的 clang 即可编译：
 
    ```bash
    npm run build:programs
