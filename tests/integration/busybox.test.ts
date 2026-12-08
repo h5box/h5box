@@ -18,6 +18,13 @@ const CHECKS: Check[] = [
   ['sh: pipes', 'echo abc | tr a-z A-Z', 'ABC\n'],
   ['sh: subshells and command substitution', 'a=$(echo hi; (echo there)); echo "$a" | wc -l', /^\s*2\n$/],
   ['sh: for, while, case', 'for i in 1 2 3; do case $i in 2) echo two;; *) echo n$i;; esac; done; i=0; while [ $i -lt 2 ]; do i=$((i+1)); done; echo $i', 'n1\ntwo\nn3\n2\n'],
+  // Every builtin fills a jmp_buf: each one used to leave a saved stack behind, so the shell's memory grew and
+  // the loop slowed down with the square of its length (100,000 rounds took over three minutes).
+  [
+    'sh: a long loop keeps its memory',
+    'v() { while read k n r; do case $k in VmSize:) m=$n;; esac; done < /proc/$$/status; }; v; a=$m; i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; v; echo $i $((m - a < 256))',
+    '20000 1\n',
+  ],
   ['sh: functions and local', 'f() { local v=$1; echo "f:$v"; return 3; }; f arg; echo rc=$?', 'f:arg\nrc=3\n'],
   ['sh: here-documents', 'cat <<EOF\nline $((1+1))\nEOF', 'line 2\n'],
   ['sh: redirection', 'cd /tmp && echo data > f && echo more >> f && cat < f', 'data\nmore\n'],

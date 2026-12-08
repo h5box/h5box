@@ -86,6 +86,8 @@ interface JmpSlot {
   len: number;
   /** Shadow stack pointer at setjmp time. */
   sp: number;
+  /** The jmp_buf setjmp() filled. */
+  env: number;
   /** Signal mask to restore (sigsetjmp with savesigs), as a decimal string. */
   mask: string | null;
 }
@@ -98,7 +100,7 @@ type Pending = { kind: 'fork' } | { kind: 'setjmp'; env: number; saveMask: boole
 interface ForkState {
   globals: (number | bigint)[];
   asyData: number;
-  jmp: [number, number, number, number, number, string | null][];
+  jmp: [number, number, number, number, number, number, string | null][];
   jmpNext: number;
   jmpFree: [number, number][];
   arenaPtr: number;
@@ -568,7 +570,7 @@ export class ProcessRuntime implements WaliHost {
     const globals: (number | bigint)[] = [];
     for (const g of this.image.globalExports) globals.push((this.exports[g.name] as WebAssembly.Global).value);
     const jmp: ForkState['jmp'] = [];
-    for (const [id, s] of this.jmp) jmp.push([id, s.ptr, s.cap, s.len, s.sp, s.mask]);
+    for (const [id, s] of this.jmp) jmp.push([id, s.ptr, s.cap, s.len, s.sp, s.env, s.mask]);
     return {
       globals,
       asyData: this.asyData,
@@ -595,7 +597,7 @@ export class ProcessRuntime implements WaliHost {
     }
     this.asyData = state.asyData;
     this.jmp = new Map();
-    for (const [id, ptr, cap, len, sp, mask] of state.jmp) this.jmp.set(id, { ptr, cap, len, sp, mask });
+    for (const [id, ptr, cap, len, sp, env, mask] of state.jmp) this.jmp.set(id, { ptr, cap, len, sp, env, mask });
     this.jmpNext = state.jmpNext;
     this.jmpFree = state.jmpFree.map(([ptr, cap]) => ({ ptr, cap }));
     this.arenaPtr = state.arenaPtr;
@@ -664,15 +666,25 @@ export class ProcessRuntime implements WaliHost {
     let id = this.jmpId(env);
     let slot = this.jmp.get(id);
     if (!slot || slot.sp > sp) {
-      id = this.jmpNext++;
+      // The slot this jmp_buf got at this same depth is done with even when the program has written over the id
+      // in it since: BusyBox ash fills a jmp_buf in the frame of every builtin it runs, and the stack is reused in
+      // between. Kept, those slots piled up one per loop iteration, and every setjmp() walked them all.
       slot = undefined;
+      for (const [i, s] of this.jmp) {
+        if (s.sp === sp && s.env === env) {
+          id = i;
+          slot = s;
+          break;
+        }
+      }
+      if (!slot) id = this.jmpNext++;
     }
     if (!slot || slot.cap < len) {
       if (slot) this.jmpFree.push({ ptr: slot.ptr, cap: slot.cap });
       const i = this.jmpFree.findIndex((f) => f.cap >= len);
       const buf = i >= 0 ? this.jmpFree.splice(i, 1)[0] : null;
       const cap = buf ? buf.cap : Math.max(256, len + (len >> 1));
-      slot = { ptr: buf ? buf.ptr : this.arenaAlloc(cap), cap, len: 0, sp: 0, mask: null };
+      slot = { ptr: buf ? buf.ptr : this.arenaAlloc(cap), cap, len: 0, sp: 0, env, mask: null };
       this.jmp.set(id, slot);
     }
     mem.refresh();
@@ -681,6 +693,7 @@ export class ProcessRuntime implements WaliHost {
     mem.setU32(env + 4, id);
     slot.len = len;
     slot.sp = sp;
+    slot.env = env;
     slot.mask = saveMask ? String(this.sys.call(K.sigprocmask, A.SIG_BLOCK, null)) : null;
   }
 
