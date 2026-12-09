@@ -13,7 +13,6 @@ import { hasApp, rootfsImage } from './helpers.ts';
 
 const BUSYBOX = hasApp('busybox');
 const BASH = BUSYBOX && hasApp('bash');
-const enc = new TextEncoder();
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

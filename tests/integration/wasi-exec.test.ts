@@ -695,7 +695,7 @@ describe('WASI programs run by the kernel', () => {
       ),
     );
     const r = await t.exec(['/bin/inside.wasm'], { cwd: '/proj' });
-    const [NOENT, NOTCAPABLE] = [W.NOENT, W.NOTCAPABLE];
+    const NOENT = W.NOENT;
     assert.deepEqual(
       [r.code, r.stdout.trim().split('\n').map(Number)],
       [0, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NOENT, NOENT, NOENT, NOENT, NOENT, 0, 0]],

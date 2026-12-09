@@ -19,7 +19,7 @@ import { after, before, describe, it } from 'node:test';
 import { installTree, type H5Box, type Kernel } from '../../src/node/index.ts';
 import { fixtureDir } from '../../tools/nodejs/fetch-fixtures.mjs';
 import { APPS_DIR, hasApp, hasNode } from './helpers.ts';
-import { APP, ENV, appTools, bootApp, hostTree, nativeCopy } from './node-apps.ts';
+import { APP, appTools, bootApp, hostTree, nativeCopy } from './node-apps.ts';
 
 const missing = !hasNode()
   ? 'needs demo/apps/node.jsexe (node tools/nodejs/build.mjs)'

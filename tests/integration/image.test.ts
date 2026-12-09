@@ -40,7 +40,6 @@ const { image, id } = buildImage({
   mtime: 1_700_000_000_000,
 });
 const ENV = ['PATH=/bin:/usr/bin', 'HOME=/root'];
-const README = /^This filesystem lives in memory/;
 
 const sh = (kernel: Kernel, script: string) => run(kernel, { path: '/bin/sh', argv: ['sh', '-c', script], env: ENV, timeoutMs: 20000 });
 /** Text without the colours of the welcome text (/etc/motd). */

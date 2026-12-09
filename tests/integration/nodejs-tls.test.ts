@@ -490,7 +490,7 @@ describe('Node.js runtime: crypto against native Node', { skip }, () => {
       if (name.startsWith('webcrypto')) {
         assert.deepEqual(r.algorithm, [bits, e === 3 ? [3] : [1, 0, 1]], name);
         const priv = crypto.createPrivateKey({ key: r.privateJwk, format: 'jwk' });
-        const pub = crypto.createPublicKey({ key: Buffer.from(r.publicSpki, 'base64'), format: 'der', type: 'spki' });
+        crypto.createPublicKey({ key: Buffer.from(r.publicSpki, 'base64'), format: 'der', type: 'spki' });
         assert.equal(priv.asymmetricKeyDetails!.modulusLength, bits, name);
         assert.equal(Number(priv.asymmetricKeyDetails!.publicExponent), e, name);
         assert.equal(crypto.createPrivateKey({ key: Buffer.from(r.privatePkcs8, 'base64'), format: 'der', type: 'pkcs8' }).export({ type: 'pkcs8', format: 'der' }).toString('base64'), priv.export({ type: 'pkcs8', format: 'der' }).toString('base64'), name);

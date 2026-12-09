@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { BytesSource, openImage, type ImageEntry } from '../../src/kernel/fs/image.ts';
 import { MemDir, MemSymlink } from '../../src/kernel/fs/memfs.ts';
-import { bootH5Box, run, type Kernel } from '../../src/node/index.ts';
+import { bootH5Box, run } from '../../src/node/index.ts';
 import { AMARO_FILE } from '../../src/nodejs/lib.ts';
 import { IMAGE_EPOCH } from '../../tools/image-epoch.mjs';
 import { buildImage, entriesFromDirectory, writeImage } from '../../tools/mkimage.mjs';
@@ -23,11 +23,6 @@ import { ON_DEMAND, onDemandCommands } from '../../tools/userland.mjs';
 import { APPS_DIR, bootRootfs, hasApp, USERLAND_DIR, type Session, type TestKernel } from './helpers.ts';
 
 const ENV = ['PATH=/bin:/usr/bin', 'HOME=/root'];
-const sh = async (kernel: Kernel, script: string): Promise<string> => {
-  const r = await run(kernel, { path: '/bin/sh', argv: ['sh', '-c', script], env: ENV, timeoutMs: 20000 });
-  assert.equal(r.code, 0, `${script}\n${r.stdout}${r.stderr}`);
-  return r.stdout;
-};
 
 describe('the default system', () => {
   it('without BusyBox, the toolbox is the whole userland', async () => {
