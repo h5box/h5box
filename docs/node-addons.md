@@ -1,222 +1,64 @@
 # 原生插件与调试（box 里的 Node.js）
 
-box 里的 `process.arch` 是 `wasm32`：用户的 JavaScript 跑在浏览器自己的引擎上，现成的 `.node` 文件（给真实 CPU 编的机器码）在这里跑不了。本文说明 npm 包的原生插件在 box 里怎样落地：调研表、机制、每个包的状态与证据、已知限制，以及怎样在浏览器的开发者工具里调试 box 里的 Node 程序。运行时的整体设计见 `docs/architecture.md` 的“Node.js”一节，代码在 `src/nodejs/`。
+> 现状：box 报告 `linux` / `wasm32`，真实 CPU 机器码 `.node` 不能运行。原生插件按四层依次兜底、不另起一套、项目文件一律不动：**npm 自选 Wasm 平台包 → 替身清单 → `process.dlopen`（emnapi）→ `node-gyp` 明确说明**。替身三张表（`PACKAGES` / `FILES` / `EXECUTABLES`）、`lightningcss` 离线吞错、`esbuild-wasm` stdout/stderr 递归与 TS 7 取舍见 [architecture.md](architecture.md#原生依赖的替身)；源码在 `src/nodejs/standins.cjs`、`src/nodejs/bindings/{addons,inspector}.ts`；专题与完整兼容矩阵见 [node-sqlite.md](node-sqlite.md)、[node-async-context.md](node-async-context.md)、[compat/npm-pm.md](compat/npm-pm.md)、[compat/npm-web.md](compat/npm-web.md)、[compat/npm-data.md](compat/npm-data.md)、[compat/npm-tools.md](compat/npm-tools.md)。
 
-## 一句话结论
+## 包兼容清单
 
-能用 WebAssembly 的都用上了，四层，按顺序兜底：
+2026-11-17 对 npm 热门原生包在盒内逐一实测，并随兼容道更新（离线集成覆盖见 `tests/integration/nodejs-{addons,frontend,pm,data,tools,web,sqlite,async-context}.test.ts` 与 `nodejs.test.ts`）。
 
-1. **npm 自己选中**：包把 `*-wasm32-wasi`（napi-rs）或 `cpu: wasm32` 的平台包列进可选依赖，npm 按 box 报告的平台（linux、wasm32）装上它，加载器经 `node:wasi` 与 emnapi 跑起来。不用做任何事。
-2. **替身清单**（`src/nodejs/standins.cjs`，镜像里的 `/usr/lib/h5box`）：包有等价的 Wasm 构建但 npm 选不到（没列进可选依赖、包名不同、API 不同、加载器顶层就抛错），第一次用到时由盒内 npm 装进 `~/.cache/h5box/standins`，项目文件一律不动。
-3. **`process.dlopen`**：`.node` 文件本身是 Wasm 模块（按 emnapi 的约定编的 Node-API 插件）就用 emnapi 实例化；是机器码就报 `ERR_DLOPEN_FAILED`，说清是哪种 CPU 的代码、该用什么替代。
-4. **说明**：要编原生插件的安装（node-gyp）不再跑 Python 的 gyp 然后莫名失败，而是一段话说明原因与替代，退出 1。
+| 分类 | 包与现状 / 替代 |
+| --- | --- |
+| ✅ npm 自选 Wasm 包 | `rolldown`（`@rolldown/binding-wasm32-wasi`）；`sharp`（`@img/sharp-webcontainers-wasm32` → `@img/sharp-wasm32`，`0.35.6` 自带单元测试 57/59［1833/1836］，与原生跑同 Wasm 包齐平，[compat/npm-data.md](compat/npm-data.md)）；`@tailwindcss/oxide`（`-wasm32-wasi`，Tailwind 4 + Vite 8 构建产物与原生用同 Wasm 包逐字节相同）；`oxc-resolver`、`@rspack/core`（仅对真实 registry 实测，无离线用例） |
+| ✅ 替身（未列入可选依赖的 napi-rs Wasm 包） | `oxc-parser`、`oxc-transform`、`oxc-minify`、`unrs-resolver`（开脚本由其 postinstall 装，关脚本由替身补装，离线见 `nodejs-tools.test.ts`）、`@node-rs/argon2`、`@node-rs/bcrypt`、`@node-rs/xxhash`、`@node-rs/crc32`、`@napi-rs/image`（其中 `oxc-transform`/`minify`、`@node-rs/*`、`@napi-rs/image` 仅对真实 registry 实测，无单独离线用例） |
+| ✅ 替身（另名 / 改 API / 纯 JS / 内置替代） | `esbuild`（`esbuild-wasm`）；`lightningcss`（`lightningcss-wasm`，兼 `FILES` 兜底 Yarn PnP）；`rollup`（`@rollup/wasm-node`）；`@parcel/watcher`（全版本钉 `@parcel/watcher-wasm@2.5.1`；依赖它与 `lightningcss` 的 `@tailwindcss/cli` 仅对真实 registry 实测，无离线用例）；`@swc/core`（`@swc/wasm` 适配层）；`sass-embedded`（`sass`）；`better-sqlite3`（≤ v12 与 v13 均落 `node:sqlite`，`13.2.0` 自带测试 305/361 见 [compat/npm-data.md](compat/npm-data.md)，覆盖面与限制见 [node-sqlite.md](node-sqlite.md)）；`pnpm` 12.9.1+（`@pnpm/wasm`；10/11 为纯 JS）；`typescript` 7（`typescript@~6.0.3`） |
+| ➖ 可选依赖 / 自带 JS 回退 | `msgpackr-extract`（`msgpackr` 纯 JS）；`fsevents`（仅 macOS，盒内走 inotify）；`cpu-features`（`ssh2` 可选）；`bufferutil`、`utf-8-validate`（`ws` 纯 JS）；`dtrace-provider`（编译失败被自身吞掉、降为空实现） |
+| ⚠ 部分可用 | `next`（`--webpack` 可用，Turbopack / `--rspack` 需原生绑定，见 [Next.js](#nextjs)）；`prisma` 7（`npm install`、`validate`/`format`/`generate` 与 `PrismaClient` 经 `@prisma/adapter-better-sqlite3` 或 `@prisma/adapter-pg` + `@electric-sql/pglite-socket`［连 PGlite］均可用；`migrate`/`db push` 需原生 `schema-engine` 报 `ENOEXEC`，见 [compat/npm-data.md](compat/npm-data.md)） |
+| ❌ 无 Wasm / 仅原生二进制（有替代） | `sqlite3`（异步，用 `node:sqlite` / `better-sqlite3`，或纯 Wasm 方案 `node-sqlite3-wasm`［MIT，同步文件库，实测可用］/ `sql.js`［MIT，内存库可导出］）；`bcrypt`（`bcryptjs` 或 `@node-rs/bcrypt`）；`argon2`（`@node-rs/argon2`）；`node-sass`（已弃用，用 `sass`）；`sodium-native`（`libsodium-wrappers`）；`tree-sitter`、`@ast-grep/napi`（`web-tree-sitter`）；`onnxruntime-node`（`onnxruntime-web`）；`@resvg/resvg-js`（`@resvg/resvg-wasm`，API 不同）；`@napi-rs/canvas`、`canvas`（`canvaskit-wasm`，API 不同）；`re2`（`RegExp` 或 `re2-wasm`）；`oxlint`（ESLint）；`@biomejs/biome`（`@biomejs/wasm-nodejs` 仅有 API 无 CLI；用 Prettier/ESLint）；`turbo`（npm workspaces 脚本）；`@vscode/ripgrep`（盒内有 BusyBox `grep` 与按需 WALI `rg`，[userland.md](userland.md)） |
+| ❌ 无 Wasm / 仅原生二进制（无直接替代） | `workerd`（`wrangler dev` 不可用）；`@sentry/cli`（盒外上传 source map）；`lmdb`；`node-pty`；`isolated-vm`；`deasync`；`classic-level` |
 
-## 调研表
+## 机制取舍与非直观坑
 
-2026-11-17 在 box 里逐个实测：每个包一个新 box，盒内 npm 对真实 registry `npm install`（装包脚本照常运行），记下装上的平台包，再跑一个最小用例。周下载量取自 npm 的下载统计（当周，百万）。“现状”：✅ 能用；⚠ 部分能用；❌ 不能用（给出说明或替代）；➖ 可选依赖，库自带 JavaScript 回退，缺了照常工作。
-
-| 包 | 周下载 | 官方的 Wasm 构建 | box 里 npm 装上的 | 现状 | 怎样做到 / 替代 |
-|---|---:|---|---|---|---|
-| esbuild | 425.5 | esbuild-wasm | 无平台包 | ✅ | 替身（可执行文件，`ESBUILD_BINARY_PATH`） |
-| lightningcss | 248.4 | lightningcss-wasm | 无 | ✅ | 替身（缺的平台包） |
-| rolldown | 173.0 | @rolldown/binding-wasm32-wasi（列入） | 该包 | ✅ | npm 自己选中 |
-| sharp | 167.4 | @img/sharp-wasm32（Emscripten） | @img/sharp-webcontainers-wasm32 → sharp-wasm32 | ✅ | npm 自己选中 |
-| rollup | 163.8 | @rollup/wasm-node | 无 | ✅ | 替身（`dist/native.js` 抛错后换导出） |
-| @tailwindcss/oxide | 124.3 | -wasm32-wasi（列入） | 该包 | ✅ | npm 自己选中 |
-| oxc-parser | 107.5 | @oxc-parser/binding-wasm32-wasi（未列入） | 无 | ✅ | 替身（本轮） |
-| next（@next/swc） | 94.4 | @next/swc-wasm-nodejs（Next 自己下载） | sharp 的 Wasm 版 | ⚠ | 见下文“Next.js” |
-| unrs-resolver | 85.8 | -wasm32-wasi（未列入） | 它的 postinstall 补装 | ✅ | 关掉脚本时由替身补装（本轮） |
-| oxc-resolver | 62.3 | -wasm32-wasi（列入） | 该包 | ✅ | npm 自己选中 |
-| @parcel/watcher | 60.2 | @parcel/watcher-wasm（另名，同 API） | 无 | ✅ | 替身，固定 2.5.1（见限制） |
-| @swc/core | 58.9 | 无 wasm32-wasi；@swc/wasm（API 不同） | postinstall 装 @swc/wasm | ✅ | 替身：`binding.js` 换成 @swc/wasm 上的适配层 |
-| msgpackr-extract | 58.4 | 无 | node-gyp 失败 | ➖ | msgpackr 用纯 JS |
-| @napi-rs/canvas | 55.7 | 无 | 无 | ❌ | 说明；canvaskit-wasm（Skia，API 不同） |
-| workerd（wrangler） | 53.4 | 无 | 安装脚本报平台不支持 | ❌ | `wrangler dev` 不可用 |
-| oxlint | 49.3 | 无 | 无 | ❌ | 说明；用 ESLint |
-| turbo | 45.2 | 无（Go 可执行文件） | 无 | ❌ | 它自己说明；用 npm 的 workspaces 脚本 |
-| @sentry/cli | 39.4 | 无（Rust 可执行文件） | 安装脚本失败 | ❌ | 在 box 外上传 source map |
-| fsevents | 37.5 | 仅 macOS | 作为可选依赖跳过 | ➖ | box 里监视文件走 inotify |
-| @biomejs/biome | 27.9 | @biomejs/wasm-nodejs（只有 API，没有命令行） | 无 | ❌ | 它自己说明；用 Prettier/ESLint |
-| prisma（@prisma/engines） | 26.5 | 7.x 的客户端与 schema 工具是 Wasm | — | ⚠ | `prisma generate` ✅；`migrate` 要 schema-engine 原生二进制（ENOEXEC） |
-| cpu-features | 20.9 | 无 | node-gyp 失败 | ➖ | ssh2 不用它也行 |
-| better-sqlite3 | 17.0 | 无 | 包内只有六种平台的 prebuild | ✅ | 替身落在 `node:sqlite` 上（它自己的测试 361 项过 303），见下文“SQLite” |
-| @rspack/core | 11.9 | @rspack/binding-wasm32-wasi（列入） | 该包 | ✅ | npm 自己选中，构建通过 |
-| bufferutil | 11.8 | 无 | node-gyp 失败 | ➖ | ws 用纯 JS |
-| canvas（node-canvas） | 11.1 | 无 | node-gyp 失败 | ❌ | node-gyp 的说明 |
-| sass-embedded | 10.5 | sass（同版本、同 API 的纯 JS） | sass-embedded-all-unknown（纯 JS，不支持嵌入模式） | ✅ | 替身：导出换成 sass（本轮） |
-| onnxruntime-node | 9.5 | onnxruntime-web | 下载脚本找不到 wasm32 | ❌ | onnxruntime-web |
-| utf-8-validate | 9.1 | 无 | node-gyp 失败 | ➖ | ws 用纯 JS |
-| oxc-transform | 8.9 | -wasm32-wasi（未列入） | 无 | ✅ | 替身（本轮） |
-| bcrypt | 8.8 | 无 | node-gyp 失败 | ❌ | 说明；bcryptjs 或 @node-rs/bcrypt |
-| lmdb | 8.2 | 无 | node-gyp 失败 | ❌ | 说明 |
-| @resvg/resvg-js | 7.7 | @resvg/resvg-wasm（API 不同） | 无 | ❌ | 说明；@resvg/resvg-wasm |
-| re2 | 6.3 | 无 | 自带的 node-gyp 失败 | ❌ | RegExp 或 re2-wasm |
-| node-pty | 6.1 | 无 | node-gyp 失败 | ❌ | — |
-| @ast-grep/napi | 6.0 | 无 | 无 | ❌ | 说明；web-tree-sitter |
-| dtrace-provider | 5.1 | 无 | 编译失败被它自己吞掉 | ✅ | 降级为空实现 |
-| tree-sitter | 4.2 | web-tree-sitter | node-gyp 失败 | ❌ | 说明；web-tree-sitter |
-| argon2 | 3.8 | 无 | node-gyp 失败 | ❌ | 说明；@node-rs/argon2 |
-| @node-rs/argon2 | 3.2 | -wasm32-wasi（未列入） | 无 | ✅ | 替身（本轮） |
-| @vscode/ripgrep | 3.0 | 无 | 无 | ❌ | box 里有 BusyBox 的 grep |
-| sqlite3 | 2.8 | 无 | prebuild 404 → node-gyp | ❌ | 见下文“SQLite” |
-| oxc-minify | 2.7 | -wasm32-wasi（未列入） | 无 | ✅ | 替身（本轮） |
-| isolated-vm | 1.6 | 无 | node-gyp 失败 | ❌ | — |
-| node-sass | 0.8 | 无（已弃用） | 自带的 node-gyp 失败 | ❌ | 说明；sass |
-| sodium-native | 0.7 | 无 | 无 | ❌ | 说明；libsodium-wrappers |
-| @node-rs/bcrypt | 0.5 | -wasm32-wasi（未列入） | 无 | ✅ | 替身（本轮） |
-| deasync | 0.5 | 无 | 构建脚本报不支持 wasm32 | ❌ | — |
-| @napi-rs/image | 0.4 | -wasm32-wasi（未列入） | 无 | ✅ | 替身（本轮） |
-| classic-level | 0.3 | 无 | node-gyp 失败 | ❌ | — |
-
-另：@node-rs/xxhash、@node-rs/crc32 同属“发了 wasm32-wasi 却没列入”，替身也覆盖（实测通过）；Tailwind CSS 4 的命令行（@tailwindcss/cli，经 @parcel/watcher 与 lightningcss）可用。
-
-## 机制
-
-### 1. npm 自己选中 Wasm 平台包
-
-npm 按 `process.platform`/`process.arch`（linux、wasm32）挑可选依赖：列了 `*-wasm32-wasi`（napi-rs 生成的、`cpu` 不限或为 wasm32）或 `cpu: ["wasm32"]` 的包（sharp 的 `@img/sharp-webcontainers-wasm32`）就装上。napi-rs 的加载器在 linux 上找不到 wasm32 的原生构建，转而加载 `<名>.wasi.cjs` 或 `<包>-wasm32-wasi`，后者用 `@napi-rs/wasm-runtime`（emnapi）与 `node:wasi` 实例化，线程是 worker_threads。这条路在第六波就通了（rolldown、oxide），本轮只是确认并测试。npm 判断 libc 时 box 报不出 glibc 也报不出 musl（`process.report` 没有那一项），只对写了 `libc` 的平台包有影响，wasm32 的包都不写。
-
-### 2. 替身清单
-
-`src/nodejs/standins.cjs` 三张表（mkrootfs 按表生成 `/usr/lib/node/<名>` 的小包、`/usr/lib/h5box/bin` 的脚本、`standins.json`），本轮在原有做法上加了几种条目：
-
-- **napi-rs 的 wasm32-wasi 包**（`napiWasi(包, 平台包)`，PACKAGES）：oxc-parser 等发了 `@…/binding-wasm32-wasi` 却没列进可选依赖，npm 永远不装；它们的加载器按名字 `require` 它，落到全局文件夹 `/usr/lib/node` 的同名小包，替身装上同版本的真包、原样导出。失败时照常抛出，napi-rs 的加载器把原因放进它报错的 `cause`。
-- **另名同 API 的包**：`@parcel/watcher-linux-wasm32-*` → `@parcel/watcher-wasm`（导出已包了一层，再包一层不改变什么）。
-- **API 不同的 Wasm 构建**：`@swc/core/binding.js`（FILES，加载即抛）换成 @swc/wasm 上的适配层：原生绑定那套 `transform`/`parse`/`print`/`minify`（同步与异步、文件版）把 Buffer 里的 JSON 选项和 JSON 语法树转成 @swc/wasm 的参数；@swc/wasm 没有的 `bundle`、`analyze`、名字缓存调用时报错。@swc/core 自己的 postinstall 已把 @swc/wasm 装在旁边时直接用它（`local`）。
-- **整个替换**（FILES 的 `instead`）：`sass-embedded/dist/lib/index.js` 不运行，模块直接拿同版本 `sass` 的导出。sass-embedded 要启动 Dart Sass 的原生编译器并用嵌入协议说话，box 里 npm 装上的是它为未知平台准备的纯 JS 包，那个包依赖的正是 `sass`，不会说嵌入协议。
-- **只解释**（FILES 的 `explain`）：`node-gyp/bin/node-gyp.js` 不运行，打印“某包@版本 要用 node-gyp 编原生插件，box 里做不到：没有 C/C++ 编译器，插件是真实 CPU 的机器码而 box 只跑 WebAssembly”，加上替代表 `ALTERNATIVES` 里该包的替代，退出 1。npm 自带的、项目自己装的 node-gyp 都经过这个文件；安装脚本是 `node-gyp rebuild`、`node-gyp-build`、`prebuild-install || node-gyp rebuild`，或者只有 binding.gyp 而由 npm 补的默认脚本，都走到这里。可选依赖的失败照旧被 npm 吞掉。原先想用 `npm_config_node_gyp` 换掉 npm 的 node-gyp：npm 11/12 跑安装脚本时并不读它（arborist 不把配置传给 run-script，run-script 只看传入的 env），所以改在文件这一层。
-- **包住导出**（FILES 的 `wrap`）：文件照常运行，模块的导出交给替身包一层。better-sqlite3 的 `lib/binding.js` 用它（见“SQLite”）。
-- **ES 模块的替身**（FILES 的 `esm`）：pnpm 12 起发的是 Rust 原生可执行文件（没有 linux-wasm32 的），`bin/pnpm.mjs`、
-  `install.js` 都是 ES 模块；替身对带 `native-binary.mjs` 的 pnpm（12 起）换成同版本的官方 Wasm 构建 `@pnpm/wasm`（MIT，
-  12.9.1 起每版都发），`install.js` 不跑。Corepack 的缓存不在 node_modules 下，按“去掉键里包名后的路径是文件的结尾、那一层
-  package.json 的 name 是这个包”认（`standinFileKey`）。
-- **Yarn PnP 的 lightningcss**：`.pnp.cjs` 换掉了 `Module._resolveFilename`，不查 `/usr/lib/node`，只挂在 PACKAGES 上的平台包它找不到；
-  `lightningcss/node/index.js` 另加一条 FILES，抛错时换成 `lightningcss-wasm/wasm-node.cjs` 的导出（API 相同）。
-- **没有 Wasm 构建的 napi-rs 包**（`noWasm`）：@napi-rs/canvas、@ast-grep/napi 的 `-wasm32-wasi` 名下放一个只说原因的小包，与已有的 oxlint 一样。
-
-运行时这边只多三处钩子：ES 模块的 FILES 文件建 ModuleWrap 时先问 `esm(名字, 文件)` 要替换的源码（`bindings/esm.ts`）；FILES 里的文件编译时先调 `enter(名字, module)`（`bindings/modules.ts` 的 `withStandin`），它可以结束进程（explain）或直接给出导出（instead），否则照旧“先跑原文，抛错再换导出”，跑成了再经 `wrap()`（没有 wrap 的条目原样返回）。
-
-**装不上替身时**（离线、registry 不通、版本不存在）：一段话说清是哪个包、为什么要装、怎么预先装好，不再转贴 npm 的整段报错。例如：`lightningcss 1.33.0 publishes no build for linux-wasm32 (this box), so h5box installs lightningcss-wasm@1.33.0 in its place when it is first needed, and that failed: the npm registry (…) could not be reached (npm: ECONNREFUSED: …); npm's log: …`，接着给出联网时预先装好的命令 `npm install lightningcss-wasm@1.33.0 --prefix ~/.cache/h5box/standins/lightningcss-wasm@1.33.0`，以及不用替身的写法（package.json 里要加的 overrides 或依赖）。替身只认 `/usr/lib/h5box/standins.json` 列出的文件，镜像不带替身时什么也不做。
-
-### 3. `process.dlopen` 与 Wasm 版 Node-API 插件
-
-`src/nodejs/bindings/addons.ts`。读文件头：
-
-- **Wasm**（`\0asm`）：`new WebAssembly.Module`，导入里有 `wasi_snapshot_preview1` 就配一个 `node:wasi` 的 WASI（预打开 `/`，参数与环境同进程，像原生插件看到的一样），从 `env.memory` 导入内存的按模块导入段里的限制建内存，然后交给 emnapi 的 `instantiateNapiModuleSync`（`@emnapi/core` 1.11.3 与 `@emnapi/runtime` 1.11.3，MIT）。`napi_register_wasm_v1` 返回的对象成为 `module.exports`，与 Node 的 `napi_module_register_by_symbol` 一样。emnapi 由 `tools/nodejs/build.mjs` 用 esbuild 打成一个内置模块 `internal/deps/emnapi`，放在运行时的数据段里（node.jsexe 因本轮增大约 180 KB，大部分是它），与 Node 的 acorn、undici 一样第一次用到才编译；构建仍逐字节可复现。加载这种插件时 `node:wasi` 不打印“实验特性”警告（与 napi-rs 的 Wasm 包一样，box 里它们就是原生插件）。
-- **ELF / Mach-O / PE**：`ERR_DLOPEN_FAILED`，消息说明是哪种系统、哪种 CPU 的机器码、box 只跑 WebAssembly，再接替身清单对这个包的建议（从路径里的 `node_modules/<包>` 认出包名）。
-- 文件打不开：与 dlerror 同样的格式（`…: cannot open shared object file: No such file or directory`）。
-
-**怎样编一个 Wasm 版插件**：按 emnapi 的约定。插件从模块 `napi` 导入 Node-API 函数，导出 `napi_register_wasm_v1`、`malloc`、`free`、`memory` 与函数表（`--export-table`），可选导出 `node_api_module_get_api_version_v1`。两种做法：
-
-- 不用 libc：任何带 wasm32 目标的 clang 加 wasm-ld 即可，例子是 `tests/programs/addons/napi-basic.c`（自带一个最简的 malloc），由 `tools/build-programs.mjs` 编成 `tests/programs/addons/bin/napi-basic.node`：`clang --target=wasm32-unknown-unknown -O2 -nostdlib -Wl,--no-entry -Wl,--export-table`。
-- 用 libc 与 C++：用 emnapi 文档里的做法（wasi-sdk 或 Emscripten，加 `npm i emnapi` 给的头文件与 `libemnapi`），目标选 `wasm32-wasip1`，链接 `-mexec-model=reactor -Wl,--export-table -Wl,--export=malloc,--export=free`。仓库的工具链镜像（`tools/toolchain/`）目前只有 WALI 的 musl，没有 wasi-libc；插件跑在 Node 进程里，所需的系统接口是 WASI 而不是 WALI，所以不能用 wali-cc 编。
-- Rust：napi-rs 的 `--target wasm32-wasip1-threads` 产出带加载器的 `*-wasm32-wasi` 包，按包用即可；它的 `.wasm` 要线程，`process.dlopen` 不直接加载（见限制）。
-
-### 4. 运行时为此修的缺口
-
-调研时查出、已修（各有测试）：
-
-- **require(esm) 的门面**：`module_wrap` 的 `createRequiredModuleFacade` 原来直接返回命名空间，带默认导出的 ES 模块被 `require` 时没有 `__esModule: true`，打包工具生成的 CommonJS 于是取不到默认导出。package.json 没写 `"type": "module"` 的项目里，Vite 把 `vite.config.js` 打成 CommonJS，Tailwind 的 Vite 插件因此报 “is not a function”。现在照 module_wrap.cc：`export * from 'original'; export { default } from 'original'; export const __esModule = true;`。
-- **vm 上下文的全局代理**：模拟的上下文原来以沙箱对象本身作 `this`、作 `with` 的作用域，新上下文里 `this.RegExp` 取不到（Node 自己的 `internal/util` 这样取 `RegExp`，Next 由此报 `RegExpFromAnotherRealm is not a constructor`），`globalThis.x = …` 写到了真正的全局对象（Next 用 `runInNewContext` 求值 manifest 文件后读不到）。现在 `this`、`globalThis` 与作用域都是一个代理：先找上下文对象，没有的语言内置对象回落到本 realm，写入落到上下文对象；`DONT_CONTEXTIFY` 的上下文就是它自己的代理（`runInContext('this', b) === b`，与 Node 一样）。
-- **node:inspector**：原来 `hasInspector: false`，`require('inspector')` 加载即抛，Next 就死在这里。见下文“调试”。
-
-## 每个包的状态与证据
-
-| 包 | 状态 | 证据 |
-|---|---|---|
-| Tailwind CSS 4 + Vite 8 | ✅ 新建项目、`npm install`、`vite build` | `tests/integration/nodejs-addons.test.ts`：盒内 registry 提供 vite-tailwind 夹具的全部包，空目录里照 Tailwind 文档安装（断言装上的是 oxide 与 rolldown 的 wasm32-wasi 构建），构建产物与原生 Node 用同样 Wasm 构建的逐字节相同；浏览器步骤 `tests/e2e/steps/66-tailwind.mjs`（Chromium，安装加构建 11.2 秒） |
-| lightningcss | ✅ | 同上（Tailwind、Vite 压缩 CSS 都经它的替身）；原有的 `nodejs-frontend.test.ts` |
-| sharp | ✅ | 集成测试：生成 PNG、缩放成 JPEG、读出尺寸 |
-| oxc-parser（及 transform、minify） | ✅ | 集成测试（parser）；对真实 registry 实测 transform、minify |
-| @parcel/watcher | ✅ | 集成测试：创建、删除、子目录、忽略规则、快照与 `getEventsSince` |
-| @swc/core | ✅ | 集成测试：transform（同步、异步）、parse + print、minify 与主机上的 @swc/wasm 输出相同 |
-| sass-embedded | ✅ | 集成测试：输出与 sass 相同；对真实 registry 实测 Vite 构建 SCSS |
-| @node-rs/argon2、bcrypt、xxhash、crc32，@napi-rs/image，unrs-resolver（关脚本） | ✅ | 对真实 registry 实测（替身同一条路，未单独写测试） |
-| Wasm 版 Node-API 插件 | ✅ | 集成测试：函数、字符串、回调 JavaScript、抛错，`process.dlopen` 直接调用 |
-| 机器码插件、node-gyp | 说明 | 集成测试：ELF（x86-64，better-sqlite3 的路径带替代建议）、Mach-O、文件不存在；两种要 node-gyp 的包（安装脚本、只有 binding.gyp）安装失败并给出说明，不再有 `gyp ERR!` |
-
-夹具：`addons`（@parcel/watcher、@swc/core、oxc-parser、sass-embedded、sharp）、`addons-standins`（替身要装的包与它们的依赖）、`vite-tailwind`，按仓库现有方式取（`node tools/nodejs/fetch-fixtures.mjs`），缺了测试自己跳过。`packedFixture` 现在打包夹具装下的全部包（含嵌套的不同版本），盒内 registry 才能装出 Wasm 包的依赖。
-
-## SQLite
-
-box 里的 Node 有 `node:sqlite`，better-sqlite3 由替身落在它上面，数据库是 box 文件系统里的真实文件（[node-sqlite.md](node-sqlite.md)）。`sqlite3` 包（异步 API，有安装脚本）还不支持：`npm install` 时由 node-gyp 的替身说明原因与替代。另有两个不靠原生库的选择：
-
-- **node-sqlite3-wasm**（MIT）：SQLite 编成 Wasm，同步 API，数据库是 box 文件系统里的真实文件（实测建表、插入、查询，文件 8 KiB）。
-- **sql.js**（MIT）：内存数据库，可导出到文件（实测通过）。
+- **libc 探测为空**：`process.report.getReport()` 返回空壳（`{"libuv":[]}`），npm 与 `detect-libc` 报不出 glibc 也报不出 musl；仅影响声明 `libc` 的平台包，`wasm32` 包均不声明 `libc`，故 npm 自选不受影响（依赖 `detect-libc` 的 `lightningcss`、`@parcel/watcher` 在 `PACKAGES` 中同时登记 gnu/glibc 与 musl）。
+- **为什么 `node-gyp` 拦在 `FILES` 而非 `npm_config_node_gyp`**：npm 11/12 的 arborist 不把该配置传给 run-script（只读传入 env）。拦在 `node-gyp/bin/node-gyp.js` 才能统一覆盖 npm 自带与项目自装的 node-gyp（含 `node-gyp-build`、`prebuild-install || node-gyp` 及仅含 `binding.gyp` 的默认脚本），且可选依赖失败照旧被 npm 吞掉。
+  - **`better-sqlite3` ≤ v12 特例**：`@prisma/adapter-better-sqlite3` 等依赖 v12（凡走 `node-gyp` `install` 或 `bindings('better_sqlite3.node')` 的 v12 及更早版本均覆盖），`node-gyp/bin/node-gyp.js` 在其 `install` 脚本且 `node:sqlite` 可用时打印说明并退出 `0`；`bindings/bindings.js` 包装须替调用者预算 `module_root`，否则 `bindings` 会沿调用栈把替身文件误认作目标包。
+- **替身运行期约束（Yarn PnP、Corepack、缓存与体积）**：
+  - Yarn 4 PnP 的 `.pnp.cjs` 替换 `Module._resolveFilename`、不查 `/usr/lib/node`，因此仅挂在 `PACKAGES` 的原生包（如 `oxc-parser`、`@parcel/watcher`）在 PnP 下找不到替身，须改 `nodeLinker: node-modules` / `pnpm` 或在 `FILES` 补入口（`lightningcss/node/index.js` 即为此补；`FILES` / `EXECUTABLES` 项如 `esbuild`、`rollup`、`lightningcss`、`better-sqlite3`、`@swc/core`、`sass-embedded` 均可用）。
+  - `ensure()` 启动内嵌 npm 时必须删除 `NODE_OPTIONS`（避免继承 Yarn PnP 的 `--require`/`--import` 钩子拖慢 15× 或超时）并传 `--global=false`（防止 `npm install -g` 穿透）。Corepack 缓存不在 `/node_modules/` 下，故 `standinFileKey` 另按路径后缀加同层 `package.json` `name` 匹配（供 `pnpm@12`）。
+  - 首次触发替身须连 registry，之后缓存在 `($XDG_CACHE_HOME 或 ~/.cache)/h5box/standins/<spec>`（实测体积：`oxc-parser` Wasm 包约 1.8 MB、`@swc/wasm` 约 18 MB、`@parcel/watcher-wasm` 约 0.2 MB）；离线可按报错提示预装到缓存目录或在 `package.json` 写 `overrides`/`dependencies`。
+  - **生效门控**：运行时的 `FILES` 钩子与 `EXECUTABLES` 环境变量注入仅认 `/usr/lib/h5box/standins.json` 列出的项（缺该文件则两者不生效）；`PACKAGES`（`/usr/lib/node/*`）与 `process.dlopen` 的 `advice()` 直接加载 `/usr/lib/h5box/standins.cjs`，只有镜像整套未打入替身文件（`standinEntries()`）时才零行为。
+  - **`@swc/core` 适配层**（项目旁已有同版本 `@swc/wasm` 时 `local` 直接复用）：`@swc/wasm` 缺失的 `bundle`（已弃用）、`analyze`、`newMangleNameCache` 由适配层调用即抛；`jsc.experimental.plugins`（Wasm 插件）须另传插件字节、适配层未做，用到时由 `@swc/wasm` 报错。Next.js 用的是自身的 `@next/swc-wasm-nodejs`，不经 `@swc/core`。
+  - **`sass-embedded` 走 `instead` 跳过原文件**：无原生编译器时 npm 会装上纯 JS 平台包 `sass-embedded-all-unknown`，但它不会说嵌入协议、编译必败，故直接截断原入口导出同版本 `sass`；该平台包已依赖 `sass` 且条目设 `local: true`，通常直接复用项目已有 `sass`、无需连网下载。
+- **`process.dlopen` 与编 Wasm 版 Node-API 插件的硬约束**（`src/nodejs/bindings/addons.ts`）：
+  - **不可用仓库 `wali-cc` 编，也不可过 `tools/prepare-wasm.mjs`**：`tools/toolchain/` 只有 WALI musl、没有 `wasi-libc`；插件跑在 Node 进程里，所需接口是 WASI 而非 WALI，且须保留独立线性内存（不加 Asyncify 与循环头信号检查，见 `tools/build-programs.mjs`）。Wasm 版 Node-API 插件从模块 `napi` 导入 Node-API 函数，导出 `napi_register_wasm_v1`、`malloc`、`free`、`memory`（或导入 `env.memory`）与函数表（`--export-table`），可选导出 `node_api_module_get_api_version_v1`：无 libc 最小插件用带 wasm32 目标的 `clang`（示例 `tests/programs/addons/napi-basic.c`）；需 libc / C++ 的用 `wasi-sdk` 或 Emscripten 配 `emnapi`（`wasm32-wasip1`，`-mexec-model=reactor -Wl,--export-table -Wl,--export=malloc,--export=free`）；Rust 用 napi-rs `--target wasm32-wasip1-threads` 按包加载。
+  - **单线程限制与体积**：`process.dlopen` 拒绝导入 `wasi.thread-spawn` 的插件（每线程要起 Worker，须经 napi-rs 自带 `<name>.wasi.cjs` 加载器），不支持 `dlopen` flags。`@emnapi/core` / `@emnapi/runtime`（1.11.3，MIT）由 `tools/nodejs/build.mjs` 打进数据段 `internal/deps/emnapi`（首次用到才编译，引入时实测 `node.jsexe` 约增 180 KB，构建逐字节可复现）。加载 Wasm 插件与 napi-rs Wasm 包时有意压制 `node:wasi` 实验警告（`bootstrap.ts` `quietForWasmBindings`）。
+  - 未在替身清单的包若运行期 `require` 不存在的 `.node`，仍报 Node 原生 `Cannot find module`；若文件存在且为 ELF / Mach-O / PE 机器码，`dlopen` 报 `ERR_DLOPEN_FAILED` 并附 `ALTERNATIVES` 替代建议。
 
 ## Next.js
 
-Next 16.4.6 在 box 里**能开发、能构建、能运行**（webpack 一路）：
-
-- `npm install next react react-dom` 通过（sharp 的 Wasm 构建）；Next 认出没有原生 SWC，自己下载 `@next/swc-wasm-nodejs`（包缓存在 `~/.cache/next-swc`，解到 `node_modules/next/wasm`），Wasm 绑定加载成功。项目里另装的 `@next/swc-wasm-nodejs` 它找不到（见下文“已知的上游问题与绕法”），离线时把它拷到 `node_modules/next/wasm/@next/` 即可。
-- `next build` 默认用 Turbopack，Next 明确报“Turbopack 需要原生绑定”，要用 `--webpack`。
-- `next dev --webpack` 约 1.5 秒就绪，页面按需编译后渲染；`next build --webpack` 编译约 15 秒，静态页预渲染（`○ /`，与原生 Node 相同），`next start` 0.3 秒就绪。
-- 读请求的服务器组件与路由处理函数（`await headers()`、`cookies()`，中间夹着定时器与 `then`）在两路并发请求下各自拿到自己的请求头与 Cookie，dev 与 start 都是。
-
-此前卡在 `Invariant: Expected workStore to be initialized`：Next 把每个请求的状态放在 AsyncLocalStorage 里，运行时的 AsyncLocalStorage 原先过不了 `await`。现在过得了，做法、代价与限制见 [node-async-context.md](node-async-context.md)；顺带补上了 Next 预渲染要用的 `Blob`（`blob` 绑定）。
+- Next 16.4.6（离线夹具 `tests/fixtures/nextjs`，含 `nodejs-web.test.ts` 测 Cache Components）与 16.5.0（[compat/npm-web.md](compat/npm-web.md)）在 `--webpack` 下能开发、构建、运行；并发请求的 `headers()` / `cookies()` 各自隔离（依托 `AsyncLocalStorage`，做法与代价见 [node-async-context.md](node-async-context.md)）。
+- **不可用路径**：默认 Turbopack 需原生绑定（Next 明确提示改用 `--webpack`）；`--rspack` 亦不可用（`@next/rspack-binding@1.0.3` 仅发原生平台包，无 `wasm32-wasi`）。
+- **Wasm SWC 离线绕法**：联网时 Next 自动下载 `@next/swc-wasm-nodejs`（缓存 `~/.cache/next-swc`，解到 `node_modules/next/wasm`）；离线时须手动把项目里的包拷到 `node_modules/next/wasm/@next/`（上游 bug 见下文）。
+- **实测数字**（盒内）：
+  - 16.4.6 最小应用（`nextjs` 夹具）：`next dev --webpack` 约 1.5 s 就绪，`next build --webpack` 约 15 s（静态预渲染 `○ /` 同原生），`next start` 0.3 s 就绪；
+  - 16.5.0 `create-next-app --yes` 默认模板（TS + Tailwind 4 + Cache Components，[compat/npm-web.md](compat/npm-web.md)）：`next build --webpack` 17.98 s（原生 14.30 s），`next dev --webpack` 9.48 s，`next start` 0.92 s（就绪 600 ms）。
 
 ## 调试
 
-box 里没有 Node 的 inspector：程序跑在浏览器的引擎上，页面里的代码碰不到引擎的调试接口，做不出 `node --inspect` 的 WebSocket 服务。能做到、已验证的是**用浏览器自带的开发者工具调试**：
-
-- 每个文件以 `//# sourceURL=<路径>` 编译：CommonJS 是 `/root/app/main.js` 这样的真实路径，ES 模块是 `file:///root/app/mod.mjs`。开发者工具的“源代码”里按路径能找到，断点照常下（每个 Node 进程是一个名为 `h5box-process` 的 Worker 线程；内核预先起着两个空闲的进程 Worker，开发者工具会把断点同步到所有线程）。
-- `node --inspect-brk`（命令行或 `NODE_OPTIONS`）在入口模块的第一行停住：lib 调 `callAndPauseOnStart` 时，运行时把入口模块带一条 `debugger` 语句重编一遍（CommonJS 在包装函数开头，ES 模块在序言的 `yield` 之后，行号不变）。开发者工具开着就停在那里，没开则这条语句什么也不做，程序照常运行。`--inspect`、`--inspect-brk`、`--inspect-wait` 都在启动时打印一行，说明去哪调试。
-- `node:inspector` 能加载（`process.features.inspector` 为 true，`url()` 为 undefined，只看“是否在调试”的程序如 Next 照常跑）；`inspector.open()` 抛 `ERR_INSPECTOR_NOT_AVAILABLE`，说明要用浏览器的开发者工具；会话能 `connect()`，但每条命令立即以同样的说明作为错误应答（`ERR_INSPECTOR_COMMAND`），REPL 的预览与补全因此照常；`waitForDebugger()` 抛 `ERR_INSPECTOR_NOT_ACTIVE`。
-
-证据：浏览器步骤 `tests/e2e/steps/59-node-debugger.mjs`（Chromium，经 DevTools 协议：页面会话自动附加内核 Worker，再在它上面自动附加进程 Worker，新 Worker 等调试器设好断点再跑）：按 `/root/app/lib.js` 的行下断点，命中三次并读到局部变量 `n` = 1、2、3；`scriptParsed` 里 main.js、lib.js 以路径出现；`--inspect-brk` 在 CommonJS 与 ES 模块入口都停在第 0 行。`tests/integration/nodejs.test.ts` 测 `node:inspector` 的行为与 `--inspect-brk` 在没有开发者工具时照常运行。
-
-Firefox 与 WebKit：本容器只有 Chromium，Playwright 也只在 Chromium 提供调试协议，**没有验证**。两者的开发者工具都能调试 Worker、都认 `//# sourceURL`，预期可用，需在工作站手工确认（Firefox 的调试器里 Worker 列在“线程”下；Safari 的 Web Inspector 里 Worker 的脚本在“源代码”的 Worker 一栏）。
+- **为何无 `node --inspect` 服务**：程序跑在浏览器 JS 引擎上，页面 JS 碰不到引擎调试接口，只能用浏览器自带开发者工具调试。
+- **DevTools、Worker 与 `--inspect-brk`**：CJS 以 `//# sourceURL=/path/file.js`、ESM 以 `//# sourceURL=file:///path/mod.mjs` 编译；每 Node 进程是名为 `h5box-process` 的 Worker（内核默认预起 2 个空闲 Worker，DevTools 自动同步断点）。`--inspect-brk`（命令行或 `NODE_OPTIONS`）把入口模块首行插入 `debugger;` 重编（行号不变；DevTools 未开时为空操作），`--inspect` / `--inspect-brk` / `--inspect-wait` 启动时在 stderr 提示去向。CDP 自动化（`tests/e2e/steps/59-node-debugger.mjs`）须逐层 `Target.setAutoAttach`（页面 → `h5box-kernel` → `h5box-process`，内层 `waitForDebuggerOnStart: true`）才能抢在首行前设断点。
+- **`node:inspector` 桩的取舍**：设 `hasInspector: true`（`process.features.inspector === true`，`v8_enable_inspector: 0`）并让 `url()` 返回 `undefined`，使只探测是否在调试的程序（如 Next.js）不崩；`open()` 抛 `ERR_INSPECTOR_NOT_AVAILABLE`、`waitForDebugger()` 抛 `ERR_INSPECTOR_NOT_ACTIVE`；`Session` 允许 `connect()` 但每条命令立即同步以 `ERR_INSPECTOR_COMMAND` 应答——**理由**是 Node REPL 的预览与补全走 `Session`、遇错即跳过从而照常工作，**代价**是依赖 V8 Profiler CDP 的覆盖率工具（Jest `--coverageProvider=v8`、`@vitest/coverage-v8`）被明确拒绝（改用 Istanbul 覆盖率，[compat/npm-tools.md](compat/npm-tools.md)）。
+- **未验证项**：仅 Chromium 经 CDP 自动化验证（`59-node-debugger.mjs`）；Playwright 不在 Firefox / WebKit 提供调试协议，两者的 Worker 调试与 `//# sourceURL` 断点**尚未手工验证**（Firefox 预期可用，Worker 列在“线程”下；WebKit 的 Web Inspector 在“源代码”的 Worker 栏，但须注意 JSC 对字符串编译代码在 `err.stack` 中不认 `//# sourceURL`，见 [architecture.md](architecture.md#与-v8-相容的调用栈)，实测断点与脚本名归属时须留意）。
 
 ## 已知限制
 
-- **线程**：`process.dlopen` 不加载要 WebAssembly 线程的插件（导入 `wasi.thread-spawn`）：每个线程要一个 Worker，napi-rs 的包自带的加载器会起，dlopen 直接报错并指向它。
-- **@parcel/watcher-wasm**：2.5.4 到当前的 2.6.0 的构建都没有导出函数表，在任何环境里一加载就崩溃（见下文“已知的上游问题与绕法”）；替身因此对所有版本都装 2.5.1（API 相同）。它报的事件比原生的多（一次写入是 create 加 update），与它在浏览器、StackBlitz 里的行为一致。上游修好后改回同版本即可。
-- **SWC**：@swc/wasm 没有 `bundle`（spack，已弃用）、`analyze` 与名字缓存；`jsc.experimental.plugins`（Wasm 插件）要另给插件字节，适配层没做，用到时由 @swc/wasm 报错。Next 用的是它自己的 `@next/swc-wasm-nodejs`，不经 @swc/core。
-- **替身第一次要连 registry**（与已有的替身相同）：装好后 oxc-parser 的 Wasm 包约 1.8 MB，@swc/wasm 约 18 MB，@parcel/watcher-wasm 约 0.2 MB；之后在 `~/.cache`。sass-embedded 用的 sass 通常已由 npm 装在项目里。
-- **运行时错误**：替身只认得清单里的包（better-sqlite3 的 `getBinding` 已包住）。别的包在运行时才 `require` 一个不存在的 `.node`，报的仍是 Node 的 `Cannot find module …/x.node`；它有安装脚本时，npm 安装那一步已由 node-gyp 的替身说明过。替代写在本文与替身清单的 `ALTERNATIVES` 里。
-- **pnpm 12.0–12.9.0** 没有 Wasm 构建（`@pnpm/wasm` 自 12.9.1 才发），替身装不上时报 `H5BOX_STANDIN_UNAVAILABLE`；pnpm 10、11 是纯 JS，照常用。
-  `@pnpm/wasm` 自己拒绝自定义根证书：设了 `NODE_EXTRA_CA_CERTS`（TLS 被代理重签的环境）就连不上 registry，那时用 pnpm 11 或 npm、Yarn。
-- **Yarn PnP 下只挂在 PACKAGES 上的原生包**（oxc-parser、@parcel/watcher 等）找不到替身（见上文“Yarn PnP 的 lightningcss”）：
-  改 `nodeLinker: node-modules` 或 `pnpm`。FILES 与 EXECUTABLES 上的经文件或命令进来，PnP 下也走得到（esbuild、rollup、lightningcss 由 `nodejs-pm.test.ts` 测）。
-- **原生可执行文件**（turbo、biome、workerd、@sentry/cli、ripgrep、oxlint、Prisma 的 schema-engine）没有办法，除非上游发 Wasm 构建；biome 的 `@biomejs/wasm-nodejs` 只有 API，做一个命令行的替身工作量不小，未做。
+- **`pnpm` 12**：`12.0.0–12.9.0` 无 `@pnpm/wasm`（12.9.1 起才发），报 `H5BOX_STANDIN_UNAVAILABLE`；`@pnpm/wasm` 主动拒绝 `NODE_EXTRA_CA_CERTS`（代理重签环境改用纯 JS 的 pnpm 11 或 npm / Yarn，[compat/npm-pm.md](compat/npm-pm.md)）。
+- **`@parcel/watcher-wasm` 事件差异**：报出的事件比原生多（一次写入发 create + update），与其在浏览器、StackBlitz 行为一致。
+- **无 Wasm 的原生程序与异步 `sqlite3`**：无 Wasm 构建的原生可执行文件（`turbo`、`workerd`、`@sentry/cli`、`oxlint`、Prisma `schema-engine`、Next Turbopack/`--rspack`）无解，`@biomejs/wasm-nodejs` 只有 API 无 CLI 未封装；异步 `sqlite3` 包未做替身（估 500–700 行，连同 `better-sqlite3` / WAL 限制见 [node-sqlite.md](node-sqlite.md)）。
 
 ## 已知的上游问题与绕法
 
-以下是上游的问题，不在 box 里；复现都不用 box，在原生 Node 上即可。
+均在原生 Node 上即可复现，按仓库约定不上报，仅记录绕法：
 
-### @parcel/watcher-wasm 2.5.4 起一加载就崩溃
-
-- **现象**：`import { subscribe } from '@parcel/watcher-wasm'` 时抛 `TypeError: Cannot read properties of undefined (reading 'get')`，栈在 napi-wasm 的 `Environment.createFunction`（`env.table.get(cb)`）← `napi_create_function` ← 模块初始化。2.5.1 正常。
-- **原因**：包里的 napi-wasm 1.1.0 在 `new Environment(instance)` 里取 `instance.exports.__indirect_function_table` 作函数表，用它把 Wasm 函数指针变成函数。2.5.1 的 `watcher.wasm` 导出这张表；2.5.4、2.5.6、2.6.0 的 `watcher.wasm` 不导出任何表（也不导入），于是 `env.table` 是 undefined。看来是 2.5.4 起换了构建配置（链接时少了导出函数表的选项，如 wasm-ld 的 `--export-table`），JS 一侧没变。
-- **核对**（Node 22.23，Linux x64）：
-
-  ```sh
-  mkdir r && cd r && npm init -y >/dev/null && npm install @parcel/watcher-wasm@2.6.0
-  node -p "WebAssembly.Module.exports(new WebAssembly.Module(require('fs').readFileSync('node_modules/@parcel/watcher-wasm/watcher.wasm'))).filter((e) => e.kind === 'table')"
-  # 2.6.0：[]；2.5.1：[ { name: '__indirect_function_table', kind: 'table' } ]
-  cat > repro.mjs <<'EOF'
-  import { subscribe } from '@parcel/watcher-wasm';
-  import { writeFileSync } from 'node:fs';
-  await subscribe(process.cwd(), (err, events) => { console.log(err ?? events.map((e) => e.type)); process.exit(0); }, { ignore: ['node_modules'] });
-  setTimeout(() => writeFileSync('x.txt', '1'), 300);
-  EOF
-  node repro.mjs   # 2.6.0：上面的 TypeError；npm install @parcel/watcher-wasm@2.5.1 后：[ 'create' ]
-  ```
-
-- **上游的修法**：链接 `watcher.wasm` 时导出 `__indirect_function_table`（parcel-bundler/watcher 的 `wasm` 构建脚本）。
-- **我们的绕法**：替身对所有版本都装 2.5.1（见上文“已知限制”），上游修好后改回同版本。
-
-### Next.js 找不到 node_modules 里的 `@next/swc-wasm-nodejs`
-
-- **现象**：没有原生 SWC 的平台上，项目里装了 `@next/swc-wasm-nodejs`（同版本），Next 仍报 `Attempted to load @next/swc-wasm-nodejs, but it was not installed` 并去 registry 下载；离线则 `Failed to load SWC binary`。
-- **原因**：`next/dist/build/swc/index.js` 的 `loadWasmRawBindings('')` 对包名做 `import(pathToFileURL('@next/swc-wasm-nodejs').toString())`，得到的是当前目录下的 `file:///…/@next/swc-wasm-nodejs`，从不经 node_modules 解析（16.4.6）。原生平台先加载原生绑定，所以碰不到。
-- **核对**（原生 Node 即可）：在装了它的项目里 `node -e "import(require('url').pathToFileURL('@next/swc-wasm-nodejs').toString()).catch((e) => console.log(e.code))"` 打印 `ERR_MODULE_NOT_FOUND`，而 `import('@next/swc-wasm-nodejs/wasm.js')` 能加载。
-- **上游的修法**：`importPath` 为空时直接 ``import(`${pkg}/wasm.js`)``（或 `require.resolve` 之后再转 URL）。
-- **我们的绕法**：有网时让 Next 自己下载（缓存在 `~/.cache/next-swc`）；离线时把项目里的包拷到 `node_modules/next/wasm/@next/`（见上文“Next.js”）。
-
-### Vite 8.0–8.3 配的 Rolldown Wasm 绑定构建时偶发崩溃
-
-- **现象**：`vite build` 偶尔以 `parking_lot_core-0.9.12/src/thread_parker/wasm.rs:26:9: Parking not supported on this platform`、随后 `RuntimeError: unreachable` 退出；CPU 超订时才露。
-- **原因**：`@rolldown/binding-wasm32-wasi` 1.3.3 及以前编进了 `parking_lot_core` 0.9.12，它在 wasm 上一要停靠线程就 panic；`dashmap` 的分片锁有争用、自旋 10 次后去停靠。盒里 `sched_yield` 是空操作，自旋更快用完，所以比原生容易撞上；原生 Node 把 `sched_yield` 换成空操作并超订 CPU 即可复现。查因与数字见 [rolldown-wasm-panic.md](rolldown-wasm-panic.md)。
-- **上游的修法**：绑定 1.3.4（Vite 8.4.0 依赖的 `rolldown ~1.3.2` 解析到它）改用 `parking_lot_core` 0.10.0，wasi 目标走 pthread 的停靠器，已修。
-- **我们的绕法**：升到 Vite 8.4 以上即可；测试夹具已升到 8.4.0。
+- **`@parcel/watcher-wasm` 2.5.4–2.6.0 一加载即崩溃**：2.5.4 起 `watcher.wasm` 漏导出 `__indirect_function_table`（`WebAssembly.Module.exports` 中 `kind === 'table'` 为 `[]`，2.5.1 有），导致 `napi-wasm` 1.1.0 在 `Environment.createFunction` 调 `env.table.get(cb)` 抛 `TypeError`。上游须链接加 `--export-table`；**绕法**：替身全版本钉 `2.5.1`（API 相同），上游修好后改回同版本。
+- **Next.js 找不到 `node_modules` 里的 `@next/swc-wasm-nodejs`（16.4.6）**：`next/dist/build/swc/index.js` 的 `loadWasmRawBindings('')` 对裸包名做 `import(pathToFileURL('@next/swc-wasm-nodejs').toString())`，解析到当前目录而非 `node_modules`，离线即报 `Failed to load SWC binary`。上游须改为 ``import(`${pkg}/wasm.js`)`` 或先 `require.resolve`；**绕法**：联网让 Next 自下，离线把包拷到 `node_modules/next/wasm/@next/`。
+- **Vite 8.0–8.3 配的 Rolldown Wasm 绑定偶发崩溃**：`@rolldown/binding-wasm32-wasi` ≤ 1.3.3 编入 `parking_lot_core` 0.9.12，其 wasm 停靠器直接 panic，盒内空操作 `sched_yield` 在 CPU 超订时更易撞上；绑定 1.3.4（Vite ≥ 8.4）已升至 `parking_lot_core` 0.10.0 修复。**绕法**：升到 Vite ≥ 8.4（查因与复现数字见 [rolldown-wasm-panic.md](rolldown-wasm-panic.md)）。
