@@ -17,8 +17,9 @@ import { WC } from '../../src/shared/webcodecs.ts';
 const NR = {
   sigaltstack: 132, read: 63, readv: 65, pselect6: 72, clock_gettime: 113, munmap: 215, mremap: 216,
   execve: 221, mmap: 222, swapon: 224, swapoff: 225, mprotect: 226, set_tid_address: 96, wait4: 260,
-  clock_adjtime: 266, rt_sigaction: 134, ioctl: 29, fcntl: 25, prctl: 167, futex: 98,
-  msgctl: 187, semctl: 191, shmctl: 195, sendmsg: 211, recvmsg: 212,
+  clock_adjtime: 266, rt_sigaction: 134, rt_sigqueueinfo: 138, ioctl: 29, fcntl: 25, prctl: 167, futex: 98,
+  msgctl: 187, semctl: 191, shmctl: 195, sendmsg: 211, recvmsg: 212, get_mempolicy: 236, execveat: 281,
+  pidfd_open: 434, close_range: 436,
 };
 const wcIoc = (dir: number, nr: number, size: number): number => ((dir << 30) | (size << 16) | (0x57 << 8) | nr) >>> 0;
 const WC_IOC_CONFIGURE = wcIoc(1, 1, 32);
@@ -46,6 +47,7 @@ function setup() {
     scratch: 0x40000,
     sys: { call: (...args: unknown[]) => (kcalls.push(args), { sp: 0, flags: 2, size: 0 }) },
     altStack: () => ({ sp: 0, flags: 2, size: 0 }),
+    execUnwind: () => 0,
     log: () => {},
     codeChanged: (addr: number, len: number) => changed.push([addr, len]),
     codeMapped: (addr: number, len: number) => mapped.push([addr, len]),
@@ -465,7 +467,7 @@ describe('AArch64 system calls: addresses the guest cannot have', () => {
       }
     };
 
-    const skip = new Set(['exit', 'exit_group', 'rt_sigreturn', 'clone', 'execve', 'mmap', 'munmap', 'mremap', 'brk', 'nanosleep', 'clock_nanosleep']);
+    const skip = new Set(['exit', 'exit_group', 'rt_sigreturn', 'clone', 'execve', 'execveat', 'mmap', 'munmap', 'mremap', 'brk', 'nanosleep', 'clock_nanosleep']);
     for (const [nrStr, name] of Object.entries(NAMES)) {
       if (skip.has(name) || !wali[`SYS_${name}`]) continue;
       const nr = Number(nrStr);
@@ -528,5 +530,93 @@ describe('AArch64 system calls: addresses the guest cannot have', () => {
       invoke(NR.ioctl, [0n, BigInt(WC_IOC_STATUS), BigInt(wcBuf)]);
       checkIntact(`webcodecs WC_IOC_STATUS nested (${bad.toString(16)})`);
     }
+    // Also get_mempolicy and rt_sigqueueinfo (implemented in converted, not wali) must never write below 64 KiB.
+    for (const bad of [0x8000n, 0x100008000n, 0xffffffff00008000n]) {
+      invoke(NR.get_mempolicy, [bad, 0x20000n, 64n, 0n, 0n]);
+      invoke(NR.get_mempolicy, [0x20000n, bad, 64n, 0n, 0n]);
+      invoke(NR.get_mempolicy, [0x20000n, bad, 64n, 0n, 4n]);
+      invoke(NR.get_mempolicy, [0x20000n, 0n, 0n, bad, 2n]);
+      invoke(NR.rt_sigqueueinfo, [2n, 10n, bad]);
+      checkIntact(`get_mempolicy/rt_sigqueueinfo (${bad.toString(16)})`);
+    }
+  });
+
+  it('close_range, get_mempolicy, rt_sigqueueinfo, execveat and pidfd_open dispatch and validate pointers', () => {
+    const { mem, calls, kcalls, call } = setup();
+    assert.equal(NAMES[436], 'close_range');
+    assert.equal(NAMES[236], 'get_mempolicy');
+    assert.equal(NAMES[138], 'rt_sigqueueinfo');
+    assert.equal(NAMES[281], 'execveat');
+    assert.equal(NAMES[434], 'pidfd_open');
+
+    // close_range: forwards (first, last, flags) as 32-bit unsigned to K.close.
+    kcalls.length = 0;
+    call(NR.close_range, 3n, 0xffffffffn, 4n);
+    assert.deepEqual(kcalls[0], [K.close, 3, 0xffffffff, 4]);
+
+    // get_mempolicy: single-node MPOL_DEFAULT, MPOL_F_MEMS_ALLOWED, MPOL_F_NODE|MPOL_F_ADDR, errors, pointer guards.
+    const modePtr = 0x20000;
+    const maskPtr = 0x20010;
+    mem.setI32(modePtr, 99);
+    mem.setU64(maskPtr, 0xdeadbeefn);
+    assert.equal(call(NR.get_mempolicy, BigInt(modePtr), BigInt(maskPtr), 64n, 0n, 0n), 0);
+    assert.equal(mem.i32at(modePtr), 0);
+    assert.equal(mem.u64(maskPtr), 0n);
+
+    mem.setI32(modePtr, 77);
+    mem.setU64(maskPtr, 0n);
+    assert.equal(call(NR.get_mempolicy, BigInt(modePtr), BigInt(maskPtr), 64n, 0n, 4n /* MPOL_F_MEMS_ALLOWED */), 0);
+    assert.equal(mem.i32at(modePtr), 77); // MPOL_F_MEMS_ALLOWED leaves mode untouched
+    assert.equal(mem.u64(maskPtr), 1n);
+
+    mem.setI32(modePtr, 55);
+    assert.equal(call(NR.get_mempolicy, BigInt(modePtr), 0n, 0n, 0x20100n, 3n /* MPOL_F_NODE|MPOL_F_ADDR */), 0);
+    assert.equal(mem.i32at(modePtr), 0);
+
+    assert.equal(call(NR.get_mempolicy, BigInt(modePtr), BigInt(maskPtr), 64n, 0n, 1n /* MPOL_F_NODE alone */), -E.INVAL);
+    assert.equal(call(NR.get_mempolicy, BigInt(modePtr), BigInt(maskPtr), 64n, 0n, 8n), -E.INVAL);
+    assert.equal(call(NR.get_mempolicy, BigInt(modePtr), BigInt(maskPtr), 64n, 0n, 6n), -E.INVAL);
+    assert.equal(call(NR.get_mempolicy, BigInt(modePtr), BigInt(maskPtr), 64n, 0x20100n, 0n), -E.INVAL);
+    assert.equal(call(NR.get_mempolicy, BigInt(modePtr), BigInt(maskPtr), 1n, 0n, 0n), -E.INVAL);
+    assert.equal(call(NR.get_mempolicy, BigInt(modePtr), BigInt(maskPtr), 0x10000n, 0n, 0n), -E.INVAL);
+    assert.equal(call(NR.get_mempolicy, 0x8000n, BigInt(maskPtr), 64n, 0n, 0n), -E.FAULT);
+    assert.equal(call(NR.get_mempolicy, BigInt(modePtr), 0x8000n, 64n, 0n, 0n), -E.FAULT);
+    assert.equal(call(NR.get_mempolicy, BigInt(modePtr), 0n, 0n, 0n, 2n /* MPOL_F_ADDR with NULL */), -E.FAULT);
+    assert.equal(call(NR.get_mempolicy, BigInt(modePtr), 0n, 0n, 0x8000n, 2n), -E.FAULT);
+
+    // rt_sigqueueinfo: reads si_code at uinfo + 8 and forwards to K.kill; rejects bad uinfo.
+    const siPtr = 0x20200;
+    mem.zero(siPtr, 128);
+    mem.setI32(siPtr + 8, -1); // SI_QUEUE
+    kcalls.length = 0;
+    call(NR.rt_sigqueueinfo, 42n, 10n, BigInt(siPtr));
+    assert.deepEqual(kcalls[0], [K.kill, 42, 10, -1]);
+    assert.equal(call(NR.rt_sigqueueinfo, 42n, 10n, 0n), -E.FAULT);
+    assert.equal(call(NR.rt_sigqueueinfo, 42n, 10n, 0x8000n), -E.FAULT);
+    assert.equal(call(NR.rt_sigqueueinfo, 42n, 10n, 0x7ffc0n), -E.FAULT); // 128-byte siginfo runs past 512 KiB
+
+    // execveat: validates pathname, argv, envp and nested pointers; forwards dirfd (signed 32-bit) and flags to K.execve.
+    const pathPtr = 0x20300;
+    const argStr = 0x20320;
+    const vec = 0x20340;
+    mem.writeCstr(pathPtr, 'target', 16);
+    mem.writeCstr(argStr, 'target', 16);
+    mem.setU64(vec, BigInt(argStr));
+    mem.setU64(vec + 8, 0n);
+    kcalls.length = 0;
+    call(NR.execveat, 0xffffff9cn /* zero-extended AT_FDCWD */, BigInt(pathPtr), BigInt(vec), 0n, BigInt(A.AT_SYMLINK_NOFOLLOW));
+    assert.deepEqual(kcalls[0], [K.execve, 'target', ['target'], [], A.AT_FDCWD, A.AT_SYMLINK_NOFOLLOW]);
+    assert.equal(call(NR.execveat, 3n, 0n, 0n, 0n, BigInt(A.AT_EMPTY_PATH)), -E.FAULT);
+    assert.equal(call(NR.execveat, 3n, 0x8000n, 0n, 0n, 0n), -E.FAULT);
+    mem.setU64(vec, 0x8000n);
+    assert.equal(call(NR.execveat, 3n, BigInt(pathPtr), BigInt(vec), 0n, 0n), -E.FAULT);
+    assert.equal(call(NR.execveat, 3n, BigInt(pathPtr), 0n, BigInt(vec), 0n), -E.FAULT);
+
+    // pidfd_open: sign-extends 32-bit pid and forwards to wali.SYS_pidfd_open.
+    calls.length = 0;
+    assert.equal(call(NR.pidfd_open, 123n, BigInt(A.O_NONBLOCK)), 0);
+    assert.deepEqual(calls[0].slice(0, 3), ['SYS_pidfd_open', 123, A.O_NONBLOCK]);
+    assert.equal(call(NR.pidfd_open, 0xffffffffn, 0n), 0);
+    assert.deepEqual(calls[1].slice(0, 3), ['SYS_pidfd_open', -1, 0]);
   });
 });

@@ -20,7 +20,7 @@ import { argsFit, isArm64Elf, parseElf } from '../arm64/elf.ts';
 import { WASM_PAGE_SIZE } from '../shared/abi.ts';
 // --- arm64 (end) ---
 import { DL_REGISTRY } from './dl.ts';
-import type { Path } from './fs/file.ts';
+import { pathToString, type File, type Path } from './fs/file.ts';
 import type { Inode } from './fs/inode.ts';
 import { MemFile } from './fs/memfs.ts';
 import type { Vfs } from './fs/vfs.ts';
@@ -88,16 +88,47 @@ export class Loader {
     argv: string[],
     task: Task | null,
     depth = 0,
+    nofollow = false,
   ): Promise<LoadedExecutable> {
     if (depth > MAX_INTERPRETER_DEPTH) throw new KError(E.LOOP);
-    const lookup = this.vfs.walk(ctx, base, path, true, task);
+    const lookup = this.vfs.walk(ctx, base, path, !nofollow, task);
     const nodes = lookup.path;
     const inode = nodes[nodes.length - 1].inode;
+    if (nofollow && inode.isSymlink) throw new KError(E.LOOP);
+    const absolute = pathToString(nodes);
+    const scriptArg = base === ctx.cwd ? path : absolute;
+    return this.loadInode(ctx, cred, inode, absolute, scriptArg, argv, task, depth);
+  }
+
+  /** Loads an executable directly from an open file descriptor (execveat(AT_EMPTY_PATH)). */
+  async loadFile(
+    ctx: FsContext,
+    cred: Cred,
+    file: File,
+    dirfd: number,
+    argv: string[],
+    task: Task | null,
+  ): Promise<LoadedExecutable> {
+    const inode = file.inode;
+    if (!inode) throw new KError(E.ACCES);
+    if (inode.isSymlink) throw new KError(E.LOOP);
+    const absolute = file.path ? pathToString(file.path) : `/dev/fd/${dirfd}`;
+    return this.loadInode(ctx, cred, inode, absolute, absolute, argv, task, 0);
+  }
+
+  private async loadInode(
+    ctx: FsContext,
+    cred: Cred,
+    inode: Inode,
+    absolute: string,
+    scriptArg: string,
+    argv: string[],
+    task: Task | null,
+    depth: number,
+  ): Promise<LoadedExecutable> {
     if (inode.isDir) throw new KError(E.ACCES);
     if (!inode.isRegular) throw new KError(E.ACCES);
     this.vfs.mayAccess(inode, cred, X_OK);
-
-    const absolute = nodes.length <= 1 ? '/' : nodes.slice(1).map((n) => '/' + n.name).join('');
 
     // A MemFile's metadata is already authoritative in memory: check the compiled-module cache first so
     // re-executing a program whose memfs copy was dropped after compilation does not reload it from the image.
@@ -106,7 +137,7 @@ export class Loader {
       if (hit(inode, cached)) {
         let image = await cached.image;
         // --- arm64 (begin) ---
-        if (image.interpreter !== undefined) image = await this.withInterpreter(ctx, cred, base, image, task);
+        if (image.interpreter !== undefined) image = await this.withInterpreter(ctx, cred, ctx.cwd, image, task);
         // --- arm64 (end) ---
         return { image: { ...image, path: absolute }, argv };
       }
@@ -126,8 +157,8 @@ export class Loader {
       const arg = space < 0 ? '' : line.slice(space).trim();
       const next = [interp];
       if (arg) next.push(arg);
-      next.push(path, ...argv.slice(1));
-      return this.load(ctx, cred, base, interp, next, task, depth + 1);
+      next.push(scriptArg, ...argv.slice(1));
+      return this.load(ctx, cred, ctx.cwd, interp, next, task, depth + 1);
     }
 
     const script = isScript(head);
@@ -146,7 +177,7 @@ export class Loader {
 
     let image = await this.image(inode, script ? 'script' : arm64 ? 'arm64' : 'wasm');
     // --- arm64 (begin) ---
-    if (image.interpreter !== undefined) image = await this.withInterpreter(ctx, cred, base, image, task);
+    if (image.interpreter !== undefined) image = await this.withInterpreter(ctx, cred, ctx.cwd, image, task);
     // --- arm64 (end) ---
     return { image: { ...image, path: absolute }, argv };
   }

@@ -1331,15 +1331,15 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     return proc;
   }
 
-  /** execve(): replaces the calling process's program. */
-  async exec(task: Task, path: string, argv: string[], env: string[]): Promise<KValue> {
+  /** execve() / execveat(): replaces the calling process's program. */
+  async exec(task: Task, path: string, argv: string[], env: string[], dirfd = A.AT_FDCWD, flags = 0): Promise<KValue> {
     const proc = task.proc;
     // Loading (downloaded maybe) until its worker has the new image, or until it fails or the process is gone.
     this.onLoad?.(proc, true);
     let handed = false;
     let unfetched: boolean | undefined;
     try {
-      return await this.execLoaded(task, path, argv, env, () => (handed = true));
+      return await this.execLoaded(task, path, argv, env, () => (handed = true), dirfd, flags);
     } catch (err) {
       unfetched = (err as KError | undefined)?.unfetched;
       throw err;
@@ -1349,9 +1349,17 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   }
 
   /** exec() once told it loads: `handed` once the new image is the worker's to start (onLoad then follows its instantiation). */
-  private async execLoaded(task: Task, path: string, argv: string[], env: string[], handed: () => void): Promise<KValue> {
+  private async execLoaded(task: Task, path: string, argv: string[], env: string[], handed: () => void, dirfd = A.AT_FDCWD, flags = 0): Promise<KValue> {
     const proc = task.proc;
-    const loaded = await this.loader.load(proc.fs, proc.cred, proc.fs.cwd, path, argv, task);
+    if (flags & ~(A.AT_EMPTY_PATH | A.AT_SYMLINK_NOFOLLOW)) throw new KError(E.INVAL);
+    let loaded: LoadedExecutable;
+    if (path === '' && (flags & A.AT_EMPTY_PATH) !== 0) {
+      if (dirfd === A.AT_FDCWD) throw new KError(E.ACCES);
+      loaded = await this.loader.loadFile(proc.fs, proc.cred, proc.fds.get(dirfd), dirfd, argv, task);
+    } else {
+      const base = this.baseFor(task, dirfd, path);
+      loaded = await this.loader.load(proc.fs, proc.cred, base, path, argv, task, 0, (flags & A.AT_SYMLINK_NOFOLLOW) !== 0);
+    }
     if (task.exited) return NO_REPLY;
     // --- arm64 (begin) ---
     checkArm64Args(loaded.image, loaded.argv, env);

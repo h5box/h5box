@@ -45,10 +45,10 @@ export const NAMES: Readonly<Record<number, string>> = {
   205: 'getpeername', 206: 'sendto', 207: 'recvfrom', 208: 'setsockopt', 209: 'getsockopt', 210: 'shutdown',
   211: 'sendmsg', 212: 'recvmsg', 213: 'readahead', 214: 'brk', 215: 'munmap', 216: 'mremap', 220: 'clone',
   221: 'execve', 222: 'mmap', 223: 'fadvise64', 224: 'swapon', 225: 'swapoff', 226: 'mprotect', 227: 'msync',
-  228: 'mlock', 229: 'munlock', 230: 'mlockall', 231: 'munlockall', 232: 'mincore', 233: 'madvise', 242: 'accept4',
-  260: 'wait4', 261: 'prlimit64', 266: 'clock_adjtime', 267: 'syncfs', 268: 'setns', 276: 'renameat2',
-  278: 'getrandom', 279: 'memfd_create', 283: 'membarrier', 286: 'preadv2', 287: 'pwritev2', 291: 'statx',
-  293: 'rseq', 435: 'clone3', 439: 'faccessat2', 441: 'epoll_pwait2',
+  228: 'mlock', 229: 'munlock', 230: 'mlockall', 231: 'munlockall', 232: 'mincore', 233: 'madvise', 236: 'get_mempolicy',
+  242: 'accept4', 260: 'wait4', 261: 'prlimit64', 266: 'clock_adjtime', 267: 'syncfs', 268: 'setns', 276: 'renameat2',
+  278: 'getrandom', 279: 'memfd_create', 281: 'execveat', 283: 'membarrier', 286: 'preadv2', 287: 'pwritev2', 291: 'statx',
+  293: 'rseq', 434: 'pidfd_open', 435: 'clone3', 436: 'close_range', 439: 'faccessat2', 441: 'epoll_pwait2',
 };
 
 /** The name of system call `nr` in AArch64's table, or undefined. */
@@ -91,9 +91,14 @@ const SIZEOF_SYSINFO_KERNEL = 112;
 const UTS_FIELD = 65;
 const SIZEOF_EPOLL_X86 = 12;
 const SIZEOF_EPOLL_ARM64 = 16;
+const SIZEOF_SIGINFO = 128;
 const SA_RESTORER = 0x04000000;
 /** The AArch64 spelling of SIG_IGN. */
 const ARM64_SIG_IGN = 1;
+/** get_mempolicy(2) flags. */
+const MPOL_F_NODE = 1;
+const MPOL_F_ADDR = 2;
+const MPOL_F_MEMS_ALLOWED = 4;
 
 // open() flags that have other bits on AArch64 than on x86-64 (octal, as the headers have them):
 //                 AArch64    x86-64
@@ -158,8 +163,8 @@ const POINTERS: Record<string, number[]> = {
   gettimeofday: [0, 1], settimeofday: [0, 1], adjtimex: [0], clock_adjtime: [1], sysinfo: [0], msgrcv: [1],
   msgsnd: [1], semtimedop: [1, 3], semop: [1], socketpair: [3], bind: [1], connect: [1], accept: [1, 2],
   accept4: [1, 2], getsockname: [1, 2], getpeername: [1, 2], sendto: [1, 4], recvfrom: [1, 4, 5], setsockopt: [3],
-  getsockopt: [3, 4], sendmsg: [1], recvmsg: [1], execve: [0, 1, 2], swapon: [0], swapoff: [0], mincore: [2],
-  wait4: [1, 3], prlimit64: [2, 3], getrandom: [0], memfd_create: [0], rseq: [0], clone3: [0],
+  getsockopt: [3, 4], sendmsg: [1], recvmsg: [1], execve: [0, 1, 2], execveat: [1, 2, 3], swapon: [0], swapoff: [0],
+  mincore: [2], get_mempolicy: [0, 1], wait4: [1, 3], prlimit64: [2, 3], getrandom: [0], memfd_create: [0], rseq: [0], clone3: [0],
 };
 
 /** The pointer arguments that may be NULL, by call: "none" (an old action, no status, no timeout, ...). */
@@ -169,8 +174,8 @@ const NULLABLE: Record<string, number[]> = {
   set_tid_address: [0], set_robust_list: [0], nanosleep: [1], setitimer: [1, 2], timer_create: [1],
   clock_getres: [1], clock_nanosleep: [3], sigaltstack: [0, 1], rt_sigaction: [1, 2], rt_sigprocmask: [1, 2],
   rt_sigtimedwait: [1, 2], times: [0], gettimeofday: [0, 1], settimeofday: [0, 1], semtimedop: [3], accept: [1, 2],
-  accept4: [1, 2], sendto: [4], recvfrom: [4, 5], execve: [1, 2], wait4: [1, 3], prlimit64: [2, 3], rseq: [0],
-  futex: [3],
+  accept4: [1, 2], sendto: [4], recvfrom: [4, 5], execve: [1, 2], execveat: [2, 3], get_mempolicy: [0, 1], wait4: [1, 3],
+  prlimit64: [2, 3], rseq: [0], futex: [3],
 };
 
 /** Buffers that may be NULL when the argument that says how large they are is 0, by call: [buffer, size]. */
@@ -343,8 +348,31 @@ export function createArm64Syscalls(host: Arm64SyscallHost, wali: Record<string,
     if (end > start) fn(start, end - start);
   };
 
+  /** Whether `[addr, addr + len)` is within the process's linear memory (refreshing once if another thread grew it). */
+  const inBounds = (addr: number, len: number): boolean => {
+    if (addr < LOW || !u32(addr) || addr + len > 2 ** 32) return false;
+    if (addr + len > mem.size) {
+      mem.memory.grow(0);
+      mem.refresh();
+    }
+    return addr + len <= mem.size;
+  };
+  /** Reads a NUL-terminated vector of 64-bit string pointers for execve()/execveat(); null on a bad pointer. */
+  const execStrings = (at: number): string[] | null => {
+    const out: string[] = [];
+    for (let p = at; p !== 0; p += 8) {
+      const s = word(p);
+      if (s === 0) break;
+      if (s < LOW) return null;
+      out.push(mem.cstr(s));
+    }
+    return out;
+  };
+
   const converted: Record<string, (a: number[]) => SyscallResult> = {
     openat: (a) => wali.SYS_openat(a[0], a[1], convertOpenFlags(a[2]), a[3]),
+    close_range: (a) => call(K.close, a[0] >>> 0, a[1] >>> 0, a[2] >>> 0) as number,
+    pidfd_open: (a) => wali.SYS_pidfd_open(a[0] | 0, a[1] >>> 0),
     ioctl: (a) => {
       const req = a[1] >>> 0;
       const p = a[2];
@@ -481,24 +509,47 @@ export function createArm64Syscalls(host: Arm64SyscallHost, wali: Record<string,
       host.sigreturn();
       return KEEP;
     },
+    rt_sigqueueinfo: (a) => {
+      if (!inBounds(a[2], SIZEOF_SIGINFO)) return -E.FAULT;
+      return call(K.kill, a[0] | 0, a[1] | 0, mem.i32at(a[2] + 8)) as number;
+    },
     execve: (a) => {
-      // The argument and environment vectors hold 64-bit pointers.
-      const strings = (at: number): string[] | null => {
-        const out: string[] = [];
-        for (let p = at; p !== 0; p += 8) {
-          const s = word(p);
-          if (s === 0) break;
-          if (s < LOW) return null;
-          out.push(mem.cstr(s));
-        }
-        return out;
-      };
-      const argv = strings(a[1]);
-      const envp = strings(a[2]);
+      const argv = execStrings(a[1]);
+      const envp = execStrings(a[2]);
       if (!argv || !envp) return -E.FAULT;
       const r = call(K.execve, mem.cstr(a[0]), argv, envp);
       if (typeof r === 'number') return r;
       return host.execUnwind();
+    },
+    execveat: (a) => {
+      const argv = execStrings(a[2]);
+      const envp = execStrings(a[3]);
+      if (!argv || !envp) return -E.FAULT;
+      const r = call(K.execve, mem.cstr(a[1]), argv, envp, a[0] | 0, a[4] | 0);
+      if (typeof r === 'number') return r;
+      return host.execUnwind();
+    },
+    // Single-node memory (node 0, MPOL_DEFAULT): report that directly without a kernel call.
+    get_mempolicy: (a) => {
+      const [modePtr, maskPtr, maxnode, addr, flags] = a;
+      if (!u32(flags) || (flags & ~(MPOL_F_NODE | MPOL_F_ADDR | MPOL_F_MEMS_ALLOWED)) !== 0) return -E.INVAL;
+      if ((flags & MPOL_F_MEMS_ALLOWED) !== 0 && (flags & (MPOL_F_NODE | MPOL_F_ADDR)) !== 0) return -E.INVAL;
+      if ((flags & MPOL_F_ADDR) === 0 && addr !== 0) return -E.INVAL;
+      if ((flags & MPOL_F_NODE) !== 0 && (flags & MPOL_F_ADDR) === 0) return -E.INVAL;
+      if ((flags & MPOL_F_ADDR) !== 0 && !inBounds(addr, 1)) return -E.FAULT;
+      if (maskPtr !== 0 && maxnode !== 0) {
+        if (!u32(maxnode) || maxnode < 2) return -E.INVAL;
+        const bytes = Math.ceil((maxnode - 1) / 64) * 8;
+        if (bytes > A.PAGE_SIZE) return -E.INVAL;
+        if (!inBounds(maskPtr, bytes)) return -E.FAULT;
+        mem.zero(maskPtr, bytes);
+        if ((flags & MPOL_F_MEMS_ALLOWED) !== 0) mem.setU64(maskPtr, 1n);
+      }
+      if (modePtr !== 0 && (flags & MPOL_F_MEMS_ALLOWED) === 0) {
+        if (!inBounds(modePtr, 4)) return -E.FAULT;
+        mem.setI32(modePtr, 0);
+      }
+      return 0;
     },
     clone: (a) => host.clone(a[0], a[1], a[2], a[3], a[4]),
     // Not here, and the C libraries know to go without (no log): glibc registers every thread for restartable

@@ -11,6 +11,7 @@ import type { Cred, Process, Task } from '../task.ts';
 import { sleepOn } from '../wait.ts';
 
 const NO_RUSAGE: KValue = { utime: 0, stime: 0, maxrss: 0 };
+const SI_TKILL = -6;
 
 /** Whether `task` may signal `target` (kill(2) and pidfd_send_signal(2)). */
 export function mayKill(task: Task, target: Process): boolean {
@@ -81,9 +82,19 @@ export function installProcessSyscalls(k: Kernel): void {
     }
   };
 
-  h[K.kill] = (task, pid: number, sig: number) => {
+  // Optional `siCode` serves rt_sigqueueinfo(2): targets one process and rejects kernel-reserved codes for another process.
+  h[K.kill] = (task, pid: number, sig: number, siCode?: number) => {
     if (sig < 0 || sig >= A.NSIG) throw new KError(E.INVAL);
     const self = task.proc;
+    if (siCode !== undefined) {
+      if ((siCode >= 0 || siCode === SI_TKILL) && pid !== self.pid) throw new KError(E.PERM);
+      if (pid <= 0) throw new KError(E.SRCH);
+      const target = k.findProcess(pid);
+      if (!mayKill(task, target)) throw new KError(E.PERM);
+      if (sig !== 0) k.sendSignal(target, sig);
+      if (self.state !== 'running') return NO_REPLY;
+      return 0;
+    }
     let targets: Process[];
     if (pid > 0) targets = [k.findProcess(pid)];
     else if (pid === -1) targets = [...k.procs.values()].filter((p) => p !== self && p !== k.init && p.state === 'running');
@@ -149,8 +160,8 @@ export function installProcessSyscalls(k: Kernel): void {
     return proc.sid;
   };
 
-  h[K.execve] = (task, path: string, argv: string[], env: string[]) => {
-    return k.exec(task, path, argv, env);
+  h[K.execve] = (task, path: string, argv: string[], env: string[], dirfd?: number, flags?: number) => {
+    return k.exec(task, path, argv, env, dirfd, flags);
   };
 
   h[K.fork] = (task, state: KValue) => {

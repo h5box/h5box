@@ -25,6 +25,8 @@ const CREATION_FLAGS = A.O_CREAT | A.O_EXCL | A.O_NOCTTY | A.O_TRUNC | A.O_CLOEX
 /** Flags F_SETFL may change. */
 const SETTABLE_FLAGS = A.O_APPEND | A.O_NONBLOCK | A.O_ASYNC | A.O_DIRECT | A.O_NOATIME;
 const NO_BYTES = new Uint8Array(0);
+const CLOSE_RANGE_UNSHARE = 2;
+const CLOSE_RANGE_CLOEXEC = 4;
 
 /** chdir(2) of `task`'s process (also posix_spawn's file action: sys/spawn.ts). */
 export function chdir(vfs: Vfs, task: Task, path: string): number {
@@ -137,7 +139,15 @@ export function installFsSyscalls(k: Kernel): void {
   };
 
   // A file of a directory on the user's disk is written back when it is last closed (fs/localdir.ts): close waits, and gets the error.
-  h[K.close] = (task, fd: number) => settle(() => task.proc.fds.close(fd));
+  // Optional `last` and `flags` serve close_range(2).
+  h[K.close] = (task, fd: number, last?: number, flags?: number) => {
+    if (last === undefined) return settle(() => task.proc.fds.close(fd));
+    const first = fd >>> 0;
+    const end = last >>> 0;
+    const fl = (flags ?? 0) >>> 0;
+    if (first > end || (fl & ~(CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC)) !== 0) throw new KError(E.INVAL);
+    return settle(() => task.proc.fds.closeRange(first, end, (fl & CLOSE_RANGE_CLOEXEC) !== 0));
+  };
 
   h[K.read] = (task, fd: number, len: number) => {
     const file = task.proc.fds.get(fd);

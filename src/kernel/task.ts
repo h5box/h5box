@@ -138,6 +138,27 @@ export class FdTable {
     this.drop(e.file);
   }
 
+  /** Closes or sets FD_CLOEXEC on every open descriptor in [first, last] (close_range(2)). */
+  closeRange(first: number, last: number, cloexec: boolean): void {
+    const end = Math.min(last, this.slots.length - 1);
+    for (let fd = first; fd <= end; fd++) {
+      const e = this.slots[fd];
+      if (!e) continue;
+      if (cloexec) {
+        if (e.file.lease !== null && e.file.lease.closed) {
+          this.slots[fd] = undefined;
+          this.drop(e.file);
+        } else {
+          e.cloexec = true;
+        }
+        continue;
+      }
+      if (!this.at(fd)) continue;
+      this.slots[fd] = undefined;
+      this.drop(e.file);
+    }
+  }
+
   closeAll(): void {
     const slots = this.slots;
     this.slots = [];

@@ -615,6 +615,205 @@ describe('AArch64 regressions: low-memory guards, clone tids, page invalidation 
       t.stop();
     }
   });
+
+  it('close_range(436), get_mempolicy(236), rt_sigqueueinfo(138), execveat(281) and pidfd_open(434)', async () => {
+    const movn = (rd: number, imm: number, shift = 0): number => u(0x92800000 | ((shift >> 4) << 21) | ((imm & 0xffff) << 5) | rd);
+    const cmpI = (rn: number, imm: number): number => u(0xf100001f | ((imm & 0xfff) << 10) | (rn << 5));
+    const cmnI = (rn: number, imm: number): number => u(0xb100001f | ((imm & 0xfff) << 10) | (rn << 5));
+    const strB = (rt: number, rn: number, off: number): number => u(0x39000000 | ((off & 0xfff) << 10) | (rn << 5) | rt);
+    const ldrX = (rt: number, rn: number, off = 0): number => u(0xf9400000 | (((off >> 3) & 0xfff) << 10) | (rn << 5) | rt);
+    const ret = (): number => 0xd65f03c0;
+    const failIfNe = (rn: number, imm: number, code: number): number[] => [cmpI(rn, imm), bCond(0, 4), movz(0, code), movz(8, 94), svc()];
+    const failIfNotNeg = (rn: number, errno: number, code: number): number[] => [cmnI(rn, errno), bCond(0, 4), movz(0, code), movz(8, 94), svc()];
+    const failIfLt0 = (rn: number, code: number): number[] => [cmpI(rn, 0), bCond(0xa, 4), movz(0, code), movz(8, 94), svc()];
+    const writeCstr = (baseReg: number, off: number, text: string): number[] => {
+      const out: number[] = [];
+      for (let i = 0; i < text.length; i++) out.push(movz(9, text.charCodeAt(i)), strB(9, baseReg, off + i));
+      out.push(movz(9, 0), strB(9, baseReg, off + text.length));
+      return out;
+    };
+
+    for (const [engine, option] of ENGINES) {
+      const t = boot({ kernel: { arm64: option } });
+      try {
+        t.kernel.mkdirp('/a64');
+        // 1. close_range(436): validation, CLOSE_RANGE_CLOEXEC, closing to ~0U without touching < first.
+        const codeCloseRange: number[] = [
+          // dup(0) x3 -> x20, x21, x22 (fds 3, 4, 5)
+          movz(0, 0), movz(8, 23), svc(), addI(20, 0, 0),
+          movz(0, 0), movz(8, 23), svc(), addI(21, 0, 0),
+          movz(0, 0), movz(8, 23), svc(), addI(22, 0, 0),
+          // first > last -> -EINVAL
+          movz(0, 10), movz(1, 5), movz(2, 0), movz(8, 436), svc(),
+          ...failIfNotNeg(0, E.INVAL, 1),
+          // unknown flag -> -EINVAL
+          addI(0, 20, 0), addI(1, 21, 0), movz(2, 0x100), movz(8, 436), svc(),
+          ...failIfNotNeg(0, E.INVAL, 2),
+          // CLOSE_RANGE_CLOEXEC(4) on [x20, x21]
+          addI(0, 20, 0), addI(1, 21, 0), movz(2, 4), movz(8, 436), svc(),
+          ...failIfNe(0, 0, 3),
+          addI(0, 20, 0), movz(1, A.F_GETFD), movz(2, 0), movz(8, 25), svc(),
+          ...failIfNe(0, A.FD_CLOEXEC, 4),
+          addI(0, 21, 0), movz(1, A.F_GETFD), movz(2, 0), movz(8, 25), svc(),
+          ...failIfNe(0, A.FD_CLOEXEC, 5),
+          addI(0, 22, 0), movz(1, A.F_GETFD), movz(2, 0), movz(8, 25), svc(),
+          ...failIfNe(0, 0, 6),
+          // close_range(x20, ~0U, 0)
+          addI(0, 20, 0), ...mov32(1, 0xffffffff), movz(2, 0), movz(8, 436), svc(),
+          ...failIfNe(0, 0, 7),
+          addI(0, 20, 0), movz(1, A.F_GETFD), movz(2, 0), movz(8, 25), svc(),
+          ...failIfNotNeg(0, E.BADF, 8),
+          addI(0, 21, 0), movz(1, A.F_GETFD), movz(2, 0), movz(8, 25), svc(),
+          ...failIfNotNeg(0, E.BADF, 9),
+          addI(0, 22, 0), movz(1, A.F_GETFD), movz(2, 0), movz(8, 25), svc(),
+          ...failIfNotNeg(0, E.BADF, 10),
+          movz(0, 0), movz(1, A.F_GETFD), movz(2, 0), movz(8, 25), svc(),
+          ...failIfNe(0, 0, 11),
+          movz(0, 0), movz(8, 94), svc(),
+        ];
+        t.kernel.writeFile('/a64/t-close-range', tinyElf({ vaddr: 0x400000, code: codeCloseRange }), 0o755);
+        const rCr = await t.exec(['/a64/t-close-range']);
+        assert.deepEqual([rCr.code, rCr.signal], [0, null], `close_range (${engine})`);
+
+        // 2. get_mempolicy(236): MPOL_F_MEMS_ALLOWED, MPOL_DEFAULT, MPOL_F_NODE|MPOL_F_ADDR, errors.
+        const codeMempol: number[] = [
+          movz(0, 0), movz(1, 4096), movz(2, 3), movz(3, 0x22), movn(4, 0), movz(5, 0), movz(8, 222), svc(),
+          addI(19, 0, 0),
+          movz(9, 0x77), strW(9, 19, 0),
+          movz(9, 0x55), strX(9, 19, 16),
+          // get_mempolicy(NULL, mask, 64, NULL, MPOL_F_MEMS_ALLOWED=4)
+          movz(0, 0), addI(1, 19, 16), movz(2, 64), movz(3, 0), movz(4, 4), movz(8, 236), svc(),
+          ...failIfNe(0, 0, 1),
+          ldrX(9, 19, 16), ...failIfNe(9, 1, 2),
+          ldrW(9, 19, 0), ...failIfNe(9, 0x77, 3),
+          // get_mempolicy(&mode, mask, 64, NULL, 0) -> mode=0, mask=0
+          movz(9, 0x77), strW(9, 19, 0),
+          movz(9, 0x55), strX(9, 19, 16),
+          addI(0, 19, 0), addI(1, 19, 16), movz(2, 64), movz(3, 0), movz(4, 0), movz(8, 236), svc(),
+          ...failIfNe(0, 0, 4),
+          ldrW(9, 19, 0), ...failIfNe(9, 0, 5),
+          ldrX(9, 19, 16), ...failIfNe(9, 0, 6),
+          // get_mempolicy(&mode, NULL, 0, &dummy, MPOL_F_NODE|MPOL_F_ADDR=3) -> mode=0
+          movz(9, 0x77), strW(9, 19, 0),
+          addI(0, 19, 0), movz(1, 0), movz(2, 0), addI(3, 19, 64), movz(4, 3), movz(8, 236), svc(),
+          ...failIfNe(0, 0, 7),
+          ldrW(9, 19, 0), ...failIfNe(9, 0, 8),
+          // bad flag -> -EINVAL; low pointer -> -EFAULT
+          addI(0, 19, 0), movz(1, 0), movz(2, 0), movz(3, 0), movz(4, 8), movz(8, 236), svc(),
+          ...failIfNotNeg(0, E.INVAL, 9),
+          movz(0, 0x8000), movz(1, 0), movz(2, 0), movz(3, 0), movz(4, 0), movz(8, 236), svc(),
+          ...failIfNotNeg(0, E.FAULT, 10),
+          movz(0, 0), movz(8, 94), svc(),
+        ];
+        t.kernel.writeFile('/a64/t-mempol', tinyElf({ vaddr: 0x400000, code: codeMempol }), 0o755);
+        const rMp = await t.exec(['/a64/t-mempol']);
+        assert.deepEqual([rMp.code, rMp.signal], [0, null], `get_mempolicy (${engine})`);
+
+        // 3. rt_sigqueueinfo(138): delivers SIGUSR1 to self, rejects spoofed si_code to pid 1 with EPERM, missing pid with ESRCH.
+        const codeSigq: number[] = [
+          movz(0, 0), movz(1, 4096), movz(2, 3), movz(3, 0x22), movn(4, 0), movz(5, 0), movz(8, 222), svc(),
+          addI(19, 0, 0),
+        ];
+        const sigAdrIdx = codeSigq.length;
+        codeSigq.push(
+          0, // patched: adr x9, handler
+          strX(9, 19, 0),
+          movz(0, A.SIG.USR1), addI(1, 19, 0), movz(2, 0), movz(3, 8), movz(8, 134), svc(),
+          ...failIfNe(0, 0, 1),
+          // siginfo at x19+0x100: si_code = -1 (SI_QUEUE)
+          movn(9, 0), strW(9, 19, 0x108),
+          movz(8, 172), svc(), addI(20, 0, 0), // getpid -> x20
+          addI(0, 20, 0), movz(1, A.SIG.USR1), addI(2, 19, 0x100), movz(8, 138), svc(),
+          ...failIfNe(0, 0, 2),
+          // handler must have written 42 to [x19+0x200]
+          ldrW(9, 19, 0x200), ...failIfNe(9, 42, 3),
+          // missing pid with SI_QUEUE -> -ESRCH
+          ...mov32(0, 999999), movz(1, 0), addI(2, 19, 0x100), movz(8, 138), svc(),
+          ...failIfNotNeg(0, E.SRCH, 4),
+          // another process (pid 1) with si_code=0 -> -EPERM
+          movz(9, 0), strW(9, 19, 0x108),
+          movz(0, 1), movz(1, 0), addI(2, 19, 0x100), movz(8, 138), svc(),
+          ...failIfNotNeg(0, E.PERM, 5),
+          movz(0, 0), movz(8, 94), svc(),
+        );
+        const handlerIdx = codeSigq.length;
+        codeSigq[sigAdrIdx] = adr(9, (handlerIdx - sigAdrIdx) * 4);
+        codeSigq.push(movz(9, 42), strW(9, 19, 0x200), ret());
+        t.kernel.writeFile('/a64/t-sigq', tinyElf({ vaddr: 0x400000, code: codeSigq }), 0o755);
+        const rSq = await t.exec(['/a64/t-sigq']);
+        assert.deepEqual([rSq.code, rSq.signal], [0, null], `rt_sigqueueinfo (${engine})`);
+
+        // 4. execveat(281): relative via dirfd, AT_EMPTY_PATH (fexecve), AT_SYMLINK_NOFOLLOW -> ELOOP, bad flags -> EINVAL.
+        t.kernel.writeFile('/a64/exec-target', tinyElf({ vaddr: 0x400000, code: exitWith(42) }), 0o755);
+        t.kernel.symlink('/a64/exec-target', '/a64/exec-link');
+        const codeExecDir: number[] = [
+          movz(0, 0), movz(1, 4096), movz(2, 3), movz(3, 0x22), movn(4, 0), movz(5, 0), movz(8, 222), svc(),
+          addI(19, 0, 0),
+          ...writeCstr(19, 0, '/a64'),
+          ...writeCstr(19, 32, 'exec-target'),
+          addI(9, 19, 32), strX(9, 19, 64), movz(9, 0), strX(9, 19, 72), // argv = ["exec-target", NULL]
+          // openat(AT_FDCWD, "/a64", O_RDONLY|O_DIRECTORY(0x4000 on arm64), 0)
+          movn(0, 99), addI(1, 19, 0), movz(2, 0x4000), movz(3, 0), movz(8, 56), svc(),
+          ...failIfLt0(0, 1),
+          // execveat(dirfd, "exec-target", argv, NULL, 0)
+          addI(1, 19, 32), addI(2, 19, 64), movz(3, 0), movz(4, 0), movz(8, 281), svc(),
+          movz(0, 2), movz(8, 94), svc(),
+        ];
+        t.kernel.writeFile('/a64/t-exec-dir', tinyElf({ vaddr: 0x400000, code: codeExecDir }), 0o755);
+        assert.deepEqual([(await t.exec(['/a64/t-exec-dir'])).code], [42], `execveat dirfd (${engine})`);
+
+        const codeExecEmpty: number[] = [
+          movz(0, 0), movz(1, 4096), movz(2, 3), movz(3, 0x22), movn(4, 0), movz(5, 0), movz(8, 222), svc(),
+          addI(19, 0, 0),
+          ...writeCstr(19, 0, '/a64/exec-target'),
+          ...writeCstr(19, 32, ''),
+          ...writeCstr(19, 48, '/a64/exec-link'),
+          addI(9, 19, 0), strX(9, 19, 80), movz(9, 0), strX(9, 19, 88),
+          // bad flags -> -EINVAL
+          movn(0, 99), addI(1, 19, 0), addI(2, 19, 80), movz(3, 0), movz(4, 0x9999), movz(8, 281), svc(),
+          ...failIfNotNeg(0, E.INVAL, 1),
+          // AT_SYMLINK_NOFOLLOW on symlink -> -ELOOP
+          movn(0, 99), addI(1, 19, 48), addI(2, 19, 80), movz(3, 0), movz(4, A.AT_SYMLINK_NOFOLLOW), movz(8, 281), svc(),
+          ...failIfNotNeg(0, E.LOOP, 2),
+          // openat(AT_FDCWD, "/a64/exec-target", O_RDONLY|O_CLOEXEC(0x80000), 0)
+          movn(0, 99), addI(1, 19, 0), ...mov32(2, 0x80000), movz(3, 0), movz(8, 56), svc(),
+          ...failIfLt0(0, 3),
+          // execveat(binfd, "", argv, NULL, AT_EMPTY_PATH=0x1000)
+          addI(1, 19, 32), addI(2, 19, 80), movz(3, 0), movz(4, A.AT_EMPTY_PATH), movz(8, 281), svc(),
+          movz(0, 4), movz(8, 94), svc(),
+        ];
+        t.kernel.writeFile('/a64/t-exec-empty', tinyElf({ vaddr: 0x400000, code: codeExecEmpty }), 0o755);
+        assert.deepEqual([(await t.exec(['/a64/t-exec-empty'])).code], [42], `execveat AT_EMPTY_PATH (${engine})`);
+
+        // 5. pidfd_open(434): opens CLOEXEC pidfd for self, rejects bad pid/flags.
+        const codePidfd: number[] = [
+          movz(0, 0), movz(1, 0), movz(8, 434), svc(),
+          ...failIfNotNeg(0, E.INVAL, 1),
+          ...mov32(0, 999999), movz(1, 0), movz(8, 434), svc(),
+          ...failIfNotNeg(0, E.SRCH, 2),
+          movz(8, 172), svc(), addI(20, 0, 0), // getpid
+          addI(0, 20, 0), movz(1, 1), movz(8, 434), svc(),
+          ...failIfNotNeg(0, E.INVAL, 3),
+          addI(0, 20, 0), movz(1, 0), movz(8, 434), svc(),
+          ...failIfLt0(0, 4),
+          addI(21, 0, 0),
+          addI(0, 21, 0), movz(1, A.F_GETFD), movz(2, 0), movz(8, 25), svc(),
+          ...failIfNe(0, A.FD_CLOEXEC, 5),
+          addI(0, 21, 0), movz(8, 57), svc(),
+          ...failIfNe(0, 0, 6),
+          movz(0, 0), movz(8, 94), svc(),
+        ];
+        t.kernel.writeFile('/a64/t-pidfd', tinyElf({ vaddr: 0x400000, code: codePidfd }), 0o755);
+        const rPf = await t.exec(['/a64/t-pidfd']);
+        assert.deepEqual([rPf.code, rPf.signal], [0, null], `pidfd_open (${engine})`);
+
+        // None of the five syscalls should log "not implemented".
+        assert.deepEqual(t.logs.filter((l) => /not implemented/.test(l)), [], `unexpected logs (${engine})`);
+      } finally {
+        t.stop();
+      }
+    }
+  });
 });
 
 describe('AArch64 programs: off by default', () => {
