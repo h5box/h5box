@@ -194,6 +194,7 @@ export function createNodePlatform(opts: NodePlatformOptions = {}): LimitingPlat
     serial: () => opts.serialPorts,
     loadSerial: () => import('../serial/driver.ts'),
     loadArm64Core: async () => readFileSync(new URL('../arm64/core.wasm', import.meta.url)),
+    loadArm64Cache: () => import('../arm64/persist.ts'),
     // zlib's own threads (libuv's pool), not this one.
     packChunk: (raw) =>
       new Promise((resolve, reject) =>

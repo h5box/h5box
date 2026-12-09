@@ -16,6 +16,7 @@ import type { ScreenOptions } from '../display/page.ts';
 /** Type of the frame's first message, and of the embedder's answer. */
 import type { BoxLimits } from '../kernel/limits.ts';
 import type { AuditOptions } from '../kernel/audit.ts';
+import type { Arm64CacheOption } from '../kernel/platform.ts';
 export const FRAME_HELLO = 'h5box-frame';
 
 /** What the embedder tells the kernel at boot (api/link.ts BootMessage, less what the frame decides). */
@@ -24,7 +25,7 @@ export interface FrameBoot {
   trace?: boolean;
   network?: NetworkBoot;
   jsExecutables?: boolean;
-  arm64?: boolean | { jit?: boolean };
+  arm64?: boolean | { jit?: boolean; cache?: boolean | Arm64CacheOption };
   workerReuse?: boolean | WorkerReuse;
   fileLeases?: boolean;
   memory?: number;

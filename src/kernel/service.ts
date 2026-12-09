@@ -1248,7 +1248,10 @@ export class KernelService {
 
   /** Stops the box, once the volumes have committed what is left. */
   async shutdown(): Promise<void> {
-    await Promise.all(volumesOf(this.kernel).map((v) => v.close()));
+    await Promise.all([
+      ...volumesOf(this.kernel).map((v) => v.close()),
+      this.kernel.loader.flushArm64Cache(),
+    ]);
     for (const f of this.handles.values()) f.unref();
     this.handles.clear();
     this.kernel.stop();

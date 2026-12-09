@@ -98,8 +98,81 @@ export interface Platform {
    * first AArch64 program is loaded (kernel/loader.ts). Without it such programs do not run (ENOEXEC).
    */
   loadArm64Core?(): Promise<BufferSource>;
+  /**
+   * Loads the AArch64 translation cache persistence module (arm64.cache.js in a browser; src/node/arm64-cache.ts under
+   * Node) when `arm64.cache` is enabled. Never called when AArch64 or cache persistence is off.
+   */
+  loadArm64Cache?(): Promise<Arm64CacheModule>;
   // --- arm64 (end) ---
 }
+
+// --- arm64 (begin) ---
+/** Options configuring persistent AArch64 translation caching (docs/arm64-jit.md). */
+export interface Arm64CacheOption {
+  /** Max total persisted bytes across all images (default: 64 MiB browser, 128 MiB Node). */
+  maxBytes?: number;
+  /** Node host cache directory override (ignored in browsers). */
+  dir?: string;
+  /** Max bytes persisted for a single image (default: 16 MiB). */
+  maxImageBytes?: number;
+}
+
+export interface Arm64CacheMeta {
+  coreSha256: string;
+  featureFlags: number;
+  bytes: number;
+  recordCount: number;
+}
+
+/** Result of Arm64CacheStore.get(): raw file bytes, or an in-place zero-copy read into `targetSab`. */
+export type Arm64CacheGetResult =
+  | Uint8Array
+  | { inPlace: true; headerBytes: Uint8Array; totalBytes: number };
+
+/** Host storage backend for persisted AArch64 translation caches (IndexedDB in browsers, files under Node). */
+export interface Arm64CacheStore {
+  get(key: string, targetSab?: SharedArrayBuffer): Promise<Arm64CacheGetResult | null>;
+  put(key: string, data: Uint8Array, meta: Arm64CacheMeta): Promise<void>;
+  delete(key: string): Promise<void>;
+  /** Optional synchronous write used on CLI stop() (bounded by caller). */
+  putSync?(key: string, data: Uint8Array, meta: Arm64CacheMeta): void;
+  /** Optional notification of the active core.wasm SHA-256 so the store may prune stale core entries in background. */
+  onCoreSeen?(coreSha256: string): void;
+  /** Optional synchronous cleanup on kernel.stop(). */
+  flushSync?(): void;
+  /** Optional async cleanup on KernelService.shutdown(). */
+  close?(): Promise<void>;
+}
+
+export interface Arm64CacheManagerOptions {
+  maxImageBytes?: number;
+  log: Platform['log'];
+  yieldMacrotask: () => Promise<void>;
+  /** Whether to parallel-precompile the startup prefix on restore (default: true). */
+  precompile?: boolean;
+}
+
+export interface Arm64CacheManager {
+  restore(
+    coreSha256: string,
+    elf: SharedArrayBuffer,
+    interp: SharedArrayBuffer | null,
+    text: [number, number],
+    cache: SharedArrayBuffer,
+    modules: Map<number, WebAssembly.Module>,
+  ): Promise<void>;
+  noteExit(cache: SharedArrayBuffer): void;
+  evict(cache: SharedArrayBuffer): void;
+  forget(cache: SharedArrayBuffer): void;
+  flush(): Promise<void>;
+  flushSync(): void;
+}
+
+export interface Arm64CacheModule {
+  openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64CacheStore | null;
+  createManager(store: Arm64CacheStore, opts: Arm64CacheManagerOptions): Arm64CacheManager;
+}
+// --- arm64 (end) ---
 
 /** Atomics.waitAsync(view, index, value) through the platform's, if it has one. */
 export function waitAsync(platform: Platform, view: Int32Array, index: number, value: number): WaitAsyncResult {

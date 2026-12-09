@@ -3,6 +3,7 @@
 import type { BoxLimits } from '../kernel/limits.ts';
 import type { WorkerReuse } from '../kernel/workerpool.ts';
 import type { AuditOptions } from '../kernel/audit.ts';
+import type { Arm64CacheOption } from '../kernel/platform.ts';
 import { E, KError, errnoName, restarting } from '../shared/errno.ts';
 import type { KernelService, ServiceEvent } from '../kernel/service.ts';
 import type { LiteBootMessage, LiteInfo } from '../lite/protocol.ts';
@@ -151,7 +152,7 @@ export interface BootMessage {
   /** Whether JavaScript executables may run in the box (BootOptions.jsExecutables). */
   jsExecutables?: boolean;
   /** Whether AArch64 Linux programs may run in the box (BootOptions.arm64). */
-  arm64?: boolean | { jit?: boolean };
+  arm64?: boolean | { jit?: boolean; cache?: boolean | Arm64CacheOption };
   /** Reuse of process workers (BootOptions.workerReuse). */
   workerReuse?: boolean | WorkerReuse;
   /** Files read without the kernel (BootOptions.fileLeases). */

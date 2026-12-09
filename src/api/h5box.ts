@@ -563,6 +563,7 @@ export class H5Box {
 
   /** A box in a frame on another origin (BootOptions.frame). */
   private readonly framed: boolean;
+  private readonly flushOnShutdown: boolean;
   /** Directory mounts with a git repository whose index the overlay follows (readGitIndex), their pending re-reads, and those under way. */
   private readonly gitMounts = new Set<string>();
   private readonly gitRereads = new Map<string, ReturnType<typeof setTimeout>>();
@@ -590,10 +591,11 @@ export class H5Box {
    * keeps an audit record (BootOptions.audit); `screens` shows its display on
    * a page (none under Node).
    */
-  constructor(link: KernelLink, portals?: PortalHost, starter?: BoxStarter, audit = false, screens?: ScreenHost) {
+  constructor(link: KernelLink, portals?: PortalHost, starter?: BoxStarter, audit = false, screens?: ScreenHost, flushOnShutdown = false) {
     this.link = link;
     this.starter = starter ?? null;
     this.framed = portals !== undefined;
+    this.flushOnShutdown = flushOnShutdown;
     this.portalHost = portals ?? pagePortals(link);
     this.audit = new BoxAudit(link, audit);
     this.display = new BoxDisplay(link, () => this.env, screens, () => this.portals.base);
@@ -1475,7 +1477,7 @@ export class H5Box {
     this.display.remove();
     this.sound.remove(); // sound
     // The directories this page serves, once the kernel is gone: it writes back what its processes leave open as they end.
-    return this.link.close(this.volumes.size > 0).finally(() => {
+    return this.link.close(this.volumes.size > 0 || this.flushOnShutdown).finally(() => {
       for (const end of this.served) end();
     });
   }

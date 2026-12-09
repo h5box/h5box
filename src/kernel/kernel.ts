@@ -464,8 +464,23 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.loader = new Loader(
       this.vfs,
       !!opts.jsExecutables,
-      opts.arm64 ? { ...(opts.arm64 === true ? {} : opts.arm64), loadCore: this.platform.loadArm64Core && (() => this.platform.loadArm64Core!()) } : false,
+      opts.arm64
+        ? {
+            ...(opts.arm64 === true ? {} : opts.arm64),
+            loadCore: this.platform.loadArm64Core && (() => this.platform.loadArm64Core!()),
+            loadCache: this.platform.loadArm64Cache && (() => this.platform.loadArm64Cache!()),
+            log: (level, m) => this.platform.log(level, m),
+          }
+        : false,
       () => this.platform.yieldMacrotask(),
+      () => {
+        const busy = new Set<SharedArrayBuffer>();
+        for (const p of this.procs.values()) {
+          const c = p.image?.descriptor.arm64?.cache;
+          if (c) busy.add(c);
+        }
+        return busy;
+      },
     );
     this.net = new NetStack(this, opts.network ?? null, opts.dns ?? null);
     opts.network?.attach?.(backendKernel(this));
@@ -518,6 +533,14 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.exitHooks.push((proc) => this.libraries.release(proc));
     installDlSyscalls(this);
     // --- dynamic loading (end) ---
+    // --- arm64 (begin) ---
+    if (opts.arm64) {
+      this.exitHooks.push((proc) => {
+        const cache = proc.image?.descriptor.arm64?.cache;
+        if (cache) this.loader.arm64Exited(cache);
+      });
+    }
+    // --- arm64 (end) ---
     if (opts.stats) this.timeCalls((this.stats = new KernelStats()));
     if (opts.audit) this.vfs.audit = this.audit = new Audit(this, opts.audit === true ? {} : opts.audit);
     // What every boot makes the same: snapshots are written as their difference from it.
@@ -861,6 +884,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     Atomics.add(this.doorbell, 0, 1);
     Atomics.notify(this.doorbell, 0);
     for (const proc of [...this.procs.values()]) this.exitProcess(proc, A.wstatusSignaled(A.SIG.KILL));
+    // --- arm64 (begin) ---
+    this.loader.flushArm64CacheSync();
+    // --- arm64 (end) ---
     // --- sound (begin) ---
     // After the processes: their waits to write are interrupted first, none goes on into a new stream.
     this.audio.stop();
@@ -1197,7 +1223,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       proc.mm.mayChange = (sb) => !sb.ungranted(proc, proc.cred);
       proc.mm.exact = memory!.exact;
     }
+    const prevArm64Cache = proc.image?.descriptor.arm64?.cache;
     proc.image = image;
+    if (prevArm64Cache && prevArm64Cache !== image.descriptor.arm64?.cache) this.loader.arm64Exited(prevArm64Cache);
     proc.wasiShared = image.descriptor.abi === 'wasi' ? new SharedArrayBuffer(WASI_SHARED_BYTES) : null;
     proc.exe = image.path;
     proc.argv = argv;

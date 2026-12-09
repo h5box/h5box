@@ -21,6 +21,7 @@ import type { NetRecord } from './kernel/net/backend.ts';
 import { wispUrl } from './shared/wisp.ts';
 import type { BoxLimits } from './kernel/limits.ts';
 import type { AuditOptions } from './kernel/audit.ts';
+import type { Arm64CacheOption } from './kernel/platform.ts';
 import type { HostCommands } from './api/hostcmd.ts';
 import type { LiteBox } from './lite/box.ts';
 import type { LiteBootMessage } from './lite/protocol.ts';
@@ -51,6 +52,7 @@ export type { VolumeStore } from './shared/volume-store.ts';
 export type { ExecOptions, ExecResult } from './api/exec.ts';
 export type { BoxLimits, BoxUsage, GroupUsage, LimitEvent, LimitHit, LimitKind, ProcessUsage } from './kernel/limits.ts';
 export type { AuditBatch, AuditEvent, AuditOptions, FileOp, NoteEvent } from './kernel/audit.ts';
+export type { Arm64CacheOption } from './kernel/platform.ts';
 export type { BoxAudit } from './api/audit.ts';
 export type { AttachOptions, BoxDisplay, DisplayCapture, DisplayInfo, DisplayInput, DisplayInputOptions, DisplayOperator, DisplayOptions, WindowChange, WindowInfo, WindowState } from './api/display.ts';
 export type { AppIcon, AppInfo, AppsOptions, DesktopOptions, DesktopStrings, IconOptions, LaunchOptions, PickAnswer, PickFilter, PickKind, PickOptions, WebLink, WebWindowOptions } from './api/display.ts';
@@ -251,9 +253,10 @@ export interface BootOptions {
    * first such program starts: arm64.js and arm64.core.wasm, which
    * interprets them and translates the code they run often to WebAssembly.
    * Default: false, and then such a file is not executable (ENOEXEC).
-   * `{ jit: false }` interprets every instruction.
+   * `{ jit: false }` interprets every instruction. `{ cache: true | {...} }`
+   * persists translated code in IndexedDB across sessions (off by default).
    */
-  arm64?: boolean | { jit?: boolean };
+  arm64?: boolean | { jit?: boolean; cache?: boolean | Arm64CacheOption };
   /**
    * Whether the worker of a process that ended cleanly runs the next one
    * (default true), and how far: `{ pinned, pinnedBytes, shareHeld }` bound
@@ -490,7 +493,8 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
     const layer = { image: snapshot, sha256: null };
     return start({ ...own, rootfs: undefined, snapshot: undefined, fallback: undefined }, [...sources, layer]) as Promise<H5Box>;
   };
-  const box = (boxRef = new H5Box(link, portals, cloneOf, !!options.audit, screens));
+  const arm64Cache = typeof options.arm64 === 'object' && options.arm64 !== null && options.arm64.jit !== false && !!options.arm64.cache;
+  const box = (boxRef = new H5Box(link, portals, cloneOf, !!options.audit, screens, arm64Cache));
   try {
     for (const [i, { image, sha256 }] of images.entries()) await mountImageOver(link, image, sha256, await firsts[i]);
     // --- host commands (begin) ---
