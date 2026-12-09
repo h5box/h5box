@@ -10,6 +10,7 @@ import { E } from '../../src/shared/errno.ts';
 import * as A from '../../src/shared/abi.ts';
 import { MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, MREMAP_MAYMOVE, PROT_READ, PROT_WRITE } from '../../src/shared/abi.ts';
 import { K } from '../../src/shared/kcalls.ts';
+import { GPU_IOC_CONNECT, GPU_IOC_RING } from '../../src/gpu/protocol.ts';
 import { SNDCTL } from '../../src/shared/oss.ts';
 import { WC } from '../../src/shared/webcodecs.ts';
 
@@ -317,6 +318,25 @@ describe('AArch64 system calls: addresses the guest cannot have', () => {
     assert.equal(calls.length, 7);
   });
 
+  it('/dev/gpu ioctls (GPU_IOC_CONNECT, GPU_IOC_RING) reject low (< 64 KiB), high (>= 2^32), and out-of-bounds ring addresses', () => {
+    const { calls, call } = setup();
+    // GPU_IOC_CONNECT takes an API id (0 = GLES, 1 = WebGPU); high 32 bits non-zero must not truncate to 0/1.
+    assert.equal(call(NR.ioctl, 3n, BigInt(GPU_IOC_CONNECT), 0x100000000n), -E.INVAL);
+    assert.equal(call(NR.ioctl, 3n, BigInt(GPU_IOC_CONNECT), 0x100000001n), -E.INVAL);
+    assert.equal(call(NR.ioctl, 3n, BigInt(GPU_IOC_CONNECT), 0xffffffff00000000n), -E.INVAL);
+    // GPU_IOC_RING takes a ring base address: NULL, < 64 KiB (core area), >= 2^32, and out-of-bounds (mem is 512 KiB = 0x80000) are EFAULT.
+    for (const bad of [0n, 0x1000n, 0x8000n, 0xffc0n, 0x100008000n, 0x100020000n, 0xffffffff00008000n, 0x7ffc1n, 0x80000n, 0x100000n]) {
+      assert.equal(call(NR.ioctl, 3n, BigInt(GPU_IOC_RING), bad), -E.FAULT, `GPU_IOC_RING 0x${bad.toString(16)}`);
+    }
+    assert.deepEqual(calls, []);
+    // Valid API ids and valid in-bounds >= 64 KiB ring base pass through.
+    assert.equal(call(NR.ioctl, 3n, BigInt(GPU_IOC_CONNECT), 0n), 0);
+    assert.equal(call(NR.ioctl, 3n, BigInt(GPU_IOC_CONNECT), 1n), 0);
+    assert.equal(call(NR.ioctl, 3n, BigInt(GPU_IOC_RING), 0x10000n), 0);
+    assert.equal(call(NR.ioctl, 3n, BigInt(GPU_IOC_RING), 0x7ffc0n), 0);
+    assert.equal(calls.length, 4);
+  });
+
   it('guard: no implemented call in NAMES writes below 64 KiB with < 0x10000 or >= 2^32 pointers', () => {
     const mem = new Mem(new WebAssembly.Memory({ initial: 8, maximum: 8, shared: true }));
     const low = 0x10000;
@@ -484,7 +504,7 @@ describe('AArch64 system calls: addresses the guest cannot have', () => {
         [NR.shmctl, (b: bigint) => [0n, BigInt(c | A.IPC_64), b]] as [number, (bad: bigint) => bigint[]],
       ]),
       ...[A.TCGETS, A.TCGETS2, A.TIOCGWINSZ, A.TIOCGPGRP, A.TIOCGPTN, A.TIOCGICOUNT, A.SIOCGIFNAME, A.SIOCGIFINDEX,
-        SNDCTL.DSP_SPEED, SNDCTL.DSP_GETOSPACE, SNDCTL.DSP_GETOPTR, WC_IOC_STATUS, WC_IOC_RECV].map(
+        SNDCTL.DSP_SPEED, SNDCTL.DSP_GETOSPACE, SNDCTL.DSP_GETOPTR, WC_IOC_STATUS, WC_IOC_RECV, GPU_IOC_RING].map(
         (req) => [NR.ioctl, (b: bigint) => [0n, BigInt(req), b]] as [number, (bad: bigint) => bigint[]],
       ),
       [NR.fcntl, (b) => [0n, BigInt(A.F_GETLK), b]],
