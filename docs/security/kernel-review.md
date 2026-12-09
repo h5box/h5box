@@ -240,6 +240,8 @@ root 进程随后报 `my memory was written by someone else: "PWWNED!!"`（前�
 
 **修法**：内容一直计到最后一个引用（名字或打开的文件）没了；回滚按全部名字（含 `/tmp`、`/run` 下的）算链接数与回收。
 
+处理：已修（tests/unit/security-sec-fsbytes.test.ts 与 tests/integration/security-sec-fsbytes.test.ts 的 K9 各条；`MemFile` 的字节与节点数均计到 `nlink === 0 && opens === 0`（含 `O_PATH` 与 `memfd`），懒卸载 `MNT_DETACH` 保留仍开着的文件直到最后关闭，其余目录项清出并退还——与 Linux 的取舍：Linux 在懒卸载后经 `cwd`/目录描述符仍能打开未打开的文件，这里因路径无挂载引用计数，只保住已打开的文件；快照回滚按 `rootfs` 整棵树（含 `/tmp`、`/run` 与易失文件）重算真实链接数与回收，`settle()` 同时纳入解除链接仍开着的文件）。
+
 ### K10 `/dev/dsp` 的 8 条流上限可绕过（中；内核复现，页面代码）
 
 **位置**：`src/kernel/dsp.ts:526`：`release()` 当即把 `audio.open` 减一；`:547`：上限只数开着的文件；`:222`：流要再活 `END_MS` 加上放完缓冲的时间；`src/audio/page.ts:88`、`:166`。
@@ -339,6 +341,8 @@ root 进程报 `my memory at 0x171000 changed under me: "ATTACKER-CONTROLLED-BYT
 **证据**：`kernel-repro/img/bomb.test.ts`、`bomb2.test.ts`（数字同上）。
 
 **修法**：流式解压并设硬上限（块到原始大小加 1 字节即失败，索引一个固定上限如 64 MiB）；`checkIndex` 限制 `chunkSize`（如 ≤ 4 MiB）与项数。
+
+处理：已修（tests/unit/security-sec-fsbytes.test.ts 与 tests/integration/security-sec-fsbytes.test.ts 的 K16 各条：`inflate()` 改为按需拉取小分片（首片与高膨胀率 >32× 时 1 KiB，正常 16 KiB）的流式解压，块到原始大小 + 1 字节即中断报 `EIO`，索引到 64 MiB + 1 字节即中断报 `EINVAL`；`decodeHeader` 同步拦截超过 64 MiB 的存储索引与偏移；`checkIndex` 限制 `chunkSize` ≤ 4 MiB、项数（含 `x` 分段）与块表数 ≤ 500 000，`encodeImage` 与 `tools/mkimage.mjs` 同限 `chunkSize` ≤ 4 MiB；卷 `manifest` 限 ≤ 1 MiB、层数 ≤ 256；已核对仓库自带镜像与夹具均远在上限内。注：未把镜像节点计入 `fsFiles`，镜像层沿用只读下层不计 `fsFiles` 的既有口径）。
 
 ### K17 两处写同一个卷存放处会毁掉整个卷（中，复现）
 

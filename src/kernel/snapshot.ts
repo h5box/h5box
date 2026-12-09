@@ -274,16 +274,17 @@ export class Snapshots {
         const data = inode.peek().data;
         if (data && !held.delete(data)) inode.unshare();
       } else if (inode instanceof MemDir) {
-        // All of it: what snapshots leave out (/tmp, ...) may have a file they hold, moved there.
-        for (const child of inode.entries.values()) if (child.sb === fs && !this.kernel.vfs.isMountPoint(child)) visit(child);
+        // All of it: what snapshots leave out (/tmp, /run, under mount points) may have a file they hold.
+        for (const child of inode.entries.values()) if (child.sb === fs) visit(child);
       }
     };
     visit(fs.root);
+    for (const file of fs.orphans) visit(file);
     let bytes = 0;
     for (const size of held.values()) bytes += size;
     fs.charge(bytes - fs.retained, true);
     fs.retained = bytes;
-    // Nodes (fsFiles): those in the tree, mount points and what lies under them included, and those only snapshots hold.
+    // Nodes (fsFiles): those in the tree, unlinked-but-open files, and those only snapshots hold.
     const live = new Set<Inode>();
     const tree = (inode: Inode): void => {
       if (live.has(inode)) return;
@@ -291,18 +292,33 @@ export class Snapshots {
       if (inode instanceof MemDir) for (const child of inode.entries.values()) if (child.sb === fs) tree(child);
     };
     tree(fs.root);
+    for (const file of fs.orphans) live.add(file);
     fs.settleNodes(live, nodes);
   }
 
-  private walkLive(visit: (inode: Inode) => void): void {
-    const seen = new Set<Inode>();
-    const walk = (inode: Inode): void => {
-      if (seen.has(inode)) return;
-      seen.add(inode);
-      visit(inode);
-      if (inode instanceof MemDir) for (const [name, child] of inode.entries) if (!this.hidden(inode, name, child)) walk(child);
+  /** Counts directory links to every inode reachable from rootfs.root (including /tmp, /run, volatile files and mount points). */
+  private countLinks(): Map<Inode, number> {
+    const fs = this.kernel.rootfs;
+    const links = new Map<Inode, number>();
+    const walk = (dir: MemDir): void => {
+      let subdirs = 0;
+      for (const child of dir.entries.values()) {
+        if (child.sb !== fs) continue;
+        if (child instanceof MemDir) {
+          subdirs++;
+          if (!links.has(child)) {
+            links.set(child, 2);
+            walk(child);
+          }
+        } else {
+          links.set(child, (links.get(child) ?? 0) + 1);
+        }
+      }
+      links.set(dir, 2 + subdirs);
     };
-    walk(this.kernel.rootfs.root);
+    links.set(fs.root, 2);
+    walk(fs.root);
+    return links;
   }
 
   /**
@@ -322,8 +338,7 @@ export class Snapshots {
         k.sendSignal(p, SIG.KILL);
       }
     }
-    const before = new Set<Inode>();
-    this.walkLive((inode) => before.add(inode));
+    const before = this.countLinks();
     let changed = 0;
     const done = new Set<Rec>();
     const apply = (r: Rec): void => {
@@ -337,7 +352,6 @@ export class Snapshots {
       inode.atime = r.atime;
       inode.mtime = r.mtime;
       inode.ctime = r.ctime;
-      inode.nlink = r.nlink;
       inode.rdev = r.rdev;
       if (inode instanceof MemFile && r.content) {
         const now = inode.peek();
@@ -346,7 +360,6 @@ export class Snapshots {
           fsnotify(inode, IN_MODIFY);
           changed++;
         }
-        inode.settle();
       }
       if (inode instanceof MemDir && r.entries) {
         const dir = inode;
@@ -357,9 +370,6 @@ export class Snapshots {
         dir.entries.clear();
         for (const [name, child] of r.entries) dir.entries.set(name, child.inode);
         for (const [name, child] of kept) dir.entries.set(name, child);
-        let subdirs = 0;
-        for (const child of dir.entries.values()) if (child.isDir) subdirs++;
-        dir.nlink = 2 + subdirs;
         for (const [name, child] of old) {
           if (dir.entries.get(name) !== child) {
             fsnotifyDelete(dir, name, child);
@@ -376,17 +386,27 @@ export class Snapshots {
       }
     };
     apply(snap.root);
-    // What was in the tree and is not now: unlinked, as rm would leave it.
-    const after = new Set<Inode>();
-    this.walkLive((inode) => after.add(inode));
-    for (const inode of before) {
+    this.keepMountPoints();
+    // Recount real link counts across the whole tree (/tmp, /run, volatile files included) before settling or evicting.
+    const after = this.countLinks();
+    for (const [inode, n] of after) {
+      if (inode.nlink !== n) inode.nlink = n;
+      if (inode instanceof MemFile) k.rootfs.orphans.delete(inode);
+    }
+    for (const inode of before.keys()) {
       if (after.has(inode)) continue;
       inode.nlink = 0;
       if (!inode.isDir) inode.evict();
     }
+    for (const r of done) {
+      if (!after.has(r.inode)) {
+        r.inode.nlink = 0;
+        if (!r.inode.isDir) r.inode.evict();
+      }
+      if (r.inode instanceof MemFile && (after.has(r.inode) || r.inode.opens > 0)) r.inode.settle();
+    }
     this.settle();
     k.rootfs.trimCache();
-    this.keepMountPoints();
     k.rootfs.changed(k.rootfs.root);
     return { changed, killed, ms: performance.now() - started };
   }
@@ -597,6 +617,7 @@ export class Snapshots {
     };
     for (const { dir } of fs.localDirs()) walk(dir);
     const mem = fs.localFs!;
+    for (const f of mem.orphans) f.unshare();
     mem.charge(-mem.retained, true);
     mem.retained = 0;
   }

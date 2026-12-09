@@ -25,7 +25,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { BytesSource, DEFAULT_CHUNK_SIZE, HEADER_SIZE, IMAGE_VERSION, encodeHeader, openImage } from '../src/kernel/fs/image.ts';
+import { BytesSource, DEFAULT_CHUNK_SIZE, HEADER_SIZE, IMAGE_VERSION, MAX_CHUNK_SIZE, encodeHeader, openImage } from '../src/kernel/fs/image.ts';
 import { decodeOsBytes } from '../src/shared/codec.ts';
 
 const SLASH = Buffer.from('/');
@@ -101,7 +101,7 @@ const sha256 = (bytes) => crypto.createHash('sha256').update(bytes);
  * Its chunks are deflated at zlib's `level` (9; 0 stores them as they are: quick, for an image looked into once).
  */
 export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime = 0, level = 9, first = [] } = {}) {
-  if (!Number.isSafeInteger(chunkSize) || chunkSize < 4096) throw new Error(`bad chunk size ${chunkSize}`);
+  if (!Number.isSafeInteger(chunkSize) || chunkSize < 4096 || chunkSize > MAX_CHUNK_SIZE) throw new Error(`bad chunk size ${chunkSize}`);
 
   // 1. The tree. A directory maps names to directories or inodes; hard links share an inode.
   const root = newDir(0o755, mtime);

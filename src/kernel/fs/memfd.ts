@@ -14,7 +14,6 @@
 import * as A from '../../shared/abi.ts';
 import { osBytesLength } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
-import type { KStat } from '../../shared/kcalls.ts';
 import { Mm } from '../mm.ts';
 import type { Cred, Task } from '../task.ts';
 import { RegularFile, type File } from './file.ts';
@@ -29,9 +28,10 @@ const FLAGS = A.MFD_CLOEXEC | A.MFD_ALLOW_SEALING | A.MFD_HUGETLB | A.MFD_NOEXEC
 class MemfdNode extends MemFile {
   seals = 0;
 
-  /** It has no name (nlink 0, as Linux reports), though it counts as a file the box holds until it goes. */
-  stat(): KStat {
-    return { ...super.stat(), nlink: 0 };
+  constructor(sb: MemFs, mode: number, cred?: Cred) {
+    super(sb, mode, cred);
+    // It has no name (nlink 0, as Linux reports); MemFile keeps it charged while open.
+    this.nlink = 0;
   }
 
   truncate(size: number): void {
@@ -79,11 +79,7 @@ class MemfdFile extends RegularFile {
   }
 
   protected release(): void {
-    const node = this.inode;
-    if (--node.opens > 0) return;
-    node.nlink = 0;
-    node.evict();
-    node.sb.releaseNode(node);
+    this.inode.releaseOpen();
   }
 }
 

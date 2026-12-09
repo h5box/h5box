@@ -67,6 +67,10 @@ const OLD_IMAGE_VERSION = 1;
 const OLD_LAYER_VERSION = 2;
 export const HEADER_SIZE = 48;
 export const DEFAULT_CHUNK_SIZE = 256 * 1024;
+/** Hard limits on image, layer and volume metadata and chunk size (K16). */
+export const MAX_CHUNK_SIZE = 4 << 20;
+const MAX_INDEX_BYTES = 64 << 20;
+const MAX_INDEX_ENTRIES = 500_000;
 /** Decompressed chunks kept in memory, by default. */
 const DEFAULT_MEMORY_BUDGET = 16 * 1024 * 1024;
 /** Where cache keys live, under the image's origin; nothing is ever fetched from there. */
@@ -189,6 +193,9 @@ export function decodeHeader(bytes: Uint8Array): ImageHeader & { version: number
   if (h.indexOffset < HEADER_SIZE || h.indexLength === 0 || h.indexOffset + h.indexLength > h.dataOffset) {
     throw corrupt('bad index position');
   }
+  if (h.indexLength > MAX_INDEX_BYTES || h.indexOffset + h.indexLength > HEADER_SIZE + MAX_INDEX_BYTES) {
+    throw corrupt('index too large');
+  }
   return h;
 }
 
@@ -230,9 +237,56 @@ export function crc32(bytes: Uint8Array): number {
   return (c ^ -1) >>> 0;
 }
 
-async function inflate(bytes: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+/**
+ * Raw-inflates `bytes`, failing once output exceeds `maxBytes` (at `maxBytes + 1` bytes).
+ * Feeds input in bounded slices via a pull-driven stream so high-ratio deflate bombs stop early
+ * before DecompressionStream buffers hundreds of MiB.
+ */
+async function inflate(bytes: Uint8Array, maxBytes: number, tooLarge: () => Error): Promise<Uint8Array> {
+  let offset = 0;
+  let total = 0;
+  const input = new ReadableStream<Uint8Array<ArrayBuffer>>(
+    {
+      pull(controller) {
+        if (offset >= bytes.length) {
+          controller.close();
+          return;
+        }
+        // Keep slices small on the first pull and whenever expansion looks bomb-like (>32x),
+        // so synchronous browser DecompressionStreams cannot buffer hundreds of MiB per pull.
+        const step = offset === 0 || total > offset * 32 ? 1024 : 16384;
+        const end = Math.min(offset + step, bytes.length);
+        const part =
+          bytes.buffer instanceof ArrayBuffer ? (bytes.subarray(offset, end) as Uint8Array<ArrayBuffer>) : bytes.slice(offset, end);
+        offset = end;
+        controller.enqueue(part);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const reader = input.pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  const pieces: Uint8Array[] = [];
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) throw tooLarge();
+      pieces.push(value);
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    throw err;
+  }
+  if (pieces.length === 0) return new Uint8Array(0);
+  if (pieces.length === 1) return pieces[0];
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of pieces) {
+    out.set(p, at);
+    at += p.byteLength;
+  }
+  return out;
 }
 
 // --- index -------------------------------------------------------------------------
@@ -260,8 +314,8 @@ function checkIndex(raw: unknown, dataLength: number, version: number): ImageInd
   }
   if (typeof index.id !== 'string' || !/^[0-9a-f]{16,64}$/.test(index.id)) throw corrupt('bad id');
   const { chunkSize, size, chunks } = index;
-  if (!isUint(chunkSize) || chunkSize === 0 || !isUint(size) || !Array.isArray(chunks)) throw corrupt('bad chunk table');
-  if (chunks.length !== Math.ceil(size / chunkSize)) throw corrupt('chunk count does not match the content size');
+  if (!isUint(chunkSize) || chunkSize === 0 || chunkSize > MAX_CHUNK_SIZE || !isUint(size) || !Array.isArray(chunks)) throw corrupt('bad chunk table');
+  if (chunks.length !== Math.ceil(size / chunkSize) || chunks.length > MAX_INDEX_ENTRIES) throw corrupt('chunk count does not match the content size');
   let stored = 0;
   chunks.forEach((c, i) => {
     const raw = Math.min(chunkSize, size - i * chunkSize);
@@ -273,8 +327,10 @@ function checkIndex(raw: unknown, dataLength: number, version: number): ImageInd
   if (index.warm !== undefined && (!isUint(index.warm) || index.warm > size)) throw corrupt('bad warm length');
 
   const links = new Set<number>();
+  let entries = 0;
   /** `plain`: the layer-only kinds of entry are not allowed (`local` trees). */
   const check = (e: ImageEntry, depth: number, plain = !layer): void => {
+    if (++entries > MAX_INDEX_ENTRIES) throw corrupt('too many entries');
     const isRoot = depth === 0;
     if (!e || typeof e !== 'object' || typeof e.n !== 'string') throw corrupt('bad entry');
     if (isRoot ? e.n !== '' : e.n === '' || e.n === '.' || e.n === '..' || /[/\0]/.test(e.n)) {
@@ -317,6 +373,7 @@ function checkIndex(raw: unknown, dataLength: number, version: number): ImageInd
       }
       case S_IFREG:
         if (e.x !== undefined) {
+          if (Array.isArray(e.x) && (entries += e.x.length) > MAX_INDEX_ENTRIES) throw corrupt('too many entries');
           // Parts below are checked against those images when the layer is mounted, as `b` is.
           const ok =
             !plain &&
@@ -770,9 +827,9 @@ export class ImageReader {
     if (stored.length === raw) return stored.slice();
     let data: Uint8Array;
     try {
-      data = await inflate(stored);
-    } catch {
-      throw new KError(E.IO, `image chunk ${i} does not decompress`);
+      data = await inflate(stored, raw, () => new KError(E.IO, `image chunk ${i} has the wrong size`));
+    } catch (err) {
+      throw err instanceof KError ? err : new KError(E.IO, `image chunk ${i} does not decompress`);
     }
     if (data.length !== raw) throw new KError(E.IO, `image chunk ${i} has the wrong size`);
     return data;
@@ -876,10 +933,10 @@ async function decodeHead(
   if (check !== header.indexCheck) throw corrupt(`the index does not match its ${header.version === IMAGE_VERSION ? 'SHA-256' : 'CRC'}`);
   let json: unknown;
   try {
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(await inflate(stored));
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(await inflate(stored, MAX_INDEX_BYTES, () => corrupt('index too large')));
     json = JSON.parse(text);
-  } catch {
-    throw corrupt('unreadable index');
+  } catch (err) {
+    throw err instanceof KError ? err : corrupt('unreadable index');
   }
   const index = checkIndex(json, header.dataLength, header.version);
   const reader = new ImageReader(source, header, index, options, prefix);
@@ -1049,6 +1106,7 @@ const FOLD_BYTES = 16 << 20;
  */
 export async function encodeImage(root: ImageEntry, pieces: ContentPiece[], options: EncodeOptions = {}): Promise<EncodedImage> {
   const chunkSize = options.chunkSize ?? DEFAULT_CHUNK_SIZE;
+  if (!isUint(chunkSize) || chunkSize === 0 || chunkSize > MAX_CHUNK_SIZE) throw new KError(E.INVAL, `bad chunk size ${chunkSize}`);
   const compress = options.compress ?? true;
   const pack = options.pack ?? packChunk;
   const table: [number, string][] = [];

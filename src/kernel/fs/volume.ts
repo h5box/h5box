@@ -106,6 +106,9 @@ const MANIFEST = 'manifest';
 const LAYER = 'layer-';
 /** The manifest's version: 2 since files may be written in parts (ImageEntry.x); 1 is read. */
 const VERSION = 2;
+/** Upper bounds on a volume manifest accepted from a store (K16). */
+const MAX_MANIFEST_BYTES = 1 << 20;
+const MAX_MANIFEST_LAYERS = 256;
 
 interface LayerRecord {
   name: string;
@@ -246,7 +249,7 @@ function checkManifest(raw: unknown, key: string): Manifest {
   if (m.version !== 1 && m.version !== VERSION) throw bad(`version ${JSON.stringify(m.version)}`);
   if (!isUint(m.gen)) throw bad('gen');
   if (typeof m.writer !== 'string' || m.writer === '') throw bad('writer');
-  if (!Array.isArray(m.layers)) throw bad('layers');
+  if (!Array.isArray(m.layers) || m.layers.length > MAX_MANIFEST_LAYERS) throw bad('layers');
   const ids = new Set<string>();
   m.layers.forEach((l, i) => {
     const ok =
@@ -268,6 +271,7 @@ function checkManifest(raw: unknown, key: string): Manifest {
 
 /** The manifest in a Blob: EIO if it is not one. */
 async function parseManifest(blob: Blob, key: string): Promise<Manifest> {
+  if (blob.size > MAX_MANIFEST_BYTES) throw new KError(E.IO, `volume "${key}": the manifest is too large`);
   let raw: unknown;
   try {
     raw = JSON.parse(await blob.text());

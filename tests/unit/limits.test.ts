@@ -63,7 +63,7 @@ describe('file data and the quota', () => {
     assert.equal(st.blocks, Math.ceil(10000 / 4096));
   });
 
-  it('gives the room back when the last name goes, or the file shrinks', async () => {
+  it('gives the room back when the last name and open file go, or the file shrinks', async () => {
     const { quota, vfs, ctx, open } = setup(1 << 20);
     const f = await open('/a');
     await f.write(null, new Uint8Array(5000));
@@ -73,6 +73,8 @@ describe('file data and the quota', () => {
     vfs.unlink(ctx, rootCred(), vfs.root, '/a', null);
     assert.equal(quota.fsUsed, 1000, 'one name is left');
     vfs.unlink(ctx, rootCred(), vfs.root, '/b', null);
+    assert.equal(quota.fsUsed, 1000, 'still open');
+    f.unref();
     assert.equal(quota.fsUsed, 0);
   });
 
@@ -126,22 +128,26 @@ describe('nodes and the quota (fsFiles)', () => {
     assert.equal(quota.filesUsed, 6);
   });
 
-  it('gives a node back when its last name goes: unlink, rmdir, rename over it', async () => {
+  it('gives a node back when its last name and open file go: unlink, rmdir, rename over it', async () => {
     const { quota, vfs, ctx, open } = setup(Infinity, 100);
-    await open('/a');
+    const fa = await open('/a');
     vfs.link(ctx, cred, vfs.root, '/a', vfs.root, '/b', false, null);
     vfs.mkdir(ctx, cred, vfs.root, '/d', 0o755, null);
     vfs.mkdir(ctx, cred, vfs.root, '/e', 0o755, null);
-    await open('/x');
+    const fx = await open('/x');
     assert.equal(quota.filesUsed, 5);
     vfs.unlink(ctx, cred, vfs.root, '/a', null);
     assert.equal(quota.filesUsed, 5, 'one name is left');
     vfs.unlink(ctx, cred, vfs.root, '/b', null);
+    assert.equal(quota.filesUsed, 5, 'still open');
+    fa.unref();
     assert.equal(quota.filesUsed, 4);
     vfs.rmdir(ctx, cred, vfs.root, '/d', null);
     assert.equal(quota.filesUsed, 3);
-    await open('/y');
+    (await open('/y')).unref();
     vfs.rename(ctx, cred, vfs.root, '/y', vfs.root, '/x', 0, null);
+    assert.equal(quota.filesUsed, 4, 'the file renamed over is still open');
+    fx.unref();
     assert.equal(quota.filesUsed, 3, 'the file renamed over is gone');
     vfs.mkdir(ctx, cred, vfs.root, '/f', 0o755, null);
     vfs.rename(ctx, cred, vfs.root, '/f', vfs.root, '/e', 0, null);

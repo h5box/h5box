@@ -58,6 +58,11 @@ class PathFile extends File {
   constructor(inode: Inode, flags: number) {
     super(flags);
     this.inode = inode;
+    inode.holdOpen();
+  }
+
+  protected release(): void {
+    this.inode!.releaseOpen();
   }
 }
 

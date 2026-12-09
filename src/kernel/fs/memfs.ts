@@ -74,7 +74,8 @@ export class MemFs extends SuperBlock {
   /**
    * Bytes of file data charged to the filesystem: the contents of its files,
    * except those of an image's files it still holds unchanged (the lower layer;
-   * a file is charged in full when first changed). Unlinked files give theirs back.
+   * a file is charged in full when first changed). Unlinked files give theirs back
+   * once their last open reference goes too.
    */
   usedBytes = 0;
   /**
@@ -123,6 +124,8 @@ export class MemFs extends SuperBlock {
   private keptNodes = new WeakSet<Inode>();
   /** Files whose contents are in memory and can be reloaded from their source (an image or volume layer), least recently used first. */
   private readonly loaded = new Set<MemFile>();
+  /** Unlinked files that still have an open reference (nlink === 0 && opens > 0): stay charged until last close. */
+  readonly orphans = new Set<MemFile>();
 
   constructor(host: FsHost, fstype = 'tmpfs') {
     super();
@@ -144,9 +147,10 @@ export class MemFs extends SuperBlock {
     if (q) q.filesUsed++;
   }
 
-  /** `node` has lost its last name: what it was charged is given back, or stays the snapshots'. */
+  /** `node` has lost its last name (and last open file): what it was charged is given back, or stays the snapshots'. */
   releaseNode(node: Inode): void {
     if (node.nlink === 0) this.loaded.delete(node as MemFile);
+    if (node instanceof MemFile && node.opens > 0) return;
     if (!this.madeNodes.has(node)) return;
     if (this.keptNodes.has(node)) {
       this.retainedFiles++;
@@ -155,6 +159,19 @@ export class MemFs extends SuperBlock {
     this.usedFiles--;
     const q = this.host.quota;
     if (q) q.filesUsed--;
+  }
+
+  /** An unlinked file is opened again (e.g. an open whose load() finished after unlink): put its node back in accounting. */
+  adoptOrphan(file: MemFile): void {
+    this.orphans.add(file);
+    if (!this.madeNodes.has(file)) return;
+    if (this.keptNodes.has(file)) {
+      this.retainedFiles--;
+      return;
+    }
+    this.usedFiles++;
+    const q = this.host.quota;
+    if (q) q.filesUsed++;
   }
 
   /** A snapshot holds `node` (snapshot.ts, when it takes one). */
@@ -301,15 +318,40 @@ export class MemFs extends SuperBlock {
     if (this.onChange) this.onChange(inode);
   }
 
-  /** Unmounted for good: its files no longer count against the box's limit. */
-  release(): void {
-    this.hold(-this.heldBytes);
-    this.usedBytes = this.retained = this.cachedBytes = 0;
+  /** Unmounted for good: closed files no longer count against the box's limit; open ones stay charged until closed. */
+  release(extraRoots?: Iterable<MemDir>): void {
+    const seen = new Set<Inode>();
+    const drop = (inode: Inode): void => {
+      if (seen.has(inode)) return;
+      seen.add(inode);
+      if (inode instanceof MemDir) {
+        for (const child of inode.entries.values()) if (child.sb === this) drop(child);
+        inode.entries.clear();
+        inode.nlink = 0;
+      } else {
+        inode.nlink = 0;
+        inode.evict();
+      }
+    };
+    drop(this.root);
+    if (extraRoots) for (const dir of extraRoots) drop(dir);
+    let keepBytes = this.retained;
+    let keepHeld = this.retained;
+    let keepFiles = 0;
+    for (const f of this.orphans) {
+      keepBytes += f.chargedBytes;
+      keepHeld += f.heldBytes;
+      if (this.madeNodes.has(f)) keepFiles++;
+    }
+    this.hold(keepHeld - this.heldBytes);
+    this.usedBytes = keepBytes;
+    this.cachedBytes = 0;
     this.loaded.clear();
     const q = this.host.quota;
-    if (q) q.filesUsed -= this.usedFiles;
-    this.usedFiles = this.retainedFiles = 0;
-    this.madeNodes = new WeakSet();
+    if (q) q.filesUsed += keepFiles - this.usedFiles;
+    this.usedFiles = keepFiles;
+    this.retainedFiles = 0;
+    if (this.orphans.size === 0) this.madeNodes = new WeakSet();
   }
 }
 
@@ -377,6 +419,7 @@ export class MemDir extends Inode {
     if (inode.isDir) throw new KError(E.PERM);
     this.add(name, inode);
     inode.nlink++;
+    if (inode instanceof MemFile && inode.nlink === 1) inode.linked();
     inode.ctime = inode.sb.clock.now();
     this.sb.changed(inode);
     fsnotifyLinkCount(inode);
@@ -665,12 +708,32 @@ export class MemFile extends Inode {
     this.shared = false;
   }
 
+  /** Whether anything still holds this file (a name in the tree, or an open file description). */
+  private get alive(): boolean {
+    return this.nlink > 0 || this.opens > 0;
+  }
+
+  get chargedBytes(): number {
+    return this.charged;
+  }
+
+  get heldBytes(): number {
+    return this.held;
+  }
+
+  /** Given a name again after having none (MemDir.link). */
+  linked(): void {
+    this.sb.orphans.delete(this);
+    this.settleCached();
+    if (this.reclaimable) this.sb.used(this);
+  }
+
   /**
    * Charges the file as it is now, whatever the limit: after a restore, which never needs more than there
    * was; a volume's file as it is laid (MemFs.chargeImages).
    */
   settle(): void {
-    const want = this.nlink > 0 && (this.sb.chargeImages || !this.fromImage) ? this.len : 0;
+    const want = this.alive && (this.sb.chargeImages || !this.fromImage) ? this.len : 0;
     const held = this.lazy === null || !this.sb.chargeImages ? want : 0;
     this.sb.charge(want - this.charged, true, held - this.held);
     this.charged = want;
@@ -813,13 +876,14 @@ export class MemFile extends Inode {
 
   /**
    * Charges the file as `size` bytes long, before it changes (ENOSPC). An
-   * unlinked file is not charged. A buffer a snapshot holds, which the
-   * change lets go of, stays charged as the snapshots' (MemFs.retained).
-   * Contents changed are in memory: the box's quota counts them, whether
-   * or not it did before (a volume's not loaded: MemFs.heldBytes).
+   * unlinked file stays charged while open, and gives its bytes back once its
+   * last reference goes. A buffer a snapshot holds, which the change lets go
+   * of, stays charged as the snapshots' (MemFs.retained). Contents changed are
+   * in memory: the box's quota counts them, whether or not it did before (a
+   * volume's not loaded: MemFs.heldBytes).
    */
   private chargeTo(size: number): void {
-    const want = this.nlink > 0 ? size : 0;
+    const want = this.alive ? size : 0;
     const kept = this.kept();
     this.sb.charge(want - this.charged + kept, false, want - this.held + kept, this);
     this.sb.retained += kept;
@@ -830,7 +894,7 @@ export class MemFile extends Inode {
     this.requireLoaded();
     let end = pos + bytes.byteLength;
     if (end > 0x7fffffff) throw new KError(E.FBIG);
-    if (this.nlink > 0) {
+    if (this.alive) {
       // As much as there is room for (a short write), then ENOSPC; a snapshot's copy needs room too.
       const most = this.charged - this.kept() + this.sb.makeRoom(Math.max(end, this.len) - this.charged + this.kept(), this);
       if (Math.max(end, this.len) > most) {
@@ -898,15 +962,39 @@ export class MemFile extends Inode {
     return this.data.subarray(0, this.len);
   }
 
-  open(flags: number): File {
+  holdOpen(): void {
+    const revived = !this.alive;
     this.opens++;
+    if (revived) {
+      this.sb.adoptOrphan(this);
+      this.settle();
+    }
+  }
+
+  releaseOpen(): void {
+    if (--this.opens > 0) return;
+    if (this.nlink === 0) {
+      this.evict();
+      this.sb.releaseNode(this);
+    } else {
+      this.sb.trimCache();
+    }
+  }
+
+  open(flags: number): File {
+    this.holdOpen();
     this.sb.used(this);
     return new MemFileOpen(this, flags);
   }
 
   evict(): void {
-    // The last name is gone: the space is the filesystem's again (an open
-    // file keeps the contents, uncharged, until its last reference drops).
+    if (this.alive) {
+      // Unlinked while still open: bytes and node stay charged until the last reference goes (releaseOpen).
+      this.sb.orphans.add(this);
+      this.settleCached();
+      return;
+    }
+    this.sb.orphans.delete(this);
     this.chargeTo(0);
     this.settleCached();
   }
@@ -922,8 +1010,7 @@ class MemFileOpen extends RegularFile {
   }
 
   protected release(): void {
-    this.inode.opens--;
-    if (this.inode.opens === 0) this.inode.sb.trimCache();
+    this.inode.releaseOpen();
   }
 }
 

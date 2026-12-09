@@ -310,6 +310,10 @@ export abstract class Inode {
    */
   abstract open(flags: number, task: Task | null): File | Promise<File>;
 
+  /** Called when an open file description (including O_PATH) takes or releases a reference to this inode. */
+  holdOpen(): void {}
+  releaseOpen(): void {}
+
   /** Called when the last link and the last open file are gone. */
   evict(): void {}
 }
