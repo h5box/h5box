@@ -55,14 +55,14 @@ node bin/h5box.mjs
 ### The program bundle
 
 Without it the box has a small built-in toolbox (a shell and over 30 commands; type `help`). The bundle
-`h5box-apps-0.9.0.tar.gz` from the [v0.9.0 release](https://github.com/h5box/h5box/releases/tag/v0.9.0) adds
+`h5box-apps-0.10.0.tar.gz` from the [v0.10.0 release](https://github.com/h5box/h5box/releases/tag/v0.10.0) adds
 BusyBox, bash, GNU coreutils, grep, sed, awk, make, git, curl, Python 3.14 with pip and 23 prebuilt packages
 (numpy, pandas, matplotlib, Pillow, lxml, …), sqlite3, FFmpeg, ripgrep, fd, jq, vim, lua, an OpenSSH client,
 graphical programs (a terminal, office programs, SDL, raylib, Dear ImGui, OpenGL ES and WebGPU examples) and
 CJK fonts. Licenses: `THIRD-PARTY.md` in the bundle and [docs/third-party-programs.md](docs/third-party-programs.md).
 
 ```bash
-tar -xzf h5box-apps-0.9.0.tar.gz -C demo --strip-components=1 h5box-apps-0.9.0/apps
+tar -xzf h5box-apps-0.10.0.tar.gz -C demo --strip-components=1 h5box-apps-0.10.0/apps
 npm run build
 ```
 

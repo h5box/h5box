@@ -45,13 +45,13 @@ node bin/h5box.mjs
 
 ### 程序包
 
-不装时，box 里只有自带的工具箱：一个简易 shell 加三十多个命令（输入 `help` 列出）。[v0.9.0 的 release](https://github.com/h5box/h5box/releases/tag/v0.9.0)
-的附件 `h5box-apps-0.9.0.tar.gz` 装上后有 BusyBox、bash、GNU coreutils、grep、sed、awk、make、git、curl、Python 3.14 与 pip 及 23 个编好的包
+不装时，box 里只有自带的工具箱：一个简易 shell 加三十多个命令（输入 `help` 列出）。[v0.10.0 的 release](https://github.com/h5box/h5box/releases/tag/v0.10.0)
+的附件 `h5box-apps-0.10.0.tar.gz` 装上后有 BusyBox、bash、GNU coreutils、grep、sed、awk、make、git、curl、Python 3.14 与 pip 及 23 个编好的包
 （numpy、pandas、matplotlib、Pillow、lxml 等）、sqlite3、FFmpeg、ripgrep、fd、jq、vim、lua、OpenSSH 客户端，图形程序（终端、办公程序、
 SDL、raylib、Dear ImGui、OpenGL ES 与 WebGPU 示例）和中文字体。许可见包里的 `THIRD-PARTY.md` 与 [docs/third-party-programs.md](docs/third-party-programs.md)。
 
 ```bash
-tar -xzf h5box-apps-0.9.0.tar.gz -C demo --strip-components=1 h5box-apps-0.9.0/apps
+tar -xzf h5box-apps-0.10.0.tar.gz -C demo --strip-components=1 h5box-apps-0.10.0/apps
 npm run build
 ```
 
