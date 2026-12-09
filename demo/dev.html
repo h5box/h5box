@@ -72,7 +72,8 @@
       #status[data-state='error'] {
         color: var(--error);
       }
-      #desktop-link {
+      #desktop-link,
+      #vk-bench-link {
         font: 12px var(--mono);
         color: #58a6ff;
       }
@@ -248,6 +249,7 @@
       <span class="tagline">A Linux-compatible kernel in your browser tab</span>
       <span id="status" data-state="booting">booting…</span>
       <a id="desktop-link" href="./" title="The same box as a computer: desktop, files, applications">desktop</a>
+      <a id="vk-bench-link" href="vulkan-bench.html" title="ARM64 Vulkan vs WebGPU compute benchmark">vulkan bench</a>
       <button type="button" id="activity-toggle" aria-pressed="false" hidden>activity</button>
     </header>
     <main>

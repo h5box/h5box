@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>h5box — ARM64 Vulkan vs WebGPU 计算性能对比</title>
+    <meta name="color-scheme" content="dark" />
+    <style>
+      :root {
+        --bg: #0d1117;
+        --panel: #161b22;
+        --panel-2: #1c2128;
+        --border: #30363d;
+        --text: #e6edf3;
+        --muted: #8b949e;
+        --accent: #3fb950;
+        --blue: #58a6ff;
+        --warn: #d29922;
+        --error: #f85149;
+        --mono: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, 'Liberation Mono', monospace;
+        --sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.5 var(--sans);
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+        padding: 12px 20px;
+        border-bottom: 1px solid var(--border);
+        background: var(--panel);
+      }
+      header h1 {
+        font: 600 16px var(--mono);
+        margin: 0;
+      }
+      header .sub {
+        color: var(--muted);
+        flex: 1;
+        min-width: 16ch;
+        font-size: 13px;
+      }
+      header nav {
+        display: flex;
+        gap: 12px;
+        font: 12px var(--mono);
+      }
+      header nav a {
+        color: var(--blue);
+        text-decoration: none;
+      }
+      header nav a:hover {
+        text-decoration: underline;
+      }
+      main {
+        max-width: 1320px;
+        margin: 0 auto;
+        padding: 18px 20px 36px;
+        display: grid;
+        gap: 16px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px 16px;
+      }
+      .card h2 {
+        margin: 0 0 10px;
+        font: 600 12px var(--sans);
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        color: var(--muted);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .grid-2 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+        gap: 16px;
+      }
+      .kv {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        gap: 4px 14px;
+        font: 12px/1.6 var(--mono);
+      }
+      .kv dt {
+        color: var(--muted);
+      }
+      .kv dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font: 12px var(--mono);
+        padding: 2px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--panel-2);
+        color: var(--muted);
+        text-transform: none;
+        letter-spacing: 0;
+      }
+      .badge[data-tone='ok'] {
+        color: var(--accent);
+        border-color: rgba(63, 185, 80, 0.45);
+      }
+      .badge[data-tone='warn'] {
+        color: var(--warn);
+        border-color: rgba(210, 153, 34, 0.45);
+      }
+      .badge[data-tone='err'] {
+        color: var(--error);
+        border-color: rgba(248, 81, 73, 0.45);
+      }
+      .banner {
+        margin-top: 10px;
+        padding: 8px 12px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--panel-2);
+        font-size: 13px;
+        color: var(--warn);
+      }
+      .banner[data-tone='err'] {
+        color: var(--error);
+        border-color: rgba(248, 81, 73, 0.45);
+      }
+      .banner[hidden] {
+        display: none;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 14px 20px;
+      }
+      .ctrl-group {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .ctrl-label {
+        font-size: 12px;
+        color: var(--muted);
+        font-weight: 600;
+      }
+      .segmented {
+        display: inline-flex;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        overflow: hidden;
+      }
+      .segmented button {
+        border: 0;
+        border-radius: 0;
+        border-right: 1px solid var(--border);
+        background: var(--bg);
+        padding: 5px 12px;
+      }
+      .segmented button:last-child {
+        border-right: 0;
+      }
+      .segmented button[aria-pressed='true'] {
+        background: rgba(88, 166, 255, 0.18);
+        color: var(--blue);
+      }
+      input[type='number'] {
+        width: 72px;
+        font: 12px var(--mono);
+        color: var(--text);
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 5px 8px;
+      }
+      label.check {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 13px;
+        cursor: pointer;
+        user-select: none;
+      }
+      .fallback-note {
+        font: 12px var(--mono);
+        color: var(--muted);
+      }
+      .actions {
+        margin-top: 14px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      button {
+        font: 12px var(--mono);
+        color: var(--text);
+        background: #21262d;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 6px 12px;
+        cursor: pointer;
+        transition: border-color 0.12s ease, background 0.12s ease;
+      }
+      button:hover:not(:disabled) {
+        border-color: var(--muted);
+        background: #282e36;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      button.primary {
+        background: #238636;
+        border-color: #2ea043;
+        color: #fff;
+        font-weight: 600;
+      }
+      button.primary:hover:not(:disabled) {
+        background: #2ea043;
+      }
+      button.danger {
+        border-color: rgba(248, 81, 73, 0.5);
+        color: var(--error);
+      }
+      .run-status {
+        margin-top: 10px;
+        font: 12px var(--mono);
+        color: var(--blue);
+        min-height: 1.4em;
+      }
+      .table-wrap {
+        overflow-x: auto;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font: 12px/1.5 var(--mono);
+      }
+      th,
+      td {
+        padding: 7px 10px;
+        border-bottom: 1px solid var(--border);
+        text-align: right;
+        white-space: nowrap;
+      }
+      th {
+        color: var(--muted);
+        font-weight: 600;
+        background: var(--panel-2);
+      }
+      th.left,
+      td.left {
+        text-align: left;
+      }
+      td.device {
+        text-align: left;
+        white-space: normal;
+        min-width: 160px;
+        max-width: 300px;
+        overflow-wrap: anywhere;
+      }
+      tr.err-row td {
+        color: var(--error);
+      }
+      .ok-yes {
+        color: var(--accent);
+        font-weight: 700;
+      }
+      .ok-no {
+        color: var(--error);
+        font-weight: 700;
+      }
+      .ratio-sub {
+        display: block;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .muted {
+        color: var(--muted);
+      }
+      .legend {
+        margin-top: 10px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      pre#log {
+        margin: 0;
+        padding: 10px 12px;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        font: 11px/1.45 var(--mono);
+        color: var(--muted);
+        max-height: 220px;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .copy-feedback {
+        font: 12px var(--mono);
+        color: var(--accent);
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>h5box / vulkan-bench</h1>
+      <span class="sub">盒内 ARM64 + Vulkan（ICD → WebGPU）与页面 WebGPU / CPU 计算性能对比</span>
+      <nav>
+        <a href="./">桌面</a>
+        <a href="dev.html">开发者终端</a>
+      </nav>
+    </header>
+
+    <main>
+      <div class="grid-2">
+        <section class="card" id="gpu-card">
+          <h2>
+            <span>浏览器 WebGPU / 显卡信息</span>
+            <span class="badge" id="gpu-badge">检测中…</span>
+          </h2>
+          <dl class="kv" id="gpu-kv">
+            <dt>状态</dt>
+            <dd>正在探测 <code>navigator.gpu</code>…</dd>
+          </dl>
+          <div class="banner" id="gpu-warn" hidden></div>
+        </section>
+
+        <section class="card" id="box-card">
+          <h2>
+            <span>盒内 ARM64 环境（开机与装 sysroot 耗时单独统计）</span>
+            <span class="badge" id="box-badge">未启动</span>
+          </h2>
+          <dl class="kv" id="box-kv">
+            <dt>跨源隔离</dt>
+            <dd id="iso-val">检测中…</dd>
+            <dt>开机耗时 (boot)</dt>
+            <dd id="boot-ms">—</dd>
+            <dt>装 sysroot 耗时</dt>
+            <dd id="sysroot-ms">—</dd>
+            <dt>sysroot 内容</dt>
+            <dd id="sysroot-info">—</dd>
+          </dl>
+          <div class="actions" style="margin-top: 10px">
+            <button type="button" id="btn-boot">预启动盒子并装 sysroot</button>
+            <button type="button" id="btn-reboot" disabled>重启盒子（重新测开机耗时）</button>
+          </div>
+          <div class="banner" id="box-warn" hidden></div>
+        </section>
+      </div>
+
+      <section class="card">
+        <h2><span>测试参数与运行路径</span></h2>
+        <div class="controls">
+          <div class="ctrl-group">
+            <span class="ctrl-label">运算</span>
+            <div class="segmented" id="op-group">
+              <button type="button" data-op="matmul" aria-pressed="true">matmul (N×N, 8×8)</button>
+              <button type="button" data-op="vecadd" aria-pressed="false">vecadd (N floats, 64)</button>
+            </div>
+          </div>
+
+          <div class="ctrl-group">
+            <span class="ctrl-label">规模预设</span>
+            <div class="segmented" id="preset-group"></div>
+          </div>
+
+          <div class="ctrl-group">
+            <label class="ctrl-label" for="iters-input">轮数 (中位数)</label>
+            <input id="iters-input" type="number" min="1" max="64" value="5" />
+            <span class="muted" style="font-size: 12px">每轮前先跑 1 次热身 (first_ms)</span>
+          </div>
+        </div>
+
+        <div class="controls" style="margin-top: 12px">
+          <label class="check">
+            <input type="checkbox" id="fallback-toggle" />
+            <span>页面直接 WebGPU 使用软件渲染对照（<code>forceFallbackAdapter: true</code>）</span>
+          </label>
+          <span class="fallback-note" id="fallback-status">探测中…</span>
+        </div>
+
+        <div class="banner" id="limit-warn" hidden></div>
+
+        <div class="actions">
+          <button type="button" class="primary" id="btn-all">全部跑</button>
+          <button type="button" data-path="arm64-vk" id="btn-arm64-vk">a. 盒内 ARM64 + Vulkan</button>
+          <button type="button" data-path="arm64-cpu" id="btn-arm64-cpu">b. 盒内 ARM64 CPU</button>
+          <button type="button" data-path="webgpu" id="btn-webgpu">c. 页面直接 WebGPU</button>
+          <button type="button" data-path="js-cpu" id="btn-js-cpu">d. 页面 JS CPU</button>
+          <button type="button" data-path="wasm-cpu" id="btn-wasm-cpu">e. 盒内 Wasm CPU</button>
+          <button type="button" class="danger" id="btn-stop" disabled>停止</button>
+        </div>
+
+        <div class="run-status" id="run-status">就绪。</div>
+      </section>
+
+      <section class="card">
+        <h2>
+          <span>结果表</span>
+          <span style="display: inline-flex; gap: 8px; align-items: center">
+            <span class="copy-feedback" id="copy-feedback"></span>
+            <button type="button" id="btn-copy">复制结果 (JSON)</button>
+            <button type="button" id="btn-clear">清空结果</button>
+          </span>
+        </h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="left">运算 / 规模</th>
+                <th class="left">路径</th>
+                <th>setup (ms)</th>
+                <th>first (ms)</th>
+                <th>upload (ms)</th>
+                <th>dispatch (ms)</th>
+                <th>readback (ms)</th>
+                <th>total (ms)</th>
+                <th>GFLOPS</th>
+                <th>相对页面 WebGPU</th>
+                <th>ok</th>
+                <th class="left">设备名</th>
+              </tr>
+            </thead>
+            <tbody id="results-body">
+              <tr>
+                <td colspan="12" class="left muted">尚无结果，点击上方按钮开始测试。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="legend">
+          说明：<code>setup</code> 为上下文/缓冲/管线初始化耗时；<code>first</code> 为含首次编译的热身轮总耗时；<code>upload / dispatch / readback / total</code> 为后续 K 轮中位数；<code>GFLOPS</code> 按 <code>dispatch</code> 耗时计算（matmul = 2·N³，vecadd = N）；“相对页面 WebGPU” 为同运算同规模下相对默认页面 WebGPU 路径的耗时倍数（&gt;1 表示更慢，&lt;1 表示更快，下方小字为 <code>dispatch</code> 倍数）。
+        </p>
+      </section>
+
+      <section class="card">
+        <h2>
+          <span>运行日志</span>
+          <button type="button" id="btn-clear-log">清空日志</button>
+        </h2>
+        <pre id="log"></pre>
+      </section>
+    </main>
+
+    <script type="module" src="dist/vulkan-bench.js"></script>
+  </body>
+</html>

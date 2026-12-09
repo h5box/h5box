@@ -57,7 +57,7 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   // name or its step), and its WebGPU.
   gpu: { bundles: ['gpu.worker.js'], source: /gpu|gles|opengl|\begl\b|webgl|es2gears|raylib|imgui|egui|sdl3-gl|wordcraft|gridcraft|deckcraft|pdfcraft|modeling|cadcraft|photocraft/i },
   webgpu: { bundles: ['gpu.webgpu.js'], source: /webgpu|wgpu|cadcraft|photocraft/i },
-  vulkan: { bundles: ['gpu.vulkan.js'], source: /\bvulkan\b/i },
+  vulkan: { bundles: ['gpu.vulkan.js', 'vulkan-bench.js'], source: /\bvulkan\b/i },
   // The display's session bus, which the kernel's worker loads when a program first connects to it.
   bus: { bundles: ['display.bus.js'], source: /\bdisplay\.bus\.js\b|DBUS_SESSION_BUS_ADDRESS|session-bus-cases|cadcraft|photocraft/ },
   audio: { bundles: ['audio.js', 'audio.worklet.js'], source: /\.audio\.\w|\baudio\.js\b|\/dev\/dsp\b/ },
@@ -136,6 +136,7 @@ export const RULES: Rule[] = [
   },
   { id: 'demo-page', match: /^demo\/dev\.html$/, why: 'the page every step runs on (the developer view)', select: [{ steps: 'all' }] },
   { id: 'desktop-page', match: /^demo\/index\.html$/, why: "the site's front page, the desktop: the steps that open it", select: [{ uses: 'desktop-page' }] },
+  { id: 'vulkan-bench-page', match: /^demo\/vulkan-bench\.html$/, why: 'the ARM64 Vulkan vs WebGPU benchmark demo page', select: [{ uses: 'vulkan' }] },
   { id: 'browsers', match: /^tests\/e2e\/Dockerfile$/, why: 'the browsers and the Playwright the steps run on', select: [{ steps: 'all' }] },
   {
     id: 'harness',
