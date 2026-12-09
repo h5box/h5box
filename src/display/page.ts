@@ -753,7 +753,7 @@ class PageScreen implements Screen {
       if (!octx) return null;
       octx.drawImage(src, 0, 0, width, height);
     }
-    const png = await this.canvasPng(outCanvas);
+    const png = this.canvasPng(outCanvas);
     return png ? { png, width, height } : null;
   }
 

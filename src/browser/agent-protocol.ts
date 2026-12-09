@@ -50,7 +50,8 @@ export type HostToAgent =
   | { type: 'setInitScripts'; initScripts: InitScriptSpec[] }
   | { type: 'setDragRegion'; config: AppDragRegion | null }
   | { type: 'syntheticDrop'; names: { name: string; type: string; size: number }[]; x: number; y: number }
-  | { type: 'captureRgba'; id: number; width: number; height: number };
+  | { type: 'captureRgba'; id: number; width: number; height: number }
+  | { type: 'captureRgba-cancel'; id: number };
 
 /** Page Agent -> Page Host messages on the per-document MessagePort. */
 export type AgentToHost =

@@ -34,8 +34,8 @@ import {
 
 const HEARTBEAT_INTERVAL_MS = 1500;
 const HEARTBEAT_TIMEOUT_MS = 4500;
-/** Timeout for a tab DOM capture (aligned with box.capturePortal()'s 15 s and within DISPLAY_ANSWER_MS = 20 s). */
-const CAPTURE_TIMEOUT_MS = 15_000;
+/** Timeout for a tab DOM capture (within DISPLAY_ANSWER_MS = 20 s and aligned with webwin.ts's 10 s budget). */
+const CAPTURE_TIMEOUT_MS = 10_000;
 const DEFAULT_WIDTH = 1280;
 const DEFAULT_HEIGHT = 720;
 
@@ -265,8 +265,8 @@ export interface BrowserHostApi {
   goForward(tabId: string): void;
   reloadTab(tabId: string): void;
   closeTab(tabId: string): void;
-  captureActiveTabRgba(width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number } | null>;
-  captureTabRgba(tabId: string, width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number } | null>;
+  captureActiveTabRgba(width: number, height: number, timeoutMs?: number, signal?: AbortSignal): Promise<{ rgba: Uint8Array; width: number; height: number } | null>;
+  captureTabRgba(tabId: string, width: number, height: number, timeoutMs?: number, signal?: AbortSignal): Promise<{ rgba: Uint8Array; width: number; height: number } | null>;
   attachAppWindow(tabId: string, displayId: number, el: HTMLElement, sink: AppWindowSink): HTMLIFrameElement | null;
   syncAppWindow(tabId: string, layout: AppWindowLayout): void;
   detachAppWindow(tabId: string): void;
@@ -1160,6 +1160,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       if (!pending) return;
       tab.pendingRgba.delete(msg.id);
       if (msg.rgba && msg.width && msg.height) pending.resolve({ rgba: msg.rgba, width: msg.width, height: msg.height });
+      else if (tab.pendingNav || tab.unloading) pending.retry();
       else pending.resolve(null);
       return;
     }
@@ -1304,11 +1305,11 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
 
     // Tear down previous document's port & contexts; in-flight DOM captures retry on the new document.
     const retryRgba = [...tab.pendingRgba.values()];
+    tab.pendingRgba.clear();
     if (tab.port) {
       tab.port.close();
       for (const [, p] of tab.pendingCdp) p.reject(new Error('Execution context was destroyed'));
       tab.pendingCdp.clear();
-      tab.pendingRgba.clear();
     }
     tab.childFrames.clear();
     tab.contextToFrame.clear();
@@ -2712,37 +2713,61 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     }
   }
 
-  function captureTabRgbaInternal(tab: Tab | undefined, width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number } | null> {
-    if (!tab || tab.closed || tab.crashed) return Promise.resolve(null);
+  function captureTabRgbaInternal(
+    tab: Tab | undefined,
+    width: number,
+    height: number,
+    timeoutMs = CAPTURE_TIMEOUT_MS,
+    signal?: AbortSignal,
+  ): Promise<{ rgba: Uint8Array; width: number; height: number } | null> {
+    const budget = Math.min(CAPTURE_TIMEOUT_MS, timeoutMs);
+    if (!tab || tab.closed || tab.crashed || !(budget > 0) || signal?.aborted) return Promise.resolve(null);
     return new Promise((resolve) => {
       let settled = false;
       let activeId: number | null = null;
-      const finish = (v: { rgba: Uint8Array; width: number; height: number } | null): void => {
+      let activePort: MessagePort | null = null;
+      const finish = (v: { rgba: Uint8Array; width: number; height: number } | null, cancel = false): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
         if (activeId !== null) {
-          tab.pendingRgba.delete(activeId);
+          const id = activeId;
+          const port = activePort;
+          tab.pendingRgba.delete(id);
           activeId = null;
+          activePort = null;
+          if (cancel && port && tab.port === port && !tab.closed && !tab.crashed) {
+            try {
+              port.postMessage({ type: 'captureRgba-cancel', id } satisfies HostToAgent);
+            } catch {
+              // Ignore closed port.
+            }
+          }
         }
         const qIdx = tab.readyQueue.indexOf(sendNow);
         if (qIdx >= 0) tab.readyQueue.splice(qIdx, 1);
         resolve(v);
       };
+      const onAbort = (): void => finish(null, true);
       const sendNow = (): void => {
         if (settled) return;
-        if (tab.closed || tab.crashed) return finish(null);
+        if (tab.closed || tab.crashed || signal?.aborted) return finish(null);
         // Wait for the page agent to connect or finish an in-flight navigation instead of failing early.
         if (!tab.port || tab.pendingNav || tab.unloading) {
+          activeId = null;
+          activePort = null;
           if (!tab.readyQueue.includes(sendNow)) tab.readyQueue.push(sendNow);
           return;
         }
         const id = nextAgentReqId++;
         activeId = id;
+        activePort = tab.port;
         tab.pendingRgba.set(id, { resolve: finish, retry: sendNow });
         tab.port.postMessage({ type: 'captureRgba', id, width, height } satisfies HostToAgent);
       };
-      const timer = setTimeout(() => finish(null), CAPTURE_TIMEOUT_MS);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      const timer = setTimeout(() => finish(null, true), budget);
       sendNow();
     });
   }
@@ -2824,12 +2849,12 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       if (tab) closeTabInternal(tab);
     },
 
-    captureActiveTabRgba(width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number } | null> {
-      return captureTabRgbaInternal(headedOrder.find((t) => t.tabId === activeHeadedTabId), width, height);
+    captureActiveTabRgba(width: number, height: number, timeoutMs?: number, signal?: AbortSignal): Promise<{ rgba: Uint8Array; width: number; height: number } | null> {
+      return captureTabRgbaInternal(headedOrder.find((t) => t.tabId === activeHeadedTabId), width, height, timeoutMs, signal);
     },
 
-    captureTabRgba(tabId: string, width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number } | null> {
-      return captureTabRgbaInternal(tabsById.get(tabId), width, height);
+    captureTabRgba(tabId: string, width: number, height: number, timeoutMs?: number, signal?: AbortSignal): Promise<{ rgba: Uint8Array; width: number; height: number } | null> {
+      return captureTabRgbaInternal(tabsById.get(tabId), width, height, timeoutMs, signal);
     },
 
     attachAppWindow(tabId: string, displayId: number, el: HTMLElement, sink: AppWindowSink): HTMLIFrameElement | null {

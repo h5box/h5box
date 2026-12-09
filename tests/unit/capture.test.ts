@@ -11,6 +11,7 @@ import type { KernelLink } from '../../src/api/link.ts';
 import { servePortals, workerCaptures } from '../../src/portal/client.ts';
 import { Marks, captureError } from '../../src/portal/capture.ts';
 import {
+  CAPTURE_GLOBAL,
   CAPTURE_MARK,
   CAPTURE_MARKED,
   CAPTURE_MAX_BYTES,
@@ -22,6 +23,7 @@ import {
   capturePolicyError,
   type CaptureReply,
   type CaptureRequest,
+  type CaptureScript,
   type CaptureSettings,
 } from '../../src/portal/protocol.ts';
 import { startServiceWorker } from '../../src/portal/sw.ts';
@@ -551,5 +553,67 @@ describe('capturePortal(): an iframe of this page, its document faked', () => {
       message: 'EOPNOTSUPP: capturePortal(): this browser does not encode image/webp (it gave image/png)',
     });
     s.close();
+  });
+});
+
+describe('capture-draw: captureRgba cancellation', () => {
+  it('aborts promptly while waiting for document load or fonts.ready and removes the load listener', async () => {
+    const saved = ['document', 'addEventListener', 'removeEventListener'].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+    const loadListeners = new Set<unknown>();
+    Object.defineProperty(globalThis, 'addEventListener', {
+      value: (type: string, fn: unknown) => {
+        if (type === 'load') loadListeners.add(fn);
+      },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'removeEventListener', {
+      value: (type: string, fn: unknown) => {
+        if (type === 'load') loadListeners.delete(fn);
+      },
+      configurable: true,
+    });
+    const doc = { readyState: 'loading', fonts: { ready: new Promise<void>(() => {}) } };
+    Object.defineProperty(globalThis, 'document', { value: doc, configurable: true });
+    try {
+      await import('../../src/portal/capture-draw.ts');
+      const script = (globalThis as Record<symbol, CaptureScript | undefined>)[Symbol.for(CAPTURE_GLOBAL)];
+      assert.ok(script?.captureRgba, 'captureRgba registered');
+
+      // 1. Aborting while document.readyState !== 'complete' removes the load listener and rejects promptly.
+      const ac1 = new AbortController();
+      let settled1 = false;
+      const p1 = script.captureRgba(4, 4, ac1.signal).then(
+        () => ((settled1 = true), 'ok'),
+        (e) => ((settled1 = true), e),
+      );
+      await new Promise((r) => setImmediate(r));
+      assert.equal(loadListeners.size, 1, 'waiting on load listener');
+      assert.equal(settled1, false);
+      ac1.abort(new Error('cancelled-load'));
+      await new Promise((r) => setImmediate(r));
+      assert.equal(settled1, true, 'settled promptly on abort');
+      assert.equal(loadListeners.size, 0, 'load listener removed on abort');
+      assert.equal(((await p1) as Error).message, 'cancelled-load');
+
+      // 2. Aborting while document.fonts.ready is pending rejects promptly.
+      doc.readyState = 'complete';
+      const ac2 = new AbortController();
+      let settled2 = false;
+      const p2 = script.captureRgba(4, 4, ac2.signal).then(
+        () => ((settled2 = true), 'ok'),
+        (e) => ((settled2 = true), e),
+      );
+      await new Promise((r) => setImmediate(r));
+      assert.equal(settled2, false);
+      ac2.abort(new Error('cancelled-fonts'));
+      await new Promise((r) => setImmediate(r));
+      assert.equal(settled2, true, 'settled promptly while waiting on fonts.ready');
+      assert.equal(((await p2) as Error).message, 'cancelled-fonts');
+    } finally {
+      for (const [name, d] of saved) {
+        if (d) Object.defineProperty(globalThis, name, d);
+        else delete (globalThis as Record<string, unknown>)[name];
+      }
+    }
   });
 });

@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
 import { attachScreen, ScreenKeyboard, withinGesture } from '../../src/display/page.ts';
+import type { BrowserHostApi } from '../../src/browser/host.ts';
 import { createWebWindows, type WebHost } from '../../src/display/webwin.ts';
 import { CAPTURE_MARK, CAPTURE_MARKED, CAPTURE_REQUEST, type CaptureMark, type CaptureRequest } from '../../src/portal/protocol.ts';
 import { HOVER_RAISE_MS, listenDrops } from '../../src/display/page-drop.ts';
@@ -1032,7 +1033,7 @@ async function onFakeScreen(
 }
 
 describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
-  function setupWebWin(opts: { away?: boolean } = {}) {
+  function setupWebWin(opts: { away?: boolean; hostTab?: string; browserHost?: () => Promise<BrowserHostApi> } = {}) {
     const saved = new Map<string, PropertyDescriptor | undefined>();
     const setGlobal = (name: string, value: unknown) => {
       saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
@@ -1051,9 +1052,21 @@ describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
         requests.push({ req, port: transfer?.[0] as MessagePort });
       },
     };
-    const view = Object.assign(new EventTarget(), {
+    const msgListeners = new Set<EventListenerOrEventListenerObject>();
+    const rawView = new EventTarget();
+    const origAdd = rawView.addEventListener.bind(rawView);
+    const origRemove = rawView.removeEventListener.bind(rawView);
+    const view = Object.assign(rawView, {
       location: { origin: 'http://box.test' },
       navigator: { serviceWorker: { controller: worker } },
+      addEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) {
+        if (type === 'message' && listener) msgListeners.add(listener);
+        return origAdd(type, listener, options);
+      },
+      removeEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | EventListenerOptions) {
+        if (type === 'message' && listener) msgListeners.delete(listener);
+        return origRemove(type, listener, options);
+      },
     });
     const iframes: Array<EventTarget & { style: Record<string, string>; src: string; contentWindow: { postMessage(m: CaptureMark, origin: string): void }; remove(): void }> = [];
     const makeEl = (tag: string) => {
@@ -1124,6 +1137,7 @@ describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
       giveBack: () => {},
       pressing: () => false,
       relayout: () => {},
+      ...(opts.browserHost ? { browserHost: opts.browserHost } : {}),
     };
     const webwin = createWebWindows(host);
     const win: ScreenWindow = {
@@ -1135,7 +1149,7 @@ describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
       hidden: false,
       frame: null,
       surfaces: [],
-      web: { app: 'red.desktop', url: 'http://box.test/__portal__/b1/8080/red.html' },
+      web: { app: 'red.desktop', url: 'http://box.test/__portal__/b1/8080/red.html', ...(opts.hostTab ? { hostTab: opts.hostTab } : {}) },
       info: { id: 2, pid: 0, title: 'Red', appId: '', kind: 'web', x: 0, y: 0, width: 100, height: 100, state: 'normal', focused: false, decorated: true, resizable: true },
     };
     webwin.layout([win]);
@@ -1147,7 +1161,19 @@ describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
         else delete (globalThis as Record<string, unknown>)[name];
       }
     };
-    return { webwin, win, view, iframes, marks, requests, rgbaOut, getBitmapsClosed: () => bitmapsClosed, cleanup };
+    return {
+      webwin,
+      win,
+      view,
+      iframes,
+      marks,
+      requests,
+      rgbaOut,
+      makeEl,
+      messageListenerCount: () => msgListeners.size,
+      getBitmapsClosed: () => bitmapsClosed,
+      cleanup,
+    };
   }
 
   it('waits for an initially hidden loading iframe to finish load before posting CAPTURE_MARK and captures RGBA', async () => {
@@ -1177,13 +1203,20 @@ describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
     }
   });
 
-  it('resolves null promptly when the web window closes while capture is waiting for load', async () => {
+  it('resolves null promptly when the web window closes while capture is waiting for load', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const s = setupWebWin({ away: true });
     try {
-      const capturing = s.webwin.capture(2, 4, 4);
+      let settled = false;
+      let got: unknown = 'pending';
+      const capturing = s.webwin.capture(2, 4, 4).then((v) => ((settled = true), (got = v)));
       await tick();
+      assert.equal(settled, false, 'still waiting for load before close');
       s.webwin.layout([]);
-      assert.equal(await capturing, null);
+      await tick();
+      assert.equal(settled, true, 'must settle promptly on window close without waiting for timeout');
+      assert.equal(got, null);
+      await capturing;
       assert.deepEqual(s.marks, []);
     } finally {
       s.cleanup();
@@ -1196,19 +1229,181 @@ describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
       const [iframe] = s.iframes;
       iframe.dispatchEvent(new Event('load'));
       t.mock.timers.enable({ apis: ['setTimeout'] });
-      const capturing = s.webwin.capture(2, 4, 4);
+      let settled = false;
+      const capturing = s.webwin.capture(2, 4, 4).then((v) => ((settled = true), v));
       await tick();
       s.view.dispatchEvent(Object.assign(new Event('message'), { source: iframe.contentWindow, data: { type: CAPTURE_MARKED, mark: s.marks[0].mark } }));
       await tick();
       assert.equal(s.requests.length, 1);
       const seen: unknown[] = [];
       s.requests[0].port.onmessage = (ev: MessageEvent) => seen.push(ev.data);
-      t.mock.timers.tick(15_000);
+      t.mock.timers.tick(9_999);
+      await tick();
+      assert.equal(settled, false, 'still waiting before timeout');
+      t.mock.timers.tick(1);
       assert.equal(await capturing, null);
       await tick();
       assert.deepEqual(seen, [{ type: 'cancel' }]);
     } finally {
       s.cleanup();
+    }
+  });
+
+  it('aborts in-flight CAPTURE_MARK and CAPTURE_REQUEST promptly on close, crashAll, and remove', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    for (const mode of ['layout', 'crashAll', 'remove'] as const) {
+      const teardown = (s: ReturnType<typeof setupWebWin>) => {
+        if (mode === 'layout') s.webwin.layout([]);
+        else if (mode === 'crashAll') s.webwin.crashAll();
+        else s.webwin.remove();
+      };
+
+      // Stage 1: in-flight CAPTURE_MARK.
+      const s1 = setupWebWin();
+      try {
+        s1.iframes[0].dispatchEvent(new Event('load'));
+        let settled = false;
+        let got: unknown = 'pending';
+        const cap = s1.webwin.capture(2, 4, 4).then((v) => ((settled = true), (got = v)));
+        await tick();
+        assert.equal(s1.marks.length, 1, `${mode}: mark sent`);
+        assert.equal(s1.messageListenerCount(), 1, `${mode}: message listener active`);
+        assert.equal(settled, false);
+        teardown(s1);
+        await tick();
+        assert.equal(settled, true, `${mode}: CAPTURE_MARK settles promptly`);
+        assert.equal(got, null);
+        assert.equal(s1.messageListenerCount(), 0, `${mode}: message listener removed`);
+        await cap;
+      } finally {
+        s1.cleanup();
+      }
+
+      // Stage 2: in-flight CAPTURE_REQUEST.
+      const s2 = setupWebWin();
+      try {
+        const [iframe] = s2.iframes;
+        iframe.dispatchEvent(new Event('load'));
+        let settled = false;
+        let got: unknown = 'pending';
+        const cap = s2.webwin.capture(2, 4, 4).then((v) => ((settled = true), (got = v)));
+        await tick();
+        s2.view.dispatchEvent(Object.assign(new Event('message'), { source: iframe.contentWindow, data: { type: CAPTURE_MARKED, mark: s2.marks[0].mark } }));
+        await tick();
+        assert.equal(s2.requests.length, 1, `${mode}: CAPTURE_REQUEST sent`);
+        const seen: unknown[] = [];
+        s2.requests[0].port.onmessage = (ev: MessageEvent) => seen.push(ev.data);
+        assert.equal(settled, false);
+        teardown(s2);
+        await tick();
+        assert.equal(settled, true, `${mode}: CAPTURE_REQUEST settles promptly`);
+        assert.equal(got, null);
+        assert.deepEqual(seen, [{ type: 'cancel' }], `${mode}: cancel posted to capture reply port`);
+        await cap;
+      } finally {
+        s2.cleanup();
+      }
+    }
+  });
+
+  it('shares a single timeout budget between initial load and host.captureTabRgba for hostTab windows', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let fakeNow = 1000;
+    const origNow = performance.now.bind(performance);
+    Object.defineProperty(performance, 'now', { value: () => fakeNow, configurable: true, writable: true });
+    try {
+      // Case A: load exhausts the full 10 s budget -> returns null immediately without calling captureTabRgba.
+      const callsA: Array<{ tabId: string; w: number; h: number; timeoutMs?: number; signal?: AbortSignal }> = [];
+      let appFrameA: EventTarget | null = null;
+      const sA = setupWebWin({
+        hostTab: 'app-tab-1',
+        browserHost: async () =>
+          ({
+            attachAppWindow: (_tabId: string, _id: number, el: { append(c: unknown): void }) => {
+              const f = sA.makeEl('iframe');
+              el.append(f);
+              appFrameA = f;
+              return f as unknown as HTMLIFrameElement;
+            },
+            syncAppWindow() {},
+            detachAppWindow() {},
+            captureTabRgba: async (tabId: string, w: number, h: number, timeoutMs?: number, signal?: AbortSignal) => {
+              callsA.push({ tabId, w, h, timeoutMs, signal });
+              return { rgba: sA.rgbaOut, width: w, height: h };
+            },
+          }) as unknown as BrowserHostApi,
+      });
+      try {
+        await tick();
+        assert.ok(appFrameA, 'app iframe attached');
+        let settled = false;
+        let got: unknown = 'pending';
+        const cap = sA.webwin.capture(2, 4, 4).then((v) => ((settled = true), (got = v)));
+        await tick();
+        assert.equal(settled, false);
+        fakeNow += 10_000;
+        t.mock.timers.tick(10_000);
+        await tick();
+        assert.equal(settled, true, 'returns null once load budget is exhausted');
+        assert.equal(got, null);
+        assert.equal(callsA.length, 0, 'must not start a second timeout inside host.captureTabRgba');
+        await cap;
+      } finally {
+        sA.cleanup();
+      }
+
+      // Case B: load finishes after 3.5 s -> passes remaining 6.5 s budget and AbortSignal to captureTabRgba.
+      const callsB: Array<{ tabId: string; w: number; h: number; timeoutMs?: number; signal?: AbortSignal }> = [];
+      let appFrameB: EventTarget | null = null;
+      let resolveHostCap!: (v: { rgba: Uint8Array; width: number; height: number } | null) => void;
+      const sB = setupWebWin({
+        hostTab: 'app-tab-2',
+        browserHost: async () =>
+          ({
+            attachAppWindow: (_tabId: string, _id: number, el: { append(c: unknown): void }) => {
+              const f = sB.makeEl('iframe');
+              el.append(f);
+              appFrameB = f;
+              return f as unknown as HTMLIFrameElement;
+            },
+            syncAppWindow() {},
+            detachAppWindow() {},
+            captureTabRgba: (tabId: string, w: number, h: number, timeoutMs?: number, signal?: AbortSignal) => {
+              callsB.push({ tabId, w, h, timeoutMs, signal });
+              return new Promise((r) => {
+                resolveHostCap = r;
+                signal?.addEventListener('abort', () => r(null), { once: true });
+              });
+            },
+          }) as unknown as BrowserHostApi,
+      });
+      try {
+        await tick();
+        assert.ok(appFrameB);
+        let settled = false;
+        let got: unknown = 'pending';
+        const cap = sB.webwin.capture(2, 4, 4).then((v) => ((settled = true), (got = v)));
+        await tick();
+        fakeNow += 3500;
+        (appFrameB as EventTarget).dispatchEvent(new Event('load'));
+        await tick();
+        assert.equal(callsB.length, 1);
+        assert.equal(callsB[0].tabId, 'app-tab-2');
+        assert.equal(callsB[0].timeoutMs, 6500, 'passes remaining budget to host.captureTabRgba');
+        assert.equal(callsB[0].signal?.aborted, false);
+        // Closing the window aborts the signal forwarded to host.captureTabRgba.
+        sB.webwin.layout([]);
+        await tick();
+        assert.equal(callsB[0].signal?.aborted, true, 'aborts forwarded signal on window close');
+        assert.equal(settled, true);
+        assert.equal(got, null);
+        resolveHostCap(null);
+        await cap;
+      } finally {
+        sB.cleanup();
+      }
+    } finally {
+      Object.defineProperty(performance, 'now', { value: origNow, configurable: true, writable: true });
     }
   });
 });

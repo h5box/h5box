@@ -167,7 +167,9 @@ function encodeCanvas(canvas: HTMLCanvasElement, type: string, quality?: number)
 
 /** Draws the document onto a 2D canvas as `settings` say, and counts what could not be drawn. */
 async function drawCanvas(settings: CaptureSettings, signal: AbortSignal): Promise<{ canvas: HTMLCanvasElement; missing: number }> {
+  signal.throwIfAborted();
   const refused = await imagesRefused();
+  signal.throwIfAborted();
   if (refused) {
     throw new Error(`EACCES: the document's Content-Security-Policy refuses data: images, through which the capture is drawn: its ${refused} must allow data:`);
   }
@@ -257,13 +259,69 @@ async function draw(settings: CaptureSettings, signal: AbortSignal): Promise<{ b
 
 /** Waits for the document, its fonts, and the requested post-load delay. */
 async function waitReady(delayMs: number | null, signal: AbortSignal): Promise<void> {
-  if (document.readyState !== 'complete') await new Promise((resolve) => addEventListener('load', resolve, { once: true }));
-  await document.fonts?.ready;
+  signal.throwIfAborted();
+  if (document.readyState !== 'complete') {
+    await new Promise<void>((resolve, reject) => {
+      const done = (err?: unknown): void => {
+        removeEventListener('load', onLoad);
+        signal.removeEventListener('abort', onAbort);
+        if (err !== undefined) reject(err);
+        else resolve();
+      };
+      const onLoad = (): void => done();
+      const onAbort = (): void => done(signal.reason ?? new Error('aborted'));
+      addEventListener('load', onLoad, { once: true });
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+  if (document.fonts?.ready) {
+    await new Promise<void>((resolve, reject) => {
+      const done = (err?: unknown): void => {
+        signal.removeEventListener('abort', onAbort);
+        if (err !== undefined) reject(err);
+        else resolve();
+      };
+      const onAbort = (): void => done(signal.reason ?? new Error('aborted'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      document.fonts.ready.then(() => done(), done);
+    });
+  }
+  signal.throwIfAborted();
   // Two frames: what the page changed last is laid out and painted. A frame the browser does not paint (the
   // document is out of sight) is not waited for long.
-  const frame = (): Promise<unknown> => new Promise((resolve) => (requestAnimationFrame(resolve), setTimeout(resolve, 100)));
-  if (delayMs === null) await frame().then(frame);
-  else await new Promise((resolve) => setTimeout(resolve, delayMs));
+  const frame = (): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const done = (err?: unknown): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(t);
+        cancelAnimationFrame(raf);
+        signal.removeEventListener('abort', onAbort);
+        if (err !== undefined) reject(err);
+        else resolve();
+      };
+      const onAbort = (): void => done(signal.reason ?? new Error('aborted'));
+      const t = setTimeout(() => done(), 100);
+      const raf = requestAnimationFrame(() => done());
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  if (delayMs === null) {
+    await frame();
+    await frame();
+  } else {
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = (): void => {
+        clearTimeout(t);
+        reject(signal.reason ?? new Error('aborted'));
+      };
+      const t = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, delayMs);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
   signal.throwIfAborted();
 }
 
@@ -283,10 +341,11 @@ async function capture(settings: CaptureSettings, reply: MessagePort): Promise<v
 }
 
 /** Draws the viewport directly to straight RGBA (`width` x `height`), skipping PNG encode and decode. */
-async function captureRgba(width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number }> {
-  const signal = new AbortController().signal;
-  await waitReady(0, signal);
-  const { canvas } = await drawCanvas({ fullPage: false, scale: 1, type: 'image/png', delayMs: 0 }, signal);
+async function captureRgba(width: number, height: number, signal?: AbortSignal): Promise<{ rgba: Uint8Array; width: number; height: number }> {
+  const sig = signal ?? new AbortController().signal;
+  await waitReady(0, sig);
+  const { canvas } = await drawCanvas({ fullPage: false, scale: 1, type: 'image/png', delayMs: 0 }, sig);
+  sig.throwIfAborted();
   const w = Math.max(1, Math.round(width || canvas.width));
   const h = Math.max(1, Math.round(height || canvas.height));
   let out = canvas;

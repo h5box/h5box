@@ -1090,6 +1090,7 @@ function startAgent(): void {
   // --- Capture helper (lazily loads portal.capture.js) -----------------------
 
   let captureLoader: Promise<CaptureScript> | null = null;
+  const activeCaptures = new Map<number, AbortController>();
 
   function loadCaptureScript(): Promise<CaptureScript> {
     const existing = (globalThis as Record<symbol, CaptureScript | undefined>)[Symbol.for(CAPTURE_GLOBAL)];
@@ -1118,13 +1119,33 @@ function startAgent(): void {
     return captureLoader;
   }
 
-  async function runCapture(settings: CaptureSettings): Promise<Blob> {
+  async function runCapture(settings: CaptureSettings, signal?: AbortSignal): Promise<Blob> {
     const script = await loadCaptureScript();
+    signal?.throwIfAborted();
     return new Promise<Blob>((resolve, reject) => {
       const ch = new MessageChannel();
-      ch.port1.onmessage = (ev: MessageEvent) => {
-        const reply = ev.data as CaptureReply;
+      let done = false;
+      const cleanup = (): void => {
+        signal?.removeEventListener('abort', onAbort);
         ch.port1.close();
+      };
+      const onAbort = (): void => {
+        if (done) return;
+        done = true;
+        try {
+          ch.port1.postMessage({ type: 'cancel' });
+        } catch {
+          // Ignore closed port.
+        }
+        cleanup();
+        reject(signal?.reason ?? new Error('aborted'));
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      ch.port1.onmessage = (ev: MessageEvent) => {
+        if (done) return;
+        done = true;
+        const reply = ev.data as CaptureReply;
+        cleanup();
         if (reply.type === 'captured') resolve(reply.blob);
         else reject(new Error(`${reply.code}: ${reply.message}`));
       };
@@ -1142,12 +1163,15 @@ function startAgent(): void {
     return btoa(bin);
   }
 
-  async function captureToRgba(width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number }> {
+  async function captureToRgba(width: number, height: number, signal?: AbortSignal): Promise<{ rgba: Uint8Array; width: number; height: number }> {
     const script = await loadCaptureScript();
-    if (script.captureRgba) return script.captureRgba(width, height);
-    const blob = await runCapture({ fullPage: false, scale: 1, type: 'image/png', delayMs: 0 });
+    signal?.throwIfAborted();
+    if (script.captureRgba) return script.captureRgba(width, height, signal);
+    const blob = await runCapture({ fullPage: false, scale: 1, type: 'image/png', delayMs: 0 }, signal);
+    signal?.throwIfAborted();
     const bmp = await createImageBitmap(blob);
     try {
+      signal?.throwIfAborted();
       const w = Math.max(1, Math.round(width || bmp.width));
       const h = Math.max(1, Math.round(height || bmp.height));
       const canvas = document.createElement('canvas');
@@ -1764,10 +1788,26 @@ function startAgent(): void {
       dispatchSyntheticDrop(msg.names, msg.x, msg.y);
       return;
     }
+    if (msg.type === 'captureRgba-cancel') {
+      const ac = activeCaptures.get(msg.id);
+      if (ac) {
+        activeCaptures.delete(msg.id);
+        ac.abort();
+      }
+      return;
+    }
     if (msg.type === 'captureRgba') {
-      void captureToRgba(msg.width, msg.height).then(
-        ({ rgba, width, height }) => sendToHost({ type: 'captureRgba-res', id: msg.id, rgba, width, height }, [rgba.buffer]),
-        (err) => sendToHost({ type: 'captureRgba-res', id: msg.id, error: String((err as Error)?.message ?? err) }),
+      const ac = new AbortController();
+      activeCaptures.set(msg.id, ac);
+      void captureToRgba(msg.width, msg.height, ac.signal).then(
+        ({ rgba, width, height }) => {
+          activeCaptures.delete(msg.id);
+          if (!ac.signal.aborted) sendToHost({ type: 'captureRgba-res', id: msg.id, rgba, width, height }, [rgba.buffer]);
+        },
+        (err) => {
+          activeCaptures.delete(msg.id);
+          if (!ac.signal.aborted) sendToHost({ type: 'captureRgba-res', id: msg.id, error: String((err as Error)?.message ?? err) });
+        },
       );
       return;
     }

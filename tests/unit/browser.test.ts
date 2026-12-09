@@ -192,7 +192,8 @@ describe('browser host: captureTabRgba readiness and navigation retry (host.ts)'
     });
   }
 
-  it('waits for AGENT_HELLO before capturing, retries across navigation commit, and settles null on close', async () => {
+  it('waits for AGENT_HELLO before capturing, retries across navigation commit, and settles null on close', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
     await withFakeHostDom(async ({ win, iframes, stage }) => {
       const host = createBrowserHost({
         boxId: () => 'b1',
@@ -247,16 +248,137 @@ describe('browser host: captureTabRgba readiness and navigation retry (host.ts)'
         const got2 = await cap2;
         assert.deepEqual(got2, { rgba: px2, width: 2, height: 2 });
 
-        // 3. Closing a tab while a capture is queued waiting for AGENT_HELLO resolves null promptly.
+        // 3. Closing a tab while a capture is queued waiting for AGENT_HELLO resolves null immediately (not via timeout).
         const tab2 = await host.openUserTab('http://localhost:5173/slow.html');
-        const cap3 = host.captureTabRgba(tab2, 2, 2);
+        let closeSettled = false;
+        let closeVal: unknown = 'pending';
+        const cap3 = host.captureTabRgba(tab2, 2, 2).then((v) => ((closeSettled = true), (closeVal = v)));
         await tick();
+        assert.equal(closeSettled, false, 'still queued before closeTab');
         host.closeTab(tab2);
-        assert.equal(await cap3, null);
+        await tick();
+        assert.equal(closeSettled, true, 'must settle promptly on closeTab without waiting for timeout');
+        assert.equal(closeVal, null);
+        await cap3;
       } finally {
         host.close();
         for (const p of ports) p.close();
       }
     });
+  });
+
+  it('enforces custom timeoutMs, sends captureRgba-cancel on timeout/abort, retries on unloading error, and settles on crashOrigin', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    let fakeNow = 1000;
+    const origNow = performance.now.bind(performance);
+    Object.defineProperty(performance, 'now', { value: () => fakeNow, configurable: true, writable: true });
+    try {
+      await withFakeHostDom(async ({ win, iframes, stage }) => {
+        const host = createBrowserHost({
+          boxId: () => 'b1',
+          inFrame: false,
+          canOpenLinks: () => ({ ok: true }),
+          allowLink: async () => ({ allowed: true }),
+          openBrowserWindow: async () => 1,
+        });
+        const ports: MessagePort[] = [];
+        const connectAgent = (tabId: string, iframe: { contentWindow: object }, url: string, onMsg: (msg: HostToAgent, port: MessagePort) => void) => {
+          const ch = new MessageChannel();
+          ports.push(ch.port1, ch.port2);
+          ch.port1.onmessage = (ev: MessageEvent) => onMsg(ev.data as HostToAgent, ch.port1);
+          const hello: AgentHelloMessage = { type: AGENT_HELLO, tabId, url, title: 'Page', loaderId: 'L1' };
+          win.dispatchEvent(Object.assign(new Event('message'), { origin: 'http://box.test', source: iframe.contentWindow, data: hello, ports: [ch.port2] }));
+          return ch.port1;
+        };
+        try {
+          host.attachUi({ stage: stage as unknown as HTMLElement, sync() {}, setWindowTitle() {} });
+          const tab1 = await host.openUserTab('http://localhost:5173/a.html');
+          const iframe1 = iframes[0];
+          const seen: HostToAgent[] = [];
+          let frameId1 = '';
+          const port1 = connectAgent(tab1, iframe1, 'http://localhost:5173/a.html', (msg) => {
+            if ((msg as { type: string }).type === AGENT_ATTACH) {
+              frameId1 = (msg as unknown as { frameId: string }).frameId;
+              return;
+            }
+            seen.push(msg);
+          });
+          await tick();
+
+          // 1. Non-positive timeoutMs returns null immediately without messaging the agent.
+          assert.equal(await host.captureTabRgba(tab1, 2, 2, 0), null);
+          assert.equal(seen.filter((m) => m.type === 'captureRgba').length, 0);
+
+          // 2. Custom timeoutMs settles right on budget and sends captureRgba-cancel to the page agent.
+          let timedOut = false;
+          let timedVal: unknown = 'pending';
+          const capTimeout = host.captureTabRgba(tab1, 2, 2, 2500).then((v) => ((timedOut = true), (timedVal = v)));
+          await tick();
+          const req1 = seen.find((m) => m.type === 'captureRgba');
+          assert.ok(req1 && req1.type === 'captureRgba');
+          t.mock.timers.tick(2499);
+          await tick();
+          assert.equal(timedOut, false, 'must not time out before budget');
+          t.mock.timers.tick(1);
+          await tick();
+          assert.equal(timedOut, true, 'settles at custom timeoutMs');
+          assert.equal(timedVal, null);
+          await capTimeout;
+          assert.ok(seen.some((m) => m.type === 'captureRgba-cancel' && m.id === req1.id), 'sends captureRgba-cancel on timeout');
+
+          // 3. External AbortSignal settles promptly and sends captureRgba-cancel.
+          const ac = new AbortController();
+          let aborted = false;
+          let abortVal: unknown = 'pending';
+          const capAbort = host.captureTabRgba(tab1, 2, 2, 10_000, ac.signal).then((v) => ((aborted = true), (abortVal = v)));
+          await tick();
+          const req2 = seen.filter((m) => m.type === 'captureRgba').at(-1);
+          assert.ok(req2 && req2.type === 'captureRgba');
+          ac.abort();
+          await tick();
+          assert.equal(aborted, true, 'settles promptly on AbortSignal');
+          assert.equal(abortVal, null);
+          await capAbort;
+          assert.ok(seen.some((m) => m.type === 'captureRgba-cancel' && m.id === req2.id), 'sends captureRgba-cancel on abort');
+
+          // 4. Error reply while unloading queues for the next document instead of failing early.
+          let unloadSettled = false;
+          const capUnload = host.captureTabRgba(tab1, 2, 2, 10_000).then((v) => ((unloadSettled = true), v));
+          await tick();
+          const req3 = seen.filter((m) => m.type === 'captureRgba').at(-1);
+          assert.ok(req3 && req3.type === 'captureRgba');
+          port1.postMessage({ type: 'unloading', frameId: frameId1 });
+          port1.postMessage({ type: 'captureRgba-res', id: req3.id, error: 'document unloading' });
+          await tick();
+          assert.equal(unloadSettled, false, 'keeps capture queued while unloading');
+          const px = new Uint8Array(2 * 2 * 4).fill(0x77);
+          connectAgent(tab1, iframe1, 'http://localhost:5173/b.html', (msg, port) => {
+            if (msg.type === 'captureRgba') port.postMessage({ type: 'captureRgba-res', id: msg.id, rgba: px, width: 2, height: 2 });
+          });
+          assert.deepEqual(await capUnload, { rgba: px, width: 2, height: 2 });
+
+          // 5. crashOrigin settles queued captures immediately (not via timeout).
+          const tab2 = await host.openUserTab('http://localhost:5173/never.html');
+          let crashSettled = false;
+          let crashVal: unknown = 'pending';
+          const capCrash = host.captureTabRgba(tab2, 2, 2, 10_000).then((v) => ((crashSettled = true), (crashVal = v)));
+          await tick();
+          assert.equal(crashSettled, false);
+          // First heartbeat sends ping; after HEARTBEAT_TIMEOUT_MS (4500 ms), next heartbeat triggers crashOrigin().
+          t.mock.timers.tick(1500);
+          fakeNow += 4500;
+          t.mock.timers.tick(1500);
+          await tick();
+          assert.equal(crashSettled, true, 'must settle promptly on crashOrigin without waiting for capture timeout');
+          assert.equal(crashVal, null);
+          await capCrash;
+        } finally {
+          host.close();
+          for (const p of ports) p.close();
+        }
+      });
+    } finally {
+      Object.defineProperty(performance, 'now', { value: origNow, configurable: true, writable: true });
+    }
   });
 });

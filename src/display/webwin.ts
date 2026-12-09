@@ -74,10 +74,10 @@ export interface WebWindows {
 
 /** How long a web window's page may take to load before it no longer shows as loading. */
 const LOAD_MS = 30_000;
-/** Timeout for capturing a web window (aligned with box.capturePortal()'s 15 s and within DISPLAY_ANSWER_MS = 20 s). */
-const CAPTURE_TIMEOUT_MS = 15_000;
+/** Timeout for capturing a web window (within DISPLAY_ANSWER_MS = 20 s and aligned with portal SW's 10 s query limit). */
+const CAPTURE_TIMEOUT_MS = 10_000;
 /** Timeout for the post-load CAPTURE_MARK handshake with portal.sw.js (fast fail if a page has no shim). */
-const CAPTURE_MARK_MS = 5_000;
+const CAPTURE_MARK_MS = 3_000;
 
 const STYLE = `
 .web { position: absolute; overflow: hidden; background: #fff; color: #222; }
@@ -96,6 +96,7 @@ interface Shown {
   loadTimer?: ReturnType<typeof setTimeout>;
   ready: Promise<void>;
   markReady: () => void;
+  abort: AbortController;
   focused: boolean;
   /** The document whose documentElement we marked inert while unfocused or away (null: none). */
   inertDoc: Document | null;
@@ -153,6 +154,13 @@ export function createWebWindows(h: WebHost): WebWindows {
     h.relayout();
   };
 
+  const dispose = (s: Shown): void => {
+    clearTimeout(s.loadTimer);
+    s.loadTimer = undefined;
+    s.markReady();
+    s.abort.abort();
+  };
+
   const wireFrameLoad = (id: number, s: Shown, f: HTMLIFrameElement): void => {
     f.addEventListener('load', () => {
       let stole = false;
@@ -205,8 +213,9 @@ export function createWebWindows(h: WebHost): WebWindows {
     const hostTab = w.web?.hostTab;
     let markReady!: () => void;
     const ready = new Promise<void>((r) => (markReady = r));
+    const abort = new AbortController();
     if (hostTab) {
-      const s: Shown = { el, frame: null, hostTab, host: null, loading: true, ready, markReady, focused: false, inertDoc: null };
+      const s: Shown = { el, frame: null, hostTab, host: null, loading: true, ready, markReady, abort, focused: false, inertDoc: null };
       const hasFiles = (dt: DataTransfer | null): boolean => Boolean(dt && ((dt.files && dt.files.length > 0) || Array.from(dt.types ?? []).includes('Files')));
       el.addEventListener('dragenter', (ev) => {
         if (s.frame && hasFiles(ev.dataTransfer)) ev.preventDefault();
@@ -257,13 +266,15 @@ export function createWebWindows(h: WebHost): WebWindows {
         }
         syncOne(s);
         if (s.focused && !h.away()) keyboard();
+      }, () => {
+        if (shown.get(w.id) === s) loaded(w.id, s);
       });
       s.loadTimer = setTimeout(() => loaded(w.id, s), LOAD_MS);
       return s;
     }
 
     const f = doc.createElement('iframe');
-    const s: Shown = { el, frame: f, loading: true, ready, markReady, focused: false, inertDoc: null };
+    const s: Shown = { el, frame: f, loading: true, ready, markReady, abort, focused: false, inertDoc: null };
     // The Portal's page as it is: its own policy (enablePortals({ csp })), no sandbox (the Portal's service worker serves
     // no opaque origin), no credentialless (another storage partition, without that worker). Nothing of the page's
     // address goes to the box's server; out of the page's Tab order (the window is reached by its taskbar button).
@@ -425,8 +436,7 @@ export function createWebWindows(h: WebHost): WebWindows {
         if (seen.has(id)) continue;
         shown.delete(id);
         delete times[id];
-        clearTimeout(s.loadTimer);
-        s.markReady();
+        dispose(s);
         if (s.hostTab && s.host) s.host.detachAppWindow(s.hostTab);
         s.el.remove();
       }
@@ -438,6 +448,8 @@ export function createWebWindows(h: WebHost): WebWindows {
       const s = shown.get(id);
       const w = windows.find((x) => x.id === id);
       if (!s || !w?.web || width < 1 || height < 1) return null;
+      const signal = s.abort.signal;
+      if (signal.aborted) return null;
       const deadline = performance.now() + CAPTURE_TIMEOUT_MS;
       const remaining = (): number => Math.max(0, deadline - performance.now());
       // Wait for initial load (iframe visible and portal.sw.js shim installed, or app host attached).
@@ -445,20 +457,26 @@ export function createWebWindows(h: WebHost): WebWindows {
         const waitMs = remaining();
         if (waitMs <= 0) return null;
         let t: ReturnType<typeof setTimeout> | undefined;
+        let timedOut = false;
         await Promise.race([
           s.ready,
           new Promise<void>((resolve) => {
-            t = setTimeout(resolve, waitMs);
+            t = setTimeout(() => {
+              timedOut = true;
+              resolve();
+            }, waitMs);
           }),
         ]);
         clearTimeout(t);
-        if (shown.get(id) !== s) return null;
+        if (timedOut || signal.aborted || shown.get(id) !== s) return null;
       }
       if (s.hostTab && h.browserHost) {
-        if (!s.frame) return null;
+        if (!s.frame || remaining() <= 0) return null;
         const host = s.host ?? (await h.browserHost());
-        if (shown.get(id) !== s) return null;
-        const got = await host.captureTabRgba(s.hostTab, width, height);
+        if (signal.aborted || shown.get(id) !== s) return null;
+        const hostMs = remaining();
+        if (hostMs <= 0) return null;
+        const got = await host.captureTabRgba(s.hostTab, width, height, hostMs, signal);
         return got ? got.rgba : null;
       }
       const win = s.frame?.contentWindow;
@@ -473,7 +491,7 @@ export function createWebWindows(h: WebHost): WebWindows {
       }
       if (!parsed) return null;
       const worker = swContainer.controller ?? (await swContainer.getRegistration('/'))?.active;
-      if (!worker || shown.get(id) !== s) return null;
+      if (!worker || signal.aborted || shown.get(id) !== s) return null;
       const markMs = Math.min(CAPTURE_MARK_MS, remaining());
       if (markMs <= 0) return null;
       const bytes = new Uint8Array(16);
@@ -481,20 +499,30 @@ export function createWebWindows(h: WebHost): WebWindows {
       let mark = '';
       for (const b of bytes) mark += b.toString(16).padStart(2, '0');
       const marked = await new Promise<boolean>((resolve) => {
+        let settled = false;
         const done = (ok: boolean): void => {
+          if (settled) return;
+          settled = true;
           clearTimeout(t);
           view.removeEventListener('message', onMsg);
+          signal.removeEventListener('abort', onAbort);
           resolve(ok);
         };
+        const onAbort = (): void => done(false);
         const onMsg = (ev: MessageEvent): void => {
           const m = ev.data as CaptureMark | null;
           if (ev.source === win && m?.type === CAPTURE_MARKED && m.mark === mark) done(true);
         };
         const t = setTimeout(() => done(false), markMs);
+        signal.addEventListener('abort', onAbort, { once: true });
         view.addEventListener('message', onMsg);
-        win.postMessage({ type: CAPTURE_MARK, mark } satisfies CaptureMark, doc.defaultView?.location.origin ?? '*');
+        try {
+          win.postMessage({ type: CAPTURE_MARK, mark } satisfies CaptureMark, doc.defaultView?.location.origin ?? '*');
+        } catch {
+          done(false);
+        }
       });
-      if (!marked || shown.get(id) !== s) return null;
+      if (!marked || signal.aborted || shown.get(id) !== s) return null;
       const reqMs = remaining();
       if (reqMs <= 0) return null;
       const blob = await new Promise<Blob | null>((resolve) => {
@@ -504,11 +532,20 @@ export function createWebWindows(h: WebHost): WebWindows {
           if (settled) return;
           settled = true;
           clearTimeout(t);
-          if (cancel) ch.port1.postMessage({ type: 'cancel' });
+          signal.removeEventListener('abort', onAbort);
+          if (cancel) {
+            try {
+              ch.port1.postMessage({ type: 'cancel' });
+            } catch {
+              // Port already closed or unavailable.
+            }
+          }
           ch.port1.close();
           resolve(b);
         };
+        const onAbort = (): void => done(null, true);
         const t = setTimeout(() => done(null, true), reqMs);
+        signal.addEventListener('abort', onAbort, { once: true });
         ch.port1.onmessage = (ev: MessageEvent) => {
           const reply = ev.data as CaptureReply | null;
           done(reply?.type === 'captured' ? reply.blob : null);
@@ -520,11 +557,17 @@ export function createWebWindows(h: WebHost): WebWindows {
           mark,
           settings: { fullPage: false, scale: 1, type: 'image/png', delayMs: 0 },
         };
-        worker.postMessage(req, [ch.port2]);
+        try {
+          worker.postMessage(req, [ch.port2]);
+        } catch {
+          ch.port2.close();
+          done(null);
+        }
       });
-      if (!blob) return null;
+      if (!blob || signal.aborted || shown.get(id) !== s) return null;
       const bmp = await createImageBitmap(blob);
       try {
+        if (signal.aborted) return null;
         const canvas = doc.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
@@ -540,8 +583,7 @@ export function createWebWindows(h: WebHost): WebWindows {
     crashAll() {
       for (const [id, s] of [...shown]) {
         closing.add(id);
-        clearTimeout(s.loadTimer);
-        s.markReady();
+        dispose(s);
         s.frame?.remove();
         s.el.remove();
         shown.delete(id);
@@ -554,8 +596,7 @@ export function createWebWindows(h: WebHost): WebWindows {
       h.screen.removeEventListener('focusout', onFocusOut);
       view?.removeEventListener('blur', onFocusOut);
       for (const s of shown.values()) {
-        clearTimeout(s.loadTimer);
-        s.markReady();
+        dispose(s);
         if (s.hostTab && s.host) s.host.detachAppWindow(s.hostTab);
         s.el.remove();
       }
