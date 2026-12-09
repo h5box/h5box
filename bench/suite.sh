@@ -3,7 +3,7 @@
 # measurement: "<name> <milliseconds> [<check>]". Data are made in $TMPDIR first, untimed.
 #
 #   bash suite.sh <profile> <python> [group ...]
-#   profile  native | h5box | arm64 | sandbox-b: only picks where the tools are (see paths below)
+#   profile  native | h5box | arm64: only picks where the tools are (see paths below)
 #   python   the python3 to run bench.py with ("-" to leave Python out)
 #   group    tools kernel python (default all three)
 set -u

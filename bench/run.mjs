@@ -11,7 +11,6 @@
 //   node-wasi  kernels.wasm on Node 24's node:wasi, $NODE24     (kernels only)
 //   h5box      this checkout: kernels.wasm as a WASI program, suite.sh in the default image's bash
 //   arm64      the ARM64 JIT checkout $H5BOX_JIT: aarch64 ELF kernels and Debian's aarch64 programs
-//   sandbox-b   sandbox-b (Linux in Wasm + aarch64 emulator): the same aarch64 ELF and Debian programs
 // Build first: bench/build.sh, bench/prepare.sh, `npm run build` here and in $H5BOX_JIT.
 import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -26,14 +25,12 @@ const H5BOX_NODE = process.env.H5BOX_NODE || process.execPath;
 const WASMTIME = process.env.WASMTIME || 'wasmtime';
 const H5BOX_JIT = process.env.H5BOX_JIT || '';
 const A64 = path.join(CACHE, 'a64root');
-const UNK = path.join(CACHE, 'unk');
 const PY_NATIVE = process.env.PY_NATIVE || path.join(CACHE, 'pys/cpython-3.14.10-linux-x86_64-gnu/bin/python3');
-const TMP = path.join(BENCH, 'results/tmp');
 
 const args = Object.fromEntries(process.argv.slice(2).join(' ').split('--').filter(Boolean)
   .map((a) => { const [k, ...v] = a.trim().split(/\s+/); return [k, v]; }));
 const REPS = +(args.reps?.[0] ?? 3);
-const RUNTIMES = (args.runtimes?.[0] ?? 'native,wasmtime,node-wasi,h5box,arm64,sandbox-b').split(',');
+const RUNTIMES = (args.runtimes?.[0] ?? 'native,wasmtime,node-wasi,h5box,arm64').split(',');
 const PARTS = (args.parts?.[0] ?? 'kernels,tools,kernel,python').split(',');
 
 // The C kernels compute the same numbers everywhere; a different checksum means a wrong result.
@@ -49,7 +46,7 @@ const h5box = (dir, extra, prog) => [H5BOX_NODE, [path.join(dir, 'bin/h5box.mjs'
 const a64mounts = ['--arm64', '--copy', `${A64}/lib:/lib`, '--copy', `${A64}/usr:/usr`, '--mount', `${A64}/a64:/a64`];
 const suite = (profile, py, part) => ['/bench/suite.sh', profile, part === 'python' ? py : '-', part];
 
-// Each runtime turns a part into one command: [file, args, options] or a function that runs it.
+// Each runtime turns a part into one command: [file, args, options].
 const RUN = {
   native: (part) => part === 'kernels' ? [`${BENCH}/out/kernels.x86_64-linux-musl`, ['all']]
     : ['bash', [`${BENCH}/suite.sh`, 'native', part === 'python' ? PY_NATIVE : '-', part]],
@@ -60,29 +57,13 @@ const RUN = {
   arm64: (part) => H5BOX_JIT && (part === 'kernels'
     ? h5box(H5BOX_JIT, ['--arm64'], ['/bench/out/kernels.aarch64-linux-musl', 'all'])
     : h5box(H5BOX_JIT, a64mounts, ['/a64/gnu/bash', ...suite('arm64', '/a64/py/bin/python3', part)])),
-  sandbox-b: (part) => () => sandbox-b(part),
 };
-
-// sandbox-b takes its command as typed console input and writes no exit status, so the command
-// sends its output to a file in a shared directory and powers the machine off.
-function sandbox-b(part) {
-  const out = path.join(TMP, `unk-${part}.txt`);
-  fs.rmSync(out, { force: true });
-  const kernels = part === 'kernels';
-  const cmd = kernels ? '/bench/out/kernels.aarch64-linux-musl all' : `bash ${suite('sandbox-b', '/a64/py/bin/python3', part).join(' ')}`;
-  const r = spawnSync('npx', ['sandbox-b', '--no-net', '--distro', kernels ? 'alpine' : 'debian', '--timeout', '900',
-    '--mount', `${BENCH}:/bench`, ...(kernels ? [] : ['--mount', `${A64}/a64:/a64`]),
-    '--input', `{6}${cmd} >/bench/results/tmp/unk-${part}.txt 2>&1; poweroff\n`],
-  { cwd: UNK, env: { ...env, PATH: `${path.dirname(NODE24)}:${env.PATH}` }, encoding: 'utf8', maxBuffer: 1 << 28 });
-  return { status: fs.existsSync(out) ? 0 : r.status, stdout: fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : '', stderr: r.stderr };
-}
 
 function invoke(rt, part) {
   const c = RUN[rt](part);
   if (!c) return null;
   const t0 = performance.now();
-  const r = typeof c === 'function' ? c()
-    : spawnSync(c[0], c[1], { env, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 1800e3, ...c[2] });
+  const r = spawnSync(c[0], c[1], { env, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 1800e3, ...c[2] });
   return { wall: performance.now() - t0, status: r.status, out: (r.stdout || '').replace(/\r/g, ''), err: r.stderr || '' };
 }
 
@@ -101,20 +82,17 @@ function parse(part, text) {
 function versions() {
   const v = (f, a) => { try { return execFileSync(f, a, { encoding: 'utf8', env }).trim().split('\n')[0]; } catch { return null; } };
   const git = (d) => d && v('git', ['-C', d, 'log', '-1', '--format=%h %cs']);
-  let sandbox-b = null;
-  try { sandbox-b = JSON.parse(fs.readFileSync(path.join(UNK, 'node_modules/sandbox-b/package.json'))).version; } catch {}
   return {
     date: new Date().toISOString(), cpu: os.cpus()[0]?.model, cores: os.cpus().length,
     memGB: +(os.totalmem() / 2 ** 30).toFixed(1), kernel: `${os.type()} ${os.release()} ${os.arch()}`,
     h5boxNode: v(H5BOX_NODE, ['--version']), node24: v(NODE24, ['--version']), wasmtime: v(WASMTIME, ['--version']),
-    sandbox-b, h5box: git(ROOT), h5boxJit: git(H5BOX_JIT), pythonNative: v(PY_NATIVE, ['--version']),
+    h5box: git(ROOT), h5boxJit: git(H5BOX_JIT), pythonNative: v(PY_NATIVE, ['--version']),
     browser: 'none (headless server; browser runs not measured)',
   };
 }
 
 const median = (a) => { const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
-fs.mkdirSync(TMP, { recursive: true });
 // --from results/<stamp>.json rewrites the summary of an earlier run without running anything.
 const from = args.from && JSON.parse(fs.readFileSync(args.from[0], 'utf8'));
 const meta = from ? from.meta : versions();

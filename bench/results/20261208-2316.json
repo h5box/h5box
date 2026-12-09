@@ -8,7 +8,6 @@
   "h5boxNode": "v24.23.0",
   "node24": "v24.23.0",
   "wasmtime": null,
-  "sandbox-b": "0.3.0-261208-e33fa0c",
   "h5box": "3c348c0 2026-12-08",
   "h5boxJit": "",
   "pythonNative": "Python 3.14.10",
