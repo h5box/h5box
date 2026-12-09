@@ -70,6 +70,7 @@
 #define H5VK_CMD_UPDATE_BUFFER       8u
 #define H5VK_CMD_PIPELINE_BARRIER    9u
 #define H5VK_CMD_READBACK            10u
+#define H5VK_CMD_DIRECT_UPLOAD       11u
 
 /* Maximum fused readback bytes per submit (64 MiB; matches VK_MAX_FUSED_READBACK_BYTES). */
 #define H5VK_MAX_FUSED_READBACK_BYTES (64u << 20)

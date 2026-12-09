@@ -377,7 +377,7 @@ static VkResult upload_mem_range(H5Device *dev, H5DeviceMemory *mem, uint64_t of
     uint64_t done = 0;
     while (done < a_len) {
         uint64_t chunk = a_len - done;
-        if (chunk > (16ull << 20)) chunk = (16ull << 20);
+        if (chunk > (256ull << 20)) chunk = (256ull << 20);
         uint32_t src_ptr = h5vk_guest_ptr(mem->shadow + a_off + done);
         if (!src_ptr) return VK_ERROR_OUT_OF_HOST_MEMORY;
         uint32_t args[6] = {
@@ -2305,6 +2305,7 @@ static size_t merge_flat_ranges(H5FlatRange *arr, size_t len) {
 enum {
     H5_COPY_NORMAL = 0,
     H5_COPY_DIRECT_RB = 1,
+    H5_COPY_DIRECT_UPLOAD = 2,
 };
 
 typedef struct H5FlatCopy {
@@ -2314,6 +2315,7 @@ typedef struct H5FlatCopy {
     H5CopyRec rec;
     uint8_t mode;
     uint32_t dst_ptr;
+    uint32_t src_ptr;
 } H5FlatCopy;
 
 typedef struct H5FlatTouch {
@@ -2358,6 +2360,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
     size_t *cb_copy_base = cb_count ? (size_t *)malloc(cb_count * sizeof(*cb_copy_base)) : NULL;
     H5FlatCopy *flat_copies = total_copies ? (H5FlatCopy *)calloc(total_copies, sizeof(*flat_copies)) : NULL;
     H5FlatTouch *flat_reads = total_reads ? (H5FlatTouch *)calloc(total_reads, sizeof(*flat_reads)) : NULL;
+    H5FlatRange *upload_ranges = total_reads ? (H5FlatRange *)malloc(total_reads * sizeof(*upload_ranges)) : NULL;
     H5FlatTouch *flat_writes = total_writes ? (H5FlatTouch *)calloc(total_writes, sizeof(*flat_writes)) : NULL;
     H5FlatRange *gen_ranges = total_writes ? (H5FlatRange *)malloc(total_writes * sizeof(*gen_ranges)) : NULL;
     H5AppendedRb *appended_rbs = total_writes ? (H5AppendedRb *)malloc(total_writes * sizeof(*appended_rbs)) : NULL;
@@ -2367,7 +2370,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
 
     if ((cb_count && (!cbs || !cb_copy_base)) ||
         (total_copies && !flat_copies) ||
-        (total_reads && !flat_reads) ||
+        (total_reads && (!flat_reads || !upload_ranges)) ||
         (total_writes && (!flat_writes || !gen_ranges || !appended_rbs || !fallback_rbs))) {
         rc = VK_ERROR_OUT_OF_HOST_MEMORY;
         goto cleanup;
@@ -2381,7 +2384,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
             cbs[cbi] = cb;
             cb_copy_base[cbi] = fci;
             for (size_t i = 0; i < cb->copies_len; i++) {
-                flat_copies[fci + i] = (H5FlatCopy){ cbi, i, gword + cb->copies[i].word_pos, cb->copies[i], H5_COPY_NORMAL, 0u };
+                flat_copies[fci + i] = (H5FlatCopy){ cbi, i, gword + cb->copies[i].word_pos, cb->copies[i], H5_COPY_NORMAL, 0u, 0u };
             }
             for (size_t i = 0; i < cb->reads_len; i++) {
                 H5MemRangeRef ref = cb->reads[i];
@@ -2399,9 +2402,61 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
         }
     }
 
+    /* 0. Prefix direct upload: promote aligned prefix CopyBuffer(mapped HOST_VISIBLE -> DEVICE_LOCAL)
+          to H5VK_CMD_DIRECT_UPLOAD so the Worker calls queue.writeBuffer directly without a GPU copy or submit. */
+    pthread_mutex_lock(&dev->mu);
+    uint64_t snap_completed_seq = dev->completed_seq;
+    pthread_mutex_unlock(&dev->mu);
+
+    int in_prefix = 1;
+    for (size_t i = 0; i < cb_count && in_prefix; i++) {
+        H5CommandBuffer *cb = cbs[i];
+        size_t base_c = cb_copy_base[i];
+        size_t ci = 0;
+        for (size_t pos = 0; pos < cb->len && in_prefix; ) {
+            uint32_t op = cb->words[pos];
+            uint32_t wc = cb->words[pos + 1];
+            if (op == H5VK_CMD_BIND_PIPELINE || op == H5VK_CMD_BIND_DESCRIPTOR_SET ||
+                op == H5VK_CMD_PUSH_CONSTANTS || op == H5VK_CMD_PIPELINE_BARRIER) {
+                pos += wc;
+                continue;
+            }
+            if (op == H5VK_CMD_COPY_BUFFER && ci < cb->copies_len && pos == cb->copies[ci].word_pos) {
+                H5FlatCopy *fc = &flat_copies[base_c + ci];
+                H5CopyRec *r = &fc->rec;
+                ci++;
+                if (r->src && r->src->mem_type == 1 && r->src->mapped && !r->src->freed && r->src->shadow &&
+                    !r->src->has_gpu_dirty && r->src->inflight_fused_seq <= snap_completed_seq &&
+                    r->dst && r->dst->mem_type == 0 && !r->dst->freed &&
+                    (r->dst_off & 3ull) == 0 && (r->size & 3ull) == 0 &&
+                    r->size > 0 && r->size <= 0xffffffffull &&
+                    r->src_off + r->size <= r->src->aligned_size) {
+                    uint32_t sptr = h5vk_guest_ptr(r->src->shadow + r->src_off);
+                    if (sptr) {
+                        fc->mode = H5_COPY_DIRECT_UPLOAD;
+                        fc->src_ptr = sptr;
+                        for (size_t rd = 0; rd < total_reads; rd++) {
+                            if (flat_reads[rd].flat_copy_idx == (int)(base_c + ci - 1)) {
+                                flat_reads[rd].handled = 1;
+                                break;
+                            }
+                        }
+                        pos += wc;
+                        continue;
+                    }
+                }
+                in_prefix = 0;
+                break;
+            }
+            in_prefix = 0;
+            break;
+        }
+    }
+
     /* 1. Direct tail readback elision: replace CopyBuffer(src -> mapped HOST_VISIBLE dst) with H5VK_CMD_READBACK. */
     uint64_t fused_budget = (uint64_t)H5VK_MAX_FUSED_READBACK_BYTES;
     for (size_t k = 0; k < total_copies; k++) {
+        if (flat_copies[k].mode != H5_COPY_NORMAL) continue;
         H5CopyRec *r = &flat_copies[k].rec;
         if (!r->dst || r->dst->mem_type != 1 || !r->dst->mapped || r->dst->freed || !r->dst->shadow) continue;
         if (!r->src || r->src == r->dst || r->src->freed) continue;
@@ -2429,7 +2484,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
         }
         if (conflict) continue;
         for (size_t rd = 0; rd < total_reads; rd++) {
-            if (flat_reads[rd].mem == r->dst && flat_reads[rd].global_pos > flat_copies[k].global_pos) {
+            if (!flat_reads[rd].handled && flat_reads[rd].mem == r->dst && flat_reads[rd].global_pos > flat_copies[k].global_pos) {
                 conflict = 1;
                 break;
             }
@@ -2469,7 +2524,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
         }
     }
 
-    /* 2. Sync any stale GPU shadow copies and upload mapped HOST_VISIBLE reads before executing GPU commands. */
+    /* 2. Sync any stale GPU shadow copies and upload coalesced remaining mapped HOST_VISIBLE reads. */
     for (size_t w = 0; w < total_writes; w++) {
         if (flat_writes[w].handled) continue;
         if (flat_writes[w].mem->gpu_buf_stale) {
@@ -2477,6 +2532,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
             if (rc != VK_SUCCESS) goto cleanup;
         }
     }
+    size_t upload_len = 0;
     for (size_t rd = 0; rd < total_reads; rd++) {
         H5FlatTouch *t = &flat_reads[rd];
         if (t->handled) continue;
@@ -2485,9 +2541,15 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
             if (rc != VK_SUCCESS) goto cleanup;
         }
         if (t->mem->mapped && !overlaps_gpu_dirty(t->mem, t->offset, t->size)) {
-            rc = upload_mem_range(dev, t->mem, t->offset, t->size);
-            if (rc != VK_SUCCESS) goto cleanup;
+            uint64_t hi = t->offset + t->size;
+            if (hi > t->mem->aligned_size) hi = t->mem->aligned_size;
+            if (hi > t->offset) upload_ranges[upload_len++] = (H5FlatRange){ t->mem, t->offset, hi };
         }
+    }
+    upload_len = merge_flat_ranges(upload_ranges, upload_len);
+    for (size_t i = 0; i < upload_len; i++) {
+        rc = upload_mem_range(dev, upload_ranges[i].mem, upload_ranges[i].lo, upload_ranges[i].hi - upload_ranges[i].lo);
+        if (rc != VK_SUCCESS) goto cleanup;
     }
 
     /* 3. Coalesce remaining mapped HOST_VISIBLE writes into trailing fused H5VK_CMD_READBACK commands (within budget). */
@@ -2538,6 +2600,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
             if (ci < cb->copies_len && pos == cb->copies[ci].word_pos) {
                 H5FlatCopy *fc = &flat_copies[base_c + ci];
                 ci++;
+                if (fc->mode == H5_COPY_DIRECT_UPLOAD) {
+                    combined[out_len++] = H5VK_CMD_DIRECT_UPLOAD;
+                    combined[out_len++] = 8u;
+                    combined[out_len++] = fc->rec.dst->id;
+                    combined[out_len++] = lo32(fc->rec.dst_off);
+                    combined[out_len++] = hi32(fc->rec.dst_off);
+                    combined[out_len++] = fc->src_ptr;
+                    combined[out_len++] = (uint32_t)fc->rec.size;
+                    combined[out_len++] = 0u;
+                    pos += wc;
+                    continue;
+                }
                 if (fc->mode == H5_COPY_DIRECT_RB) {
                     combined[out_len++] = H5VK_CMD_READBACK;
                     combined[out_len++] = 9u;
@@ -2597,18 +2671,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
     rc = (VkResult)(int32_t)res[0];
     if (rc != VK_SUCCESS) goto cleanup;
 
-    /* Record fused & fallback readback tracking only after submit succeeded. */
+    /* Record fused & fallback readback tracking and lazy-stale direct-upload sources after submit succeeded. */
     pthread_mutex_lock(&dev->mu);
-    for (size_t k = 0; k < total_copies; k++) {
-        if (flat_copies[k].mode == H5_COPY_DIRECT_RB) {
-            H5CopyRec *r = &flat_copies[k].rec;
-            if (seq > r->dst->inflight_fused_seq) r->dst->inflight_fused_seq = seq;
-            mark_gpu_buf_stale(r->dst, r->dst_off, r->size);
-        }
-    }
-    for (size_t i = 0; i < appended_len; i++) {
-        if (seq > appended_rbs[i].mem->inflight_fused_seq) appended_rbs[i].mem->inflight_fused_seq = seq;
-    }
     for (size_t i = 0; i < fallback_len; i++) {
         H5FlatRange fr = fallback_rbs[i];
         mark_gpu_dirty(fr.mem, fr.lo, fr.hi - fr.lo);
@@ -2623,6 +2687,30 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
         if (dev->readbacks_len < dev->readbacks_cap) {
             dev->readbacks[dev->readbacks_len++] = (H5PendingReadback){ fr.mem, fr.lo, fr.hi - fr.lo, seq };
         }
+    }
+    for (size_t k = 0; k < total_copies; k++) {
+        if (flat_copies[k].mode == H5_COPY_DIRECT_UPLOAD) {
+            H5CopyRec *r = &flat_copies[k].rec;
+            int covered = 0;
+            for (size_t u = 0; u < upload_len; u++) {
+                if (upload_ranges[u].mem == r->src &&
+                    upload_ranges[u].lo <= r->src_off &&
+                    upload_ranges[u].hi >= r->src_off + r->size) {
+                    covered = 1;
+                    break;
+                }
+            }
+            if (!covered && !r->src->has_gpu_dirty) {
+                mark_gpu_buf_stale(r->src, r->src_off, r->size);
+            }
+        } else if (flat_copies[k].mode == H5_COPY_DIRECT_RB) {
+            H5CopyRec *r = &flat_copies[k].rec;
+            if (seq > r->dst->inflight_fused_seq) r->dst->inflight_fused_seq = seq;
+            mark_gpu_buf_stale(r->dst, r->dst_off, r->size);
+        }
+    }
+    for (size_t i = 0; i < appended_len; i++) {
+        if (seq > appended_rbs[i].mem->inflight_fused_seq) appended_rbs[i].mem->inflight_fused_seq = seq;
     }
     pthread_mutex_unlock(&dev->mu);
 
@@ -2668,6 +2756,7 @@ cleanup:
     free(appended_rbs);
     free(gen_ranges);
     free(flat_writes);
+    free(upload_ranges);
     free(flat_reads);
     free(flat_copies);
     free(cb_copy_base);

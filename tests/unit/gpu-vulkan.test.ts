@@ -721,6 +721,82 @@ describe('gpu-vulkan: VulkanSession protocol, bounds guards & resource cleanup',
     assert.deepEqual(h.getVk()!.stats(), { devices: 0, buffers: 0, ephemeral: 0, pendingRings: 0 });
     assert.ok(mock.createdBuffers.every((b) => b.destroyed));
   });
+
+  it('executes prefix VK_CMD.DIRECT_UPLOAD via writeBuffer with 0 submits and enforces ordering & alignment guards', async () => {
+    const mock = makeMockGpu();
+    const h = makeHarness(mock.gpu);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.CREATE_DEVICE, [1, 0, 0x30000, VK_ADAPTER_INFO_BYTES]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 10, 512, 0, 0]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 11, 512, 0, 0]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 12, 512, 0, 1]))[0], VK_RESULT.SUCCESS);
+
+    // Prepare guest staging payloads A (32 B) and B (32 B)
+    for (let i = 0; i < 32; i++) {
+      h.u8[0x31000 + i] = i + 1;
+      h.u8[0x31020 + i] = 0xa0 + i;
+    }
+
+    // 1. Pure prefix DIRECT_UPLOAD submit: 0 createCommandEncoder, 0 queue.submit, 2 direct writeBuffer calls
+    const encBefore = mock.counts.createCommandEncoder;
+    const subBefore = mock.counts.submits;
+    const wbBefore = mock.writeBufferCalls.length;
+    const upStream = new Uint32Array([
+      VK_CMD.DIRECT_UPLOAD, 8, 10, 0, 0, 0x31000, 32, 0,
+      VK_CMD.DIRECT_UPLOAD, 8, 11, 16, 0, 0x31020, 32, 0,
+    ]);
+    h.u8.set(new Uint8Array(upStream.buffer), 0x35000);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 60, 0x35000, upStream.byteLength]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.WAIT_FENCES, [1, 1, 0xffffffff, 0xffffffff, 1, 60]))[0], VK_RESULT.SUCCESS);
+    assert.equal(mock.counts.createCommandEncoder - encBefore, 0, 'pure DIRECT_UPLOAD must not create a GPUCommandEncoder');
+    assert.equal(mock.counts.submits - subBefore, 0, 'pure DIRECT_UPLOAD must not call queue.submit()');
+    assert.equal(mock.writeBufferCalls.length - wbBefore, 2, 'must issue 2 direct queue.writeBuffer calls');
+
+    // Read back mem 10[0..32) and mem 11[16..48) to confirm exact data landed on DEVICE_LOCAL buffers
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.BUFFER_READBACK, [1, 10, 0, 0, 0x32000, 32]))[0], VK_RESULT.SUCCESS);
+    assert.deepEqual(Array.from(h.u8.subarray(0x32000, 0x32020)), Array.from(h.u8.subarray(0x31000, 0x31020)));
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.BUFFER_READBACK, [1, 11, 16, 0, 0x32100, 32]))[0], VK_RESULT.SUCCESS);
+    assert.deepEqual(Array.from(h.u8.subarray(0x32100, 0x32120)), Array.from(h.u8.subarray(0x31020, 0x31040)));
+
+    // 2. Mixed submit: prefix DIRECT_UPLOAD followed by COPY_BUFFER + READBACK runs writeBuffer before submit
+    h.u8.fill(0x7e, 0x31100, 0x31110);
+    const mixed = new Uint32Array([
+      VK_CMD.DIRECT_UPLOAD, 8, 10, 64, 0, 0x31100, 16, 0,
+      VK_CMD.COPY_BUFFER, 10, 10, 11, 64, 0, 64, 0, 16, 0,
+      VK_CMD.READBACK, 9, 11, 12, 64, 0, 0x32200, 16, 0,
+    ]);
+    h.u8.set(new Uint8Array(mixed.buffer), 0x35000);
+    const mixSub = mock.counts.submits;
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 61, 0x35000, mixed.byteLength]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.WAIT_FENCES, [1, 1, 0xffffffff, 0xffffffff, 1, 61]))[0], VK_RESULT.SUCCESS);
+    assert.equal(mock.counts.submits - mixSub, 1);
+    assert.deepEqual(Array.from(h.u8.subarray(0x32200, 0x32210)), new Array(16).fill(0x7e));
+
+    // 3. Ordering guard: DIRECT_UPLOAD after an encoder GPU action (COPY_BUFFER) must be rejected
+    const outOfOrder = new Uint32Array([
+      VK_CMD.COPY_BUFFER, 10, 10, 11, 0, 0, 0, 0, 16, 0,
+      VK_CMD.DIRECT_UPLOAD, 8, 10, 0, 0, 0x31000, 16, 0,
+    ]);
+    h.u8.set(new Uint8Array(outOfOrder.buffer), 0x35000);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 62, 0x35000, outOfOrder.byteLength]))[0], VK_RESULT.ERROR_INITIALIZATION_FAILED);
+
+    // 4. Alignment & pointer guards on DIRECT_UPLOAD
+    const badAlignOff = new Uint32Array([VK_CMD.DIRECT_UPLOAD, 8, 10, 2, 0, 0x31000, 16, 0]);
+    h.u8.set(new Uint8Array(badAlignOff.buffer), 0x35000);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 63, 0x35000, badAlignOff.byteLength]))[0], VK_RESULT.ERROR_INITIALIZATION_FAILED);
+
+    const badAlignLen = new Uint32Array([VK_CMD.DIRECT_UPLOAD, 8, 10, 0, 0, 0x31000, 6, 0]);
+    h.u8.set(new Uint8Array(badAlignLen.buffer), 0x35000);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 64, 0x35000, badAlignLen.byteLength]))[0], VK_RESULT.ERROR_INITIALIZATION_FAILED);
+
+    const badPtr = new Uint32Array([VK_CMD.DIRECT_UPLOAD, 8, 10, 0, 0, 0x100, 16, 0]);
+    h.u8.set(new Uint8Array(badPtr.buffer), 0x35000);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 65, 0x35000, badPtr.byteLength]))[0], VK_RESULT.ERROR_OUT_OF_HOST_MEMORY);
+    assert.equal(Atomics.load(h.i32, (h.writer0.base >>> 2) + STATE), STATE_OK);
+
+    h.session.close();
+    assert.ok(mock.createdBuffers.every((b) => b.destroyed));
+  });
 });
 
 describe('gpu-vulkan: AArch64 GPU_IOC_RING (0x4802) ioctl LOW address guard', () => {

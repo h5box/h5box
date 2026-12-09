@@ -17,6 +17,7 @@ import {
   VK_OP,
   VK_RESULT,
   VK_TRANSFER_CHUNK_BYTES,
+  VK_UPLOAD_CHUNK_BYTES,
   VULKAN_PROTO_VERSION,
 } from './vulkan-ops.ts';
 
@@ -735,11 +736,11 @@ export class VulkanSession {
           r.answer([VK_RESULT.ERROR_OUT_OF_HOST_MEMORY]);
           return false;
         }
-        // Fast path: 4-byte aligned offset and length -> direct zero-copy writeBuffer in <= 16 MiB chunks.
+        // Fast path: 4-byte aligned offset and length -> direct zero-copy writeBuffer in <= 64 MiB chunks.
         if (dstOff % 4 === 0 && byteLen % 4 === 0) {
           try {
             for (let done = 0; done < byteLen; ) {
-              const chunk = Math.min(byteLen - done, VK_TRANSFER_CHUNK_BYTES);
+              const chunk = Math.min(byteLen - done, VK_UPLOAD_CHUNK_BYTES);
               dev.device.queue.writeBuffer(mem.buf, dstOff + done, src as unknown as BufferSource, done, chunk);
               done += chunk;
             }
@@ -1435,6 +1436,7 @@ export class VulkanSession {
     let curPipeForScan: VkPipelineState | null = null;
     let pcDirty = true;
     let lastPcSlot = -1;
+    let seenGpuAction = false;
 
     for (let pos = 0; pos < totalWords; ) {
       if (pos + 2 > totalWords) return VK_RESULT.ERROR_INITIALIZATION_FAILED;
@@ -1458,6 +1460,7 @@ export class VulkanSession {
         }
         case VK_CMD.DISPATCH:
         case VK_CMD.DISPATCH_INDIRECT:
+          seenGpuAction = true;
           if (curPipeForScan && curPipeForScan.meta.pcGroup !== null) {
             if (pcDirty || lastPcSlot < 0) {
               const snap = new Uint8Array(PC_SLOT_STRIDE);
@@ -1469,7 +1472,12 @@ export class VulkanSession {
             dispatchPcSlot.set(pos, lastPcSlot);
           }
           break;
+        case VK_CMD.COPY_BUFFER:
+        case VK_CMD.FILL_BUFFER:
+          seenGpuAction = true;
+          break;
         case VK_CMD.UPDATE_BUFFER: {
+          seenGpuAction = true;
           if (wc < 6) return VK_RESULT.ERROR_INITIALIZATION_FAILED;
           const sz = word(pos + 5);
           const dataWords = Math.ceil(sz / 4);
@@ -1482,6 +1490,7 @@ export class VulkanSession {
           break;
         }
         case VK_CMD.READBACK: {
+          seenGpuAction = true;
           if (wc < 9) return VK_RESULT.ERROR_INITIALIZATION_FAILED;
           const srcMem = dev.memories.get(word(pos + 2));
           const dstMem = dev.memories.get(word(pos + 3));
@@ -1492,6 +1501,20 @@ export class VulkanSession {
             return VK_RESULT.ERROR_INITIALIZATION_FAILED;
           }
           if (byteLen > 0 && !this.guestBytes(dstPtr, byteLen)) {
+            return VK_RESULT.ERROR_OUT_OF_HOST_MEMORY;
+          }
+          break;
+        }
+        case VK_CMD.DIRECT_UPLOAD: {
+          if (seenGpuAction || wc < 8) return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+          const dstMem = dev.memories.get(word(pos + 2));
+          const dstOff = u64(word(pos + 3), word(pos + 4));
+          const srcPtr = word(pos + 5);
+          const byteLen = word(pos + 6);
+          if (!dstMem || (dstOff % 4) !== 0 || (byteLen & 3) !== 0 || dstOff + byteLen > dstMem.alignedSize) {
+            return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+          }
+          if (byteLen > 0 && !this.guestBytes(srcPtr, byteLen)) {
             return VK_RESULT.ERROR_OUT_OF_HOST_MEMORY;
           }
           break;
@@ -1552,7 +1575,11 @@ export class VulkanSession {
         dev.device.queue.writeBuffer(updateBuf, 0, flat);
       }
 
-      const encoder = dev.device.createCommandEncoder();
+      let encoder: GPUCommandEncoder | null = null;
+      const ensureEncoder = (): GPUCommandEncoder => {
+        if (!encoder) encoder = dev.device.createCommandEncoder();
+        return encoder;
+      };
       let pass: GPUComputePassEncoder | null = null;
       const endPass = (): void => {
         if (pass) {
@@ -1561,7 +1588,7 @@ export class VulkanSession {
         }
       };
       const ensurePass = (): GPUComputePassEncoder => {
-        if (!pass) pass = encoder.beginComputePass();
+        if (!pass) pass = ensureEncoder().beginComputePass();
         return pass;
       };
 
@@ -1622,7 +1649,7 @@ export class VulkanSession {
                 endPass();
                 const usage = (bm.kind === 'uniform' ? BUFFER_UNIFORM : BUFFER_STORAGE) | BUFFER_COPY_DST;
                 const scratch = allocTemp(copySz, usage);
-                encoder.copyBufferToBuffer(m.buf, e.offset, scratch, 0, copySz);
+                ensureEncoder().copyBufferToBuffer(m.buf, e.offset, scratch, 0, copySz);
                 sc = { buf: scratch, size: copySz };
                 scratchBySlice.set(sliceKey, sc);
               }
@@ -1635,7 +1662,7 @@ export class VulkanSession {
         if (indirectBuf && storageBuffers.has(indirectBuf.buf)) {
           endPass();
           const scratch = allocTemp(12, BUFFER_INDIRECT | BUFFER_COPY_DST);
-          encoder.copyBufferToBuffer(indirectBuf.buf, indirectBuf.offset, scratch, 0, 12);
+          ensureEncoder().copyBufferToBuffer(indirectBuf.buf, indirectBuf.offset, scratch, 0, 12);
           effIndirect = { buf: scratch, offset: 0 };
         }
 
@@ -1811,7 +1838,7 @@ export class VulkanSession {
             if (fusedReadbacks.length > 0) hasCmdAfterReadback = true;
             if (srcOff % 4 === 0 && dstOff % 4 === 0 && size % 4 === 0) {
               endPass();
-              encoder.copyBufferToBuffer(srcMem.buf, srcOff, dstMem.buf, dstOff, size);
+              ensureEncoder().copyBufferToBuffer(srcMem.buf, srcOff, dstMem.buf, dstOff, size);
             } else {
               // Unaligned byte copy via built-in compute shader; slice storage bindings to stay within maxStorageBufferBindingSize.
               const pipe = this.getByteCopyPipeline(dev);
@@ -1864,7 +1891,7 @@ export class VulkanSession {
             if (fusedReadbacks.length > 0) hasCmdAfterReadback = true;
             if (fillVal === 0) {
               endPass();
-              encoder.clearBuffer(dstMem.buf, dstOff, size);
+              ensureEncoder().clearBuffer(dstMem.buf, dstOff, size);
             } else {
               const pipe = this.getFillPipeline(dev);
               const align = Math.max(4, dev.limits.minStorageBufferOffsetAlignment || 256);
@@ -1907,7 +1934,34 @@ export class VulkanSession {
             if (info.size > 0) {
               if (fusedReadbacks.length > 0) hasCmdAfterReadback = true;
               endPass();
-              encoder.copyBufferToBuffer(updateBuf, info.offset, dstMem.buf, dstOff, info.size);
+              ensureEncoder().copyBufferToBuffer(updateBuf, info.offset, dstMem.buf, dstOff, info.size);
+            }
+            break;
+          }
+          case VK_CMD.DIRECT_UPLOAD: {
+            if (encoder !== null || wc < 8) {
+              cleanupFailed();
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
+            const dstMem = dev.memories.get(word(pos + 2));
+            const dstOff = u64(word(pos + 3), word(pos + 4));
+            const srcPtr = word(pos + 5);
+            const byteLen = word(pos + 6);
+            if (!dstMem || (dstOff % 4) !== 0 || (byteLen & 3) !== 0 || dstOff + byteLen > dstMem.alignedSize) {
+              cleanupFailed();
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
+            if (byteLen > 0) {
+              const src = this.guestBytes(srcPtr, byteLen);
+              if (!src) {
+                cleanupFailed();
+                return VK_RESULT.ERROR_OUT_OF_HOST_MEMORY;
+              }
+              for (let done = 0; done < byteLen; ) {
+                const chunk = Math.min(byteLen - done, VK_UPLOAD_CHUNK_BYTES);
+                dev.device.queue.writeBuffer(dstMem.buf, dstOff + done, src as unknown as BufferSource, done, chunk);
+                done += chunk;
+              }
             }
             break;
           }
@@ -1937,7 +1991,7 @@ export class VulkanSession {
             const headPad = srcOff - alignedOff;
             const alignedLen = Math.ceil((headPad + byteLen) / 4) * 4;
             const entry = this.acquireReadbackBuf(dev, alignedLen);
-            encoder.copyBufferToBuffer(srcMem.buf, alignedOff, entry.buf, 0, alignedLen);
+            ensureEncoder().copyBufferToBuffer(srcMem.buf, alignedOff, entry.buf, 0, alignedLen);
             const guard: InflightReadback = { dstMemId, aborted: false };
             dev.inflightReadbacks.add(guard);
             fusedReadbacks.push({ entry, guard, dstMemId, dstMem, dstGuestPtr, byteLen, headPad, alignedLen });
@@ -1955,7 +2009,7 @@ export class VulkanSession {
       }
 
       endPass();
-      dev.device.queue.submit([encoder.finish()]);
+      if (encoder !== null) dev.device.queue.submit([(encoder as GPUCommandEncoder).finish()]);
 
       const submitRingBase = submitRing.base;
       let doneP: Promise<void>;
