@@ -369,10 +369,23 @@ export function createWebWindows(h: WebHost): WebWindows {
     queueMicrotask(() => back(undefined, true));
     setTimeout(() => back());
   };
+  let progFocus = 0;
+  let progFocusTimer: ReturnType<typeof setTimeout> | undefined;
+  let blurTimer: ReturnType<typeof setTimeout> | undefined;
   const onFocusOut = (): void => reclaim();
+  const onBlur = (): void => {
+    reclaim();
+    if (progFocus || !doc.hasFocus()) return;
+    clearTimeout(blurTimer);
+    blurTimer = setTimeout(() => {
+      if (progFocus || !doc.hasFocus() || h.away()) return;
+      const a = h.shadow.activeElement;
+      if (a && [...shown.values()].some((s) => s.frame === a && s.focused)) h.send({ type: 'input', events: [] });
+    });
+  };
   const view = doc.defaultView;
   h.screen.addEventListener('focusout', onFocusOut);
-  view?.addEventListener('blur', onFocusOut);
+  view?.addEventListener('blur', onBlur);
 
   /**
    * The keyboard where the display has it, while the screen has it: into a web window's iframe, or back to the screen.
@@ -386,11 +399,17 @@ export function createWebWindows(h: WebHost): WebWindows {
     const active = h.shadow.activeElement;
     const inWeb = [...shown.values()].some((s) => s.el.contains(active));
     const target = focused?.web && shown.get(focused.id);
-    if (target && !target.frame && target.hostTab && !target.el.contains(active)) {
-      target.el.querySelector<HTMLElement>('[data-h5-default], button')?.focus({ preventScroll: true });
-    } else if (target?.frame && (h.focused() || (inWeb && !target.el.contains(active)))) {
-      syncOne(target);
-      target.frame.focus({ preventScroll: true });
+    const el =
+      target && !target.frame && target.hostTab && !target.el.contains(active)
+        ? target.el.querySelector<HTMLElement>('[data-h5-default], button')
+        : target?.frame && (h.focused() || (inWeb && !target.el.contains(active)))
+          ? (syncOne(target), target.frame)
+          : null;
+    if (el) {
+      progFocus++;
+      clearTimeout(progFocusTimer);
+      progFocusTimer = setTimeout(() => (progFocus = 0));
+      el.focus({ preventScroll: true });
     }
     // (No window has it, the one that had it minimized: out of its iframe too, which Firefox leaves the keyboard in hidden.)
     else if (!target && inWeb) h.focusScreen();
@@ -592,9 +611,12 @@ export function createWebWindows(h: WebHost): WebWindows {
       }
     },
     remove() {
+      clearTimeout(progFocusTimer);
+      clearTimeout(blurTimer);
+      progFocus = 0;
       h.shadow.removeEventListener('pointerdown', onPress as EventListener, true);
       h.screen.removeEventListener('focusout', onFocusOut);
-      view?.removeEventListener('blur', onFocusOut);
+      view?.removeEventListener('blur', onBlur);
       for (const s of shown.values()) {
         dispose(s);
         if (s.hostTab && s.host) s.host.detachAppWindow(s.hostTab);

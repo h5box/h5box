@@ -41,7 +41,7 @@ export interface ScreenOptions {
    * whole ms up to 60000; the notice shown meanwhile over the screen with the agent's pointer: its text (by default
    * Chinese or English, as the browser's language), or false: none (onOperator() to show one's own).
    */
-  agent?: { quietMs?: number; idleMs?: number; notice?: string | false };
+  agent?: { quietMs?: number; idleMs?: number; notice?: string | false; handoff?: 'quiet' | 'pause'; controls?: boolean | 'pause-only'; highlight?: boolean };
 }
 
 /**
@@ -609,8 +609,8 @@ class PageScreen implements Screen {
       else if (ev.data.type === 'operator') this.operator(ev.data.operator);
     };
     this.output = this.measure();
-    const { quietMs, idleMs } = this.agent ?? {};
-    const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: this.metrics, clipboard: this.clipboard, ...(this.desktop && { desktop: true, lang: this.desktop.lang() }), agent: { quietMs, idleMs } };
+    const { quietMs, idleMs, handoff, controls } = this.agent ?? {};
+    const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: this.metrics, clipboard: this.clipboard, ...(this.desktop && { desktop: true, lang: this.desktop.lang() }), agent: { quietMs, idleMs, handoff, allowResume: controls === true } };
     this.info = (await this.call('attach', init)) as DisplayInfo;
     this.listen();
     await this.desktop?.attached();

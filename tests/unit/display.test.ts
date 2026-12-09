@@ -4746,6 +4746,99 @@ describe("display: an agent's new windows while the user operates (docs/display.
     }
   });
 
+  it("handoff 'pause', allowResume kernel check, paused launch/writeClipboard/new-window aside, and tellOperator diff", async () => {
+    const host = new AppsHost();
+    const group = {};
+    host.procs.set(7, { group: {}, terminal: false });
+    host.procs.set(50, { group, terminal: false });
+    host.procs.set(51, { group, terminal: false });
+    const display = new Display(host, { width: 400, height: 300 });
+    display.start();
+    const seen: ReturnType<Display['operator']>[] = [];
+    display.watchOperator((op) => seen.push(op));
+
+    const attachWith = (agentInit: { quietMs?: number; idleMs?: number; handoff?: 'quiet' | 'pause'; allowResume?: boolean }) => {
+      const page = new MessageChannel();
+      const painter = new MessageChannel();
+      page.port1.onmessage = () => {};
+      painter.port1.onmessage = () => {};
+      display.attach({ page: page.port2, painter: painter.port2, width: 400, height: 300, scale: 1, visible: true, shell: null, clipboard: false, agent: agentInit });
+      return {
+        send: (m: FromPage) => page.port1.postMessage(m),
+        close: () => {
+          page.port1.close();
+          painter.port1.close();
+          display.detach();
+        },
+      };
+    };
+
+    // Start with handoff: 'pause' and allowResume: false (pause-only / default).
+    const p1 = attachWith({ quietMs: 40, idleMs: 5000, handoff: 'pause', allowResume: false });
+    try {
+      const cUser = await connect(host, 7);
+      const idsUser = await cUser.setup();
+      await cUser.window(host, idsUser, 40, 40, solid(40, 40, RED));
+      display.started(50, agent);
+      const cAgent = await connect(host, 51);
+      const idsAgent = await cAgent.setup();
+
+      // setAgentActivity updates operator diff and truncates fields to 80/24/24.
+      seen.length = 0;
+      display.setAgentActivity({ label: 'L'.repeat(120), badge: 'B'.repeat(40), keys: 'K'.repeat(40), window: 1 });
+      assert.equal(seen.length, 1);
+      assert.deepEqual(seen[0].activity, { label: 'L'.repeat(80), badge: 'B'.repeat(24), keys: 'K'.repeat(24), window: 1 });
+
+      // User input triggers sticky pause.
+      p1.send({ type: 'input', events: [{ type: 'key', key: 'KeyA', pressed: true }, { type: 'key', key: 'KeyA', pressed: false }] });
+      await until(() => display.operator().paused === true, 'paused by user input');
+      assert.equal(display.operator().pausedBy, 'user');
+      assert.ok(seen.some((o) => o.paused === true && o.pausedBy === 'user'));
+
+      // Wait past quietMs (who === null, paused === true).
+      await new Promise((r) => setTimeout(r, 70));
+      assert.deepEqual([display.operator().who, display.operator().paused], [null, true]);
+
+      // Agent's new mapped window goes aside (under user's window, does not steal focus).
+      await cAgent.window(host, idsAgent, 30, 30, solid(30, 30, BLUE));
+      assert.deepEqual(display.windowList().map((w) => [w.id, w.focused]), [[2, false], [1, true]]);
+
+      // Agent launch() and writeClipboard({ source: 'agent' }) refused with ECANCELED; embedder writeClipboard() succeeds.
+      const spawnedBefore = host.spawned.length;
+      await assert.rejects(display.launch('app.desktop', agent), { errno: 125 });
+      assert.equal(host.spawned.length, spawnedBefore, 'paused launch must not spawn');
+      assert.throws(() => display.writeClipboard('nope', agent), { errno: 125 });
+      display.writeClipboard('embedder-ok');
+      assert.equal(await display.readClipboard(), 'embedder-ok');
+
+      // Kernel-side allowResume check: FromPage resume is ignored when allowResume === false.
+      p1.send({ type: 'agent', action: 'resume' });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(display.operator().paused, true, 'resume refused when allowResume is false');
+
+      // Embedder resumeAgent() immediately unblocks with 0 ms delay.
+      display.resumeAgent();
+      assert.equal(display.operator().paused, undefined);
+      display.writeClipboard('agent-ok', agent);
+      assert.equal(await display.readClipboard(), 'agent-ok');
+    } finally {
+      p1.close();
+    }
+
+    // Re-attach with allowResume: true: FromPage pause and resume both work.
+    const p2 = attachWith({ quietMs: 2000, idleMs: 5000, handoff: 'pause', allowResume: true });
+    try {
+      p2.send({ type: 'agent', action: 'pause' });
+      await until(() => display.operator().paused === true, 'FromPage pause');
+      assert.equal(display.operator().pausedBy, 'user');
+      p2.send({ type: 'agent', action: 'resume' });
+      await until(() => display.operator().paused !== true, 'FromPage resume allowed when allowResume is true');
+      display.writeClipboard('resumed-ok', agent);
+      assert.equal(await display.readClipboard(), 'resumed-ok');
+    } finally {
+      p2.close();
+    }
+  });
 });
 
 describe('display: synced input (InputOptions.sync)', () => {

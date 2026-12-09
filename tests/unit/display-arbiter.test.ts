@@ -119,4 +119,174 @@ describe('display: who operates the seat (arbiter)', () => {
     assert.equal(a.refusal(), null);
     assert.deepEqual([a.quietMs, a.idleMs], [QUIET_MS, IDLE_MS]);
   });
+
+  it("handoff 'pause': sticky-pauses on user input past quietMs, and resume() clears quietMs residue immediately", () => {
+    const { a, at } = clocked();
+    a.attach({ quietMs: 2000, idleMs: 5000, handoff: 'pause' });
+    // Active agent, then user key -> sticky pause.
+    a.agent([{ type: 'pointer', x: 50, y: 50 }, { type: 'button', pressed: true }]);
+    const before = a.user([{ type: 'key', key: 'KeyA', pressed: true }, { type: 'key', key: 'KeyA', pressed: false }]);
+    assert.deepEqual(before, [{ type: 'button', button: 272, pressed: false }]);
+    assert.deepEqual(a.state(), { who: 'user', pointer: null, holding: false, wait: 2000, paused: true, pausedBy: 'user' });
+    // Even well past quietMs (5000 ms later), refusal stays ECANCELED.
+    at(6000);
+    assert.deepEqual(a.state(), { who: null, pointer: null, holding: false, wait: 0, paused: true, pausedBy: 'user' });
+    const r = a.refusal();
+    assert.equal(r?.errno, 125);
+    assert.match(r!.message, /paused by the user/);
+    // Repeated refusal stays ECANCELED until resumed.
+    assert.equal(a.refusal()?.errno, 125);
+
+    // Trigger another user input right before resume() to verify 0 ms quietMs residue.
+    a.user([]);
+    assert.equal(a.state().who, 'user');
+    a.resume();
+    assert.deepEqual(a.state(), { who: null, pointer: null, holding: false, wait: 0 });
+    assert.equal(a.refusal(), null, '0 ms delay and 0 EBUSY immediately after resume()');
+
+    // Also verify click, scroll, and empty shell event each trigger sticky pause when agent is active.
+    for (const evs of [[{ type: 'button', pressed: true }, { type: 'button', pressed: false }], [{ type: 'scroll', dy: 1 }], []] as const) {
+      at(7000);
+      a.agent([{ type: 'pointer', x: 10, y: 10 }]);
+      a.user(evs);
+      assert.equal(a.state().paused, true);
+      assert.equal(a.state().pausedBy, 'user');
+      a.resume();
+      assert.equal(a.refusal(), null);
+    }
+  });
+
+  it("handoff 'pause': < 8 px pure pointer/relative jitter does not pause, release agentHeld, or trigger EBUSY; >= 8 px pauses and leave() resets origin", () => {
+    const { a, at } = clocked();
+    a.attach({ quietMs: 2000, idleMs: 5000, handoff: 'pause' });
+
+    // 100 trials of 7 px movement: 0/100 paused, 0/100 EBUSY, agentHeld untouched.
+    let pausedCount = 0;
+    let busyCount = 0;
+    for (let i = 0; i < 100; i++) {
+      at(1000 + i * 10);
+      a.leave();
+      a.agent([{ type: 'pointer', x: 20, y: 20 }, { type: 'button', pressed: true }]);
+      const b0 = a.user([{ type: 'pointer', x: 100, y: 100 }]);
+      const b1 = a.user([{ type: 'pointer', x: 107, y: 100 }]);
+      assert.deepEqual(b0, []);
+      assert.deepEqual(b1, []);
+      if (a.state().paused) pausedCount++;
+      if (a.refusal()?.errno === 16) busyCount++;
+      assert.equal(a.refusal(), null);
+      // Cleanly release agent's button before next iteration.
+      a.agent([{ type: 'button', pressed: false }]);
+    }
+    assert.deepEqual([pausedCount, busyCount], [0, 0]);
+
+    // 8 px movement triggers sticky pause 100% and releases agentHeld.
+    at(5000);
+    a.leave();
+    a.agent([{ type: 'pointer', x: 20, y: 20 }, { type: 'key', key: 'ShiftLeft', pressed: true }]);
+    assert.deepEqual(a.user([{ type: 'pointer', x: 200, y: 200 }]), []);
+    assert.deepEqual(a.user([{ type: 'pointer', x: 207, y: 200 }]), []);
+    assert.equal(a.state().paused, undefined);
+    assert.equal(a.refusal(), null);
+    const released = a.user([{ type: 'pointer', x: 208, y: 200 }]);
+    assert.deepEqual(released, [{ type: 'key', key: 42, pressed: false }]);
+    assert.equal(a.state().paused, true);
+    assert.equal(a.state().pausedBy, 'user');
+    a.resume();
+
+    // leave() resets pointer movement origin.
+    at(6000);
+    a.leave();
+    a.agent([{ type: 'pointer', x: 10, y: 10 }]);
+    assert.deepEqual(a.user([{ type: 'pointer', x: 100, y: 100 }]), []);
+    assert.deepEqual(a.user([{ type: 'pointer', x: 105, y: 100 }]), []);
+    a.leave();
+    assert.deepEqual(a.user([{ type: 'pointer', x: 109, y: 100 }]), []);
+    assert.deepEqual(a.user([{ type: 'pointer', x: 114, y: 100 }]), []);
+    assert.equal(a.state().paused, undefined);
+    assert.equal(a.refusal(), null);
+    a.user([{ type: 'pointer', x: 117, y: 100 }]);
+    assert.equal(a.state().paused, true);
+    a.resume();
+
+    // Cumulative relative pointer movement: < 8 px ignored, >= 8 px pauses; leave() resets.
+    at(7000);
+    a.leave();
+    a.agent([{ type: 'pointer', x: 10, y: 10 }, { type: 'button', pressed: true }]);
+    assert.deepEqual(a.user([{ type: 'relative', dx: 4, dy: 0 }]), []);
+    assert.deepEqual(a.user([{ type: 'relative', dx: 3, dy: 0 }]), []);
+    assert.equal(a.state().paused, undefined);
+    assert.equal(a.refusal(), null);
+    a.leave();
+    assert.deepEqual(a.user([{ type: 'relative', dx: 5, dy: 0 }]), []);
+    assert.equal(a.state().paused, undefined);
+    const relOut = a.user([{ type: 'relative', dx: 3, dy: 0 }]);
+    assert.deepEqual(relOut, [{ type: 'button', button: 272, pressed: false }, { type: 'pointer', x: 117, y: 100 }]);
+    assert.equal(a.state().paused, true);
+  });
+
+  it('setActivity() auto-expires after idleMs with 0 ghost pause, stays alive during ctlStart(), and clears on pause()/detach()', () => {
+    const { a, at } = clocked();
+    a.attach({ quietMs: 200, idleMs: 500, handoff: 'pause' });
+
+    // setActivity refreshes lastAgent and next() reports countdown.
+    at(1000);
+    a.setActivity({ label: 'Editing document', window: 3 });
+    assert.deepEqual(a.state().activity, { label: 'Editing document', window: 3 });
+    assert.equal(a.next(), 500);
+
+    // Still alive just before idleMs.
+    at(1499);
+    assert.deepEqual(a.state().activity, { label: 'Editing document', window: 3 });
+
+    // Expired at idleMs: state().activity === undefined.
+    at(1500);
+    assert.equal(a.state().activity, undefined);
+
+    // Ghost pause regression: activity expires before state() is called, then user clicks -> 0 ghost pause!
+    at(2000);
+    a.setActivity({ label: 'Formatting table' });
+    at(2500);
+    a.user([{ type: 'button', pressed: true }, { type: 'button', pressed: false }]);
+    assert.equal(a.state().paused, undefined, 'expired activity must not trigger ghost pause');
+    assert.equal(a.state().activity, undefined);
+
+    // ctlStart() prevents expiry past idleMs; ctlEnd() restarts idleMs expiry.
+    at(3000);
+    a.setActivity({ label: 'Long save' });
+    a.ctlStart();
+    assert.equal(a.next(), null, 'no idle timeout scheduled while ctlActive > 0');
+    at(9000);
+    assert.deepEqual(a.state().activity, { label: 'Long save' });
+    assert.equal(a.state().who, 'agent');
+    assert.equal(a.ctlEnd(), false);
+    assert.equal(a.next(), 500);
+    at(9499);
+    assert.deepEqual(a.state().activity, { label: 'Long save' });
+    at(9500);
+    assert.equal(a.state().activity, undefined);
+
+    // pause() clears activity immediately; ctlEnd() reports paused === true if paused mid-ctl.
+    at(10000);
+    a.setActivity({ label: 'Writing' });
+    a.ctlStart();
+    a.pause('embedder');
+    assert.equal(a.state().paused, true);
+    assert.equal(a.state().pausedBy, 'embedder');
+    assert.equal(a.state().activity, undefined);
+    assert.equal(a.ctlEnd(), true);
+
+    // detach() clears paused, activity, handoff, ctlActive.
+    a.resume();
+    a.setActivity({ label: 'Working' });
+    a.ctlStart();
+    a.pause('user');
+    a.detach();
+    assert.equal(a.state().paused, undefined);
+    assert.equal(a.state().pausedBy, undefined);
+    assert.equal(a.state().activity, undefined);
+    assert.equal(a.handoff, 'quiet');
+    assert.equal(a.refusal(), null);
+    at(10000 + IDLE_MS);
+    assert.deepEqual(a.state(), { who: null, pointer: null, holding: false, wait: 0 });
+  });
 });

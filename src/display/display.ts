@@ -27,7 +27,7 @@
 
 import type { AppIcon, AppInfo, Apps, AppsOptions, IconOptions, LaunchOptions } from './apps.ts';
 import { BIN, COMPUTER, DESKTOP, HOME, plainPath, posixLocale } from './home.ts';
-import { Arbiter, type Operator } from './arbiter.ts';
+import { type AgentActivity, Arbiter, type Operator } from './arbiter.ts';
 import { Client, type ClientHost, type Resource } from './client.ts';
 import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipboard.ts';
 import { Drags, dropData } from './dnd.ts';
@@ -709,6 +709,8 @@ interface Screen {
   field: string;
   /** The page shows a desktop (ScreenInit.desktop): it hears of the applications and the launches. */
   desktop: boolean;
+  /** Whether the page may resume a paused agent via FromPage { type: 'agent', action: 'resume' }. */
+  allowResume: boolean;
   /** Default LANG for launch() while attached (posixLocale(ScreenInit.lang)); undefined when none was given. */
   lang?: string;
 }
@@ -745,10 +747,10 @@ function positive(name: string, v: unknown, fallback: number, max: number, integ
   return v;
 }
 
-/** The agent's quiet and idle times attach() gives (ScreenInit.agent): whole milliseconds up to a minute, else the default. */
-function agentTimes(a: ScreenInit['agent']): { quietMs?: number; idleMs?: number } {
+/** The agent's quiet/idle times, handoff mode, and page resume flag attach() gives (ScreenInit.agent); defaults for invalid values. */
+function agentTimes(a: ScreenInit['agent']): { quietMs?: number; idleMs?: number; handoff: 'quiet' | 'pause'; allowResume: boolean } {
   const ms = (v: unknown): number | undefined => (Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= 60000 ? (v as number) : undefined);
-  return { quietMs: ms(a?.quietMs), idleMs: ms(a?.idleMs) };
+  return { quietMs: ms(a?.quietMs), idleMs: ms(a?.idleMs), handoff: a?.handoff === 'pause' ? 'pause' : 'quiet', allowResume: a?.allowResume === true };
 }
 
 /** A shell's metric (ShellMetrics, units): an integer from 0 to 256, else 0. */
@@ -2180,9 +2182,10 @@ export class Display implements ClientHost {
     if (!aside) this.focusOn(w);
   }
 
-  /** The user operates the seat now: holds a key or button, or used the page within the quiet time (arbiter.ts). */
+  /** The user operates the seat now, or agent control is paused (arbiter.ts). */
   private userOperating(): boolean {
-    return this.arbiter.state().who === 'user';
+    const s = this.arbiter.state();
+    return s.who === 'user' || s.paused === true;
   }
 
   /**
@@ -2830,7 +2833,8 @@ export class Display implements ClientHost {
     const lang = init.lang === undefined ? undefined : posixLocale(init.lang);
     const { width, height, scale } = settings({ width: init.width, height: init.height, scale: init.scale });
     const shell = init.shell ? { title: metric(init.shell.title), border: metric(init.shell.border), panel: metric(init.shell.panel), left: metric(init.shell.left) } : null;
-    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', heard: 0, drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false, fullscreenWanted: false, field: 'null', desktop: init.desktop === true, ...(lang !== undefined && { lang }) };
+    const ag = agentTimes(init.agent);
+    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', heard: 0, drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false, fullscreenWanted: false, field: 'null', desktop: init.desktop === true, allowResume: ag.allowResume, ...(lang !== undefined && { lang }) };
     if (screen.desktop) {
       if (!this.host.boxFiles || !this.host.spawn) throw new DisplayError(EOPNOTSUPP, 'this display has no box to find applications in');
       this.appsWatch.page = true;
@@ -2838,7 +2842,7 @@ export class Display implements ClientHost {
       else void this.apps_().catch(() => {});
     }
     this.screen = screen;
-    this.arbiter.attach(agentTimes(init.agent));
+    this.arbiter.attach(ag);
     this.operatorTold = '';
     // A lock on a page waits for the browser's.
     this.pageLock = false;
@@ -2908,7 +2912,11 @@ export class Display implements ClientHost {
       }
       if (m.type === 'input' || m.type === 'press' || m.type === 'drag' || m.type === 'drop' || m.type === 'paste' || m.type === 'keyboard') this.fromUser(m.type === 'input' ? m.events : []);
       if (m.type === 'input') this.feed(m.events, true);
-      else if (m.type === 'leave') {
+      else if (m.type === 'agent') {
+        if (m.action === 'pause') this.pauseAgent('user');
+        else if (m.action === 'resume' && screen.allowResume) this.resumeAgent();
+      } else if (m.type === 'leave') {
+        this.arbiter.leave();
         if (this.buttonsDown.size || this.moving) return;
         this.away = true;
         this.updatePointer();
@@ -3263,6 +3271,11 @@ export class Display implements ClientHost {
   async launch(id: string, options: LaunchOptions = {}): Promise<number> {
     const source = options?.source;
     if (source !== undefined && source !== 'agent') throw new DisplayError(EINVAL, `launch: source: not 'agent': ${String(source)}`);
+    if (source === 'agent' && this.arbiter.state().paused) {
+      const refused = this.arbiter.refusal()!;
+      this.tellOperator();
+      throw new DisplayError(refused.errno, refused.message);
+    }
     const apps = await this.apps_();
     const link = await apps.webLaunch(id, options);
     if (!link) {
@@ -3878,7 +3891,7 @@ export class Display implements ClientHost {
     this.operatorTimer = null;
     if (!this.agentSeen && !this.operatorWatcher) return;
     const operator = this.arbiter.state();
-    const json = JSON.stringify([operator.who, operator.pointer, operator.holding]);
+    const json = JSON.stringify([operator.who, operator.pointer, operator.holding, operator.paused ?? false, operator.pausedBy ?? null, operator.activity ?? null]);
     if (json !== this.operatorTold) {
       this.operatorTold = json;
       this.screen?.page.postMessage({ type: 'operator', operator });
@@ -4111,9 +4124,46 @@ export class Display implements ClientHost {
     return this.clipboard.readData(type);
   }
 
-  /** `data` as the selection: text, or bytes by type (hostData()). */
-  writeClipboard(data: string | Record<string, Uint8Array | Blob | string>): void {
+  /** `data` as the selection: text, or bytes by type (hostData()); an agent's (`options`) may be refused. */
+  writeClipboard(data: string | Record<string, Uint8Array | Blob | string>, options?: InputOptions): void {
+    const agent = this.fromAgent(options);
     this.clipboard.write(hostData(data));
+    if (agent) this.agentDid([]);
+  }
+
+  /** Sticky-pauses agent control (releasing any keys or buttons the agent held and waking synced input waiters). */
+  pauseAgent(by: 'user' | 'embedder' = 'embedder'): void {
+    if (by !== 'user' && by !== 'embedder') throw new DisplayError(EINVAL, `pauseAgent: by: not 'user' or 'embedder': ${String(by)}`);
+    this.agentSeen = true;
+    const before = this.arbiter.pause(by);
+    if (before.length) this.feed(before, true);
+    for (const w of [...this.syncWaiters]) w.done();
+    this.tellOperator();
+  }
+
+  /** Resumes sticky-paused agent control immediately with no quietMs residue. */
+  resumeAgent(): void {
+    this.arbiter.resume();
+    this.tellOperator();
+  }
+
+  /** Sets or clears high-level agent activity shown on operator() (fields truncated to 80/24/24 chars). */
+  setAgentActivity(activity: AgentActivity | null): void {
+    if (activity !== null && (typeof activity !== 'object' || Array.isArray(activity))) {
+      throw new DisplayError(EINVAL, 'setAgentActivity: activity must be an object or null');
+    }
+    this.agentSeen = true;
+    this.arbiter.setActivity(
+      activity
+        ? {
+            ...(typeof activity.label === 'string' ? { label: activity.label.slice(0, 80) } : {}),
+            ...(typeof activity.window === 'number' && Number.isInteger(activity.window) && activity.window > 0 ? { window: activity.window } : {}),
+            ...(typeof activity.badge === 'string' ? { badge: activity.badge.slice(0, 24) } : {}),
+            ...(typeof activity.keys === 'string' ? { keys: activity.keys.slice(0, 24) } : {}),
+          }
+        : null,
+    );
+    this.tellOperator();
   }
 
   /**

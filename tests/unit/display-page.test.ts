@@ -1120,19 +1120,24 @@ describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
       createElement: makeEl,
     };
     const screen = Object.assign(new EventTarget(), { ownerDocument: doc });
-    const shadow = Object.assign(new EventTarget(), { host: {}, activeElement: null });
+    const shadow = Object.assign(new EventTarget(), { host: {}, activeElement: null as unknown });
     const box = makeEl('div');
+    const sent: FromPage[] = [];
+    let focusScreenCalls = 0;
     const host: WebHost = {
       screen: screen as unknown as HTMLElement,
       shadow: shadow as unknown as ShadowRoot,
       box: () => box as unknown as HTMLElement,
       call: async () => undefined,
-      send: () => {},
+      send: (m) => sent.push(m),
       leave: () => {},
       where: () => ({ x: 0, y: 0 }),
       scale: () => 1,
       focused: () => true,
-      focusScreen: () => {},
+      focusScreen: () => {
+        focusScreenCalls++;
+        shadow.activeElement = screen;
+      },
       away: () => opts.away === true,
       giveBack: () => {},
       pressing: () => false,
@@ -1165,6 +1170,10 @@ describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
       webwin,
       win,
       view,
+      doc,
+      shadow,
+      sent,
+      getFocusScreenCalls: () => focusScreenCalls,
       iframes,
       marks,
       requests,
@@ -1413,6 +1422,47 @@ describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
       }
     } finally {
       Object.defineProperty(performance, 'now', { value: origNow, configurable: true, writable: true });
+    }
+  });
+
+  it('suppresses programmatic focus blur (0/20 self-pause), reclaims unfocused iframe blur without pausing, and pauses on user click into focused iframe', async () => {
+    const s = setupWebWin();
+    try {
+      const [iframe] = s.iframes;
+      // Wire iframe.focus() to behave like a real browser: sets shadow.activeElement and dispatches window.blur.
+      (iframe as unknown as { focus(): void }).focus = () => {
+        (s.shadow as { activeElement: unknown }).activeElement = iframe;
+        s.view.dispatchEvent(new Event('blur'));
+      };
+      // 1) Programmatic focus via layout() -> keyboard(): 0/20 self-pauses.
+      for (let i = 0; i < 20; i++) {
+        (s.shadow as { activeElement: unknown }).activeElement = null;
+        s.webwin.layout([{ ...s.win, info: { ...s.win.info, focused: false } }]);
+        s.webwin.layout([{ ...s.win, info: { ...s.win.info, focused: true } }]);
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      assert.deepEqual(s.sent.filter((m) => m.type === 'input'), [], 'programmatic focus must send 0 user input events');
+
+      // 2) Background unfocused webwin steals focus (window.blur): back() reclaims focus, 0 user input events sent.
+      s.webwin.layout([{ ...s.win, info: { ...s.win.info, focused: false } }]);
+      await new Promise((r) => setTimeout(r, 5));
+      const beforeReclaim = s.getFocusScreenCalls();
+      (s.shadow as { activeElement: unknown }).activeElement = iframe;
+      s.view.dispatchEvent(new Event('blur'));
+      await new Promise((r) => setTimeout(r, 10));
+      assert.ok(s.getFocusScreenCalls() > beforeReclaim, 'background focus theft reclaimed via focusScreen()');
+      assert.deepEqual(s.sent.filter((m) => m.type === 'input'), [], 'background focus theft must send 0 user input events');
+
+      // 3) User clicks into already-focused webwin iframe (non-programmatic window.blur): sends 1 fromUser([]).
+      s.webwin.layout([{ ...s.win, info: { ...s.win.info, focused: true } }]);
+      await new Promise((r) => setTimeout(r, 10));
+      // Simulate user clicking into the focused iframe (progFocus has expired after macrotask).
+      (s.shadow as { activeElement: unknown }).activeElement = iframe;
+      s.view.dispatchEvent(new Event('blur'));
+      await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual(s.sent.filter((m) => m.type === 'input'), [{ type: 'input', events: [] }]);
+    } finally {
+      s.cleanup();
     }
   });
 });

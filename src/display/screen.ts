@@ -268,7 +268,9 @@ export type FromPage =
   /** File chooser `window` is answered: it goes, and its asker has `answer`. */
   | { type: 'picked'; window: number; answer: PickAnswer }
   /** Notepad `window` goes (its user said so, asked as it closed). */
-  | { type: 'close'; window: number };
+  | { type: 'close'; window: number }
+  /** Agent control action from the screen's HUD: pause always allowed; resume requires ScreenInit.agent.allowResume. */
+  | { type: 'agent'; action: 'pause' | 'resume' };
 
 /** What the desktop and its windows may send: not `keyboard`, which only DesktopHost.keyboard() says (its seq, the desktop's account of it). */
 export type PageWord = Exclude<FromPage, { type: 'keyboard' }>;
@@ -316,8 +318,8 @@ export interface ScreenInit {
   desktop?: boolean;
   /** The desktop's language (Desktop.lang()): while attached, launch() uses posixLocale(lang) as the default LANG. */
   lang?: string;
-  /** How long an agent's input waits after the user's, and counts as operating after its last (arbiter.ts); defaults if left out. */
-  agent?: { quietMs?: number; idleMs?: number };
+  /** How long an agent's input waits after the user's, counts as operating after its last, handoff mode, and whether page-side resume is allowed (arbiter.ts); defaults if left out. */
+  agent?: { quietMs?: number; idleMs?: number; handoff?: 'quiet' | 'pause'; allowResume?: boolean };
 }
 
 /** The pixel formats of wl_shm the display takes. */
