@@ -1,114 +1,48 @@
 # 办公程序合一与命令行控制
 
-WordCraft（界面名“文档”）、GridCraft（界面名“表格”）、DeckCraft（界面名“演示”）、PdfCraft（界面名“PDF”）与三维建模（`modeling`，基于 SolidCraft）在 h5box 中各编译为**单个可执行文件**（`wordcraft.wasm`、`gridcraft.wasm`、`deckcraft.wasm`、`pdfcraft.wasm`、`modeling.wasm`），同时承担三种角色：
+> 现状：7 款办公与创作程序（`wordcraft`、`gridcraft`、`deckcraft`、`pdfcraft`、`modeling`、`cadcraft`、`photocraft`）各编为单个 `.wasm`（0 `wali.SYS_fork`、不过 Asyncify），集桌面、无头 CLI（`/usr/bin/<app>-cli` 链接或 `<app> <子命令>`）与常驻每进程 Unix 域套接字 `ctl` 于一体。配方与补丁在 `tools/toolchain/rust/craft/*.env`、`patches/*-one-program.patch`（加 `{wordcraft,deckcraft}-ctl.patch`）；镜像链接见 [images.md](images.md#程序选择依赖与取舍)，盒内 `/usr/bin/ctl` 与 `/usr/share/doc/h5box/office-ctl.md` 见 `tools/userland.mjs`，现行 7 份体积与许可见 [third-party-programs.md](third-party-programs.md)，单程序构建坑见 [toolchain-rust.md](toolchain-rust.md#artcraft-应用)，取代 MCP/TCP 的背景见 [craft-mcp-explore.md](craft-mcp-explore.md)。
 
-1. **桌面应用**：直接启动或双击桌面图标打开图形界面。
-2. **无头命令行**：经 `/usr/bin/{wordcraft,gridcraft,deckcraft,pdfcraft,modeling}-cli`（指向对应主程序的符号链接）或 `<app> <子命令>` 处理文件，不初始化窗口或 GPU。
-3. **控制已打开窗口**：经 `wordcraft ctl`、`gridcraft ctl`、`deckcraft ctl`、`pdfcraft ctl`、`modeling ctl` 通过每进程 Unix 域套接字直接驱动正在运行的桌面窗口，不经过 MCP，也不占用 TCP 端口。
+## 设计取舍与跨模块约定
 
-配方与补丁位于 `tools/toolchain/rust/craft/{wordcraft,gridcraft,deckcraft,pdfcraft,modeling}.env` 与 `tools/toolchain/rust/patches/{wordcraft,gridcraft,deckcraft,pdfcraft,modeling}-one-program.patch`，候选程序包记录见 [third-party-programs.md](third-party-programs.md)。
+- **为何用每进程 Unix 套接字而非 TCP / MCP**：不进端口表与 `/proc/net/tcp*`，不会触发 `box.onPortal` 或被 `stopPortal` 误杀；按 PID 命名（`$XDG_RUNTIME_DIR/<app>/control-<pid>.sock`，`box.display.enable()` 后固定 `/run/user/0/<app>/`）避免多窗口 `EADDRINUSE`；目录 `0700` / 套接字 `0600` 替代 token 文件，省认证往返且防 `SIGKILL` 留孤立 token（仍兼容主动发 `{"method":"auth"}` 回 `{"authenticated":true}`）。
+- **入口分流与同名文件绕法**：`main()` 早于图形与配置初始化按 `argv[0]`（`*-cli`）→ `ctl` → 位置子命令分流（完整列表见各 `*-one-program.patch`；**`modeling` 例外：先判 `ctl` 再判 `argv[0]`**，且认 `solidcraft-cli`/`modeling-cli`，故 `modeling-cli ctl` 进 `ctl`）；`<app> --help`/`--version` 归桌面、`<app>-cli` 归 CLI，文件名撞子命令时写路径（如 `./info`）。`cadcraft` 在分流前先答 `--dwg-worker`。
+- **懒启用辅助树**：`wordcraft`、`deckcraft`、`pdfcraft` 仅在首个控制客户端连入时于连接线程调 `host.keep_access_tree()`（不阻塞监听线程 `join`），常规打开无 AccessKit 开销。
+- **选窗排序、失效套接字守卫与超时配合**：无 `--pid` 与 `--list` 均按套接字 `mtime` 降序、PID 降序选最新（同秒启动或碰过文件时间会影响选窗）；仅在 `ECONNREFUSED` 且 `/proc/<pid>` 确认不存在时删套接字（`photocraft` 直接判 `Path::exists()` 未另查 `/proc` 目录；活进程遇监听队列满只退避重试、不删文件）；服务端等界面回复期限 **60 s**、客户端读超时 **70 s**，确保先收到服务端超时回复（除 `modeling` 仅回普通超时外，余 6 款均区分是否已开始/结果未知）。
+- **盒内 `/usr/bin/ctl` 约束**（`tools/userland.mjs`）：仅镜像含 BusyBox 或 bash 时安装（纯 toolbox 镜像无 POSIX shell，只放 `office-ctl.md`）；**无参** `ctl --list` 先扫目录里的 `control-*.sock` 再调对应程序，避免空闲列表触发按需 `.wasm` 下载（带 `<app>` 时直接 `exec <app> ctl --list`），并过滤 `"no running ... windows"` 提示保持静默、将退 0 但带其他非空 stderr 的结果转为退 **1**。
 
-## 分流规则
+## 各程序行为差异与易踩坑
 
-桌面版 `main()` 在最开头（早于日志、配置目录、窗口与图形栈初始化）检查命令行：
+- **WALI 拒 TCP `--control` 与裁剪分化**：`wordcraft`/`gridcraft`/`deckcraft` 保留上游 TCP `--control` 及 `*_CONTROL_PORT`（复用同一 `ControlRequest` 通道）；`pdfcraft`、`modeling`、`cadcraft`、`photocraft` 在盒内拒 `--control`（`pdfcraft`/`modeling`/`photocraft` 同时拒 `--control-token*`）并忽略对应环境变量（`PDFCRAFT_CONTROL_*`、**`SOLIDCRAFT_CONTROL_PORT`**［`modeling` 沿上游前缀而非 `MODELING_`］、`CADCRAFT_CONTROL_PORT`、`PHOTOCRAFT_CONTROL_*`；原生构建不受影响）。另：`cadcraft` 禁 `mcp --connect`/`--launch`，`modeling` 裁 `mcp`（留 `licences`/`licenses`），`photocraft` 裁 `mcp`/`serve`、主入口传 `mcp`/`serve`/`help` 退 2（`photocraft-cli help` 仍走 clap）且忽略 `PHOTOCRAFT_AUTOMATION_{READ,WRITE}_ROOT`。
+- **单实例与回退目录**：`pdfcraft` 默认仍走单实例转交，开第二独立进程与套接字须传 `--new-window`（`modeling`/`photocraft` 在 WALI 关单实例）；无 `XDG_RUNTIME_DIR` 时 `cadcraft`/`photocraft` 先读 `*_CONFIG_DIR`，其余回退 XDG/settings 目录。
+- **服务端限额与断连**：并发连接上限均 **16**；空闲连接读超时后自动断开并释放名额（`wordcraft`/`deckcraft` 走上游 `IO_TIMEOUT` **30 s**，`gridcraft`/`pdfcraft`/`modeling`/`cadcraft`/`photocraft` 为 **60 s**）；单行上限 `wordcraft`/`pdfcraft` **1 MiB**、`photocraft` **4 MiB**、`gridcraft` **64 MiB**、`deckcraft`/`cadcraft` **256 MiB**（`cadcraft` 全局缓冲 **512 MiB**、满队回 `busy`/`not-run`），`modeling` 沿上游 `MAX_LINE`；坏请求（超长行、坏 JSON、非对象或缺 `method`）回复错误 JSON 后**立即断开连接**（非法 UTF-8 亦断连）。
+- **`ctl` 跨程序分歧**（脚本解析易踩坑）：
+  - **错误流与退出码**：服务端回 `"ok":false` 时除 `modeling`/`photocraft` 外其余 5 款 stdout 为空、纯文本写 stderr（退 1），**`modeling`/`photocraft` 把 JSON 错误行打到 stdout**（退 1）；无参调 `<app> ctl` 这两款打 stdout 退 0、余 5 款写 stderr 退 1；`photocraft ctl` 参数错（含非对象 params，且不认 `--pid=`/`--out=` 等号写法）退 **2**，`/usr/bin/ctl` 仅未知命令或未装程序退 **2**（转发后沿用各程序退出码）。
+  - **`--list` 与 `--out`**：`pdfcraft` 查 `ui.state`、余查 `ui.inspect`；**`modeling` 键名为 `"state"`（非 `"documents"`）**；无存活窗口时除 `modeling` 静默外，余 6 款均 stdout 为空、stderr 写 `"no running ... windows"` 提示并退 0（无参 `/usr/bin/ctl --list` 过滤该提示保持静默）；连错退出码 `photocraft` 无活窗时写首条连错到 stderr 仍退 **0**（经无参 `/usr/bin/ctl --list` 会因非空 stderr 转退 1）、有活窗时静默略过连错退 0（仅读目录失败退 1），`modeling` 仅无一存活时退 1，余 5 款有任一连错即退 1。`--out <file>` 仅 4 款支持：`pdfcraft`（解码 `ui.screenshot` `base64` 并从 stdout 剥除）、`cadcraft`（`ui.screenshot` 注入 `path`/复制，`ui.render` 解码并剥除）、`modeling`（仅 `ui.screenshot` 注入绝对 `path`）、`photocraft`（写盘但 stdout 仍保留原 base64）。
+- **关闭命令、命令发现与待重编补丁**：
+  - 关闭：`wordcraft` 脏文档须 `app.quit '{"force":true}'`；`deckcraft` 脏文档 `app.quit '{}'` 弹关闭守卫、`{"save":true}` 遇未命名脏文档报错，须先 `file.save '{"path":"..."}'`；`pdfcraft` 用 `ui.quit`（`ui.commands` 须存活窗口，离线用 `pdfcraft-cli tools`）；`modeling` 须 `app.quit '{"force":true,"ask":false}'`（`ui.inspect` 序号坑见 [toolchain-rust.md](toolchain-rust.md#三维建模)）；余 3 款用 `app.quit`。
+  - `deckcraft-cli commands` 位置参数是子串过滤，传 `--json` 静默空输出（退 0），取 JSON 用 `deckcraft ctl engine.commands`。
+  - **包未重编差异**：主干配方已含 `wordcraft-ctl.patch`（`file.open`/`file.new`/`file.newFromTemplate` 离启动页）与 `deckcraft-ctl.patch`（直接以引擎/UI 命令作 `<method>` 与 `engine.commands` 搜索），但 `apps-sc3o-photo.tgz` 仍为 v0.9.0 旧份（[third-party-programs.md](third-party-programs.md)），重编前 `wordcraft` 停在启动页、`deckcraft` 须经 `engine.execute` 包装。
 
-- `argv[0]` 的基名是 `wordcraft-cli`、`gridcraft-cli`、`deckcraft-cli`、`pdfcraft-cli` 或 `modeling-cli`：直接进入对应 CLI 入口，行为与上游独立 CLI 一致（`--version`、`--help`、全部子命令与退出码）。
-- `argv[1]` 是 `ctl`：进入本地 Unix 套接字控制客户端，见下节。
-- `argv[1]` 是上游 CLI 的位置子命令：
-  - WordCraft（11 个）：`convert`、`info`、`text`、`inspect`、`render`、`run`、`commands`、`parity`、`mcp`、`zotero`、`help`（`wordcraft --help` / `--version` 仍归桌面版，`wordcraft-cli --help` / `--version` 归 CLI）。
-  - GridCraft（13 个）：`info`、`convert`、`eval`、`cat`、`run`、`check`、`sandbox-check`、`commands`、`functions`、`mcp`、`send`、`version`、`help`（`gridcraft --help` / `--version` 仍归桌面版，`gridcraft-cli --help` / `--version` 归 CLI）。
-  - DeckCraft（13 个）：`info`、`bench`、`render`、`render-transition`、`convert`、`run`、`commands`、`describe`、`app`、`mcp`、`links`、`version`、`help`（`deckcraft --help` / `--version` 仍归桌面版，`deckcraft-cli --help` / `--version` 归 CLI）。
-  - PdfCraft（16 个）：`info`、`render`、`text`、`edit`、`combine`、`extract`、`split`、`check`、`check-one`、`audit`、`batch`、`tools`、`run`、`ui`、`mcp`、`help`（`pdfcraft --help` / `--version` 仍归桌面版，`pdfcraft-cli --help` / `--version` 归 CLI）。
-  - 三维建模 `modeling`（12 个）：`run`、`eval`、`inspect`、`check`、`script`、`textconv`、`export-snapshot`、`snapshot`、`exec`、`commands`、`licences`、`help`（`modeling --help` / `--version` 仍归桌面版，`modeling-cli --help` / `--version` 归 CLI；已裁剪上游 `mcp` 子命令）。
-  直接转入 CLI 入口，以对应无头子命令执行。文件名与子命令同名时写成 `./info` 这样的路径即可走桌面打开文件，不会误判为子命令。
-- 其余情形（无参数、文件路径、`--new-window`、`--control <端口>` 等桌面参数）：照常启动图形界面（PdfCraft 与三维建模 `modeling` 在盒内均拒绝 TCP `--control`，见下文）。
+## 实测数据（合一 vs 拆分基线）
 
-CLI crate（`apps/wordcraft-cli`、`apps/gridcraft-cli`、`apps/deckcraft-cli`、`apps/pdfcraft-cli`）改为同时提供库入口供桌面程序静态链入，不重排上游源文件，也不增删上游子命令。
+测于 2026-12-05，`h5box-toolchain-rust:sc1` 合一候选包 `apps-sc2d-onebin.tgz` 对照拆分基线 `apps-sc2b.tgz`（预处理后、不加 `-O`、0 `SYS_fork`；现行 7 款体积见 [third-party-programs.md](third-party-programs.md)）：
 
-## Unix 域套接字控制通道
+| 产物 | 方案 | 字节数 | `gzip -6`（B） | `code` 段 | `data` 段 | imports |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `wordcraft` + `-cli` | 拆分 `apps-sc2b`（2 文件） | 87,908,509 | 34,295,281 | 65,335,683 | 22,285,890 | 172 / 165 |
+| `wordcraft.wasm` | 合一 `apps-sc2d-onebin` | 60,037,826 | 23,785,098 | 45,201,952 | 14,618,651 | 172 |
+| `gridcraft` + `-cli` | 拆分 `apps-sc2b`（2 文件） | 36,350,310 | 13,499,630 | 29,185,819 | 7,040,165 | 167 / 151 |
+| `gridcraft.wasm` | 合一 `apps-sc2d-onebin` | 26,560,607 | 9,932,984 | 20,998,649 | 5,466,350 | 167 |
 
-五个桌面程序启动后**常驻开启**按进程号命名的 Unix 域套接字监听，无需传参或设环境变量：
+相比独立桌面版，合入 CLI 与控制口仅增 **163 KB**（WordCraft，`gz6` +58 KB）与 **331 KB**（GridCraft，`gz6` +118 KB）；两程序合计省 **37.7 MB**（`gz6` 14.1 MB），整包 `.tgz` `176,409,829 → 162,337,207 B`（−14.07 MB / −7.98%，144 → 142 文件）。
 
-- **路径**：`$XDG_RUNTIME_DIR/<app>/control-<pid>.sock`（`<app>` 为 `wordcraft`、`gridcraft`、`deckcraft`、`pdfcraft` 或 `modeling`）；未设置 `XDG_RUNTIME_DIR` 时退回到各程序自己的设置目录（`$XDG_CONFIG_HOME/<app>/control-<pid>.sock` 或 `~/.config/<app>/control-<pid>.sock`）。在 h5box 中启用显示（`box.display.enable()`）后 `XDG_RUNTIME_DIR=/run/user/0`，路径固定为 `/run/user/0/{wordcraft,gridcraft,deckcraft,pdfcraft,modeling}/control-<pid>.sock`。
-- **权限与清理**：目录模式 `0700`，套接字文件模式 `0600`；进程正常退出（`on_exit` 或服务器对象 `Drop`）时删除套接字文件。
-- **不进端口表**：Unix 域套接字不监听任何 TCP 端口，不会触发 `box.onPortal`，也不会出现在 `/proc/net/tcp` 或 `/proc/net/tcp6` 中，避免了演示页 Portal 误报或 `stopPortal` 误杀应用。
-- **多窗口互不冲突**：每个窗口进程按自身 PID 独立命名套接字，可以同时运行任意多个文档、表格、演示或 PDF 窗口（PdfCraft 默认单实例转交，需多进程独立窗口时传 `--new-window`）。
-- **协议、超时与限制**：沿用上游控制协议的 JSON-lines 帧格式（每行一个 `{"id":...,"method":...,"params":...}`，回复一行 `{"id":...,"ok":true,"result":...}` 或 `{"id":...,"ok":false,"error":...}`）。Unix 域套接字依托目录 `0700` 与套接字 `0600` 权限控制访问，不额外落盘 token 文件（避免 `SIGKILL` 后遗留孤立 token 文件，也省去握手往返）；若客户端在 Unix 套接字上主动发送 `{"method":"auth",...}`，服务端回 `{"id":...,"ok":true,"result":{"authenticated":true}}` 保持兼容。服务端等待界面回复期限同上游（均为 60 秒）；空闲连接读超时（WordCraft 30 秒，同上游 `IO_TIMEOUT`；GridCraft / DeckCraft / PdfCraft 60 秒）后自动断开并释放连接名额（上限 16）；坏请求（非法 UTF-8、坏 JSON、非对象或缺少字符串 `method`、超长行）回复 `{"id":null,"ok":false,"error":"..."}` 后立即断开连接（单行长度上限沿用各自上游 TCP 服务的 1 MiB / 64 MiB）。
-- **懒启用辅助树**：WordCraft 与 PdfCraft 仅在首个 Unix 控制客户端连入时（在连接线程中，不阻塞监听线程退出 `join`）调用 `keep_access_tree()`，正常打开文档不产生 AccessKit 额外开销；Start 屏幕仍按上游规则照常显示。
+工作站 `h5box-playwright:1.63-all`（Chromium 153.0.8010.12），两包交替 3 轮开小文档/工作簿至首帧，静置 1 s 采内存/线程，量 2 s 空闲 CPU；`ctl` 为预热 1 次后 `box.exec` 连跑 5 次中位：
 
-## `ctl` 子命令用法
+| 应用 | 版本 | 首帧中位（范围，ms） | 线程 | 线性内存（`box.usage()`） | 静置 2s CPU | `ctl` 中位（范围，ms） |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| WordCraft | 拆分 `apps-sc2b` | 1,268.9（1,206.9–1,299.1） | 10 | 64.49 MiB | 0 ms | — |
+| WordCraft | 合一 `apps-sc2d-onebin` | 1,282.3（1,218.2–1,413.5） | 11 | 66.20 MiB（+1.71 MiB） | 0 ms | `document.inspect` **80.8**（41.6–92.5）；`engine.execute(text.insert)` **54.4**（35.4–65.5） |
+| GridCraft | 拆分 `apps-sc2b` | 1,668.7（642.9–1,695.7） | 1 | 27.21 MiB | 0 ms | — |
+| GridCraft | 合一 `apps-sc2d-onebin` | 816.4（699.1–1,660.4） | 2 | 29.24 MiB（+2.03 MiB） | 0 ms | `cell.get` **30.7**（18.3–37.4）；`engine.execute(cell.set)` **15.3**（14.4–17.2） |
 
-`ctl` 仅用 Rust 标准库 `std::os::unix::net::UnixStream` 实现，不引入额外依赖：
-
-```sh
-# 列出当前所有存活窗口（PID、套接字路径与打开的文档/工作簿/演示/PDF）
-wordcraft ctl --list
-gridcraft ctl --list
-deckcraft ctl --list
-pdfcraft ctl --list
-modeling ctl --list
-
-# 向最新打开的窗口发送一条控制请求（默认按套接字 mtime 降序、PID 降序选最新）
-wordcraft ctl document.inspect '{"text":true}'
-wordcraft ctl engine.execute '{"command":"text.insert","params":{"text":"你好"}}'
-gridcraft ctl cell.get '{"cell":"A1"}'
-gridcraft ctl engine.execute '{"command":"cell.set","params":{"cell":"B2","input":"=SUM(A1:A5)"}}'
-pdfcraft ctl ui.state
-pdfcraft ctl --out /tmp/shot.png ui.screenshot
-modeling ctl solid.cylinder '{"radius":6,"height":20}'
-
-# 指定目标窗口 PID
-wordcraft ctl --pid 12 document.inspect '{"text":true}'
-gridcraft ctl --pid 15 app.quit
-pdfcraft ctl --pid 18 ui.set '{"key":"page","value":"2"}'
-modeling ctl --pid 21 app.quit '{"force":true,"ask":false}'
-```
-
-行为约定：
-
-- `--list` 扫描目录中的 `control-*.sock`，仅在 `connect` 报 `ECONNREFUSED` 且 `/proc/<pid>` 不存在（属主进程确认已退出）时才删除失效套接字；进程仍在而遇 `ECONNREFUSED`（如并发冲满监听队列）时会短暂重试，仍失败或遇权限等其他错误时照实报错且不删套接字。对存活窗口查询 `ui.inspect`（PdfCraft 查询 `ui.state`），按从新到旧每行输出一个 JSON 对象：`{"pid":<pid>,"socket":"<path>","documents":[...]}`；没有运行窗口时 stdout 为空、stderr 给出提示、退出码 0。
-- 发送控制请求时，客户端读回复超时为 70 秒（大于服务端 60 秒的回复期限，确保界面卡住时仍能收到服务端发出的超时与结果未知说明）。可选的 `[params-json]` 默认 `{}`；请求成功且服务端返回 `"ok":true` 时原样打印回复行到 stdout 并以 0 退出；连接失败、没有运行窗口、参数不是合法 JSON 或服务端返回 `"ok":false` 时，将错误写到 stderr 并以 1 退出。PdfCraft 另支持 `--out <file>`，配合 `ui.screenshot` 将回复里的 Base64 PNG 解码写到文件（无 `--socket` 选项）。
-- 常用关闭命令：WordCraft 使用 `app.quit '{"force":true}'`（有未保存改动时必须显式 `force:true`），GridCraft 使用 `app.quit`，DeckCraft 使用 `app.quit '{"save":true}'`（仅当所有打开的演示文稿均已有保存路径时先保存再退；含未命名文档时 `save_all()` 返回 `false` 并报错，见 `crates/ui-egui/src/control.rs`；无参数 `{}` 时上游关闭守卫会弹出未保存确认框），PdfCraft 使用 `ui.quit`，三维建模 `modeling` 使用 `app.quit '{"force":true,"ask":false}'`（不带参数时会弹未保存确认框；CAD 引擎命令名可直接作 `<method>` 调用，如 `modeling ctl solid.cylinder '{...}'`，命令清单经 `modeling commands` 或 `modeling ctl engine.commands` 查询）。
-
-## 与上游的兼容与差异
-
-- **上游 TCP `--control <port>`**：WordCraft、GridCraft、DeckCraft 三个程序原样保留上游 TCP `--control <port>`（及 `WORDCRAFT_CONTROL_PORT` / `GRIDCRAFT_CONTROL_PORT` / `DECKCRAFT_CONTROL_PORT`），显式传入时 TCP 监听与 token 文件认证照常工作，并与常驻 Unix 域套接字复用同一条 `ControlRequest` 通道；**PdfCraft 在盒内（WALI）显式拒绝 `--control`、`--control-token`、`--control-token-file` 三个命令行参数**（直接退出非零并提示改用 `pdfcraft ctl` 走 Unix 控制套接字），并**忽略 `PDFCRAFT_CONTROL_*` 环境变量**（WALI 上 `control_options` 被条件编译裁剪，不读这些环境变量、也不会监听 TCP 端口；原生构建不受影响）。**三维建模 `modeling` 在盒内（WALI）同样显式拒绝 `--control`（以退出码 2 退出并提示改用 `modeling ctl`）且忽略 `SOLIDCRAFT_CONTROL_PORT`**，不监听任何 TCP 端口。
-- **上游 CLI 子命令原样保留**：`wordcraft mcp`、`gridcraft mcp`、`deckcraft mcp`、`pdfcraft mcp`、`gridcraft send <port>`、`deckcraft app`、`pdfcraft ui` 行为不变。
-- **镜像与链接**：`tools/mkrootfs.mjs` 在程序目录缺少独立 `wordcraft-cli.wasm` / `gridcraft-cli.wasm` 时，安装桌面版并自动在镜像内建立 `/usr/bin/wordcraft-cli -> wordcraft`、`/usr/bin/gridcraft-cli -> gridcraft`；DeckCraft、PdfCraft 与三维建模 `modeling` 自接入起即为单一 `deckcraft.wasm`、`pdfcraft.wasm`、`modeling.wasm`，同样建立 `/usr/bin/deckcraft-cli -> deckcraft`、`/usr/bin/pdfcraft-cli -> pdfcraft`、`/usr/bin/modeling-cli -> modeling`；`--programs` 点名 `*-cli` 时自动映射到对应桌面程序（旧程序包对 WordCraft/GridCraft 仍按独立文件安装，见 [images.md](images.md)）。
-- **无 `SYS_fork` 导入**：五个合并二进制均不导入 `wali.SYS_fork`，`tools/prepare-wasm.mjs` 只插信号检查、不过 Asyncify。
-
-## 实测数据
-
-以下数据取自 `h5box-toolchain-rust:sc1` 正式配方编出的候选包 `apps-sc2d-onebin.tgz` 与发版基线 `apps-sc2b.tgz` 的对照。
-
-### 体积（预处理后，不加 `-O`）
-
-| 文件 | 方案 | 字节数 | `gzip -6`（字节） | `code` 段 | `data` 段 | imports | `SYS_fork` |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | :---: |
-| `wordcraft.wasm` + `wordcraft-cli.wasm` | 旧包 `apps-sc2b`（2 文件合计） | 87,908,509 | 34,295,281 | 65,335,683 | 22,285,890 | 172 / 165 | 否 |
-| `wordcraft.wasm` | 合一 `apps-sc2d-onebin`（1 文件） | 60,037,826 | 23,785,098 | 45,201,952 | 14,618,651 | 172 | 否 |
-| `gridcraft.wasm` + `gridcraft-cli.wasm` | 旧包 `apps-sc2b`（2 文件合计） | 36,350,310 | 13,499,630 | 29,185,819 | 7,040,165 | 167 / 151 | 否 |
-| `gridcraft.wasm` | 合一 `apps-sc2d-onebin`（1 文件） | 26,560,607 | 9,932,984 | 20,998,649 | 5,466,350 | 167 | 否 |
-| 整包 `.tgz`（144 → 142 文件） | `apps-sc2b` → `apps-sc2d-onebin` | 176,409,829 → 162,337,207 | — | — | — | — | — |
-
-相比独立桌面版，合并 CLI 与常驻 Unix 控制通道仅增加 163 KB（WordCraft，gzip -6 多 58 KB）与 331 KB（GridCraft，gzip -6 多 118 KB）；两个程序合计省去 37.7 MB 原始体积（gzip -6 省 14.1 MB），整包压缩后减少 14.07 MB（-7.98%）。
-
-### 行为一致
-
-以 `apps-sc2b.tgz` 中的独立 `wordcraft-cli.wasm`、`gridcraft-cli.wasm` 为基线，运行 `prototypes/craft-onebin/compare-cli.mjs`（14 项）与 `compare-gridcraft-cli.mjs`（10 项），`*-cli` 符号链接与 `<app> <子命令>` 两种入口的标准输出与退出码全部通过（`info` 排版耗时与 `--version`/`--help` 程序名按预期区分）。
-
-### 启动、常驻资源开销与 `ctl` 耗时（Chromium 153）
-
-在工作站 `h5box-playwright:1.63-all`（Chromium 153.0.8010.12）中，旧包 `apps-sc2b` 与候选包 `apps-sc2d-onebin` 交替各跑 3 轮（打开同一份小文档/小工作簿至首帧，静置 1 秒后采内存与线程，再量 2 秒空闲 CPU 差值）：
-
-| 应用 | 版本 | 首帧中位（最小–最大，ms） | 进程线程数 | 线性内存（`box.usage()`） | 静置 2s CPU |
-| --- | --- | ---: | ---: | ---: | ---: |
-| WordCraft | 旧包 `apps-sc2b` | 1,268.9（1,206.9–1,299.1） | 10 | 64.49 MiB | 0 ms |
-| WordCraft | 合一 `apps-sc2d-onebin` | 1,282.3（1,218.2–1,413.5） | 11 | 66.20 MiB（+1.71 MiB） | 0 ms |
-| GridCraft | 旧包 `apps-sc2b` | 1,668.7（642.9–1,695.7） | 1 | 27.21 MiB | 0 ms |
-| GridCraft | 合一 `apps-sc2d-onebin` | 816.4（699.1–1,660.4） | 2 | 29.24 MiB（+2.03 MiB） | 0 ms |
-
-常驻 Unix 监听线程阻塞在 `accept()` 上，静置 CPU 增量为 0；线性内存多 1.7–2.0 MiB（1 条线程栈及合并进来的 CLI 代码与数据段）。同环境中通过 `box.exec` 连续执行 5 次 `ctl`（预热 1 次后）：
-
-- `wordcraft ctl document.inspect`：中位 **80.8 ms**（41.6–92.5 ms）；`wordcraft ctl engine.execute`（`text.insert`）：中位 **54.4 ms**（35.4–65.5 ms）。
-- `gridcraft ctl cell.get`：中位 **30.7 ms**（18.3–37.4 ms）；`gridcraft ctl engine.execute`（`cell.set`）：中位 **15.3 ms**（14.4–17.2 ms）。
+常驻监听线程阻塞在 `accept()` 上，静置 CPU 增量为 0；线性内存多 1.7–2.0 MiB（1 条监听线程栈及合并入的 CLI 段）。
