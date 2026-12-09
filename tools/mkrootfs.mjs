@@ -45,7 +45,7 @@ import os from 'node:os';
 import { parseArgs } from 'node:util';
 import { imageSeconds } from './image-epoch.mjs';
 import { buildImage, entriesFromDirectory, splitDirSpec, writeImage } from './mkimage.mjs';
-import { agentNotes, ON_DEMAND, onDemandEntries, shimEntries } from './userland.mjs';
+import { agentNotes, officeCtlEntries, ON_DEMAND, onDemandEntries, shimEntries } from './userland.mjs';
 import { installEntries, normalizeName, wheelName } from './wheels.mjs';
 import { AMARO_FILE } from '../src/nodejs/lib.ts';
 
@@ -498,6 +498,7 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
   const programs = new Set([...apps.keys(), ...(nodeRuntime ? ['node'] : [])]);
   entries.push(...onDemandEntries(apps, entries, archive));
   entries.push(...shimEntries((p) => entries.some((e) => e.path === p), programs));
+  entries.push(...officeCtlEntries(apps));
   // What an AI agent working in the box should know (the tool interface hands it to models).
   addFile('/etc/h5box/agent.md', agentNotes(programs));
   // --- nodejs (begin) ---

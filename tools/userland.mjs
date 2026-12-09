@@ -184,6 +184,348 @@ export function shimEntries(has, apps) {
     .map(([name, body]) => ({ path: `/usr/bin/${name}`, data: `#!/bin/sh\n${body}`, mode: 0o755 }));
 }
 
+// --- /usr/bin/ctl and /usr/share/doc/h5box/office-ctl.md: unified desktop window control ----------
+
+/** Desktop programs that listen on a per-PID Unix control socket and accept `<app> ctl`. */
+export const OFFICE_CTL_APPS = [
+  {
+    app: 'wordcraft',
+    label: 'Documents',
+    commandsHint: 'wordcraft-cli commands --json',
+    offlineCommands: 'wordcraft-cli commands --json',
+    liveCommands: 'wordcraft ctl engine.commands',
+    commandsFormat: 'JSON array (`ctl commands wordcraft` passes `--json` by default; `wordcraft-cli commands` without `--json` prints plain text)',
+    common: `file.new, file.open '{"path":...}', file.save, text.insert, document.inspect '{"text":true}', ui.inspect, app.quit '{"force":true}'`,
+    commandsCase: 'if [ $# -eq 0 ]; then exec wordcraft-cli commands --json; else exec wordcraft-cli commands "$@"; fi',
+  },
+  {
+    app: 'gridcraft',
+    label: 'Spreadsheets',
+    commandsHint: 'gridcraft-cli commands',
+    offlineCommands: 'gridcraft-cli commands',
+    liveCommands: 'gridcraft ctl engine.commands',
+    commandsFormat: 'plain text by default (pass `--json` for JSON: `ctl commands gridcraft --json`)',
+    common: `file.new, file.open '{"path":...}', file.save, cell.set, cell.get, ui.inspect, app.quit`,
+    commandsCase: 'exec gridcraft-cli commands "$@"',
+  },
+  {
+    app: 'deckcraft',
+    label: 'Presentations',
+    commandsHint: 'deckcraft-cli commands',
+    offlineCommands: 'deckcraft-cli commands',
+    liveCommands: 'deckcraft ctl engine.commands',
+    commandsFormat: 'plain text (positional arg is a substring filter — `deckcraft-cli commands --json` silently returns empty output with exit 0; use `deckcraft ctl engine.commands` for JSON)',
+    common: `file.new, file.open '{"path":...}', file.save, slide.new, document.inspect, ui.inspect, app.quit '{"save":true}'`,
+    note: 'If a presentation has unsaved changes, `app.quit \'{}\'` opens a close-guard dialog (and a follow-up `app.quit` fails with `the closing guard has not finished`); `app.quit \'{"save":true}\'` fails on unnamed dirty decks (`not every presentation could be saved`) — save dirty decks first with `file.save \'{"path":"..."}\'`, then call `app.quit \'{}\'` (or `app.quit \'{"save":true}\'` when all open decks already have paths).',
+    commandsCase: 'exec deckcraft-cli commands "$@"',
+  },
+  {
+    app: 'pdfcraft',
+    label: 'PDF',
+    commandsHint: 'pdfcraft ctl ui.commands (live) | pdfcraft-cli tools (offline --cli)',
+    offlineCommands: null,
+    offlineCliTools: 'pdfcraft-cli tools',
+    liveCommands: 'pdfcraft ctl ui.commands',
+    commandsFormat: 'JSON-RPC reply from a live window (`ctl commands pdfcraft --cli` prints offline headless CLI tools as JSON)',
+    common: `ui.state, ui.open '{"path":...}', ui.command '{"id":...}', ui.set, ui.screenshot, ui.quit`,
+    commandsCase: [
+      'if [ "${1:-}" = "--cli" ] || [ "${1:-}" = "--tools" ]; then shift; exec pdfcraft-cli tools "$@"; fi',
+      'exec 3>&1',
+      'rc=0',
+      'err=$(pdfcraft ctl ui.commands "$@" 2>&1 1>&3 3>&-) || rc=$?',
+      'exec 3>&-',
+      '[ -n "$err" ] && printf \'%s\\n\' "$err" >&2',
+      'if [ "$rc" -ne 0 ]; then',
+      '  case "$err" in',
+      '    *"no running PDF window"*)',
+      "      echo \"ctl: 'pdfcraft ctl ui.commands' requires a running pdfcraft window; run 'pdfcraft-cli tools' (or 'ctl commands pdfcraft --cli') for headless CLI tools.\" >&2",
+      '      ;;',
+      '  esac',
+      'fi',
+      'exit "$rc"',
+    ].join('\n        '),
+  },
+  {
+    app: 'modeling',
+    label: '3D Modeling',
+    commandsHint: 'modeling-cli commands',
+    offlineCommands: 'modeling-cli commands',
+    liveCommands: 'modeling ctl engine.commands',
+    commandsFormat: 'JSON array',
+    common: `solid.box, solid.cylinder, document.inspect, ui.inspect, app.quit '{"force":true,"ask":false}'`,
+    commandsCase: 'exec modeling-cli commands "$@"',
+  },
+  {
+    app: 'cadcraft',
+    label: 'CAD',
+    commandsHint: 'cadcraft-cli commands',
+    offlineCommands: 'cadcraft-cli commands',
+    liveCommands: 'cadcraft ctl engine.commands',
+    commandsFormat: 'JSON array',
+    common: `circle, line, drawing.inspect, ui.inspect, app.quit`,
+    commandsCase: 'exec cadcraft-cli commands "$@"',
+  },
+  {
+    app: 'photocraft',
+    label: 'Image Editor',
+    commandsHint: 'photocraft-cli commands --json',
+    offlineCommands: 'photocraft-cli commands --json',
+    liveCommands: 'photocraft ctl engine.commands',
+    commandsFormat: 'JSON array (`ctl commands photocraft` passes `--json` by default)',
+    common: `layer.new.layer, edit.fill, ui.inspect, app.quit`,
+    commandsCase: 'if [ $# -eq 0 ]; then exec photocraft-cli commands --json; else exec photocraft-cli commands "$@"; fi',
+  },
+];
+
+const OFFICE_CTL_DOC_PATH = '/usr/share/doc/h5box/office-ctl.md';
+
+/**
+ * Image entries for `/usr/share/doc/h5box/office-ctl.md` and (when BusyBox or bash is installed)
+ * `/usr/bin/ctl` when any ctl-capable desktop app is in `apps` (empty when none are installed).
+ */
+export function officeCtlEntries(apps) {
+  const installed = OFFICE_CTL_APPS.filter((a) => apps.has(a.app));
+  if (installed.length === 0) return [];
+  const hasBusybox = apps.has('busybox');
+  const hasBash = apps.has('bash');
+  const hasPosixShell = hasBusybox || hasBash;
+  const shebang = hasBusybox ? '#!/bin/sh' : '#!/bin/bash';
+  const names = installed.map((a) => a.app).join(' ');
+  const commandsTable = installed.map((a) => `  ${a.app.padEnd(11)} ${a.commandsHint}`).join('\n');
+  const helpApps = installed
+    .map((a) => {
+      const cmdLine = a.offlineCommands
+        ? `commands: ${a.offlineCommands}  |  live: ${a.liveCommands}`
+        : `commands: ${a.liveCommands} (live)  |  offline CLI: ${a.offlineCliTools}`;
+      return `  ${a.app.padEnd(11)} (${a.label})\n    ${cmdLine}\n    common:   ${a.common}`;
+    })
+    .join('\n');
+  const helpText = [
+    'ctl — drive running desktop windows over per-PID Unix control sockets',
+    '',
+    'USAGE:',
+    '  ctl --list [<app>]                      list running windows (JSON lines)',
+    '  ctl commands [<app>] [args...]          list available commands for <app>',
+    '  ctl <app> --help                        show app-specific ctl help',
+    '  ctl <app> --list                        list running windows of <app>',
+    '  ctl <app> [--pid PID] <method> [json]   send one control request to <app>',
+    '',
+    'PROTOCOL & CLI OUTPUT:',
+    '  Each running window listens on $XDG_RUNTIME_DIR/<app>/control-<pid>.sock',
+    '  (fallback: $XDG_CONFIG_HOME/<app>/... or ~/.config/<app>/...).',
+    '  Wire format: {"id":1,"method":"<method>","params":{...}} -> {"id":1,"ok":true,"result":...}',
+    '  Success prints JSON on stdout (exit 0); errors exit 1 (office apps & cadcraft print plain text',
+    '  on stderr with empty stdout; modeling & photocraft print JSON on stdout).',
+    '  Without --pid, targets the newest live window; [json] defaults to {}.',
+    '',
+    'INSTALLED APPS:',
+    helpApps,
+    '',
+    'NEXT STEPS:',
+    '  ctl --list                              find live window PIDs',
+    `  ctl commands ${installed[0].app.padEnd(26)} inspect available commands`,
+    `  cat ${OFFICE_CTL_DOC_PATH}   read the full in-box reference`,
+  ].join('\n');
+
+  const commandsSummary = [
+    'Usage: ctl commands <app> [args...]',
+    '',
+    'Installed apps and their native command-list invocations:',
+    commandsTable,
+  ].join('\n');
+
+  const listAppCases = installed
+    .map((a) => `        ${a.app}|${a.app}-cli)\n          exec ${a.app} ctl --list "$@"\n          ;;`)
+    .join('\n');
+  const commandsCases = installed
+    .map((a) => `      ${a.app}|${a.app}-cli)\n        ${a.commandsCase}\n        ;;`)
+    .join('\n');
+  const forwardCases = installed
+    .map((a) => `  ${a.app}|${a.app}-cli)\n    shift\n    exec ${a.app} ctl "$@"\n    ;;`)
+    .join('\n');
+
+  const script = [
+    shebang,
+    'set -u',
+    'show_help() {',
+    "  cat <<'EOF'",
+    helpText,
+    'EOF',
+    '}',
+    'show_commands_summary() {',
+    "  cat <<'EOF'",
+    commandsSummary,
+    'EOF',
+    '}',
+    'resolve_sock_dir() {',
+    '  if [ -n "${XDG_RUNTIME_DIR:-}" ]; then',
+    '    sock_dir="$XDG_RUNTIME_DIR/$1"',
+    '  elif [ "$1" = "photocraft" ] && [ -n "${PHOTOCRAFT_CONFIG_DIR:-}" ]; then',
+    '    sock_dir="$PHOTOCRAFT_CONFIG_DIR"',
+    '  elif [ "$1" = "cadcraft" ] && [ -n "${CADCRAFT_CONFIG_DIR:-}" ]; then',
+    '    sock_dir="$CADCRAFT_CONFIG_DIR"',
+    '  elif [ -n "${XDG_CONFIG_HOME:-}" ]; then',
+    '    sock_dir="$XDG_CONFIG_HOME/$1"',
+    '  elif [ -n "${HOME:-}" ]; then',
+    '    sock_dir="$HOME/.config/$1"',
+    '  else',
+    '    sock_dir=""',
+    '  fi',
+    '}',
+    'has_sock_candidates() {',
+    '  [ -n "$1" ] || return 1',
+    '  [ -d "$1" ] || return 1',
+    '  [ -r "$1" ] || return 0',
+    '  for _sock in "$1"/control-*.sock; do',
+    '    if [ -e "$_sock" ] || [ -L "$_sock" ]; then',
+    '      return 0',
+    '    fi',
+    '  done',
+    '  return 1',
+    '}',
+    'case "${1:-}" in',
+    '  ""|-h|--help|help)',
+    '    show_help',
+    '    exit 0',
+    '    ;;',
+    '  --list|list)',
+    '    shift',
+    '    if [ $# -gt 0 ]; then',
+    '      app="$1"',
+    '      shift',
+    '      case "$app" in',
+    '        -h|--help)',
+    '          show_help',
+    '          exit 0',
+    '          ;;',
+    listAppCases,
+    '        *)',
+    `          echo "ctl --list: unknown or uninstalled app '$app' (installed: ${names})" >&2`,
+    '          exit 2',
+    '          ;;',
+    '      esac',
+    '    fi',
+    '    rc=0',
+    '    exec 3>&1',
+    `    for app in ${names}; do`,
+    '      resolve_sock_dir "$app"',
+    '      has_sock_candidates "$sock_dir" || continue',
+    '      app_rc=0',
+    '      err=$("$app" ctl --list 2>&1 1>&3 3>&-) || app_rc=$?',
+    '      if [ "$app_rc" -ne 0 ]; then',
+    "        [ -n \"$err\" ] && printf '%s\\n' \"$err\" >&2",
+    '        rc=1',
+    '      elif [ -n "$err" ]; then',
+    '        case "$err" in',
+    '          *"no running "*" windows") ;;',
+    '          *)',
+    "            printf '%s\\n' \"$err\" >&2",
+    '            rc=1',
+    '            ;;',
+    '        esac',
+    '      fi',
+    '    done',
+    '    exec 3>&-',
+    '    exit "$rc"',
+    '    ;;',
+    '  commands)',
+    '    shift',
+    '    if [ $# -eq 0 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then',
+    '      show_commands_summary',
+    '      exit 0',
+    '    fi',
+    '    app="$1"',
+    '    shift',
+    '    case "$app" in',
+    commandsCases,
+    '      *)',
+    `        echo "ctl commands: unknown or uninstalled app '$app' (installed: ${names})" >&2`,
+    '        exit 2',
+    '        ;;',
+    '    esac',
+    '    ;;',
+    forwardCases,
+    '  *)',
+    `    echo "ctl: unknown command or app '$1' (installed: ${names}; run 'ctl --help')" >&2`,
+    '    exit 2',
+    '    ;;',
+    'esac',
+    '',
+  ].join('\n');
+
+  const helperSection = hasPosixShell
+    ? [
+        '## Unified `ctl` helper',
+        '',
+        '```sh',
+        'ctl --help                                 # summary and installed apps',
+        'ctl --list [<app>]                         # list live windows (JSON lines; skips apps with no socket)',
+        'ctl commands                               # list each app command-discovery entry',
+        'ctl commands <app>                         # print commands for <app>',
+        'ctl <app> [--pid PID] <method> [params]    # forward to `<app> ctl ...`',
+        '```',
+        '',
+      ]
+    : [
+        '## Direct `<app> ctl` usage',
+        '',
+        'This image has no POSIX shell (`busybox` or `bash`), so `/usr/bin/ctl` is not installed; invoke each app directly:',
+        '',
+        '```sh',
+        '<app> ctl --help                           # app-specific ctl help',
+        '<app> ctl --list                           # list live windows of <app> (JSON lines)',
+        '<app> ctl [--pid PID] <method> [params]    # send one control request',
+        '```',
+        '',
+      ];
+
+  const doc = [
+    '# Office & Desktop Window Control (`ctl`)',
+    '',
+    '## Wire protocol (Unix socket)',
+    '',
+    'Desktop apps in h5box listen on a per-PID Unix domain socket as soon as their window starts:',
+    '',
+    '- Socket path: `$XDG_RUNTIME_DIR/<app>/control-<pid>.sock` (typically `/run/user/0/<app>/control-<pid>.sock`; falls back to `$XDG_CONFIG_HOME/<app>/control-<pid>.sock` or `~/.config/<app>/control-<pid>.sock`).',
+    '- Wire request (JSON-lines, one object per line): `{"id":1,"method":"<method>","params":{...}}`.',
+    '- Wire reply (JSON-lines): `{"id":1,"ok":true,"result":...}` or `{"id":1,"ok":false,"error":"..."}`.',
+    '- No TCP ports are opened and no token file is required over the local Unix socket.',
+    '',
+    '## CLI output & exit codes (`<app> ctl`)',
+    '',
+    '- Success (`ok: true`): prints the reply JSON line to **stdout** and exits `0`.',
+    '- Error (`ok: false`, connection failure, or bad arguments): exits `1` (`photocraft ctl` exits `2` on CLI argument errors; `/usr/bin/ctl` exits `2` on unknown commands or uninstalled apps):',
+    '  - `wordcraft`, `gridcraft`, `deckcraft`, `pdfcraft`, `cadcraft`: **stdout is empty**; plain-text `<app> ctl: <error>` goes to **stderr**.',
+    '  - `modeling`, `photocraft`: prints the server error JSON line (`{"id":1,"ok":false,"error":"..."}`) to **stdout** (connection and usage errors go to **stderr**).',
+    '- Missing `<method>` (`<app> ctl` with no arguments): `wordcraft`, `gridcraft`, `deckcraft`, `pdfcraft`, and `cadcraft` exit `1` and print usage to **stderr**; `modeling` and `photocraft` exit `0` and print usage to **stdout**.',
+    '',
+    ...helperSection,
+    '## Installed apps',
+    '',
+    ...installed.flatMap((a) => [
+      `### \`${a.app}\` (${a.label})`,
+      '',
+      ...(a.offlineCommands
+        ? [
+            `- Command list (offline / native): \`${a.offlineCommands}\`${hasPosixShell ? ` (unified: \`ctl commands ${a.app}\`)` : ''}`,
+            `- Command list (live window): \`${a.liveCommands}\``,
+          ]
+        : [
+            `- Command list (live window, requires a running \`${a.app}\` window): \`${a.liveCommands}\`${hasPosixShell ? ` (unified: \`ctl commands ${a.app}\`)` : ''}`,
+            `- Offline CLI tools (headless): \`${a.offlineCliTools}\`${hasPosixShell ? ` (unified: \`ctl commands ${a.app} --cli\`)` : ''}`,
+          ]),
+      `- Output format: ${a.commandsFormat}`,
+      `- Common methods: \`${a.common}\``,
+      ...(a.note ? [`- Note: ${a.note}`] : []),
+      '',
+    ]),
+  ].join('\n');
+
+  const out = [{ path: OFFICE_CTL_DOC_PATH, data: doc, mode: 0o644 }];
+  if (hasPosixShell) out.unshift({ path: '/usr/bin/ctl', data: script, mode: 0o755 });
+  return out;
+}
+
 // --- /etc/h5box/agent.md: what an AI agent needs to know, read into its system prompt -------------
 
 /** Runtimes and tools of their own (demo/apps) as the agent should know them: app -> description. */
@@ -255,6 +597,13 @@ export function agentNotes(apps) {
   ];
   if (runtimes.length) lines.push(`- ${runtimes.join('; ')}.`);
   if (tools.length) lines.push(`- Full versions (GNU where GNU has one) of: ${tools.join(', ')}.`);
+  if (OFFICE_CTL_APPS.some((a) => apps.has(a.app))) {
+    lines.push(
+      bash || busybox
+        ? `- Drive running desktop windows with \`ctl --help\` and \`ctl commands <app>\` (guide: ${OFFICE_CTL_DOC_PATH}).`
+        : `- Drive running desktop windows with \`<app> ctl --help\` (guide: ${OFFICE_CTL_DOC_PATH}).`,
+    );
+  }
   lines.push(
     busybox
       ? '- BusyBox provides the other usual commands (`busybox --list`); `busybox <command>` runs its version.'

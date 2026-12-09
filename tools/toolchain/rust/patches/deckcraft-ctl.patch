@@ -1,0 +1,106 @@
+Support direct engine/UI command methods and engine.commands search in DeckCraft ctl, and document command discovery in --help and ctl --help.
+
+--- a/apps/deckcraft/src/ctl.rs
++++ b/apps/deckcraft/src/ctl.rs
+@@ -17,7 +17,29 @@
+ $XDG_CONFIG_HOME/deckcraft/control-<pid>.sock /
+ ~/.config/deckcraft/control-<pid>.sock when XDG_RUNTIME_DIR is unset).
+ Without --pid, connects to the newest running window; stale sockets whose
+-owner process is gone are skipped and removed.
++owner process is gone are skipped and removed. [params-json] defaults to {}.
++
++DISCOVERING COMMANDS:
++  deckcraft-cli commands              list engine commands offline (no window needed)
++  deckcraft-cli describe <id>         describe one command's parameters offline
++  deckcraft ctl engine.commands       list engine & UI commands from a live window
++                                      (optional: '{\"search\":\"slide\"}')
++  ctl commands deckcraft              unified command-list helper (see: ctl --help)
++
++Any engine or UI command id (file.new, file.open, file.save, slide.new, ...)
++may be passed directly as <method> as well as through engine.execute.
++
++EXAMPLES:
++  deckcraft ctl --list
++  deckcraft ctl file.new
++  deckcraft ctl file.open '{\"path\":\"/tmp/deck.pptx\"}'
++  deckcraft ctl slide.new '{\"layout\":\"title\",\"title\":\"Hello\"}'
++  deckcraft ctl file.save '{\"path\":\"/tmp/out.pptx\"}'
++  deckcraft ctl document.inspect
++  deckcraft ctl ui.inspect
++  deckcraft ctl app.quit '{\"save\":true}'
++
++See /usr/share/doc/h5box/office-ctl.md for the in-box protocol reference.
+ ";
+ 
+ #[cfg(unix)]
+--- a/apps/deckcraft/src/main.rs
++++ b/apps/deckcraft/src/main.rs
+@@ -131,6 +131,8 @@
+ 
+ const USAGE: &str = "\
+ Usage: deckcraft [--control PORT] [--control-token TOKEN | --control-token-file PATH] [--sample] [--show] [FILE...]
++       deckcraft ctl [--list | [--pid PID] <method> [params-json]]
++       deckcraft <subcommand> [args...]   (same as deckcraft-cli)
+ 
+   --control PORT           JSON control server on 127.0.0.1:PORT
+   --control-token TOKEN    authenticate with a 64-character hexadecimal token
+@@ -140,6 +142,8 @@
+   --help, -h               print this help and exit
+   --version, -V            print the version and exit
+ 
++Drive a running window: deckcraft ctl --help (or: ctl --help).
++List commands offline:  deckcraft-cli commands (or: ctl commands deckcraft).
+ A PowerPoint Show (.ppsx) given last starts its slide show.
+ ";
+ 
+--- a/crates/ui-egui/src/control.rs
++++ b/crates/ui-egui/src/control.rs
+@@ -102,7 +102,20 @@
+             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
+             wrap(app.run(id, params))
+         }
+-        "engine.commands" => ok(all_commands(app)),
++        "engine.commands" => {
++            let mut cmds = all_commands(app);
++            if let Some(q) = s("search").filter(|q| !q.is_empty()) {
++                let q = q.to_ascii_lowercase();
++                if let Some(arr) = cmds.as_array_mut() {
++                    arr.retain(|c| {
++                        ["id", "label", "params"].iter().any(|k| {
++                            c.get(*k).and_then(Value::as_str).is_some_and(|v| v.to_ascii_lowercase().contains(&q))
++                        })
++                    });
++                }
++            }
++            ok(cmds)
++        }
+         "document.inspect" => wrap(app.run("document.inspect", json!({}))),
+         "ui.inspect" => ok(inspect(app, ctx)),
+         "ui.pointer" => {
+@@ -294,6 +307,7 @@
+         "ui.iconSheet" => wrap(icon_sheet(app, ctx, p)),
+         "ui.contextMenu" => wrap(open_context_menu(app, ctx, p)),
+         "ui.paneState" => wrap(set_pane_state(app, ctx, p)),
++        "app.new" => wrap(app.run("file.new", p.clone())),
+         "app.save" => wrap(app.run("file.save", p.clone())),
+         "app.export" => wrap(app.run("file.export", p.clone())),
+         "app.quit" => {
+@@ -310,7 +324,17 @@
+             }
+             ok(Value::Null)
+         }
+-        other => err(format!("unknown method `{other}`")),
++        other if crate::app::catalog::is_ui_command(other) || deckcraft_engine::find_command(other).is_some() => {
++            let res = app.run(other, p.clone());
++            if other == "file.open"
++                && res.is_ok()
++                && let Some(path) = s("path")
++            {
++                app.note_recent(path);
++            }
++            wrap(res)
++        }
++        other => err(format!("unknown method `{other}`; try `engine.commands` or `deckcraft-cli commands`")),
+     }
+ }
+ 

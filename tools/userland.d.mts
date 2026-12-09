@@ -23,4 +23,19 @@ export function onDemandEntries(
 ): ImageSpecEntry[];
 export function shims(apps: { has(app: string): boolean }): Record<string, string>;
 export function shimEntries(has: (path: string) => boolean, apps: { has(app: string): boolean }): ImageSpecEntry[];
+export interface OfficeCtlApp {
+  app: string;
+  label: string;
+  commandsHint: string;
+  offlineCommands: string | null;
+  offlineCliTools?: string;
+  liveCommands: string;
+  commandsFormat: string;
+  common: string;
+  note?: string;
+  commandsCase: string;
+}
+
+export const OFFICE_CTL_APPS: OfficeCtlApp[];
+export function officeCtlEntries(apps: { has(app: string): boolean }): ImageSpecEntry[];
 export function agentNotes(apps: { has(app: string): boolean }): string;

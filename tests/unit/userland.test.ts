@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { ImageSpecEntry } from '../../tools/mkimage.mjs';
-import { agentNotes, ON_DEMAND, onDemandCommands, onDemandEntries, shimEntries, shims } from '../../tools/userland.mjs';
+import { agentNotes, officeCtlEntries, ON_DEMAND, onDemandCommands, onDemandEntries, shimEntries, shims } from '../../tools/userland.mjs';
 
 const busybox = (...paths: string[]): ImageSpecEntry[] => paths.map((p) => ({ path: p, type: 'symlink', target: '/bin/busybox' }));
 
@@ -83,5 +83,60 @@ describe('the on-demand userland registry', () => {
     assert.match(text, /cannot hold a session, so the shell tool fails/);
     assert.match(text, /`toolbox <command>` runs one\.\n$/);
     assert.doesNotMatch(text, /\b(bash|BusyBox|busybox|pip|npm)\b/i);
+  });
+
+  it('officeCtlEntries emits /usr/bin/ctl only with a POSIX shell, keeps docs accurate, and guards agentNotes', () => {
+    assert.deepEqual(officeCtlEntries(new Set(['bash', 'coreutils'])), []);
+
+    // BusyBox + office apps: /usr/bin/ctl uses #!/bin/sh, no recursive exec "$0", no error swallowing.
+    const entries = officeCtlEntries(new Set(['busybox', 'wordcraft', 'gridcraft', 'deckcraft', 'pdfcraft']));
+    const by = new Map(entries.map((e) => [e.path, e]));
+    const ctl = by.get('/usr/bin/ctl') ?? assert.fail('missing /usr/bin/ctl');
+    const doc = by.get('/usr/share/doc/h5box/office-ctl.md') ?? assert.fail('missing office-ctl.md');
+    assert.equal(ctl.mode, 0o755);
+    assert.equal(doc.mode, 0o644);
+    const ctlText = String(ctl.data);
+    const docText = String(doc.data);
+    assert.match(ctlText, /^#!\/bin\/sh\n/);
+    assert.doesNotMatch(ctlText, /exec "\$0"/, 'ctl must not recursively exec itself');
+    assert.doesNotMatch(ctlText, /2>\/dev\/null \|\| true/, 'ctl --list must not swallow errors');
+    assert.doesNotMatch(ctlText, /docs\/control-protocol\.md/);
+    assert.doesNotMatch(docText, /docs\/control-protocol\.md/);
+    for (const needle of ['wordcraft-cli commands --json', 'gridcraft-cli commands', 'deckcraft-cli commands', 'pdfcraft ctl ui.commands']) {
+      assert.ok(ctlText.includes(needle), `ctl missing ${needle}`);
+      assert.ok(docText.includes(needle), `doc missing ${needle}`);
+    }
+    assert.ok(!ctlText.includes('photocraft-cli'), 'uninstalled apps should not be listed');
+    // Doc distinguishes wire JSON replies from CLI stdout/stderr conventions and never calls pdfcraft ctl offline.
+    assert.doesNotMatch(docText, /"ok":false,"error":"\.\.\."\}\` \(exit 1\)/);
+    assert.match(docText, /stderr/i);
+    assert.doesNotMatch(docText, /offline[^\n]*pdfcraft ctl ui\.commands/i);
+    assert.match(docText, /pdfcraft-cli tools/);
+    assert.match(docText, /deckcraft-cli commands.*--json/i);
+    assert.match(docText, /app\.quit/);
+
+    // Bash-only (no BusyBox) + desktop app: /usr/bin/ctl uses #!/bin/bash.
+    const bashOnly = new Map(officeCtlEntries(new Set(['bash', 'wordcraft'])).map((e) => [e.path, e]));
+    assert.match(String(bashOnly.get('/usr/bin/ctl')?.data), /^#!\/bin\/bash\n/);
+    assert.ok(bashOnly.has('/usr/share/doc/h5box/office-ctl.md'));
+
+    // Toolbox-only (no BusyBox, no bash) + desktop app: doc only, no broken /usr/bin/ctl script.
+    const toolboxOnly = new Map(officeCtlEntries(new Set(['wordcraft'])).map((e) => [e.path, e]));
+    assert.equal(toolboxOnly.has('/usr/bin/ctl'), false, 'toolbox-only image must not install /usr/bin/ctl');
+    const toolboxDoc = String(toolboxOnly.get('/usr/share/doc/h5box/office-ctl.md')?.data ?? '');
+    assert.ok(toolboxDoc.length > 100);
+    assert.doesNotMatch(toolboxDoc, /^## Unified `ctl` helper/m);
+
+    // agentNotes points to `ctl --help` only when a POSIX shell is present, else `<app> ctl --help`.
+    const notesBusybox = agentNotes(new Set(['busybox', 'wordcraft']));
+    assert.match(notesBusybox, /`ctl --help`/);
+    assert.match(notesBusybox, /\/usr\/share\/doc\/h5box\/office-ctl\.md/);
+    const notesBash = agentNotes(new Set(['bash', 'wordcraft']));
+    assert.match(notesBash, /`ctl --help`/);
+    const notesToolbox = agentNotes(new Set(['wordcraft']));
+    assert.doesNotMatch(notesToolbox, /`ctl --help`/);
+    assert.doesNotMatch(notesToolbox, /ctl commands/);
+    assert.match(notesToolbox, /<app> ctl --help/);
+    assert.match(notesToolbox, /\/usr\/share\/doc\/h5box\/office-ctl\.md/);
   });
 });

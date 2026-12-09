@@ -1,0 +1,95 @@
+Leave Start screen (Backstage) on programmatic/ctl file.open and file.new, remove missing docs/control-protocol.md from --help, and document command discovery in ctl --help.
+
+--- a/apps/wordcraft/src/ctl.rs
++++ b/apps/wordcraft/src/ctl.rs
+@@ -5,7 +5,7 @@
+ use std::io::Write;
+ 
+ const USAGE: &str = "\
+-wordcraft ctl — control a running WordCraft window
++wordcraft ctl — control a running Documents window
+ 
+ USAGE:
+   wordcraft ctl --list
+@@ -15,7 +15,28 @@
+ $XDG_CONFIG_HOME/wordcraft/control-<pid>.sock /
+ ~/.config/wordcraft/control-<pid>.sock when XDG_RUNTIME_DIR is unset).
+ Without --pid, connects to the newest running window; stale sockets whose
+-owner process is gone are skipped and removed.
++owner process is gone are skipped and removed. [params-json] defaults to {}.
++
++DISCOVERING COMMANDS:
++  wordcraft-cli commands --json       list all commands offline (no window needed)
++  wordcraft ctl engine.commands       list commands from a live window
++                                      (optional: '{\"search\":\"file\"}')
++  ctl commands wordcraft              unified command-list helper (see: ctl --help)
++
++Any engine or UI command id (file.new, file.open, file.save, text.insert, ...)
++may be passed directly as <method> as well as through engine.execute.
++
++EXAMPLES:
++  wordcraft ctl --list
++  wordcraft ctl file.new
++  wordcraft ctl file.open '{\"path\":\"/tmp/doc.docx\"}'
++  wordcraft ctl text.insert '{\"text\":\"Hello\"}'
++  wordcraft ctl file.save '{\"path\":\"/tmp/out.docx\"}'
++  wordcraft ctl document.inspect '{\"text\":true}'
++  wordcraft ctl ui.inspect
++  wordcraft ctl app.quit '{\"force\":true}'
++
++See /usr/share/doc/h5box/office-ctl.md for the in-box protocol reference.
+ ";
+ 
+ #[cfg(unix)]
+--- a/apps/wordcraft/src/main.rs
++++ b/apps/wordcraft/src/main.rs
+@@ -259,21 +259,26 @@
+ }
+ 
+ const USAGE: &str = "\
+-wordcraft — the WordCraft desktop app
++wordcraft — the Documents desktop app
+ 
+ USAGE:
+   wordcraft [--sample] [--control PORT] [--control-token TOKEN | --control-token-file PATH] [FILE…]
++  wordcraft ctl [--list | [--pid PID] <method> [params-json]]
++  wordcraft <subcommand> [args…]   (same as wordcraft-cli)
+ 
+ OPTIONS:
+   --sample                     open the sample document
+   --control PORT               start the localhost control server on PORT, for agents and scripts
+-                               (or set WORDCRAFT_CONTROL_PORT); see docs/control-protocol.md
++                               (or set WORDCRAFT_CONTROL_PORT); see wordcraft ctl --help
+   --control-token TOKEN        the 64 hex digits clients authenticate with
+                                (or set WORDCRAFT_CONTROL_TOKEN); without one a token is generated
+   --control-token-file PATH    read the token from a file instead
+                                (or set WORDCRAFT_CONTROL_TOKEN_FILE)
+   --version                    print the version
+   -h, --help                   print this help
++
++Drive a running window: wordcraft ctl --help (or: ctl --help).
++List commands offline:  wordcraft-cli commands --json (or: ctl commands wordcraft).
+ ";
+ 
+ /// The commit the build came from (short), or `dev`.
+--- a/crates/ui-egui/src/app/commands.rs
++++ b/crates/ui-egui/src/app/commands.rs
+@@ -273,6 +273,18 @@
+             self.recovery_seen = true;
+             self.sync_document();
+         }
++        // Programmatic/ctl file.open, file.new and file.newFromTemplate leave the Start screen
++        // (Backstage) and show the opened or created document directly.
++        if let Ok(v) = &r
++            && matches!(id, "file.open" | "file.new" | "file.newFromTemplate")
++            && (self.session.document_id() != document || v.get("alreadyOpen").and_then(Value::as_bool) == Some(true))
++            && self.has_document()
++        {
++            self.ui.backstage = false;
++            if let Some(ctx) = &ctx {
++                self.canvas.focus_page(ctx);
++            }
++        }
+         // An explicit save to the document's own file lets AutoSave keep writing there.
+         if let Ok(v) = &r
+             && matches!(id, "file.save" | "file.saveAs")
