@@ -553,12 +553,26 @@ export class HttpSource implements ImageSource {
       return;
     }
     let delivered = 0;
+    let callbackFailed = false;
+    const deliver = (piece: Uint8Array): void => {
+      try {
+        onPiece(piece);
+      } catch (err) {
+        callbackFailed = true;
+        throw err;
+      }
+    };
     for (let tried = 0; ; tried++) {
+      if (this.signal?.aborted) throw new KError(E.IO, `cannot fetch ${this.url}: aborted; the box stopped`);
       this.requests++;
       const reqOffset = offset + delivered;
       let failure: string;
       try {
-        const res = await fetch(this.url, { headers: { Range: `bytes=${reqOffset}-${offset + length - 1}` }, cache: 'no-store' });
+        const res = await fetch(this.url, {
+          headers: { Range: `bytes=${reqOffset}-${offset + length - 1}` },
+          cache: 'no-store',
+          signal: this.signal,
+        });
         if (res.status >= 500 || res.status === 429 || res.status === 408) {
           failure = `HTTP ${res.status}`;
           await res.body?.cancel().catch(() => {});
@@ -575,7 +589,7 @@ export class HttpSource implements ImageSource {
             this.bytes += body.length;
             this.size = body.length;
             this.whole = body;
-            onPiece(body.subarray(reqOffset, offset + length));
+            deliver(body.subarray(reqOffset, offset + length));
             return;
           }
           if (res.status !== 206) {
@@ -599,7 +613,7 @@ export class HttpSource implements ImageSource {
             this.etag ??= etag;
             this.size = total;
             this.bytes += body.length;
-            onPiece(body);
+            deliver(body);
             return;
           }
           const reader = res.body.getReader();
@@ -616,7 +630,7 @@ export class HttpSource implements ImageSource {
               if (got > expected) throw new KError(E.IO, `${this.url}: short response`);
               this.bytes += value.byteLength;
               delivered += value.byteLength;
-              onPiece(value);
+              deliver(value);
             }
           } catch (err) {
             await reader.cancel().catch(() => {});
@@ -626,11 +640,11 @@ export class HttpSource implements ImageSource {
           return;
         }
       } catch (err) {
-        if (err instanceof KError) throw err;
+        if (callbackFailed || err instanceof KError) throw err;
         failure = String((err as Error)?.message ?? err);
       }
+      if (this.signal?.aborted) throw new KError(E.IO, `cannot fetch ${this.url}: ${failure}; the box stopped`);
       if (tried === RETRY_MS.length) throw Object.assign(new KError(E.IO, `cannot fetch ${this.url}: ${failure}`), { unfetched: true as const });
-      if (this.signal?.aborted) throw new KError(E.IO, `cannot fetch ${this.url}: ${failure}`);
       await pause(RETRY_MS[tried], this.signal);
       if (this.signal?.aborted) throw new KError(E.IO, `cannot fetch ${this.url}: ${failure}; the box stopped`);
     }
@@ -908,8 +922,9 @@ const CACHE_BATCH = 32;
 /** Minimum chunk count and raw byte span for coalesced compressed-stripe caching (keeps small reads per-chunk). */
 const STRIPE_MIN_CHUNKS = 6;
 const STRIPE_MIN_BYTES = 1 << 20;
-/** Maximum chunks packed into a single Cache API stripe entry (~25 MiB compressed for 256 KiB chunks). */
+/** Maximum chunks and stored bytes packed into a single Cache API stripe entry (strictly under MAX_PENDING_CACHE_BYTES). */
 const MAX_STRIPE_CHUNKS = 256;
+const MAX_STRIPE_BYTES = 32 << 20;
 /** Target work slice on the reader's thread (ms) before yielding a macrotask. */
 const DECODE_SLICE_MS = 6;
 
@@ -1081,9 +1096,12 @@ export class ImageReader {
     const rawSpan = Math.min((last + 1) * this.chunkSize, this.size) - first * this.chunkSize;
     if (rawSpan < STRIPE_MIN_BYTES) return [];
     const ranges: [number, number][] = [];
-    for (let a = first; a <= last; a += MAX_STRIPE_CHUNKS) {
-      const b = Math.min(a + MAX_STRIPE_CHUNKS - 1, last);
-      if (b - a + 1 >= STRIPE_MIN_CHUNKS) ranges.push([a, b]);
+    for (let a = first; a <= last; ) {
+      const maxB = Math.min(a + MAX_STRIPE_CHUNKS - 1, last);
+      let b = a;
+      while (b < maxB && this.starts[b + 2] - this.starts[a] <= MAX_STRIPE_BYTES) b++;
+      if (b - a + 1 >= STRIPE_MIN_CHUNKS && this.starts[b + 1] - this.starts[a] <= MAX_STRIPE_BYTES) ranges.push([a, b]);
+      a = b + 1;
     }
     return ranges;
   }
@@ -1097,10 +1115,15 @@ export class ImageReader {
     shareFirst = false,
     shareLast = false,
   ): Promise<void> {
+    let aborted = false;
+    const isAborted = (): boolean => aborted;
     const settle = (i: number, data: Uint8Array): void => {
+      if (aborted) return;
+      const waiter = waiters.get(i);
+      if (!waiter) return;
       this.remember(i, data);
-      this.pending.delete(i);
-      waiters.get(i)!.resolve(data);
+      if (this.pending.get(i) === waiter.promise) this.pending.delete(i);
+      waiter.resolve(data);
       waiters.delete(i);
     };
     const discard = (i: number): void => {
@@ -1280,11 +1303,19 @@ export class ImageReader {
         else runs.push([i]);
       }
       const cacheChunk = (i: number, stored: Uint8Array): void => {
+        if (aborted) return;
         const c = chunkCollector.get(i);
         if (c) c.stored.set(i, tightCopy(stored));
         else this.persistent?.put(i, stored);
       };
-      await Promise.all(runs.map((run) => this.fetchRun(run, settle, cacheChunk)));
+      await Promise.all(
+        runs.map((run) =>
+          this.fetchRun(run, settle, cacheChunk, isAborted).catch((err) => {
+            aborted = true;
+            throw err;
+          }),
+        ),
+      );
       if (this.persistent && collectors.length > 0) {
         for (const c of collectors) {
           const need = c.last - c.first + 1;
@@ -1299,11 +1330,13 @@ export class ImageReader {
         }
       }
     } catch (err) {
+      aborted = true;
       const error = err instanceof KError ? err : new KError(E.IO, String((err as Error)?.message ?? err));
       for (const [i, waiter] of waiters) {
-        this.pending.delete(i);
+        if (this.pending.get(i) === waiter.promise) this.pending.delete(i);
         waiter.reject(error);
       }
+      waiters.clear();
     }
   }
 
@@ -1347,19 +1380,22 @@ export class ImageReader {
     run: number[],
     settle: (i: number, data: Uint8Array) => void,
     cacheChunk: (i: number, stored: Uint8Array) => void,
+    isAborted: () => boolean,
   ): Promise<void> {
+    if (isAborted()) return;
     const start = this.starts[run[0]];
     const end = this.starts[run[run.length - 1] + 1];
     const totalLen = end - start;
     // What the first read of the image brought beyond the index is not asked for again.
     const have = Math.min(Math.max(this.prefix.length - start, 0), totalLen);
     if (this.unpack && typeof this.sums[run[0]] === 'string') {
-      await this.fetchRunParallel(run, start, totalLen, have, settle, cacheChunk);
+      await this.fetchRunParallel(run, start, totalLen, have, settle, cacheChunk, isAborted);
       return;
     }
     let bytes = this.prefix.subarray(start, start + have);
     if (have < totalLen) {
       const rest = await this.source.read(this.dataOffset + start + have, totalLen - have);
+      if (isAborted()) return;
       if (rest.length !== totalLen - have) throw new KError(E.IO, 'image is truncated');
       if (have === 0) bytes = rest;
       else {
@@ -1370,15 +1406,18 @@ export class ImageReader {
       }
     }
     const decoded = new Array<Uint8Array>(run.length);
-    await this.forEachBatch(run.length, (k) =>
-      (async () => {
+    await this.forEachBatch(run.length, (k) => {
+      if (isAborted()) return null;
+      return (async () => {
         const i = run[k];
         const stored = bytes.subarray(this.starts[i] - start, this.starts[i + 1] - start);
         if (!(await this.intact(i, stored))) throw new KError(E.IO, `image chunk ${i} is corrupt`);
+        if (isAborted()) return;
         cacheChunk(i, stored);
         decoded[k] = await this.decode(i, stored);
-      })(),
-    );
+      })();
+    });
+    if (isAborted()) return;
     this.stats.fetched += run.length;
     run.forEach((i, k) => settle(i, decoded[k]));
   }
@@ -1391,6 +1430,7 @@ export class ImageReader {
     have: number,
     settle: (i: number, data: Uint8Array) => void,
     cacheChunk: (i: number, stored: Uint8Array) => void,
+    isAborted: () => boolean,
   ): Promise<void> {
     let failed: unknown = null;
     let nextSettle = 0;
@@ -1404,19 +1444,25 @@ export class ImageReader {
 
     const fail = (err: unknown): void => {
       if (failed === null) {
-        failed = err;
-        allDone.reject(err);
+        failed = err instanceof KError ? err : new KError(E.IO, String((err as Error)?.message ?? err));
+        allDone.reject(failed);
       }
     };
 
     const pump = (): void => {
-      while (failed === null && active < UNPACK_INFLIGHT && queue.length > 0) {
+      while (failed === null && !isAborted() && active < UNPACK_INFLIGHT && queue.length > 0) {
         const { k, i, stored } = queue.shift()!;
         active++;
         this.unpack!(stored, this.rawLength(i), this.sums[i] as string, single).then(
           (res) => {
             active--;
             if (failed !== null) return;
+            if (isAborted()) {
+              queue.length = 0;
+              ready.clear();
+              if (active === 0) allDone.resolve();
+              return;
+            }
             if (!res.ok) {
               fail(this.unpackError(i, res.reason));
               return;
@@ -1444,6 +1490,7 @@ export class ImageReader {
     let buf: Uint8Array | null = null;
     const feed = (piece: Uint8Array): void => {
       if (failed !== null) throw failed;
+      if (isAborted()) throw new KError(E.IO, 'image load aborted');
       totalFed += piece.length;
       let at = 0;
       while (at < piece.length && cursor < run.length) {
@@ -1474,6 +1521,11 @@ export class ImageReader {
       if (have < totalLen) {
         if (this.source.readStream) await this.source.readStream(this.dataOffset + start + have, totalLen - have, feed);
         else feed(await this.source.read(this.dataOffset + start + have, totalLen - have));
+      }
+      if (isAborted()) {
+        queue.length = 0;
+        ready.clear();
+        return;
       }
       if (failed !== null) throw failed;
       if (totalFed !== totalLen) throw new KError(E.IO, 'image is truncated');

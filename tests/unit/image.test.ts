@@ -8,6 +8,7 @@ import { E, KError } from '../../src/shared/errno.ts';
 import { pinnedHeadKey, prefetchImageHead } from '../../src/shared/image-head.ts';
 import { MemFile, MemFs } from '../../src/kernel/fs/memfs.ts';
 import {
+  BlobSource,
   BytesSource,
   HEAD_PROBE,
   HEADER_SIZE,
@@ -15,6 +16,7 @@ import {
   crc32,
   decodeHeader,
   encodeHeader,
+  encodeImage,
   indexCheck,
   openImage,
   openImageUrl,
@@ -22,8 +24,10 @@ import {
   type ChunkUnpacker,
   type ImageCache,
   type ImageEntry,
+  type ImageSource,
   type OpenedImage,
 } from '../../src/kernel/fs/image.ts';
+import { createChunkCodec } from '../../src/kernel/packer.web.ts';
 import { buildImage, type ImageSpecEntry } from '../../tools/mkimage.mjs';
 import { V010_PLAIN, asOldVersion, chunkOf, digestOf, forgeCrc, imageServer, indexOf, sha256 } from './image-forge.ts';
 
@@ -1318,5 +1322,367 @@ describe('parallel unpack, streaming Range, and deferred cache writes', () => {
     const colocA = colocTree.get('/usr/share/fonts/dejavu/A.ttf')!;
     const colocC = colocTree.get('/usr/share/fonts/dejavu/C.ttf')!;
     assert.equal(colocC.o!, colocA.o! + colocA.s!, 'with colocate, dejavu fonts are contiguous');
+  });
+
+  it('createChunkCodec().close() rejects in-flight jobs, prevents respawning workers, and revokes leaked blob URLs on worker init error', async () => {
+    const origWorker = globalThis.Worker;
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    let created = 0;
+    let terminated = 0;
+    let posted = 0;
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    let failCtor = false;
+
+    class FakeWorker {
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: ((ev: ErrorEvent) => void) | null = null;
+      constructor(_url: string | URL, _opts?: WorkerOptions) {
+        if (failCtor) throw new Error('blocked by CSP');
+        created++;
+      }
+      postMessage(_msg: unknown, _transfer?: Transferable[]): void {
+        posted++;
+      }
+      terminate(): void {
+        terminated++;
+      }
+    }
+
+    URL.createObjectURL = () => {
+      const u = `blob:fake-${createdUrls.length + 1}`;
+      createdUrls.push(u);
+      return u;
+    };
+    URL.revokeObjectURL = (u: string) => {
+      revokedUrls.push(u);
+    };
+    (globalThis as unknown as { Worker: unknown }).Worker = FakeWorker;
+
+    const within = <T>(p: Promise<T>, ms = 200): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout>;
+      return Promise.race([
+        p,
+        new Promise<T>((_, rej) => {
+          timer = setTimeout(() => rej(new Error(`promise hung for ${ms} ms`)), ms);
+        }),
+      ]).finally(() => clearTimeout(timer));
+    };
+
+    try {
+      const codec = createChunkCodec(2);
+      const big = new Uint8Array(70_000);
+      const inFlightUnpack = codec.unpackChunk(big, big.length, sha256(big), false);
+      const inFlightPack = codec.packChunk(new Uint8Array(1024));
+      assert.equal(created, 2);
+      assert.equal(posted, 2);
+      assert.equal(terminated, 0);
+
+      codec.close();
+      await assert.rejects(within(inFlightUnpack), (err) => err instanceof KError && err.errno === E.IO && /closed/.test(err.message));
+      await assert.rejects(within(inFlightPack), (err) => err instanceof KError && err.errno === E.IO && /closed/.test(err.message));
+      assert.equal(terminated, 2, 'all active workers terminated on close');
+      assert.deepEqual(revokedUrls, createdUrls, 'blob URL revoked on close');
+
+      // Calling unpackChunk/packChunk after close must reject immediately without spawning new workers or URLs.
+      const workersAfterClose = created;
+      const urlsAfterClose = createdUrls.length;
+      await assert.rejects(within(codec.unpackChunk(big, big.length, sha256(big), false)), (err) => err instanceof KError && err.errno === E.IO && /closed/.test(err.message));
+      await assert.rejects(within(codec.packChunk(new Uint8Array(1024))), (err) => err instanceof KError && err.errno === E.IO && /closed/.test(err.message));
+      assert.equal(created, workersAfterClose, 'no worker spawned after close');
+      assert.equal(createdUrls.length, urlsAfterClose, 'no blob URL created after close');
+
+      // Initial Worker constructor failure (e.g. CSP blocking blob:) immediately revokes the created URL and falls back inline.
+      failCtor = true;
+      const codecCsp = createChunkCodec(2);
+      const raw = bytesOf('inline fallback payload');
+      const res = await codecCsp.unpackChunk(raw, raw.length, sha256(raw), false);
+      assert.equal(res.ok, true);
+      assert.deepEqual(revokedUrls, createdUrls, 'blob URL revoked immediately when initial Worker construction throws');
+      codecCsp.close();
+    } finally {
+      (globalThis as unknown as { Worker: unknown }).Worker = origWorker;
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  it('HttpSource.readStream() forwards AbortSignal to fetch and does not retry non-KError thrown by onPiece or ChunkUnpacker', async (t) => {
+    // 1. Stalled fetch cancels immediately when AbortController aborts (signal forwarded to fetch, 0 retries).
+    const stop = new AbortController();
+    let abortCalls = 0;
+    let sawSignal = false;
+    t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+      abortCalls++;
+      sawSignal = init?.signal === stop.signal;
+      return await new Promise<Response>((_resolve, reject) => {
+        if (!init?.signal) {
+          setTimeout(() => reject(new Error('fetch never received AbortSignal')), 150);
+          return;
+        }
+        const onAbort = () => reject(new DOMException('The operation was aborted.', 'AbortError'));
+        if (init.signal.aborted) onAbort();
+        else init.signal.addEventListener('abort', onAbort, { once: true });
+      });
+    });
+    const abortSource = new HttpSource('http://stream-abort.test/img.h5img', stop.signal);
+    const abortStart = performance.now();
+    const abortPromise = abortSource.readStream(0, 1024, () => {});
+    setTimeout(() => stop.abort(), 15);
+    await assert.rejects(abortPromise, (err: KError) => err instanceof KError && err.errno === E.IO && err.unfetched !== true);
+    assert.equal(sawSignal, true, 'fetch received HttpSource AbortSignal');
+    assert.equal(abortCalls, 1, 'aborted stream is not retried');
+    assert.ok(performance.now() - abortStart < 500, 'aborted promptly without waiting for retry backoff');
+
+    // 2. Non-KError thrown by onPiece cancels the stream immediately with zero retries.
+    let pieceCalls = 0;
+    let streamCancelled = false;
+    t.mock.method(globalThis, 'fetch', async () => {
+      pieceCalls++;
+      let sent = false;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!sent) {
+            sent = true;
+            controller.enqueue(new Uint8Array(64));
+          } else {
+            controller.enqueue(new Uint8Array(64));
+          }
+        },
+        cancel() {
+          streamCancelled = true;
+        },
+      });
+      return new Response(body, {
+        status: 206,
+        headers: { 'Content-Range': 'bytes 0-127/128', ETag: '"cb-v1"' },
+      });
+    });
+    const cbSource = new HttpSource('http://stream-cb.test/img.h5img');
+    const cbStart = performance.now();
+    await assert.rejects(
+      cbSource.readStream(0, 128, () => {
+        throw new Error('consumer failure');
+      }),
+      /consumer failure/,
+    );
+    assert.equal(pieceCalls, 1, 'non-KError from onPiece is not retried');
+    assert.equal(streamCancelled, true, 'response stream cancelled when onPiece throws');
+    assert.ok(performance.now() - cbStart < 90, 'rejected immediately without retry delay');
+
+    // 3. Non-KError rejection from ChunkUnpacker on parallel streaming path fails once as EIO without retrying HTTP Range.
+    const built = buildImage({
+      entries: [
+        { path: '/a/pad.bin', data: noise(3, PAD) },
+        { path: '/z/data.bin', data: noise(4, CHUNK * 4) },
+      ],
+      chunkSize: CHUNK,
+      mtime: 1_000_000,
+    });
+    const entry = flatten(indexOf(built.image).root).get('/z/data.bin')!;
+    const img = built.image;
+    let dataRangeCalls = 0;
+    t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+      const range = (init.headers as Record<string, string>).Range;
+      const [, a, bRaw] = /^bytes=(\d+)-(\d+)$/.exec(range)!.map(Number);
+      const b = Math.min(bRaw, img.length - 1);
+      const slice = img.subarray(a, b + 1);
+      const headers = { 'Content-Range': `bytes ${a}-${b}/${img.length}`, ETag: '"unpack-err"' };
+      if (a === 0) return new Response(slice.slice(), { status: 206, headers });
+      dataRangeCalls++;
+      let off = 0;
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (off >= slice.length) {
+            controller.close();
+            return;
+          }
+          if (off >= CHUNK) await new Promise((r) => setTimeout(r, 10));
+          const next = Math.min(off + CHUNK, slice.length);
+          controller.enqueue(slice.slice(off, next));
+          off = next;
+        },
+      });
+      return new Response(body, { status: 206, headers });
+    });
+    const opened = await openImageUrl('http://stream-unpack.test/img.h5img', {
+      unpack: async () => {
+        throw new TypeError('subtle digest boom');
+      },
+    });
+    const uStart = performance.now();
+    await assert.rejects(opened.reader.read(entry.o!, entry.s!), (err) => err instanceof KError && err.errno === E.IO && /subtle digest boom/.test(err.message));
+    assert.equal(dataRangeCalls, 1, 'non-KError from ChunkUnpacker did not trigger Range retries');
+    assert.ok(performance.now() - uStart < 150, 'failed fast without retry backoff');
+  });
+
+  it('splits large incompressible stripes within ChunkCache pending byte limit instead of silently dropping them', async () => {
+    // 14 uncompressed 4 MiB chunks = 56 MiB (> 48 MiB ChunkCache pending cap, <= 256 MAX_STRIPE_CHUNKS).
+    const bigChunk = 4 << 20;
+    const count = 14;
+    const total = bigChunk * count;
+    const pieces: Uint8Array[] = [];
+    for (let i = 0; i < count; i++) {
+      const buf = new Uint8Array(bigChunk);
+      buf.fill((i + 1) & 0xff);
+      buf[0] = i;
+      buf[bigChunk - 1] = 255 - i;
+      pieces.push(buf);
+    }
+    const root: ImageEntry = {
+      n: '',
+      m: A.S_IFDIR | 0o755,
+      t: 1_000_000,
+      c: [{ n: 'large.bin', m: A.S_IFREG | 0o644, t: 1_000_000, s: total, o: 0 }],
+    };
+    const encoded = await encodeImage(root, pieces, { compress: false, chunkSize: bigChunk });
+    const cache = memoryCache();
+    const base = 'https://example.test/large-stripe.h5img';
+
+    // Cold read: stripes must be capped <= 32 MiB so ChunkCache does not silently drop them.
+    const cold = await openImage(new BlobSource(encoded.blob), {
+      cache,
+      cacheBase: base,
+      memoryBudget: bigChunk,
+      unpack: unpackChunkInline,
+    });
+    const gotCold = await cold.reader.read(0, total);
+    assert.equal(gotCold.length, total);
+    assert.equal(gotCold[0], 0);
+    assert.equal(gotCold[total - 1], 255 - (count - 1));
+    await settled();
+
+    const stripes1 = [...cache.entries.entries()].filter(([k]) => k.includes(`/${encoded.id}/s/`));
+    assert.ok(stripes1.length >= 1, 'large incompressible file must persist split stripes instead of dropping all');
+    for (const [k, bytes] of stripes1) {
+      assert.ok(bytes.byteLength <= 32 << 20, `stripe ${k} exceeds 32 MiB cap: ${bytes.byteLength}`);
+    }
+
+    // Second read hits persisted stripe(s) and caches the remaining split stripe; third read is 100% cached (0 fetched).
+    const second = await openImage(new BlobSource(encoded.blob), {
+      cache,
+      cacheBase: base,
+      memoryBudget: bigChunk,
+      unpack: unpackChunkInline,
+    });
+    await second.reader.read(0, total);
+    assert.ok(second.reader.stats.cached > 0, `expected cached chunks on second read, got ${second.reader.stats.cached}`);
+    await settled();
+
+    const thirdSource = new BlobSource(encoded.blob);
+    const third = await openImage(thirdSource, {
+      cache,
+      cacheBase: base,
+      memoryBudget: bigChunk,
+      unpack: unpackChunkInline,
+    });
+    const gotThird = await third.reader.read(0, total);
+    assert.equal(gotThird[0], 0);
+    assert.equal(gotThird[total - 1], 255 - (count - 1));
+    assert.equal(third.reader.stats.fetched, 0, 'all split stripes hit persistent cache with 0 source fetches');
+    assert.equal(third.reader.stats.cached, count);
+    assert.equal(thirdSource.requests, 1, 'header/index only on warm read');
+  });
+
+  it('aborts lingering runs on multi-run load failure without deleting a subsequent reader pending entry', async () => {
+    // Pad beyond HEAD_PROBE so /z/six.bin chunks are fetched from source rather than satisfied by readHead's prefix.
+    const padBytes = Math.ceil(PAD / CHUNK) * CHUNK;
+    const payload = noise(55, CHUNK * 6);
+    const built = buildImage({
+      entries: [
+        { path: '/a/pad.bin', data: noise(54, padBytes) },
+        { path: '/z/six.bin', data: payload },
+      ],
+      chunkSize: CHUNK,
+      mtime: 1_000_000,
+    });
+    const entry = flatten(indexOf(built.image).root).get('/z/six.bin')!;
+    const idx = indexOf(built.image);
+    const { dataOffset } = decodeHeader(built.image);
+    const firstChunk = Math.floor(entry.o! / CHUNK);
+    assert.equal(entry.o! % CHUNK, 0, 'six.bin starts on a chunk boundary');
+
+    // Pre-cache chunk (firstChunk + 2) so reading all 6 chunks splits remote fetches into two concurrent runs:
+    // runA = [firstChunk, firstChunk + 1] and runB = [firstChunk + 3, firstChunk + 4, firstChunk + 5].
+    const cache = memoryCache();
+    const base = 'https://example.test/multirun.h5img';
+    cache.entries.set(`https://example.test/.h5box-image/${built.id}/${firstChunk + 2}`, chunkOf(built.image, firstChunk + 2));
+
+    let chunk3Start = dataOffset;
+    for (let i = 0; i < firstChunk + 3; i++) chunk3Start += idx.chunks[i][0];
+    let chunk3Reads = 0;
+    const baseSource = new BytesSource(built.image);
+    const source: ImageSource = {
+      get size() {
+        return baseSource.size;
+      },
+      get requests() {
+        return baseSource.requests;
+      },
+      get bytes() {
+        return baseSource.bytes;
+      },
+      async read(offset: number, length: number): Promise<Uint8Array> {
+        if (offset === chunk3Start) chunk3Reads++;
+        return baseSource.read(offset, length);
+      },
+    };
+
+    const gateB = Promise.withResolvers<void>();
+    const gateNew = Promise.withResolvers<void>();
+    const enteredB = Promise.withResolvers<void>();
+    const enteredNew = Promise.withResolvers<void>();
+    const sum0 = idx.chunks[firstChunk][1] as string;
+    const sum3 = idx.chunks[firstChunk + 3][1] as string;
+    let chunk3Unpacks = 0;
+
+    const unpack: ChunkUnpacker = async (stored, rawLength, sum) => {
+      if (sum === sum0) {
+        // Wait until runB is actively in-flight inside unpack before failing runA.
+        await enteredB.promise;
+        return { ok: false, reason: 'corrupt' };
+      }
+      if (sum === sum3) {
+        chunk3Unpacks++;
+        if (chunk3Unpacks === 1) {
+          enteredB.resolve();
+          await gateB.promise;
+        } else if (chunk3Unpacks === 2) {
+          enteredNew.resolve();
+          await gateNew.promise;
+        }
+      }
+      return unpackChunkInline(stored, rawLength, sum);
+    };
+
+    // memoryBudget: 0 ensures remember() does not hide a mistakenly deleted pending entry.
+    const opened = await openImage(source, { cache, cacheBase: base, memoryBudget: 0, unpack });
+
+    // Start p1 covering all 6 chunks: runB pauses at gateB, then runA fails and rejects p1.
+    const p1 = opened.reader.read(entry.o!, entry.s!);
+    await assert.rejects(p1, (err) => err instanceof KError && err.errno === E.IO && new RegExp(`chunk ${firstChunk} is corrupt`).test(err.message));
+
+    // Immediately start a new reader p2 for chunk (firstChunk + 3); it installs a new pending entry and pauses at gateNew.
+    const p2 = opened.reader.read(entry.o! + CHUNK * 3, CHUNK);
+    await enteredNew.promise;
+    assert.equal(chunk3Reads, 2, 'runB and p2 each read chunk +3 once');
+
+    // Release the lingering runB from failed p1: it must NOT delete p2 pending entry or bump fetched stats.
+    gateB.resolve();
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(opened.reader.stats.fetched, 0, 'aborted lingering run did not settle or count chunks');
+
+    // While p2 is still pending, p3 must coalesce onto p2 pending entry rather than issuing a duplicate source read.
+    const p3 = opened.reader.read(entry.o! + CHUNK * 3, CHUNK);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(chunk3Reads, 2, 'p3 coalesced onto p2 pending entry (not deleted by lingering runB)');
+
+    gateNew.resolve();
+    const [got2, got3] = await Promise.all([p2, p3]);
+    assert.deepEqual(got2, payload.subarray(CHUNK * 3, CHUNK * 4));
+    assert.deepEqual(got3, payload.subarray(CHUNK * 3, CHUNK * 4));
+    assert.equal(chunk3Reads, 2);
   });
 });
