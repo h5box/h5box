@@ -22,10 +22,15 @@ import { WaitQueue } from './wait.ts';
 
 /** Default of /proc/sys/fs/inotify/max_queued_events. */
 export const MAX_QUEUED_EVENTS = 16384;
+/** Default of /proc/sys/fs/inotify/max_user_instances. */
+export const MAX_USER_INSTANCES = 128;
 /** Watches one inotify instance may hold. */
 const MAX_WATCHES = 8192;
 /** sizeof(struct inotify_event) without the name. */
 const EVENT_HEADER = 16;
+/** Per-event and per-watch overhead charged against Limits (bytes). */
+const EVENT_OVERHEAD = 64;
+const WATCH_OVERHEAD = 64;
 /** Bits of a watch mask that are kept: the events and the flags that affect delivery. */
 const STORED_BITS = A.IN_ALL_EVENTS | A.IN_ONESHOT | A.IN_EXCL_UNLINK;
 /** Events that are also reported to the watches on the directory holding the inode. */
@@ -45,6 +50,8 @@ interface QueuedEvent {
   name: string;
   /** The name NUL-padded to a multiple of 16 bytes, as read() returns it (empty: no name). */
   nameBytes: Uint8Array;
+  /** Bytes charged to Limits for this event (0 for overflow sentinel or when uncharged). */
+  cost: number;
 }
 
 const NO_NAME = new Uint8Array(0);
@@ -61,11 +68,17 @@ function paddedName(name: string): Uint8Array {
 export class InotifyGroup {
   readonly readWait = new WaitQueue();
   private readonly watches = new Map<number, Watch>();
+  private readonly onCharge: ((delta: number) => boolean) | null;
+  private charged = 0;
   private lastWd = 0;
   private queue: QueuedEvent[] = [];
   private head = 0;
   private overflowQueued = false;
   private closed = false;
+
+  constructor(onCharge: ((delta: number) => boolean) | null = null) {
+    this.onCharge = onCharge;
+  }
 
   /** Number of events waiting to be read. */
   get pending(): number {
@@ -89,6 +102,10 @@ export class InotifyGroup {
       return existing.wd;
     }
     if (this.watches.size >= MAX_WATCHES) throw new KError(E.NOSPC);
+    if (this.onCharge) {
+      if (!this.onCharge(WATCH_OVERHEAD)) throw new KError(E.NOMEM);
+      this.charged += WATCH_OVERHEAD;
+    }
     do {
       this.lastWd = this.lastWd >= 0x7fffffff ? 1 : this.lastWd + 1;
     } while (this.watches.has(this.lastWd));
@@ -118,27 +135,44 @@ export class InotifyGroup {
       if (i >= 0) list.splice(i, 1);
       if (list.length === 0) watch.inode.watches = null;
     }
+    if (this.onCharge) {
+      this.charged -= WATCH_OVERHEAD;
+      this.onCharge(-WATCH_OVERHEAD);
+    }
     if (ignored) this.enqueue(watch.wd, A.IN_IGNORED, 0, '');
+  }
+
+  private queueOverflow(): void {
+    if (this.overflowQueued) return;
+    this.overflowQueued = true;
+    this.push({ wd: -1, mask: A.IN_Q_OVERFLOW, cookie: 0, name: '', nameBytes: NO_NAME, cost: 0 });
   }
 
   /**
    * Queues an event. An event identical to the last unread one is merged
-   * into it; once the queue is full, events are dropped and a single
-   * IN_Q_OVERFLOW event is queued in their place.
+   * into it; once the queue is full (or memory limits refuse it), events are
+   * dropped and a single IN_Q_OVERFLOW event is queued in their place.
    */
-  enqueue(wd: number, mask: number, cookie: number, name: string): void {
+  enqueue(wd: number, mask: number, cookie: number, name: string, sharedNameBytes?: Uint8Array): void {
     if (this.closed) return;
     if (this.pending >= MAX_QUEUED_EVENTS) {
-      if (this.overflowQueued) return;
-      this.overflowQueued = true;
-      this.push({ wd: -1, mask: A.IN_Q_OVERFLOW, cookie: 0, name: '', nameBytes: NO_NAME });
+      this.queueOverflow();
       return;
     }
     if (this.pending > 0) {
       const last = this.queue[this.queue.length - 1];
       if (last.wd === wd && last.mask === mask && last.cookie === cookie && last.name === name) return;
     }
-    this.push({ wd, mask, cookie, name, nameBytes: paddedName(name) });
+    const nameBytes = sharedNameBytes ?? paddedName(name);
+    const cost = this.onCharge ? EVENT_OVERHEAD + nameBytes.byteLength : 0;
+    if (this.onCharge) {
+      if (!this.onCharge(cost)) {
+        this.queueOverflow();
+        return;
+      }
+      this.charged += cost;
+    }
+    this.push({ wd, mask, cookie, name, nameBytes, cost });
   }
 
   private push(event: QueuedEvent): void {
@@ -166,6 +200,7 @@ export class InotifyGroup {
     const out = new Uint8Array(size);
     const view = new DataView(out.buffer);
     let p = 0;
+    let freed = 0;
     for (let i = this.head; i < end; i++) {
       const ev = this.queue[i];
       view.setInt32(p, ev.wd, true);
@@ -174,9 +209,14 @@ export class InotifyGroup {
       view.setUint32(p + 12, ev.nameBytes.byteLength, true);
       out.set(ev.nameBytes, p + EVENT_HEADER);
       p += EVENT_HEADER + ev.nameBytes.byteLength;
+      freed += ev.cost;
       if (ev.mask === A.IN_Q_OVERFLOW) this.overflowQueued = false;
     }
     this.head = end;
+    if (freed > 0 && this.onCharge) {
+      this.charged -= freed;
+      this.onCharge(-freed);
+    }
     if (this.head === this.queue.length) {
       this.queue = [];
       this.head = 0;
@@ -193,6 +233,11 @@ export class InotifyGroup {
     for (const watch of [...this.watches.values()]) this.drop(watch, false);
     this.queue = [];
     this.head = 0;
+    if (this.charged > 0 && this.onCharge) {
+      const left = this.charged;
+      this.charged = 0;
+      this.onCharge(-left);
+    }
   }
 }
 
@@ -207,11 +252,13 @@ const dirBit = (inode: Inode): number => (inode.isDir ? A.IN_ISDIR : 0);
 function send(target: Inode, mask: number, name: string, cookie: number, child: Inode | null): void {
   const list = target.watches;
   if (!list) return;
+  let shared: Uint8Array | undefined;
   for (const watch of list.slice()) {
     if (!(watch.mask & mask & A.IN_ALL_EVENTS)) continue;
     // IN_EXCL_UNLINK: nothing about children that are no longer linked.
     if (child && watch.mask & A.IN_EXCL_UNLINK && child.nlink === 0) continue;
-    watch.group.enqueue(watch.wd, mask, cookie, name);
+    shared ??= paddedName(name);
+    watch.group.enqueue(watch.wd, mask, cookie, name, shared);
     if (watch.mask & A.IN_ONESHOT) watch.group.drop(watch, true);
   }
 }

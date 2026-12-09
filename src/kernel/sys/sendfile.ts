@@ -175,8 +175,10 @@ export function installSpliceSyscall(k: Kernel): void {
 
       let n: number;
       if (inPipe && outPipe) {
-        // No await between taking and putting: nothing else can fill the room seen above.
-        n = outPipe.put(inPipe.take(Math.min(want, outPipe.space)));
+        // No await between peeking and discarding: nothing else can fill the room seen above;
+        // if outPipe.put throws ENOMEM while growing, inPipe stays intact.
+        n = outPipe.put(inPipe.peek(Math.min(want, outPipe.space)));
+        inPipe.discard(n);
         inPipe.writeWait.wake();
         outPipe.readWait.wake();
       } else if (inPipe) {

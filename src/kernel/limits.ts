@@ -116,6 +116,10 @@ export class ResourceGroup {
   /** Tasks being started, not yet counted (fork, spawn in progress), and the memory they will hold. */
   starting = 0;
   startingBytes = 0;
+  /** Unreaped zombies that belonged to this group (counted toward its task limit, as cgroup pids does). */
+  zombies = 0;
+  /** Kernel memory held on behalf of this group (pipe/pty buffers, inotify queues, SysV semaphores). */
+  kernelBytes = 0;
   /** CPU time of members that have exited, ms. */
   exitedCpuMs = 0;
   /** Set once the CPU limit has ended the group. */
@@ -196,6 +200,8 @@ export class Limits implements FsQuota {
   fsUsed = 0;
   readonly filesLimit: number;
   filesUsed = 0;
+  /** Kernel memory held on behalf of programs (pipe/pty buffers, fetch bodies, inotify queues, SysV semaphores). */
+  kernelBytes = 0;
   /** Groups by id, while they have members. */
   readonly groups = new Map<number, ResourceGroup>();
   /** How often each of the box's limits refused something. */
@@ -326,7 +332,16 @@ export class Limits implements FsQuota {
     if (g.leader === proc) g.revoked = this.revoke(g);
     g.exitedCpuMs += this.k.acct.cpuMs(proc);
     g.procs.delete(proc);
+    g.zombies++;
     this.dropIfEmpty(g);
+  }
+
+  /** A zombie was reaped: its slot in its group's task count is free. */
+  reaped(proc: Process): void {
+    const g = proc.group;
+    if (!g) return;
+    g.zombies = Math.max(0, g.zombies - 1);
+    proc.group = null;
   }
 
   /**
@@ -356,15 +371,22 @@ export class Limits implements FsQuota {
 
   // --- what may start -----------------------------------------------------------------
 
-  /** Processes that have not exited (init is none). */
+  /** Processes that have not been reaped (zombies included, as cgroup pids does; init is none). */
   private liveProcesses(): number {
     let n = 0;
-    for (const p of this.k.procs.values()) if (p.state === 'running' && p !== this.k.init) n++;
+    for (const p of this.k.procs.values()) if (p.state !== 'dead' && p !== this.k.init) n++;
+    return n;
+  }
+
+  /** Unreaped zombies in the process table. */
+  private zombies(): number {
+    let n = 0;
+    for (const p of this.k.procs.values()) if (p.state === 'zombie') n++;
     return n;
   }
 
   private groupTasks(g: ResourceGroup): number {
-    let n = 0;
+    let n = g.zombies;
     for (const p of g.procs) n += p.threads.size;
     return n;
   }
@@ -389,7 +411,9 @@ export class Limits implements FsQuota {
    */
   startTask(parent: Process | null, cred: Cred, group: ResourceGroup | null, bytes: number | null): () => void {
     const proc = bytes !== null ? 1 : 0;
-    if (this.k.tasks.size + this.starting >= this.tasks) throw this.refuse('tasks', null, parent, E.AGAIN);
+    if (this.tasks !== Infinity && this.k.tasks.size + this.zombies() + this.starting >= this.tasks) {
+      throw this.refuse('tasks', null, parent, E.AGAIN);
+    }
     if (proc && this.processes !== Infinity && this.liveProcesses() + this.startingProcs >= this.processes) {
       throw this.refuse('processes', null, parent, E.AGAIN);
     }
@@ -456,14 +480,46 @@ export class Limits implements FsQuota {
     proc.libraryBytes += bytes;
   }
 
+  /**
+   * Kernel memory held on behalf of programs changes by `bytes`. Counted in
+   * boxMemory() and, when attributed to `group`, in that group's memory. With
+   * `check`, growth past the box's or group's limit fails with ENOMEM (and
+   * records a limit hit).
+   */
+  charge(bytes: number, proc: Process | null = null, group: ResourceGroup | null = proc?.group ?? null, check = true): void {
+    if (bytes === 0) return;
+    if (bytes > 0 && check) this.checkMemory(proc, group, bytes);
+    this.kernelBytes = Math.max(0, this.kernelBytes + bytes);
+    if (group) group.kernelBytes = Math.max(0, group.kernelBytes + bytes);
+  }
+
+  /** Like charge(), returning false instead of throwing ENOMEM past a limit. */
+  tryCharge(bytes: number, proc: Process | null = null, group: ResourceGroup | null = proc?.group ?? null): boolean {
+    if (bytes <= 0) {
+      this.charge(bytes, proc, group, false);
+      return true;
+    }
+    try {
+      this.charge(bytes, proc, group, true);
+      return true;
+    } catch (err) {
+      if (err instanceof KError && err.errno === E.NOMEM) return false;
+      throw err;
+    }
+  }
+
   private sum(procs: Iterable<Process>): number {
     let n = 0;
     for (const p of procs) n += this.memoryOf(p);
     return n;
   }
 
+  private groupMemory(g: ResourceGroup): number {
+    return this.sum(g.procs) + g.kernelBytes;
+  }
+
   boxMemory(): number {
-    return this.sum(this.k.procs.values());
+    return this.sum(this.k.procs.values()) + this.kernelBytes;
   }
 
   /**
@@ -473,7 +529,7 @@ export class Limits implements FsQuota {
    */
   memoryLeft(group: ResourceGroup | null, held: number): number {
     const gl = group?.limits.memoryBytes;
-    const groupLeft = group && finite(gl) ? gl - this.sum(group.procs) - group.startingBytes : Infinity;
+    const groupLeft = group && finite(gl) ? gl - this.groupMemory(group) - group.startingBytes : Infinity;
     return held + Math.min(this.memoryBytes - this.boxMemory() - this.startingBytes, groupLeft);
   }
 
@@ -484,7 +540,7 @@ export class Limits implements FsQuota {
       throw this.refuse('memory', null, proc, E.NOMEM);
     }
     const gl = group?.limits.memoryBytes;
-    if (group && finite(gl) && this.sum(group.procs) + group.startingBytes + more > gl) {
+    if (group && finite(gl) && this.groupMemory(group) + group.startingBytes + more > gl) {
       throw this.refuse('memory', group, proc, E.NOMEM);
     }
   }
@@ -602,7 +658,12 @@ export class Limits implements FsQuota {
     const acct = this.k.acct;
     const processes: ProcessUsage[] = [];
     let tasks = 0;
+    let zombies = 0;
     for (const p of this.k.procs.values()) {
+      if (p.state === 'zombie') {
+        zombies++;
+        continue;
+      }
       if (p.state !== 'running') continue;
       const { user, system } = acct.times(p);
       tasks += p.threads.size;
@@ -628,8 +689,8 @@ export class Limits implements FsQuota {
       groups,
       box: {
         memoryBytes: this.boxMemory(),
-        tasks,
-        processes: processes.length,
+        tasks: tasks + zombies,
+        processes: processes.length + zombies,
         fsBytes: this.fsUsed,
         snapshotBytes: this.k.rootfs.retained,
         fsFiles: this.filesUsed,
@@ -652,7 +713,7 @@ export class Limits implements FsQuota {
     return {
       id: g.id,
       pids: [...g.procs].map((p) => p.pid),
-      memoryBytes: this.sum(g.procs),
+      memoryBytes: this.groupMemory(g),
       tasks: this.groupTasks(g),
       cpuMs: cpu,
       limits: g.limits,

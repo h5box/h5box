@@ -116,6 +116,8 @@ export const FAILURE_STATUS = 403;
 const FAILURE_HEADER = 'X-H5box-Fetch-Error';
 /** Largest request body taken (it is held whole before fetch()). */
 const MAX_BODY = 128 * 1024 * 1024;
+/** Largest total of request bodies buffered across all connections at once. */
+const MAX_TOTAL_BODY = 128 * 1024 * 1024;
 /** Request bytes taken ahead of the request being answered (pipelining). */
 const INPUT_LIMIT = 1024 * 1024;
 /** Most of a ClientHello waited for before it is given up on. */
@@ -260,6 +262,8 @@ export class FetchBackend implements NetBackend {
   /** Origins whose requests needed the proxy: later ones go there at once. */
   private readonly needProxy = new Set<string>();
   private readonly connections = new Set<NetConnection>();
+  /** Total request body bytes currently buffered across all connections. */
+  private bodyBytes = 0;
   private warned = false;
   /** This boot's authority is in the system bundle. */
   private trusted = false;
@@ -358,6 +362,23 @@ export class FetchBackend implements NetBackend {
   /** A connection is over. */
   forget(conn: NetConnection): void {
     this.connections.delete(conn);
+  }
+
+  /** Reserves `bytes` of request-body buffer across all connections and box limits. */
+  reserveBody(bytes: number): boolean {
+    if (bytes <= 0) return true;
+    if (this.bodyBytes + bytes > MAX_TOTAL_BODY) return false;
+    if (this.kernel?.chargeMemory && !this.kernel.chargeMemory(bytes)) return false;
+    this.bodyBytes += bytes;
+    return true;
+  }
+
+  /** Returns `bytes` of reserved request-body buffer. */
+  releaseBody(bytes: number): void {
+    if (bytes <= 0) return;
+    const freed = Math.min(bytes, this.bodyBytes);
+    this.bodyBytes -= freed;
+    if (freed > 0) this.kernel?.chargeMemory?.(-freed);
   }
 
   close(): void {
@@ -756,6 +777,7 @@ class HttpBridge implements NetConnection {
   private ended = false;
   private closed = false;
   private abort: AbortController | null = null;
+  private bodyHeld = 0;
   // WebSocket mode
   private ws: WebSocketLike | null = null;
   private frames: Uint8Array = EMPTY;
@@ -807,6 +829,8 @@ class HttpBridge implements NetConnection {
     this.closed = true;
     this.out.stop();
     this.abort?.abort();
+    this.releaseBody();
+    this.parser.rest();
     this.wakeInput();
     if (this.wsPoll) clearInterval(this.wsPoll);
     try {
@@ -815,6 +839,13 @@ class HttpBridge implements NetConnection {
       // Already closing.
     }
     this.net.forget(this);
+  }
+
+  private releaseBody(): void {
+    if (this.bodyHeld === 0) return;
+    const n = this.bodyHeld;
+    this.bodyHeld = 0;
+    this.net.releaseBody(n);
   }
 
   private wakeInput(): void {
@@ -870,20 +901,41 @@ class HttpBridge implements NetConnection {
         if (ev.kind !== 'head') continue;
         const head = ev.head;
         if (head.upgrade) return await this.openWebSocket(head);
+        if (typeof head.body === 'number' && head.body > MAX_BODY) {
+          return await this.fail(413, `request bodies are held whole, and at most ${MAX_BODY} bytes`);
+        }
         if (head.expectContinue && head.body !== 0) await this.out.send(CONTINUE);
         const parts: Uint8Array[] = [];
         let size = 0;
-        for (;;) {
-          const b = await this.next();
-          if (!b) return await this.finish();
-          if (b.kind === 'error') return await this.fail(b.status || 400, b.message);
-          if (b.kind === 'end') break;
-          if (b.kind !== 'body') continue;
-          size += b.data.byteLength;
-          if (size > MAX_BODY) return await this.fail(413, `request bodies are held whole, and at most ${MAX_BODY} bytes`);
-          parts.push(b.data);
+        let keep = false;
+        try {
+          for (;;) {
+            const b = await this.next();
+            if (!b) return await this.finish();
+            if (b.kind === 'error') return await this.fail(b.status || 400, b.message);
+            if (b.kind === 'end') break;
+            if (b.kind !== 'body') continue;
+            size += b.data.byteLength;
+            if (size > MAX_BODY || !this.net.reserveBody(b.data.byteLength)) {
+              parts.length = 0;
+              this.releaseBody();
+              return await this.fail(
+                413,
+                size > MAX_BODY
+                  ? `request bodies are held whole, and at most ${MAX_BODY} bytes`
+                  : 'request body buffer limit reached',
+              );
+            }
+            this.bodyHeld += b.data.byteLength;
+            parts.push(b.data);
+          }
+          const body = parts.length ? concat(parts) : null;
+          parts.length = 0;
+          keep = await this.exchange(head, body);
+        } finally {
+          this.releaseBody();
         }
-        if (!(await this.exchange(head, parts.length ? concat(parts) : null))) return await this.finish();
+        if (!keep) return await this.finish();
       }
     } catch {
       await this.finish('ECONNRESET');
@@ -985,6 +1037,9 @@ class HttpBridge implements NetConnection {
           `${refusalHint(url, headers, this.net.route(this.origin.host) === 'injected')} (docs/fetch-network.md)`;
       await this.fail(FAILURE_STATUS, why + this.mixedNote(url));
       return false;
+    } finally {
+      body = null;
+      this.releaseBody();
     }
     const { res, proxied: viaProxy } = got;
     if (viaProxy) rec.route = 'proxy';

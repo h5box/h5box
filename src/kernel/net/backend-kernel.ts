@@ -105,5 +105,6 @@ export function backendKernel(k: Kernel): BackendKernel {
     },
     log: (level, message) => k.platform.log(level, message),
     record: (record, sink) => k.net.record(record, sink),
+    chargeMemory: (delta) => k.limits.tryCharge(delta),
   };
 }

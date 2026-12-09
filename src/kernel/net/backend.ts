@@ -160,6 +160,8 @@ export interface BackendKernel {
    * (NetBackend.connect()), which tells the audit record whose it was.
    */
   record(record: NetRecord, sink?: NetSink): void;
+  /** Accounts `delta` bytes of kernel memory held by the backend (+grow, -release); false past box limits. */
+  chargeMemory?(delta: number): boolean;
 }
 
 /** Receives what a UDP endpoint hears. `host` and `port` are a destination as send() was given it. */

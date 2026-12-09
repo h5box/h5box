@@ -74,11 +74,11 @@ box 用来执行别人写的命令（例如 AI agent 写的），这些命令可
 - `import pandas`（累计读入 54.6 MiB，其中 54 个 `.so` 共 20.5 MiB）：Chromium 535.7（499.6）MiB（1403 ms），Firefox 657.2 MiB（1601 ms）；10 万行 groupby：Chromium 542.3（533.6）MiB、Firefox 691.3 MiB；
 - 读遍 `/usr/lib/python3.14`（7,395 个文件共 175.5 MiB）并安静 40 s 后：无上限时 Chromium 890.2 → 732.4 MiB、Firefox 946.6 → 736.4 MiB；设 64 MiB 上限并去除可执行文件与 `.so` 重复副本后，Chromium 降至 740.5 → 591.3 MiB（`-141 MiB`）、Firefox 安静后降至 594.9 MiB（`-141.5 MiB`），`Cached` 封顶在 63.9 MiB。
 
-RLIMIT_AS、RLIMIT_DATA（不含库文件的内容）、box 与命令的内存上限、`/proc/<pid>/status` 的 VmSize/VmRSS（VmPeak/VmHWM 含 execve 之前的映像）、`statm`、`stat` 的 vsize/rss、`ru_maxrss`、`/proc/meminfo` 与 `sysinfo` 的已用量、`box.usage()` 都是这一个数。检查放在线性内存增长的唯一入口（`Mm` 的 `limit` 钩子：`mmap`、`mremap`）、新映像（spawn、execve、fork）与另两处（`memory_held`、`dl_open`）上；并发的 fork 先预留字节，不会一起越过上限。
+RLIMIT_AS、RLIMIT_DATA（不含库文件的内容）、box 与命令的内存上限、`/proc/<pid>/status` 的 VmSize/VmRSS（VmPeak/VmHWM 含 execve 之前的映像）、`statm`、`stat` 的 vsize/rss、`ru_maxrss`、`/proc/meminfo` 与 `sysinfo` 的已用量、`box.usage()` 都是这一个数。检查放在线性内存增长的唯一入口（`Mm` 的 `limit` 钩子：`mmap`、`mremap`）、新映像（spawn、execve、fork）与另两处（`memory_held`、`dl_open`）上；并发的 fork 先预留字节，不会一起越过上限。内核替程序持有的五类缓冲同样经 `Limits.charge` 计入 box 与所属命令组的 `memoryBytes`（并在 `usage()` 反映）：管道底层缓冲（按需分配，每用户软限 16 MiB、硬限 64 MiB）、pty 输入队列（4 KiB）与输出/回显缓冲（64 KiB）、fetch 网络跨连接请求体缓冲（总量上限 128 MiB，超限回 413）、inotify 监控项与事件队列（每用户上限 128 实例，内存到顶写 `IN_Q_OVERFLOW`）、SysV 信号量（系统总量上限 32000 个、1024 组，超限 `ENOSPC`，内存到顶 `ENOMEM`）。
 
 ### 任务数
 
-进程的每个线程算一个任务（同 Linux 的 threads-max、cgroup 的 pids）。fork、clone（线程）、posix_spawn、宿主的 spawn 在开始时就占一个名额（含要用的内存），失败或建成时放开，所以一次大量并发的 fork 也不会越过上限。
+进程的每个线程与未回收的僵尸进程均算一个任务（同 Linux 的 threads-max、cgroup 的 pids；僵尸退出时即释放 `argv`/`env`/映像引用，回收后归还名额）。fork、clone（线程）、posix_spawn、宿主的 spawn 在开始时就占一个名额（含要用的内存），失败或建成时放开，所以一次大量并发的 fork 也不会越过上限。
 
 ### 文件字节（`src/kernel/fs/memfs.ts`）
 
@@ -142,7 +142,7 @@ RLIMIT_AS、RLIMIT_DATA（不含库文件的内容）、box 与命令的内存�
 
 ## box 的上限
 
-**跑不可信的负载时请同时设内存上限。** 这道上限现在管得住的是照常向内核要内存的程序和 WASI 程序；存心的 WALI 程序能绕过它——用 `memory.grow` 指令直接长内存、让内核替它攒数据（管道、pty、请求体、僵尸进程等）都不计入（[内核安全审查](security/kernel-review.md) K7–K9，改动大，已定以后修）。修好之前，最后的兜底仍是浏览器或 Node 宿主对 Worker 的内存上限。默认只限进程和任务数，fork 炸弹的内存（每个 fork 出的 bash 约 20 MiB）在 Chromium 里由浏览器自己的共享内存块数兜底，在 Node 宿主里没有兜底（96 个进程约 2.7 GiB）。建议值：
+**跑不可信的负载时请同时设内存上限。** 这道上限现在管得住照常向内核要内存的程序、WASI 程序，以及内核替程序持有的管道、pty、fetch 请求体、inotify、SysV 信号量缓冲与僵尸进程；存心的 WALI 程序仍能通过 `memory.grow` 指令直接长内存、解除链接后仍开着的文件及少数其余内核对象绕过它（[内核安全审查](security/kernel-review.md) K7–K9）。彻底收齐之前，最后的兜底仍是浏览器或 Node 宿主对 Worker 的内存上限。默认只限进程和任务数，fork 炸弹的内存（每个 fork 出的 bash 约 20 MiB）在 Chromium 里由浏览器自己的共享内存块数兜底，在 Node 宿主里没有兜底（96 个进程约 2.7 GiB）。建议值：
 
 | 场景 | `memoryBytes` | `fsBytes` | 命令的 `limits` |
 |---|---|---|---|
@@ -156,9 +156,9 @@ const box = await boot({ rootfs, limits: { memoryBytes: 1 << 30, tasks: 128, fsB
 
 | 选项 | 默认 | 到顶时 |
 |---|---|---|
-| `memoryBytes` | 无 | 分配（`mmap`、`mremap`）`ENOMEM`；fork、spawn、execve 要的新内存不够时 `ENOMEM`；WASI 程序的 `memory.grow` 得 -1（见下）。`/proc/meminfo`、`sysinfo`、`free` 报的总量取它与 `memory` 选项中较小的，程序据此调整 |
-| `processes` | 96；`Infinity` 不限 | fork、spawn `EAGAIN`，root 也一样（线程不算） |
-| `tasks` | 256；`Infinity` 不限 | fork、clone、spawn `EAGAIN`，root 也一样（同 Linux 的 threads-max） |
+| `memoryBytes` | 无 | 分配（`mmap`、`mremap`）`ENOMEM`；fork、spawn、execve 要的新内存不够时 `ENOMEM`；管道写入、pty 从端输出、SysV 信号量创建 `ENOMEM`，fetch 请求体回 413，inotify 事件写 `IN_Q_OVERFLOW`；WASI 程序的 `memory.grow` 得 -1（见下）。`/proc/meminfo`、`sysinfo`、`free` 报的总量取它与 `memory` 选项中较小的，程序据此调整 |
+| `processes` | 96；`Infinity` 不限 | fork、spawn `EAGAIN`，root 也一样（含未回收的僵尸进程，线程不算） |
+| `tasks` | 256；`Infinity` 不限 | fork、clone、spawn `EAGAIN`，root 也一样（含未回收的僵尸进程，同 Linux 的 threads-max / cgroup pids） |
 | `fsBytes` | 无 | 写 `ENOSPC`（卷先放掉已落盘的内容），`df` 相符。检查点独占的字节（之后改过、删掉的文件的旧内容）也算，见 [snapshots.md](snapshots.md)“记账”；卷只算在内存里的 |
 | `fsFiles` | 无 | 建文件、目录、链接、设备节点 `ENOSPC`，`df -i` 相符；镜像的节点不算，检查点独占的算（上面“节点数”） |
 
@@ -224,7 +224,7 @@ const u = await box.usage();
 const off = box.onLimit((e) => console.log(e)); // { kind, scope, limit, count, group, pid }
 ```
 
-- `u.box.processes` 含 1 号进程（init），进程数的上限不算它（`limits.ts` 的 `liveProcesses`）：与上限比较时减 1。
+- `u.box.processes` 含 1 号进程（init）与未回收的僵尸进程，进程数的上限不算 init（`limits.ts` 的 `liveProcesses`）：与上限比较时减 1；`u.box.tasks` 与 `group.tasks` 同理含未回收的僵尸进程。`u.box.memoryBytes` 与 `group.memoryBytes` 包含经 `Limits.charge` 计入的内核缓冲。
 - 事件在某个上限第一次起作用时立即发出，之后同一个上限（box 的，或同一个组的）每秒至多一次，`count` 是累计次数；fork 炸弹不会淹没页面。
 - 进程自己的 rlimit 不发事件（那是程序的事）。
 - 在 box 里：`/proc/<pid>/stat`、`status`、`statm`、`limits`，`/proc/stat`、`/proc/meminfo`、`df`。

@@ -14,7 +14,7 @@ import type { Vfs } from '../fs/vfs.ts';
 import type { Kernel } from '../kernel.ts';
 import { breakLeases, grantLease } from '../lease.ts';
 import { Socket } from '../net/socket.ts';
-import { Pipe, PipeEnd } from '../pipe.ts';
+import { PIPE_BUF, PIPE_MAX_SIZE, PipeEnd } from '../pipe.ts';
 import type { Task } from '../task.ts';
 import { sleepOn, type WaitQueue } from '../wait.ts';
 import { statfsFile, statfsPath } from './mount.ts';
@@ -486,7 +486,11 @@ export function installFsSyscalls(k: Kernel): void {
         throw new KError(E.BADF);
       case A.F_SETPIPE_SZ:
         if (file instanceof PipeEnd) {
-          const size = Math.max(4096, Math.min(arg, 1 << 20));
+          if (arg < 0) throw new KError(E.INVAL);
+          if (arg > PIPE_MAX_SIZE && task.proc.cred.euid !== 0) throw new KError(E.PERM);
+          let size = PIPE_BUF;
+          const want = Math.min(arg, PIPE_MAX_SIZE);
+          while (size < want) size <<= 1;
           file.pipe.setCapacity(size);
           return size;
         }
@@ -541,23 +545,26 @@ export function installFsSyscalls(k: Kernel): void {
   h[K.pipe2] = (task, flags: number) => {
     if (flags & ~(A.O_CLOEXEC | A.O_NONBLOCK | A.O_DIRECT)) throw new KError(E.INVAL);
     const fds = task.proc.fds;
-    const pipe = new Pipe();
+    const pipe = k.newPipe(task);
     const kill = (t: Task, sig: number): void => k.sendSignalToTask(t, sig);
     const status = flags & A.O_NONBLOCK;
     const r = new PipeEnd(pipe, A.O_RDONLY | status, kill);
     const w = new PipeEnd(pipe, A.O_WRONLY | status, kill);
     const cloexec = (flags & A.O_CLOEXEC) !== 0;
-    const rfd = fds.alloc(r, cloexec);
-    let wfd: number;
+    let rfd = -1;
     try {
-      wfd = fds.alloc(w, cloexec);
+      rfd = fds.alloc(r, cloexec);
+      return [rfd, fds.alloc(w, cloexec)];
     } catch (err) {
-      fds.close(rfd);
+      if (rfd >= 0) fds.close(rfd);
+      else {
+        r.ref();
+        r.unref();
+      }
       w.ref();
       w.unref();
       throw err;
     }
-    return [rfd, wfd];
   };
 
   /**

@@ -9,6 +9,7 @@ import * as A from '../shared/abi.ts';
 import type { KValue } from '../shared/codec.ts';
 import { E, KError } from '../shared/errno.ts';
 import type { WallClock } from './clock.ts';
+import type { Limits, ResourceGroup } from './limits.ts';
 import type { Cred, Process, Task } from './task.ts';
 import { WaitQueue, sleepOn } from './wait.ts';
 
@@ -19,9 +20,12 @@ const MSGMNI = 32000;
 const MSGMAX = 8192;
 const MSGMNB = 16384;
 const SEMMSL = 32000;
-const SEMMNS = SEMMSL * MSGMNI;
+/** System-wide maximum number of SysV semaphores across all sets (classic Linux SEMMNS). */
+const SEMMNS = 32000;
 const SEMOPM = 500;
-const SEMMNI = 32000;
+const SEMMNI = 1024;
+/** Bytes charged per semaphore (four Int32Arrays: val, pid, ncnt, zcnt). */
+const SEM_BYTES = 16;
 export const SEMVMX = 32767;
 const SHMMNI = 4096;
 const SHMMIN = 1;
@@ -72,21 +76,36 @@ class MsgQueue extends IpcObject {
   lrpid = 0;
 }
 
-interface Semaphore {
-  val: number;
-  pid: number;
-  /** Tasks waiting for the value to grow / to reach zero. */
-  ncnt: number;
-  zcnt: number;
-}
-
 class SemSet extends IpcObject {
-  readonly sems: Semaphore[];
+  readonly nsems: number;
+  readonly val: Int32Array;
+  readonly pid: Int32Array;
+  /** Tasks waiting for the value to grow / to reach zero. */
+  readonly ncnt: Int32Array;
+  readonly zcnt: Int32Array;
+  readonly group: ResourceGroup | null;
+  readonly bytes: number;
   otime = 0;
 
-  constructor(index: number, seq: number, key: number, mode: number, cred: Cred, now: number, nsems: number) {
+  constructor(
+    index: number,
+    seq: number,
+    key: number,
+    mode: number,
+    cred: Cred,
+    now: number,
+    nsems: number,
+    group: ResourceGroup | null,
+    bytes: number,
+  ) {
     super(index, seq, key, mode, cred, now);
-    this.sems = Array.from({ length: nsems }, () => ({ val: 0, pid: 0, ncnt: 0, zcnt: 0 }));
+    this.nsems = nsems;
+    this.val = new Int32Array(nsems);
+    this.pid = new Int32Array(nsems);
+    this.ncnt = new Int32Array(nsems);
+    this.zcnt = new Int32Array(nsems);
+    this.group = group;
+    this.bytes = bytes;
   }
 }
 
@@ -215,9 +234,12 @@ export class IpcNamespace {
   /** SEM_UNDO adjustments per process: "semid:semnum" -> value added back at exit. */
   private readonly undo = new Map<Process, Map<string, number>>();
   private readonly clock: WallClock;
+  private readonly limits: Limits | null;
+  private semTotal = 0;
 
-  constructor(clock: WallClock) {
+  constructor(clock: WallClock, limits: Limits | null = null) {
     this.clock = clock;
+    this.limits = limits;
   }
 
   private now(): number {
@@ -398,11 +420,17 @@ export class IpcNamespace {
       key,
       flags,
       (s) => {
-        if (nsems > s.sems.length) throw new KError(E.INVAL);
+        if (nsems > s.nsems) throw new KError(E.INVAL);
       },
       (index, seq) => {
         if (nsems === 0) throw new KError(E.INVAL);
-        return new SemSet(index, seq, key, flags, cred, this.now(), nsems);
+        if (this.semTotal + nsems > SEMMNS) throw new KError(E.NOSPC);
+        const bytes = nsems * SEM_BYTES;
+        const group = task.proc.group;
+        this.limits?.charge(bytes, task.proc, group, true);
+        const set = new SemSet(index, seq, key, flags, cred, this.now(), nsems, group, bytes);
+        this.semTotal += nsems;
+        return set;
       },
     );
   }
@@ -413,7 +441,7 @@ export class IpcNamespace {
     const set = this.sem.get(id);
     let alter = false;
     for (const op of ops) {
-      if (op.num < 0 || op.num >= set.sems.length) throw new KError(E.FBIG);
+      if (op.num < 0 || op.num >= set.nsems) throw new KError(E.FBIG);
       if (op.op !== 0) alter = true;
     }
     checkAccess(task.proc.cred, set, alter ? WRITE : READ);
@@ -424,16 +452,16 @@ export class IpcNamespace {
       if (blocked.flg & A.IPC_NOWAIT) throw new KError(E.AGAIN);
       const left = deadline - performance.now();
       if (left <= 0) throw new KError(E.AGAIN);
-      const sem = set.sems[blocked.num];
+      const num = blocked.num;
       const zero = blocked.op === 0;
-      if (zero) sem.zcnt++;
-      else sem.ncnt++;
+      if (zero) set.zcnt[num]++;
+      else set.ncnt[num]++;
       let timedOut: boolean;
       try {
         timedOut = await sleepOn(task, set.wait, Number.isFinite(left) ? left : undefined);
       } finally {
-        if (zero) sem.zcnt--;
-        else sem.ncnt--;
+        if (zero) set.zcnt[num]--;
+        else set.ncnt[num]--;
       }
       if (set.removed) throw new KError(E.IDRM);
       if (timedOut && this.wouldBlock(set, ops)) throw new KError(E.AGAIN);
@@ -441,20 +469,20 @@ export class IpcNamespace {
   }
 
   private wouldBlock(set: SemSet, ops: SemOp[]): boolean {
-    const vals = set.sems.map((s) => s.val);
+    const vals = new Map<number, number>();
     for (const op of ops) {
-      const v = vals[op.num];
+      const v = vals.get(op.num) ?? set.val[op.num];
       if (op.op === 0 ? v !== 0 : v + op.op < 0) return true;
-      vals[op.num] = v + op.op;
+      vals.set(op.num, v + op.op);
     }
     return false;
   }
 
   /** Applies all operations or none. Returns null when done, else the operation that must wait. */
   private trySemop(proc: Process, set: SemSet, ops: SemOp[]): SemOp | null {
-    const vals = set.sems.map((s) => s.val);
+    const vals = new Map<number, number>();
     for (const op of ops) {
-      const v = vals[op.num];
+      const v = vals.get(op.num) ?? set.val[op.num];
       if (op.op === 0) {
         if (v !== 0) return op;
         continue;
@@ -462,13 +490,12 @@ export class IpcNamespace {
       const next = v + op.op;
       if (next < 0) return op;
       if (next > SEMVMX) throw new KError(E.RANGE);
-      vals[op.num] = next;
+      vals.set(op.num, next);
     }
     const pid = proc.pid;
     for (const op of ops) {
-      const sem = set.sems[op.num];
-      sem.val = vals[op.num];
-      sem.pid = pid;
+      if (op.op !== 0) set.val[op.num] = vals.get(op.num)!;
+      set.pid[op.num] = pid;
       if (op.flg & A.SEM_UNDO && op.op !== 0) {
         let adj = this.undo.get(proc);
         if (!adj) this.undo.set(proc, (adj = new Map()));
@@ -487,11 +514,9 @@ export class IpcNamespace {
     switch (cmd) {
       case A.IPC_INFO:
       case A.SEM_INFO: {
-        let total = 0;
-        for (const s of this.sem.all()) total += s.sems.length;
         const info =
           cmd === A.SEM_INFO
-            ? [SEMMNS, SEMMNI, SEMMNS, SEMMNS, SEMMSL, SEMOPM, SEMOPM, this.sem.inUse, SEMVMX, total]
+            ? [SEMMNS, SEMMNI, SEMMNS, SEMMNS, SEMMSL, SEMOPM, SEMOPM, this.sem.inUse, SEMVMX, this.semTotal]
             : [SEMMNS, SEMMNI, SEMMNS, SEMMNS, SEMMSL, SEMOPM, SEMOPM, 20, SEMVMX, SEMVMX];
         return { ret: Math.max(0, this.sem.maxIndex()), info };
       }
@@ -500,7 +525,7 @@ export class IpcNamespace {
       case A.SEM_STAT_ANY: {
         const s = cmd === A.IPC_STAT ? this.sem.get(id) : this.sem.byIndex(id);
         if (cmd !== A.SEM_STAT_ANY) checkAccess(cred, s, READ);
-        const ds = { perm: this.permValue(s), otime: s.otime, ctime: s.ctime, nsems: s.sems.length };
+        const ds = { perm: this.permValue(s), otime: s.otime, ctime: s.ctime, nsems: s.nsems };
         return { ret: cmd === A.IPC_STAT ? 0 : s.id, ds } as unknown as KValue;
       }
       case A.IPC_SET: {
@@ -513,6 +538,8 @@ export class IpcNamespace {
         const s = this.sem.get(id);
         checkOwner(cred, s);
         this.sem.remove(s);
+        this.semTotal -= s.nsems;
+        this.limits?.charge(-s.bytes, null, s.group, false);
         this.dropUndo(s.id, null);
         return 0;
       }
@@ -520,33 +547,33 @@ export class IpcNamespace {
         break;
     }
     const s = this.sem.get(id);
-    const one = (): Semaphore => {
-      if (num < 0 || num >= s.sems.length) throw new KError(E.INVAL);
-      return s.sems[num];
+    const idx = (): number => {
+      if (num < 0 || num >= s.nsems) throw new KError(E.INVAL);
+      return num;
     };
     switch (cmd) {
       case A.GETVAL:
         checkAccess(cred, s, READ);
-        return one().val;
+        return s.val[idx()];
       case A.GETPID:
         checkAccess(cred, s, READ);
-        return one().pid;
+        return s.pid[idx()];
       case A.GETNCNT:
         checkAccess(cred, s, READ);
-        return one().ncnt;
+        return s.ncnt[idx()];
       case A.GETZCNT:
         checkAccess(cred, s, READ);
-        return one().zcnt;
+        return s.zcnt[idx()];
       case A.GETALL:
         checkAccess(cred, s, READ);
-        return s.sems.map((x) => x.val);
+        return Array.from(s.val);
       case A.SETVAL: {
-        const sem = one();
+        const i = idx();
         checkAccess(cred, s, WRITE);
         const v = Number(arg);
         if (v < 0 || v > SEMVMX) throw new KError(E.RANGE);
-        sem.val = v;
-        sem.pid = task.proc.pid;
+        s.val[i] = v;
+        s.pid[i] = task.proc.pid;
         this.dropUndo(s.id, num);
         s.ctime = this.now();
         s.wait.wake();
@@ -556,10 +583,10 @@ export class IpcNamespace {
         checkAccess(cred, s, WRITE);
         const vals = arg as number[];
         if (vals.some((v) => v < 0 || v > SEMVMX)) throw new KError(E.RANGE);
-        s.sems.forEach((sem, i) => {
-          sem.val = vals[i] ?? 0;
-          sem.pid = task.proc.pid;
-        });
+        for (let i = 0; i < s.nsems; i++) {
+          s.val[i] = vals[i] ?? 0;
+          s.pid[i] = task.proc.pid;
+        }
         this.dropUndo(s.id, null);
         s.ctime = this.now();
         s.wait.wake();
@@ -591,9 +618,8 @@ export class IpcNamespace {
       } catch {
         continue;
       }
-      const sem = set.sems[num];
-      sem.val = Math.max(0, Math.min(SEMVMX, sem.val + v));
-      sem.pid = proc.pid;
+      set.val[num] = Math.max(0, Math.min(SEMVMX, set.val[num] + v));
+      set.pid[num] = proc.pid;
       set.wait.wake();
     }
   }
@@ -686,7 +712,7 @@ export class IpcNamespace {
     } else if (kind === 'sem') {
       out = '       key      semid perms      nsems   uid   gid  cuid  cgid      otime      ctime\n';
       for (const s of this.sem.all()) {
-        out += `${perm(s)} ${pad(s.sems.length, 10)} ${owners(s)} ${pad(s.otime, 10)} ${pad(s.ctime, 10)}\n`;
+        out += `${perm(s)} ${pad(s.nsems, 10)} ${owners(s)} ${pad(s.otime, 10)} ${pad(s.ctime, 10)}\n`;
       }
     } else {
       out = '       key      shmid perms                  size  cpid  lpid nattch   uid   gid  cuid  cgid      atime      dtime      ctime                   rss                  swap\n';

@@ -43,6 +43,8 @@ export interface TtyPeer {
   opening(): void;
   /** True while the peer holds as much unread output as it takes: writers wait on writeWait. */
   outputFull(): boolean;
+  /** Bytes the peer can still take before outputFull() (Infinity if unset). */
+  outputRoom?(): number;
   /** The last open file of the terminal was closed. */
   lastClose(): void;
 }
@@ -74,6 +76,8 @@ function defaultTermios(): Termios {
 }
 
 const EMPTY = new Uint8Array(0);
+/** Linux N_TTY_BUF_SIZE: input queue cap for pseudo-terminals (pty.ts). */
+export const INPUT_LIMIT = 4096;
 
 export class Tty {
   readonly index: number;
@@ -89,20 +93,28 @@ export class Tty {
   peer: TtyPeer | null = null;
   /** Open files referring to this terminal. */
   openFiles = 0;
+  /** Cap on queued unread input bytes (INPUT_LIMIT for ptys; Infinity for host/serial terminals). */
+  inputLimit = Infinity;
+  /** Called whenever queued input bytes change (+delta or -delta). */
+  onInputCharge: ((delta: number) => void) | null = null;
 
-  /** Sink for rendered output. */
-  onOutput: (data: Uint8Array) => void = () => {};
+  /** Sink for rendered output (`echo` is true for line-discipline echo). */
+  onOutput: (data: Uint8Array, echo?: boolean) => void = () => {};
 
   // Canonical mode: the line being edited and completed lines.
   private lineBuf: number[] = [];
   private lines: Uint8Array[] = [];
+  private linesBytes = 0;
   // Non-canonical mode: raw bytes.
   private raw: number[] = [];
+  private inputCharged = 0;
   private literalNext = false;
   private outputStopped = false;
 
   readonly readWait = new WaitQueue();
   readonly writeWait = new WaitQueue();
+  /** Woken when input queue space opens up (for pty master flow control). */
+  readonly inputWait = new WaitQueue();
 
   constructor(index: number, host: TtyHost) {
     this.index = index;
@@ -119,9 +131,25 @@ export class Tty {
 
   // --- output ----------------------------------------------------------------
 
-  private emit(bytes: Uint8Array | number[]): void {
+  private emit(bytes: Uint8Array | number[], echo = false): void {
     if (bytes.length === 0) return;
-    this.onOutput(bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes));
+    this.onOutput(bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes), echo);
+  }
+
+  /** How many bytes of `data` starting at `off` fit into `room` post-processed output bytes (at least 1 when room > 0). */
+  private chunkForRoom(data: Uint8Array, off: number, room: number): number {
+    const left = data.byteLength - off;
+    const { oflag } = this.termios;
+    if (!(oflag & A.OPOST) || !(oflag & A.ONLCR)) return Math.min(left, room);
+    let out = 0;
+    let n = 0;
+    while (n < left) {
+      const cost = data[off + n] === 10 ? 2 : 1;
+      if (out + cost > room && n > 0) break;
+      out += cost;
+      n++;
+    }
+    return n;
   }
 
   /** Applies output post-processing (OPOST) to bytes written by a process. */
@@ -152,35 +180,91 @@ export class Tty {
   write(task: Task | null, data: Uint8Array, nonblock = false): number | Promise<number> {
     if (this.hungUp) throw new KError(E.IO);
     if (task && this.termios.lflag & A.TOSTOP) this.checkBackground(task, A.SIG.TTOU);
+    if (data.byteLength === 0) return 0;
     // Kernel messages (no task) never wait for a pty master to drain.
-    if (task && data.byteLength > 0 && (this.outputStopped || (this.peer && this.peer.outputFull()))) {
-      if (nonblock) throw new KError(E.AGAIN);
-      // The source view may be reused once we go to sleep: keep our own copy.
-      return this.writeWhenDrained(task, data.slice());
+    if (!task) {
+      this.emit(this.postProcess(data), true);
+      return data.byteLength;
     }
-    this.emit(this.postProcess(data));
-    return data.byteLength;
+    const peer = this.peer;
+    if (!peer?.outputRoom) {
+      if (this.outputStopped || (peer && peer.outputFull())) {
+        if (nonblock) throw new KError(E.AGAIN);
+        return this.writeWhenDrained(task, data.slice(), 0);
+      }
+      this.emit(this.postProcess(data));
+      return data.byteLength;
+    }
+    let off = 0;
+    while (off < data.byteLength) {
+      if (this.outputStopped || peer.outputFull()) {
+        if (nonblock) {
+          if (off > 0) return off;
+          throw new KError(E.AGAIN);
+        }
+        return this.writeWhenDrained(task, data.slice(off), off);
+      }
+      const room = peer.outputRoom();
+      const n = this.chunkForRoom(data, off, Math.max(1, room));
+      try {
+        this.emit(this.postProcess(data.subarray(off, off + n)));
+      } catch (err) {
+        if (off > 0) return off;
+        throw err;
+      }
+      off += n;
+    }
+    return off;
   }
 
-  private async writeWhenDrained(task: Task, data: Uint8Array): Promise<number> {
-    do {
-      await sleepOn(task, this.writeWait);
-      if (this.hungUp) throw new KError(E.IO);
-    } while (this.outputStopped || (this.peer && this.peer.outputFull()));
-    this.emit(this.postProcess(data));
-    return data.byteLength;
+  private async writeWhenDrained(task: Task, rest: Uint8Array, written: number): Promise<number> {
+    const peer = this.peer;
+    let off = 0;
+    while (off < rest.byteLength) {
+      while (this.outputStopped || (peer && peer.outputFull())) {
+        try {
+          await sleepOn(task, this.writeWait);
+        } catch (err) {
+          if (written > 0) return written;
+          throw err;
+        }
+        if (this.hungUp) {
+          if (written > 0) return written;
+          throw new KError(E.IO);
+        }
+      }
+      const n = peer?.outputRoom ? this.chunkForRoom(rest, off, Math.max(1, peer.outputRoom())) : rest.byteLength - off;
+      try {
+        this.emit(this.postProcess(rest.subarray(off, off + n)));
+      } catch (err) {
+        if (written > 0) return written;
+        throw err;
+      }
+      off += n;
+      written += n;
+    }
+    return written;
   }
 
-  private echo(c: number): void {
-    const { lflag } = this.termios;
+  private echoInto(out: number[], c: number): void {
+    const { lflag, oflag } = this.termios;
     if (!(lflag & A.ECHO)) {
-      if (c === 10 && lflag & A.ECHONL && lflag & A.ICANON) this.emit(this.postProcess(Uint8Array.of(10)));
+      if (c === 10 && lflag & A.ECHONL && lflag & A.ICANON) {
+        if (oflag & A.OPOST && oflag & A.ONLCR) out.push(13, 10);
+        else out.push(10);
+      }
       return;
     }
-    if (c === 10) this.emit(this.postProcess(Uint8Array.of(10)));
-    else if (c < 32 && c !== 9 && lflag & A.ECHOCTL) this.emit([94, c + 64]);
-    else if (c === 127 && lflag & A.ECHOCTL) this.emit([94, 63]);
-    else this.emit([c]);
+    if (c === 10) {
+      if (oflag & A.OPOST && oflag & A.ONLCR) out.push(13, 10);
+      else out.push(10);
+    } else if (c < 32 && c !== 9 && lflag & A.ECHOCTL) {
+      out.push(94, c + 64);
+    } else if (c === 127 && lflag & A.ECHOCTL) {
+      out.push(94, 63);
+    } else {
+      out.push(c);
+    }
   }
 
   /** Number of screen columns the echo of `c` occupied. */
@@ -190,29 +274,74 @@ export class Tty {
     return 1;
   }
 
-  private eraseChars(count: number): void {
+  private eraseCharsInto(out: number[], count: number): void {
     const { lflag } = this.termios;
     if (!(lflag & A.ECHO)) return;
     if (!(lflag & A.ECHOE)) return;
-    const seq: number[] = [];
-    for (let i = 0; i < count; i++) seq.push(8, 32, 8);
-    this.emit(seq);
+    for (let i = 0; i < count; i++) out.push(8, 32, 8);
   }
 
   // --- input -------------------------------------------------------------------
 
+  private get inputQueued(): number {
+    return this.canonical ? this.linesBytes + this.lineBuf.length : this.raw.length;
+  }
+
+  private syncInputCharge(): void {
+    const now = this.inputQueued;
+    const delta = now - this.inputCharged;
+    if (delta !== 0) {
+      this.inputCharged = now;
+      this.onInputCharge?.(delta);
+    }
+  }
+
+  /** Room left in the input queue (bytes); Infinity when no inputLimit is set. */
+  inputSpace(): number {
+    if (this.hungUp) return 0;
+    if (this.inputLimit === Infinity) return Infinity;
+    if (this.canonical && this.lines.length >= this.inputLimit) return 0;
+    return Math.max(0, this.inputLimit - this.inputQueued);
+  }
+
+  private canStore(lim: number, eol: boolean): boolean {
+    if (lim === Infinity) return true;
+    if (this.canonical) {
+      if (eol && this.lines.length >= lim) return false;
+      // Do not block on an overlong single line before newline: drop extra chars, as Linux n_tty does.
+      if (!eol && this.linesBytes === 0 && this.lineBuf.length >= 4095) return true;
+      return this.linesBytes + this.lineBuf.length < lim;
+    }
+    return this.raw.length < lim;
+  }
+
   /** Feeds bytes typed at the terminal through the line discipline. */
   input(data: Uint8Array): void {
+    this.feed(data);
+  }
+
+  /** Like input(), stopping at inputLimit and returning how many bytes of `data` were accepted. */
+  feed(data: Uint8Array): number {
     const t = this.termios;
     const { iflag, lflag, cc } = t;
+    const lim = this.inputLimit;
+    const echoed: number[] = [];
+    const flushEcho = (): void => {
+      if (echoed.length === 0) return;
+      this.emit(echoed, true);
+      echoed.length = 0;
+    };
     let wake = false;
-    for (let i = 0; i < data.length; i++) {
+    let i = 0;
+    for (; i < data.length; i++) {
+      if (lim !== Infinity && echoed.length >= INPUT_LIMIT) flushEcho();
       let c = data[i];
       if (iflag & A.ISTRIP) c &= 0x7f;
 
       if (this.literalNext) {
+        if (!this.canStore(lim, false)) break;
         this.literalNext = false;
-        this.storeChar(c);
+        this.storeChar(c, echoed);
         wake = wake || !this.canonical;
         continue;
       }
@@ -231,8 +360,9 @@ export class Tty {
         else if (c === cc[A.VSUSP] && c !== 0) sig = A.SIG.TSTP;
         if (sig) {
           if (!(lflag & A.NOFLSH)) this.flushInput();
-          this.echo(c);
-          if (lflag & A.ECHO && lflag & A.ICANON) this.emit(this.postProcess(Uint8Array.of(10)));
+          this.echoInto(echoed, c);
+          if (lflag & A.ECHO && lflag & A.ICANON) this.echoInto(echoed, 10);
+          flushEcho();
           if (this.fgPgid) this.host.signalProcessGroup(this.fgPgid, sig);
           wake = true;
           continue;
@@ -242,16 +372,16 @@ export class Tty {
 
       if (lflag & A.ICANON) {
         if (c === cc[A.VERASE] && c !== 0) {
-          this.eraseOne();
+          this.eraseOne(echoed);
           continue;
         }
         if (c === cc[A.VWERASE] && c !== 0 && lflag & A.IEXTEN) {
-          while (this.lineBuf.length && this.lineBuf[this.lineBuf.length - 1] === 32) this.eraseOne();
-          while (this.lineBuf.length && this.lineBuf[this.lineBuf.length - 1] !== 32) this.eraseOne();
+          while (this.lineBuf.length && this.lineBuf[this.lineBuf.length - 1] === 32) this.eraseOne(echoed);
+          while (this.lineBuf.length && this.lineBuf[this.lineBuf.length - 1] !== 32) this.eraseOne(echoed);
           continue;
         }
         if (c === cc[A.VKILL] && c !== 0) {
-          while (this.lineBuf.length) this.eraseOne();
+          while (this.lineBuf.length) this.eraseOne(echoed);
           continue;
         }
         if (c === cc[A.VLNEXT] && c !== 0 && lflag & A.IEXTEN) {
@@ -259,44 +389,55 @@ export class Tty {
           continue;
         }
         if (c === cc[A.VEOF] && c !== 0) {
+          if (lim !== Infinity && this.lines.length >= lim) break;
           // End of file: deliver what has been typed so far (possibly nothing).
           this.lines.push(Uint8Array.from(this.lineBuf));
+          this.linesBytes += this.lineBuf.length;
           this.lineBuf = [];
           wake = true;
           continue;
         }
         if (c === 10 || (c === cc[A.VEOL] && c !== 0) || (c === cc[A.VEOL2] && c !== 0)) {
+          if (!this.canStore(lim, true)) break;
           this.lineBuf.push(c);
-          this.echo(c);
+          this.echoInto(echoed, c);
           this.lines.push(Uint8Array.from(this.lineBuf));
+          this.linesBytes += this.lineBuf.length;
           this.lineBuf = [];
           wake = true;
           continue;
         }
+        if (!this.canStore(lim, false)) break;
         if (this.lineBuf.length < 4095) {
           this.lineBuf.push(c);
-          this.echo(c);
+          this.echoInto(echoed, c);
         }
       } else {
+        if (!this.canStore(lim, false)) break;
         this.raw.push(c);
-        this.echo(c);
+        this.echoInto(echoed, c);
         wake = true;
       }
     }
+    flushEcho();
+    this.syncInputCharge();
     if (wake) this.readWait.wake();
+    return i;
   }
 
-  private storeChar(c: number): void {
+  private storeChar(c: number, echoed: number[]): void {
     if (this.canonical) {
-      this.lineBuf.push(c);
-      this.echo(c);
+      if (this.lineBuf.length < 4095) {
+        this.lineBuf.push(c);
+        this.echoInto(echoed, c);
+      }
     } else {
       this.raw.push(c);
-      this.echo(c);
+      this.echoInto(echoed, c);
     }
   }
 
-  private eraseOne(): void {
+  private eraseOne(echoed: number[]): void {
     const buf = this.lineBuf;
     if (buf.length === 0) return;
     let width = 0;
@@ -306,22 +447,20 @@ export class Tty {
       width += this.echoWidth(c);
       if (!(this.termios.iflag & A.IUTF8) || (c & 0xc0) !== 0x80 || buf.length === 0) break;
     }
-    this.eraseChars(width);
+    this.eraseCharsInto(echoed, width);
   }
 
   flushInput(): void {
     this.lineBuf = [];
     this.lines = [];
+    this.linesBytes = 0;
     this.raw = [];
+    this.syncInputCharge();
+    this.inputWait.wake();
   }
 
   private get inputAvailable(): number {
-    if (this.canonical) {
-      let n = 0;
-      for (const l of this.lines) n += l.byteLength;
-      return n;
-    }
-    return this.raw.length;
+    return this.canonical ? this.linesBytes : this.raw.length;
   }
 
   private get readable(): boolean {
@@ -353,9 +492,15 @@ export class Tty {
         if (line) {
           if (line.byteLength <= len) {
             this.lines.shift();
+            this.linesBytes -= line.byteLength;
+            this.syncInputCharge();
+            this.inputWait.wake();
             return line;
           }
           this.lines[0] = line.subarray(len);
+          this.linesBytes -= len;
+          this.syncInputCharge();
+          this.inputWait.wake();
           return line.subarray(0, len);
         }
       } else {
@@ -379,6 +524,8 @@ export class Tty {
     const n = Math.min(len, this.raw.length);
     const out = Uint8Array.from(this.raw.slice(0, n));
     this.raw = n === this.raw.length ? [] : this.raw.slice(n);
+    this.syncInputCharge();
+    this.inputWait.wake();
     return out;
   }
 
@@ -409,8 +556,11 @@ export class Tty {
         for (const l of this.lines) for (const b of l) this.raw.push(b);
         for (const b of this.lineBuf) this.raw.push(b);
         this.lines = [];
+        this.linesBytes = 0;
         this.lineBuf = [];
       }
+      this.syncInputCharge();
+      this.inputWait.wake();
     }
     this.readWait.wake();
   }

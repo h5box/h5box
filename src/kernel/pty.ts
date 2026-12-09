@@ -12,8 +12,9 @@ import { PTS_MAJOR, makedev } from './devices.ts';
 import { File, type Path } from './fs/file.ts';
 import type { Inode } from './fs/inode.ts';
 import type { Kernel } from './kernel.ts';
+import type { ResourceGroup } from './limits.ts';
 import type { Task } from './task.ts';
-import { Tty, TtyFile, type TtyPeer } from './tty.ts';
+import { INPUT_LIMIT, Tty, TtyFile, type TtyPeer } from './tty.ts';
 import { WaitQueue, sleepOn } from './wait.ts';
 
 /** Unread slave output a master holds before writers on the slave wait. */
@@ -37,12 +38,13 @@ export function openPtmx(k: Kernel, flags: number, task: Task | null): File {
   // A new pty has no size until someone sets one, as on Linux.
   tty.winsize = { rows: 0, cols: 0, xpixel: 0, ypixel: 0 };
   k.ttys[index] = tty;
-  return new PtyMaster(k, tty, flags);
+  return new PtyMaster(k, tty, flags, task?.proc.group ?? null);
 }
 
 export class PtyMaster extends File implements TtyPeer {
   readonly tty: Tty;
   private readonly k: Kernel;
+  private readonly group: ResourceGroup | null;
   private readonly slavePath: Path;
   private readonly readWait = new WaitQueue();
   /** Slave output not read yet. */
@@ -55,13 +57,27 @@ export class PtyMaster extends File implements TtyPeer {
   private slaveClosed = false;
   private masterOpen = true;
 
-  constructor(k: Kernel, tty: Tty, flags: number) {
+  constructor(k: Kernel, tty: Tty, flags: number, group: ResourceGroup | null = null) {
     super(flags);
     this.k = k;
+    this.group = group;
     this.tty = tty;
     this.slavePath = k.vfs.walk(k.hostCtx, k.vfs.root, tty.name, false, null).path;
     tty.peer = this;
-    tty.onOutput = (data) => {
+    tty.inputLimit = INPUT_LIMIT;
+    tty.onInputCharge = (delta) => k.limits.charge(delta, null, this.group, false);
+    tty.onOutput = (data, echo) => {
+      if (echo) {
+        const room = this.outputRoom();
+        if (room <= 0) return;
+        const slice = data.byteLength <= room ? data : data.slice(0, room);
+        if (!k.limits.tryCharge(slice.byteLength, null, this.group)) return;
+        this.out.push(slice);
+        this.outBytes += slice.byteLength;
+        this.readWait.wake();
+        return;
+      }
+      k.limits.charge(data.byteLength, null, this.group, true);
       this.out.push(data);
       this.outBytes += data.byteLength;
       this.readWait.wake();
@@ -77,6 +93,10 @@ export class PtyMaster extends File implements TtyPeer {
 
   outputFull(): boolean {
     return this.outBytes >= OUTPUT_LIMIT;
+  }
+
+  outputRoom(): number {
+    return Math.max(0, OUTPUT_LIMIT - this.outBytes);
   }
 
   lastClose(): void {
@@ -120,26 +140,68 @@ export class PtyMaster extends File implements TtyPeer {
       }
     }
     this.outBytes -= n;
+    this.k.limits.charge(-n, null, this.group, false);
     this.tty.writeWait.wake();
     return result;
   }
 
   write(task: Task | null, data: Uint8Array): number | Promise<number> {
-    if (task && data.byteLength > 0 && this.outputStopped) {
-      if (this.nonblock) throw new KError(E.AGAIN);
-      return this.writeWhenResumed(task, data.slice());
+    if (!this.masterOpen) throw new KError(E.IO);
+    const total = data.byteLength;
+    if (total === 0) return 0;
+    if (!this.outputStopped) {
+      const n = this.tty.feed(data);
+      if (n === total) return total;
+      if (!task) return n;
+      if (this.nonblock) {
+        if (n > 0) return n;
+        throw new KError(E.AGAIN);
+      }
+      return this.writeMore(task, data.slice(n), n);
     }
-    this.tty.input(data);
-    return data.byteLength;
+    if (!task) return 0;
+    if (this.nonblock) throw new KError(E.AGAIN);
+    return this.writeMore(task, data.slice(), 0);
   }
 
-  private async writeWhenResumed(task: Task, data: Uint8Array): Promise<number> {
-    while (this.outputStopped) {
-      await sleepOn(task, this.readWait);
-      if (!this.masterOpen) throw new KError(E.IO);
+  private async writeMore(task: Task, rest: Uint8Array, written: number): Promise<number> {
+    let off = 0;
+    while (off < rest.byteLength) {
+      if (this.outputStopped) {
+        try {
+          await sleepOn(task, this.readWait);
+        } catch (err) {
+          if (written > 0) return written;
+          throw err;
+        }
+        if (!this.masterOpen) {
+          if (written > 0) return written;
+          throw new KError(E.IO);
+        }
+        continue;
+      }
+      const n = this.tty.feed(rest.subarray(off));
+      if (n > 0) {
+        off += n;
+        written += n;
+        continue;
+      }
+      if (this.nonblock) {
+        if (written > 0) return written;
+        throw new KError(E.AGAIN);
+      }
+      try {
+        await sleepOn(task, this.tty.inputWait);
+      } catch (err) {
+        if (written > 0) return written;
+        throw err;
+      }
+      if (!this.masterOpen) {
+        if (written > 0) return written;
+        throw new KError(E.IO);
+      }
     }
-    this.tty.input(data);
-    return data.byteLength;
+    return written;
   }
 
   ioctl(task: Task | null, request: number, arg: KValue): KValue {
@@ -168,8 +230,10 @@ export class PtyMaster extends File implements TtyPeer {
         const q = Number(arg);
         if (q !== 0 && q !== 1 && q !== 2) throw new KError(E.INVAL);
         if (q !== 1 && this.outBytes > 0) {
+          const prev = this.outBytes;
           this.out.length = 0;
           this.outBytes = 0;
+          this.k.limits.charge(-prev, null, this.group, false);
           this.tty.writeWait.wake();
         }
         return 0;
@@ -213,14 +277,14 @@ export class PtyMaster extends File implements TtyPeer {
   }
 
   poll(): number {
-    let mask = this.outputStopped ? 0 : A.POLLOUT;
+    let mask = this.outputStopped || this.tty.inputSpace() === 0 ? 0 : A.POLLOUT;
     if (this.outBytes > 0) mask |= A.POLLIN;
     if (this.slaveClosed) mask |= A.POLLHUP;
     return mask;
   }
 
   pollQueues(): WaitQueue[] {
-    return [this.readWait];
+    return [this.readWait, this.tty.inputWait];
   }
 
   /** Closing the master removes /dev/pts/<n> and hangs up the slave. */
@@ -229,8 +293,10 @@ export class PtyMaster extends File implements TtyPeer {
     const tty = this.tty;
     this.masterOpen = false;
     this.outputStopped = false;
+    const prev = this.outBytes;
     this.out.length = 0;
     this.outBytes = 0;
+    if (prev > 0) k.limits.charge(-prev, null, this.group, false);
     this.readWait.wake();
     const pts = ptsDir(k);
     const node = pts.lookup(String(tty.index), null);

@@ -6,13 +6,20 @@ import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
 import { File } from '../fs/file.ts';
-import { InotifyGroup } from '../inotify.ts';
+import { InotifyGroup, MAX_USER_INSTANCES } from '../inotify.ts';
 import type { Kernel } from '../kernel.ts';
 import type { Task } from '../task.ts';
 import { sleepOn, type WaitQueue } from '../wait.ts';
 
 class InotifyFile extends File {
-  readonly group = new InotifyGroup();
+  readonly group: InotifyGroup;
+  private readonly onRelease: () => void;
+
+  constructor(flags: number, group: InotifyGroup, onRelease: () => void) {
+    super(flags);
+    this.group = group;
+    this.onRelease = onRelease;
+  }
 
   async read(task: Task | null, len: number): Promise<Uint8Array> {
     for (;;) {
@@ -37,6 +44,7 @@ class InotifyFile extends File {
 
   protected release(): void {
     this.group.close();
+    this.onRelease();
   }
 
   describe(): string {
@@ -46,6 +54,7 @@ class InotifyFile extends File {
 
 export function installInotifySyscalls(k: Kernel): void {
   const h = k.handlers;
+  const instancesByUid = new Map<number, number>();
 
   const groupOf = (task: Task, fd: number): InotifyGroup => {
     const file = task.proc.fds.get(fd);
@@ -55,8 +64,24 @@ export function installInotifySyscalls(k: Kernel): void {
 
   h[K.inotify_init1] = (task, flags: number) => {
     if (flags & ~(A.IN_NONBLOCK | A.IN_CLOEXEC)) throw new KError(E.INVAL);
-    const file = new InotifyFile(A.O_RDONLY | (flags & A.IN_NONBLOCK));
-    return task.proc.fds.alloc(file, (flags & A.IN_CLOEXEC) !== 0);
+    const uid = task.proc.cred.uid;
+    const cur = instancesByUid.get(uid) ?? 0;
+    if (cur >= MAX_USER_INSTANCES) throw new KError(E.MFILE);
+    const group = task.proc.group;
+    const ig = new InotifyGroup((delta) => k.limits.tryCharge(delta, null, group));
+    instancesByUid.set(uid, cur + 1);
+    const file = new InotifyFile(A.O_RDONLY | (flags & A.IN_NONBLOCK), ig, () => {
+      const left = (instancesByUid.get(uid) ?? 1) - 1;
+      if (left > 0) instancesByUid.set(uid, left);
+      else instancesByUid.delete(uid);
+    });
+    try {
+      return task.proc.fds.alloc(file, (flags & A.IN_CLOEXEC) !== 0);
+    } catch (err) {
+      file.ref();
+      file.unref();
+      throw err;
+    }
   };
 
   h[K.inotify_add_watch] = (task, fd: number, path: string, mask: number) => {

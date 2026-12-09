@@ -49,7 +49,7 @@ import type { NetBackend } from './net/backend.ts';
 import { backendKernel } from './net/backend-kernel.ts';
 import { DNS_ADDRESS } from './net/addr.ts';
 // --- outbound networking (end) ---
-import { Pipe, PipeEnd, openFifo } from './pipe.ts';
+import { DEFAULT_PIPE_CAPACITY, PIPE_BUF, PIPE_USER_HARD, PIPE_USER_SOFT, Pipe, PipeEnd, openFifo } from './pipe.ts';
 import { waitAsync, type Platform, type StartMessage, type WorkerLike, type WorkerToKernel } from './platform.ts';
 import { WorkerPool, type WorkerReuse } from './workerpool.ts';
 import { installEventSyscalls } from './sys/event.ts';
@@ -383,6 +383,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   serial?: Promise<SerialDriver>;
   // --- limits (begin) ---
   readonly limits: Limits;
+  /** Per-uid reserved pipe buffer capacity in bytes (pipe.ts). */
+  private readonly pipeBytesByUid = new Map<number, number>();
   /** CPU time (acct.ts). */
   readonly acct = new CpuAccounting(this);
   /** FsHost: the box's limit on file data, shared by its memory filesystems. */
@@ -459,7 +461,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     installEventSyscalls(this);
     installInotifySyscalls(this);
     // --- administration, kernel log, SysV IPC, signalfd (begin) ---
-    this.ipc = new IpcNamespace(this.clock);
+    this.ipc = new IpcNamespace(this.clock, this.limits);
     this.init = createInit(this);
     installMountSyscalls(this);
     installAdminSyscalls(this);
@@ -619,9 +621,31 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     }
   }
 
+  /** Creates a user pipe (pipe2, FIFO) accounted against Limits and per-uid pipe capacity caps. */
+  newPipe(task: Task | null): Pipe {
+    const uid = task ? task.proc.cred.uid : -1;
+    const group = task?.proc.group ?? null;
+    const used = uid >= 0 ? (this.pipeBytesByUid.get(uid) ?? 0) : 0;
+    if (uid >= 0 && used >= PIPE_USER_HARD) throw new KError(E.MFILE);
+    const cap = uid >= 0 && used >= PIPE_USER_SOFT ? PIPE_BUF : DEFAULT_PIPE_CAPACITY;
+    return new Pipe(cap, {
+      alloc: (delta) => this.limits.charge(delta, null, group, delta > 0),
+      reserve: (delta, grow) => {
+        if (uid < 0) return;
+        const cur = this.pipeBytesByUid.get(uid) ?? 0;
+        if (grow && delta > 0 && cur + delta > PIPE_USER_SOFT) throw new KError(E.PERM);
+        const next = cur + delta;
+        if (next > 0) this.pipeBytesByUid.set(uid, next);
+        else this.pipeBytesByUid.delete(uid);
+      },
+    });
+  }
+
   openFifo(inode: Inode, flags: number, task: Task | null): Promise<File> {
     const node = inode as MemNode;
-    if (!(node.bound instanceof Pipe)) node.bound = new Pipe();
+    if (!(node.bound instanceof Pipe) || (node.bound.readers === 0 && node.bound.writers === 0)) {
+      node.bound = this.newPipe(task);
+    }
     return openFifo(node.bound as Pipe, flags, task, (t, sig) => this.sendSignalToTask(t, sig));
   }
 
@@ -1682,6 +1706,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     }
     proc.mm = null;
     proc.memory = null;
+    proc.argv = [];
+    proc.env = [];
+    proc.image = null;
+    proc.wasiShared = null;
     this.finishVfork(proc);
     proc.stopWait.wake();
 
@@ -1726,6 +1754,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     proc.state = 'dead';
     proc.exitWait.wake();
     this.procs.delete(proc.pid);
+    this.limits.reaped(proc);
     if (proc.parent && proc.parent !== this.init) this.acct.reaped(proc.parent, proc);
     if (proc.parent) proc.parent.children.delete(proc);
     proc.parent = null;

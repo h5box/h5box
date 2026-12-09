@@ -227,6 +227,8 @@ root 进程随后报 `my memory was written by someone else: "PWWNED!!"`（前�
 管道按需分配与每用户总量、SysV 的总量、inotify 实例数（Linux 每用户 128）、僵尸计入进程数（cgroup 的 pids 就这样）并在退出时放掉 argv/env、
 合成器的保留拷贝按缓冲计一份、hostcmd 先验记录头再按声明的长度留缓冲。
 
+处理：六处已修（tests/integration/security-sec-kmem.test.ts 的六条）：① 僵尸进程计入 box 的进程/任务上限与命令组的任务上限（同 cgroup pids），退出时放掉 argv/env/image/wasiShared；② pty 主端输入队列上限 4 KiB（满时阻塞/EAGAIN 并清 POLLOUT），回显按次合并缓冲并受 OUTPUT_LIMIT（64 KiB）与内存上限约束，输入输出缓冲均经 Limits 计量；③ 管道按需分配、经 Limits 计量，每用户软限 16 MiB（超限新管道 4 KiB、F_SETPIPE_SZ 扩容 EPERM，比 Linux 默认 64 MiB 紧且对盒内默认 root 同样生效）、硬限 64 MiB（EMFILE），F_SETPIPE_SZ 校验负值与非 root 超 1 MiB；④ fetch 请求体跨连接总上限 128 MiB 并经 Limits 计入 box 内存上限，超限立即释放并回 413；⑤ inotify 每用户上限 128 实例（EMFILE，同 Linux），watch 与事件队列经 Limits 计量、超限写 IN_Q_OVERFLOW；⑥ SysV 信号量改四个 Int32Array，总量 SEMMNS=32000（同旧版 Linux）、集合数 SEMMNI=1024（ENOSPC）并经 Limits 计量（ENOMEM）。未修的部分（留作后续）：合成器的保留拷贝、`/dev/hostcmd`、符号链接目标、本地目录上已删仍开着的文件，以及页面侧画师 `ImageData` 与 `wl_region`。
+
 ### K9 `fsBytes` 不计解除链接后仍开着的文件；回滚留下链接数为 0 的文件（中，复现）
 
 **位置**：`src/kernel/fs/memfs.ts:728-729`：`chargeTo` 里 `want = nlink > 0 ? size : 0`；`:740` 写入只在 `nlink > 0` 时查；`src/kernel/snapshot.ts:297-306`（`walkLive` 跳过 `/tmp`、`/run`）、
