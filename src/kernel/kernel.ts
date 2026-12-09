@@ -61,6 +61,20 @@ import { installNetSyscalls } from './sys/net.ts';
 import { installProcessSyscalls } from './sys/process.ts';
 import { installSignalSyscalls } from './sys/signal.ts';
 import { FdTable, Process, Task, rootCred, type Cred, type FsContext, type Rlimit } from './task.ts';
+import {
+  CLD_CONTINUED,
+  CLD_DUMPED,
+  CLD_EXITED,
+  CLD_KILLED,
+  CLD_STOPPED,
+  SI_KERNEL,
+  clearSigMask,
+  dequeueSig,
+  encodeSigInfo,
+  enqueueSig,
+  userSigInfo,
+  type SigInfo,
+} from './siginfo.ts';
 import { Tty, TtyFile, type TtyHost } from './tty.ts';
 import { sleepOn } from './wait.ts';
 // --- administration, kernel log, SysV IPC, signalfd (begin) ---
@@ -650,13 +664,13 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     if (!(node.bound instanceof Pipe) || (node.bound.readers === 0 && node.bound.writers === 0)) {
       node.bound = this.newPipe(task);
     }
-    return openFifo(node.bound as Pipe, flags, task, (t, sig) => this.sendSignalToTask(t, sig));
+    return openFifo(node.bound as Pipe, flags, task, (t, sig) => this.sendSignalToTask(t, sig, userSigInfo(t, sig)));
   }
 
   // --- NetHost -------------------------------------------------------------------
 
   sigpipe(task: Task): void {
-    this.sendSignalToTask(task, A.SIG.PIPE);
+    this.sendSignalToTask(task, A.SIG.PIPE, userSigInfo(task, A.SIG.PIPE));
   }
 
   listening(port: number, on: boolean, pid: number): void {
@@ -1777,7 +1791,14 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     if (chld.handler === A.SIG_IGN || chld.flags & A.SA_NOCLDWAIT) {
       this.reap(proc);
     } else {
-      this.sendSignal(parent, A.SIG.CHLD);
+      const exited = (status & 0x7f) === 0;
+      this.sendSignal(parent, A.SIG.CHLD, undefined, {
+        signo: A.SIG.CHLD,
+        code: exited ? CLD_EXITED : status & 0x80 ? CLD_DUMPED : CLD_KILLED,
+        pid: proc.pid,
+        uid: proc.cred.uid,
+        status: exited ? (status >> 8) & 0xff : status & 0x7f,
+      });
     }
     parent.childWait.wake();
   }
@@ -1811,7 +1832,15 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     proc.continuedReport = false;
     const parent = proc.parent;
     if (parent) {
-      if (!(parent.sigactions[A.SIG.CHLD].flags & A.SA_NOCLDSTOP)) this.sendSignal(parent, A.SIG.CHLD);
+      if (!(parent.sigactions[A.SIG.CHLD].flags & A.SA_NOCLDSTOP)) {
+        this.sendSignal(parent, A.SIG.CHLD, undefined, {
+          signo: A.SIG.CHLD,
+          code: CLD_STOPPED,
+          pid: proc.pid,
+          uid: proc.cred.uid,
+          status: sig,
+        });
+      }
       parent.childWait.wake();
     }
   }
@@ -1829,7 +1858,15 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     Atomics.notify(this.doorbell, 0);
     const parent = proc.parent;
     if (parent) {
-      if (!(parent.sigactions[A.SIG.CHLD].flags & A.SA_NOCLDSTOP)) this.sendSignal(parent, A.SIG.CHLD);
+      if (!(parent.sigactions[A.SIG.CHLD].flags & A.SA_NOCLDSTOP)) {
+        this.sendSignal(parent, A.SIG.CHLD, undefined, {
+          signo: A.SIG.CHLD,
+          code: CLD_CONTINUED,
+          pid: proc.pid,
+          uid: proc.cred.uid,
+          status: A.SIG.CONT,
+        });
+      }
       parent.childWait.wake();
     }
   }
@@ -1860,30 +1897,30 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     return false;
   }
 
-  /** Sends `sig` to a process (or to one specific thread of it). */
-  sendSignal(proc: Process, sig: number, target?: Task): void {
-    if (proc.state !== 'running' || sig <= 0 || sig >= A.NSIG) return;
+  /** Sends `sig` to a process (or to one specific thread of it). Returns false if an RT signal queue is full. */
+  sendSignal(proc: Process, sig: number, target?: Task, info?: SigInfo): boolean {
+    if (proc.state !== 'running' || sig <= 0 || sig >= A.NSIG) return true;
     // init ignores every signal.
-    if (proc === this.init) return;
+    if (proc === this.init) return true;
     const bit = sigbit(sig);
 
     if (sig === A.SIG.CONT) {
-      proc.sigpending &= ~STOP_SIGNALS;
-      for (const t of proc.threads.values()) t.sigpending &= ~STOP_SIGNALS;
+      clearSigMask(proc, STOP_SIGNALS);
+      for (const t of proc.threads.values()) clearSigMask(t, STOP_SIGNALS);
       this.continueProcess(proc);
     } else if (bit & STOP_SIGNALS) {
       const cont = sigbit(A.SIG.CONT);
-      proc.sigpending &= ~cont;
-      for (const t of proc.threads.values()) t.sigpending &= ~cont;
+      clearSigMask(proc, cont);
+      for (const t of proc.threads.values()) clearSigMask(t, cont);
     }
 
     if (sig === A.SIG.KILL) {
       this.exitProcess(proc, A.wstatusSignaled(sig));
-      return;
+      return true;
     }
     if (sig === A.SIG.STOP) {
       this.stopProcess(proc, sig);
-      return;
+      return true;
     }
 
     const act = proc.sigactions[sig];
@@ -1892,30 +1929,32 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     else for (const t of proc.threads.values()) if (!(t.sigmask & bit)) unblocked = true;
     // A blocked signal is queued even if its action is to be ignored: it can
     // still be taken with signalfd or sigtimedwait (as on Linux).
-    if (act.handler === A.SIG_IGN && unblocked) return;
+    if (act.handler === A.SIG_IGN && unblocked) return true;
     if (act.handler === A.SIG_DFL && unblocked) {
       const action = defaultAction(sig);
-      if (action === 'ign' || action === 'cont') return;
+      if (action === 'ign' || action === 'cont') return true;
       if (action === 'stop') this.stopProcess(proc, sig);
       else this.exitProcess(proc, A.wstatusSignaled(sig));
-      return;
+      return true;
     }
+    const entry: SigInfo = info ?? { signo: sig, code: SI_KERNEL, pid: 0, uid: 0 };
     if (target) {
-      target.sigpending |= bit;
+      if (!enqueueSig(target, sig, entry)) return false;
       this.recalcSignals(target);
     } else {
-      proc.sigpending |= bit;
+      if (!enqueueSig(proc, sig, entry)) return false;
       for (const t of proc.threads.values()) this.recalcSignals(t);
     }
     proc.sigWait.wake();
+    return true;
   }
 
-  sendSignalToTask(task: Task, sig: number): void {
-    this.sendSignal(task.proc, sig, task);
+  sendSignalToTask(task: Task, sig: number, info?: SigInfo): boolean {
+    return this.sendSignal(task.proc, sig, task, info);
   }
 
-  signalProcessGroup(pgid: number, sig: number): void {
-    for (const p of [...this.procs.values()]) if (p.pgid === pgid) this.sendSignal(p, sig);
+  signalProcessGroup(pgid: number, sig: number, info?: SigInfo): void {
+    for (const p of [...this.procs.values()]) if (p.pgid === pgid) this.sendSignal(p, sig, undefined, info);
   }
 
   signalIgnoredOrBlocked(task: Task, sig: number): boolean {
@@ -1938,8 +1977,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       let sig = 1;
       while (!(pending & sigbit(sig))) sig++;
       const bit = sigbit(sig);
-      if (task.sigpending & bit) task.sigpending &= ~bit;
-      else proc.sigpending &= ~bit;
+      const info = task.sigpending & bit ? dequeueSig(task, sig) : dequeueSig(proc, sig);
 
       const act = proc.sigactions[sig];
       if (act.handler === A.SIG_IGN) continue;
@@ -1958,13 +1996,12 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       let mask = task.sigmask | act.mask;
       if (!(act.flags & A.SA_NODEFER)) mask |= bit;
       task.sigmask = mask & ~UNBLOCKABLE;
-      const result = {
-        signo: sig,
+      const result = encodeSigInfo(info, {
         handler: act.handler,
         flags: act.flags,
         oldMask,
         restart: (act.flags & A.SA_RESTART) !== 0,
-      };
+      });
       if (act.flags & A.SA_RESETHAND) proc.sigactions[sig] = { handler: A.SIG_DFL, flags: 0, mask: 0n, restorer: 0 };
       this.recalcSignals(task);
       return result;

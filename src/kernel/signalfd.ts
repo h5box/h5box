@@ -3,12 +3,12 @@
 //
 // A read of a signalfd dequeues pending signals in its mask (they are
 // normally blocked) and returns one struct signalfd_siginfo per signal.
-// Signals are queued as a bit per signal number, so the sender's pid and uid
-// are not known: those fields read 0, and ssi_code is SI_USER.
 
 import { POLLIN, SIGNALFD_SIGINFO_SIZE } from '../shared/abi.ts';
+import type { KValue } from '../shared/codec.ts';
 import { E, KError } from '../shared/errno.ts';
 import { File } from './fs/file.ts';
+import { dequeueSig, encodeSigInfo, type SigInfo } from './siginfo.ts';
 import type { Process, Task } from './task.ts';
 import { sleepOn, type WaitQueue } from './wait.ts';
 
@@ -23,26 +23,35 @@ function pendingIn(proc: Process): bigint {
 
 /**
  * Removes the lowest-numbered signal in `mask` that is pending for `task`
- * (thread-directed first, then process-directed). Returns 0 if there is none.
+ * (thread-directed first, then process-directed). Returns null if there is none.
  */
-export function dequeueSignal(task: Task, mask: bigint): number {
+export function dequeueSignal(task: Task, mask: bigint): SigInfo | null {
   const proc = task.proc;
   for (const own of [true, false]) {
     const pending = (own ? task.sigpending : proc.sigpending) & mask;
     if (pending === 0n) continue;
     let sig = 1;
     while (!(pending & sigbit(sig))) sig++;
-    if (own) task.sigpending &= ~sigbit(sig);
-    else proc.sigpending &= ~sigbit(sig);
-    return sig;
+    return own ? dequeueSig(task, sig) : dequeueSig(proc, sig);
   }
-  return 0;
+  return null;
 }
 
-/** Encodes struct signalfd_siginfo (128 bytes): ssi_signo, then ssi_code = SI_USER and zeros. */
-function siginfoRecord(sig: number): Uint8Array {
+/** Encodes struct signalfd_siginfo (128 bytes). */
+function siginfoRecord(info: SigInfo): Uint8Array {
   const out = new Uint8Array(SIGNALFD_SIGINFO_SIZE);
-  new DataView(out.buffer).setUint32(0, sig, true);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, info.signo, true);
+  dv.setInt32(4, info.errno ?? 0, true);
+  dv.setInt32(8, info.code, true);
+  dv.setUint32(12, info.pid ?? 0, true);
+  dv.setUint32(16, info.uid ?? 0, true);
+  if (info.status !== undefined) dv.setInt32(40, info.status, true);
+  if (info.value !== undefined) {
+    dv.setInt32(44, Number(BigInt.asIntN(32, info.value)), true);
+    dv.setBigUint64(48, BigInt.asUintN(64, info.value), true);
+  }
+  if (info.addr !== undefined) dv.setBigUint64(72, BigInt.asUintN(64, info.addr), true);
   return out;
 }
 
@@ -63,12 +72,12 @@ export class SignalFile extends File {
     if (len < SIGNALFD_SIGINFO_SIZE) throw new KError(E.INVAL);
     if (!task) throw new KError(E.AGAIN);
     const max = Math.floor(len / SIGNALFD_SIGINFO_SIZE);
-    const sigs: number[] = [];
+    const sigs: SigInfo[] = [];
     for (;;) {
       while (sigs.length < max) {
-        const sig = dequeueSignal(task, this.mask);
-        if (!sig) break;
-        sigs.push(sig);
+        const info = dequeueSignal(task, this.mask);
+        if (!info) break;
+        sigs.push(info);
       }
       if (sigs.length > 0) break;
       if (this.nonblock) throw new KError(E.AGAIN);
@@ -76,7 +85,7 @@ export class SignalFile extends File {
     }
     this.recalc(task);
     const out = new Uint8Array(sigs.length * SIGNALFD_SIGINFO_SIZE);
-    sigs.forEach((sig, i) => out.set(siginfoRecord(sig), i * SIGNALFD_SIGINFO_SIZE));
+    sigs.forEach((info, i) => out.set(siginfoRecord(info), i * SIGNALFD_SIGINFO_SIZE));
     return out;
   }
 
@@ -103,15 +112,15 @@ export class SignalFile extends File {
 
 /**
  * sigtimedwait(): waits for one of the signals in `mask`. A negative timeout
- * waits forever. Returns the signal number; EAGAIN on timeout.
+ * waits forever. Returns encoded SigInfo; EAGAIN on timeout.
  */
-export async function sigtimedwait(task: Task, mask: bigint, timeoutMs: number, recalc: (task: Task) => void): Promise<number> {
+export async function sigtimedwait(task: Task, mask: bigint, timeoutMs: number, recalc: (task: Task) => void): Promise<KValue> {
   const deadline = timeoutMs < 0 ? Infinity : performance.now() + timeoutMs;
   for (;;) {
-    const sig = dequeueSignal(task, mask);
-    if (sig) {
+    const info = dequeueSignal(task, mask);
+    if (info) {
       recalc(task);
-      return sig;
+      return encodeSigInfo(info);
     }
     const left = deadline - performance.now();
     if (left <= 0) throw new KError(E.AGAIN);
@@ -122,7 +131,7 @@ export async function sigtimedwait(task: Task, mask: bigint, timeoutMs: number, 
       const caught = dequeueSignal(task, mask);
       if (caught) {
         recalc(task);
-        return caught;
+        return encodeSigInfo(caught);
       }
       throw err;
     }

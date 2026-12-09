@@ -6,6 +6,7 @@ import { E, KError } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
 import type { Kernel } from '../kernel.ts';
 import { SignalFile, sigtimedwait } from '../signalfd.ts';
+import { clearSigMask } from '../siginfo.ts';
 // --- signal poll (begin) ---
 import { inheritPollPages } from '../sigpoll.ts';
 // --- signal poll (end) ---
@@ -32,9 +33,10 @@ export function installSignalSyscalls(k: Kernel): void {
       };
       // Setting a signal to "ignore" discards anything already pending.
       if (act.handler === A.SIG_IGN) {
-        proc.sigpending &= ~bit(sig);
+        const b = bit(sig);
+        clearSigMask(proc, b);
         for (const t of proc.threads.values()) {
-          t.sigpending &= ~bit(sig);
+          clearSigMask(t, b);
           k.recalcSignals(t);
         }
       }

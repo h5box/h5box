@@ -8,10 +8,10 @@ import { K } from '../../shared/kcalls.ts';
 import { NO_REPLY, type Kernel } from '../kernel.ts';
 import { memInfo } from '../meminfo.ts';
 import type { Cred, Process, Task } from '../task.ts';
+import { SI_TKILL, SI_USER, type SigInfo } from '../siginfo.ts';
 import { sleepOn } from '../wait.ts';
 
 const NO_RUSAGE: KValue = { utime: 0, stime: 0, maxrss: 0 };
-const SI_TKILL = -6;
 
 /** Whether `task` may signal `target` (kill(2) and pidfd_send_signal(2)). */
 export function mayKill(task: Task, target: Process): boolean {
@@ -82,16 +82,26 @@ export function installProcessSyscalls(k: Kernel): void {
     }
   };
 
-  // Optional `siCode` serves rt_sigqueueinfo(2): targets one process and rejects kernel-reserved codes for another process.
-  h[K.kill] = (task, pid: number, sig: number, siCode?: number) => {
+  h[K.kill] = (task, pid: number, sig: number, queue?: { code: number; errno?: number; value?: bigint }) => {
     if (sig < 0 || sig >= A.NSIG) throw new KError(E.INVAL);
     const self = task.proc;
-    if (siCode !== undefined) {
-      if ((siCode >= 0 || siCode === SI_TKILL) && pid !== self.pid) throw new KError(E.PERM);
+    if (queue) {
       if (pid <= 0) throw new KError(E.SRCH);
       const target = k.findProcess(pid);
       if (!mayKill(task, target)) throw new KError(E.PERM);
-      if (sig !== 0) k.sendSignal(target, sig);
+      const code = queue.code | 0;
+      if (target !== self && (code >= 0 || code === SI_TKILL)) throw new KError(E.PERM);
+      if (sig !== 0) {
+        const info: SigInfo = {
+          signo: sig,
+          errno: queue.errno ? queue.errno | 0 : 0,
+          code,
+          pid: self.pid,
+          uid: self.cred.uid,
+          value: queue.value !== undefined ? BigInt.asUintN(64, queue.value) : 0n,
+        };
+        if (!k.sendSignal(target, sig, undefined, info)) throw new KError(E.AGAIN);
+      }
       if (self.state !== 'running') return NO_REPLY;
       return 0;
     }
@@ -104,10 +114,11 @@ export function installProcessSyscalls(k: Kernel): void {
     }
     if (targets.length === 0) throw new KError(E.SRCH);
     let delivered = 0;
+    const info: SigInfo = { signo: sig, code: SI_USER, pid: self.pid, uid: self.cred.uid };
     for (const t of targets) {
       if (!mayKill(task, t)) continue;
       delivered++;
-      if (sig !== 0) k.sendSignal(t, sig);
+      if (sig !== 0) k.sendSignal(t, sig, undefined, info);
     }
     if (delivered === 0) throw new KError(E.PERM);
     // Killing ourselves with a fatal signal means there is nobody to answer.
@@ -115,11 +126,36 @@ export function installProcessSyscalls(k: Kernel): void {
     return 0;
   };
 
-  h[K.tkill] = (task, tid: number, sig: number) => {
+  h[K.tkill] = (
+    task,
+    tid: number,
+    sig: number,
+    tgid?: number,
+    extra?: { code: number; errno?: number; value?: bigint; addr?: bigint; fault?: boolean },
+  ) => {
     if (sig < 0 || sig >= A.NSIG) throw new KError(E.INVAL);
+    if (tid <= 0 || (tgid !== undefined && tgid <= 0)) throw new KError(E.INVAL);
     const target = k.tasks.get(tid);
-    if (!target) throw new KError(E.SRCH);
-    if (sig !== 0) k.sendSignalToTask(target, sig);
+    if (!target || (tgid !== undefined && target.proc.pid !== tgid)) throw new KError(E.SRCH);
+    if (!extra?.fault && !mayKill(task, target.proc)) throw new KError(E.PERM);
+    if (extra && !extra.fault && target.proc !== task.proc && ((extra.code | 0) >= 0 || (extra.code | 0) === SI_TKILL)) {
+      throw new KError(E.PERM);
+    }
+    if (sig !== 0) {
+      const info: SigInfo = extra?.fault
+        ? { signo: sig, code: extra.code | 0, addr: extra.addr }
+        : extra
+          ? {
+              signo: sig,
+              errno: extra.errno ? extra.errno | 0 : 0,
+              code: extra.code | 0,
+              pid: task.proc.pid,
+              uid: task.proc.cred.uid,
+              value: extra.value !== undefined ? BigInt.asUintN(64, extra.value) : 0n,
+            }
+          : { signo: sig, code: SI_TKILL, pid: task.proc.pid, uid: task.proc.cred.uid };
+      if (!k.sendSignalToTask(target, sig, info) && extra && !extra.fault) throw new KError(E.AGAIN);
+    }
     if (task.proc.state !== 'running' || task.exited) return NO_REPLY;
     return 0;
   };

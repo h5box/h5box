@@ -10,6 +10,7 @@ import type { KValue } from '../shared/codec.ts';
 import { E } from '../shared/errno.ts';
 import { K } from '../shared/kcalls.ts';
 import { GPU_IOC_CONNECT, GPU_IOC_RING } from '../gpu/protocol.ts';
+import type { Mem } from '../runtime/mem.ts';
 import type { WaliHost, WaliImpl } from '../runtime/wali/syscalls.ts';
 
 /** The generic system call table (include/uapi/asm-generic/unistd.h), by number. */
@@ -46,9 +47,9 @@ export const NAMES: Readonly<Record<number, string>> = {
   211: 'sendmsg', 212: 'recvmsg', 213: 'readahead', 214: 'brk', 215: 'munmap', 216: 'mremap', 220: 'clone',
   221: 'execve', 222: 'mmap', 223: 'fadvise64', 224: 'swapon', 225: 'swapoff', 226: 'mprotect', 227: 'msync',
   228: 'mlock', 229: 'munlock', 230: 'mlockall', 231: 'munlockall', 232: 'mincore', 233: 'madvise', 236: 'get_mempolicy',
-  242: 'accept4', 260: 'wait4', 261: 'prlimit64', 266: 'clock_adjtime', 267: 'syncfs', 268: 'setns', 276: 'renameat2',
-  278: 'getrandom', 279: 'memfd_create', 281: 'execveat', 283: 'membarrier', 286: 'preadv2', 287: 'pwritev2', 291: 'statx',
-  293: 'rseq', 434: 'pidfd_open', 435: 'clone3', 436: 'close_range', 439: 'faccessat2', 441: 'epoll_pwait2',
+  240: 'rt_tgsigqueueinfo', 242: 'accept4', 260: 'wait4', 261: 'prlimit64', 266: 'clock_adjtime', 267: 'syncfs', 268: 'setns',
+  276: 'renameat2', 278: 'getrandom', 279: 'memfd_create', 281: 'execveat', 283: 'membarrier', 286: 'preadv2', 287: 'pwritev2',
+  291: 'statx', 293: 'rseq', 434: 'pidfd_open', 435: 'clone3', 436: 'close_range', 439: 'faccessat2', 441: 'epoll_pwait2',
 };
 
 /** The name of system call `nr` in AArch64's table, or undefined. */
@@ -75,6 +76,42 @@ export interface Arm64SyscallHost extends WaliHost {
 
 export const SCRATCH_BYTES = 0xf000;
 
+export interface SigInfoPayload {
+  signo: number;
+  errno?: number;
+  code?: number;
+  pid?: number;
+  uid?: number;
+  status?: number;
+  value?: bigint;
+  addr?: bigint;
+}
+
+export const SIGINFO_BYTES = 128;
+const SI_ERRNO = 4;
+const SI_CODE = 8;
+const SI_ADDR = 16;
+const SI_PID = 16;
+const SI_UID = 20;
+const SI_STATUS = 24;
+const SI_VALUE = 24;
+
+/** Writes Linux AArch64 struct siginfo_t (128 bytes) at `ptr`. */
+export function writeArm64SigInfo(mem: Mem, ptr: number, s: SigInfoPayload): void {
+  mem.zero(ptr, SIGINFO_BYTES);
+  mem.setI32(ptr, s.signo);
+  mem.setI32(ptr + SI_ERRNO, s.errno ?? 0);
+  mem.setI32(ptr + SI_CODE, s.code ?? 0);
+  if (s.addr !== undefined) {
+    mem.setU64(ptr + SI_ADDR, BigInt.asUintN(64, s.addr));
+  } else {
+    mem.setI32(ptr + SI_PID, s.pid ?? 0);
+    mem.setU32(ptr + SI_UID, s.uid ?? 0);
+    if (s.status !== undefined) mem.setI32(ptr + SI_STATUS, s.status);
+    else if (s.value !== undefined) mem.setU64(ptr + SI_VALUE, BigInt.asUintN(64, s.value));
+  }
+}
+
 /** sigaltstack's flags (signal.h). */
 export const SS_ONSTACK = 1;
 export const SS_DISABLE = 2;
@@ -91,7 +128,6 @@ const SIZEOF_SYSINFO_KERNEL = 112;
 const UTS_FIELD = 65;
 const SIZEOF_EPOLL_X86 = 12;
 const SIZEOF_EPOLL_ARM64 = 16;
-const SIZEOF_SIGINFO = 128;
 const SA_RESTORER = 0x04000000;
 /** The AArch64 spelling of SIG_IGN. */
 const ARM64_SIG_IGN = 1;
@@ -158,7 +194,7 @@ const POINTERS: Record<string, number[]> = {
   syslog: [1], sched_setparam: [1], sched_setscheduler: [2], sched_getparam: [1], sched_setaffinity: [2],
   sched_getaffinity: [2], sched_rr_get_interval: [1], sigaltstack: [0, 1], rt_sigsuspend: [0],
   rt_sigaction: [1, 2], rt_sigprocmask: [1, 2], rt_sigpending: [0], rt_sigtimedwait: [0, 1, 2],
-  rt_sigqueueinfo: [2], getresuid: [0, 1, 2], getresgid: [0, 1, 2], times: [0], getgroups: [1], setgroups: [1],
+  rt_sigqueueinfo: [2], rt_tgsigqueueinfo: [3], getresuid: [0, 1, 2], getresgid: [0, 1, 2], times: [0], getgroups: [1], setgroups: [1],
   uname: [0], sethostname: [0], setdomainname: [0], getrlimit: [1], setrlimit: [1], getrusage: [1],
   gettimeofday: [0, 1], settimeofday: [0, 1], adjtimex: [0], clock_adjtime: [1], sysinfo: [0], msgrcv: [1],
   msgsnd: [1], semtimedop: [1, 3], semop: [1], socketpair: [3], bind: [1], connect: [1], accept: [1, 2],
@@ -509,9 +545,41 @@ export function createArm64Syscalls(host: Arm64SyscallHost, wali: Record<string,
       host.sigreturn();
       return KEEP;
     },
+    rt_sigtimedwait: (a) => {
+      const [set, info, ts, size] = a;
+      if (size !== 8) return -E.INVAL;
+      let timeoutMs = -1;
+      if (ts !== 0) {
+        const sec = Number(mem.i64(ts));
+        const nsec = Number(mem.i64(ts + 8));
+        if (sec < 0 || nsec < 0 || nsec >= 1_000_000_000) return -E.INVAL;
+        timeoutMs = sec * 1000 + nsec / 1e6;
+      }
+      const r = call(K.sigtimedwait, mem.u64(set), timeoutMs);
+      if (typeof r === 'number') {
+        if (r < 0) return r;
+        if (info !== 0) writeArm64SigInfo(mem, info, { signo: r });
+        return r;
+      }
+      const s = r as unknown as SigInfoPayload;
+      if (info !== 0) writeArm64SigInfo(mem, info, s);
+      return s.signo;
+    },
     rt_sigqueueinfo: (a) => {
-      if (!inBounds(a[2], SIZEOF_SIGINFO)) return -E.FAULT;
-      return call(K.kill, a[0] | 0, a[1] | 0, mem.i32at(a[2] + 8)) as number;
+      const [pid, sig, info] = a;
+      return call(K.kill, pid | 0, sig | 0, {
+        errno: mem.i32at(info + SI_ERRNO),
+        code: mem.i32at(info + SI_CODE),
+        value: mem.u64(info + SI_VALUE),
+      }) as number;
+    },
+    rt_tgsigqueueinfo: (a) => {
+      const [tgid, tid, sig, info] = a;
+      return call(K.tkill, tid | 0, sig | 0, tgid | 0, {
+        errno: mem.i32at(info + SI_ERRNO),
+        code: mem.i32at(info + SI_CODE),
+        value: mem.u64(info + SI_VALUE),
+      }) as number;
     },
     execve: (a) => {
       const argv = execStrings(a[1]);

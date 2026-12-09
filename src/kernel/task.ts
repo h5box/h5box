@@ -12,6 +12,7 @@ import type { ExecImage } from './loader.ts';
 import type { ResourceGroup } from './limits.ts';
 import { recordLocks } from './fs/locks.ts';
 import type { Lease } from './lease.ts';
+import type { SigInfo } from './siginfo.ts';
 
 export interface Cred {
   uid: number;
@@ -244,6 +245,8 @@ export class Process {
   sigactions: SigAction[] = defaultSigActions();
   /** Signals pending for the process as a whole (bit n-1 = signal n). */
   sigpending = 0n;
+  /** Queued siginfo metadata for pending process-directed signals (siginfo.ts). */
+  sigqueue: Map<number, SigInfo[]> | null = null;
 
   mm: Mm | null = null;
   memory: WebAssembly.Memory | null = null;
@@ -326,6 +329,8 @@ export class Task implements Sleeper {
   sigmask = 0n;
   /** Signals pending for this thread specifically. */
   sigpending = 0n;
+  /** Queued siginfo metadata for pending thread-directed signals (siginfo.ts). */
+  sigqueue: Map<number, SigInfo[]> | null = null;
   /** Mask to restore once the next signal handler finishes (sigsuspend, ppoll). */
   savedSigmask: bigint | null = null;
   waiter: Waiter | null = null;

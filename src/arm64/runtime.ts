@@ -21,7 +21,7 @@ import { STACK_BASE, STACK_BYTES, loadSegments, mainStack, parseElf, type ElfIma
 import { CACHE_ID } from './cache.ts';
 import { ARENA_BYTES, instantiateCore } from './core.ts';
 import { createEngine, type Engine } from './engine.ts';
-import { KEEP, RESTARTABLE, SCRATCH_BYTES, SS_DISABLE, SS_ONSTACK, createArm64Syscalls, syscallName, type Arm64SyscallHost, type SyscallResult } from './syscalls.ts';
+import { KEEP, RESTARTABLE, SCRATCH_BYTES, SIGINFO_BYTES, SS_DISABLE, SS_ONSTACK, createArm64Syscalls, syscallName, writeArm64SigInfo, type Arm64SyscallHost, type SigInfoPayload, type SyscallResult } from './syscalls.ts';
 
 /** What the worker gives the runtime of the generic process runtime's parts, so that this module does not carry them again. */
 export interface Arm64Deps {
@@ -59,9 +59,6 @@ const CLONE_CHILD_SETTID = 0x1000000;
 
 // The signal frame, as Linux lays it out on AArch64 (struct rt_sigframe): siginfo, then ucontext with the
 // general registers in uc_mcontext and the FP/SIMD registers in a record of its reserved space.
-const SIGINFO_BYTES = 128;
-const SI_CODE = 8;
-const SI_ADDR = 16;
 const UC_STACK = 16;
 const UC_SIGMASK = 40;
 const UC_MCONTEXT = 176;
@@ -140,8 +137,6 @@ export class Arm64Runtime implements Arm64SyscallHost {
   /** The core (core.ts), which the image comes with: each thread has an instance of it. */
   private coreModule!: WebAssembly.Module;
   private theBrk = 0;
-  /** The fault raise() is delivering: the siginfo of its signal. */
-  private fault: { signo: number; code: number; addr: number } | null = null;
   private wali: Record<string, WaliImpl> = {};
   private syscalls!: (nr: number, a: number[]) => SyscallResult;
   private readonly args = [0, 0, 0, 0, 0, 0];
@@ -400,19 +395,21 @@ export class Arm64Runtime implements Arm64SyscallHost {
     for (;;) {
       const r = this.sys.call(K.sig_take);
       if (typeof r !== 'object' || r === null) break;
-      const s = r as unknown as { signo: number; handler: number; flags: number; oldMask: bigint; restart: boolean };
+      const s = r as unknown as SigInfoPayload & { handler: number; flags: number; oldMask: bigint; restart: boolean };
       if (restart !== null && s.restart) {
         cpu.x[0] = restart;
         cpu.pc -= 4;
       }
       restart = null;
-      this.pushFrame(s.signo, s.handler >>> 0, s.flags, s.oldMask);
+      this.pushFrame(s);
     }
     this.mem.refresh();
     cpu.refresh();
   }
 
-  private pushFrame(signo: number, handler: number, flags: number, oldMask: bigint): void {
+  private pushFrame(s: SigInfoPayload & { handler: number; flags: number; oldMask: bigint }): void {
+    const { signo, flags, oldMask } = s;
+    const handler = s.handler >>> 0;
     const cpu = this.cpu;
     const mem = this.mem;
     // A handler that asks for it (SA_ONSTACK) runs on the alternate stack, unless it is on it already.
@@ -432,17 +429,11 @@ export class Arm64Runtime implements Arm64SyscallHost {
     }
     mem.refresh();
     mem.zero(frame, FRAME_BYTES);
-    mem.setI32(frame, signo);
+    writeArm64SigInfo(mem, frame, s);
     const uc = frame + SIGINFO_BYTES;
     const mc = uc + UC_MCONTEXT;
-    // A fault of the instruction at pc: what it was and the address (si_code, si_addr; for an access, fault_address).
-    // Only that signal's frame says so: others taken before it (a lower number pending too) leave it for it.
-    const fault = this.fault?.signo === signo ? this.fault : null;
-    if (fault) {
-      this.fault = null;
-      mem.setI32(frame + SI_CODE, fault.code);
-      mem.setU64(frame + SI_ADDR, BigInt(fault.addr));
-      if (signo === A.SIG.SEGV) mem.setU64(mc + MC_FAULT, BigInt(fault.addr));
+    if (s.addr !== undefined && (signo === A.SIG.SEGV || signo === A.SIG.BUS)) {
+      mem.setU64(mc + MC_FAULT, BigInt.asUintN(64, s.addr));
     }
     mem.setU64(uc + UC_STACK, BigInt(alt.sp));
     mem.setI32(uc + UC_STACK + 8, alt.flags);
@@ -507,11 +498,9 @@ export class Arm64Runtime implements Arm64SyscallHost {
    */
   private raise(sig: number, what: string, addr = this.cpu.pc): void {
     this.log(`arm64: ${what}`);
-    this.fault = { signo: sig, code: 1, addr };
-    this.sys.call(K.tkill, this.tid, sig);
+    this.sys.call(K.tkill, this.tid, sig, this.pid, { fault: true, code: 1, addr: BigInt(Math.trunc(addr)) });
     const pc = this.cpu.pc;
     this.deliverSignals(null);
-    this.fault = null;
     // Still here and still at the instruction: the signal is ignored or blocked, which does not stand for one of these.
     if (this.cpu.pc === pc) throw new Arm64Fault(`arm64: ${what}`);
   }

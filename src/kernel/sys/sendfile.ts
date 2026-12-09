@@ -6,6 +6,7 @@ import { E, KError } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
 import type { Kernel } from '../kernel.ts';
 import { PipeEnd } from '../pipe.ts';
+import { userSigInfo } from '../siginfo.ts';
 import { sleepOn } from '../wait.ts';
 
 /** MAX_RW_COUNT: the most one call transfers. */
@@ -161,7 +162,7 @@ export function installSpliceSyscall(k: Kernel): void {
         }
         if (outPipe) {
           if (outPipe.readers === 0) {
-            k.sendSignalToTask(task, A.SIG.PIPE);
+            k.sendSignalToTask(task, A.SIG.PIPE, userSigInfo(task, A.SIG.PIPE));
             throw new KError(E.PIPE);
           }
           if (outPipe.space === 0) {

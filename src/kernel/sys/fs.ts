@@ -15,6 +15,7 @@ import type { Kernel } from '../kernel.ts';
 import { breakLeases, grantLease } from '../lease.ts';
 import { Socket } from '../net/socket.ts';
 import { PIPE_BUF, PIPE_MAX_SIZE, PipeEnd } from '../pipe.ts';
+import { userSigInfo } from '../siginfo.ts';
 import type { Task } from '../task.ts';
 import { sleepOn, type WaitQueue } from '../wait.ts';
 import { statfsFile, statfsPath } from './mount.ts';
@@ -556,7 +557,9 @@ export function installFsSyscalls(k: Kernel): void {
     if (flags & ~(A.O_CLOEXEC | A.O_NONBLOCK | A.O_DIRECT)) throw new KError(E.INVAL);
     const fds = task.proc.fds;
     const pipe = k.newPipe(task);
-    const kill = (t: Task, sig: number): void => k.sendSignalToTask(t, sig);
+    const kill = (t: Task, sig: number): void => {
+      k.sendSignalToTask(t, sig, userSigInfo(t, sig));
+    };
     const status = flags & A.O_NONBLOCK;
     const r = new PipeEnd(pipe, A.O_RDONLY | status, kill);
     const w = new PipeEnd(pipe, A.O_WRONLY | status, kill);
