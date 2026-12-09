@@ -152,7 +152,7 @@ export interface BootMessage {
   /** Whether JavaScript executables may run in the box (BootOptions.jsExecutables). */
   jsExecutables?: boolean;
   /** Whether AArch64 Linux programs may run in the box (BootOptions.arm64). */
-  arm64?: boolean | { jit?: boolean; cache?: boolean | Arm64CacheOption };
+  arm64?: boolean | { jit?: boolean; cache?: boolean | Arm64CacheOption; memoryMaxBytes?: number };
   /** Reuse of process workers (BootOptions.workerReuse). */
   workerReuse?: boolean | WorkerReuse;
   /** Files read without the kernel (BootOptions.fileLeases). */

@@ -8,21 +8,32 @@
 
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { cacheRecords } from '../../src/arm64/cache.ts';
-import { MIN_PERSIST_RECORDS } from '../../src/arm64/persist-format.ts';
+import { cacheRecords, createCache } from '../../src/arm64/cache.ts';
+import { arm64FeatureFlags, FEATURE_TAIL_CALLS } from '../../src/arm64/features.ts';
+import { createArm64CacheManager } from '../../src/arm64/persist.ts';
+import {
+  CACHE_FORMAT_MAGIC,
+  CACHE_FORMAT_VERSION,
+  CACHE_HEADER_BYTES,
+  DEFAULT_MAX_IMAGE_BYTES,
+  MIN_PERSIST_RECORDS,
+  decodeHeader,
+  packCache,
+  restoreCacheInPlace,
+} from '../../src/arm64/persist-format.ts';
 import { encodeImage } from '../../src/kernel/fs/image.ts';
 import { Kernel } from '../../src/kernel/kernel.ts';
 import type { Arm64CacheGetResult, Arm64CacheMeta, Arm64CacheStore, Platform } from '../../src/kernel/platform.ts';
 import { KernelService } from '../../src/kernel/service.ts';
-import { resolveArm64CacheDir } from '../../src/node/arm64-cache.ts';
+import { openStore as openNodeStore, resolveArm64CacheDir } from '../../src/node/arm64-cache.ts';
 import { createKernel, createNodePlatform, installFile, installTree, mountImage, run } from '../../src/node/index.ts';
-import { tinyElf } from '../unit/arm64-machine.ts';
+import { exitWith, tinyElf } from '../unit/arm64-machine.ts';
 import { APPS_DIR } from './helpers.ts';
 
 const execFileAsync = promisify(execFile);
@@ -382,10 +393,10 @@ describe('AArch64 translation cache persistence (Node host file store & CLI)', (
     const prev = process.env.H5BOX_CACHE_DIR;
     try {
       assert.equal(resolveArm64CacheDir('/tmp/custom-a64'), '/tmp/custom-a64');
-      process.env.H5BOX_CACHE_DIR = '0';
-      assert.equal(resolveArm64CacheDir(), null);
-      process.env.H5BOX_CACHE_DIR = 'false';
-      assert.equal(resolveArm64CacheDir(), null);
+      for (const off of ['', '0', 'false', 'FALSE', 'off', 'OFF', 'none', 'NONE']) {
+        process.env.H5BOX_CACHE_DIR = off;
+        assert.equal(resolveArm64CacheDir(), null, `H5BOX_CACHE_DIR=${JSON.stringify(off)} must disable cache`);
+      }
       process.env.H5BOX_CACHE_DIR = '/tmp/h5box-env-cache';
       assert.equal(resolveArm64CacheDir(), '/tmp/h5box-env-cache/arm64');
     } finally {
@@ -596,5 +607,365 @@ process.exit(0);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe('AArch64 translation cache review fixes (P1-1..P1-6 & secondary hardening)', () => {
+  const bigElf60 = multiRecordElf(60, 7);
+  const bigElf40 = multiRecordElf(40, 7);
+  const noopLog: Platform['log'] = () => {};
+
+  it('P1-1: capped image over maxImageBytes does not repack or rewrite on subsequent exits', async () => {
+    // First populate a real 60-record cache SAB and pick a maxImageBytes cap fitting ~36 records (>= 32, leaving >= 24 > delta 16).
+    const probeStore = new MemoryArm64Store();
+    let capBytes = 0;
+    const probe = makeKernel({ arm64: { cache: probeStore } });
+    try {
+      probe.kernel.writeFile('/prog', bigElf60, 0o755);
+      assert.equal((await run(probe.kernel, { path: '/prog', argv: ['/prog'], timeoutMs: 20000 })).code, 7);
+      const loaded = await probe.kernel.loader.load(probe.kernel.hostCtx, probe.kernel.hostCred, probe.kernel.vfs.root, '/prog', ['/prog'], null);
+      const sab = loaded.image.descriptor.arm64!.cache!;
+      const full = packCache(sab, { featureFlags: arm64FeatureFlags() })!;
+      assert.ok(full.recordCount >= 55, `expected >= 55 records, got ${full.recordCount}`);
+      capBytes = Math.floor((full.payloadBytes * 36) / full.recordCount);
+    } finally {
+      await probe.service.shutdown();
+    }
+
+    // Now test manager directly with maxImageBytes = capBytes: 1st save writes once, later noteExit + flush must do zero rewrites.
+    const store = new MemoryArm64Store();
+    const { kernel, service } = makeKernel({ arm64: true });
+    try {
+      kernel.writeFile('/prog', bigElf60, 0o755);
+      assert.equal((await run(kernel, { path: '/prog', argv: ['/prog'], timeoutMs: 20000 })).code, 7);
+      const loaded = await kernel.loader.load(kernel.hostCtx, kernel.hostCred, kernel.vfs.root, '/prog', ['/prog'], null);
+      const sab = loaded.image.descriptor.arm64!.cache!;
+      const elf = loaded.image.descriptor.arm64!.elf;
+      const mgr = createArm64CacheManager(store, { maxImageBytes: capBytes, log: noopLog, yieldMacrotask: () => Promise.resolve() });
+      await mgr.restore('a'.repeat(64), elf, null, [0x400000, 0x401000], sab, new Map());
+      mgr.noteExit(sab);
+      await new Promise((r) => setTimeout(r, 1150));
+      assert.equal(store.puts.length, 1, 'initial capped save writes once');
+      assert.ok(store.puts[0].meta.recordCount >= MIN_PERSIST_RECORDS);
+      assert.ok(store.puts[0].meta.recordCount < 55);
+      // Second exit + immediate flush must NOT repack or rewrite since capped prefix has not grown.
+      mgr.noteExit(sab);
+      await mgr.flush();
+      assert.equal(store.puts.length, 1, 'second exit + flush must not rewrite an already-capped image');
+    } finally {
+      await service.shutdown();
+    }
+  });
+
+  it('P1-2: failed writes throw in Node store, do not advance lastSaved, and do not consume flushSync budget', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'h5box-a64-p1-2-'));
+    try {
+      // 1. Node store rejects/throws on unwritable cache path (file blocking dir + 0o500 readonly dir).
+      const blocker = join(tmp, 'file-not-dir');
+      writeFileSync(blocker, 'x');
+      const blockedStore = openNodeStore({ dir: blocker }, noopLog)!;
+      const key = 'a'.repeat(64);
+      const dummy = new Uint8Array(64);
+      const meta: Arm64CacheMeta = { coreSha256: 'c'.repeat(64), featureFlags: 0, bytes: 64, recordCount: 40 };
+      await assert.rejects(() => blockedStore.put(key, dummy, meta));
+      assert.throws(() => blockedStore.putSync!(key, dummy, meta));
+
+      if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+        const roDir = join(tmp, 'ro');
+        const roStore = openNodeStore({ dir: roDir }, noopLog)!;
+        mkdirSync(roDir, { mode: 0o500 });
+        try {
+          await assert.rejects(() => roStore.put(key, dummy, meta), /EACCES|EPERM/);
+          assert.throws(() => roStore.putSync!(key, dummy, meta), /EACCES|EPERM/);
+        } finally {
+          chmodSync(roDir, 0o700);
+        }
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // Populate a real 40-record SAB to feed into manager tests.
+    const seed = makeKernel({ arm64: true });
+    let sab1: SharedArrayBuffer;
+    let elf1: SharedArrayBuffer;
+    try {
+      seed.kernel.writeFile('/prog', bigElf40, 0o755);
+      assert.equal((await run(seed.kernel, { path: '/prog', argv: ['/prog'], timeoutMs: 20000 })).code, 7);
+      const loaded = await seed.kernel.loader.load(seed.kernel.hostCtx, seed.kernel.hostCred, seed.kernel.vfs.root, '/prog', ['/prog'], null);
+      sab1 = loaded.image.descriptor.arm64!.cache!;
+      elf1 = loaded.image.descriptor.arm64!.elf;
+    } finally {
+      await seed.service.shutdown();
+    }
+
+    // 2. Async put failure must not advance lastSaved: next attempt retries and succeeds.
+    let failOnce = true;
+    const savedAsync: string[] = [];
+    const flakyAsyncStore: Arm64CacheStore = {
+      async get() {
+        return null;
+      },
+      async put(k) {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('QuotaExceededError');
+        }
+        savedAsync.push(k);
+        return true;
+      },
+      async delete() {},
+    };
+    const mgrAsync = createArm64CacheManager(flakyAsyncStore, { log: noopLog, yieldMacrotask: () => Promise.resolve() });
+    await mgrAsync.restore('a'.repeat(64), elf1, null, [0x400000, 0x401000], sab1, new Map());
+    mgrAsync.noteExit(sab1);
+    await new Promise((r) => setTimeout(r, 1150));
+    assert.equal(savedAsync.length, 0, 'first attempt failed');
+    // Retry on shutdown flush must succeed because lastSaved did not advance on failure.
+    await mgrAsync.flush();
+    assert.equal(savedAsync.length, 1, 'second attempt retried and succeeded after transient failure');
+
+    // 3. flushSync failure on image #1 must NOT consume SYNC_FLUSH_MAX_IMAGES = 2 budget for images #2 and #3.
+    const makeCloneSab = (): SharedArrayBuffer => {
+      const copy = new SharedArrayBuffer(sab1.byteLength, { maxByteLength: sab1.maxByteLength });
+      new Uint8Array(copy).set(new Uint8Array(sab1));
+      return copy;
+    };
+    let syncCalls = 0;
+    const savedSync: string[] = [];
+    const flakySyncStore: Arm64CacheStore = {
+      async get() {
+        return null;
+      },
+      async put() {},
+      putSync(k) {
+        syncCalls++;
+        if (syncCalls === 1) throw new Error('ENOSPC');
+        savedSync.push(k);
+        return true;
+      },
+      async delete() {},
+    };
+    const mgrSync = createArm64CacheManager(flakySyncStore, { log: noopLog, yieldMacrotask: () => Promise.resolve() });
+    const sabs = [makeCloneSab(), makeCloneSab(), makeCloneSab()];
+    for (let i = 0; i < 3; i++) {
+      const elfBuf = new SharedArrayBuffer(4);
+      new Uint8Array(elfBuf)[0] = i + 1;
+      await mgrSync.restore('a'.repeat(64), elfBuf, null, [0x400000, 0x401000], sabs[i], new Map());
+      mgrSync.noteExit(sabs[i]);
+    }
+    mgrSync.flushSync();
+    assert.equal(syncCalls, 3, 'attempted all 3 images after #1 failed');
+    assert.equal(savedSync.length, 2, 'images #2 and #3 both succeeded within the 2-image budget');
+  });
+
+  it('P1-3: Node zero-copy get() validates header match before growing target SharedArrayBuffer', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'h5box-a64-p1-3-'));
+    try {
+      const store = openNodeStore({ dir: tmp }, noopLog)!;
+      const flags = arm64FeatureFlags();
+      const writeSynthetic = (key: string, payloadBytes: number, headerFlags: number): void => {
+        const file = join(tmp, `${key}.tcache`);
+        const hdr = new Uint8Array(CACHE_HEADER_BYTES);
+        hdr.set(CACHE_FORMAT_MAGIC, 0);
+        const dv = new DataView(hdr.buffer);
+        dv.setUint32(8, CACHE_FORMAT_VERSION, true);
+        dv.setUint32(12, headerFlags >>> 0, true);
+        dv.setUint32(16, 0x400000, true);
+        dv.setUint32(20, 0x401000, true);
+        dv.setUint32(24, 1, true);
+        dv.setUint32(28, payloadBytes, true);
+        dv.setUint32(32, 0, true);
+        writeFileSync(file, hdr);
+        truncateSync(file, CACHE_HEADER_BYTES + payloadBytes);
+      };
+
+      // Case 1: featureFlags mismatch with 1 MiB payload (> 256 KiB initial SAB).
+      const keyMismatch = '1'.repeat(64);
+      writeSynthetic(keyMismatch, 1 << 20, flags ^ FEATURE_TAIL_CALLS);
+      const sab1 = createCache(0x400000, 0x401000);
+      const initLen = sab1.byteLength;
+      const expect1 = { featureFlags: flags, textLo: 0x400000, textHi: 0x401000, maxImageBytes: DEFAULT_MAX_IMAGE_BYTES };
+      const r1 = await store.get(keyMismatch, sab1, expect1);
+      assert.equal(sab1.byteLength, initLen, 'mismatched featureFlags must not grow SAB');
+      assert.ok(r1 && !(r1 instanceof Uint8Array) && r1.inPlace);
+      assert.equal(restoreCacheInPlace(sab1, decodeHeader(r1.headerBytes)!, expect1), null);
+
+      // Case 2: oversized 20 MiB payload (> 16 MiB default maxImageBytes).
+      const keyOversized = '2'.repeat(64);
+      writeSynthetic(keyOversized, 20 << 20, flags);
+      const sab2 = createCache(0x400000, 0x401000);
+      const r2 = await store.get(keyOversized, sab2, expect1);
+      assert.equal(sab2.byteLength, initLen, 'oversized payload must not grow SAB');
+      assert.ok(r2 && !(r2 instanceof Uint8Array) && r2.inPlace);
+      assert.equal(restoreCacheInPlace(sab2, decodeHeader(r2.headerBytes)!, expect1), null);
+
+      // Bonus (suggestion 6b): symlink .tcache is ignored via O_NOFOLLOW on POSIX.
+      if (process.platform !== 'win32') {
+        const keyLink = '3'.repeat(64);
+        symlinkSync(join(tmp, `${keyMismatch}.tcache`), join(tmp, `${keyLink}.tcache`));
+        assert.equal(await store.get(keyLink, createCache(0x400000, 0x401000), expect1), null);
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('P1-4: Loader LRU drops old SAB on in-place ELF edit and ld.so swap without evicting live replacement', async () => {
+    const cap = 512 << 10; // fits 2 x 256 KiB SABs
+    const { kernel, service } = makeKernel({ arm64: { memoryMaxBytes: cap } });
+    try {
+      // 1. Static ELF in-place edit.
+      kernel.writeFile('/prog', multiRecordElf(4, 1), 0o755);
+      assert.equal((await run(kernel, { path: '/prog', argv: ['/prog'], timeoutMs: 20000 })).code, 1);
+      const l1 = await kernel.loader.load(kernel.hostCtx, kernel.hostCred, kernel.vfs.root, '/prog', ['/prog'], null);
+      const sab1 = l1.image.descriptor.arm64!.cache!;
+      assert.equal(kernel.loader.arm64MemoryBytes(), sab1.byteLength);
+
+      // Overwrite /prog in place: old sab1 must be removed immediately so memory stays 256 KiB (not 512 KiB).
+      kernel.writeFile('/prog', multiRecordElf(4, 2), 0o755);
+      assert.equal((await run(kernel, { path: '/prog', argv: ['/prog'], timeoutMs: 20000 })).code, 2);
+      const l2 = await kernel.loader.load(kernel.hostCtx, kernel.hostCred, kernel.vfs.root, '/prog', ['/prog'], null);
+      const sab2 = l2.image.descriptor.arm64!.cache!;
+      assert.notEqual(sab2, sab1);
+      assert.equal(kernel.loader.arm64MemoryBytes(), sab2.byteLength, 'in-place edit must not leak old SAB');
+
+      // Load /other (256 KiB) -> total is 512 KiB <= cap; /prog must still keep sab2 (not evicted as stale sab1).
+      kernel.writeFile('/other', multiRecordElf(4, 3), 0o755);
+      assert.equal((await run(kernel, { path: '/other', argv: ['/other'], timeoutMs: 20000 })).code, 3);
+      const l2Again = await kernel.loader.load(kernel.hostCtx, kernel.hostCred, kernel.vfs.root, '/prog', ['/prog'], null);
+      assert.equal(l2Again.image.descriptor.arm64!.cache, sab2, 'live replacement SAB must survive');
+      assert.equal(kernel.loader.arm64MemoryBytes(), cap);
+
+      // 2. Dynamic ELF with swapped /lib/ld.so (also exercises suggestion 4: ld.so executed directly then edited in place).
+      kernel.mkdirp('/lib');
+      const ld1 = tinyElf({ vaddr: 0, code: exitWith(11), dyn: true });
+      const ld2 = tinyElf({ vaddr: 0, code: exitWith(22), dyn: true });
+      const dynProg = tinyElf({ vaddr: 0, code: exitWith(0), dyn: true, interp: '/lib/ld.so' });
+      kernel.writeFile('/lib/ld.so', ld1, 0o755);
+      kernel.writeFile('/dyn', dynProg, 0o755);
+      // Run /lib/ld.so directly first so it enters this.cache, then load /dyn.
+      assert.equal((await run(kernel, { path: '/lib/ld.so', argv: ['/lib/ld.so'], timeoutMs: 20000 })).code, 11);
+      assert.equal((await run(kernel, { path: '/dyn', argv: ['/dyn'], timeoutMs: 20000 })).code, 11);
+      const d1 = await kernel.loader.load(kernel.hostCtx, kernel.hostCred, kernel.vfs.root, '/dyn', ['/dyn'], null);
+      const dsab1 = d1.image.descriptor.arm64!.cache!;
+
+      // Swap /lib/ld.so in place and reload /dyn: old pair SAB must be dropped and new pair SAB retained.
+      kernel.writeFile('/lib/ld.so', ld2, 0o755);
+      assert.equal((await run(kernel, { path: '/dyn', argv: ['/dyn'], timeoutMs: 20000 })).code, 22);
+      const d2 = await kernel.loader.load(kernel.hostCtx, kernel.hostCred, kernel.vfs.root, '/dyn', ['/dyn'], null);
+      const dsab2 = d2.image.descriptor.arm64!.cache!;
+      assert.notEqual(dsab2, dsab1);
+      assert.ok(kernel.loader.arm64MemoryBytes() <= cap, `memory after ld.so swap ${kernel.loader.arm64MemoryBytes()} > ${cap}`);
+      // Repeat load of /dyn hits st.interp fast path and returns the same live pair SAB.
+      const d2Again = await kernel.loader.load(kernel.hostCtx, kernel.hostCred, kernel.vfs.root, '/dyn', ['/dyn'], null);
+      assert.equal(d2Again.image.descriptor.arm64!.cache, dsab2);
+    } finally {
+      await service.shutdown();
+    }
+  });
+
+  it('P1-5: restore() stops after flush() and flush() awaits corrupt entry delete() before close()', async () => {
+    // 1. Calling flush() while restore() is awaiting digest/key prevents post-close onCoreSeen/get.
+    let onCoreSeenCalls = 0;
+    let getCalls = 0;
+    const store1: Arm64CacheStore = {
+      async get() {
+        getCalls++;
+        return null;
+      },
+      async put() {},
+      async delete() {},
+      onCoreSeen() {
+        onCoreSeenCalls++;
+      },
+    };
+    const mgr1 = createArm64CacheManager(store1, { log: noopLog, yieldMacrotask: () => Promise.resolve() });
+    const elf = new SharedArrayBuffer(4096);
+    const sab = createCache(0x400000, 0x401000);
+    const restoreP = mgr1.restore('a'.repeat(64), elf, null, [0x400000, 0x401000], sab, new Map());
+    await mgr1.flush();
+    await restoreP;
+    assert.equal(onCoreSeenCalls, 0, 'restore() must not call onCoreSeen() after flush()');
+    assert.equal(getCalls, 0, 'restore() must not call get() after flush()');
+
+    // 2. Corrupt entry delete() is tracked so flush() awaits delete completion before close().
+    const events: string[] = [];
+    const store2: Arm64CacheStore = {
+      async get() {
+        return new Uint8Array([1, 2, 3, 4]); // corrupt header triggers store.delete(key)
+      },
+      async put() {},
+      async delete() {
+        events.push('delete-start');
+        await new Promise((r) => setTimeout(r, 30));
+        events.push('delete-end');
+      },
+      async close() {
+        events.push('close');
+      },
+    };
+    const mgr2 = createArm64CacheManager(store2, { log: noopLog, yieldMacrotask: () => Promise.resolve() });
+    await mgr2.restore('a'.repeat(64), elf, null, [0x400000, 0x401000], createCache(0x400000, 0x401000), new Map());
+    await mgr2.flush();
+    assert.deepEqual(events, ['delete-start', 'delete-end', 'close']);
+  });
+
+  it('P1-6 & suggestions 1/2: Node skips oversized entries, preserves richer concurrent entries, and flushes active caches on shutdown', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'h5box-a64-p1-6-'));
+    try {
+      const store = openNodeStore({ dir: tmp, maxBytes: 50_000 }, noopLog)!;
+      const keyA = 'a'.repeat(64);
+      const keyB = 'b'.repeat(64);
+      const makeValidBuf = (payloadBytes: number, recordCount: number): Uint8Array => {
+        const b = new Uint8Array(CACHE_HEADER_BYTES + payloadBytes);
+        b.set(CACHE_FORMAT_MAGIC, 0);
+        const dv = new DataView(b.buffer);
+        dv.setUint32(8, CACHE_FORMAT_VERSION, true);
+        dv.setUint32(24, recordCount, true);
+        dv.setUint32(28, payloadBytes, true);
+        return b;
+      };
+
+      // P1-6: single entry > maxBytes is skipped (returns false) and does NOT wipe existing 40 KB entry.
+      const buf40 = makeValidBuf(40_000 - CACHE_HEADER_BYTES, 40);
+      const buf80 = makeValidBuf(80_000 - CACHE_HEADER_BYTES, 80);
+      assert.equal(await store.put(keyA, buf40, { coreSha256: 'c'.repeat(64), featureFlags: 0, bytes: buf40.byteLength, recordCount: 40 }), true);
+      assert.equal(await store.put(keyB, buf80, { coreSha256: 'c'.repeat(64), featureFlags: 0, bytes: buf80.byteLength, recordCount: 80 }), false);
+      assert.equal(store.putSync!(keyB, buf80, { coreSha256: 'c'.repeat(64), featureFlags: 0, bytes: buf80.byteLength, recordCount: 80 }), false);
+      assert.deepEqual(readdirSync(tmp), [`${keyA}.tcache`], 'oversized put/putSync must preserve existing cache');
+      assert.equal(statSync(join(tmp, `${keyA}.tcache`)).size, 40_000);
+
+      // Suggestion 2: Node put / putSync does not overwrite a richer .tcache with fewer records.
+      const buf500 = makeValidBuf(20_000, 500);
+      const buf35 = makeValidBuf(8_000, 35);
+      await store.put(keyA, buf500, { coreSha256: 'c'.repeat(64), featureFlags: 0, bytes: buf500.byteLength, recordCount: 500 });
+      await store.put(keyA, buf35, { coreSha256: 'c'.repeat(64), featureFlags: 0, bytes: buf35.byteLength, recordCount: 35 });
+      store.putSync!(keyA, buf35, { coreSha256: 'c'.repeat(64), featureFlags: 0, bytes: buf35.byteLength, recordCount: 35 });
+      const diskHdr = decodeHeader(new Uint8Array(readFileSync(join(tmp, `${keyA}.tcache`))))!;
+      assert.equal(diskHdr.recordCount, 500, 'smaller write must not regress richer on-disk recordCount');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // Suggestion 1: flush() persists tracked caches with >= MIN_PERSIST_RECORDS even without prior noteExit() (running process at shutdown).
+    const seed = makeKernel({ arm64: true });
+    let sab: SharedArrayBuffer;
+    let elf: SharedArrayBuffer;
+    try {
+      seed.kernel.writeFile('/prog', bigElf40, 0o755);
+      assert.equal((await run(seed.kernel, { path: '/prog', argv: ['/prog'], timeoutMs: 20000 })).code, 7);
+      const loaded = await seed.kernel.loader.load(seed.kernel.hostCtx, seed.kernel.hostCred, seed.kernel.vfs.root, '/prog', ['/prog'], null);
+      sab = loaded.image.descriptor.arm64!.cache!;
+      elf = loaded.image.descriptor.arm64!.elf;
+    } finally {
+      await seed.service.shutdown();
+    }
+    const store = new MemoryArm64Store();
+    const mgr = createArm64CacheManager(store, { log: noopLog, yieldMacrotask: () => Promise.resolve() });
+    await mgr.restore('a'.repeat(64), elf, null, [0x400000, 0x401000], sab, new Map());
+    // Intentionally do NOT call mgr.noteExit(sab); flush() alone must persist the accumulated records.
+    await mgr.flush();
+    assert.equal(store.puts.length, 1, 'flush() must persist accumulated records for still-running processes');
   });
 });

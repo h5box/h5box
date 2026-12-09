@@ -256,7 +256,7 @@ export interface BootOptions {
    * `{ jit: false }` interprets every instruction. `{ cache: true | {...} }`
    * persists translated code in IndexedDB across sessions (off by default).
    */
-  arm64?: boolean | { jit?: boolean; cache?: boolean | Arm64CacheOption };
+  arm64?: boolean | { jit?: boolean; cache?: boolean | Arm64CacheOption; memoryMaxBytes?: number };
   /**
    * Whether the worker of a process that ended cleanly runs the next one
    * (default true), and how far: `{ pinned, pinnedBytes, shareHeld }` bound

@@ -20,7 +20,7 @@ export { H5BoxError } from '../api/link.ts';
 export type { ExecOptions, ExecResult } from '../api/exec.ts';
 export type { BoxLimits, BoxUsage, GroupUsage, LimitEvent, LimitHit, LimitKind, ProcessUsage } from '../kernel/limits.ts';
 export type { AuditBatch, AuditEvent, AuditOptions, FileOp, NoteEvent } from '../kernel/audit.ts';
-export type { Arm64CacheMeta, Arm64CacheOption, Arm64CacheStore } from '../kernel/platform.ts';
+export type { Arm64CacheExpect, Arm64CacheMeta, Arm64CacheOption, Arm64CacheStore } from '../kernel/platform.ts';
 export type { BoxAudit } from '../api/audit.ts';
 export type { BoxDisplay, DisplayCapture, DisplayInfo, DisplayInput, DisplayInputOptions, DisplayOperator, DisplayOptions, WindowChange, WindowInfo, WindowState } from '../api/display.ts';
 export type { AppIcon, AppInfo, AppsOptions, IconOptions, LaunchOptions } from '../api/display.ts';

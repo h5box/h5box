@@ -45,24 +45,29 @@ function txDone<T = void>(tx: IDBTransaction, req?: IDBRequest<T>): Promise<T> {
 export function openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64CacheStore | null {
   if (typeof indexedDB === 'undefined') return null;
 
-  const requestedMax = opts.maxBytes && opts.maxBytes > 0 ? opts.maxBytes : DEFAULT_BROWSER_MAX_BYTES;
+  const requestedMax =
+    typeof opts.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0 ? opts.maxBytes : DEFAULT_BROWSER_MAX_BYTES;
   let maxBytes = requestedMax;
   let disabled = false;
+  let closed = false;
   let dbP: Promise<IDBDatabase> | null = null;
   let liveDb: IDBDatabase | null = null;
   let cleanedCore: string | null = null;
   let cleanupTimer: ReturnType<typeof setTimeout> | null = null;
   const touched = new Map<string, number>();
 
-  void navigator?.storage
+  const estP = navigator?.storage
     ?.estimate?.()
     .then((e) => {
-      if (e.quota && Number.isFinite(e.quota)) maxBytes = Math.min(requestedMax, Math.max(1 << 20, Math.floor(e.quota * 0.1)));
+      if (typeof e.quota === 'number' && Number.isFinite(e.quota) && e.quota >= 0) {
+        const usage = typeof e.usage === 'number' && Number.isFinite(e.usage) && e.usage > 0 ? e.usage : 0;
+        maxBytes = Math.min(requestedMax, Math.floor(Math.max(0, e.quota - usage) * 0.1));
+      }
     })
     .catch(() => {});
 
   const open = (): Promise<IDBDatabase | null> => {
-    if (disabled) return Promise.resolve(null);
+    if (disabled || closed) return Promise.resolve(null);
     if (!dbP) {
       dbP = new Promise<IDBDatabase>((resolve, reject) => {
         const req = indexedDB.open(DB_NAME, 1);
@@ -72,7 +77,13 @@ export function openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64Ca
           if (!d.objectStoreNames.contains(DATA)) d.createObjectStore(DATA);
         };
         req.onsuccess = () => {
-          const d = (liveDb = req.result);
+          const d = req.result;
+          if (disabled || closed) {
+            d.close();
+            reject(new Error('IDB closed'));
+            return;
+          }
+          liveDb = d;
           const reset = (): void => {
             if (liveDb === d) liveDb = null;
             dbP = null;
@@ -87,8 +98,10 @@ export function openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64Ca
         req.onerror = req.onblocked = () => reject(req.error ?? new Error('IDB open failed'));
       }).catch((err) => {
         dbP = liveDb = null;
-        disabled = true;
-        log('debug', `arm64 IDB unavailable: ${(err as Error)?.message ?? err}`);
+        if (!closed) {
+          disabled = true;
+          log('debug', `arm64 IDB unavailable: ${(err as Error)?.message ?? err}`);
+        }
         throw err;
       });
     }
@@ -99,13 +112,16 @@ export function openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64Ca
   void open();
 
   const touch = (key: string): void => {
+    if (disabled || closed) return;
     const now = performance.now();
     if (now - (touched.get(key) ?? -TOUCH_MS) < TOUCH_MS) return;
     touched.set(key, now);
     void open().then((d) => {
-      if (!d) return;
+      if (!d || closed) return;
       try {
-        const s = openTx(d, META, 'readwrite').objectStore(META);
+        const tx = openTx(d, META, 'readwrite');
+        void txDone(tx).catch(() => {});
+        const s = tx.objectStore(META);
         const r = s.get(key);
         r.onsuccess = () => {
           const cur = r.result as MetaRecord | undefined;
@@ -139,27 +155,26 @@ export function openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64Ca
       return null;
     },
 
-    async put(key, data, meta): Promise<void> {
-      if (!isValidCacheKey(key)) return;
+    async put(key, data, meta): Promise<boolean> {
+      if (!isValidCacheKey(key)) return false;
+      if (estP) await estP;
+      if (data.byteLength > maxBytes) return false;
       const d = await open();
-      if (!d) return;
+      if (!d) throw new Error('arm64 IDB unavailable');
       const buf: ArrayBuffer =
         data.buffer instanceof ArrayBuffer && data.byteOffset === 0 && data.byteLength === data.buffer.byteLength
           ? data.buffer
           : data.slice().buffer;
+      if (buf.byteLength > maxBytes) return false;
       const now = Date.now(); // wall clock: persist LRU timestamp across sessions
-      try {
-        const tx = openTx(d, [META, DATA], 'readwrite');
-        const ms = tx.objectStore(META);
-        const ds = tx.objectStore(DATA);
-        const req = ms.getAll();
-        req.onsuccess = () => {
-          const all = (req.result as MetaRecord[] | undefined) ?? [];
-          const prev = all.find((e) => e.key === key);
-          if (prev && prev.coreSha256 === meta.coreSha256 && prev.recordCount >= meta.recordCount) {
-            ms.put({ ...prev, lastUsed: now });
-            return;
-          }
+      const tx = openTx(d, [META, DATA], 'readwrite');
+      const ms = tx.objectStore(META);
+      const ds = tx.objectStore(DATA);
+      const req = ms.getAll();
+      req.onsuccess = () => {
+        const all = (req.result as MetaRecord[] | undefined) ?? [];
+        const prev = all.find((e) => e.key === key);
+        const writeEntry = (): void => {
           const next: MetaRecord = { key, coreSha256: meta.coreSha256, featureFlags: meta.featureFlags, bytes: buf.byteLength, recordCount: meta.recordCount, lastUsed: now };
           ds.put(buf, key);
           ms.put(next);
@@ -176,11 +191,19 @@ export function openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64Ca
             }
           }
         };
-        await txDone(tx);
-        touched.set(key, performance.now());
-      } catch (err) {
-        log('debug', `arm64 IDB put: ${(err as Error)?.message ?? err}`);
-      }
+        if (prev && prev.coreSha256 === meta.coreSha256 && prev.recordCount >= meta.recordCount) {
+          const check = ds.count(key);
+          check.onsuccess = () => {
+            if (check.result > 0) ms.put({ ...prev, lastUsed: now });
+            else writeEntry();
+          };
+          return;
+        }
+        writeEntry();
+      };
+      await txDone(tx);
+      touched.set(key, performance.now());
+      return true;
     },
 
     async delete(key): Promise<void> {
@@ -198,15 +221,17 @@ export function openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64Ca
     },
 
     onCoreSeen(coreSha256): void {
-      if (disabled || cleanedCore === coreSha256) return;
+      if (disabled || closed || cleanedCore === coreSha256) return;
       cleanedCore = coreSha256;
       if (cleanupTimer !== null) clearTimeout(cleanupTimer);
       cleanupTimer = setTimeout(() => {
         cleanupTimer = null;
+        if (disabled || closed) return;
         void open().then((d) => {
-          if (!d) return;
+          if (!d || closed) return;
           try {
             const tx = openTx(d, [META, DATA], 'readwrite');
+            void txDone(tx).catch(() => {});
             const ms = tx.objectStore(META);
             const ds = tx.objectStore(DATA);
             const r = ms.getAll();
@@ -226,6 +251,7 @@ export function openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64Ca
     },
 
     async close(): Promise<void> {
+      closed = true;
       if (cleanupTimer !== null) {
         clearTimeout(cleanupTimer);
         cleanupTimer = null;

@@ -55,6 +55,7 @@ interface CacheEntry {
   size: number;
   modCount: number;
   image: Promise<ExecImage>;
+  a64?: SharedArrayBuffer;
 }
 
 function hit(inode: Inode, e: CacheEntry | undefined): e is CacheEntry {
@@ -65,17 +66,29 @@ const MAX_INTERPRETER_DEPTH = 4;
 /** Default cap on total memory bytes held by cached AArch64 translation SABs in one kernel (128 MiB). */
 const DEFAULT_ARM64_MEMORY_MAX = 128 << 20;
 
+interface PairEntry {
+  interp: SharedArrayBuffer;
+  image: Promise<ExecImage>;
+  a64?: SharedArrayBuffer;
+}
+
+interface LruEntry {
+  map: WeakMap<object, object>;
+  key: WeakRef<object>;
+  val: WeakRef<object>;
+}
+
 interface Arm64State {
   opt: Arm64Option;
   interp: WeakMap<Inode, CacheEntry>;
-  pairs: WeakMap<ExecImage, { interp: SharedArrayBuffer; image: Promise<ExecImage> }>;
-  lru: Map<SharedArrayBuffer, { inode: WeakRef<Inode>; program: WeakRef<ExecImage> | null }>;
+  pairs: WeakMap<ExecImage, PairEntry>;
+  lru: Map<SharedArrayBuffer, LruEntry>;
   maxMem: number;
   inUse?: () => Set<SharedArrayBuffer>;
   yieldTurn?: () => Promise<void>;
-  core: Promise<{ module: WebAssembly.Module; sha256: string | null }> | null;
-  mgrP: Promise<Arm64CacheManager | null> | null;
-  mgr: Arm64CacheManager | null;
+  core?: Promise<{ module: WebAssembly.Module; sha256: string | null }> | null;
+  mgrP?: Promise<Arm64CacheManager | null> | null;
+  mgr?: Arm64CacheManager | null;
 }
 
 export class Loader {
@@ -108,12 +121,9 @@ export class Loader {
           interp: new WeakMap(),
           pairs: new WeakMap(),
           lru: new Map(),
-          maxMem: opt.memoryMaxBytes ?? DEFAULT_ARM64_MEMORY_MAX,
+          maxMem: opt.memoryMaxBytes! > 0 ? opt.memoryMaxBytes! : DEFAULT_ARM64_MEMORY_MAX,
           inUse: inUseArm64,
           yieldTurn,
-          core: null,
-          mgrP: null,
-          mgr: null,
         }
       : null;
     this.yieldTurn = yieldTurn;
@@ -179,14 +189,7 @@ export class Loader {
     // re-executing a program whose memfs copy was dropped after compilation does not reload it from the image.
     if (inode instanceof MemFile) {
       const cached = this.cache.get(inode);
-      if (hit(inode, cached)) {
-        let image = await cached.image;
-        // --- arm64 (begin) ---
-        if (image.interpreter !== undefined) image = await this.withInterpreter(ctx, cred, ctx.cwd, image, inode, task);
-        else if (this.a64 && image.descriptor.arm64?.cache) touchArm64(this.a64, image.descriptor.arm64.cache);
-        // --- arm64 (end) ---
-        return { image: { ...image, path: absolute }, argv };
-      }
+      if (hit(inode, cached)) return this.finish(ctx, cred, inode, await cached.image, absolute, argv, task);
     }
 
     const head = await inode.readAsync(0, 256);
@@ -222,7 +225,18 @@ export class Loader {
       throw new KError(E.NOEXEC);
     }
 
-    let image = await this.image(inode, script ? 'script' : arm64 ? 'arm64' : 'wasm');
+    return this.finish(ctx, cred, inode, await this.image(inode, script ? 'script' : arm64 ? 'arm64' : 'wasm'), absolute, argv, task);
+  }
+
+  private async finish(
+    ctx: FsContext,
+    cred: Cred,
+    inode: Inode,
+    image: ExecImage,
+    absolute: string,
+    argv: string[],
+    task: Task | null,
+  ): Promise<LoadedExecutable> {
     // --- arm64 (begin) ---
     if (image.interpreter !== undefined) image = await this.withInterpreter(ctx, cred, ctx.cwd, image, inode, task);
     else if (this.a64 && image.descriptor.arm64?.cache) touchArm64(this.a64, image.descriptor.arm64.cache);
@@ -244,15 +258,18 @@ export class Loader {
       const bytes = read instanceof Promise ? await read : read;
       // Another concurrent load may have compiled and cached the same inode while read awaited.
       entry = store.get(inode);
+      const prev = entry;
       const memFile = inode instanceof MemFile ? inode : null;
       const evictable = memFile !== null && memFile.sb.cacheLimit !== Infinity;
       if (!hit(inode, entry)) {
+        const made: CacheEntry = { mtime: inode.mtime, size: inode.size, modCount: inode.modCount, image: null! };
         let imagePromise: Promise<ExecImage>;
         if (kind === 'script') {
           imagePromise = scriptImage(bytes);
           if (evictable) memFile.drop();
         } else if (kind === 'arm64' || kind === 'arm64-interp') {
-          imagePromise = arm64Image(bytes, this.a64!, this.cache, inode, kind === 'arm64-interp');
+          if (kind === 'arm64' && prev) dropArm64(this.a64!, prev.a64);
+          imagePromise = arm64Image(bytes, this.a64!, store, inode, made);
           if (evictable) memFile.drop();
         } else {
           // Dropping an unchanged lazy MemFile detaches `bytes`; otherwise shareContents() marks it copy-on-write,
@@ -269,7 +286,7 @@ export class Loader {
           }
           imagePromise = compileImage(input, sliceYield);
         }
-        const made: CacheEntry = { mtime: inode.mtime, size: inode.size, modCount: inode.modCount, image: imagePromise };
+        made.image = imagePromise;
         entry = made;
         store.set(inode, made);
         made.image.catch(() => {
@@ -298,8 +315,17 @@ export class Loader {
     this.vfs.mayAccess(inode, cred, X_OK);
     let interp: ExecImage | undefined;
     if (inode instanceof MemFile) {
-      const cached = this.cache.get(inode) ?? st.interp.get(inode);
-      if (hit(inode, cached)) interp = await cached.image;
+      const c1 = this.cache.get(inode);
+      const stale = c1?.a64;
+      if (hit(inode, c1)) interp = await c1.image;
+      else {
+        if (c1) {
+          dropArm64(st, stale);
+          this.cache.delete(inode);
+        }
+        const c2 = st.interp.get(inode);
+        if (hit(inode, c2)) interp = await c2.image;
+      }
     }
     if (!interp) {
       if (!isArm64Elf(await inode.readAsync(0, 64))) {
@@ -318,11 +344,13 @@ export class Loader {
       if (image.descriptor.arm64?.cache) touchArm64(st, image.descriptor.arm64.cache);
       return image;
     }
-    const building = arm64Pair(st, this.cache, program, elf, path, programInode);
-    const entry = { interp: elf, image: building };
-    st.pairs.set(program, entry);
+    if (known) dropArm64(st, known.a64);
+    const progEntry = this.cache.get(programInode);
+    const pairEntry: PairEntry = { interp: elf, image: null! };
+    st.pairs.set(program, pairEntry);
+    const building = (pairEntry.image = arm64Pair(st, this.cache, program, elf, path, programInode, progEntry, pairEntry));
     building.catch(() => {
-      if (st.pairs.get(program) === entry) st.pairs.delete(program);
+      if (st.pairs.get(program) === pairEntry) st.pairs.delete(program);
     });
     return building;
   }
@@ -332,7 +360,7 @@ export class Loader {
     const st = this.a64;
     if (!st) return;
     st.mgr?.noteExit(cache);
-    trimArm64Memory(st, this.cache, null);
+    trimArm64Memory(st, null);
   }
 
   /** Flushes dirty persisted AArch64 caches asynchronously (KernelService.shutdown()). */
@@ -349,7 +377,7 @@ export class Loader {
   /** Current total bytes of tracked AArch64 image translation SABs in memory (for tests/diagnostics). */
   arm64MemoryBytes(): number {
     let total = 0;
-    if (this.a64) for (const sab of this.a64.lru.keys()) total += sab.byteLength;
+    if (this.a64) for (const [sab, e] of this.a64.lru) if (isLive(e)) total += sab.byteLength;
     return total;
   }
   // --- arm64 (end) ---
@@ -475,19 +503,20 @@ const NO_MODULE: ModuleDescriptor = {
   funcImports: [],
 };
 
+const EMPTY_INFO: WasmInfo = {
+  types: [],
+  imports: [],
+  exports: [],
+  memory: null,
+  globals: [],
+  tableCount: 0,
+  hasStart: false,
+  hasActiveData: false,
+  exceptions: false,
+};
+
 function scriptImage(bytes: Uint8Array): Promise<ExecImage> {
-  const info: WasmInfo = {
-    types: [],
-    imports: [],
-    exports: [],
-    memory: null,
-    globals: [],
-    tableCount: 0,
-    hasStart: false,
-    hasActiveData: false,
-    exceptions: false,
-  };
-  return Promise.resolve({ path: '', descriptor: NO_MODULE, info, initialPages: 0, maxPages: 0, script: utf8Decode(bytes) });
+  return Promise.resolve({ path: '', descriptor: NO_MODULE, info: EMPTY_INFO, initialPages: 0, maxPages: 0, script: utf8Decode(bytes) });
 }
 // --- nodejs (end) ---
 
@@ -522,22 +551,16 @@ export interface Arm64Option {
   log?: Platform['log'];
 }
 
-/** Whether `arm64` explicitly enables persistent translation caching (library API defaults to off). */
-export function arm64CacheRequested(arm64: boolean | Arm64Option | null | undefined): boolean {
-  return typeof arm64 === 'object' && arm64 !== null && arm64.jit !== false && !!arm64.cache;
-}
-
-function isArm64CacheStore(v: unknown): v is Arm64CacheStore {
-  return typeof v === 'object' && v !== null && typeof (v as Arm64CacheStore).get === 'function' && typeof (v as Arm64CacheStore).put === 'function' && typeof (v as Arm64CacheStore).delete === 'function';
-}
+const wantCache = (opt: Arm64Option): boolean => opt.jit !== false && !!opt.cache;
+const isStore = (v: unknown): v is Arm64CacheStore => typeof v === 'object' && v !== null && typeof (v as Arm64CacheStore).get === 'function';
 
 function getArm64Core(st: Arm64State): Promise<{ module: WebAssembly.Module; sha256: string | null }> {
   if (!st.core) {
-    const wantHash = arm64CacheRequested(st.opt);
+    const wantHash = wantCache(st.opt);
     const p = st.opt.loadCore
       ? st.opt.loadCore().then(async (src) => {
-          const bytes = src instanceof ArrayBuffer ? new Uint8Array(src) : new Uint8Array(src.buffer, src.byteOffset, src.byteLength);
-          const [module, sha256] = await Promise.all([WebAssembly.compile(src), wantHash ? sha256Hex(bytes) : Promise.resolve(null)]);
+          const bytes = ArrayBuffer.isView(src) ? new Uint8Array(src.buffer, src.byteOffset, src.byteLength) : new Uint8Array(src);
+          const [module, sha256] = await Promise.all([WebAssembly.compile(src), wantHash ? sha256Hex(bytes) : null]);
           return { module, sha256 };
         })
       : Promise.reject(new Error('this platform does not have it'));
@@ -550,7 +573,7 @@ function getArm64Core(st: Arm64State): Promise<{ module: WebAssembly.Module; sha
 }
 
 function getArm64Manager(st: Arm64State): Promise<Arm64CacheManager | null> {
-  if (!arm64CacheRequested(st.opt) || !st.opt.loadCache) return Promise.resolve(null);
+  if (!wantCache(st.opt) || !st.opt.loadCache) return Promise.resolve(null);
   if (!st.mgrP) {
     const log: Platform['log'] = st.opt.log ?? (() => {});
     const yieldMacrotask = st.yieldTurn ?? (() => Promise.resolve());
@@ -558,10 +581,11 @@ function getArm64Manager(st: Arm64State): Promise<Arm64CacheManager | null> {
       .loadCache()
       .then((mod) => {
         const cfg = st.opt.cache;
-        const store = isArm64CacheStore(cfg) ? cfg : mod.openStore(cfg === true ? {} : (cfg as Arm64CacheOption), log);
+        const custom = isStore(cfg);
+        const store = custom ? cfg : mod.openStore(cfg === true ? {} : (cfg as Arm64CacheOption), log);
         if (!store) return null;
         return (st.mgr = mod.createManager(store, {
-          maxImageBytes: !isArm64CacheStore(cfg) && typeof cfg === 'object' ? cfg.maxImageBytes : undefined,
+          maxImageBytes: !custom && typeof cfg === 'object' ? cfg.maxImageBytes : undefined,
           log,
           yieldMacrotask,
         }));
@@ -574,6 +598,17 @@ function getArm64Manager(st: Arm64State): Promise<Arm64CacheManager | null> {
   return st.mgrP;
 }
 
+function isLive(e: LruEntry): boolean {
+  const v = e.val.deref();
+  return v !== undefined && e.map.get(e.key.deref()!) === v;
+}
+
+function dropArm64(st: Arm64State, sab: SharedArrayBuffer | undefined): void {
+  if (!sab) return;
+  st.lru.delete(sab);
+  st.mgr?.forget(sab);
+}
+
 function touchArm64(st: Arm64State, cache: SharedArrayBuffer): void {
   const e = st.lru.get(cache);
   if (!e) return;
@@ -581,15 +616,15 @@ function touchArm64(st: Arm64State, cache: SharedArrayBuffer): void {
   st.lru.set(cache, e);
 }
 
-function trimArm64Memory(st: Arm64State, fileCache: WeakMap<Inode, CacheEntry>, keep: SharedArrayBuffer | null): void {
+function trimArm64Memory(st: Arm64State, keep: SharedArrayBuffer | null): void {
   let total = 0;
   for (const [sab, e] of st.lru) {
-    if (!e.inode.deref() || (e.program && !e.program.deref())) {
+    if (!isLive(e)) {
       st.lru.delete(sab);
       st.mgr?.forget(sab);
-      continue;
+    } else {
+      total += sab.byteLength;
     }
-    total += sab.byteLength;
   }
   if (total <= st.maxMem) return;
   const busy = st.inUse?.();
@@ -598,23 +633,38 @@ function trimArm64Memory(st: Arm64State, fileCache: WeakMap<Inode, CacheEntry>, 
     if (sab === keep || busy?.has(sab)) continue;
     st.lru.delete(sab);
     total -= sab.byteLength;
-    const prog = e.program?.deref();
-    if (prog) st.pairs.delete(prog);
-    else {
-      const inode = e.inode.deref();
-      if (inode) fileCache.delete(inode);
-    }
+    const k = e.key.deref();
+    if (k && e.map.get(k) === e.val.deref()) e.map.delete(k);
     st.mgr?.evict(sab);
   }
 }
 
-function trackArm64(st: Arm64State, fileCache: WeakMap<Inode, CacheEntry>, cache: SharedArrayBuffer, inode: Inode, program: ExecImage | null): void {
+function trackArm64(
+  st: Arm64State,
+  cache: SharedArrayBuffer,
+  map: WeakMap<object, object>,
+  key: object,
+  val: { a64?: SharedArrayBuffer },
+  extra?: boolean,
+): boolean {
+  if (map.get(key) !== val || extra === false) {
+    st.mgr?.forget(cache);
+    return false;
+  }
+  val.a64 = cache;
   st.lru.delete(cache);
-  st.lru.set(cache, { inode: new WeakRef(inode), program: program ? new WeakRef(program) : null });
-  trimArm64Memory(st, fileCache, cache);
+  st.lru.set(cache, { map, key: new WeakRef(key), val: new WeakRef(val) });
+  trimArm64Memory(st, cache);
+  return true;
 }
 
-function arm64Image(bytes: Uint8Array, st: Arm64State, fileCache: WeakMap<Inode, CacheEntry>, inode: Inode, forInterp: boolean): Promise<ExecImage> {
+function arm64Image(
+  bytes: Uint8Array,
+  st: Arm64State,
+  fileCache: WeakMap<Inode, CacheEntry>,
+  inode: Inode,
+  cacheEntry: CacheEntry,
+): Promise<ExecImage> {
   let end: number;
   let text: [number, number];
   let interp: string | null;
@@ -628,7 +678,7 @@ function arm64Image(bytes: Uint8Array, st: Arm64State, fileCache: WeakMap<Inode,
   }
   const elf = new SharedArrayBuffer(bytes.byteLength);
   new Uint8Array(elf).set(bytes);
-  return arm64Build(elf, end, text, interp, st, fileCache, inode, forInterp);
+  return arm64Build(elf, end, text, interp, st, fileCache, inode, cacheEntry);
 }
 
 async function arm64Build(
@@ -639,33 +689,23 @@ async function arm64Build(
   st: Arm64State,
   fileCache: WeakMap<Inode, CacheEntry>,
   inode: Inode,
-  forInterp: boolean,
+  cacheEntry: CacheEntry,
 ): Promise<ExecImage> {
   const jit = st.opt.jit !== false;
-  const needsCache = jit && interp === null && !forInterp;
+  const needsCache = jit && interp === null && fileCache !== st.interp;
   const [core, manager] = await Promise.all([
     getArm64Core(st).catch((err: Error) => {
       throw new KError(E.NOEXEC, `AArch64 executable: the core that runs it (arm64.core.wasm) could not be loaded: ${err.message}`);
     }),
-    needsCache ? getArm64Manager(st) : Promise.resolve(null),
+    needsCache ? getArm64Manager(st) : null,
   ]);
   const tr = needsCache ? translations(text) : undefined;
   if (tr && manager && core.sha256) await manager.restore(core.sha256, elf, null, text, tr.cache, tr.modules);
-  if (tr) trackArm64(st, fileCache, tr.cache, inode, null);
-  const info: WasmInfo = { types: [], imports: [], exports: [], memory: null, globals: [], tableCount: 0, hasStart: false, hasActiveData: false, exceptions: false };
+  if (tr) trackArm64(st, tr.cache, fileCache, inode, cacheEntry);
   return {
     path: '',
-    descriptor: {
-      module: core.module,
-      abi: 'arm64',
-      globalExports: [],
-      tableExport: null,
-      asyncify: false,
-      memoryImport: { module: '', name: '' },
-      funcImports: [],
-      arm64: { elf, runtime: st.opt.runtime, jit, ...tr },
-    },
-    info,
+    descriptor: { ...NO_MODULE, module: core.module, abi: 'arm64', arm64: { elf, runtime: st.opt.runtime, jit, ...tr } },
+    info: EMPTY_INFO,
     initialPages: Math.ceil(end / WASM_PAGE_SIZE),
     maxPages: 32768,
     ...(interp !== null && { interpreter: interp }),
@@ -679,6 +719,8 @@ async function arm64Pair(
   interp: SharedArrayBuffer,
   path: string,
   programInode: Inode,
+  progEntry: CacheEntry | undefined,
+  pairEntry: PairEntry,
 ): Promise<ExecImage> {
   const { elf, jit } = program.descriptor.arm64!;
   let base: number;
@@ -695,11 +737,13 @@ async function arm64Pair(
     throw new KError(E.NOEXEC, `AArch64 executable: its interpreter ${path}: ${(err as Error).message}`);
   }
   const tr = jit ? translations(text) : undefined;
-  if (tr && arm64CacheRequested(st.opt)) {
+  if (tr && wantCache(st.opt)) {
     const [core, manager] = await Promise.all([getArm64Core(st), getArm64Manager(st)]);
     if (manager && core.sha256) await manager.restore(core.sha256, elf, interp, text, tr.cache, tr.modules);
   }
-  if (tr) trackArm64(st, fileCache, tr.cache, programInode, program);
+  if (tr && trackArm64(st, tr.cache, st.pairs, program, pairEntry, fileCache.get(programInode) === progEntry) && progEntry) {
+    progEntry.a64 = tr.cache;
+  }
   const arm64 = { ...program.descriptor.arm64!, interp: { elf: interp, base }, ...tr };
   return { ...program, descriptor: { ...program.descriptor, arm64 }, initialPages: Math.ceil(end / WASM_PAGE_SIZE), interpreter: undefined };
 }

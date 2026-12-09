@@ -20,6 +20,7 @@ import {
   decodeHeader,
   growCacheFor,
   isValidCacheKey,
+  validateHeaderMatch,
 } from '../arm64/persist-format.ts';
 import type { Arm64CacheGetResult, Arm64CacheOption, Arm64CacheStore, Platform } from '../kernel/platform.ts';
 
@@ -28,7 +29,7 @@ const STALE_TMP_MS = 5 * 60_000;
 const MAX_AGE_MS = 30 * 86_400_000;
 
 /**
- * Resolves the host directory for persisted AArch64 caches, or null when explicitly disabled via H5BOX_CACHE_DIR=0/false.
+ * Resolves the host directory for persisted AArch64 caches, or null when explicitly disabled via H5BOX_CACHE_DIR=0|false|off|none.
  * Explicit `dir` takes precedence over H5BOX_CACHE_DIR, which takes precedence over OS cache conventions.
  */
 export function resolveArm64CacheDir(dir?: string): string | null {
@@ -39,7 +40,7 @@ export function resolveArm64CacheDir(dir?: string): string | null {
   const env = process.env.H5BOX_CACHE_DIR;
   if (env !== undefined) {
     const trimmed = env.trim();
-    if (trimmed === '' || trimmed === '0' || trimmed.toLowerCase() === 'false') return null;
+    if (/^(|0|false|off|none)$/i.test(trimmed)) return null;
     return path.join(path.resolve(trimmed), 'arm64');
   }
   if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Caches', 'h5box', 'arm64');
@@ -184,24 +185,50 @@ async function pruneDirAsync(dir: string, maxBytes: number, keepName: string): P
   }
 }
 
+const OPEN_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+
+function hasRicherTarget(target: string, recordCount: number): boolean {
+  let fd = -1;
+  try {
+    fd = fs.openSync(target, OPEN_READ_FLAGS);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size < CACHE_HEADER_BYTES) return false;
+    const head = new Uint8Array(CACHE_HEADER_BYTES);
+    if (readExactSync(fd, head, 0) !== CACHE_HEADER_BYTES) return false;
+    const h = decodeHeader(head);
+    return h !== null && st.size === CACHE_HEADER_BYTES + h.payloadBytes && h.recordCount >= recordCount;
+  } catch {
+    return false;
+  } finally {
+    if (fd >= 0) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close failure.
+      }
+    }
+  }
+}
+
 /** Creates a Node host directory Arm64CacheStore, or null if disabled. */
-export function openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64CacheStore | null {
+export function openStore(opts: Arm64CacheOption, _log: Platform['log']): Arm64CacheStore | null {
   const dir = resolveArm64CacheDir(opts.dir);
   if (!dir) return null;
-  const maxBytes = opts.maxBytes !== undefined && opts.maxBytes > 0 ? opts.maxBytes : DEFAULT_NODE_MAX_BYTES;
+  const maxBytes =
+    typeof opts.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0 ? opts.maxBytes : DEFAULT_NODE_MAX_BYTES;
   const fileOf = (key: string): string | null => (isValidCacheKey(key) ? path.join(dir, `${key}.tcache`) : null);
   const tmpOf = (key: string): string => path.join(dir, `${key}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
 
   return {
-    async get(key, targetSab): Promise<Arm64CacheGetResult | null> {
+    async get(key, targetSab, expect): Promise<Arm64CacheGetResult | null> {
       const file = fileOf(key);
       if (!file) return null;
       let fd: number;
       try {
-        fd = fs.openSync(file, fs.constants.O_RDONLY);
+        fd = fs.openSync(file, OPEN_READ_FLAGS);
       } catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code;
-        if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+        if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') return null;
         throw err;
       }
       try {
@@ -216,6 +243,9 @@ export function openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64Ca
           }
           const header = decodeHeader(headerBytes);
           if (!header || st.size !== CACHE_HEADER_BYTES + header.payloadBytes) {
+            return { inPlace: true, headerBytes, totalBytes: st.size };
+          }
+          if (expect && !validateHeaderMatch(header, expect)) {
             return { inPlace: true, headerBytes, totalBytes: st.size };
           }
           const w = new Int32Array(targetSab);
@@ -244,9 +274,9 @@ export function openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64Ca
       }
     },
 
-    async put(key, data): Promise<void> {
+    async put(key, data, meta): Promise<boolean> {
       const target = fileOf(key);
-      if (!target) return;
+      if (!target || data.byteLength > maxBytes) return false;
       ensureDirSync(dir);
       const tmp = tmpOf(key);
       let fh: fs.promises.FileHandle | null = null;
@@ -255,19 +285,23 @@ export function openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64Ca
         await fh.writeFile(data);
         await fh.close();
         fh = null;
+        if (hasRicherTarget(target, meta.recordCount)) {
+          await fs.promises.unlink(tmp).catch(() => {});
+          return true;
+        }
         await fs.promises.rename(tmp, target);
       } catch (err) {
         if (fh) await fh.close().catch(() => {});
         await fs.promises.unlink(tmp).catch(() => {});
-        log('debug', `arm64 cache file write skipped (${key.slice(0, 12)}): ${(err as Error)?.message ?? err}`);
-        return;
+        throw err;
       }
       await pruneDirAsync(dir, maxBytes, `${key}.tcache`);
+      return true;
     },
 
-    putSync(key, data): void {
+    putSync(key, data, meta): boolean {
       const target = fileOf(key);
-      if (!target) return;
+      if (!target || data.byteLength > maxBytes) return false;
       ensureDirSync(dir);
       const tmp = tmpOf(key);
       let fd = -1;
@@ -276,6 +310,14 @@ export function openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64Ca
         writeAllSync(fd, data);
         fs.closeSync(fd);
         fd = -1;
+        if (hasRicherTarget(target, meta.recordCount)) {
+          try {
+            fs.unlinkSync(tmp);
+          } catch {
+            // Ignore cleanup failure.
+          }
+          return true;
+        }
         fs.renameSync(tmp, target);
       } catch (err) {
         if (fd >= 0) {
@@ -290,10 +332,10 @@ export function openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64Ca
         } catch {
           // Ignore cleanup failure.
         }
-        log('debug', `arm64 cache sync write skipped (${key.slice(0, 12)}): ${(err as Error)?.message ?? err}`);
-        return;
+        throw err;
       }
       pruneDirSync(dir, maxBytes, `${key}.tcache`);
+      return true;
     },
 
     async delete(key): Promise<void> {

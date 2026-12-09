@@ -205,6 +205,7 @@ WebAssembly 程序只能调内核导入，但 **JS 可执行文件**（默认关
 | Portal SW 客户端表（`h5box-portal-clients`） | SW 重启读回 | 导偏已打开文档的子资源 | 堵不上；仅影响当前随机 clientId 文档，不进新 box |
 | h5box 脚本与 SW 脚本本身 | HTTP 缓存 / 浏览器私有存 | — | JS 写不到（部署核 `pack:dist` `SHA256SUMS`，`h5box.js` 可加 SRI） |
 | 挂进的 OPFS / 本地目录 / 卷存放处 | 挂载时读 | 读到被改文件 | 属嵌入方数据而非启动代码，同源 JS 可写（卷摘要防损坏不防篡改） |
+| AArch64 翻译缓存（IDB `h5box-arm64-cache-v1`，仅显式 `arm64.cache`） | 首次装载该 AArch64 映像时读 | 注入伪造翻译 Wasm（仍在 Wasm 沙箱内，打破 `rootfsSha256` 跨会话完整性） | 默认关闭；仅 CRC-32 防损坏不防篡改，依赖 `rootfsSha256` 抗同源 JS 时勿开（[arm64-jit.md](arm64-jit.md#缓存落盘)） |
 
   - **摘要存放**：绝不能存在 box 所在源上（同源 JS 可连镜像一起换）；frame 模式放嵌入方，非 frame 写进代码或服务端下发。`pack:dist` `SHA256SUMS` 护代码（`new Worker` 无 SRI），镜像摘要护缓存数据，缺一不可。删缓存、注销 SW、耗尽配额等 DoS 堵不上。
 - **不用 frame 的边界**：JS 可执行文件拥有嵌入页同源权限（存储、cookie、直连网络），切勿在非 frame 下对不可信代码开 `jsExecutables`；Portal 页面在 Chromium 下带 DIP 隔离，但在 Firefox/WebKit 中仍与嵌入页同源可操纵 DOM。

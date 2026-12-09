@@ -15,10 +15,10 @@ import { sha256Hex } from '../shared/sha256.ts';
 import { arm64FeatureFlags } from './features.ts';
 import {
   CACHE_HEADER_BYTES,
-  DEFAULT_MAX_IMAGE_BYTES,
   PRECOMPILE_MAX_BYTES,
   PRECOMPILE_MAX_RECORDS,
   arm64CacheKey,
+  clampMaxImageBytes,
   decodeHeader,
   packCache,
   restoreCache,
@@ -56,6 +56,7 @@ interface TrackedEntry {
   featureFlags: number;
   lastSaved: Owner0Stats | null;
   dirty: boolean;
+  chain: Promise<void>;
 }
 
 function compileRecord(
@@ -78,7 +79,7 @@ function compileRecord(
 
 /** Creates a persistence manager backed by `store`. */
 export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64CacheManagerOptions): Arm64CacheManager {
-  const maxImageBytes = opts.maxImageBytes ?? DEFAULT_MAX_IMAGE_BYTES;
+  const maxImageBytes = clampMaxImageBytes(opts.maxImageBytes);
   const doPrecompile = opts.precompile !== false;
   const tracked = new Map<SharedArrayBuffer, TrackedEntry>();
   const inFlight = new Set<Promise<void>>();
@@ -99,31 +100,34 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
 
   const saveEntry = (cache: SharedArrayBuffer, entry: TrackedEntry): void => {
     entry.dirty = false;
-    const stats = scanOwner0Stats(cache);
-    if (!shouldPersist(stats, entry.lastSaved)) return;
-    const packed = packCache(cache, { featureFlags: entry.featureFlags, maxImageBytes });
-    if (!packed) return;
-    const meta: Arm64CacheMeta = {
-      coreSha256: entry.coreSha256,
-      featureFlags: entry.featureFlags,
-      bytes: packed.bytes.byteLength,
-      recordCount: packed.recordCount,
-    };
-    const work = store
-      .put(entry.key, packed.bytes, meta)
-      .then(() => {
-        entry.lastSaved = { records: packed.recordCount, payloadBytes: packed.payloadBytes };
-      })
-      .catch((err) => {
+    const work = entry.chain.then(async () => {
+      const stats = scanOwner0Stats(cache, maxImageBytes);
+      if (!shouldPersist(stats, entry.lastSaved)) return;
+      const packed = packCache(cache, { featureFlags: entry.featureFlags, maxImageBytes });
+      if (!packed) return;
+      const meta: Arm64CacheMeta = {
+        coreSha256: entry.coreSha256,
+        featureFlags: entry.featureFlags,
+        bytes: packed.bytes.byteLength,
+        recordCount: packed.recordCount,
+      };
+      try {
+        const wrote = await store.put(entry.key, packed.bytes, meta);
+        if (wrote !== false && (!entry.lastSaved || packed.recordCount >= entry.lastSaved.records)) {
+          entry.lastSaved = { records: packed.recordCount, payloadBytes: packed.payloadBytes };
+        }
+      } catch (err) {
         opts.log('debug', `arm64 cache write skipped (${entry.key.slice(0, 12)}): ${(err as Error)?.message ?? err}`);
-      });
+      }
+    });
+    entry.chain = work;
     trackWork(work);
   };
 
-  const flushDirtyAsync = (): void => {
+  const flushTracked = (all: boolean): void => {
     clearTimer();
     for (const [cache, entry] of tracked) {
-      if (entry.dirty) saveEntry(cache, entry);
+      if (all || entry.dirty) saveEntry(cache, entry);
     }
   };
 
@@ -131,7 +135,7 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
     if (stopped || timer !== null) return;
     timer = setTimeout(() => {
       timer = null;
-      if (!stopped) flushDirtyAsync();
+      if (!stopped) flushTracked(false);
     }, DEBOUNCE_MS);
     (timer as unknown as { unref?: () => void }).unref?.();
   };
@@ -158,20 +162,21 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
         interp ? digestSab(interp) : Promise.resolve(''),
       ]);
       const key = await arm64CacheKey(coreSha256, featureFlags, elfSha256, interpSha256);
-      const entry: TrackedEntry = { key, coreSha256, featureFlags, lastSaved: null, dirty: false };
+      if (stopped) return;
+      const entry: TrackedEntry = { key, coreSha256, featureFlags, lastSaved: null, dirty: false, chain: Promise.resolve() };
       tracked.set(cache, entry);
       store.onCoreSeen?.(coreSha256);
 
+      const expect = { featureFlags, textLo: text[0], textHi: text[1], maxImageBytes };
       let raw: Awaited<ReturnType<Arm64CacheStore['get']>>;
       try {
-        raw = await store.get(key, cache);
+        raw = await store.get(key, cache, expect);
       } catch (err) {
         opts.log('warn', `arm64 cache read failed (${key.slice(0, 12)}): ${(err as Error)?.message ?? err}`);
         return;
       }
       if (!raw || stopped) return;
 
-      const expect = { featureFlags, textLo: text[0], textHi: text[1], maxImageBytes };
       let restored: RestoredCache | null = null;
       if (raw instanceof Uint8Array) {
         restored = restoreCache(cache, raw, expect);
@@ -184,7 +189,7 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
 
       if (!restored) {
         opts.log('warn', `arm64 cache entry ${key.slice(0, 12)} is corrupt or mismatched; discarding`);
-        void store.delete(key).catch(() => {});
+        trackWork(store.delete(key).catch(() => {}));
         return;
       }
 
@@ -210,7 +215,7 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
       if (stopped) return;
       const entry = tracked.get(cache);
       if (!entry) return;
-      if (shouldPersist(scanOwner0Stats(cache), entry.lastSaved)) {
+      if (shouldPersist(scanOwner0Stats(cache, maxImageBytes), entry.lastSaved)) {
         entry.dirty = true;
         scheduleSave();
       }
@@ -220,7 +225,7 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
       const entry = tracked.get(cache);
       if (!entry) return;
       tracked.delete(cache);
-      if (!stopped && (entry.dirty || shouldPersist(scanOwner0Stats(cache), entry.lastSaved))) {
+      if (!stopped && (entry.dirty || shouldPersist(scanOwner0Stats(cache, maxImageBytes), entry.lastSaved))) {
         saveEntry(cache, entry);
       }
     },
@@ -231,8 +236,8 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
 
     async flush(): Promise<void> {
       stopped = true;
-      flushDirtyAsync();
-      if (inFlight.size > 0) await Promise.all([...inFlight]);
+      flushTracked(true);
+      while (inFlight.size > 0) await Promise.all([...inFlight]);
       tracked.clear();
       try {
         await store.close?.();
@@ -249,26 +254,24 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
         let bytes = 0;
         for (const [cache, entry] of tracked) {
           if (images >= SYNC_FLUSH_MAX_IMAGES || bytes >= SYNC_FLUSH_MAX_BYTES) break;
-          if (!entry.dirty) continue;
-          const stats = scanOwner0Stats(cache);
-          if (!shouldPersist(stats, entry.lastSaved)) {
-            entry.dirty = false;
-            continue;
-          }
-          const packed = packCache(cache, { featureFlags: entry.featureFlags, maxImageBytes });
+          const stats = scanOwner0Stats(cache, maxImageBytes);
           entry.dirty = false;
+          if (!shouldPersist(stats, entry.lastSaved)) continue;
+          const packed = packCache(cache, { featureFlags: entry.featureFlags, maxImageBytes });
           if (!packed) continue;
           if (bytes > 0 && bytes + packed.bytes.byteLength > SYNC_FLUSH_MAX_BYTES) continue;
           try {
-            store.putSync(entry.key, packed.bytes, {
+            const wrote = store.putSync(entry.key, packed.bytes, {
               coreSha256: entry.coreSha256,
               featureFlags: entry.featureFlags,
               bytes: packed.bytes.byteLength,
               recordCount: packed.recordCount,
             });
-            entry.lastSaved = { records: packed.recordCount, payloadBytes: packed.payloadBytes };
-            images++;
-            bytes += packed.bytes.byteLength;
+            if (wrote !== false) {
+              entry.lastSaved = { records: packed.recordCount, payloadBytes: packed.payloadBytes };
+              images++;
+              bytes += packed.bytes.byteLength;
+            }
           } catch (err) {
             opts.log('debug', `arm64 cache sync flush skipped (${entry.key.slice(0, 12)}): ${(err as Error)?.message ?? err}`);
           }

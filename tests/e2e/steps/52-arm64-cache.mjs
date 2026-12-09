@@ -245,6 +245,45 @@ export default async function ({ page, step, skip, assert, root }) {
       assert.ok(!s4.logs.some((l) => l.includes('corrupt')), `entry should be healed, got:\n${s4.logs.join('\n')}`);
     });
 
+    await step('arm64 cache: two concurrent same-origin tabs writing the same IDB key succeed without corruption', async () => {
+      const p2 = await context.newPage();
+      p2.on('console', (msg) => msg.type() === 'error' && errors.push(msg.text()));
+      p2.on('pageerror', (err) => errors.push(String(err)));
+      try {
+        await p2.goto(pages.pageAt());
+        await p2.evaluate(setup);
+        const runTab = (tab) =>
+          tab.evaluate(async (elf) => {
+            const box = await window.boot({ arm64: { cache: true } });
+            try {
+              await box.writeFile('/tmp/prog2', new Uint8Array(elf), { mode: 0o755 });
+              return await box.run('/tmp/prog2', []);
+            } finally {
+              await box.shutdown();
+            }
+          }, multiRecordElf(42, 9));
+        const codes = await Promise.all([runTab(p), runTab(p2)]);
+        assert.deepEqual(codes, [9, 9]);
+        await p.reload();
+        await p.evaluate(setup);
+        const check = await p.evaluate(async (elf) => {
+          const logs = [];
+          const box = await window.boot({ arm64: { cache: true } });
+          box.onLog((level, message) => logs.push(`[${level}] ${message}`));
+          try {
+            await box.writeFile('/tmp/prog2', new Uint8Array(elf), { mode: 0o755 });
+            return { code: await box.run('/tmp/prog2', []), logs };
+          } finally {
+            await box.shutdown();
+          }
+        }, multiRecordElf(42, 9));
+        assert.equal(check.code, 9);
+        assert.ok(!check.logs.some((l) => l.includes('corrupt')), check.logs.join('\n'));
+      } finally {
+        await p2.close().catch(() => {});
+      }
+    });
+
     await step('arm64 cache: works inside an isolated frame (frame CSP allows arm64.cache.js)', async () => {
       const r = await p.evaluate(
         async ([frameUrl, elf]) => {

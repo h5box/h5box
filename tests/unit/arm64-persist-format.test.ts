@@ -22,11 +22,13 @@ import {
   CACHE_BASE_BYTES,
   CACHE_FORMAT_VERSION,
   CACHE_HEADER_BYTES,
+  DEFAULT_MAX_IMAGE_BYTES,
   DELTA_PERSIST_BYTES,
   DELTA_PERSIST_RECORDS,
   MIN_PERSIST_BYTES,
   MIN_PERSIST_RECORDS,
   arm64CacheKey,
+  clampMaxImageBytes,
   crc32,
   decodeHeader,
   growCacheFor,
@@ -37,6 +39,7 @@ import {
   scanOwner0Stats,
   shouldPersist,
 } from '../../src/arm64/persist-format.ts';
+import { openStore as openBrowserStore } from '../../src/arm64/cache-store.web.ts';
 import { boot, digest, interpreter } from './arm64-machine.ts';
 
 const CORE = new WebAssembly.Module(readFileSync(new URL('../../src/arm64/core.wasm', import.meta.url)));
@@ -241,14 +244,26 @@ describe('arm64 persist-format: pack, restore, filter owner !== 0 and corruption
     const w = new Int32Array(dst);
     for (const at of cacheRecords(dst)) assert.equal(w[(at >>> 2) + RECORD_OWNER], 0);
 
-    // Prefix cap keeps only records that fit within maxImageBytes.
+    // Prefix cap keeps only records that fit within maxImageBytes, and scanOwner0Stats uses the same cap (P1-1).
     if (onlyPublic.recordCount >= 2) {
       const firstRecEnd = restored.records[1].byteOffset - CACHE_BASE_BYTES;
       const capped = packCache(mixed, { featureFlags: flags, maxImageBytes: firstRecEnd })!;
       assert.ok(capped !== null);
       assert.equal(capped.recordCount, 1);
       assert.equal(capped.payloadBytes, firstRecEnd);
+      const cappedStats = scanOwner0Stats(mixed, firstRecEnd);
+      assert.deepEqual(cappedStats, { records: capped.recordCount, payloadBytes: capped.payloadBytes });
+      assert.equal(shouldPersist(cappedStats, { records: capped.recordCount, payloadBytes: capped.payloadBytes }), false);
     }
+
+    // Invalid maxImageBytes (NaN / non-positive / Infinity) falls back to DEFAULT_MAX_IMAGE_BYTES (P1-1).
+    for (const bad of [Number.NaN, 0, -100, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      assert.equal(clampMaxImageBytes(bad), DEFAULT_MAX_IMAGE_BYTES);
+    }
+    const packedNan = packCache(srcCache, { featureFlags: flags, maxImageBytes: Number.NaN });
+    assert.ok(packedNan !== null && packedNan.recordCount === origOffsets.length);
+    const dstNan = createCache(textLo, textHi);
+    assert.ok(restoreCache(dstNan, packedNan.bytes, { featureFlags: flags, textLo, textHi, maxImageBytes: Number.NaN }) !== null);
   });
 
   it('rejects every malformed or corrupted buffer without polluting the target SAB', () => {
@@ -436,5 +451,347 @@ describe('arm64 engine: > 2048 cached regions (SLOT_PENDING saturation)', () => 
     // Still adopted the 2,101st region from `known` once it reached HOT = 1000, with zero translations.
     assert.ok(eng2.stats.adopted > 0, `expected adoption past SLOT_PENDING cap, got ${eng2.stats.adopted}`);
     assert.equal(arenas, 0, 'must adopt from cache rather than re-translating');
+  });
+
+  it('self-heals via matches() when code bytes change after restoring a cached translation', () => {
+    const PC = 0x900000;
+    const BLOCK = 0x100000;
+    const ARENA = 0x400000;
+    const makeMem = (retVal: number): WebAssembly.Memory => {
+      const mem = new WebAssembly.Memory({ initial: 0x910000 >> 16, maximum: 0x910000 >> 16, shared: true });
+      const dv = new DataView(mem.buffer);
+      // mov x0, #retVal; subs x2, x2, #1; b.ne -8; svc #0 (retVal is inside the hot loop)
+      [0xd2800000 | (retVal << 5), 0xf1000442, 0x54ffffc1, 0xd4000001].forEach((w, i) => dv.setUint32(PC + 4 * i, w, true));
+      return mem;
+    };
+    const cache1 = createCache(PC, PC + 0x1000);
+    const m1 = makeMem(11);
+    const c1 = new Cpu(() => m1.buffer, BLOCK);
+    c1.x[2] = 2000n;
+    c1.exclAddress = -1;
+    c1.pc = PC;
+    assert.equal(
+      createEngine(c1, { memory: m1, state: BLOCK, core: instantiateCore(CORE, m1, BLOCK), jit: true, arena: () => ARENA, cache: cache1 }).run(1 << 24),
+      EXIT_SVC,
+    );
+    assert.equal(c1.x[0], 11n);
+    const packed = packCache(cache1, { featureFlags: arm64FeatureFlags() })!;
+    assert.ok(packed !== null);
+
+    // Restore old cache into a fresh SAB, then run against modified code (simulating upgraded .so bytes at same VA).
+    const restored = createCache(PC, PC + 0x1000);
+    assert.ok(restoreCache(restored, packed.bytes, { featureFlags: arm64FeatureFlags(), textLo: PC, textHi: PC + 0x1000 }) !== null);
+    const m2 = makeMem(29);
+    const c2 = new Cpu(() => m2.buffer, BLOCK);
+    c2.x[2] = 2000n;
+    c2.exclAddress = -1;
+    c2.pc = PC;
+    const eng2 = createEngine(c2, { memory: m2, state: BLOCK, core: instantiateCore(CORE, m2, BLOCK), jit: true, arena: () => ARENA, cache: restored });
+    assert.equal(eng2.run(1 << 24), EXIT_SVC);
+    assert.equal(c2.x[0], 29n, 'stale restored record must be rejected by matches() and retranslated');
+    assert.equal(eng2.stats.adopted, 0);
+  });
+});
+
+interface MockIdbControl {
+  meta: Map<string, Record<string, unknown>>;
+  data: Map<string, unknown>;
+  openCalls: number;
+  closedDbs: number;
+  unhandledTxErrors: string[];
+  deferOpen: boolean;
+  failOpenErr: Error | null;
+  failNextWriteErr: Error | null;
+  pendingOpens: { triggerSuccess(): void; triggerBlocked(): void }[];
+}
+
+function withMockBrowserEnv<T>(
+  opts: { quota?: number; usage?: number; deferOpen?: boolean; failOpenErr?: Error | null },
+  fn: (ctrl: MockIdbControl) => Promise<T>,
+): Promise<T> {
+  const ctrl: MockIdbControl = {
+    meta: new Map(),
+    data: new Map(),
+    openCalls: 0,
+    closedDbs: 0,
+    unhandledTxErrors: [],
+    deferOpen: opts.deferOpen ?? false,
+    failOpenErr: opts.failOpenErr ?? null,
+    failNextWriteErr: null,
+    pendingOpens: [],
+  };
+
+  const makeReq = <R>(run: () => R): { result?: R; error?: Error; onsuccess: (() => void) | null; onerror: (() => void) | null } => {
+    const req = { result: undefined as R | undefined, error: undefined as Error | undefined, onsuccess: null as (() => void) | null, onerror: null as (() => void) | null };
+    queueMicrotask(() => {
+      try {
+        req.result = run();
+        req.onsuccess?.();
+      } catch (e) {
+        req.error = e as Error;
+        req.onerror?.();
+      }
+    });
+    return req;
+  };
+
+  const makeDb = (): IDBDatabase => {
+    const stores = new Set<string>();
+    const db = {
+      objectStoreNames: { contains: (n: string) => stores.has(n) },
+      createObjectStore: (n: string) => {
+        stores.add(n);
+      },
+      close: () => {
+        ctrl.closedDbs++;
+      },
+      onversionchange: null as (() => void) | null,
+      onclose: null as (() => void) | null,
+      transaction: (_names: string | string[], mode: IDBTransactionMode) => {
+        let pending = 0;
+        let finished = false;
+        const tx = {
+          error: null as Error | null,
+          oncomplete: null as (() => void) | null,
+          onabort: null as (() => void) | null,
+          onerror: null as (() => void) | null,
+          objectStore: (name: string) => {
+            const map = name === 'meta' ? ctrl.meta : ctrl.data;
+            const wrap = <R>(fnOp: () => R) => {
+              pending++;
+              const req = makeReq(fnOp);
+              queueMicrotask(() => {
+                // Handled after makeReq's microtask.
+                queueMicrotask(() => {
+                  pending--;
+                  if (pending === 0 && !finished) {
+                    finished = true;
+                    if (mode === 'readwrite' && ctrl.failNextWriteErr) {
+                      const err = ctrl.failNextWriteErr;
+                      ctrl.failNextWriteErr = null;
+                      tx.error = err;
+                      if (!tx.onerror && !tx.onabort) ctrl.unhandledTxErrors.push(err.message);
+                      tx.onerror?.();
+                      tx.onabort?.();
+                    } else {
+                      tx.oncomplete?.();
+                    }
+                  }
+                });
+              });
+              return req;
+            };
+            return {
+              get: (k: string) => wrap(() => map.get(k)),
+              getAll: () => wrap(() => [...map.values()]),
+              count: (k: string) => wrap(() => (map.has(k) ? 1 : 0)),
+              put: (v: unknown, k?: string) =>
+                wrap(() => {
+                  if (mode === 'readwrite' && ctrl.failNextWriteErr) return undefined;
+                  const key = name === 'meta' ? String((v as { key: string }).key) : String(k);
+                  map.set(key, v as Record<string, unknown>);
+                  return key;
+                }),
+              delete: (k: string) =>
+                wrap(() => {
+                  if (mode === 'readwrite' && ctrl.failNextWriteErr) return undefined;
+                  map.delete(k);
+                  return undefined;
+                }),
+            };
+          },
+        };
+        return tx;
+      },
+    };
+    return db as unknown as IDBDatabase;
+  };
+
+  const mockIndexedDB = {
+    open: () => {
+      ctrl.openCalls++;
+      const req = {
+        result: null as unknown as IDBDatabase,
+        error: null as Error | null,
+        onupgradeneeded: null as (() => void) | null,
+        onsuccess: null as (() => void) | null,
+        onerror: null as (() => void) | null,
+        onblocked: null as (() => void) | null,
+      };
+      const triggerSuccess = (): void => {
+        req.result = makeDb();
+        req.onupgradeneeded?.();
+        req.onsuccess?.();
+      };
+      const triggerBlocked = (): void => {
+        req.onblocked?.();
+      };
+      if (ctrl.failOpenErr) {
+        queueMicrotask(() => {
+          req.error = ctrl.failOpenErr;
+          req.onerror?.();
+        });
+      } else if (ctrl.deferOpen) {
+        ctrl.pendingOpens.push({ triggerSuccess, triggerBlocked });
+      } else {
+        queueMicrotask(triggerSuccess);
+      }
+      return req;
+    },
+  };
+
+  const prevIdbDesc = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'indexedDB', { value: mockIndexedDB, configurable: true, writable: true });
+  if (opts.quota !== undefined) {
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { storage: { estimate: async () => ({ quota: opts.quota, usage: opts.usage }) } },
+      configurable: true,
+      writable: true,
+    });
+  }
+  return fn(ctrl).finally(() => {
+    if (prevIdbDesc) Object.defineProperty(globalThis, 'indexedDB', prevIdbDesc);
+    else delete (globalThis as { indexedDB?: unknown }).indexedDB;
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc);
+    else delete (globalThis as { navigator?: unknown }).navigator;
+  });
+}
+
+describe('arm64 browser IDB store: error propagation, close races, orphan meta and quota caps', () => {
+  const keyA = 'a'.repeat(64);
+  const keyB = 'b'.repeat(64);
+  const coreSha = 'c'.repeat(64);
+  const noopLog = (): void => {};
+
+  it('rejects put() on QuotaExceededError and IDB open failure instead of swallowing errors (P1-2)', async () => {
+    await withMockBrowserEnv({}, async (ctrl) => {
+      const store = openBrowserStore({}, noopLog)!;
+      assert.ok(store !== null);
+      ctrl.failNextWriteErr = Object.assign(new Error('QuotaExceededError'), { name: 'QuotaExceededError' });
+      await assert.rejects(
+        () => store.put(keyA, new Uint8Array(128), { coreSha256: coreSha, featureFlags: 0, bytes: 128, recordCount: 40 }),
+        /QuotaExceededError/,
+      );
+      await store.close?.();
+    });
+
+    await withMockBrowserEnv({ failOpenErr: Object.assign(new Error('SecurityError'), { name: 'SecurityError' }) }, async () => {
+      const store = openBrowserStore({}, noopLog)!;
+      await assert.rejects(
+        () => store.put(keyA, new Uint8Array(128), { coreSha256: coreSha, featureFlags: 0, bytes: 128, recordCount: 40 }),
+        /IDB unavailable/,
+      );
+      await store.close?.();
+    });
+  });
+
+  it('handles touch() and onCoreSeen() transaction errors, close/onblocked races, and heals orphan meta (P1-5)', async () => {
+    // 1. touch() and onCoreSeen() attach tx error handlers so QuotaExceededError never surfaces unhandled.
+    await withMockBrowserEnv({}, async (ctrl) => {
+      const store = openBrowserStore({}, noopLog)!;
+      const bytes = new Uint8Array(64);
+      await store.put(keyA, bytes, { coreSha256: '1'.repeat(64), featureFlags: 0, bytes: 64, recordCount: 40 });
+      // Trigger touch() on a second fresh store (fresh touched throttle map) with write failure.
+      await store.close?.();
+      const store2 = openBrowserStore({}, noopLog)!;
+      ctrl.failNextWriteErr = new Error('Quota exceeded on touch');
+      const got = await store2.get(keyA);
+      assert.ok(got instanceof Uint8Array);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(ctrl.unhandledTxErrors, [], 'touch() must attach onerror/onabort');
+
+      // Capture onCoreSeen() scheduled callback and invoke it immediately with a write failure.
+      const origSetTimeout = globalThis.setTimeout;
+      let captured: (() => void) | null = null;
+      (globalThis as unknown as { setTimeout: typeof setTimeout }).setTimeout = ((cb: () => void) => {
+        captured = cb;
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      }) as typeof setTimeout;
+      try {
+        store2.onCoreSeen?.('2'.repeat(64));
+      } finally {
+        globalThis.setTimeout = origSetTimeout;
+      }
+      assert.ok(captured !== null);
+      ctrl.failNextWriteErr = new Error('Quota exceeded on onCoreSeen');
+      (captured as () => void)();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(ctrl.unhandledTxErrors, [], 'onCoreSeen() must attach onerror/onabort');
+      await store2.close?.();
+    });
+
+    // 2. close() before open() resolves closes the late-arriving connection and prevents reopening.
+    await withMockBrowserEnv({ deferOpen: true }, async (ctrl) => {
+      const store = openBrowserStore({}, noopLog)!;
+      assert.equal(ctrl.openCalls, 1);
+      await store.close?.();
+      ctrl.pendingOpens[0].triggerSuccess();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(ctrl.closedDbs, 1, 'late open() after close() must close IDBDatabase immediately');
+      assert.equal(await store.get(keyA), null);
+      assert.equal(ctrl.openCalls, 1, 'get() after close() must not reopen IDB');
+    });
+
+    // 3. onblocked followed by late onsuccess closes the late connection instead of leaking it.
+    await withMockBrowserEnv({ deferOpen: true }, async (ctrl) => {
+      const store = openBrowserStore({}, noopLog)!;
+      ctrl.pendingOpens[0].triggerBlocked();
+      await new Promise((r) => setTimeout(r, 10));
+      ctrl.pendingOpens[0].triggerSuccess();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(ctrl.closedDbs, 1, 'late onsuccess after onblocked must close IDBDatabase immediately');
+      await store.close?.();
+    });
+
+    // 4. Orphan meta (high recordCount without matching data) heals on the next put() instead of staying permanently empty.
+    await withMockBrowserEnv({}, async (ctrl) => {
+      const store = openBrowserStore({}, noopLog)!;
+      ctrl.meta.set(keyA, { key: keyA, coreSha256: coreSha, featureFlags: 0, bytes: 100, recordCount: 50, lastUsed: 1 });
+      const payload = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+      const wrote = await store.put(keyA, payload, { coreSha256: coreSha, featureFlags: 0, bytes: payload.byteLength, recordCount: 40 });
+      assert.equal(wrote, true);
+      const got = await store.get(keyA);
+      assert.ok(got instanceof Uint8Array);
+      assert.deepEqual(got, payload, 'orphan meta must heal and store data');
+      await store.close?.();
+    });
+  });
+
+  it('skips oversized entries without wiping existing items and caps quota to 10% of remaining availability (P1-6)', async () => {
+    // 1. Entry larger than maxBytes returns false and preserves existing entries.
+    await withMockBrowserEnv({}, async (ctrl) => {
+      const store = openBrowserStore({ maxBytes: 50_000 }, noopLog)!;
+      assert.equal(await store.put(keyA, new Uint8Array(40_000), { coreSha256: coreSha, featureFlags: 0, bytes: 40_000, recordCount: 40 }), true);
+      assert.equal(await store.put(keyB, new Uint8Array(80_000), { coreSha256: coreSha, featureFlags: 0, bytes: 80_000, recordCount: 80 }), false);
+      assert.equal(ctrl.data.has(keyA), true, 'existing entry must not be evicted by oversized put');
+      assert.equal(ctrl.data.has(keyB), false, 'oversized entry must not be written');
+      await store.close?.();
+    });
+
+    // 2. Origin quota < 1 MiB must not be floored up to 1 MiB.
+    await withMockBrowserEnv({ quota: 500_000, usage: 0 }, async () => {
+      const store = openBrowserStore({}, noopLog)!;
+      assert.equal(await store.put(keyA, new Uint8Array(60_000), { coreSha256: coreSha, featureFlags: 0, bytes: 60_000, recordCount: 40 }), false);
+      assert.equal(await store.put(keyB, new Uint8Array(40_000), { coreSha256: coreSha, featureFlags: 0, bytes: 40_000, recordCount: 40 }), true);
+      await store.close?.();
+    });
+
+    // 3. Remaining available quota = quota - usage (10% of 500_000 = 50_000).
+    await withMockBrowserEnv({ quota: 10_000_000, usage: 9_500_000 }, async () => {
+      const store = openBrowserStore({}, noopLog)!;
+      assert.equal(await store.put(keyA, new Uint8Array(60_000), { coreSha256: coreSha, featureFlags: 0, bytes: 60_000, recordCount: 40 }), false);
+      assert.equal(await store.put(keyB, new Uint8Array(40_000), { coreSha256: coreSha, featureFlags: 0, bytes: 40_000, recordCount: 40 }), true);
+      await store.close?.();
+    });
+  });
+});
+
+describe('arm64 persistence trust-boundary documentation contract (P1-7)', () => {
+  it('documents h5box-arm64-cache-v1 in architecture.md same-origin table and warns on rootfsSha256 in arm64-jit.md', () => {
+    const arch = readFileSync(new URL('../../docs/architecture.md', import.meta.url), 'utf8');
+    const jit = readFileSync(new URL('../../docs/arm64-jit.md', import.meta.url), 'utf8');
+    assert.match(arch, /h5box-arm64-cache-v1.*rootfsSha256/, 'architecture.md same-origin table must list h5box-arm64-cache-v1');
+    assert.match(jit, /h5box-arm64-cache-v1[\s\S]{0,400}Portal[\s\S]{0,400}jsExecutables[\s\S]{0,400}rootfsSha256/);
   });
 });

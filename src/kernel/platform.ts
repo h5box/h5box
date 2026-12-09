@@ -124,6 +124,13 @@ export interface Arm64CacheMeta {
   recordCount: number;
 }
 
+export interface Arm64CacheExpect {
+  featureFlags: number;
+  textLo: number;
+  textHi: number;
+  maxImageBytes?: number;
+}
+
 /** Result of Arm64CacheStore.get(): raw file bytes, or an in-place zero-copy read into `targetSab`. */
 export type Arm64CacheGetResult =
   | Uint8Array
@@ -131,11 +138,11 @@ export type Arm64CacheGetResult =
 
 /** Host storage backend for persisted AArch64 translation caches (IndexedDB in browsers, files under Node). */
 export interface Arm64CacheStore {
-  get(key: string, targetSab?: SharedArrayBuffer): Promise<Arm64CacheGetResult | null>;
-  put(key: string, data: Uint8Array, meta: Arm64CacheMeta): Promise<void>;
+  get(key: string, targetSab?: SharedArrayBuffer, expect?: Arm64CacheExpect): Promise<Arm64CacheGetResult | null>;
+  put(key: string, data: Uint8Array, meta: Arm64CacheMeta): Promise<boolean | void>;
   delete(key: string): Promise<void>;
   /** Optional synchronous write used on CLI stop() (bounded by caller). */
-  putSync?(key: string, data: Uint8Array, meta: Arm64CacheMeta): void;
+  putSync?(key: string, data: Uint8Array, meta: Arm64CacheMeta): boolean | void;
   /** Optional notification of the active core.wasm SHA-256 so the store may prune stale core entries in background. */
   onCoreSeen?(coreSha256: string): void;
   /** Optional synchronous cleanup on kernel.stop(). */

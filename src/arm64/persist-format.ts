@@ -175,11 +175,16 @@ function walkOwner0(cache: SharedArrayBuffer, maxPayload: number, onRecord: (at:
   }
 }
 
-/** Counts owner === 0 records and their packed payload bytes in `cache` without copying. */
-export function scanOwner0Stats(cache: SharedArrayBuffer): Owner0Stats {
+/** Normalizes an optional single-image payload cap to `(0, MAX_PAYLOAD_BYTES]`, falling back to DEFAULT_MAX_IMAGE_BYTES. */
+export function clampMaxImageBytes(v: number | undefined): number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(v, MAX_PAYLOAD_BYTES) : DEFAULT_MAX_IMAGE_BYTES;
+}
+
+/** Counts owner === 0 records and their packed payload bytes in `cache` within `maxImageBytes` without copying. */
+export function scanOwner0Stats(cache: SharedArrayBuffer, maxImageBytes?: number): Owner0Stats {
   let records = 0;
   let payloadBytes = 0;
-  walkOwner0(cache, MAX_PAYLOAD_BYTES, (_at, bytes) => {
+  walkOwner0(cache, clampMaxImageBytes(maxImageBytes), (_at, bytes) => {
     records++;
     payloadBytes += bytes;
   });
@@ -200,7 +205,7 @@ export function packCache(
   cache: SharedArrayBuffer,
   opts: { featureFlags: number; maxImageBytes?: number },
 ): PackedCache | null {
-  const maxPayload = Math.min(opts.maxImageBytes ?? DEFAULT_MAX_IMAGE_BYTES, MAX_PAYLOAD_BYTES);
+  const maxPayload = clampMaxImageBytes(opts.maxImageBytes);
   const chosen: [number, number][] = [];
   let payloadBytes = 0;
   walkOwner0(cache, maxPayload, (at, bytes) => {
@@ -259,7 +264,7 @@ export function decodeHeader(bytes: Uint8Array): CacheHeader | null {
 
 /** Checks that a decoded header matches the expected host features, image text bounds and size cap. */
 export function validateHeaderMatch(header: CacheHeader, expected: RestoreExpect): boolean {
-  const maxPayload = Math.min(expected.maxImageBytes ?? DEFAULT_MAX_IMAGE_BYTES, MAX_PAYLOAD_BYTES);
+  const maxPayload = clampMaxImageBytes(expected.maxImageBytes);
   return (
     header.featureFlags === (expected.featureFlags >>> 0) &&
     header.textLo === (expected.textLo >>> 0) &&
@@ -353,8 +358,8 @@ export function growCacheFor(cache: SharedArrayBuffer, need: number): boolean {
 
 function publishRestored(cache: SharedArrayBuffer, payloadBytes: number, records: RestoredRecord[]): void {
   const w = new Int32Array(cache);
-  for (let i = 0; i < records.length; i++) Atomics.store(w, CACHE_LOG + i, records[i].byteOffset);
   Atomics.store(w, CACHE_TOP, CACHE_BASE_BYTES + payloadBytes);
+  for (let i = 0; i < records.length; i++) Atomics.store(w, CACHE_LOG + i, records[i].byteOffset);
 }
 
 /**
