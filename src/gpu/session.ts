@@ -8,7 +8,7 @@
 // (webgpu.ts, gpu.webgpu.js), which the worker loads the first time one comes (SessionHost.webgpu).
 
 import { CONTEXT_ALPHA, CONTEXT_ANTIALIAS, CONTEXT_DEPTH, CONTEXT_PRESERVE, CONTEXT_STENCIL, COMMANDS, DATA_POINTER, OPS, SURFACE_PBUFFER, SURFACE_WINDOW } from './commands.ts';
-import { GL_INVALID_OPERATION, GlesContext, isGl, type FrontBuffer, type ProcessMemory } from './gles.ts';
+import { GlesContext, isGl, type FrontBuffer, type ProcessMemory } from './gles.ts';
 import { isRingError, RingError, type Command, type RingReader } from './ring.ts';
 import type { WebGpuSession, WebGpuWait } from './webgpu.ts';
 import { isWebGpu, SURFACE_KEY } from './webgpu-ops.ts';

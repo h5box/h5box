@@ -771,7 +771,7 @@ export class WebGpuSession {
 
   // --- the methods the worker carries out by hand ---------------------------------------------------------------
 
-  requestAdapter(instance: unknown, [id]: number[], future: number, [options]: unknown[]): void {
+  requestAdapter(_instance: unknown, [id]: number[], future: number, [options]: unknown[]): void {
     if (this.pendingPipelines.has(id) || this.pendingAsync.has(id)) throw new RingError(`object ${id} made twice`);
     const o = (options ?? {}) as GPURequestAdapterOptions & { backendType?: string; featureLevel?: string; xrCompatible?: boolean };
     const unavailable = value('request_adapter_status', 'unavailable');

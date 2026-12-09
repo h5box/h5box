@@ -42,7 +42,7 @@ import {
   type CommandSpec,
 } from './commands.ts';
 import { dispatch } from './dispatch.ts';
-import { isRingError, RingError, type Command, type RingReader } from './ring.ts';
+import { isRingError, type Command, type RingReader } from './ring.ts';
 
 /** The process's memory, as the worker reads and writes it: a view of [ptr, ptr + len), taken again if it grew; null if it is not all there. */
 export interface ProcessMemory {
@@ -83,7 +83,6 @@ const DEFAULT_ATTACHMENTS: Record<number, number> = { 0x1800: GL_COLOR_ATTACHMEN
 
 /** Whether op `op` is one of GL's (not the worker's own, CONTROL). */
 export const isGl = (op: number): boolean => op >= OPS.glActiveTexture;
-const GL_UNSIGNED_BYTE = 0x1401;
 const GL_UNSIGNED_SHORT = 0x1403;
 const GL_UNSIGNED_INT = 0x1405;
 const GL_FLOAT = 0x1406;
@@ -194,26 +193,6 @@ const MAKE: Partial<Record<Kind, (gl: WebGL2RenderingContext) => GlObject | null
 interface Locations {
   list: (WebGLUniformLocation | null)[];
   byName: Map<string, number>;
-}
-
-/** How many bytes a pixel of `format` and `type` has (WebGL 2's unpacked formats). */
-function pixelBytes(format: number, type: number): number {
-  const channels: Record<number, number> = { 0x1906: 1, 0x1909: 1, 0x190a: 2, 0x1907: 3, 0x1908: 4, 0x1903: 1, 0x8227: 2, 0x8d94: 1, 0x8228: 2, 0x8d98: 3, 0x8d99: 4, 0x1902: 1, 0x84f9: 1 };
-  switch (type) {
-    case 0x8363: // UNSIGNED_SHORT_5_6_5
-    case 0x8033: // UNSIGNED_SHORT_4_4_4_4
-    case 0x8034: // UNSIGNED_SHORT_5_5_5_1
-      return 2;
-    case 0x84fa: // UNSIGNED_INT_24_8
-    case 0x8c3b: // UNSIGNED_INT_10F_11F_11F_REV
-    case 0x8c3e: // UNSIGNED_INT_5_9_9_9_REV
-    case 0x8368: // UNSIGNED_INT_2_10_10_10_REV
-      return 4;
-    case 0x8dad: // FLOAT_32_UNSIGNED_INT_24_8_REV
-      return 8;
-  }
-  const size = type === GL_FLOAT || type === GL_INT || type === GL_UNSIGNED_INT ? 4 : type === GL_HALF_FLOAT || type === GL_HALF_FLOAT_OES || type === GL_SHORT || type === GL_UNSIGNED_SHORT ? 2 : 1;
-  return (channels[format] ?? 4) * size;
 }
 
 /** `bytes` as the typed array WebGL wants for `type` (a copy where they are not aligned for it). */
