@@ -1640,8 +1640,12 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   }
   // --- node workers (end) ---
 
-  /** Creates a new thread in the calling process; `makeWorker` is called for its worker once nothing can refuse it. */
-  spawnThread(task: Task, fn: number, arg: number, makeWorker: (() => WorkerLike) | null = null, state?: unknown): number {
+  /**
+   * Creates a new thread in the calling process; `makeWorker` is called for its worker once nothing can refuse it.
+   * `parentTid` (CLONE_PARENT_SETTID, an aligned address the caller checked) gets the new thread's id before the thread
+   * starts and before the caller returns, as Linux writes it: musl's thread list lock reads it from the new thread.
+   */
+  spawnThread(task: Task, fn: number, arg: number, makeWorker: (() => WorkerLike) | null = null, state?: unknown, parentTid = 0): number {
     const proc = task.proc;
     const release = this.limits.startTask(proc, proc.cred, proc.group, null);
     const channel = this.newChannel(release);
@@ -1656,6 +1660,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     msg.threadFn = fn;
     msg.threadArg = arg;
     if (state !== undefined) msg.threadState = state;
+    const memory = proc.memory;
+    if (parentTid && memory && parentTid % 4 === 0 && parentTid + 4 <= memory.buffer.byteLength) {
+      Atomics.store(new Int32Array(memory.buffer), parentTid >>> 2, t.tid);
+    }
     t.worker!.postMessage(msg);
     return t.tid;
   }

@@ -581,9 +581,10 @@ export class Arm64Runtime implements Arm64SyscallHost {
       if (flags & CLONE_SETTLS) mem.setU64(block + CPU_TPIDR, BigInt(tls >>> 0));
       // From here on the process has another thread, which may write anywhere in its memory while this one translates.
       this.threaded = true;
-      const tid = this.sys.call(K.thread_spawn, this.tag, block, [flags, ctid]) as number;
+      // CLONE_PARENT_SETTID: the kernel writes the id before the thread runs (the child reads it, as musl's lock does).
+      const parentTid = flags & CLONE_PARENT_SETTID && ptid % 4 === 0 ? this.word(ptid) : 0;
+      const tid = this.sys.call(K.thread_spawn, this.tag, block, [flags, ctid], parentTid) as number;
       if (tid < 0) this.sys.call(K.munmap, block, BLOCK_BYTES);
-      else if (flags & CLONE_PARENT_SETTID && ptid) this.mem.setI32(ptid, tid);
       return tid;
     }
     cpu.enter();
