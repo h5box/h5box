@@ -4,8 +4,10 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
 import { attachScreen, ScreenKeyboard, withinGesture } from '../../src/display/page.ts';
+import { createWebWindows, type WebHost } from '../../src/display/webwin.ts';
+import { CAPTURE_MARK, CAPTURE_MARKED, CAPTURE_REQUEST, type CaptureMark, type CaptureRequest } from '../../src/portal/protocol.ts';
 import { HOVER_RAISE_MS, listenDrops } from '../../src/display/page-drop.ts';
-import type { FromPage, ScreenInit, ToPage } from '../../src/display/screen.ts';
+import type { FromPage, ScreenInit, ScreenWindow, ToPage } from '../../src/display/screen.ts';
 import { ScreenWake } from '../../src/display/wake.ts';
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
@@ -1029,3 +1031,238 @@ async function onFakeScreen(
     }
   }
 }
+
+describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
+  function setupWebWin(opts: { away?: boolean } = {}) {
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    const setGlobal = (name: string, value: unknown) => {
+      saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+      Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+    };
+    setGlobal('CSSStyleSheet', class { replaceSync() {} });
+    setGlobal('Element', class {});
+    const rgbaOut = new Uint8Array(4 * 4 * 4).fill(0x42);
+    let bitmapsClosed = 0;
+    setGlobal('createImageBitmap', async () => ({ width: 4, height: 4, close: () => void bitmapsClosed++ }));
+
+    const marks: CaptureMark[] = [];
+    const requests: { req: CaptureRequest; port: MessagePort }[] = [];
+    const worker = {
+      postMessage(req: CaptureRequest, transfer?: Transferable[]) {
+        requests.push({ req, port: transfer?.[0] as MessagePort });
+      },
+    };
+    const view = Object.assign(new EventTarget(), {
+      location: { origin: 'http://box.test' },
+      navigator: { serviceWorker: { controller: worker } },
+    });
+    const iframes: Array<EventTarget & { style: Record<string, string>; src: string; contentWindow: { postMessage(m: CaptureMark, origin: string): void }; remove(): void }> = [];
+    const makeEl = (tag: string) => {
+      const el = Object.assign(new EventTarget(), {
+        tag,
+        className: '',
+        style: {} as Record<string, string>,
+        parentNode: null as unknown,
+        classList: { toggle() {}, contains: () => false },
+        contains: () => false,
+        append(child: { parentNode?: unknown }) {
+          child.parentNode = el;
+        },
+        remove() {
+          el.parentNode = null;
+        },
+        focus() {},
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
+        ...(tag === 'iframe'
+          ? {
+              src: '',
+              referrerPolicy: '',
+              tabIndex: 0,
+              title: '',
+              contentDocument: null,
+              contentWindow: {
+                postMessage(m: CaptureMark) {
+                  marks.push(m);
+                },
+              },
+            }
+          : {}),
+        ...(tag === 'canvas'
+          ? {
+              width: 0,
+              height: 0,
+              getContext: () => ({
+                drawImage() {},
+                getImageData: () => ({ data: new Uint8ClampedArray(rgbaOut) }),
+              }),
+            }
+          : {}),
+      });
+      if (tag === 'iframe') iframes.push(el as unknown as (typeof iframes)[number]);
+      return el;
+    };
+    const doc = {
+      baseURI: 'http://box.test/',
+      defaultView: view,
+      hasFocus: () => true,
+      createElement: makeEl,
+    };
+    const screen = Object.assign(new EventTarget(), { ownerDocument: doc });
+    const shadow = Object.assign(new EventTarget(), { host: {}, activeElement: null });
+    const box = makeEl('div');
+    const host: WebHost = {
+      screen: screen as unknown as HTMLElement,
+      shadow: shadow as unknown as ShadowRoot,
+      box: () => box as unknown as HTMLElement,
+      call: async () => undefined,
+      send: () => {},
+      leave: () => {},
+      where: () => ({ x: 0, y: 0 }),
+      scale: () => 1,
+      focused: () => true,
+      focusScreen: () => {},
+      away: () => opts.away === true,
+      giveBack: () => {},
+      pressing: () => false,
+      relayout: () => {},
+    };
+    const webwin = createWebWindows(host);
+    const win: ScreenWindow = {
+      id: 2,
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 100,
+      hidden: false,
+      frame: null,
+      surfaces: [],
+      web: { app: 'red.desktop', url: 'http://box.test/__portal__/b1/8080/red.html' },
+      info: { id: 2, pid: 0, title: 'Red', appId: '', kind: 'web', x: 0, y: 0, width: 100, height: 100, state: 'normal', focused: false, decorated: true, resizable: true },
+    };
+    webwin.layout([win]);
+    const cleanup = () => {
+      webwin.remove();
+      for (const r of requests) r.port.close();
+      for (const [name, desc] of saved) {
+        if (desc) Object.defineProperty(globalThis, name, desc);
+        else delete (globalThis as Record<string, unknown>)[name];
+      }
+    };
+    return { webwin, win, view, iframes, marks, requests, rgbaOut, getBitmapsClosed: () => bitmapsClosed, cleanup };
+  }
+
+  it('waits for an initially hidden loading iframe to finish load before posting CAPTURE_MARK and captures RGBA', async () => {
+    const s = setupWebWin({ away: true });
+    try {
+      const [iframe] = s.iframes;
+      assert.equal(iframe.style.display, 'none', 'hidden while loading away');
+      const capturing = s.webwin.capture(2, 4, 4);
+      await tick();
+      assert.equal(s.marks.length, 0, 'does not send CAPTURE_MARK before load finishes');
+      iframe.dispatchEvent(new Event('load'));
+      await tick();
+      assert.equal(iframe.style.display, '', 'made visible on load before capture');
+      assert.equal(s.marks.length, 1);
+      assert.equal(s.marks[0].type, CAPTURE_MARK);
+      // Document confirms its mark.
+      s.view.dispatchEvent(Object.assign(new Event('message'), { source: iframe.contentWindow, data: { type: CAPTURE_MARKED, mark: s.marks[0].mark } }));
+      await tick();
+      assert.equal(s.requests.length, 1);
+      assert.equal(s.requests[0].req.type, CAPTURE_REQUEST);
+      s.requests[0].port.postMessage({ type: 'captured', blob: new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }), missing: 0 });
+      const got = await capturing;
+      assert.deepEqual(got, s.rgbaOut);
+      assert.equal(s.getBitmapsClosed(), 1);
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  it('resolves null promptly when the web window closes while capture is waiting for load', async () => {
+    const s = setupWebWin({ away: true });
+    try {
+      const capturing = s.webwin.capture(2, 4, 4);
+      await tick();
+      s.webwin.layout([]);
+      assert.equal(await capturing, null);
+      assert.deepEqual(s.marks, []);
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  it('sends cancel on the capture reply port when CAPTURE_REQUEST times out', async (t) => {
+    const s = setupWebWin();
+    try {
+      const [iframe] = s.iframes;
+      iframe.dispatchEvent(new Event('load'));
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const capturing = s.webwin.capture(2, 4, 4);
+      await tick();
+      s.view.dispatchEvent(Object.assign(new Event('message'), { source: iframe.contentWindow, data: { type: CAPTURE_MARKED, mark: s.marks[0].mark } }));
+      await tick();
+      assert.equal(s.requests.length, 1);
+      const seen: unknown[] = [];
+      s.requests[0].port.onmessage = (ev: MessageEvent) => seen.push(ev.data);
+      t.mock.timers.tick(15_000);
+      assert.equal(await capturing, null);
+      await tick();
+      assert.deepEqual(seen, [{ type: 'cancel' }]);
+    } finally {
+      s.cleanup();
+    }
+  });
+});
+
+describe('display on a page: synchronous PNG encoding (page.ts)', () => {
+  it('encodes single-window PNG via toDataURL without calling canvas.toBlob', async () => {
+    await onFakeScreen(undefined, async (t) => {
+      const samplePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+      const sampleUrl = `data:image/png;base64,${Buffer.from(samplePng).toString('base64')}`;
+      let toBlobCalls = 0;
+      let toDataUrlCalls = 0;
+      const origCreate = document.createElement;
+      (document as unknown as { createElement: (tag: string) => unknown }).createElement = (tag: string) => {
+        if (tag !== 'canvas') return origCreate.call(document, tag);
+        return {
+          width: 0,
+          height: 0,
+          getContext: () => ({
+            createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+            putImageData() {},
+            drawImage() {},
+          }),
+          toBlob() {
+            toBlobCalls++;
+            throw new Error('must not call canvas.toBlob');
+          },
+          toDataURL(type?: string) {
+            assert.equal(type, 'image/png');
+            toDataUrlCalls++;
+            return sampleUrl;
+          },
+        };
+      };
+      // Stub webwin on the Screen instance to return valid 2x2 straight RGBA pixels.
+      const scr = t.screen as unknown as { windows: ScreenWindow[]; webwin: { capture(): Promise<Uint8Array>; remove(): void } };
+      scr.windows = [
+        {
+          id: 5,
+          x: 0,
+          y: 0,
+          width: 2,
+          height: 2,
+          hidden: false,
+          frame: null,
+          surfaces: [],
+          web: { app: 'web.desktop', url: 'http://box.test/__portal__/b1/8080/' },
+          info: { id: 5, pid: 0, title: 'Web', appId: '', kind: 'web', x: 0, y: 0, width: 2, height: 2, state: 'normal', focused: true, decorated: true, resizable: true },
+        },
+      ];
+      scr.webwin = { capture: async () => new Uint8Array(2 * 2 * 4).fill(0xff), remove() {} };
+      const got = await t.screen.captureWindow(scr.windows[0].info);
+      assert.deepEqual(got, { png: samplePng, width: 2, height: 2 });
+      assert.deepEqual([toBlobCalls, toDataUrlCalls], [0, 1]);
+    });
+  });
+});

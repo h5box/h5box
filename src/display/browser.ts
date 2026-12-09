@@ -325,8 +325,9 @@ export function createBrowserWindow(h: BrowserWindowHost): BrowserWindow {
   strip.addEventListener('mousedown', (ev) => ev.preventDefault());
 
   // Attach to this box's Page Host (loads browser.host.js lazily).
+  let hostReady: Promise<void> | null = null;
   if (h.getBrowserHost) {
-    void h.getBrowserHost().then(
+    hostReady = h.getBrowserHost().then(
       (api) => {
         if (removed) return;
         hostApi = api;
@@ -384,7 +385,9 @@ export function createBrowserWindow(h: BrowserWindowHost): BrowserWindow {
     layout,
     focus: () => h.shell.focus(urlInput),
     async capture(width: number, height: number, top = 0): Promise<Uint8Array | null> {
-      if (!hostApi || width < 1 || height < 1) return null;
+      if (width < 1 || height < 1) return null;
+      if (!hostApi && hostReady) await hostReady;
+      if (removed || !hostApi) return null;
       // Output pixels a CSS pixel.
       const k = width / (root.clientWidth || width);
       const chromeH = Math.min(height, Math.round(BAR * k));

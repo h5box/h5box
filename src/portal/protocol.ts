@@ -258,6 +258,8 @@ export interface CaptureScript {
   version: number;
   /** Draws this document once it has loaded, and answers on `reply` (CaptureReply), unless a { type: 'cancel' } came first. */
   capture(settings: CaptureSettings, reply: MessagePort): void;
+  /** Draws this document once it has loaded directly as straight RGBA (`width` x `height`), skipping PNG encode/decode. */
+  captureRgba?(width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number }>;
 }
 
 export interface OwnerQuery {

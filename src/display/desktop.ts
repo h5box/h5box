@@ -834,7 +834,10 @@ export function createDesktop(h: DesktopHost): Desktop {
       for (const w of wins.values()) w.detaching?.();
     },
     keyboard,
-    captureWindow: (id, width, height, top) => wins.get(id)?.capture?.(width, height, top) ?? Promise.resolve(null),
+    async captureWindow(id, width, height, top) {
+      if (!wins.has(id) && windows.find((x) => x.id === id)?.browser) await loadBrowser().catch(() => {});
+      return wins.get(id)?.capture?.(width, height, top) ?? null;
+    },
     dropAt(ev) {
       const path = ev.composedPath();
       return path.includes(desk) || [...wins.values()].some((w) => path.includes(w.el)) ? { zone: fs.dropZone(ev) } : null;

@@ -625,24 +625,32 @@ class PageScreen implements Screen {
     try {
       const w = this.windows.find((x) => x.id === window);
       if (w?.browser && this.desktop) return await this.desktop.captureWindow(window, width, height, top);
-      if (w?.web && this.webwin && !(this.webwin instanceof Promise)) return await this.webwin.capture(window, width, height);
+      if (w?.web && this.webwin) {
+        if (this.webwin instanceof Promise) await this.webwin;
+        if (!this.gone && this.webwin && !(this.webwin instanceof Promise)) return await this.webwin.capture(window, width, height);
+      }
     } catch {
       return null;
     }
     return null;
   }
 
-  /** Encodes an HTMLCanvasElement as PNG bytes. */
-  private canvasPng(canvas: HTMLCanvasElement): Promise<Uint8Array | null> {
-    return new Promise((resolve) => {
-      canvas.toBlob((blob) => {
-        if (!blob) return resolve(null);
-        blob.arrayBuffer().then(
-          (buf) => resolve(new Uint8Array(buf)),
-          () => resolve(null),
-        );
-      }, 'image/png');
-    });
+  /**
+   * Encodes an HTMLCanvasElement as PNG bytes synchronously via toDataURL() instead of canvas.toBlob():
+   * under CPU load Chromium's HTMLCanvasElement.toBlob() schedules on Blink's main-thread idle queue
+   * (CanvasAsyncBlobCreator) and can stall for 1-4 s waiting for an idle window.
+   */
+  private canvasPng(canvas: HTMLCanvasElement): Uint8Array | null {
+    const url = canvas.toDataURL('image/png');
+    const comma = url.indexOf(',');
+    if (comma < 0 || !url.slice(0, comma).endsWith(';base64')) return null;
+    const b64 = url.slice(comma + 1);
+    const fromBase64 = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array<ArrayBuffer> }).fromBase64;
+    if (typeof fromBase64 === 'function') return fromBase64(b64);
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
   }
 
   /**

@@ -1143,6 +1143,8 @@ function startAgent(): void {
   }
 
   async function captureToRgba(width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number }> {
+    const script = await loadCaptureScript();
+    if (script.captureRgba) return script.captureRgba(width, height);
     const blob = await runCapture({ fullPage: false, scale: 1, type: 'image/png', delayMs: 0 });
     const bmp = await createImageBitmap(blob);
     try {

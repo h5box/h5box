@@ -34,6 +34,8 @@ import {
 
 const HEARTBEAT_INTERVAL_MS = 1500;
 const HEARTBEAT_TIMEOUT_MS = 4500;
+/** Timeout for a tab DOM capture (aligned with box.capturePortal()'s 15 s and within DISPLAY_ANSWER_MS = 20 s). */
+const CAPTURE_TIMEOUT_MS = 15_000;
 const DEFAULT_WIDTH = 1280;
 const DEFAULT_HEIGHT = 720;
 
@@ -394,7 +396,7 @@ interface Tab {
   contextToFrame: Map<number, string>;
   netRequests: Map<string, { url: string; resourceType: string; isNav: boolean }>;
   pendingCdp: Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>;
-  pendingRgba: Map<number, { resolve: (v: { rgba: Uint8Array; width: number; height: number } | null) => void }>;
+  pendingRgba: Map<number, { resolve: (v: { rgba: Uint8Array; width: number; height: number } | null) => void; retry: () => void }>;
   readyQueue: (() => void)[];
   lastPongAt: number;
   pingInFlight: number | null;
@@ -628,7 +630,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       tab.pendingCdp.clear();
       for (const [, p] of tab.pendingRgba) p.resolve(null);
       tab.pendingRgba.clear();
-      tab.readyQueue.splice(0);
+      for (const run of tab.readyQueue.splice(0)) run();
       // Remove every browser iframe from the DOM so Chromium terminates the wedged renderer process.
       tab.iframe.remove();
       if (tab.session && tab.cdpSessionId) {
@@ -1053,7 +1055,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     tab.pendingCdp.clear();
     for (const [, p] of tab.pendingRgba) p.resolve(null);
     tab.pendingRgba.clear();
-    tab.readyQueue.splice(0);
+    for (const run of tab.readyQueue.splice(0)) run();
     tab.iframe.remove();
 
     tabsById.delete(tab.tabId);
@@ -1300,12 +1302,12 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       return;
     }
 
-    // Tear down previous document's port & contexts.
+    // Tear down previous document's port & contexts; in-flight DOM captures retry on the new document.
+    const retryRgba = [...tab.pendingRgba.values()];
     if (tab.port) {
       tab.port.close();
       for (const [, p] of tab.pendingCdp) p.reject(new Error('Execution context was destroyed'));
       tab.pendingCdp.clear();
-      for (const [, p] of tab.pendingRgba) p.resolve(null);
       tab.pendingRgba.clear();
     }
     tab.childFrames.clear();
@@ -1352,6 +1354,7 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
       newPort.postMessage({ type: 'cdp', id: 0, frameId: tab.frameId, method: 'Page.setInterceptFileChooserDialog', params: { enabled: true } } satisfies HostToAgent);
     }
 
+    for (const p of retryRgba) p.retry();
     for (const run of tab.readyQueue.splice(0)) run();
     if (tab.headed) syncUi();
     ensureHeartbeat();
@@ -2710,19 +2713,37 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
   }
 
   function captureTabRgbaInternal(tab: Tab | undefined, width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number } | null> {
-    if (!tab || tab.closed || tab.crashed || !tab.port) return Promise.resolve(null);
+    if (!tab || tab.closed || tab.crashed) return Promise.resolve(null);
     return new Promise((resolve) => {
-      const id = nextAgentReqId++;
-      const timer = setTimeout(() => {
-        if (tab.pendingRgba.delete(id)) resolve(null);
-      }, 4000);
-      tab.pendingRgba.set(id, {
-        resolve: (v) => {
-          clearTimeout(timer);
-          resolve(v);
-        },
-      });
-      tab.port!.postMessage({ type: 'captureRgba', id, width, height } satisfies HostToAgent);
+      let settled = false;
+      let activeId: number | null = null;
+      const finish = (v: { rgba: Uint8Array; width: number; height: number } | null): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (activeId !== null) {
+          tab.pendingRgba.delete(activeId);
+          activeId = null;
+        }
+        const qIdx = tab.readyQueue.indexOf(sendNow);
+        if (qIdx >= 0) tab.readyQueue.splice(qIdx, 1);
+        resolve(v);
+      };
+      const sendNow = (): void => {
+        if (settled) return;
+        if (tab.closed || tab.crashed) return finish(null);
+        // Wait for the page agent to connect or finish an in-flight navigation instead of failing early.
+        if (!tab.port || tab.pendingNav || tab.unloading) {
+          if (!tab.readyQueue.includes(sendNow)) tab.readyQueue.push(sendNow);
+          return;
+        }
+        const id = nextAgentReqId++;
+        activeId = id;
+        tab.pendingRgba.set(id, { resolve: finish, retry: sendNow });
+        tab.port.postMessage({ type: 'captureRgba', id, width, height } satisfies HostToAgent);
+      };
+      const timer = setTimeout(() => finish(null), CAPTURE_TIMEOUT_MS);
+      sendNow();
     });
   }
 

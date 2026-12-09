@@ -140,8 +140,33 @@ function watchFetch(failed: Set<string>): () => void {
   };
 }
 
-/** Draws the document as `settings` say: its picture, and what of it could not be drawn. */
-async function draw(settings: CaptureSettings, signal: AbortSignal): Promise<{ blob: Blob; missing: number }> {
+/**
+ * Encodes `canvas` synchronously via toDataURL() instead of canvas.toBlob(): under CPU load, Chromium's
+ * HTMLCanvasElement.toBlob() schedules encoding on Blink's main-thread idle task queue (CanvasAsyncBlobCreator),
+ * which stalls for 1 s (idle-start timeout) or 4 s (idle-complete fallback) when the renderer is busy.
+ */
+function encodeCanvas(canvas: HTMLCanvasElement, type: string, quality?: number): Blob | null {
+  const url = quality === undefined ? canvas.toDataURL(type) : canvas.toDataURL(type, quality);
+  const comma = url.indexOf(',');
+  if (comma < 0) return null;
+  const header = url.slice(0, comma);
+  const mime = /^data:([^;,]+)/.exec(header)?.[1] ?? '';
+  if (!mime || !header.endsWith(';base64')) return null;
+  const b64 = url.slice(comma + 1);
+  const fromBase64 = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array<ArrayBuffer> }).fromBase64;
+  let bytes: Uint8Array<ArrayBuffer>;
+  if (typeof fromBase64 === 'function') {
+    bytes = fromBase64(b64);
+  } else {
+    const bin = atob(b64);
+    bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+/** Draws the document onto a 2D canvas as `settings` say, and counts what could not be drawn. */
+async function drawCanvas(settings: CaptureSettings, signal: AbortSignal): Promise<{ canvas: HTMLCanvasElement; missing: number }> {
   const refused = await imagesRefused();
   if (refused) {
     throw new Error(`EACCES: the document's Content-Security-Policy refuses data: images, through which the capture is drawn: its ${refused} must allow data:`);
@@ -217,11 +242,29 @@ async function draw(settings: CaptureSettings, signal: AbortSignal): Promise<{ b
     unwatch();
   }
   signal.throwIfAborted();
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, settings.type, settings.quality));
+  return { canvas, missing: failed.size + left + unreadableVideos() };
+}
+
+/** Draws the document as `settings` say: its picture, and what of it could not be drawn. */
+async function draw(settings: CaptureSettings, signal: AbortSignal): Promise<{ blob: Blob; missing: number }> {
+  const { canvas, missing } = await drawCanvas(settings, signal);
+  const blob = encodeCanvas(canvas, settings.type, settings.quality);
   if (!blob) throw new Error(`EIO: the browser did not encode the ${canvas.width} x ${canvas.height} picture as ${settings.type}`);
   if (blob.type !== settings.type) throw new Error(`EOPNOTSUPP: this browser does not encode ${settings.type} (it gave ${blob.type})`);
   if (blob.size > CAPTURE_MAX_BYTES) throw new Error(`EFBIG: the picture is ${blob.size} bytes as ${settings.type}, more than ${CAPTURE_MAX_BYTES}`);
-  return { blob, missing: failed.size + left + unreadableVideos() };
+  return { blob, missing };
+}
+
+/** Waits for the document, its fonts, and the requested post-load delay. */
+async function waitReady(delayMs: number | null, signal: AbortSignal): Promise<void> {
+  if (document.readyState !== 'complete') await new Promise((resolve) => addEventListener('load', resolve, { once: true }));
+  await document.fonts?.ready;
+  // Two frames: what the page changed last is laid out and painted. A frame the browser does not paint (the
+  // document is out of sight) is not waited for long.
+  const frame = (): Promise<unknown> => new Promise((resolve) => (requestAnimationFrame(resolve), setTimeout(resolve, 100)));
+  if (delayMs === null) await frame().then(frame);
+  else await new Promise((resolve) => setTimeout(resolve, delayMs));
+  signal.throwIfAborted();
 }
 
 /** Draws the document once it has loaded, and answers on `reply`, unless the requester cancelled first. */
@@ -230,14 +273,7 @@ async function capture(settings: CaptureSettings, reply: MessagePort): Promise<v
   reply.onmessage = (ev: MessageEvent) => void ((ev.data as { type?: string } | null)?.type === 'cancel' && abort.abort());
   let answer: CaptureReply;
   try {
-    if (document.readyState !== 'complete') await new Promise((resolve) => addEventListener('load', resolve, { once: true }));
-    await document.fonts?.ready;
-    // Two frames: what the page changed last is laid out and painted. A frame the browser does not paint (the
-    // document is out of sight) is not waited for long.
-    const frame = (): Promise<unknown> => new Promise((resolve) => (requestAnimationFrame(resolve), setTimeout(resolve, 100)));
-    if (settings.delayMs === null) await frame().then(frame);
-    else await new Promise((resolve) => setTimeout(resolve, settings.delayMs as number));
-    abort.signal.throwIfAborted();
+    await waitReady(settings.delayMs, abort.signal);
     answer = { type: 'captured', ...(await draw(settings, abort.signal)) };
   } catch (err) {
     answer = captureError(err);
@@ -246,4 +282,30 @@ async function capture(settings: CaptureSettings, reply: MessagePort): Promise<v
   reply.close();
 }
 
-(globalThis as Record<symbol, CaptureScript>)[Symbol.for(CAPTURE_GLOBAL)] = { version: CAPTURE_VERSION, capture: (settings, reply) => void capture(settings, reply) };
+/** Draws the viewport directly to straight RGBA (`width` x `height`), skipping PNG encode and decode. */
+async function captureRgba(width: number, height: number): Promise<{ rgba: Uint8Array; width: number; height: number }> {
+  const signal = new AbortController().signal;
+  await waitReady(0, signal);
+  const { canvas } = await drawCanvas({ fullPage: false, scale: 1, type: 'image/png', delayMs: 0 }, signal);
+  const w = Math.max(1, Math.round(width || canvas.width));
+  const h = Math.max(1, Math.round(height || canvas.height));
+  let out = canvas;
+  if (canvas.width !== w || canvas.height !== h) {
+    out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const octx = out.getContext('2d');
+    if (!octx) throw new Error('no 2d canvas context');
+    octx.drawImage(canvas, 0, 0, w, h);
+  }
+  const ctx = out.getContext('2d');
+  if (!ctx) throw new Error('no 2d canvas context');
+  const data = ctx.getImageData(0, 0, w, h).data;
+  return { rgba: new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice(), width: w, height: h };
+}
+
+(globalThis as Record<symbol, CaptureScript>)[Symbol.for(CAPTURE_GLOBAL)] = {
+  version: CAPTURE_VERSION,
+  capture: (settings, reply) => void capture(settings, reply),
+  captureRgba,
+};

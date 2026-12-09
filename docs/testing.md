@@ -160,7 +160,7 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
 **Chromium**：
 - **浏览器进程异常退出**（`Target page, context or browser has been closed`，宿主 dmesg 为 `Chrome_IOThread trap int3`，`chrome-headless-shell` 偏移 `0x6c6bde1`，页面模式也会发生，勿与 `55-frame` 的 `Chrome_ChildIOT` 混淆）：在 `76-localdir`（`npm ci`、`localVolume`）与 `77-volumes` 多次出现，连带拖垮同片后续步骤，原因未明。
 - **`76-localdir` frame 模式 `BlobRegistry::Register` 杀 frame 进程**（已上 `src/shared/handoff.ts` 绕法）：因原发生率低（改前 1/49 与 0/35、改后 0/48 与 0/42）仅与绕法相符、未完全证伪；**若再出现按新问题查，不复跑**。
-- `99-display-browser`：`browser tabs in the title bar (frame)` 等键盘回地址栏超时；`browser app (frame)` 截图偶发 `EOPNOTSUPP: window 1 is the browser`（云端容器）；全屏截图偶发浏览器窗口仍是占位色（满载下页内代理 4 s 未回）；有头 `playwright-cli` 极偶发点击后仍读到 `Count: 0`。
+- `99-display-browser`：`browser tabs in the title bar (frame)` 等键盘回地址栏超时；有头 `playwright-cli` 极偶发点击后仍读到 `Count: 0`。
 - `99-display-webwin`：`pages that focus themselves…` 偶发漏键（frame 模式若再现先查 `keyboard` 消息 `at`/`now` 与按下时间戳；page 模式在云端容器见过少 1 键 `15 !== 16`）。
 - `42-portal-capture`：满载偶发少键或 `missing: 1`。**注意**：此文件单跑会败在怪异模式一步（`missing: 1`，原因未查），偶发时须整道重跑，不要单跑。
 - 偶见单次负载失败：`77-volumes` 页面 `Target crashed`、`79-cxx` 步骤外 300 s 无进展、`45-python` C 扩展 300 s 超时、`99-display-gridcraft` `saveInPlace` 15 s 写盘超时。
