@@ -71,7 +71,9 @@ function parseRange(header, size) {
  * of any origin load what it serves, as h5box's files on an embedder's own
  * origin are served to a site's page (docs/lite.md, 跨源部署):
  * "Access-Control-Allow-Origin: *" and "Cross-Origin-Resource-Policy:
- * cross-origin" (WebKit applies CORP to CORS requests too).
+ * cross-origin" (WebKit applies CORP to CORS requests too), plus what images on
+ * another origin need (docs/architecture.md: Range and If-None-Match preflighted,
+ * Content-Range and ETag exposed).
  */
 export function createServer(rootDir, { isolated = true, documentIsolation = true, cors = false } = {}) {
   return http.createServer((req, res) => {
@@ -81,7 +83,18 @@ export function createServer(rootDir, { isolated = true, documentIsolation = tru
       res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
     }
     res.setHeader('Cross-Origin-Resource-Policy', cors ? 'cross-origin' : 'same-origin');
-    if (cors) res.setHeader('Access-Control-Allow-Origin', '*');
+    if (cors) {
+      // Images are read in ranges and revalidated: the preflight must allow those headers, and the page must see Content-Range and ETag.
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Range, ETag');
+      if (req.method === 'OPTIONS') {
+        res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD');
+        res.setHeader('Access-Control-Allow-Headers', 'Range, If-None-Match');
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+    }
     res.setHeader('Cache-Control', 'no-cache');
     const fail = (status, text) => {
       res.statusCode = status;
