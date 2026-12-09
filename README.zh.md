@@ -1,7 +1,8 @@
 # h5box
 
-**给 WebAssembly 程序的 Linux 兼容内核，跑在浏览器标签页里。**
-WebAssembly 程序直接跑、不模拟 CPU，另可选地跑 AArch64 Linux 程序（默认关）；启动约 1 MB，不要服务器，为 AI agent 做的沙箱。
+**AI浏览器沙箱底座的基础设施——一台可嵌进产品页面、人和 AI 共用的电脑。**
+它在浏览器标签页里直接跑无需服务器的 Linux 兼容内核，盒内可运行编译成 WebAssembly 的真实 Linux 程序（另支持可选的 AArch64 Linux 程序，默认关）、内嵌桌面，以及处理文档、表格、演示、PDF 的办公程序。
+外部 AI agent 可经 shell、文件与桌面工具、MCP 或办公程序的命令行控制通道执行命令、读写文件并驱动桌面程序，与用户共享同一桌面（用户输入优先）。
 
 [English](README.md)
 

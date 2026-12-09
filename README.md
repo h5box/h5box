@@ -1,7 +1,11 @@
 # h5box
 
-**A Linux-compatible kernel for WebAssembly programs, running in a browser tab.**
-WebAssembly programs run directly with no CPU emulation, and AArch64 Linux programs also run optionally (off by default); about 1 MB to boot, no server, built as a sandbox for AI agents.
+**The browser-native sandbox for AI agents — a computer shared by humans and AI that embeds into product pages.**
+With a Linux-compatible kernel running directly in a browser tab and no server, it runs real Linux programs compiled
+to WebAssembly (and optionally AArch64 Linux binaries, off by default), an embedded desktop, and office apps for
+documents, spreadsheets, presentations and PDFs. External AI agents can run commands, read and edit files, and drive
+desktop apps through shell, file and desktop tools, MCP, or the office apps' command-line control, sharing the
+desktop with the user (user input takes priority).
 
 [中文说明](README.zh.md)
 
