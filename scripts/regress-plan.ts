@@ -49,7 +49,7 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   portal: { bundles: ['portal.sw.js', 'portal.capture.js'], source: /portal/i },
   agent: { bundles: ['agent.js', 'agent.desktop.js'], source: /\bagent\.js\b/ },
   // The display: the kernel's side, the screen on a page, its painter and the default shell (unless shell: false).
-  display: { bundles: ['display.js', 'display.png.js', 'screen.js', 'display.worker.js', 'shell.js'], source: /\.display\.\w|\bdisplay\.js\b/ },
+  display: { bundles: ['display.js', 'display.png.js', 'display.apps.js', 'screen.js', 'display.worker.js', 'shell.js'], source: /\.display\.\w|\bdisplay\.js\b/ },
   // What the screen loads when attach() asks for the desktop (with the first file window, desktop.files.js), and with the first web window.
   desktop: { bundles: ['desktop.js', 'desktop.files.js', 'desktop.tasks.js', 'desktop.notepad.js'], source: /\bdesktop\s*:(?!\s*false\b)|[{,]\s*desktop\s*[,}]|\bdesktop(?:\.files|\.tasks|\.notepad)?\.js\b/ },
   webwin: { bundles: ['webwin.js'], source: /web ?windows?\b|\bwebwin|app ?windows?\b|\bappwin|pywebview|webview-nodejs/i },

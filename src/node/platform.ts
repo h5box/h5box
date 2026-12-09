@@ -190,6 +190,7 @@ export function createNodePlatform(opts: NodePlatformOptions = {}): LimitingPlat
     loadDisplay: () => import('../display/index.ts'),
     loadBus: () => import('../display/portal.ts'),
     loadPng: () => import('../display/png.ts'),
+    loadApps: () => import('../display/apps.ts'),
     requestAudio: opts.audio,
     serial: () => opts.serialPorts,
     loadSerial: () => import('../serial/driver.ts'),

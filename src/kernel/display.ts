@@ -298,6 +298,11 @@ export class KernelDisplayHost implements DisplayHost {
     return this.k.platform.loadPng();
   }
 
+  async loadApps(): Promise<typeof import('../display/apps.ts')> {
+    if (!this.k.platform.loadApps) throw new Error('this host has no applications registry');
+    return this.k.platform.loadApps();
+  }
+
   async spawn(
     path: string,
     argv: string[],

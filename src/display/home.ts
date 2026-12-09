@@ -31,3 +31,35 @@ export const fileUri = (path: string): string => `file://${path.split('/').map(e
 export const MAX_DROP = 4096;
 /** Longest path taken by a drop (Linux PATH_MAX, including NUL: byteLength must be < PATH_MAX). */
 export const PATH_MAX = 4096;
+
+/**
+ * A POSIX UTF-8 locale (`ll[_CC].UTF-8`, or `C.UTF-8`, never with `@modifier`) for language `tag` (BCP 47, as
+ * `navigator.language`, or POSIX):
+ * 1. Empty, `C`, `POSIX`, `und`, or a tag `Intl.Locale` rejects gives `C.UTF-8`.
+ * 2. A POSIX locale (`ll_CC[.codeset][@mod]`) keeps `ll_CC`, sets codeset to `UTF-8`, and drops `@mod`.
+ * 3. BCP 47 uses `new Intl.Locale(tag).maximize()` for language and region; a non-2-letter region (such as `419`) is
+ *    replaced with `new Intl.Locale(language).maximize().region` (extensions and script subtags do not appear in the
+ *    result and only influence the region via `maximize()`).
+ * 4. Anything not matching `^[a-z]{2,3}(_[A-Z]{2})?\.UTF-8$` falls back to `C.UTF-8`.
+ */
+export function posixLocale(tag: string | undefined): string {
+  const t = tag?.trim();
+  if (!t || /^(C|POSIX)(?:\.[^@]*)?(?:@.*)?$/.test(t)) return 'C.UTF-8';
+  const posix = /^([a-z]{2,3}_[A-Z]{2})(?:\.[^@]*)?(?:@.*)?$/.exec(t);
+  if (posix) return `${posix[1]}.UTF-8`;
+  try {
+    const parsed = new Intl.Locale(t);
+    if (!parsed.language || parsed.language === 'und') return 'C.UTF-8';
+    const max = parsed.maximize();
+    const lang = max.language;
+    let region = max.region;
+    if (!region || !/^[A-Z]{2}$/.test(region)) {
+      const r = new Intl.Locale(lang).maximize().region;
+      region = r && /^[A-Z]{2}$/.test(r) ? r : undefined;
+    }
+    const out = region ? `${lang}_${region}.UTF-8` : `${lang}.UTF-8`;
+    return /^[a-z]{2,3}(_[A-Z]{2})?\.UTF-8$/.test(out) ? out : 'C.UTF-8';
+  } catch {
+    return 'C.UTF-8';
+  }
+}

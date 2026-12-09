@@ -25,12 +25,11 @@
 // a page, but no window of their own. One that grabs (xdg_popup.grab) has the keyboard while its window stays
 // activated; a press anywhere but on its client's surfaces dismisses the grabbing popups, and goes to no one.
 
-import { type AppIcon, type AppInfo, Apps, type AppsOptions, DESKTOP, HOME, type IconOptions, type LaunchOptions } from './apps.ts';
-import { BIN, COMPUTER, plainPath } from './home.ts';
+import type { AppIcon, AppInfo, Apps, AppsOptions, IconOptions, LaunchOptions } from './apps.ts';
+import { BIN, COMPUTER, DESKTOP, HOME, plainPath, posixLocale } from './home.ts';
 import { Arbiter, type Operator } from './arbiter.ts';
 import { Client, type ClientHost, type Resource } from './client.ts';
 import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipboard.ts';
-import { posixLocale } from './desktop-entry.ts';
 import { Drags, dropData } from './dnd.ts';
 import type { BoxFiles, DisplayHost, FileHandle, FilePlace, GpuLink, Listener } from './host.ts';
 import { BusGate } from './bus-gate.ts';
@@ -879,8 +878,10 @@ export class Display implements ClientHost {
    */
   private readonly drags: Drags;
   private dropping: Promise<void> = Promise.resolve();
-  /** The box's applications (apps.ts), from the first call that needs them; who hears they changed (watchApps). */
+  /** The box's applications (apps.ts, display.apps.js), loaded when first needed; who hears they changed (watchApps). */
   private appRegistry: Apps | null = null;
+  private appsLoading: Promise<Apps> | null = null;
+  private appsWatch = { page: false, embedder: false };
   private appsWatcher: (() => void) | null = null;
   /**
    * The user's input and an agent's on the one seat (arbiter.ts). Who is operating goes to the page and the watcher
@@ -2830,7 +2831,12 @@ export class Display implements ClientHost {
     const { width, height, scale } = settings({ width: init.width, height: init.height, scale: init.scale });
     const shell = init.shell ? { title: metric(init.shell.title), border: metric(init.shell.border), panel: metric(init.shell.panel), left: metric(init.shell.left) } : null;
     const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', heard: 0, drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false, fullscreenWanted: false, field: 'null', desktop: init.desktop === true, ...(lang !== undefined && { lang }) };
-    if (screen.desktop) this.apps_().watch('page', true);
+    if (screen.desktop) {
+      if (!this.host.boxFiles || !this.host.spawn) throw new DisplayError(EOPNOTSUPP, 'this display has no box to find applications in');
+      this.appsWatch.page = true;
+      if (this.appRegistry) this.appRegistry.watch('page', true);
+      else void this.apps_().catch(() => {});
+    }
     this.screen = screen;
     this.arbiter.attach(agentTimes(init.agent));
     this.operatorTold = '';
@@ -2844,7 +2850,7 @@ export class Display implements ClientHost {
     for (const w of this.windows) for (const p of this.layers(w)) this.paint(p.s);
     this.sendCursor();
     this.reschedule();
-    if (screen.desktop) screen.page.postMessage({ type: 'launches', launches: this.appRegistry!.launching() });
+    if (screen.desktop) screen.page.postMessage({ type: 'launches', launches: this.appRegistry?.launching() ?? [] });
     this.tellOperator();
     this.portal?.set(true, this.portal.tell);
     return this.info();
@@ -2863,7 +2869,10 @@ export class Display implements ClientHost {
     }
     screen.page.close();
     screen.painter.close();
-    if (screen.desktop) this.appRegistry!.watch('page', false);
+    if (screen.desktop) {
+      this.appsWatch.page = false;
+      this.appRegistry?.watch('page', false);
+    }
     this.pageLock = false;
     // A drag of the page's that was going on is over.
     this.drags.detach();
@@ -3195,41 +3204,56 @@ export class Display implements ClientHost {
 
   // --- applications (apps.ts, docs/desktop.md) ---------------------------------------
 
-  /** The registry of the box's applications, made when first needed: its changes go to the watcher and the page. */
-  private apps_(): Apps {
-    if (this.appRegistry) return this.appRegistry;
+  /** The registry of the box's applications, loaded on demand: its changes go to the watcher and the page. */
+  private apps_(): Promise<Apps> {
+    if (this.appRegistry) return Promise.resolve(this.appRegistry);
     const { boxFiles: files, spawn } = this.host;
-    if (!files || !spawn) throw new DisplayError(EOPNOTSUPP, 'this display has no box to find applications in');
-    const toPage = (m: ToPage): void => {
-      if (this.screen?.desktop) this.screen.page.postMessage(m);
-    };
-    const r: Apps = new Apps(files, spawn.bind(this.host), () => { const { env, lang } = this.info(); return lang ? { ...env, LANG: lang } : env; }, {
-      changed: () => {
-        this.appsWatcher?.();
-        toPage({ type: 'apps' });
-        // A link in ~/Desktop to an entry that came or went (the registry watches the applications directories) is listed
-        // otherwise now (its targetType, kernel/page-files.ts), though no name in ~/Desktop changed: the desktop leaves out
-        // one that leads nowhere (files/model.ts onDesk).
-        if (this.watchedDirs.has(DESKTOP)) toPage({ type: 'files', dirs: [DESKTOP] });
-        // The windows' applications may be others now.
-        this.refresh();
+    if (!files || !spawn) return Promise.reject(new DisplayError(EOPNOTSUPP, 'this display has no box to find applications in'));
+    if (this.appsLoading) return this.appsLoading;
+    const loading = this.host.loadApps().then(
+      (m) => {
+        if (this.appRegistry) return this.appRegistry;
+        const toPage = (msg: ToPage): void => {
+          if (this.screen?.desktop) this.screen.page.postMessage(msg);
+        };
+        const r: Apps = new m.Apps(files, spawn.bind(this.host), () => { const { env, lang } = this.info(); return lang ? { ...env, LANG: lang } : env; }, {
+          changed: () => {
+            this.appsWatcher?.();
+            toPage({ type: 'apps' });
+            // A link in ~/Desktop to an entry that came or went (the registry watches the applications directories) is listed
+            // otherwise now (its targetType, kernel/page-files.ts), though no name in ~/Desktop changed: the desktop leaves out
+            // one that leads nowhere (files/model.ts onDesk).
+            if (this.watchedDirs.has(DESKTOP)) toPage({ type: 'files', dirs: [DESKTOP] });
+            // The windows' applications may be others now.
+            this.refresh();
+          },
+          launches: () => toPage({ type: 'launches', launches: r.launching() }),
+          failed: (f) => {
+            this.log_(`display: ${f.app} (process ${f.pid}) quit before it showed a window: ${f.signal ? `signal ${f.signal}` : `exit code ${f.code}`}${f.stderr ? `: ${f.stderr}` : ''}`);
+            toPage({ type: 'failed', ...f });
+          },
+          log: this.log_,
+        });
+        this.appRegistry = r;
+        this.appsLoading = null;
+        if (this.appsWatch.page) r.watch('page', true);
+        if (this.appsWatch.embedder) r.watch('embedder', true);
+        return r;
       },
-      launches: () => toPage({ type: 'launches', launches: r.launching() }),
-      failed: (f) => {
-        this.log_(`display: ${f.app} (process ${f.pid}) quit before it showed a window: ${f.signal ? `signal ${f.signal}` : `exit code ${f.code}`}${f.stderr ? `: ${f.stderr}` : ''}`);
-        toPage({ type: 'failed', ...f });
+      (err) => {
+        this.appsLoading = null;
+        throw err;
       },
-      log: this.log_,
-    });
-    return (this.appRegistry = r);
+    );
+    return (this.appsLoading = loading);
   }
 
-  apps(options: AppsOptions = {}): Promise<AppInfo[]> {
-    return this.apps_().list(options);
+  async apps(options: AppsOptions = {}): Promise<AppInfo[]> {
+    return (await this.apps_()).list(options);
   }
 
-  icon(name: string, options: IconOptions = {}): Promise<AppIcon | null> {
-    return this.apps_().icon(name, options);
+  async icon(name: string, options: IconOptions = {}): Promise<AppIcon | null> {
+    return (await this.apps_()).icon(name, options);
   }
 
   /**
@@ -3239,9 +3263,10 @@ export class Display implements ClientHost {
   async launch(id: string, options: LaunchOptions = {}): Promise<number> {
     const source = options?.source;
     if (source !== undefined && source !== 'agent') throw new DisplayError(EINVAL, `launch: source: not 'agent': ${String(source)}`);
-    const link = await this.apps_().webLaunch(id, options);
+    const apps = await this.apps_();
+    const link = await apps.webLaunch(id, options);
     if (!link) {
-      const pid = await this.apps_().launch(id, options);
+      const pid = await apps.launch(id, options);
       if (source) this.started(pid, { source });
       return pid;
     }
@@ -3610,8 +3635,13 @@ export class Display implements ClientHost {
 
   /** Calls `listener` when the applications change (settled, once for changes close together); null: no one. */
   watchApps(listener: (() => void) | null): void {
+    if (listener !== null && (!this.host.boxFiles || !this.host.spawn)) {
+      throw new DisplayError(EOPNOTSUPP, 'this display has no box to find applications in');
+    }
     this.appsWatcher = listener;
-    this.apps_().watch('embedder', listener !== null);
+    this.appsWatch.embedder = listener !== null;
+    if (this.appRegistry) this.appRegistry.watch('embedder', listener !== null);
+    else if (listener !== null) void this.apps_().catch(() => {});
   }
 
   /**

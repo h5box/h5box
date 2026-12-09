@@ -94,8 +94,13 @@ class FakeHost implements DisplayHost {
     this.busLoads++;
     return import('../../src/display/portal.ts');
   }
+  appsLoads = 0;
   loadPng(): Promise<typeof import('../../src/display/png.ts')> {
     return import('../../src/display/png.ts');
+  }
+  loadApps(): Promise<typeof import('../../src/display/apps.ts')> {
+    this.appsLoads++;
+    return import('../../src/display/apps.ts');
   }
   private busAccepting: ((c: ClientConnection) => void) | null = null;
   /** A client of the session bus (one at a time, accepted before the next). */
@@ -4696,6 +4701,51 @@ describe("display: an agent's new windows while the user operates (docs/display.
       s.close();
     }
   });
+
+  it('lazy-loads display.apps.js only on first apps/launch/watchApps/desktop attach and enforces sync EOPNOTSUPP without boxFiles', async () => {
+    const bare = new FakeHost();
+    const dBare = new Display(bare, { width: 200, height: 100 });
+    dBare.start();
+    assert.equal(bare.appsLoads, 0);
+    await assert.rejects(dBare.apps(), { errno: 95 });
+    assert.throws(() => dBare.watchApps(() => {}), { errno: 95 });
+    const pBare = new MessageChannel();
+    const ptBare = new MessageChannel();
+    assert.throws(
+      () => dBare.attach({ page: pBare.port2, painter: ptBare.port2, width: 200, height: 100, scale: 1, visible: true, shell: null, clipboard: false, desktop: true }),
+      { errno: 95 },
+    );
+    pBare.port1.close();
+    pBare.port2.close();
+    ptBare.port1.close();
+    ptBare.port2.close();
+    assert.equal(bare.appsLoads, 0);
+
+    const host = new AppsHost();
+    host.entries.set('app.desktop', '[Desktop Entry]\nType=Application\nName=App\nExec=/usr/bin/app\n');
+    host.programs.add('/usr/bin/app');
+    const display = new Display(host, { width: 200, height: 100 });
+    display.start();
+    const p = attachPage(display, { width: 200, height: 100, scale: 1 }, true, null, false, false);
+    assert.equal(host.appsLoads, 0, 'non-desktop attach does not load display.apps.js');
+    p.close();
+    display.detach();
+    assert.equal(host.appsLoads, 0);
+
+    // First apps() loads once; subsequent launch() and desktop attach reuse the cached registry.
+    await display.apps();
+    assert.equal(host.appsLoads, 1);
+    await display.launch('app.desktop');
+    assert.equal(host.appsLoads, 1);
+    const pDesk = attachPage(display, { width: 200, height: 100, scale: 1 }, true, null, false, true);
+    try {
+      assert.equal(host.appsLoads, 1);
+    } finally {
+      pDesk.close();
+      display.detach();
+    }
+  });
+
 });
 
 describe('display: synced input (InputOptions.sync)', () => {

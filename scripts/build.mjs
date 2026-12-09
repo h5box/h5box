@@ -114,6 +114,8 @@ function targets(outdir, entry) {
     { ...common, entryPoints: { 'display.bus': 'src/display/portal.ts' }, outdir, format: 'iife', globalName: 'h5boxBus' },
     // display.png.js: PNG encoding for Display.capture() / screenshot() (src/display/png.ts), loaded on first capture.
     { ...common, entryPoints: { 'display.png': 'src/display/png.ts' }, outdir, format: 'iife', globalName: 'h5boxPng' },
+    // display.apps.js: applications registry (src/display/apps.ts), loaded on first apps()/icon()/launch()/watchApps()/desktop attach.
+    { ...common, entryPoints: { 'display.apps': 'src/display/apps.ts' }, outdir, format: 'iife', globalName: 'h5boxApps' },
     // serial.js: the serial ports' driver (src/serial/driver.ts, docs/serial.md), which the kernel's worker loads (importScripts)
     // when a box's serial ports are first asked for.
     { ...common, entryPoints: { serial: 'src/serial/driver.ts' }, outdir, format: 'iife', globalName: 'h5boxSerial' },

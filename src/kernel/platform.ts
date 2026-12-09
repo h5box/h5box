@@ -70,6 +70,8 @@ export interface Platform {
   loadBus?(): Promise<typeof import('../display/portal.ts')>;
   /** Loads the display's PNG encoder (display.png.js: src/display/png.ts) on the first capture()/screenshot(). */
   loadPng?(): Promise<typeof import('../display/png.ts')>;
+  /** Loads the display's applications registry (display.apps.js: src/display/apps.ts) when first asked for. */
+  loadApps?(): Promise<typeof import('../display/apps.ts')>;
   /**
    * Asks the page (or the frame's document) for a GPU worker for a process that uses OpenGL ES, to be given `port`,
    * the kernel's way to it (kernel/gpu.ts, src/gpu); hosts without WebGL leave it out (no /dev/gpu).

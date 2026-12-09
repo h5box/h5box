@@ -95,6 +95,8 @@ export interface DisplayHost {
   loadBus(): Promise<typeof import('./portal.ts')>;
   /** Loads the PNG encoder (display.png.js: png.ts) on the first capture()/screenshot(). */
   loadPng(): Promise<typeof import('./png.ts')>;
+  /** Loads the applications registry (display.apps.js: apps.ts) on first apps()/icon()/launch()/watchApps()/desktop attach. */
+  loadApps(): Promise<typeof import('./apps.ts')>;
 }
 
 /** The box's files, paths absolute, symbolic links followed (but by copyDir()). */

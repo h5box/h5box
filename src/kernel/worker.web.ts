@@ -223,6 +223,8 @@ function boot(msg: BootMessage): void {
     platform.loadBus = lazy('display.bus.js', 'h5boxBus');
     // PNG encoder for Display.capture() / screenshot(), loaded on first capture.
     platform.loadPng = lazy('display.png.js', 'h5boxPng');
+    // Applications registry (apps.ts + desktop-entry.ts), loaded on first apps()/icon()/launch()/desktop attach.
+    platform.loadApps = lazy('display.apps.js', 'h5boxApps');
     // The AArch64 translator's core (docs/arm64-jit.md), next to the worker scripts, when the first such program is loaded.
     platform.loadArm64Core = async () => {
       const response = await fetch(new URL('arm64.core.wasm', msg.processWorkerUrl).href);

@@ -1139,11 +1139,14 @@ describe('session bus: display.js without the bus (scripts/build.mjs)', () => {
       return { inputs, gz: gzipSync(r.outputFiles[0].contents, { level: 9 }).byteLength };
     };
     const bus = ['src/display/bus.ts', 'src/display/dbus-wire.ts', 'src/display/portal.ts'];
+    const apps = ['src/display/apps.ts', 'src/display/desktop-entry.ts'];
     const display = await bundle('src/display/index.ts');
-    for (const f of [...bus, 'src/display/png.ts']) assert.ok(!display.inputs.includes(f), f);
+    for (const f of [...bus, ...apps, 'src/display/png.ts']) assert.ok(!display.inputs.includes(f), f);
     assert.ok(display.inputs.includes('src/display/bus-gate.ts'));
     assert.ok(display.gz <= DISPLAY_GZ, `display.js: ${display.gz} bytes gzipped, over ${DISPLAY_GZ}`);
     const loaded = await bundle('src/display/portal.ts');
     for (const f of bus) assert.ok(loaded.inputs.includes(f), f);
+    const loadedApps = await bundle('src/display/apps.ts');
+    for (const f of apps) assert.ok(loadedApps.inputs.includes(f), f);
   });
 });
