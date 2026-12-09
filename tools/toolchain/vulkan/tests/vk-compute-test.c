@@ -654,6 +654,234 @@ static void test_error_recovery(VkCtx *c) {
     printf("PASS error_recovery (malformed/f64/ext/feat rejected + valid submit succeeded)\n");
 }
 
+/* Test 7: Transfer optimization hazards (P0-1, P0-2, P1-1, B30 post-action copy, lazy stale sync, 10x persistent loop) */
+static void test_transfer_hazards(VkCtx *c) {
+    /* 1. P0-1: in-flight appended_rbs must not be overwritten by old shadow on Submit 2 read */
+    VkBuffer bM, bDevA, bDevB, bOut;
+    VkDeviceMemory mM, mDevA, mDevB, mOut;
+    create_buf_mem(c, 4096, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, c->host_mem_type, &bM, &mM);
+    create_buf_mem(c, 4096, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, c->dev_mem_type, &bDevA, &mDevA);
+    create_buf_mem(c, 4096, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, c->dev_mem_type, &bDevB, &mDevB);
+    create_buf_mem(c, 4096, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, c->host_mem_type, &bOut, &mOut);
+
+    uint32_t *pM = NULL, *pOut = NULL;
+    VK_CHECK(vkMapMemory(c->dev, mM, 0, VK_WHOLE_SIZE, 0, (void **)&pM));
+    VK_CHECK(vkMapMemory(c->dev, mOut, 0, VK_WHOLE_SIZE, 0, (void **)&pOut));
+    for (uint32_t i = 0; i < 1024; i++) {
+        pM[i] = 0xDEADBEEFu;
+        pOut[i] = 0u;
+    }
+
+    VkFenceCreateInfo fci = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    VkFence f1, f2;
+    VK_CHECK(vkCreateFence(c->dev, &fci, NULL, &f1));
+    VK_CHECK(vkCreateFence(c->dev, &fci, NULL, &f2));
+
+    VkCommandBuffer cb1 = begin_cmd(c);
+    vkCmdFillBuffer(cb1, bM, 0, 1024, 0xCAFEBABEu);
+    VK_CHECK(vkEndCommandBuffer(cb1));
+    VkSubmitInfo si1 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb1 };
+    VK_CHECK(vkQueueSubmit(c->queue, 1, &si1, f1));
+
+    /* Submit 2 immediately (no wait on f1!) reading bM -> bDevA -> bOut */
+    VkCommandBuffer cb2 = begin_cmd(c);
+    VkBufferCopy cp1024 = { 0, 0, 1024 };
+    vkCmdCopyBuffer(cb2, bM, bDevA, 1, &cp1024);
+    vkCmdCopyBuffer(cb2, bDevA, bOut, 1, &cp1024);
+    VK_CHECK(vkEndCommandBuffer(cb2));
+    VkSubmitInfo si2 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb2 };
+    VK_CHECK(vkQueueSubmit(c->queue, 1, &si2, f2));
+
+    VkFence pair[2] = { f1, f2 };
+    VK_CHECK(vkWaitForFences(c->dev, 2, pair, VK_TRUE, UINT64_MAX));
+    for (uint32_t i = 0; i < 256; i++) {
+        CHECK(pOut[i] == 0xCAFEBABEu, "P0-1 E2E: Submit 2 read stale shadow instead of Submit 1 GPU result");
+        CHECK(pM[i] == 0xCAFEBABEu, "P0-1 E2E: mapped shadow mismatch");
+    }
+    vkFreeCommandBuffers(c->dev, c->cmd_pool, 1, &cb1);
+    vkFreeCommandBuffers(c->dev, c->cmd_pool, 1, &cb2);
+
+    /* 2. P0-1 overlapping cross-submit fused readbacks into the same mapped memory */
+    VK_CHECK(vkResetFences(c->dev, 2, pair));
+    VkCommandBuffer cbSeed = begin_cmd(c);
+    vkCmdFillBuffer(cbSeed, bDevA, 0, 1024, 0x11111111u);
+    vkCmdFillBuffer(cbSeed, bDevB, 0, 1024, 0x22222222u);
+    end_submit_wait(c, cbSeed);
+
+    cb1 = begin_cmd(c);
+    vkCmdCopyBuffer(cb1, bDevA, bOut, 1, &cp1024);
+    VK_CHECK(vkEndCommandBuffer(cb1));
+    cb2 = begin_cmd(c);
+    vkCmdCopyBuffer(cb2, bDevB, bOut, 1, &cp1024);
+    VK_CHECK(vkEndCommandBuffer(cb2));
+    si1.pCommandBuffers = &cb1;
+    si2.pCommandBuffers = &cb2;
+    VK_CHECK(vkQueueSubmit(c->queue, 1, &si1, f1));
+    VK_CHECK(vkQueueSubmit(c->queue, 1, &si2, f2));
+    VK_CHECK(vkWaitForFences(c->dev, 2, pair, VK_TRUE, UINT64_MAX));
+    for (uint32_t i = 0; i < 256; i++) {
+        CHECK(pOut[i] == 0x22222222u, "P0-1 E2E: later overlapping fused readback must win");
+    }
+    vkFreeCommandBuffers(c->dev, c->cmd_pool, 1, &cb1);
+    vkFreeCommandBuffers(c->dev, c->cmd_pool, 1, &cb2);
+
+    /* 3. P0-2: waitAll=VK_FALSE with mixed fused readback + DIRECT_UPLOAD + freeing in-flight memory */
+    VK_CHECK(vkResetFences(c->dev, 2, pair));
+    VkBuffer bTmp; VkDeviceMemory mTmp;
+    create_buf_mem(c, 4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT, c->host_mem_type, &bTmp, &mTmp);
+    void *pTmp = NULL;
+    VK_CHECK(vkMapMemory(c->dev, mTmp, 0, VK_WHOLE_SIZE, 0, &pTmp));
+    cb1 = begin_cmd(c);
+    vkCmdCopyBuffer(cb1, bDevA, bTmp, 1, &cp1024);
+    VK_CHECK(vkEndCommandBuffer(cb1));
+    cb2 = begin_cmd(c);
+    vkCmdCopyBuffer(cb2, bM, bDevB, 1, &cp1024);
+    VK_CHECK(vkEndCommandBuffer(cb2));
+    si1.pCommandBuffers = &cb1;
+    si2.pCommandBuffers = &cb2;
+    VK_CHECK(vkQueueSubmit(c->queue, 1, &si1, f1));
+    VK_CHECK(vkQueueSubmit(c->queue, 1, &si2, f2));
+    VK_CHECK(vkWaitForFences(c->dev, 2, pair, VK_FALSE, UINT64_MAX));
+    /* Free mTmp even if f1 is still in flight (must sync=1 cleanly without UAF) */
+    vkDestroyBuffer(c->dev, bTmp, NULL);
+    vkFreeMemory(c->dev, mTmp, NULL);
+    VK_CHECK(vkWaitForFences(c->dev, 2, pair, VK_TRUE, UINT64_MAX));
+    vkFreeCommandBuffers(c->dev, c->cmd_pool, 1, &cb1);
+    vkFreeCommandBuffers(c->dev, c->cmd_pool, 1, &cb2);
+
+    /* 4. P1-1: vkUnmapMemory with in-flight fused readback must preserve disjoint CPU writes */
+    VK_CHECK(vkResetFences(c->dev, 2, pair));
+    VkBuffer bU; VkDeviceMemory mU;
+    create_buf_mem(c, 1024, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, c->host_mem_type, &bU, &mU);
+    uint32_t *pU = NULL;
+    VK_CHECK(vkMapMemory(c->dev, mU, 0, VK_WHOLE_SIZE, 0, (void **)&pU));
+    memset(pU, 0, 1024);
+    cb1 = begin_cmd(c);
+    vkCmdFillBuffer(cb1, bU, 0, 512, 0x44444444u);
+    VK_CHECK(vkEndCommandBuffer(cb1));
+    si1.pCommandBuffers = &cb1;
+    VK_CHECK(vkQueueSubmit(c->queue, 1, &si1, f1));
+    for (uint32_t i = 128; i < 256; i++) pU[i] = 0x77777777u;
+    vkUnmapMemory(c->dev, mU);
+    cb2 = begin_cmd(c);
+    vkCmdCopyBuffer(cb2, bU, bOut, 1, &cp1024);
+    end_submit_wait(c, cb2);
+    VK_CHECK(vkWaitForFences(c->dev, 1, &f1, VK_TRUE, UINT64_MAX));
+    for (uint32_t i = 0; i < 128; i++) CHECK(pOut[i] == 0x44444444u, "P1-1 E2E: GPU half mismatch");
+    for (uint32_t i = 128; i < 256; i++) CHECK(pOut[i] == 0x77777777u, "P1-1 E2E: disjoint CPU half lost on unmap");
+    vkFreeCommandBuffers(c->dev, c->cmd_pool, 1, &cb1);
+    vkDestroyBuffer(c->dev, bU, NULL); vkFreeMemory(c->dev, mU, NULL);
+
+    /* 5. B30 / P1-10: post-action CopyBuffer(host->dev) (no prefix DIRECT_UPLOAD) + lazy stale sync + 10x persistent loop */
+    for (uint32_t i = 0; i < 256; i++) pM[i] = 0x33330000u + i;
+    VkCommandBuffer cbPost = begin_cmd(c);
+    vkCmdFillBuffer(cbPost, bDevA, 0, 1024, 0x99999999u);
+    vkCmdCopyBuffer(cbPost, bM, bDevA, 1, &cp1024); /* after FillBuffer -> must NOT hoist ahead of FillBuffer! */
+    vkCmdCopyBuffer(cbPost, bDevA, bOut, 1, &cp1024);
+    end_submit_wait(c, cbPost);
+    for (uint32_t i = 0; i < 256; i++) {
+        CHECK(pOut[i] == 0x33330000u + i, "B30 E2E: post-action CopyBuffer was erroneously hoisted ahead of FillBuffer");
+    }
+
+    /* Prefix DIRECT_UPLOAD from bM -> bDevA, then unmap bM, then GPU reads bM directly (lazy stale sync) */
+    for (uint32_t i = 0; i < 256; i++) pM[i] = 0x55550000u + i;
+    VkCommandBuffer cbDu = begin_cmd(c);
+    vkCmdCopyBuffer(cbDu, bM, bDevA, 1, &cp1024);
+    end_submit_wait(c, cbDu);
+    vkUnmapMemory(c->dev, mM);
+    VkCommandBuffer cbLazy = begin_cmd(c);
+    vkCmdCopyBuffer(cbLazy, bM, bOut, 1, &cp1024);
+    end_submit_wait(c, cbLazy);
+    for (uint32_t i = 0; i < 256; i++) {
+        CHECK(pOut[i] == 0x55550000u + i, "B30 E2E: lazy stale sync mismatch after DIRECT_UPLOAD + unmap");
+    }
+
+    /* 10 consecutive persistent-map DIRECT_UPLOAD + vecadd + fused readback iterations reusing fence & CB */
+    const uint32_t N = 256;
+    const VkDeviceSize vbytes = N * sizeof(float);
+    VkShaderModuleCreateInfo smci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof(SPV_VECADD), .pCode = SPV_VECADD };
+    VkShaderModule mod; VK_CHECK(vkCreateShaderModule(c->dev, &smci, NULL, &mod));
+    VkDescriptorSetLayoutBinding bnds[3] = {
+        { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL },
+        { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL },
+        { 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL },
+    };
+    VkDescriptorSetLayout dsl;
+    VkDescriptorSetLayoutCreateInfo dslci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 3, .pBindings = bnds };
+    VK_CHECK(vkCreateDescriptorSetLayout(c->dev, &dslci, NULL, &dsl));
+    VkPipelineLayout pl;
+    VkPipelineLayoutCreateInfo plci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &dsl };
+    VK_CHECK(vkCreatePipelineLayout(c->dev, &plci, NULL, &pl));
+    VkPipeline pipe;
+    VkComputePipelineCreateInfo cpci = {
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = mod, .pName = "main" },
+        .layout = pl,
+    };
+    VK_CHECK(vkCreateComputePipelines(c->dev, VK_NULL_HANDLE, 1, &cpci, NULL, &pipe));
+    VkDescriptorPoolSize dps = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 };
+    VkDescriptorPool dp;
+    VkDescriptorPoolCreateInfo dpci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &dps };
+    VK_CHECK(vkCreateDescriptorPool(c->dev, &dpci, NULL, &dp));
+    VkDescriptorSet ds;
+    VkDescriptorSetAllocateInfo dsai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dp, .descriptorSetCount = 1, .pSetLayouts = &dsl };
+    VK_CHECK(vkAllocateDescriptorSets(c->dev, &dsai, &ds));
+    VkBuffer bC; VkDeviceMemory mC;
+    create_buf_mem(c, vbytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, c->dev_mem_type, &bC, &mC);
+    VkDescriptorBufferInfo bi[3] = { { bDevA, 0, vbytes }, { bDevB, 0, vbytes }, { bC, 0, vbytes } };
+    VkWriteDescriptorSet writes[3] = {
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi[0] },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi[1] },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 2, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi[2] },
+    };
+    vkUpdateDescriptorSets(c->dev, 3, writes, 0, NULL);
+
+    float *fM = NULL;
+    VK_CHECK(vkMapMemory(c->dev, mM, 0, VK_WHOLE_SIZE, 0, (void **)&fM));
+    VkCommandBuffer cbLoop = begin_cmd(c);
+    VkBufferCopy cpA = { 0, 0, vbytes }, cpB = { vbytes, 0, vbytes }, cpC = { 0, 0, vbytes };
+    vkCmdCopyBuffer(cbLoop, bM, bDevA, 1, &cpA);
+    vkCmdCopyBuffer(cbLoop, bM, bDevB, 1, &cpB);
+    vkCmdPipelineBarrier(cbLoop, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, 0, NULL);
+    vkCmdBindPipeline(cbLoop, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+    vkCmdBindDescriptorSets(cbLoop, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, NULL);
+    vkCmdDispatch(cbLoop, N / 64, 1, 1);
+    vkCmdPipelineBarrier(cbLoop, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 0, NULL);
+    vkCmdCopyBuffer(cbLoop, bC, bM, 1, &cpC);
+    VK_CHECK(vkEndCommandBuffer(cbLoop));
+    for (uint32_t iter = 0; iter < 10; iter++) {
+        for (uint32_t i = 0; i < N; i++) {
+            fM[i] = (float)(iter + 1) + (float)i * 0.5f;
+            fM[N + i] = (float)(iter * 2) - (float)i * 0.25f;
+        }
+        VK_CHECK(vkResetFences(c->dev, 1, &f1));
+        VkSubmitInfo siL = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cbLoop };
+        VK_CHECK(vkQueueSubmit(c->queue, 1, &siL, f1));
+        VK_CHECK(vkWaitForFences(c->dev, 1, &f1, VK_TRUE, UINT64_MAX));
+        for (uint32_t i = 0; i < N; i++) {
+            float exp = ((float)(iter + 1) + (float)i * 0.5f) + ((float)(iter * 2) - (float)i * 0.25f);
+            CHECK(fabsf(fM[i] - exp) < 1e-5f, "10x persistent submit+readback mismatch");
+        }
+    }
+
+    vkFreeCommandBuffers(c->dev, c->cmd_pool, 1, &cbLoop);
+    vkDestroyBuffer(c->dev, bC, NULL); vkFreeMemory(c->dev, mC, NULL);
+    vkDestroyDescriptorPool(c->dev, dp, NULL);
+    vkDestroyPipeline(c->dev, pipe, NULL);
+    vkDestroyPipelineLayout(c->dev, pl, NULL);
+    vkDestroyDescriptorSetLayout(c->dev, dsl, NULL);
+    vkDestroyShaderModule(c->dev, mod, NULL);
+    vkDestroyFence(c->dev, f1, NULL);
+    vkDestroyFence(c->dev, f2, NULL);
+    vkUnmapMemory(c->dev, mM);
+    vkUnmapMemory(c->dev, mOut);
+    vkDestroyBuffer(c->dev, bM, NULL); vkFreeMemory(c->dev, mM, NULL);
+    vkDestroyBuffer(c->dev, bDevA, NULL); vkFreeMemory(c->dev, mDevA, NULL);
+    vkDestroyBuffer(c->dev, bDevB, NULL); vkFreeMemory(c->dev, mDevB, NULL);
+    vkDestroyBuffer(c->dev, bOut, NULL); vkFreeMemory(c->dev, mOut, NULL);
+    printf("PASS transfer_hazards (P0-1 + P0-2 + P1-1 + postActionCopy + lazyStale + 10xPersistent)\n");
+}
+
 int main(int argc, char **argv) {
     int expect_no_dev = (argc > 1 && strcmp(argv[1], "--expect-no-device") == 0);
     int hold_mode = (argc > 1 && strcmp(argv[1], "--hold") == 0);
@@ -733,6 +961,7 @@ int main(int argc, char **argv) {
     test_transfers_and_timeline(&c);
     test_q4_sub32(&c);
     test_error_recovery(&c);
+    test_transfer_hazards(&c);
 
     VK_CHECK(vkDeviceWaitIdle(c.dev));
     vkDestroyCommandPool(c.dev, c.cmd_pool, NULL);

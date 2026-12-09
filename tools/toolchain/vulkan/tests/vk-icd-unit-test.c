@@ -1,0 +1,880 @@
+/*
+ * Native host unit tests for h5vk_icd.c (AArch64 Vulkan ICD logic) using an in-process mock ring backend.
+ * Exercises ICD state machines directly with deterministic out-of-order fence completion and delayed fused readbacks:
+ *   - P0-1: in-flight appended_rbs must not be overwritten by old shadow on subsequent submit read
+ *   - P0-2: waitAll=VK_FALSE bitmask handling & out-of-order completion must not advance completed state / skip FREE_MEMORY(sync=1)
+ *   - P0-3: ICD propagates fence/semaphore error codes (VK_ERROR_DEVICE_LOST)
+ *   - P1-1: vkUnmapMemory with in-flight fused readback preserves both GPU writes and disjoint CPU writes
+ *   - P1-4: merged multi-submit timeline semaphore prev_value & synthetic fence cleanup (DESTROY_FENCE)
+ *   - P1-5: DIRECT_UPLOAD source mixed with fallback_rbs still marks non-dirty subrange stale
+ *   - P1-6 & Minor-4: partial invalidate/flush/map, disjoint stale ranges, no duplicate stale+mapped upload
+ *
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ */
+#define _GNU_SOURCE
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define VK_NO_PROTOTYPES
+#include <vulkan/vk_icd.h>
+#include <vulkan/vulkan.h>
+
+#include "../icd/h5vk_proto.h"
+
+/* ---------- Mock Ring & Simulated GPU State ---------- */
+
+#define MOCK_MAX_PTRS 16384
+static const void *g_ptr_tab[MOCK_MAX_PTRS];
+static uint32_t g_ptr_cnt = 0;
+
+uint32_t h5vk_guest_ptr(const void *p) {
+    if (!p || g_ptr_cnt >= MOCK_MAX_PTRS) return 0u;
+    uint32_t idx = g_ptr_cnt++;
+    g_ptr_tab[idx] = p;
+    return 0x10000000u + idx * 4096u;
+}
+
+static void *mock_resolve(uint32_t gptr) {
+    if (gptr < 0x10000000u) return NULL;
+    uint32_t idx = (gptr - 0x10000000u) / 4096u;
+    if (idx >= g_ptr_cnt) return NULL;
+    return (void *)g_ptr_tab[idx];
+}
+
+typedef struct MockMem {
+    uint32_t id;
+    uint8_t *buf;
+    size_t size;
+    int alive;
+} MockMem;
+
+typedef struct MockPendingRb {
+    uint32_t fence_id;
+    uint32_t src_mem_id;
+    uint32_t dst_mem_id;
+    uint64_t src_off;
+    uint8_t *dst_host;
+    uint32_t len;
+    uint8_t *snapshot; /* bytes captured at GPU execution time before mapAsync finishes */
+    int done;
+    int aborted;
+} MockPendingRb;
+
+typedef struct MockFence {
+    uint32_t id;
+    int signaled;
+    int32_t error;
+    int destroyed;
+} MockFence;
+
+typedef struct MockUploadRec {
+    uint32_t mem_id;
+    uint64_t off;
+    uint32_t len;
+    uint8_t first_byte;
+} MockUploadRec;
+
+typedef struct MockState {
+    MockMem mems[64];
+    size_t mem_cnt;
+    MockPendingRb rbs[64];
+    size_t rb_cnt;
+    MockFence fences[128];
+    size_t fence_cnt;
+
+    /* Controls & observability */
+    int hold_fused_readbacks; /* when 1, QUEUE_SUBMIT keeps fences with READBACK pending until explicitly completed */
+    int32_t force_fence_error;
+    int wait_idle_calls;
+    int free_sync_calls;
+    int free_async_calls;
+    uint32_t last_free_mem_id;
+    int destroy_fence_calls;
+    uint32_t last_destroyed_fence_id;
+    int direct_upload_cmds;
+    int fused_rb_cmds;
+    MockUploadRec uploads[256];
+    size_t upload_cnt;
+} MockState;
+
+static MockState g_mock;
+
+static void mock_reset(void) {
+    for (size_t i = 0; i < g_mock.mem_cnt; i++) free(g_mock.mems[i].buf);
+    for (size_t i = 0; i < g_mock.rb_cnt; i++) free(g_mock.rbs[i].snapshot);
+    memset(&g_mock, 0, sizeof(g_mock));
+    g_ptr_cnt = 0;
+}
+
+static MockMem *mock_find_mem(uint32_t id) {
+    for (size_t i = 0; i < g_mock.mem_cnt; i++) {
+        if (g_mock.mems[i].id == id && g_mock.mems[i].alive) return &g_mock.mems[i];
+    }
+    return NULL;
+}
+
+static MockFence *mock_get_fence(uint32_t id, int create) {
+    for (size_t i = 0; i < g_mock.fence_cnt; i++) {
+        if (g_mock.fences[i].id == id) return &g_mock.fences[i];
+    }
+    if (!create || g_mock.fence_cnt >= 128) return NULL;
+    MockFence *f = &g_mock.fences[g_mock.fence_cnt++];
+    memset(f, 0, sizeof(*f));
+    f->id = id;
+    return f;
+}
+
+static void mock_complete_fence(uint32_t fence_id) {
+    for (size_t i = 0; i < g_mock.rb_cnt; i++) {
+        MockPendingRb *rb = &g_mock.rbs[i];
+        if (!rb->done && rb->fence_id == fence_id) {
+            rb->done = 1;
+            if (!rb->aborted && mock_find_mem(rb->dst_mem_id) && rb->dst_host && rb->snapshot) {
+                memcpy(rb->dst_host, rb->snapshot, rb->len);
+            }
+        }
+    }
+    MockFence *f = mock_get_fence(fence_id, 0);
+    if (f) {
+        if (g_mock.force_fence_error) {
+            f->error = g_mock.force_fence_error;
+            f->signaled = 0;
+        } else {
+            f->signaled = 1;
+        }
+    }
+}
+
+static void mock_complete_all(void) {
+    for (size_t i = 0; i < g_mock.fence_cnt; i++) {
+        if (!g_mock.fences[i].signaled && !g_mock.fences[i].error) {
+            mock_complete_fence(g_mock.fences[i].id);
+        }
+    }
+    for (size_t i = 0; i < g_mock.rb_cnt; i++) {
+        MockPendingRb *rb = &g_mock.rbs[i];
+        if (!rb->done) {
+            rb->done = 1;
+            if (!rb->aborted && mock_find_mem(rb->dst_mem_id) && rb->dst_host && rb->snapshot) {
+                memcpy(rb->dst_host, rb->snapshot, rb->len);
+            }
+        }
+    }
+}
+
+static uint64_t mock_u64(uint32_t lo, uint32_t hi) {
+    return ((uint64_t)hi << 32) | (uint64_t)lo;
+}
+
+int h5vk_ring_connect(void) { return 1; }
+
+int h5vk_ring_send(uint32_t op, const uint32_t *args, uint32_t nargs) {
+    if (op == H5VK_OP_FREE_MEMORY && nargs >= 2) {
+        g_mock.free_async_calls++;
+        g_mock.last_free_mem_id = args[1];
+        MockMem *m = mock_find_mem(args[1]);
+        if (m) m->alive = 0;
+        for (size_t i = 0; i < g_mock.rb_cnt; i++) {
+            if (g_mock.rbs[i].dst_mem_id == args[1]) g_mock.rbs[i].aborted = 1;
+        }
+    } else if (op == H5VK_OP_DESTROY_FENCE && nargs >= 2) {
+        g_mock.destroy_fence_calls++;
+        g_mock.last_destroyed_fence_id = args[1];
+        MockFence *f = mock_get_fence(args[1], 0);
+        if (f) f->destroyed = 1;
+    } else if (op == H5VK_OP_RESET_FENCES && nargs >= 2) {
+        uint32_t cnt = args[1];
+        for (uint32_t i = 0; i < cnt && 2u + i < nargs; i++) {
+            MockFence *f = mock_get_fence(args[2u + i], 1);
+            if (f) { f->signaled = 0; f->error = 0; }
+        }
+    }
+    return 1;
+}
+
+int h5vk_ring_call(uint32_t op, const uint32_t *args, uint32_t nargs, uint32_t out_res[8]) {
+    memset(out_res, 0, 8 * sizeof(uint32_t));
+    switch (op) {
+        case H5VK_OP_HANDSHAKE:
+            out_res[0] = (uint32_t)VK_SUCCESS;
+            out_res[1] = H5VK_PROTO_VERSION;
+            return 1;
+        case H5VK_OP_ENUMERATE_ADAPTER: {
+            H5VkAdapterInfoWire *w = (H5VkAdapterInfoWire *)mock_resolve(args[0]);
+            assert(w != NULL);
+            memset(w, 0, sizeof(*w));
+            w->structSize = sizeof(*w);
+            w->maxBufferSize = 256ull << 20;
+            w->maxStorageBufferBindingSize = 256ull << 20;
+            w->maxUniformBufferBindingSize = 65536;
+            w->maxBindGroups = 4;
+            w->minStorageBufferOffsetAlignment = 256;
+            w->minUniformBufferOffsetAlignment = 256;
+            snprintf(w->deviceName, sizeof(w->deviceName), "h5box (mock-icd-test)");
+            snprintf(w->vendorName, sizeof(w->vendorName), "mock");
+            out_res[0] = (uint32_t)VK_SUCCESS;
+            out_res[1] = 1u;
+            out_res[2] = (uint32_t)sizeof(*w);
+            return 1;
+        }
+        case H5VK_OP_CREATE_DEVICE: {
+            H5VkAdapterInfoWire *w = (H5VkAdapterInfoWire *)mock_resolve(args[2]);
+            assert(w != NULL);
+            memset(w, 0, sizeof(*w));
+            w->structSize = sizeof(*w);
+            w->maxBufferSize = 256ull << 20;
+            w->maxStorageBufferBindingSize = 256ull << 20;
+            w->maxUniformBufferBindingSize = 65536;
+            w->maxBindGroups = 4;
+            w->minStorageBufferOffsetAlignment = 256;
+            w->minUniformBufferOffsetAlignment = 256;
+            snprintf(w->deviceName, sizeof(w->deviceName), "h5box (mock-icd-test)");
+            out_res[0] = (uint32_t)VK_SUCCESS;
+            out_res[1] = (uint32_t)sizeof(*w);
+            return 1;
+        }
+        case H5VK_OP_DESTROY_DEVICE:
+            out_res[0] = (uint32_t)VK_SUCCESS;
+            return 1;
+        case H5VK_OP_ALLOC_MEMORY: {
+            uint64_t sz = mock_u64(args[2], args[3]);
+            uint64_t aligned = (sz + 3ull) & ~3ull;
+            MockMem *m = &g_mock.mems[g_mock.mem_cnt++];
+            m->id = args[1];
+            m->size = (size_t)aligned;
+            m->buf = (uint8_t *)calloc(1, m->size);
+            m->alive = 1;
+            out_res[0] = (uint32_t)VK_SUCCESS;
+            return 1;
+        }
+        case H5VK_OP_FREE_MEMORY: {
+            assert(nargs >= 3 && args[2] != 0);
+            g_mock.free_sync_calls++;
+            g_mock.last_free_mem_id = args[1];
+            MockMem *m = mock_find_mem(args[1]);
+            if (m) m->alive = 0;
+            for (size_t i = 0; i < g_mock.rb_cnt; i++) {
+                if (g_mock.rbs[i].dst_mem_id == args[1]) g_mock.rbs[i].aborted = 1;
+            }
+            out_res[0] = (uint32_t)VK_SUCCESS;
+            return 1;
+        }
+        case H5VK_OP_BUFFER_UPLOAD: {
+            MockMem *m = mock_find_mem(args[1]);
+            uint64_t off = mock_u64(args[2], args[3]);
+            uint8_t *src = (uint8_t *)mock_resolve(args[4]);
+            uint32_t len = args[5];
+            assert(m && src && off + len <= m->size);
+            memcpy(m->buf + off, src, len);
+            if (g_mock.upload_cnt < 256) {
+                g_mock.uploads[g_mock.upload_cnt++] = (MockUploadRec){ args[1], off, len, len ? src[0] : 0 };
+            }
+            out_res[0] = (uint32_t)VK_SUCCESS;
+            return 1;
+        }
+        case H5VK_OP_BUFFER_READBACK: {
+            MockMem *m = mock_find_mem(args[1]);
+            uint64_t off = mock_u64(args[2], args[3]);
+            uint8_t *dst = (uint8_t *)mock_resolve(args[4]);
+            uint32_t len = args[5];
+            assert(m && dst && off + len <= m->size);
+            memcpy(dst, m->buf + off, len);
+            out_res[0] = (uint32_t)VK_SUCCESS;
+            return 1;
+        }
+        case H5VK_OP_QUEUE_SUBMIT: {
+            uint32_t fence_id = args[1];
+            uint32_t *stream = args[3] ? (uint32_t *)mock_resolve(args[2]) : NULL;
+            uint32_t total_words = args[3] / 4u;
+            int has_rb = 0;
+            for (uint32_t pos = 0; pos < total_words; ) {
+                uint32_t cmd = stream[pos];
+                uint32_t wc = stream[pos + 1];
+                assert(wc >= 2 && pos + wc <= total_words);
+                if (cmd == H5VK_CMD_DIRECT_UPLOAD) {
+                    g_mock.direct_upload_cmds++;
+                    MockMem *dst = mock_find_mem(stream[pos + 2]);
+                    uint64_t dst_off = mock_u64(stream[pos + 3], stream[pos + 4]);
+                    uint8_t *src = (uint8_t *)mock_resolve(stream[pos + 5]);
+                    uint32_t len = stream[pos + 6];
+                    assert(dst && src && dst_off + len <= dst->size);
+                    memcpy(dst->buf + dst_off, src, len);
+                } else if (cmd == H5VK_CMD_COPY_BUFFER) {
+                    MockMem *src = mock_find_mem(stream[pos + 2]);
+                    MockMem *dst = mock_find_mem(stream[pos + 3]);
+                    uint64_t so = mock_u64(stream[pos + 4], stream[pos + 5]);
+                    uint64_t doff = mock_u64(stream[pos + 6], stream[pos + 7]);
+                    uint64_t sz = mock_u64(stream[pos + 8], stream[pos + 9]);
+                    assert(src && dst && so + sz <= src->size && doff + sz <= dst->size);
+                    memcpy(dst->buf + doff, src->buf + so, (size_t)sz);
+                } else if (cmd == H5VK_CMD_FILL_BUFFER) {
+                    MockMem *dst = mock_find_mem(stream[pos + 2]);
+                    uint64_t doff = mock_u64(stream[pos + 3], stream[pos + 4]);
+                    uint64_t sz = mock_u64(stream[pos + 5], stream[pos + 6]);
+                    uint32_t val = stream[pos + 7];
+                    assert(dst && doff + sz <= dst->size);
+                    for (uint64_t k = 0; k < sz; k += 4) memcpy(dst->buf + doff + k, &val, 4);
+                } else if (cmd == H5VK_CMD_READBACK) {
+                    g_mock.fused_rb_cmds++;
+                    has_rb = 1;
+                    MockMem *src = mock_find_mem(stream[pos + 2]);
+                    uint32_t dst_mem_id = stream[pos + 3];
+                    uint64_t so = mock_u64(stream[pos + 4], stream[pos + 5]);
+                    uint8_t *dst_host = (uint8_t *)mock_resolve(stream[pos + 6]);
+                    uint32_t len = stream[pos + 7];
+                    assert(src && dst_host && so + len <= src->size);
+                    MockPendingRb *rb = &g_mock.rbs[g_mock.rb_cnt++];
+                    memset(rb, 0, sizeof(*rb));
+                    rb->fence_id = fence_id;
+                    rb->src_mem_id = src->id;
+                    rb->dst_mem_id = dst_mem_id;
+                    rb->src_off = so;
+                    rb->dst_host = dst_host;
+                    rb->len = len;
+                    rb->snapshot = (uint8_t *)malloc(len);
+                    memcpy(rb->snapshot, src->buf + so, len);
+                }
+                pos += wc;
+            }
+            if (fence_id != 0) {
+                MockFence *f = mock_get_fence(fence_id, 1);
+                f->signaled = 0;
+                f->error = 0;
+                f->destroyed = 0;
+                if (!g_mock.hold_fused_readbacks || !has_rb) {
+                    mock_complete_fence(fence_id);
+                }
+            } else if (!g_mock.hold_fused_readbacks) {
+                mock_complete_all();
+            }
+            out_res[0] = (uint32_t)VK_SUCCESS;
+            return 1;
+        }
+        case H5VK_OP_GET_FENCE_STATUS: {
+            MockFence *f = mock_get_fence(args[1], 0);
+            if (!f) {
+                out_res[0] = (uint32_t)VK_SUCCESS;
+            } else if (f->error) {
+                out_res[0] = (uint32_t)f->error;
+            } else {
+                out_res[0] = (uint32_t)(f->signaled ? VK_SUCCESS : VK_NOT_READY);
+            }
+            return 1;
+        }
+        case H5VK_OP_WAIT_FENCES: {
+            uint32_t wait_all = args[1];
+            uint32_t cnt = args[4];
+            for (uint32_t i = 0; i < cnt; i++) {
+                MockFence *f = mock_get_fence(args[5u + i], 0);
+                if (f && f->error) {
+                    out_res[0] = (uint32_t)f->error;
+                    return 1;
+                }
+            }
+            int any_ready = 0, all_ready = 1;
+            for (uint32_t i = 0; i < cnt; i++) {
+                MockFence *f = mock_get_fence(args[5u + i], 0);
+                int rdy = (!f || f->signaled);
+                if (rdy) any_ready = 1;
+                else all_ready = 0;
+            }
+            if ((wait_all && !all_ready) || (!wait_all && !any_ready)) {
+                /* For tests that wait_all on held fences, complete all pending. */
+                for (uint32_t i = 0; i < cnt; i++) mock_complete_fence(args[5u + i]);
+                for (uint32_t i = 0; i < cnt; i++) {
+                    MockFence *f = mock_get_fence(args[5u + i], 0);
+                    if (f && f->error) {
+                        out_res[0] = (uint32_t)f->error;
+                        return 1;
+                    }
+                }
+            }
+            out_res[0] = (uint32_t)VK_SUCCESS;
+            for (uint32_t i = 0; i < cnt && i < 224u; i++) {
+                MockFence *f = mock_get_fence(args[5u + i], 0);
+                if (!f || f->signaled) {
+                    out_res[1u + (i >> 5)] |= (1u << (i & 31u));
+                }
+            }
+            return 1;
+        }
+        case H5VK_OP_QUEUE_WAIT_IDLE:
+        case H5VK_OP_DEVICE_WAIT_IDLE:
+            g_mock.wait_idle_calls++;
+            mock_complete_all();
+            out_res[0] = (uint32_t)VK_SUCCESS;
+            return 1;
+        default:
+            fprintf(stderr, "Unexpected mock ring op 0x%x\n", op);
+            abort();
+    }
+}
+
+/* Pull in the real unmodified ICD source directly. */
+#include "../icd/h5vk_icd.c"
+
+/* ---------- Helper utilities ---------- */
+
+#define TCHECK(cond, msg) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "ICD_UNIT_FAIL [%s:%d]: %s\n", __FILE__, __LINE__, (msg)); \
+        exit(1); \
+    } \
+} while (0)
+
+typedef struct TestEnv {
+    VkInstance inst;
+    VkPhysicalDevice phys;
+    VkDevice dev;
+    VkQueue queue;
+    VkCommandPool pool;
+} TestEnv;
+
+static TestEnv env_init(void) {
+    mock_reset();
+    TestEnv e = { 0 };
+    VkInstanceCreateInfo ici = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
+    TCHECK(h5_vkCreateInstance(&ici, NULL, &e.inst) == VK_SUCCESS, "create instance");
+    uint32_t n = 1;
+    TCHECK(h5_vkEnumeratePhysicalDevices(e.inst, &n, &e.phys) == VK_SUCCESS && n == 1, "enum phys");
+    float prio = 1.0f;
+    VkDeviceQueueCreateInfo qci = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = &prio };
+    VkDeviceCreateInfo dci = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci };
+    TCHECK(h5_vkCreateDevice(e.phys, &dci, NULL, &e.dev) == VK_SUCCESS, "create dev");
+    h5_vkGetDeviceQueue(e.dev, 0, 0, &e.queue);
+    VkCommandPoolCreateInfo cpci = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+    TCHECK(h5_vkCreateCommandPool(e.dev, &cpci, NULL, &e.pool) == VK_SUCCESS, "create pool");
+    return e;
+}
+
+static void env_destroy(TestEnv *e) {
+    h5_vkDestroyCommandPool(e->dev, e->pool, NULL);
+    h5_vkDestroyDevice(e->dev, NULL);
+    h5_vkDestroyInstance(e->inst, NULL);
+}
+
+static void mk_buf(TestEnv *e, uint64_t sz, uint32_t mem_type, VkBuffer *b, VkDeviceMemory *m) {
+    VkBufferCreateInfo bci = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = sz, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT };
+    TCHECK(h5_vkCreateBuffer(e->dev, &bci, NULL, b) == VK_SUCCESS, "create buf");
+    VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = sz, .memoryTypeIndex = mem_type };
+    TCHECK(h5_vkAllocateMemory(e->dev, &mai, NULL, m) == VK_SUCCESS, "alloc mem");
+    TCHECK(h5_vkBindBufferMemory(e->dev, *b, *m, 0) == VK_SUCCESS, "bind buf");
+}
+
+static VkCommandBuffer mk_cb(TestEnv *e) {
+    VkCommandBufferAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = e->pool, .commandBufferCount = 1 };
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    TCHECK(h5_vkAllocateCommandBuffers(e->dev, &ai, &cb) == VK_SUCCESS, "alloc cb");
+    VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    TCHECK(h5_vkBeginCommandBuffer(cb, &bi) == VK_SUCCESS, "begin cb");
+    return cb;
+}
+
+static VkFence mk_fence(TestEnv *e) {
+    VkFenceCreateInfo fci = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    VkFence f = VK_NULL_HANDLE;
+    TCHECK(h5_vkCreateFence(e->dev, &fci, NULL, &f) == VK_SUCCESS, "create fence");
+    return f;
+}
+
+/* ---------- Test 1 (P0-1): in-flight appended_rbs must not be overwritten by old shadow on Submit 2 read ---------- */
+static void test_p0_1_inflight_appended_rb(void) {
+    TestEnv e = env_init();
+    g_mock.hold_fused_readbacks = 1;
+
+    VkBuffer bM, bDev;
+    VkDeviceMemory mM, mDev;
+    mk_buf(&e, 1024, 1, &bM, &mM);   /* HOST_VISIBLE */
+    mk_buf(&e, 1024, 0, &bDev, &mDev); /* DEVICE_LOCAL */
+
+    uint32_t *pM = NULL;
+    TCHECK(h5_vkMapMemory(e.dev, mM, 0, VK_WHOLE_SIZE, 0, (void **)&pM) == VK_SUCCESS, "map M");
+    for (int i = 0; i < 256; i++) pM[i] = 0xDEADBEEFu;
+
+    /* Submit 1: GPU writes 0xCAFEBABE to M[0..512) -> appended_rbs in flight (shadow STILL 0xDEADBEEF!) */
+    VkCommandBuffer cb1 = mk_cb(&e);
+    h5_vkCmdFillBuffer(cb1, bM, 0, 512, 0xCAFEBABEu);
+    h5_vkEndCommandBuffer(cb1);
+    VkFence f1 = mk_fence(&e);
+    VkSubmitInfo si1 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb1 };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si1, f1) == VK_SUCCESS, "submit 1");
+    TCHECK(pM[0] == 0xDEADBEEFu, "shadow must still hold old sentinel while Submit 1 mapAsync is pending");
+
+    /* Submit 2 (WITHOUT waiting for f1!): reads M[0..512) -> bDev[0..512).
+       Must drain Submit 1's fused readback BEFORE uploading M, never overwriting GPU output with 0xDEADBEEF! */
+    VkCommandBuffer cb2 = mk_cb(&e);
+    VkBufferCopy cp = { 0, 0, 512 };
+    h5_vkCmdCopyBuffer(cb2, bM, bDev, 1, &cp);
+    h5_vkEndCommandBuffer(cb2);
+    VkFence f2 = mk_fence(&e);
+    VkSubmitInfo si2 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb2 };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si2, f2) == VK_SUCCESS, "submit 2");
+    TCHECK(h5_vkWaitForFences(e.dev, 1, &f2, VK_TRUE, UINT64_MAX) == VK_SUCCESS, "wait f2");
+
+    MockMem *dev_mm = mock_find_mem(((H5DeviceMemory *)(uintptr_t)mDev)->id);
+    TCHECK(dev_mm != NULL, "dev mem alive");
+    uint32_t got = 0;
+    memcpy(&got, dev_mm->buf, 4);
+    TCHECK(got == 0xCAFEBABEu, "P0-1: Submit 2 must read Submit 1 GPU result 0xCAFEBABE, not stale shadow 0xDEADBEEF");
+    TCHECK(pM[0] == 0xCAFEBABEu, "P0-1: shadow must reflect 0xCAFEBABE");
+
+    h5_vkDestroyFence(e.dev, f1, NULL);
+    h5_vkDestroyFence(e.dev, f2, NULL);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb1);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb2);
+    h5_vkUnmapMemory(e.dev, mM);
+    h5_vkDestroyBuffer(e.dev, bM, NULL); h5_vkFreeMemory(e.dev, mM, NULL);
+    h5_vkDestroyBuffer(e.dev, bDev, NULL); h5_vkFreeMemory(e.dev, mDev, NULL);
+    env_destroy(&e);
+    printf("PASS icd_p0_1_inflight_appended_rb\n");
+}
+
+/* ---------- Test 2 (P0-2): out-of-order completion + waitAll=VK_FALSE + FREE_MEMORY(sync=1) ---------- */
+static void test_p0_2_ooo_waitall_false_and_free_sync(void) {
+    TestEnv e = env_init();
+    g_mock.hold_fused_readbacks = 1;
+
+    VkBuffer bDev1, bM1, bM2, bDev2;
+    VkDeviceMemory mDev1, mM1, mM2, mDev2;
+    mk_buf(&e, 1024, 0, &bDev1, &mDev1);
+    mk_buf(&e, 1024, 1, &bM1, &mM1);
+    mk_buf(&e, 1024, 1, &bM2, &mM2);
+    mk_buf(&e, 1024, 0, &bDev2, &mDev2);
+
+    void *pM1 = NULL, *pM2 = NULL;
+    TCHECK(h5_vkMapMemory(e.dev, mM1, 0, VK_WHOLE_SIZE, 0, &pM1) == VK_SUCCESS, "map M1");
+    TCHECK(h5_vkMapMemory(e.dev, mM2, 0, VK_WHOLE_SIZE, 0, &pM2) == VK_SUCCESS, "map M2");
+    memset(pM2, 0x77, 1024);
+
+    /* Submit 1 (seq=1, f1): fused readback dev1 -> M1 (held pending in mock Worker) */
+    VkCommandBuffer cb1 = mk_cb(&e);
+    VkBufferCopy cp1 = { 0, 0, 256 };
+    h5_vkCmdCopyBuffer(cb1, bDev1, bM1, 1, &cp1);
+    h5_vkEndCommandBuffer(cb1);
+    VkFence f1 = mk_fence(&e);
+    VkSubmitInfo si1 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb1 };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si1, f1) == VK_SUCCESS, "submit 1");
+
+    /* Submit 2 (seq=2, f2): pure prefix DIRECT_UPLOAD M2 -> dev2 (completes immediately!) */
+    VkCommandBuffer cb2 = mk_cb(&e);
+    VkBufferCopy cp2 = { 0, 0, 256 };
+    h5_vkCmdCopyBuffer(cb2, bM2, bDev2, 1, &cp2);
+    h5_vkEndCommandBuffer(cb2);
+    VkFence f2 = mk_fence(&e);
+    VkSubmitInfo si2 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb2 };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si2, f2) == VK_SUCCESS, "submit 2");
+    TCHECK(g_mock.direct_upload_cmds >= 1, "Submit 2 should use DIRECT_UPLOAD");
+
+    /* Wait with waitAll = VK_FALSE on [f1, f2]: only f2 is ready! */
+    VkFence pair[2] = { f1, f2 };
+    TCHECK(h5_vkWaitForFences(e.dev, 2, pair, VK_FALSE, UINT64_MAX) == VK_SUCCESS, "waitAll=VK_FALSE");
+    TCHECK(h5_vkGetFenceStatus(e.dev, f1) == VK_NOT_READY, "P0-2a: f1 must remain NOT_READY when only f2 completed");
+    TCHECK(h5_vkGetFenceStatus(e.dev, f2) == VK_SUCCESS, "P0-2a: f2 must be signaled");
+
+    /* Now free M1 while f1's fused readback is STILL in flight (even though seq=2 f2 already finished!).
+       Must send synchronous FREE_MEMORY(sync=1), NOT async FREE_MEMORY(sync=0)! */
+    int sync_before = g_mock.free_sync_calls;
+    int async_before = g_mock.free_async_calls;
+    h5_vkDestroyBuffer(e.dev, bM1, NULL);
+    h5_vkFreeMemory(e.dev, mM1, NULL);
+    TCHECK(g_mock.free_sync_calls == sync_before + 1, "P0-2b: FREE_MEMORY must use sync=1 while earlier fused submit is still in flight");
+    TCHECK(g_mock.free_async_calls == async_before, "P0-2b: FREE_MEMORY must NOT use async send while earlier fused submit is in flight");
+
+    /* Complete f1 safely after free */
+    mock_complete_fence(((H5Fence *)(uintptr_t)f1)->id);
+    TCHECK(h5_vkGetFenceStatus(e.dev, f1) == VK_SUCCESS, "f1 completes cleanly");
+
+    h5_vkDestroyFence(e.dev, f1, NULL);
+    h5_vkDestroyFence(e.dev, f2, NULL);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb1);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb2);
+    h5_vkUnmapMemory(e.dev, mM2);
+    h5_vkDestroyBuffer(e.dev, bDev1, NULL); h5_vkFreeMemory(e.dev, mDev1, NULL);
+    h5_vkDestroyBuffer(e.dev, bM2, NULL); h5_vkFreeMemory(e.dev, mM2, NULL);
+    h5_vkDestroyBuffer(e.dev, bDev2, NULL); h5_vkFreeMemory(e.dev, mDev2, NULL);
+    env_destroy(&e);
+    printf("PASS icd_p0_2_ooo_waitall_false_and_free_sync\n");
+}
+
+/* ---------- Test 3 (P0-3 ICD propagation): failed fence / timeline semaphore propagates VK_ERROR_DEVICE_LOST ---------- */
+static void test_p0_3_icd_error_propagation(void) {
+    TestEnv e = env_init();
+    g_mock.hold_fused_readbacks = 1;
+
+    VkBuffer bM; VkDeviceMemory mM;
+    mk_buf(&e, 256, 1, &bM, &mM);
+    void *pM = NULL;
+    TCHECK(h5_vkMapMemory(e.dev, mM, 0, VK_WHOLE_SIZE, 0, &pM) == VK_SUCCESS, "map");
+
+    VkSemaphoreTypeCreateInfo stci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = 0 };
+    VkSemaphoreCreateInfo sci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &stci };
+    VkSemaphore tsem = VK_NULL_HANDLE;
+    TCHECK(h5_vkCreateSemaphore(e.dev, &sci, NULL, &tsem) == VK_SUCCESS, "create tsem");
+
+    VkCommandBuffer cb = mk_cb(&e);
+    h5_vkCmdFillBuffer(cb, bM, 0, 256, 0x11111111u);
+    h5_vkEndCommandBuffer(cb);
+    uint64_t sval = 1;
+    VkTimelineSemaphoreSubmitInfo tssi = { .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &sval };
+    VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &tssi, .commandBufferCount = 1, .pCommandBuffers = &cb, .signalSemaphoreCount = 1, .pSignalSemaphores = &tsem };
+    VkFence f = mk_fence(&e);
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si, f) == VK_SUCCESS, "submit");
+
+    g_mock.force_fence_error = VK_ERROR_DEVICE_LOST;
+    mock_complete_fence(((H5Fence *)(uintptr_t)f)->id);
+    TCHECK(h5_vkGetFenceStatus(e.dev, f) == VK_ERROR_DEVICE_LOST, "P0-3: GetFenceStatus must propagate DEVICE_LOST");
+    TCHECK(h5_vkWaitForFences(e.dev, 1, &f, VK_TRUE, UINT64_MAX) == VK_ERROR_DEVICE_LOST, "P0-3: WaitForFences must propagate DEVICE_LOST");
+    uint64_t cval = 99;
+    TCHECK(h5_vkGetSemaphoreCounterValue(e.dev, tsem, &cval) == VK_ERROR_DEVICE_LOST, "P0-3: GetSemaphoreCounterValue must propagate DEVICE_LOST");
+
+    h5_vkDestroySemaphore(e.dev, tsem, NULL);
+    h5_vkDestroyFence(e.dev, f, NULL);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb);
+    h5_vkUnmapMemory(e.dev, mM);
+    h5_vkDestroyBuffer(e.dev, bM, NULL); h5_vkFreeMemory(e.dev, mM, NULL);
+    env_destroy(&e);
+    printf("PASS icd_p0_3_error_propagation\n");
+}
+
+/* ---------- Test 4 (P1-1): vkUnmapMemory with in-flight fused readback preserves disjoint CPU write ---------- */
+static void test_p1_1_unmap_with_fused_pending(void) {
+    TestEnv e = env_init();
+    g_mock.hold_fused_readbacks = 1;
+
+    VkBuffer bM; VkDeviceMemory mM;
+    mk_buf(&e, 1024, 1, &bM, &mM);
+    uint8_t *pM = NULL;
+    TCHECK(h5_vkMapMemory(e.dev, mM, 0, VK_WHOLE_SIZE, 0, (void **)&pM) == VK_SUCCESS, "map");
+    memset(pM, 0x00, 1024);
+
+    /* Submit 1 writes [0..512) with 0x55555555 (in-flight fused readback) */
+    VkCommandBuffer cb = mk_cb(&e);
+    h5_vkCmdFillBuffer(cb, bM, 0, 512, 0x55555555u);
+    h5_vkEndCommandBuffer(cb);
+    VkFence f = mk_fence(&e);
+    VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si, f) == VK_SUCCESS, "submit");
+
+    /* CPU writes disjoint [512..1024) = 0xAB and immediately unmaps while fused readback is pending */
+    memset(pM + 512, 0xAB, 512);
+    h5_vkUnmapMemory(e.dev, mM);
+
+    MockMem *mm = mock_find_mem(((H5DeviceMemory *)(uintptr_t)mM)->id);
+    TCHECK(mm != NULL, "mem alive");
+    TCHECK(mm->buf[0] == 0x55 && mm->buf[511] == 0x55, "P1-1: GPU write in [0..512) must be preserved");
+    TCHECK(mm->buf[512] == 0xAB && mm->buf[1023] == 0xAB, "P1-1: disjoint CPU write in [512..1024) must NOT be dropped on unmap");
+
+    h5_vkDestroyFence(e.dev, f, NULL);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb);
+    h5_vkDestroyBuffer(e.dev, bM, NULL); h5_vkFreeMemory(e.dev, mM, NULL);
+    env_destroy(&e);
+    printf("PASS icd_p1_1_unmap_with_fused_pending\n");
+}
+
+/* ---------- Test 5 (P1-4): merged timeline semaphore prev_value & synthetic fence destroy ---------- */
+static void test_p1_4_timeline_merged_and_synth_destroy(void) {
+    TestEnv e = env_init();
+    g_mock.hold_fused_readbacks = 1;
+
+    VkBuffer bM; VkDeviceMemory mM;
+    mk_buf(&e, 256, 1, &bM, &mM);
+    void *pM = NULL;
+    TCHECK(h5_vkMapMemory(e.dev, mM, 0, VK_WHOLE_SIZE, 0, &pM) == VK_SUCCESS, "map");
+
+    VkSemaphoreTypeCreateInfo stci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = 0 };
+    VkSemaphoreCreateInfo sci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &stci };
+    VkSemaphore tsem = VK_NULL_HANDLE;
+    TCHECK(h5_vkCreateSemaphore(e.dev, &sci, NULL, &tsem) == VK_SUCCESS, "create tsem");
+
+    VkCommandBuffer cb = mk_cb(&e);
+    h5_vkCmdFillBuffer(cb, bM, 0, 256, 0x33333333u);
+    h5_vkEndCommandBuffer(cb);
+
+    /* One vkQueueSubmit with TWO VkSubmitInfo signaling same timeline semaphore to 1 then 2, with VK_NULL_HANDLE fence */
+    uint64_t v1 = 1, v2 = 2;
+    VkTimelineSemaphoreSubmitInfo t1 = { .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &v1 };
+    VkTimelineSemaphoreSubmitInfo t2 = { .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &v2 };
+    VkSubmitInfo sis[2] = {
+        { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &t1, .commandBufferCount = 1, .pCommandBuffers = &cb, .signalSemaphoreCount = 1, .pSignalSemaphores = &tsem },
+        { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &t2, .commandBufferCount = 0, .signalSemaphoreCount = 1, .pSignalSemaphores = &tsem },
+    };
+    TCHECK(h5_vkQueueSubmit(e.queue, 2, sis, VK_NULL_HANDLE) == VK_SUCCESS, "merged submit");
+
+    /* Before completion: counter must still report 0 (NOT prematurely 1!) */
+    uint64_t cur = 99;
+    TCHECK(h5_vkGetSemaphoreCounterValue(e.dev, tsem, &cur) == VK_SUCCESS, "get counter pending");
+    TCHECK(cur == 0, "P1-4: merged timeline semaphore must not expose intermediate value 1 before GPU completes");
+
+    /* Complete and wait -> counter reaches 2 AND synthetic fence is destroyed via H5VK_OP_DESTROY_FENCE */
+    int df_before = g_mock.destroy_fence_calls;
+    mock_complete_all();
+    VkSemaphoreWaitInfo swi = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &tsem, .pValues = &v2 };
+    TCHECK(h5_vkWaitSemaphores(e.dev, &swi, UINT64_MAX) == VK_SUCCESS, "wait sem");
+    TCHECK(h5_vkGetSemaphoreCounterValue(e.dev, tsem, &cur) == VK_SUCCESS && cur == 2, "counter == 2");
+    TCHECK(g_mock.destroy_fence_calls == df_before + 1, "P1-4: synthetic timeline fence must be destroyed via DESTROY_FENCE");
+
+    h5_vkDestroySemaphore(e.dev, tsem, NULL);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb);
+    h5_vkUnmapMemory(e.dev, mM);
+    h5_vkDestroyBuffer(e.dev, bM, NULL); h5_vkFreeMemory(e.dev, mM, NULL);
+    env_destroy(&e);
+    printf("PASS icd_p1_4_timeline_merged_and_synth_destroy\n");
+}
+
+/* ---------- Test 6 (P1-5, P1-6, Minor-4): partial invalidate/flush/map, disjoint stale, no duplicate upload ---------- */
+static void test_p1_5_and_p1_6_partial_ranges(void) {
+    TestEnv e = env_init();
+
+    /* A. P1-6 #2: partial vkInvalidateMappedMemoryRanges must NOT clear has_gpu_dirty for un-invalidated subrange */
+    VkBuffer bM, bDev; VkDeviceMemory mM, mDev;
+    mk_buf(&e, 1024, 1, &bM, &mM);
+    mk_buf(&e, 1024, 0, &bDev, &mDev);
+    /* GPU writes [0..1024) while M is UNMAPPED -> sets has_gpu_dirty = [0..1024) */
+    VkCommandBuffer cb1 = mk_cb(&e);
+    h5_vkCmdFillBuffer(cb1, bM, 0, 1024, 0x99999999u);
+    h5_vkEndCommandBuffer(cb1);
+    VkFence f1 = mk_fence(&e);
+    VkSubmitInfo si1 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb1 };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si1, f1) == VK_SUCCESS, "submit unmapped fill");
+    TCHECK(h5_vkWaitForFences(e.dev, 1, &f1, VK_TRUE, UINT64_MAX) == VK_SUCCESS, "wait f1");
+    H5DeviceMemory *hm = (H5DeviceMemory *)(uintptr_t)mM;
+    TCHECK(hm->has_gpu_dirty == 1 && hm->gpu_dirty_lo == 0 && hm->gpu_dirty_hi == 1024, "dirty [0..1024)");
+
+    /* Partial invalidate [0..256) only -> [256..1024) MUST remain gpu_dirty! */
+    VkMappedMemoryRange inv = { .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = mM, .offset = 0, .size = 256 };
+    TCHECK(h5_vkInvalidateMappedMemoryRanges(e.dev, 1, &inv) == VK_SUCCESS, "partial invalidate");
+    TCHECK(hm->has_gpu_dirty == 1 && hm->gpu_dirty_lo == 256 && hm->gpu_dirty_hi == 1024,
+           "P1-6: partial invalidate must keep [256..1024) dirty");
+
+    /* B. P1-6 #3: partial vkFlushMappedMemoryRanges must NOT make vkUnmapMemory skip unflushed writes */
+    uint8_t *pM = NULL;
+    TCHECK(h5_vkMapMemory(e.dev, mM, 0, VK_WHOLE_SIZE, 0, (void **)&pM) == VK_SUCCESS, "map M");
+    memset(pM, 0x11, 256);
+    VkMappedMemoryRange fl = { .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = mM, .offset = 0, .size = 256 };
+    TCHECK(h5_vkFlushMappedMemoryRanges(e.dev, 1, &fl) == VK_SUCCESS, "partial flush");
+    memset(pM + 512, 0x22, 256); /* CPU writes outside flushed range */
+    h5_vkUnmapMemory(e.dev, mM);
+    MockMem *mm = mock_find_mem(hm->id);
+    TCHECK(mm->buf[512] == 0x22 && mm->buf[767] == 0x22, "P1-6: unmap must upload CPU writes outside earlier partial flush");
+
+    /* C. P1-6 #4a: partial vkMapMemory [0..512) must NOT upload unmapped [512..1024) from stale shadow */
+    memset(mm->buf + 512, 0xEE, 256); /* fresh GPU bytes in unmapped [512..768) */
+    memset(hm->shadow + 512, 0x00, 256); /* stale shadow in unmapped region */
+    TCHECK(h5_vkMapMemory(e.dev, mM, 0, 512, 0, (void **)&pM) == VK_SUCCESS, "partial map [0..512)");
+    VkCommandBuffer cb2 = mk_cb(&e);
+    VkBufferCopy cp_unmapped = { 512, 0, 256 };
+    h5_vkCmdCopyBuffer(cb2, bM, bDev, 1, &cp_unmapped);
+    h5_vkEndCommandBuffer(cb2);
+    int du_before = g_mock.direct_upload_cmds;
+    VkFence f2 = mk_fence(&e);
+    VkSubmitInfo si2 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb2 };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si2, f2) == VK_SUCCESS, "submit copy from unmapped subrange");
+    TCHECK(h5_vkWaitForFences(e.dev, 1, &f2, VK_TRUE, UINT64_MAX) == VK_SUCCESS, "wait f2");
+    TCHECK(g_mock.direct_upload_cmds == du_before, "P1-6: copy from unmapped subrange must not take DIRECT_UPLOAD");
+    MockMem *dev_mm = mock_find_mem(((H5DeviceMemory *)(uintptr_t)mDev)->id);
+    TCHECK(dev_mm->buf[0] == 0xEE && dev_mm->buf[255] == 0xEE, "P1-6: unmapped subrange must preserve GPU bytes 0xEE");
+    h5_vkUnmapMemory(e.dev, mM);
+
+    /* D. P1-6 #4b + Minor-4: disjoint stale ranges do not clobber middle gap, and stale+mapped read uploads ONCE */
+    TCHECK(h5_vkMapMemory(e.dev, mM, 0, VK_WHOLE_SIZE, 0, (void **)&pM) == VK_SUCCESS, "remap full");
+    memset(mm->buf + 256, 0xCC, 256); /* gap [256..512) */
+    memset(pM + 256, 0x00, 256);
+    memset(dev_mm->buf, 0x44, 256);
+    memset(dev_mm->buf + 512, 0x55, 256);
+    VkCommandBuffer cb3 = mk_cb(&e);
+    VkBufferCopy rbs[2] = { { 0, 0, 256 }, { 512, 512, 256 } };
+    h5_vkCmdCopyBuffer(cb3, bDev, bM, 2, rbs); /* two disjoint H5_COPY_DIRECT_RB */
+    h5_vkEndCommandBuffer(cb3);
+    VkFence f3 = mk_fence(&e);
+    VkSubmitInfo si3 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb3 };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si3, f3) == VK_SUCCESS, "submit disjoint direct rb");
+    TCHECK(h5_vkWaitForFences(e.dev, 1, &f3, VK_TRUE, UINT64_MAX) == VK_SUCCESS, "wait f3");
+    TCHECK(hm->stale_len == 2 && hm->stale_ranges[0].lo == 0 && hm->stale_ranges[0].hi == 256 &&
+           hm->stale_ranges[1].lo == 512 && hm->stale_ranges[1].hi == 768,
+           "P1-6: disjoint stale ranges must stay separate without spanning middle gap [256..512)");
+    /* Reading [0..256) from mapped+stale M via non-prefix copy (preceded by FillBuffer on bDev) should upload [0..256) and [512..768) once each (2 uploads, NOT 3) and keep gap [256..512) == 0xCC! */
+    g_mock.upload_cnt = 0;
+    VkCommandBuffer cb4 = mk_cb(&e);
+    h5_vkCmdFillBuffer(cb4, bDev, 768, 64, 0x12345678u);
+    VkBufferCopy cp_read = { 0, 0, 256 };
+    h5_vkCmdCopyBuffer(cb4, bM, bDev, 1, &cp_read);
+    h5_vkEndCommandBuffer(cb4);
+    VkFence f4 = mk_fence(&e);
+    VkSubmitInfo si4 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb4 };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si4, f4) == VK_SUCCESS, "submit stale+mapped read");
+    TCHECK(h5_vkWaitForFences(e.dev, 1, &f4, VK_TRUE, UINT64_MAX) == VK_SUCCESS, "wait f4");
+    TCHECK(g_mock.upload_cnt == 2, "Minor-4: stale+mapped read must coalesce without duplicate upload of [0..256)");
+    TCHECK(mm->buf[256] == 0xCC && mm->buf[511] == 0xCC, "P1-6: middle gap [256..512) must not be clobbered");
+
+    /* E. P1-5: DIRECT_UPLOAD on [0..256) + unmapped/fallback write on [512..768) still marks [0..256) stale! */
+    h5_vkUnmapMemory(e.dev, mM);
+    TCHECK(h5_vkMapMemory(e.dev, mM, 0, 256, 0, (void **)&pM) == VK_SUCCESS, "map [0..256) only");
+    memset(pM, 0x7A, 256);
+    VkCommandBuffer cb5 = mk_cb(&e);
+    VkBufferCopy cp_up = { 0, 0, 256 };
+    h5_vkCmdCopyBuffer(cb5, bM, bDev, 1, &cp_up); /* prefix DIRECT_UPLOAD of mapped [0..256) */
+    h5_vkCmdFillBuffer(cb5, bM, 512, 256, 0x88888888u); /* unmapped [512..768) -> fallback_rbs! */
+    h5_vkEndCommandBuffer(cb5);
+    VkFence f5 = mk_fence(&e);
+    VkSubmitInfo si5 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb5 };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si5, f5) == VK_SUCCESS, "submit mixed DIRECT_UPLOAD + fallback_rbs");
+    TCHECK(hm->has_gpu_dirty == 1 && hm->stale_len == 1 && hm->stale_ranges[0].lo == 0 && hm->stale_ranges[0].hi == 256,
+           "P1-5: DIRECT_UPLOAD range [0..256) must be marked stale even when [512..768) goes to fallback_rbs");
+    TCHECK(h5_vkWaitForFences(e.dev, 1, &f5, VK_TRUE, UINT64_MAX) == VK_SUCCESS, "wait f5");
+
+    h5_vkUnmapMemory(e.dev, mM);
+    h5_vkDestroyFence(e.dev, f1, NULL); h5_vkDestroyFence(e.dev, f2, NULL);
+    h5_vkDestroyFence(e.dev, f3, NULL); h5_vkDestroyFence(e.dev, f4, NULL); h5_vkDestroyFence(e.dev, f5, NULL);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb1); h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb2);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb3); h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb4); h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb5);
+    h5_vkDestroyBuffer(e.dev, bM, NULL); h5_vkFreeMemory(e.dev, mM, NULL);
+    h5_vkDestroyBuffer(e.dev, bDev, NULL); h5_vkFreeMemory(e.dev, mDev, NULL);
+    env_destroy(&e);
+    printf("PASS icd_p1_5_and_p1_6_partial_ranges\n");
+}
+
+/* ---------- Test 7: unfenced submit falls back to fallback_rbs and flushes on later fence ---------- */
+static void test_unfenced_submit_fallback(void) {
+    TestEnv e = env_init();
+    VkBuffer bM; VkDeviceMemory mM;
+    mk_buf(&e, 256, 1, &bM, &mM);
+    uint32_t *pM = NULL;
+    TCHECK(h5_vkMapMemory(e.dev, mM, 0, VK_WHOLE_SIZE, 0, (void **)&pM) == VK_SUCCESS, "map");
+    pM[0] = 0u;
+
+    VkCommandBuffer cb1 = mk_cb(&e);
+    h5_vkCmdFillBuffer(cb1, bM, 0, 256, 0xFACE1234u);
+    h5_vkEndCommandBuffer(cb1);
+    VkSubmitInfo si1 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb1 };
+    int rb_before = g_mock.fused_rb_cmds;
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si1, VK_NULL_HANDLE) == VK_SUCCESS, "unfenced submit");
+    TCHECK(g_mock.fused_rb_cmds == rb_before, "unfenced submit must fall back instead of emitting fused READBACK");
+
+    /* Later fenced empty submit flushes Submit 1's fallback_rbs into shadow */
+    VkFence f2 = mk_fence(&e);
+    TCHECK(h5_vkQueueSubmit(e.queue, 0, NULL, f2) == VK_SUCCESS, "fenced empty submit");
+    TCHECK(h5_vkWaitForFences(e.dev, 1, &f2, VK_TRUE, UINT64_MAX) == VK_SUCCESS, "wait f2");
+    TCHECK(pM[0] == 0xFACE1234u, "unfenced fallback readback must flush on later fence wait");
+
+    h5_vkDestroyFence(e.dev, f2, NULL);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb1);
+    h5_vkUnmapMemory(e.dev, mM);
+    h5_vkDestroyBuffer(e.dev, bM, NULL); h5_vkFreeMemory(e.dev, mM, NULL);
+    env_destroy(&e);
+    printf("PASS icd_unfenced_submit_fallback\n");
+}
+
+int main(void) {
+    test_p0_1_inflight_appended_rb();
+    test_p0_2_ooo_waitall_false_and_free_sync();
+    test_p0_3_icd_error_propagation();
+    test_p1_1_unmap_with_fused_pending();
+    test_p1_4_timeline_merged_and_synth_destroy();
+    test_p1_5_and_p1_6_partial_ranges();
+    test_unfenced_submit_fallback();
+    printf("ALL_ICD_UNIT_TESTS_PASSED\n");
+    return 0;
+}

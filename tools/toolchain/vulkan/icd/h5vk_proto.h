@@ -72,8 +72,11 @@
 #define H5VK_CMD_READBACK            10u
 #define H5VK_CMD_DIRECT_UPLOAD       11u
 
-/* Maximum fused readback bytes per submit (64 MiB; matches VK_MAX_FUSED_READBACK_BYTES). */
+/* Per-submit budget constants (must match src/gpu/vulkan-ops.ts). */
 #define H5VK_MAX_FUSED_READBACK_BYTES (64u << 20)
+#define H5VK_MAX_FUSED_READBACK_COUNT 64u
+#define H5VK_MAX_DIRECT_UPLOAD_BYTES  (256u << 20)
+#define H5VK_MAX_DIRECT_UPLOAD_COUNT  256u
 
 /* Feature bits matching VK_FEAT in src/gpu/vulkan-ops.ts. */
 #define H5VK_FEAT_SUBGROUPS          (1u << 0)

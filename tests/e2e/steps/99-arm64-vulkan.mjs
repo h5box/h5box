@@ -228,6 +228,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         'PASS transfers_and_timeline',
         'PASS q4_sub32',
         'PASS error_recovery',
+        'PASS transfer_hazards',
         'ALL_TESTS_PASSED',
       ]) {
         assert.ok(res.stdout.includes(expected), `missing ${expected} in:\n${res.stdout}`);
