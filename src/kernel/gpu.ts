@@ -136,7 +136,8 @@ export class GpuSession {
   ring(base: number): void {
     const buffer = this.memory.buffer;
     const i32 = new Int32Array(buffer);
-    if (!Number.isInteger(base) || base < 0 || base % HEADER_BYTES || base + HEADER_BYTES > buffer.byteLength) throw new KError(E.FAULT, `gpu: no ring at ${base}`);
+    const min = this.proc.image?.descriptor.abi === 'arm64' ? 0x10000 : 0;
+    if (!Number.isInteger(base) || base < min || base % HEADER_BYTES || base + HEADER_BYTES > buffer.byteLength) throw new KError(E.FAULT, `gpu: no ring at ${base}`);
     const h = base >>> 2;
     const size = i32[h + SIZE] >>> 0;
     if (i32[h + MAGIC] !== RING_MAGIC || i32[h + VERSION] !== RING_VERSION) throw new KError(E.INVAL, `gpu: the ring at ${base} is not one of version ${RING_VERSION}`);
@@ -329,8 +330,11 @@ class GpuFile extends File {
         return 0;
       }
       case GPU_IOC_RING: {
+        const base = Number(arg);
+        const min = task.proc.image?.descriptor.abi === 'arm64' ? 0x10000 : 0;
+        if (!Number.isInteger(base) || base < min || base >= 2 ** 32) throw new KError(E.FAULT, `gpu: no ring at ${base}`);
         const s = await this.gpu.session(task.proc);
-        s.ring(Number(arg) >>> 0);
+        s.ring(base);
         return 0;
       }
       default:

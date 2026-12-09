@@ -1543,6 +1543,15 @@ describe('gpu: the kernel\'s sessions (/dev/gpu)', () => {
       fails(4 * 65536, E.FAULT);
       header(p.memory, 3 * 65536, 65536);
       fails(3 * 65536, E.FAULT);
+      // Defense-in-depth: an arm64 process cannot hand the core region (< 64 KiB) to its GPU worker.
+      const a = t.proc(41);
+      a.image = { descriptor: { abi: 'arm64' } } as Process['image'];
+      const sa = await t.gpu.connect(a);
+      header(a.memory, 4096);
+      assert.throws(() => sa.ring(4096), (e: KError) => e.errno === E.FAULT);
+      assert.throws(() => sa.ring(0xffc0), (e: KError) => e.errno === E.FAULT);
+      header(a.memory, 0x10000);
+      sa.ring(0x10000);
     } finally {
       t.close();
     }

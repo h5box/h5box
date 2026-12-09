@@ -9,6 +9,7 @@ import * as A from '../shared/abi.ts';
 import type { KValue } from '../shared/codec.ts';
 import { E } from '../shared/errno.ts';
 import { K } from '../shared/kcalls.ts';
+import { GPU_IOC_CONNECT, GPU_IOC_RING } from '../gpu/protocol.ts';
 import type { WaliHost, WaliImpl } from '../runtime/wali/syscalls.ts';
 
 /** The generic system call table (include/uapi/asm-generic/unistd.h), by number. */
@@ -187,7 +188,7 @@ const SIZED: Record<string, [number, number][]> = {
 const IOCTL_POINTERS = new Set([
   A.TCGETS, A.TCSETS, A.TCSETSW, A.TCSETSF, A.TIOCGPGRP, A.TIOCSPGRP, A.TIOCOUTQ, A.TIOCGWINSZ, A.TIOCSWINSZ, A.FIONREAD,
   A.FIONBIO, A.TIOCGSID, A.TIOCMGET, A.TIOCMBIS, A.TIOCMBIC, A.TIOCMSET, A.TIOCGSERIAL, A.TIOCSSERIAL, A.TIOCGRS485,
-  A.TIOCSRS485, A.TIOCGICOUNT,
+  A.TIOCSRS485, A.TIOCGICOUNT, GPU_IOC_RING,
 ]);
 
 /** The pointer arguments of a call with these arguments. */
@@ -347,7 +348,15 @@ export function createArm64Syscalls(host: Arm64SyscallHost, wali: Record<string,
     ioctl: (a) => {
       const req = a[1] >>> 0;
       const p = a[2];
-      if (req === WC_IOC_CONFIGURE) {
+      if (req === GPU_IOC_CONNECT) {
+        if (!u32(p)) return -E.INVAL;
+      } else if (req === GPU_IOC_RING) {
+        if (p + 64 > mem.size) {
+          mem.memory.grow(0);
+          mem.refresh();
+        }
+        if (p + 64 > mem.size) return -E.FAULT;
+      } else if (req === WC_IOC_CONFIGURE) {
         if (badNested(p + 8, mem.u32(p + 24)) || badNested(p + 16, mem.u32(p + 28))) return -E.FAULT;
       } else if (req === WC_IOC_SEND || req === WC_IOC_RECV) {
         const n = Math.min(mem.u32(p + 88), 8);
