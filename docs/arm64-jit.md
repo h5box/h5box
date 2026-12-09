@@ -4,9 +4,10 @@
 
 ## 用法
 
-- **开关与默认拒绝**：`boot({ arm64: true })` 开启翻译，`boot({ arm64: { jit: false } })` 仅解释（排查翻译差异时用）；Node 命令行对应 `--arm64` / `--arm64-no-jit`。关闭时 AArch64 ELF 一律报 `ENOEXEC`，不下载按需产物 `arm64.js` 与 `arm64.core.wasm`。
+- **开关与默认拒绝**：`boot({ arm64: true })` 开启翻译，`boot({ arm64: { jit: false } })` 仅解释（排查翻译差异时用）；关闭时 AArch64 ELF 一律报 `ENOEXEC`，不下载按需产物 `arm64.js`、`arm64.cache.js` 与 `arm64.core.wasm`。
+  - **翻译缓存落盘开关**：库 API（`boot` / `createKernel` / `bootH5Box`）**默认不落盘**（绝不静默写用户目录或 IndexedDB），显式传入 `arm64: { cache: true | { maxBytes?, dir?, maxImageBytes? } }` 才开启（`memoryMaxBytes` 可另调内核映像内存 SAB 上限，默认 128 MiB）；Node 命令行（`bin/h5box.mjs`）带 `--arm64` 时默认开启宿主目录落盘，`--no-arm64-cache` 或 `H5BOX_CACHE_DIR=0` 关闭，`--arm64-cache-dir <目录>` 或 `H5BOX_CACHE_DIR` 覆盖路径。`--arm64-no-jit` 仅解释。
 - **演示站与内置示例**：`/dev.html` 与桌面首页 `/` 用 `?arm64=1`（翻译）或 `?arm64=interp`（仅解释）开启，开发者视图控制台调 `window.boot()` 继承同一设置。演示镜像将 `hello`/`compute`/`threads` 原始 ELF 放 `/opt/arm64/bin/`，`/opt/arm64/<名>` 经 `/bin/toolbox env` 包装——避免未开启时 `ENOEXEC` 触发 BusyBox ash 把 ELF 当 shell 脚本解析，改为打印 `Exec format error` 与 `?arm64=1` 提示。
-- **按需载入与失败语义**：内核在首次装载 AArch64 程序时拉取并编译一次 `arm64.core.wasm`（160,239 B，Node zlib gzip -9 61,755 B；模块随映像发给进程 Worker），进程 Worker 首次运行它时载入 `arm64.js`（合入主干 `3c348c0` 实测 35,922 B / gzip 15,289 B）。核心拉取失败时该次 `execve` 报 `ENOEXEC` 且**不缓存失败**，下一次执行会重试。
+- **按需载入与失败语义**：内核在首次装载 AArch64 程序时拉取并编译一次 `arm64.core.wasm`（160,239 B，Node zlib gzip -9 61,755 B；模块随映像发给进程 Worker），若同时显式开启了 `arm64.cache` 则并发懒加载 `arm64.cache.js`（12,812 B，gzip -9 5,330 B；未开 `arm64` 或未开 `cache` 均零请求）；进程 Worker 首次运行它时载入 `arm64.js`（39,830 B；合入主干 `3c348c0` 初始基线为 35,922 B / gzip 15,289 B）。核心拉取失败时该次 `execve` 报 `ENOEXEC` 且**不缓存失败**，下一次执行会重试；持久化存储异常则静默降级为仅内存运行。
 - **动态链接前提**：有 `PT_INTERP` 时内核一并装入解释器（如 `/lib/ld-musl-aarch64.so.1`、`/lib/ld-linux-aarch64.so.1`），之后由 `ld.so` 自行 `openat`/`mmap` 依赖库；盒内须备齐解释器与库文件（缺解释器报 `ENOENT`，非 AArch64 报 `ENOEXEC`）。
 
 ## 取舍与跨模块约定
@@ -26,7 +27,7 @@
 | `PROT_NONE` 匿名映射延后清零 | Go 启动按 48 位地址空间探测 64 个高地址并反复 `mmap`/`munmap` 64 MiB + 预留 1.15 GiB，每次清零致单行 Go 启动 1.26 s，延后到 `mprotect`/覆盖/`mremap` 后降至 0.22 s。 |
 
 **跨模块硬约定**：
-- **隔离导入**：内核侧仅 `loader.ts` 导入 `src/arm64/{elf,cache}.ts`；`arm64.js` 通过 `Arm64Deps` 注入 `runtime/` 公共依赖，避免重复打包。
+- **隔离导入**：内核侧常驻仅 `loader.ts` 导入 `src/arm64/{elf,cache}.ts`；特性探测 `src/arm64/features.ts` 供 `engine.ts` 与 `persist-format.ts` 共用；浏览器侧落盘实现（`persist-format.ts`、`persist.ts`、`cache-store.web.ts`）独立打包为按需脚本 `arm64.cache.js`，由 `worker.web.ts` 经 `lazy('arm64.cache.js', 'h5boxArm64Cache')` 注入 `Platform.loadArm64Cache`（Node 宿主按需动态导入 `src/node/arm64-cache.ts`），`src/kernel/` 不 import Node 模块；`arm64.js` 通过 `Arm64Deps` 注入 `runtime/` 公共依赖，避免重复打包。
 - **核心构建守卫**（`tools/arm64/build-core.mjs`）：先由 `decode.ts` 生成 `table.rs`，拒绝任何 `static mut`/`thread_local`，断言 `__data_end <= 0x8000` 且导入精确为 `env.memory` 与 `env.now`（纳秒时钟，供 `CNTVCT_EL0`）；实例化时 `core_abi()` 逐项校验布局，不匹配直接报错要求重编。`core.wasm` 依赖宿主 Wasm atomics、bulk-memory、mutable-globals、nontrapping-fp-to-int、sign-ext 与 SIMD128。
 - **`mprotect` 全局生效**：为配合 `PROT_NONE` 延后清零（`Mm.uncleared`，与 `writtenRanges` 的交互见 [process-start.md](process-start.md)），`SYS_mprotect` 在 `prot !== 0` 时对**所有程序（含 Wasm）**进内核（`prot === 0` 仍在 Worker 内空返回）。因无硬件页保护，不经 `mprotect` 直接读写 `PROT_NONE` 映射（Linux 上会 `SIGSEGV`）会读到本进程残留字节。
 - **Worker 池延迟消息**：`workerpool.ts` 将空闲 Worker 发来的非 `ready` 消息转交 `late`，内核据此接收线程临退出前发出的 `arm64-module`（与 `dl-module`）。
@@ -99,21 +100,53 @@ AArch64 用 `asm-generic/unistd.h` 调用表，经 `src/arm64/syscalls.ts` 转�
 
 ### 共用
 
-- **映像级无锁缓存**（`cache.ts`、`engine.ts`）：每个可执行文件（动态程序为其与解释器对）持有一块不在客户线性内存内的可增长 `SharedArrayBuffer`（256 KiB 起按 1 MiB 步长增至 32 MiB；不支持增长的宿主固定 8 MiB；最多 8,112 条记录，满后不再登记、无淘汰、不落盘）。选用映像级独立 SAB 而非放进进程内存由内核搬运，使客体写不到、并发进程立即可见、exec 无拷贝、退出无回收；各线程以记录字偏移作 `known` 与 `moduleOf` 的键，后续若做淘汰**无法原地单条 LRU，只能整块替换**。写入全程无锁（防 Worker 被杀持死锁）：先原子推高 `CACHE_TOP`、写记录、最后 CAS 进 `CACHE_LOG`；并发防重靠 64 槽 `CACHE_CLAIMS` + 100 ms `Atomics.wait` 超时接管（接管后须重扫日志防时间窗）。
+- **映像级无锁缓存与内存限额**（`cache.ts`、`engine.ts`、`loader.ts`）：每个可执行文件（动态程序为其与解释器对；`withInterpreter` 不再为单独的 `ld.so` 多建无用 256 KiB SAB）持有一块不在客户线性内存内的可增长 `SharedArrayBuffer`（256 KiB 起按 1 MiB 步长增至 32 MiB；不支持增长的宿主固定 8 MiB；最多 8,112 条记录，满后不再登记）。内核另维护已装载 AArch64 映像的 SAB 内存账本（默认上限 **128 MiB**，可经 `arm64: { memoryMaxBytes }` 调整），超限时按 LRU 整映像淘汰空闲缓存（正在运行的进程持有原有引用不受影响；各线程以记录字偏移作 `known` 与 `moduleOf` 的键，因此无法原地单条淘汰）。选用映像级独立 SAB 而非放进进程内存由内核搬运，使客体写不到、并发进程立即可见、exec 无拷贝、退出无回收。写入全程无锁（防 Worker 被杀持死锁）：先原子推高 `CACHE_TOP`、写记录、最后 CAS 进 `CACHE_LOG`；并发防重靠 64 槽 `CACHE_CLAIMS` + 100 ms `Atomics.wait` 超时接管（接管后须重扫日志防时间窗）。`scan()`/`forget()` 登记待取地址时检查 `core_register(..., SLOT_PENDING)` 返回值，遇 `REGISTER_FULL`（`0`）即停止继续注册 `SLOT_PENDING` 但保留 `known`，避免超过 2,048 区域的长尾缓存空转且达 `HOT = 1000` 后仍直接采用缓存模块而不重翻。
 - **内容核对与多线程信任边界**：采用前先调 `core_mark()` 再逐字比对源指令，不信任登记者的代码内容。因翻译器工作在进程线性内存里，同进程其他线程可在翻译期间篡改 Wasm 字节：
   - 仅**单线程进程**（未曾 `clone` 线程）登记的记录 `RECORD_OWNER = 0`，供全盒跨进程共享且由内核留存编好模块；
   - 一旦进程创建过线程，记录带 32 位随机进程 `tag`（仅同进程兄弟线程采用、内核不留模块、至多占缓存一半）；放弃“私有内存翻译”（须拆开核心与客体共内存结构）与“内核重翻核对”（双倍耗时且内核须持核心）；
   - `engine.ts` 组装记录前校验 arena 头（区域数 `0..16`、源词数与偏移不越 `ARENA_BYTES`），遭兄弟线程篡改直接抛 `RangeError` 切回解释且不发布。
 - **收录范围与库共享边界**：仅收录映像可执行段与进程登记的至多 127 个 `PROT_EXEC` 文件映射（`CODE_FILES`），每地址至多留 2 个版本，匿名 JIT 页不入缓存。同一程序多次运行因主线程 arena 预映射而库地址确定，库代码跨进程命中；**不同程序**间（如 `ls` 与 `cat`）`libc.so.6` 装在不同地址，不共享（要跨程序共享须内核按文件固定首选地址或改为地址无关翻译）。
-- **编译一次（`keepArm64Module`）**：线程首次编译 `owner = 0` 记录后经 `arm64-module` 按 `CACHE_ID` 交内核留存，全量随后续进程/线程 `StartMessage` 下发（不区分本次是否用到，python 连跑十来个脚本后约 1,300 个；带别的进程已 tier-up 优化过的机器码，执行快一倍；进程 Worker 不回事件循环，无法中途接收；临退出前 Worker 被弃用时该消息可能丢失，下一进程重编即可）。模块硬编码了核心函数表槽位，若将来做落盘缓存须按“核心哈希 + 文件哈希”双键失效。
+- **编译一次（`keepArm64Module`）**：线程首次编译 `owner = 0` 记录后经 `arm64-module` 按 `CACHE_ID` 交内核留存，全量随后续进程/线程 `StartMessage` 下发（不区分本次是否用到，python 连跑十来个脚本后约 1,300 个；带别的进程已 tier-up 优化过的机器码，执行快一倍；进程 Worker 不回事件循环，无法中途接收；临退出前 Worker 被弃用时该消息可能丢失，下一进程重编即可）。模块硬编码了核心函数表槽位与 `Cpu` 布局，因此落盘缓存必须按核心摘要与宿主特性位联合失效。
 - **V8 版本陷阱（Node 22 vs Chromium 158）**：Node 22（V8 12.4）对导入共享函数表的每个模块实例单独分配派发表（实测 `24 B × 表长`，2000 槽 × 500 模块即 24 MB），且每 1000 槽令实例化慢 ~14 µs（python3 基准取用 1,147 模块实例化耗 605 ms，占 17%）。Chromium 158 派发表归表所有，实例化仅 2–4 µs 且与表长无关。因浏览器为主目标，未针对 Node 22 改架构；Node 24（V8 13）派发表归表所有，预期已消除该项开销（未实测）。
+
+### 缓存落盘
+
+跨会话重启（浏览器刷新页 / Node 新进程）后，若仅靠内存缓存须重新翻译并越过 `HOT = 1000` 门槛。翻译缓存落盘（`src/arm64/{features,persist-format,persist,cache-store.web}.ts`、`src/node/arm64-cache.ts`）将 `owner === 0` 翻译记录流持久化，并在二次会话按需恢复与并行预编译：
+
+- **缓存键与失效**（`persist-format.ts`）：键为 `sha256("h5box-arm64-tc:v1:" + coreSha256 + ":" + featureFlags + ":" + elfSha256 + ":" + interpSha256)`（64 位小写 hex）。其中 `coreSha256` 为 `arm64.core.wasm` 全量 SHA-256（任何核心或扩展指令改动自动失效），`featureFlags` 为 `(TAIL_CALLS ? 1 : 0) | (FMA ? 16 : 0)`，`elfSha256`/`interpSha256` 随 `Loader` 缓存每映像只算一次（静态程序 `interpSha256 = ""`；`.so` 变更依靠既有 `matches()` 源指令逐字校验自愈）。
+- **二进制格式与损坏恢复（`H5A64TC` v1）**：48 B 定长头（`magic`、`version = 1`、`featureFlags`、`textLo`、`textHi`、`recordCount`、`payloadBytes`、`payloadCrc32`）加按 `CACHE_LOG` 时间顺序紧凑拼接的 `owner === 0` 记录流（多线程进程的 `tag !== 0` 记录永不落盘）。读回严格校验总长、头部字段、CRC32 与每条记录的区段/源字/Wasm 字节边界；任一不符均不污染目标 SAB，异步删除损坏条目并按空缓存继续运行。
+- **双端存储驱动与限额**：
+  - **浏览器**（`cache-store.web.ts` → 懒加载 `dist/arm64.cache.js`）：IndexedDB `h5box-arm64-cache-v1`（`meta` + `data` 双 store，仅存 `ArrayBuffer` 避开 WebKit 隐私模式 `Blob` 限制，`durability: 'relaxed'`，长连接带 `onversionchange`/`onclose` 重连）；默认全局上限 **64 MiB** 且不超源可用配额 10%，写前核对同键 `recordCount` 避免并发标签页覆盖回退，单事务按 `lastUsed`（60 s 节流更新）LRU 淘汰至 80%，后台清理旧 `coreSha256` 条目；隐私模式/无 IDB/配额满静默降级。普通模式与隔离 `frame` 模式均自动归属内核源。
+  - **Node**（`src/node/arm64-cache.ts`）：目录默认 `$XDG_CACHE_HOME/h5box/arm64`（回退 `~/.cache/h5box/arm64`，macOS `~/Library/Caches/h5box/arm64`，Windows `%LOCALAPPDATA%\h5box\arm64`），目录 `0o700`、文件 `<key>.tcache` `0o600`。读盘用 `fs.readSync` 直接零拷贝读入目标 SAB（校验通过后再原子写 `CACHE_LOG`/`CACHE_TOP`，失败原地清零回滚）；写盘经同目录 `<key>.<pid>.<rand>.tmp` 原子 `rename` 替换；默认全局上限 **128 MiB** 按 `mtime` LRU 淘汰至 80%，同时清理超 5 分钟遗留 `.tmp` 与超 30 天陈旧 `.tcache`。
+- **门槛、刷盘时机与启动前缀并行预编译**：
+  - **短命令不落盘**：首次落盘须满足 `owner === 0` 记录 `>= 32` 条**或**打包字节 `>= 256 KiB`（过滤 `true`/`echo`/`--version` 等短命令）；后续增量须新增 `>= 16` 条或 `>= 128 KiB`；单映像默认截取前 **16 MiB**（保留启动热路径）。
+  - **异步防抖与退出刷清**：AArch64 进程退出时登记 1,000 ms 防抖后台刷盘；`box.shutdown()` / `KernelService.shutdown()` 等待异步刷清；Node 侧 `kernel.stop()`（CLI 短命退出）对未刷盘脏缓存执行限时同步原子写（单次至多 2 映像 / ≤ 8 MiB）。
+  - **启动前缀并行预编译**（`persist.ts`）：Web 平台不支持向 IndexedDB 持久化 `WebAssembly.Module`，落盘仅存 Wasm 字节码；二次会话 `load()` 还原 SAB 后立即对启动前缀（`<= 256` 条且累计 Wasm `<= 2 MiB`）执行 `Promise.all(WebAssembly.compile)` 并行预编译（三浏览器均稳定通过），超出前缀的长尾记录不阻塞 `load()`，由内核后台每批 16 条让出宏任务慢编或由 Worker 按需采用。
+- **安全边界**：只防跨盒边界（宿主配额/磁盘 DoS、路径穿越、损坏与版本错配），不做盒内按 UID/PID 拆分。因库 API 默认不落盘，启用 `rootfsSha256`/`snapshotSha256` 钉死镜像时同样不会隐式读写持久化缓存，须由嵌入方显式传 `arm64: { cache: true }`。
 
 ### 数字
 
-以下除标注 Chromium 158 外，均测于 4 核云端容器、Node 22（容器常见 20–30% 抖动）。
+以下除标注浏览器版本外，均测于 4 核云端容器或 12 核工作站（`AMD Ryzen 9 7900`，绑核 `0-15`）、Node 22（容器常见 20–30% 抖动）。
 
-- **体积**：`src/arm64/core.wasm` **160,239 B（Node zlib gzip -9 61,755 B，`__data_end = 0x1a00`）**；合并主干 `3c348c0` 基线 `dist/arm64.js` 35,922 B（gzip 15,289 B），常驻增量 `kernel.worker.js` +7,303 B、`process.worker.js` +524 B、`h5box.js` +30 B、`frame.js` +14 B、`lite.js` +8 B（加密扩展一期未增加首屏及 `arm64.js` 字节）。
-- **编译与传输代价**：V8 验证+基线编译 ~75 ns/B，优化编译 ~0.4 µs/B（与函数大小无关）。1,000 模块（~2.8 KB/个）随启动消息发送：Chromium 新 Worker 6–9 ms、复用 Worker 0.6–1.7 ms（Node 27 / 0.5 ms），自行编译需 62–76 ms。后台编译 Worker 实测收益 `< 1%`，不做。
+- **体积**：`src/arm64/core.wasm` **160,239 B（Node zlib gzip -9 61,755 B，`__data_end = 0x1a00`）**；合并主干 `3c348c0` 基线 `dist/arm64.js` 35,922 B（gzip 15,289 B），常驻增量 `kernel.worker.js` +7,303 B、`process.worker.js` +524 B、`h5box.js` +30 B、`frame.js` +14 B、`lite.js` +8 B（加密扩展一期未增加首屏及 `arm64.js` 字节）。加入翻译缓存落盘与内存上限后（相对 `a008b01e` 基线）：新增按需懒加载 `dist/arm64.cache.js` **12,812 B（gzip -9 5,330 B）**，`dist/arm64.js` +96 B（39,830 B），常驻增量 `h5box.js` +104 B（111,360 B）、`kernel.worker.js` +3,233 B（580,031 B）、`process.worker.js` +0 B（125,558 B），`h5box-dist` 整包 +15.0 KiB（2.22 MiB，守住 2.5 MiB 上限）；未开启 `arm64` 或未开启 `arm64.cache` 的普通盒零下载增量。
+- **编译与传输代价**：V8 验证+基线编译 ~75 ns/B，优化编译 ~0.4 µs/B（与函数大小无关）。1,000 模块（~2.8 KB/个）随启动消息发送：Chromium 新 Worker 6–9 ms、复用 Worker 0.6–1.7 ms（Node 27 / 0.5 ms），自行编译需 62–76 ms。冷启动后台编译 Worker 实测收益 `< 1%`；二次会话读盘后对就绪字节码做启动前缀并行 `WebAssembly.compile` 可压掉 55–75% 的串行编译耗时。
+
+**二次会话落盘缓存实测（Alpine 3.22 动态包，未插桩生产产物，3 次中位数，ms）**：
+
+- 浏览器端测于 Chromium 153（持久化 profile、内存未压缩 `alpine.h5img`，会话 1 与会话 2 之间经 `about:blank` 整页刷新重建全部 Worker 与 IndexedDB 连接）；Node 端测于 Node 22.23.5（每次会话起全新独立 OS 子进程排除 V8 `NativeModuleCache` 残留，`kernel.stop()` 同步落盘 `.tcache`）。预热 `busybox true` 均未触发落盘（短命令门槛生效）。
+
+| 负载 | 环境 | 关闭缓存冷启动 | 开启缓存冷启动 | 二次会话命中 | 相对冷启动降幅 | 同会话 Warm2 | 落盘条目 / 体积 |
+| --- | --- | --: | --: | --: | --: | --: | --- |
+| `bash` 1000 圈循环 | Chromium 153 | 139.7 | 142.8 | **100.5** | **−42.3 ms（−29.6%）** | 39.5 | 199 条 / 1,514 KiB |
+| `python3 -c pass` | Chromium 153 | 227.2 | 219.7 | **164.8** | **−54.9 ms（−25.0%）** | 99.0 | 239 条 / 1,565 KiB |
+| `python3` 导 `json/re/sqlite3` | Chromium 153 | 407.1 | 400.4 | **320.3** | **−80.1 ms（−20.0%）** | 189.7 | 386 条 / 2,349 KiB |
+| `sqlite3` 5000 行递归查询 | Chromium 153 | 57.4 | 61.2 | **47.7** | **−13.4 ms（−22.0%）** | 12.6 | 44 条 / 560 KiB |
+| `bash` 1000 圈循环 | Node 22（独立进程） | 143.5 | 141.5 | **94.6** | **−46.9 ms（−33.1%）** | 46.8 | 193 条 / 1,500 KiB |
+| `python3 -c pass` | Node 22（独立进程） | 245.8 | 243.6 | **186.5** | **−57.1 ms（−23.4%）** | 129.6 | 239 条 / 1,561 KiB |
+| `python3` 导 `json/re/sqlite3` | Node 22（独立进程） | 484.7 | 498.8 | **389.3** | **−109.6 ms（−22.0%）** | 306.1 | 382 条 / 2,354 KiB |
+| `sqlite3` 5000 行递归查询 | Node 22（独立进程） | 56.0 | 56.6 | **41.6** | **−15.0 ms（−26.5%）** | 16.2 | 44 条 / 560 KiB |
+
+> 说明：二次会话未追平同会话 `Warm2` 是平台与会话边界所致：① V8 动态分层编译要求函数实际执行消耗预算才触发 TurboFan 优化，`WebAssembly.compile()` 仅产 Liftoff 基线代码（`Warm2` 复用的是冷启动已跑热的 TurboFan 机器码）；② 新会话首次读 `.h5img` 动态库与预热内核 JS JIT 另占 7–35 ms。`python3` 导包（382–386 条）按启动前缀预算仅阻塞预编前 256 条，其余后台/按需编译，防止大缓存拖慢启动。
 
 **浏览器（Chromium 158）同盒连续运行中位数（ms）**：
 
@@ -180,7 +213,7 @@ AArch64 用 `asm-generic/unistd.h` 调用表，经 `src/arm64/syscalls.ts` 转�
 - **Unicorn 2.1.4 怪癖与向量生成约束**（`tests/programs/arm64/gen-vectors.py`）：窄于 64 位 `LDSMIN` 等误拿全 `Rs` 比较（向量仅留 64 位，窄版在 `arm64-core.test.ts` 手写）；独占监视器跨次残留（每次先执行 `CLREX`）且缓存 TB（须调 `ctl_remove_cache`）。`gen-vectors.py` 与 `tests/unit/arm64-machine.ts` 各维护一份 `initial()` 初态函数，改一侧必须同步改另一侧；每行使用独立 PRNG（增改单行不扰动他行向量）；Unicorn 仅装在临时 venv 生成向量，不入库。
 - **外部包与常用命令**：
   - 第三方测试程序（Alpine / Debian / Go）不入库，用 `node tests/programs/arm64/fetch.mjs` 按 sha256 取到 `demo/apps/arm64/`（缺则跳过；上游镜像只留最新修订，失效需更新脚本版本与摘要）。
-  - 改翻译器后必跑：`node --test tests/unit/arm64-*.test.ts`（约 1 分钟；随机程序失败会打印原始指令字供单步定位）与 `tests/integration/arm64.test.ts`；浏览器步骤为 `52-arm64.mjs` 与 `52-arm64-demo.mjs`。
+  - 改翻译器或缓存后必跑：`node --test tests/unit/arm64-*.test.ts`（含落盘格式校验 `arm64-persist-format.test.ts`，约 1 分钟；随机程序失败会打印原始指令字供单步定位）与 `tests/integration/arm64.test.ts`、`tests/integration/arm64-persist.test.ts`；浏览器步骤为 `52-arm64.mjs`、`52-arm64-cache.mjs` 与 `52-arm64-demo.mjs`。
   - **漏翻排查与机器码剖析**：用 `cpu.coreCount - cpu.coreTranslated` 检查翻译后仍在解释的指令数（偏高时在派发循环按入口/旁路来源临时计数），健康基线为 `sh`/`awk`/`gzip`/`bzip2` 0.002–0.05%、`openssl` 哈希 0.7–2%、Debian `sha256sum` 0.09%。用 V8 `--prof --print-wasm-code` 剖析翻译后机器码并按地址归类指令时，**须对进程 Worker 临时滤掉这两个参数**。
   - **新增一条指令同步清单**：`decode.ts` → 重生成向量（`gen-vectors.py > tests/unit/arm64-vectors.json`）→ 核心处理函数（`interp.rs`/`fp.rs`/`simd.rs`/`lanes.rs`）→ `interp.rs` `called()` + `translate.rs` `effects()`/`veffects()` + `arm64-jit.test.ts` `FULL`/`CALLED` + `arm64-random.test.ts` → `node tools/arm64/build-core.mjs`（若属 v8.0 后扩展，先补 `AT_HWCAP` 与 `gen-vectors.py` `judge()`）。`arm64-core.test.ts` 另守卫 `Cpu` 所有 setter 均有 getter（防止类似曾出现过的只写属性读出 `undefined`）。
 
@@ -188,11 +221,11 @@ AArch64 用 `asm-generic/unistd.h` 调用表，经 `src/arm64/syscalls.ts` 转�
 
 - **浮点边界（`fp.rs` 偏离项）**：舍入恒为就近偶数（忽略 `FPCR` 舍入模式与 `DN`/`FZ`/`AH`）；`FPSR` 仅 `QC` 准确，其余异常标志（IOC/DZC/OFC/UFC/IXC/IDC）恒 0。若补，应限定在非默认 `FPCR`/触碰 `FPSR` 时退回解释器，不拖慢翻译路径。
 - **ARMv8.0 之后扩展**：半精度算术（FEAT_FP16）、点积、RDM、FHM、FCMA、`FRINT32/64`、`FJCVTZS`、BF16、I8MM、SVE、ARMv8.3 `LDAPR` 与 ARMv8.2+ 加密扩展（SHA3/SHA512/SM3/SM4）均 `SIGILL` 并写内核日志；ARMv8.0 加密扩展全部 14 条指令（SHA-1/SHA-256/AES）与 64 位 `PMULL` 均已具备规范语义，默认 `AT_HWCAP` 仅开放 `SHA1`/`SHA2`（`AES`/`PMULL` 维持不上报，避免拖慢默认 NEON 路径）。
-- **缓存与内存上限（复审遗留）**：
-  - 跨映像翻译缓存（每文件至多 32 MiB SAB + 内核模块 Map，不计入进程 `limits.memory`，而状态区/栈/工作区计入）尚无总量限额或淘汰机制（各线程以记录字偏移索引 `known` 与 `moduleOf`，无法原地单条 LRU 淘汰，做淘汰只能整块替换），长会话跑大量程序或在 WebKit 共享内存预算下需补限额；
+- **缓存与内存上限**：
+  - 跨映像内存 SAB 总量限额（默认 128 MiB 整映像 LRU 淘汰空闲缓存，因各线程以记录字偏移索引 `known`/`moduleOf` 仍不做原地单条 LRU）与跨会话落盘（`arm64: { cache: true }` / CLI `--arm64` 默认开）**已实现**；
   - `jit.rs` 区域表开放寻址探测循环无 `REGION_ENTRIES` 步数上限（单进程自损填满 `BLOCK_REGIONS` 可致自身 Worker 死循环，须外部 `kill`）；
-  - 缓存无落盘、跨程序不共享库翻译、多线程程序不跨进程共享翻译。
+  - 跨程序不共享库翻译、多线程程序不跨进程共享翻译。
 - **动态链接、系统与自改代码**：未测 Debian glibc `python3`、真实 lazy binding 与 `dlclose` 同址换库；无 vDSO（`AT_SYSINFO_EHDR`）；`/proc/self/maps` 与 `/proc/self/exe` 未按 ELF 段上报；PIE 与低定址主线程仅 2 MiB 栈，所有程序均忽略 `RLIMIT_STACK`/`PT_GNU_STACK`（CPython 深递归测试 `test_functools`/`test_exceptions` 因此 `SIGSEGV`）；`CODE_MAP` 64 KiB 粒度只增不减且频繁重编页无退避，含自带 JIT 的大客户（Node/LuaJIT）尚未实测。
 - **信号缺口**：`kill`/`tkill` 等外部信号 `siginfo` 仅含信号号（无 `si_pid`/`si_uid`/`SI_USER`），不支持 `sigqueue` 值、`rt_sigreturn` 恢复 `uc_stack` 与 `ESR` 记录；glibc 信号帧未专项测。
-- **浏览器与 ARM 宿主缺口**：Node 22 及 Chromium 153 / Firefox 155 / WebKit 26.6（Linux 构建）已全过 `52-arm64.mjs`（含动态链接 Alpine BusyBox），但 **frame 模式未测**（CSP 须放行 `arm64.js` 与 `arm64.core.wasm`）；Firefox/WebKit 的 `relaxed_madd` 融合性、跨 Worker 传编好模块是否免重编及真 Safari 尾调用（无尾调用时可自动退回派发循环，但未在真 Safari 实测）/同步编译上限未测。ARM 宿主手动工作流已建（`.github/workflows/arm64-order.yml`，`ubuntu-24.04-arm` 及公开库 `macos-14`，每日 UTC 限 3 次），但尚未在真 ARM 宿主跑出实测结论，也尚未用真机替代 Unicorn 裁判；`arm64-jit.test.ts` 缺强制关闭 `TRANSLATE_FMA` 对照用例，`smp order` 缺 `LDAXR`/`LDAXP` 与 128 位并发读测试。
+- **浏览器与 ARM 宿主缺口**：Node 22 及 Chromium 153 / Firefox 155 / WebKit 26.6（Linux 构建）已全过 `52-arm64.mjs`（含动态链接 Alpine BusyBox）与 `52-arm64-cache.mjs`（含隔离 `frame` 模式 CSP 放行 `arm64.js`/`arm64.cache.js`/`arm64.core.wasm`、刷新整页 IDB 命中、损坏自愈与三端并行 `WebAssembly.compile`）；Firefox/WebKit 的 `relaxed_madd` 融合性、跨 Worker 传编好模块是否免重编及真 Safari 尾调用（无尾调用时可自动退回派发循环，但未在真 Safari 实测）/同步编译上限未测。ARM 宿主手动工作流已建（`.github/workflows/arm64-order.yml`，`ubuntu-24.04-arm` 及公开库 `macos-14`，每日 UTC 限 3 次），但尚未在真 ARM 宿主跑出实测结论，也尚未用真机替代 Unicorn 裁判；`arm64-jit.test.ts` 缺强制关闭 `TRANSLATE_FMA` 对照用例，`smp order` 缺 `LDAXR`/`LDAXP` 与 128 位并发读测试。
 - **参考与许可**：未抄录外部代码，核心无第三方 Rust crate 依赖。控制流与支配树照 Ramsey（ICFP 2022 “Beyond Relooper”）与 Cooper–Harvey–Kennedy，双精度软件 FMA 照 Boldo–Melquiond（2008），其余思路对照见 [arm64-jit-survey.md](arm64-jit-survey.md)。入库静态夹具链接的 musl（MIT）/compiler-rt 与 `core.wasm` 链接的 Rust `core`/`compiler_builtins` 均已登记 `NOTICE`；`fetch.mjs` 取回的 GPL/LGPL 等第三方包不入库也不随 dist 发布。
