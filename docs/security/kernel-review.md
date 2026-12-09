@@ -330,7 +330,7 @@ root 进程报 `my memory at 0x171000 changed under me: "ATTACKER-CONTROLLED-BYT
 
 **修法**：在系统调用处照 Linux 的上限拒（目标 ≥ 4096 字节 `ENAMETOOLONG`，解码器存不下的设备号拒）；存层之前就核对索引；提交失败时删掉已经存下的层。
 
-处理：系统调用处的一半已修（同上那条测试：符号链接目标照 Linux 按字节数到 4096 拒；`mknod` 的设备号照 Linux 取低 32 位——Linux 的参数是 `unsigned int`，不拒——镜像总存得下）；存层之前核对索引、提交失败删层没做，以后做。
+处理：已修（系统调用处的一半同上那条测试：符号链接目标照 Linux 按字节数到 4096 拒，`mknod` 的设备号照 Linux 取低 32 位——Linux 的参数是 `unsigned int`，不拒——镜像总存得下；卷提交一半见 `tests/unit/security-sec-volume.test.ts` 的 K15 三条：编层前即以 `checkImageTree`、`checkExtents` 核对索引与引用，提交在 `put` 层之后失败则删掉刚存的层——若清单写入本身报错则先读回确认清单未引用它才删，防丢失应答时毁卷）。
 
 ### K16 镜像、层、卷里的大小不设上限（中，复现）
 
@@ -358,6 +358,8 @@ root 进程报 `my memory at 0x171000 changed under me: "ATTACKER-CONTROLLED-BYT
 `volrace2.test.ts`：`B commit: ok`、`A commit: ok`、`B unmounted without error` → 之后挂载 `cat: /data/b.txt: No such file or directory`。
 
 **修法**：挂载时不清扫（或只清超过宽限期的层）；清单的更新做成比较交换（存放处接口加条件写）。
+
+处理：已修（`tests/unit/security-sec-volume.test.ts` 的 K17 八条，以及 `tests/unit/volume.test.ts` 的断步测试更新：`openVolume` 挂载时不再清扫未进清单的层，改为提交条件写清单前 `list()`、条件写成功后再清扫；`VolumeStore` 新增可选条件写 `putIf(name, data, expected)`，已在 `hostDirVolumeStore`（`.lock-<name>` 锁文件 + 比对 + 原子改名）、`indexedDbVolumeStore`（单读写事务内同步比对字节并升级旧 `Blob` 清单）、`serveStore`/`portStore` 与测试 `MemoryStore` 实现；仓库没有 OPFS 的卷存放实现，浏览器侧是 IndexedDB，工作站未起真实浏览器跑它，仅读代码并以严格事务假 IndexedDB 做单测；自写 4 方法存放处未实现 `putIf` 时兼容退回 `checkWriter` + `put`，留有旧窗口且不清扫未知孤层；`docs/volumes.md` 已同步更新）。
 
 ### K18 GPU Worker 的上限数的是内核会话（中，推测）
 

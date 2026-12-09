@@ -46,7 +46,7 @@ await box.unmount('/root');      // 先落盘再卸；返回时存放处已有�
 - 精简 box（`fallback: 'lite'`）挂卷以 `EOPNOTSUPP`（即 Linux 的 `ENOTSUP`，同一个号 95）拒绝：层要内核来铺；`volumeStatus` 同样拒绝。
 - Node：`import { bootH5Box, hostDirVolumeStore } from 'h5box/node'`，`box.mount('/root', { type: 'volume', store: hostDirVolumeStore(dir), key })`。
 
-存放处由嵌入方给（用户决定）：一个只有四个方法的对象，放在嵌入方自己的页面里，h5box 把它服务给内核
+存放处由嵌入方给（用户决定）：一个带四个必需方法与一个可选条件写方法（`putIf`）的对象，放在嵌入方自己的页面里，h5box 把它服务给内核
 （frame 模式下也是；`Blob` 按引用传）。h5box 附带现成的实现（IndexedDB；Node 下是宿主的一个目录），也可以自己写：
 
 ```ts
@@ -57,6 +57,8 @@ interface VolumeStore {
   get(name: string): Promise<Blob | null>;
   /** 存到这个名字下，替换原有的；要么整个存上，要么没变。 */
   put(name: string, data: Blob): Promise<void>;
+  /** 条件写（比较交换）：仅当该名字当前存的字节与 `expected` 完全一致（为 null 时须不存在）才原子替换；写上回 true，不一致回 false 且不变。 */
+  putIf?(name: string, data: Blob, expected: Blob | null): Promise<boolean>;
   /** 删掉这些名字；没有的不算错。 */
   delete(names: string[]): Promise<void>;
 }
@@ -65,8 +67,8 @@ interface VolumeStore {
 `key` 给卷起名，用来保证同一时刻只有一个 box 挂着它。选项 `compress`（默认 true，同快照导出）、`size`（卷的容量，默认同 tmpfs：4 GiB）。
 
 **存放处怎样到内核**（`shared/volume-store.ts` 的 `serveStore`、`portStore`）：浏览器里内核在 Worker，存放处留在页面：
-`box.mount` 开一个 MessageChannel，页面一端由 `serveStore` 接内核的调用（`list`、`get`、`put`、`delete` 四种请求，各带编号，
-应答是结果或存放处抛的错的 `name` 与 `message`），另一端随挂载调用交给内核，内核一侧是实现 `VolumeStore` 的端口客户端。
+`box.mount` 开一个 MessageChannel，页面一端由 `serveStore` 接内核的调用（`list`、`get`、`put`、`putIf`、`delete` 请求，各带编号，
+应答是结果或存放处抛的错的 `name` 与 `message`；存放处未实现 `putIf` 时不暴露该调用，内核退回 `put`），另一端随挂载调用交给内核，内核一侧是实现 `VolumeStore` 的端口客户端。
 `Blob` 原样结构化克隆（按引用，不转成字节）；`get` 给内核的是页面用存放处给的 `Blob` 另做的一个（`new Blob([blob])`，同样按引用；
 `src/shared/handoff.ts`，嵌入方给内核的 `Blob` 都这样），内核从不拿存放处自己的那个对象：frame 模式下内核切（`slice()`）嵌入方从 IndexedDB 取出的 `Blob` 时，Chromium 偶尔把 frame 的
 渲染进程当作发了坏消息结束掉（[architecture.md](architecture.md)“浏览器差异”缺口 18）。页面不信任来的请求：名字要是字符串，数据要是 `Blob`，否则那次调用以 `TypeError`
@@ -78,7 +80,8 @@ interface VolumeStore {
 挂载被内核拒绝时页面当即关掉。
 
 **IndexedDB 的存放实现** `indexedDbVolumeStore(name)`（`src/api/volume-store.ts`，从 `h5box` 导出）：页面所在源上名为 `name` 的
-一个数据库，一张表 `blobs`，键是名字、值是 `Blob`。`put`、`delete` 各是一个读写事务（`durability: 'strict'`，引擎不认就忽略），
+一个数据库，一张表 `blobs`，键是名字、值是 `Blob`（经 `putIf` 写的清单存成 `ArrayBuffer`，便于在同一个读写事务里同步逐字节比对；
+先前版本以 `Blob` 存下的旧清单在首次 `putIf` 比对匹配后升级为 `ArrayBuffer`）。`put`、`putIf`、`delete` 各是一个读写事务（`durability: 'strict'`，引擎不认就忽略），
 事务 abort 即以事务的错误失败（如 `QuotaExceededError`），要么全成、要么没变；`get` 给存着的 `Blob`（浏览器把大的 Blob 存成文件，
 读的一方只 slice）；`list` 是 `getAllKeys`。连接在第一次用时打开，别处删库或升级（`versionchange`）、浏览器关了连接时放开，下次用时重开。
 WebKit 的无痕（不持久的）会话里 IndexedDB 存不了 `Blob`（`UnknownError`，存字节可以；Chromium、Firefox 没有这个限制）：`put` 碰到这种失败就改存
@@ -86,7 +89,7 @@ WebKit 的无痕（不持久的）会话里 IndexedDB 存不了 `Blob`（`Unknow
 没有 OPFS 的存放实现。
 
 Node 下的存放实现是 `hostDirVolumeStore(dir)`（`src/node/volume-store.ts`，从 `h5box/node` 导出）：一个名字一个文件；`put` 先写到同目录的
-`.put-<随机>`、`fsync` 后改名盖上（整个替换），`get` 是 `fs.openAsBlob`（按片读），以 `.` 开头的名字不算存着的。
+`.put-<随机>`、`fsync` 后改名盖上（整个替换），`putIf` 写好 `.put-<随机>` 后经同目录的锁文件 `.lock-<名字>`（`O_CREAT | O_EXCL`）跨进程串行地读回比对再改名盖上，`get` 是 `fs.openAsBlob`（按片读），以 `.` 开头的名字不算存着的。
 内核一侧的入口是 `mountVolume(kernel, path, store, options)`，`KernelService` 上是 `mountVolume`（store 是对象或端口）、
 `unmountVolume`（`unmount` 遇到卷也转给它）、`volumeStatus`，`sync()` 连卷一起落盘，`shutdown()` 先让各卷落盘再停。
 
@@ -164,8 +167,9 @@ await box.unmount('/mnt/project');      // 先落盘再卸，放开 key
   只复制内存文件系统上的挂载点（根文件系统、tmpfs）；挂载点下别的挂载不复制，卷挂上后被盖住（同 Linux）。
 - **只有一个写的**（用户决定）：同一个 `key` 已经被另一个 box 挂着，`mount()` 以 `EBUSY` 失败（“volume "<key>" is in use by
   another box”），不给只读的视图。浏览器里靠 Web Lock（名为 `h5box-volume:<key>`，挂着时一直拿着：嵌入方删存放处之前可以先拿它，拿不到就是有页面挂着；同一个浏览器配置的各标签页；重载时等前一页最多 3 秒），同一个 JS
-  环境里（Node 的多个内核）另有一张登记表，立即拒绝；之外的并发（另一台设备写同一个存放处）靠提交前核对清单发现：发现后
-  这个卷不再落盘（`sync()` 以 `EBUSY` 失败，状态里的错误说明是哪一代清单），这次写进去的层删掉，记内核日志，内存里的照常可用。
+  环境里（Node 的多个内核）另有一张登记表，立即拒绝；之外的并发（另一台设备写同一个存放处）靠条件写清单（`putIf`，比较交换）发现：发现后
+  这个卷不再落盘（`sync()` 以 `EBUSY` 失败，状态里的错误说明是哪一代清单），这次写进去的层删掉，记内核日志，内存里的照常可用
+  （自写存放处没实现 `putIf` 时退回提交前核对清单再 `put`，留有核对到写入之间的窗口）。
 - **何时落盘**：有改动后安静 1 秒，或者距第一处未落盘的改动满 5 秒；`box.sync()`、卸载时立即落盘并等它完成，内核关停
   （`box.shutdown()`）也先落盘；页面转入后台或离开时立即落盘、不等（见“页面的生命周期”）。`fsync` 不等落盘（数据在内存里，同现在）。
   关页或崩溃丢的是最后一次提交之后的改动；一次提交要么全在、要么全不在。同一时刻只有一次提交，提交途中的改动算下一次的。
@@ -209,12 +213,11 @@ await box.unmount('/mnt/project');      // 先落盘再卸，放开 key
   版本 1 照常读，下次提交写成 2；之前的 h5box 见到版本 2 以 `EIO` 拒绝挂载（“the manifest is not valid: version 2”），不会读错。`layers` 从最早到最新；
   `sha256` 是那一层的摘要（头加索引），读的时候每一块都追得到它；`stored`、`size` 是存储的字节数与内容流的长度（算垃圾比例）。
   `gen` 每次提交加一，`writer` 是这次挂载的随机标识：提交前读回清单，`gen`、`writer` 不是自己上次写的就是别处有人在写。
-  例外是 `writer` 就是这次挂载自己：那是存放处报了失败、其实存上了的一次 `put`（应答丢了）。这时照常提交，`gen` 接着存放处
-  里的那个往上加；那次“失败”的层不在新清单里，下次挂载时清掉（这一批改动已并回未落盘的，新的一层全都带着）。
-- 提交的顺序（合并与否都一样）：先 `put` 新层，`get` 回来按它的摘要打开（核对存上的就是这一层，之后读这次写出的文件经存放处里的
-  这一份，不留编码出的 Blob），再 `get` 清单核对 `gen`、`writer`，再 `put` 清单，最后 `delete` 被合并掉的层（失败只记日志）。
-  中途断了，留下的是清单里没有的层：下次挂载时 `list()` 减去清单里的，删掉（只删 `layer-` 开头的名字；没有清单时所有
-  `layer-` 都算）。
+  例外是 `writer` 就是这次挂载自己：那是存放处报了失败、其实存上了的一次 `put`/`putIf`（应答丢了）。这时照常提交，`gen` 接着存放处
+  里的那个往上加；那次“失败”的层不在新清单里，此次提交成功后随之清掉（这一批改动已并回未落盘的，新的一层全都带着）。
+- 提交的顺序（合并与否都一样）：先在编层与 `put` 之前核对索引树与下层引用，再 `put` 新层，`get` 回来按它的摘要打开（核对存上的就是这一层，之后读这次写出的文件经存放处里的
+  这一份，不留编码出的 Blob），再 `get` 清单核对 `gen`、`writer`，支持 `putIf` 时先 `list()` 记下眼下不在新清单里的 `layer-*`，再以 `putIf` 条件写清单（没有 `putIf` 时退回 `put`），最后 `delete` 被合并掉的层以及（条件写成功后的）那些未进清单的层（失败只记日志）。
+  `put` 新层之后提交失败会清掉刚存下的层（若清单写入本身报错，则先读回确认清单未引用它再删）。挂载时不清扫，避免删掉别处正在提交的层；断电中途留下的层由下一次条件写提交成功后清掉。
 
 ## 写：一次落盘
 
@@ -249,14 +252,13 @@ await box.unmount('/mnt/project');      // 先落盘再卸，放开 key
   合计超过 16 MiB，或者分级合并要连最底下那层也并进来（这次加上面各层够它的一半），或者层数到 24（分级合并下到不了），就把活着的
   整棵树重写成一层（差异相对“空”：无 whiteout、无引用）。
 - 两种都在同一次提交里做、步骤相同（先 `put` 新层……最后删被并的层），断在任何一步，重新挂载看到的恰是最后一次成功提交的样子，
-  没人要的层被清掉。提交成功后，内容（或改动前的样子）在被并的层上的文件改从新层读（`moveSource`；还没读进来的也是），
+  留下的层由下一次成功提交清掉。提交成功后，内容（或改动前的样子）在被并的层上的文件改从新层读（`moveSource`；还没读进来的也是），
   所以删掉被并的层不影响它们（正读到一半的那一次若因此失败，改从新层再读）；打开着的文件内容已在内存里。
 
 ## 读：挂载
 
 拿锁 → 读清单 → 逐层 `get`、核对大小、按清单里的摘要打开、核对它引用的层与引用的范围（全部核对完才动手）→ 按顺序铺到
-卷的内存文件系统上（文件只带加载器；与根文件系统铺镜像、`local` 子目录接回是同一个 `layEntries()`）→ 清掉没人要的层 →
-挂上，开始接改动通知。启动的代价随文件个数（索引）而不是字节数。
+卷的内存文件系统上（文件只带加载器；与根文件系统铺镜像、`local` 子目录接回是同一个 `layEntries()`）→ 挂上，开始接改动通知（挂载时不清扫未进清单的层，留到下一次条件写提交后清）。启动的代价随文件个数（索引）而不是字节数。
 
 ## 与现有机制的关系
 

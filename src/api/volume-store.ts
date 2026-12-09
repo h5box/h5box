@@ -8,6 +8,11 @@ import type { VolumeStore } from '../shared/volume-store.ts';
 
 const TABLE = 'blobs';
 
+const asBytesView = (v: ArrayBuffer | ArrayBufferView): Uint8Array =>
+  ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : new Uint8Array(v);
+
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.byteLength === b.byteLength && a.every((v, i) => v === b[i]);
+
 /** A store in the IndexedDB database `name` of this page's origin (made when first used). */
 export function indexedDbVolumeStore(name: string): VolumeStore {
   let db: Promise<IDBDatabase> | null = null;
@@ -56,6 +61,53 @@ export function indexedDbVolumeStore(name: string): VolumeStore {
       }
       await put(key, await data.arrayBuffer());
       asBytes = true;
+    },
+    putIf: async (key, data, expected) => {
+      // Read both inputs before opening the IDB transaction: awaiting Blob.arrayBuffer() inside a transaction
+      // lets the browser auto-commit it (TransactionInactiveError). Manifests stored via putIf are kept as
+      // ArrayBuffer so subsequent comparisons happen synchronously inside one readwrite transaction.
+      const next = await data.arrayBuffer();
+      const want = expected === null ? null : new Uint8Array(await expected.arrayBuffer());
+      const attempt = async (legacyBlobSize: number | null): Promise<boolean | Blob> => {
+        const tx = (await open()).transaction(TABLE, 'readwrite', { durability: 'strict' });
+        const s = tx.objectStore(TABLE);
+        let outcome: boolean | Blob = false;
+        const req = s.get(key);
+        req.onsuccess = () => {
+          const cur = req.result as Blob | ArrayBuffer | ArrayBufferView | undefined;
+          if (cur === undefined) {
+            if (want === null) {
+              s.put(next, key);
+              outcome = true;
+            }
+            return;
+          }
+          if (want === null) return;
+          if (cur instanceof Blob) {
+            if (cur.size !== want.byteLength) return;
+            if (legacyBlobSize !== null && cur.size === legacyBlobSize) {
+              s.put(next, key);
+              outcome = true;
+              return;
+            }
+            outcome = cur;
+            return;
+          }
+          if (sameBytes(asBytesView(cur), want)) {
+            s.put(next, key);
+            outcome = true;
+          }
+        };
+        return new Promise<boolean | Blob>((resolve, reject) => {
+          tx.oncomplete = () => resolve(outcome);
+          tx.onabort = () => reject(tx.error ?? new DOMException('the transaction was aborted', 'AbortError'));
+        });
+      };
+      const first = await attempt(null);
+      if (typeof first === 'boolean') return first;
+      // Legacy Blob entry (written before putIf): compare bytes outside the transaction, then upgrade atomically.
+      if (!sameBytes(new Uint8Array(await first.arrayBuffer()), want!)) return false;
+      return (await attempt(first.size)) === true;
     },
     delete: (keys) => run<void>('readwrite', (s) => keys.forEach((key) => s.delete(key))),
   };

@@ -293,44 +293,16 @@ async function inflate(bytes: Uint8Array, maxBytes: number, tooLarge: () => Erro
 
 const isUint = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 
-/** Checks everything mounting and reading rely on, so that a bad index fails before anything is touched. */
-function checkIndex(raw: unknown, dataLength: number, version: number): ImageIndex {
-  const index = raw as ImageIndex;
-  if (!index || typeof index !== 'object') throw corrupt('index is not an object');
-  const pinned = version === IMAGE_VERSION;
-  const layer = pinned ? index.lower !== undefined : version === OLD_LAYER_VERSION;
-  if (layer !== (index.lower !== undefined)) throw corrupt(layer ? 'a layer without lower images' : 'lower images in a plain image');
-  const lower = index.lower ?? [];
-  if (!Array.isArray(lower) || lower.some((id) => typeof id !== 'string' || !/^[0-9a-f]{16,64}$/.test(id))) {
-    throw corrupt('bad lower images');
-  }
-  const digests = index.lowerSha256;
-  if (
-    pinned && layer
-      ? !Array.isArray(digests) || digests.length !== lower.length || digests.some((d) => typeof d !== 'string' || !SHA256_HEX.test(d))
-      : digests !== undefined
-  ) {
-    throw corrupt('bad digests of the lower images');
-  }
-  if (typeof index.id !== 'string' || !/^[0-9a-f]{16,64}$/.test(index.id)) throw corrupt('bad id');
-  const { chunkSize, size, chunks } = index;
-  if (!isUint(chunkSize) || chunkSize === 0 || chunkSize > MAX_CHUNK_SIZE || !isUint(size) || !Array.isArray(chunks)) throw corrupt('bad chunk table');
-  if (chunks.length !== Math.ceil(size / chunkSize) || chunks.length > MAX_INDEX_ENTRIES) throw corrupt('chunk count does not match the content size');
-  let stored = 0;
-  chunks.forEach((c, i) => {
-    const raw = Math.min(chunkSize, size - i * chunkSize);
-    const sum = Array.isArray(c) && (pinned ? typeof c[1] === 'string' && SHA256_HEX.test(c[1]) : isUint(c[1]));
-    if (!sum || !isUint(c[0]) || c[0] === 0 || c[0] > raw) throw corrupt(`bad chunk ${i}`);
-    stored += c[0];
-  });
-  if (stored !== dataLength) throw corrupt('chunks do not fill the data region');
-  if (index.warm !== undefined && (!isUint(index.warm) || index.warm > size)) throw corrupt('bad warm length');
-
+/**
+ * Checks an image's entry tree against the same rules `checkIndex` enforces on decode (`lowerCount`: null for
+ * a plain image or `local` tree where layer-only fields are disallowed; else the count of `lower` images).
+ */
+export function checkImageTree(root: ImageEntry, size: number, lowerCount: number | null, count = { entries: 0 }): void {
+  const plain = lowerCount === null;
+  const lowerLen = lowerCount ?? 0;
   const links = new Set<number>();
-  let entries = 0;
-  /** `plain`: the layer-only kinds of entry are not allowed (`local` trees). */
-  const check = (e: ImageEntry, depth: number, plain = !layer): void => {
-    if (++entries > MAX_INDEX_ENTRIES) throw corrupt('too many entries');
+  const check = (e: ImageEntry, depth: number): void => {
+    if (++count.entries > MAX_INDEX_ENTRIES) throw corrupt('too many entries');
     const isRoot = depth === 0;
     if (!e || typeof e !== 'object' || typeof e.n !== 'string') throw corrupt('bad entry');
     if (isRoot ? e.n !== '' : e.n === '' || e.n === '.' || e.n === '..' || /[/\0]/.test(e.n)) {
@@ -365,7 +337,7 @@ function checkIndex(raw: unknown, dataLength: number, version: number): ImageInd
         if (!Array.isArray(e.c)) throw corrupt(`bad children of ${e.n}`);
         const names = new Set<string>();
         for (const child of e.c) {
-          check(child, depth + 1, plain);
+          check(child, depth + 1);
           if (names.has(child.n)) throw corrupt(`duplicate name ${child.n}`);
           names.add(child.n);
         }
@@ -373,7 +345,7 @@ function checkIndex(raw: unknown, dataLength: number, version: number): ImageInd
       }
       case S_IFREG:
         if (e.x !== undefined) {
-          if (Array.isArray(e.x) && (entries += e.x.length) > MAX_INDEX_ENTRIES) throw corrupt('too many entries');
+          if (Array.isArray(e.x) && (count.entries += e.x.length) > MAX_INDEX_ENTRIES) throw corrupt('too many entries');
           // Parts below are checked against those images when the layer is mounted, as `b` is.
           const ok =
             !plain &&
@@ -388,13 +360,13 @@ function checkIndex(raw: unknown, dataLength: number, version: number): ImageInd
                 isUint(p[0]) &&
                 p[0] > 0 &&
                 isUint(p[1]) &&
-                (p.length === 2 ? p[1] + p[0] <= size : p.length === 3 && isUint(p[2]) && p[2] < lower.length),
+                (p.length === 2 ? p[1] + p[0] <= size : p.length === 3 && isUint(p[2]) && p[2] < lowerLen),
             ) &&
             e.x.reduce((sum, p) => sum + p[0], 0) === e.s;
           if (!ok) throw corrupt(`bad extent of ${e.n}`);
         } else if (e.b !== undefined) {
           // The extent is checked against the lower image when the layer is mounted.
-          if (plain || !isUint(e.b) || e.b >= lower.length || !isUint(e.s) || !isUint(e.o)) throw corrupt(`bad extent of ${e.n}`);
+          if (plain || !isUint(e.b) || e.b >= lowerLen || !isUint(e.s) || !isUint(e.o)) throw corrupt(`bad extent of ${e.n}`);
         } else if (!isUint(e.s) || !isUint(e.o) || e.o + e.s > size) throw corrupt(`bad extent of ${e.n}`);
         break;
       case S_IFLNK:
@@ -410,7 +382,44 @@ function checkIndex(raw: unknown, dataLength: number, version: number): ImageInd
         throw corrupt(`unsupported file type of ${e.n}`);
     }
   };
-  check(index.root, 0);
+  check(root, 0);
+}
+
+/** Checks everything mounting and reading rely on, so that a bad index fails before anything is touched. */
+function checkIndex(raw: unknown, dataLength: number, version: number): ImageIndex {
+  const index = raw as ImageIndex;
+  if (!index || typeof index !== 'object') throw corrupt('index is not an object');
+  const pinned = version === IMAGE_VERSION;
+  const layer = pinned ? index.lower !== undefined : version === OLD_LAYER_VERSION;
+  if (layer !== (index.lower !== undefined)) throw corrupt(layer ? 'a layer without lower images' : 'lower images in a plain image');
+  const lower = index.lower ?? [];
+  if (!Array.isArray(lower) || lower.some((id) => typeof id !== 'string' || !/^[0-9a-f]{16,64}$/.test(id))) {
+    throw corrupt('bad lower images');
+  }
+  const digests = index.lowerSha256;
+  if (
+    pinned && layer
+      ? !Array.isArray(digests) || digests.length !== lower.length || digests.some((d) => typeof d !== 'string' || !SHA256_HEX.test(d))
+      : digests !== undefined
+  ) {
+    throw corrupt('bad digests of the lower images');
+  }
+  if (typeof index.id !== 'string' || !/^[0-9a-f]{16,64}$/.test(index.id)) throw corrupt('bad id');
+  const { chunkSize, size, chunks } = index;
+  if (!isUint(chunkSize) || chunkSize === 0 || chunkSize > MAX_CHUNK_SIZE || !isUint(size) || !Array.isArray(chunks)) throw corrupt('bad chunk table');
+  if (chunks.length !== Math.ceil(size / chunkSize) || chunks.length > MAX_INDEX_ENTRIES) throw corrupt('chunk count does not match the content size');
+  let stored = 0;
+  chunks.forEach((c, i) => {
+    const raw = Math.min(chunkSize, size - i * chunkSize);
+    const sum = Array.isArray(c) && (pinned ? typeof c[1] === 'string' && SHA256_HEX.test(c[1]) : isUint(c[1]));
+    if (!sum || !isUint(c[0]) || c[0] === 0 || c[0] > raw) throw corrupt(`bad chunk ${i}`);
+    stored += c[0];
+  });
+  if (stored !== dataLength) throw corrupt('chunks do not fill the data region');
+  if (index.warm !== undefined && (!isUint(index.warm) || index.warm > size)) throw corrupt('bad warm length');
+
+  const count = { entries: 0 };
+  checkImageTree(index.root, size, layer ? lower.length : null, count);
   if (index.local !== undefined) {
     const local = index.local;
     if (!layer || !local || typeof local !== 'object' || Array.isArray(local)) throw corrupt('bad local directories');
@@ -419,8 +428,7 @@ function checkIndex(raw: unknown, dataLength: number, version: number): ImageInd
         throw corrupt(`bad local directory ${JSON.stringify(path)}`);
       }
       // Each tree has its own hard-link keys.
-      links.clear();
-      check(e, 0, true);
+      checkImageTree(e, size, null, count);
     }
   }
   return index;

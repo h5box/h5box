@@ -13,14 +13,20 @@ export interface VolumeStore {
   get(name: string): Promise<Blob | null>;
   /** Stores `data` under this name, replacing what was there: all of it, or nothing changes. */
   put(name: string, data: Blob): Promise<void>;
+  /**
+   * Conditional write (compare-and-swap): stores `data` under `name` only if what is currently stored under
+   * `name` equals `expected` byte-for-byte (or does not exist when `expected` is null), atomically. Resolves
+   * true if stored, false if the current value differed (nothing changes).
+   */
+  putIf?(name: string, data: Blob, expected: Blob | null): Promise<boolean>;
   /** Removes these names; one that is not there is no error. */
   delete(names: string[]): Promise<void>;
 }
 
-/** Whether `store` has the four calls of a VolumeStore. */
+/** Whether `store` has the calls of a VolumeStore (`putIf`, if given, must be a function). */
 export function isVolumeStore(store: unknown): store is VolumeStore {
   const s = store as Record<string, unknown> | null;
-  return ['list', 'get', 'put', 'delete'].every((m) => typeof s?.[m] === 'function');
+  return ['list', 'get', 'put', 'delete'].every((m) => typeof s?.[m] === 'function') && (s!.putIf === undefined || typeof s!.putIf === 'function');
 }
 
 /** A directory mount's `localVolume`: the volume its `local` subdirectories are kept in (docs/volumes.md). */
@@ -82,6 +88,13 @@ export function serveStore(store: VolumeStore, port: MessagePort, end: () => voi
       if (!(data instanceof Blob)) throw new TypeError('not a Blob');
       return store.put(name(n), data);
     },
+    ...(typeof store.putIf === 'function' && {
+      putIf: ([n, data, expected]) => {
+        if (!(data instanceof Blob)) throw new TypeError('not a Blob');
+        if (expected !== null && !(expected instanceof Blob)) throw new TypeError('not a Blob or null');
+        return store.putIf!(name(n), data, expected);
+      },
+    }),
     delete: ([names]) => {
       if (!Array.isArray(names)) throw new TypeError('not a list of names');
       return store.delete(names.map(name));
@@ -134,6 +147,7 @@ export function portStore(port: MessagePort): VolumeStore & { close(): void } {
     list: () => call('list'),
     get: (n) => call('get', n),
     put: (n, data) => call('put', n, data),
+    putIf: (n, data, expected) => call('putIf', n, data, expected),
     delete: (names) => call('delete', names),
     close() {
       port.postMessage({ id: 0, op: 'end', args: [] } satisfies StoreRequest);

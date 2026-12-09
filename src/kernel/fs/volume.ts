@@ -42,7 +42,7 @@ import { E, KError } from '../../shared/errno.ts';
 import type { VolumeStore } from '../../shared/volume-store.ts';
 import type { Kernel } from '../kernel.ts';
 import { mountBusy } from '../sys/mount.ts';
-import { BlobSource, encodeImage, openImage, type ContentPiece, type ImageEntry, type ImageReader, type OpenedImage } from './image.ts';
+import { BlobSource, checkImageTree, encodeImage, openImage, type ContentPiece, type ImageEntry, type ImageReader, type OpenedImage } from './image.ts';
 import { byName, checkExtents, contentPiece, entryExtents, imageExtents, imageLoader, layEntries, nodeEntry, plainEntry, type Extent } from './imagefs.ts';
 import type { Inode, StatFs } from './inode.ts';
 import { MEMFS_CAPACITY, MemDir, MemFile, MemFs, MemNode, MemSymlink, type FileContent, type FsHost } from './memfs.ts';
@@ -185,6 +185,8 @@ interface Change {
 
 const isUint = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 const isSocket = (inode: Inode): boolean => (inode.mode & S_IFMT) === S_IFSOCK;
+/** Remote serveStore() (older page, or embedder store without putIf) rejects putIf with this TypeError. */
+const isNoPutIf = (err: unknown): boolean => (err as { name?: unknown; message?: unknown } | null)?.name === 'TypeError' && (err as { message?: unknown })?.message === 'no store call putIf';
 /** An error's message without its errno's name; with the error's own name where it has one (a store's QuotaExceededError). */
 const detail = (err: unknown): string => {
   const named = err instanceof Error && !(err instanceof KError) && err.name !== 'Error' ? `${err.name}: ` : '';
@@ -269,16 +271,22 @@ function checkManifest(raw: unknown, key: string): Manifest {
   return m;
 }
 
-/** The manifest in a Blob: EIO if it is not one. */
-async function parseManifest(blob: Blob, key: string): Promise<Manifest> {
-  if (blob.size > MAX_MANIFEST_BYTES) throw new KError(E.IO, `volume "${key}": the manifest is too large`);
+/** The manifest in raw UTF-8 bytes: EIO if it is not one. */
+function parseManifestBytes(bytes: Uint8Array, key: string): Manifest {
+  if (bytes.byteLength > MAX_MANIFEST_BYTES) throw new KError(E.IO, `volume "${key}": the manifest is too large`);
   let raw: unknown;
   try {
-    raw = JSON.parse(await blob.text());
+    raw = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     throw new KError(E.IO, `volume "${key}": the manifest is not JSON`);
   }
   return checkManifest(raw, key);
+}
+
+/** The manifest in a Blob: EIO if it is not one. */
+async function parseManifest(blob: Blob, key: string): Promise<Manifest> {
+  if (blob.size > MAX_MANIFEST_BYTES) throw new KError(E.IO, `volume "${key}": the manifest is too large`);
+  return parseManifestBytes(new Uint8Array(await blob.arrayBuffer()), key);
 }
 
 /**
@@ -362,10 +370,8 @@ export async function openVolume(k: Kernel, store: VolumeStore, options: VolumeO
     vol = new Volume(k, store, key, compress, timers, unlock);
     if (size !== undefined) vol.fs.capacityBytes = size;
     await vol.load(point);
-    // In the store, not in the manifest: what a commit cut short left.
-    const listed = new Set(vol.layerNames());
-    const orphans = (await store.list().catch(() => [])).filter((n) => n.startsWith(LAYER) && !listed.has(n));
-    if (orphans.length) await store.delete(orphans).catch((err) => vol!.warn(`could not remove ${orphans.length} layers no manifest names: ${detail(err)}`));
+    // Do not sweep unlisted layers at mount (K17): another writer may have a commit in flight whose layer is
+    // not in the manifest yet. Orphans are collected on commit after a conditional manifest swap succeeds.
     return vol;
   } catch (err) {
     if (vol) vol.discard();
@@ -411,6 +417,8 @@ export class Volume {
   private queue: Promise<unknown> = Promise.resolve();
   private error: string | null = null;
   private stopped = false;
+  /** Set once a remote portStore reports its underlying store does not implement putIf. */
+  private noPutIf = false;
   private committedAt: number | null = null;
   private closing: Promise<void> | null = null;
 
@@ -630,6 +638,8 @@ export class Volume {
     const mark = {};
     const written: Written[] = [];
     const frozen: MemFile[] = [];
+    let storedLayer: string | null = null;
+    let manifestTried = false;
     try {
       const keep = this.keep(layers, batch);
       const change = keep === 0 ? this.planAll() : this.planChanges(batch);
@@ -645,29 +655,74 @@ export class Volume {
       const moving = this.moving(merged);
       // The newest layers and this change, as one layer over those kept.
       if (keep > 0) for (const l of layers.slice(keep).reverse()) draft = compose(await this.draftOf(l), draft);
-      const { root, pieces, at, copied } = place(draft, lower, [...moving.keys()].flatMap((from) => imageExtents(from)!));
+      const { root, pieces, at, copied, size } = place(draft, lower, [...moving.keys()].flatMap((from) => imageExtents(from)!));
+      // Check the index and lower extents before encoding or storing the layer (K15).
+      checkImageTree(root, size, lower.length);
+      checkExtents(root, lower);
       const out = await encodeImage(root, pieces, {
         lower: kept.map((l) => ({ id: l.id, sha256: l.sha256 })),
         compress: this.compress,
         pack: this.kernel.platform.packChunk,
       });
+      if (out.size !== size) checkImageTree(root, out.size, lower.length);
       const name = LAYER + out.id;
       await this.store.put(name, out.blob);
+      storedLayer = name;
       // Read back by its digest: what is stored is this layer, and the loaders of the files written read it there.
       const blob = await this.store.get(name);
-      if (!(blob instanceof Blob)) throw new KError(E.IO, `${name} is not in the store after it was put`);
-      const opened = await openImage(new BlobSource(blob), { sha256: out.sha256 });
-      const gen = await this.checkWriter(name);
+      let opened: OpenedImage;
+      try {
+        if (!(blob instanceof Blob)) throw new KError(E.IO, `${name} is not in the store after it was put`);
+        opened = await openImage(new BlobSource(blob), { sha256: out.sha256 });
+      } catch (err) {
+        // Another writer may have won CAS and swept this uncommitted layer between put() and read-back.
+        await this.checkWriter(name).catch((e) => {
+          if (this.stopped) throw e;
+        });
+        throw err;
+      }
+      const { found, expectedBlob } = await this.checkWriter(name);
+      const gen = found?.gen ?? 0;
       const record: LayerRecord = { name, id: out.id, sha256: out.sha256, stored: blob.size, size: out.size };
       const next: Manifest = { version: VERSION, gen: gen + 1, writer: this.writer, layers: [...kept, record] };
-      await this.store.put(MANIFEST, new Blob([JSON.stringify(next)], { type: 'application/json' }));
+      const nextBlob = new Blob([JSON.stringify(next)], { type: 'application/json' });
+      // List layers BEFORE the conditional manifest swap (K17): any layer listed here that is not in `next` can
+      // only belong to a prior crash or a competing commit over the old manifest (whose CAS fails once ours wins).
+      const canCas = typeof this.store.putIf === 'function' && !this.noPutIf;
+      const before = canCas ? await this.store.list().catch(() => null) : null;
+      manifestTried = true;
+      let casUsed = false;
+      if (canCas) {
+        let swapped: boolean | undefined;
+        try {
+          swapped = await this.store.putIf!(MANIFEST, nextBlob, expectedBlob);
+          casUsed = true;
+        } catch (err) {
+          if (isNoPutIf(err)) this.noPutIf = true;
+          else throw err;
+        }
+        if (casUsed) {
+          if (typeof swapped !== 'boolean') throw new KError(E.IO, `volume "${this.key}": store.putIf did not return a boolean`);
+          if (!swapped) await this.stopOnConflict(name);
+        }
+      }
+      if (!casUsed) await this.store.put(MANIFEST, nextBlob);
+      storedLayer = null;
       this.manifest = next;
       this.adopt(change, { reader: opened.reader, lower, mark, written, at, copied, merged, moving });
-      if (merged.size > 0) {
-        const old = layers.slice(keep).map((l) => l.name);
-        await this.store.delete(old).catch((err) => this.warn(`could not remove the ${old.length} layers merged: ${detail(err)}`));
+      const keepNames = new Set(next.layers.map((l) => l.name));
+      const old = new Set<string>();
+      for (const l of [...layers, ...(found?.layers ?? [])]) if (!keepNames.has(l.name)) old.add(l.name);
+      if (casUsed && before) {
+        for (const n of before) if (n.startsWith(LAYER) && !keepNames.has(n)) old.add(n);
+      }
+      if (old.size > 0) {
+        const remove = [...old];
+        await this.store.delete(remove).catch((err) => this.warn(`could not remove the ${remove.length} layers no longer named: ${detail(err)}`));
       }
     } catch (err) {
+      // Remove a layer already stored if this commit failed before the manifest took it (K15).
+      if (storedLayer !== null && !this.stopped) await this.cleanupLayer(storedLayer, manifestTried);
       // Not committed: it all goes in the next one, the changes of files as noted before.
       for (const w of written) w.file.untrack(mark, w.was);
       this.firstDirty = this.dirty.size > 0 ? Math.min(first, this.firstDirty) : first;
@@ -690,19 +745,55 @@ export class Volume {
 
   /**
    * The store's manifest must still be the one this mount read or wrote last, or one this mount put that the
-   * store reported as failed and kept all the same (its layer goes at the next mount; this commit holds all
-   * it held): otherwise another box writes the store, and this one stops. Resolves with its generation.
+   * store reported as failed and kept all the same (its layer goes at the next commit; this commit holds all
+   * it held): otherwise another box writes the store, and this one stops. Resolves with the manifest found and
+   * an immutable in-memory Blob of its exact bytes for putIf().
    */
-  private async checkWriter(layer: string): Promise<number> {
+  private async checkWriter(layer: string): Promise<{ found: Manifest | null; expectedBlob: Blob | null }> {
     const blob = await this.store.get(MANIFEST);
     const expected = this.manifest;
-    const found = blob === null ? null : await parseManifest(blob, this.key).catch(() => 'not valid' as const);
-    if (found === null) {
-      if (expected === null) return 0;
-    } else if (found !== 'not valid' && (found.writer === this.writer || (found.gen === expected?.gen && found.writer === expected.writer))) {
-      return found.gen;
+    let raw: ArrayBuffer | null = null;
+    let found: Manifest | null | 'not valid' = null;
+    if (blob !== null) {
+      if (!(blob instanceof Blob)) found = 'not valid';
+      else {
+        raw = await blob.arrayBuffer();
+        try {
+          found = parseManifestBytes(new Uint8Array(raw), this.key);
+        } catch {
+          found = 'not valid';
+        }
+      }
     }
-    const what = (m: Manifest | null | 'not valid') => (m === null ? 'none' : m === 'not valid' ? 'not valid' : `generation ${m.gen}`);
+    if (found === null) {
+      if (expected === null) return { found: null, expectedBlob: null };
+    } else if (found !== 'not valid' && (found.writer === this.writer || (found.gen === expected?.gen && found.writer === expected.writer))) {
+      return { found, expectedBlob: new Blob([raw!], { type: 'application/json' }) };
+    }
+    return this.stopOnConflict(layer, found);
+  }
+
+  /** Another writer owns the store now: stop writing, delete this commit's layer, and throw EBUSY. */
+  private async stopOnConflict(layer: string, found?: Manifest | null | 'not valid' | 'unknown'): Promise<never> {
+    if (found === undefined) {
+      const blob = await this.store.get(MANIFEST).catch(() => undefined);
+      if (blob === undefined) found = 'unknown';
+      else if (blob === null) found = null;
+      else if (!(blob instanceof Blob)) found = 'not valid';
+      else {
+        const raw = await blob.arrayBuffer().catch(() => null);
+        if (raw === null) found = 'unknown';
+        else {
+          try {
+            found = parseManifestBytes(new Uint8Array(raw), this.key);
+          } catch {
+            found = 'not valid';
+          }
+        }
+      }
+    }
+    const expected = this.manifest;
+    const what = (m: Manifest | null | 'not valid' | 'unknown') => (m === null ? 'none' : typeof m === 'string' ? m : `generation ${m.gen}`);
     this.stopped = true;
     this.error = `another box writes the store (its manifest is ${what(found)}, this box last saw ${what(expected)}): this one no longer writes it`;
     this.warn(this.error);
@@ -710,6 +801,22 @@ export class Volume {
     this.timer = null;
     await this.store.delete([layer]).catch(() => {});
     throw new KError(E.BUSY, this.error);
+  }
+
+  /**
+   * Deletes `layer` left behind by a failed commit. If the manifest write itself was attempted (`checkManifest`),
+   * reads back the manifest first and keeps `layer` when the store may have saved a manifest naming it (lost reply).
+   */
+  private async cleanupLayer(layer: string, checkManifest: boolean): Promise<void> {
+    if (checkManifest) {
+      const blob = await this.store.get(MANIFEST).catch(() => undefined);
+      if (blob === undefined) return;
+      if (blob !== null) {
+        const found = await parseManifest(blob, this.key).catch(() => 'not valid' as const);
+        if (found === 'not valid' || found.layers.some((l) => l.name === layer)) return;
+      }
+    }
+    await this.store.delete([layer]).catch(() => {});
   }
 
   /**
@@ -1113,7 +1220,7 @@ function links(root: Draft, full: Map<number, Draft>): Draft {
  * written and copies (one each) of those in no layer of `lower` (merged), `keep` among them. `at`: where each
  * file's parts went, adjacent ones joined; `copied`: where those copied went, by extentKey().
  */
-function place(root: Draft, lower: ImageReader[], keep: readonly Extent[]): { root: ImageEntry; pieces: ContentPiece[]; at: Map<Draft, Placed[]>; copied: Map<string, number> } {
+function place(root: Draft, lower: ImageReader[], keep: readonly Extent[]): { root: ImageEntry; pieces: ContentPiece[]; at: Map<Draft, Placed[]>; copied: Map<string, number>; size: number } {
   const index = new Map(lower.map((r, i) => [r, i]));
   const pieces: ContentPiece[] = [];
   const at = new Map<Draft, Placed[]>();
@@ -1156,7 +1263,7 @@ function place(root: Draft, lower: ImageReader[], keep: readonly Extent[]): { ro
   };
   const tree = convert(root);
   for (const part of keep) put(part);
-  return { root: tree, pieces, at, copied };
+  return { root: tree, pieces, at, copied, size };
 }
 
 /** Copies what `from` holds into `to` (a volume's root), its attributes too: an image's files keep their loaders. */

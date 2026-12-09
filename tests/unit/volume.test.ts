@@ -58,6 +58,24 @@ class MemoryStore implements VolumeStore {
   async put(name: string, data: Blob): Promise<void> {
     this.blobs.set(name, new Blob([await data.arrayBuffer()]));
   }
+  async putIf(name: string, data: Blob, expected: Blob | null): Promise<boolean> {
+    const next = new Blob([await data.arrayBuffer()]);
+    const want = expected === null ? null : new Uint8Array(await expected.arrayBuffer());
+    for (;;) {
+      const cur = this.blobs.get(name);
+      if (want === null) {
+        if (cur !== undefined) return false;
+        this.blobs.set(name, next);
+        return true;
+      }
+      if (cur === undefined || cur.size !== want.byteLength) return false;
+      const curBytes = new Uint8Array(await cur.arrayBuffer());
+      if (this.blobs.get(name) !== cur) continue;
+      if (!curBytes.every((b, i) => b === want[i])) return false;
+      this.blobs.set(name, next);
+      return true;
+    }
+  }
   async delete(names: string[]): Promise<void> {
     for (const n of names) this.blobs.delete(n);
   }
@@ -98,6 +116,10 @@ class FaultyStore implements VolumeStore {
   async put(name: string, data: Blob) {
     this.step(`put ${name.replace(/-.*/, '')}`);
     return this.inner.put(name, data);
+  }
+  async putIf(name: string, data: Blob, expected: Blob | null) {
+    this.step(`putIf ${name.replace(/-.*/, '')}`);
+    return this.inner.putIf!(name, data, expected);
   }
   async delete(names: string[]) {
     this.step('delete');
@@ -372,7 +394,7 @@ describe('volumes', () => {
     }
   });
 
-  it('cut short at any step of a commit or a merge: the store has the last commit made, and what it left goes at the next mount', async () => {
+  it('cut short at any step of a commit or a merge: the store has the last commit made, and what it left goes at the next commit', async () => {
     for (const kind of ['commit', 'merge', 'whole'] as const) {
       // A volume with something in it: for the merge, a small layer on top, which the next commit merges into its
       // own; for the whole tree, most of what is stored garbage.
@@ -400,9 +422,10 @@ describe('volumes', () => {
         readyTree = await listing(v.fs.root);
       }
       const merged: string[] = { commit: [], merge: layers.slice(1), whole: layers }[kind];
-      const steps = ['put layer', 'get layer', 'get manifest', 'put manifest', ...(merged.length ? ['delete'] : [])];
+      const steps = ['put layer', 'get layer', 'get manifest', 'list', 'putIf manifest', ...(merged.length ? ['delete'] : [])];
       for (const cut of [false, true]) {
         for (let at = 1; at <= steps.length; at++) {
+          seed = 78;
           const label = `${kind}, ${cut ? 'power gone' : 'failure'} at ${steps[at - 1]}`;
           const inner = ready.clone();
           const faulty = new FaultyStore(inner, at, cut);
@@ -417,9 +440,18 @@ describe('volumes', () => {
             () => true,
             () => false,
           );
-          assert.deepEqual(faulty.calls, steps.slice(0, at), label);
-          // Removing the layers merged comes after the commit: its failure is only logged.
-          assert.equal(committed, at === 5, label);
+          // Step 4 (`list`) is best-effort orphan discovery: a single failure there still commits via putIf; a power cut
+          // (`cut`) fails putIf at step 5 too. Step 6 (`delete`) comes after the commit: its failure is only logged.
+          const shouldCommit = at === 6 || (!cut && at === 4);
+          assert.equal(committed, shouldCommit, label);
+          const expectedCalls = committed
+            ? steps
+            : [
+                ...steps.slice(0, cut && at === 4 ? 5 : at),
+                ...(at >= 4 ? ['get manifest'] : []),
+                ...(at > 1 && !(cut && at >= 4) ? ['delete'] : []),
+              ];
+          assert.deepEqual(faulty.calls, expectedCalls, label);
           if (!committed) {
             assert.equal(v.status().pending, true, label);
             assert.match(v.status().error ?? '', /commit failed: store call/, label);
@@ -427,11 +459,23 @@ describe('volumes', () => {
             // The layers below those merged are as they were.
             assert.deepEqual((await inner.manifest()).layers.slice(0, -1).map((l) => l.name), layers.filter((n) => !merged.includes(n)), label);
           }
-          // What a cut-short commit left: the new layer once put; after a merge, the layers merged.
-          const stored = (await inner.list()).filter((n) => n !== 'manifest');
-          assert.equal(stored.length - (await inner.manifest()).layers.length, committed ? merged.length : at > 1 ? 1 : 0, label);
+          // What a cut-short commit left: on power cut (`cut`), the new layer once put; on a single failure, commit cleaned it up (K15); after a failed delete, the layers merged.
+          const left = committed ? (at === 6 ? merged.length : 0) : cut && at > 1 ? 1 : 0;
+          const extras = async () => (await inner.list()).filter((n) => n !== 'manifest').length - (await inner.manifest()).layers.length;
+          assert.equal(await extras(), left, label);
           await check(inner, committed ? changed : readyTree, label);
-          await tidy(inner, `${label}: the next mount removed what was left`);
+          // Mount does not sweep unlisted layers (K17); what was left stays until the next commit.
+          assert.equal(await extras(), left, `${label}: mount leaves unlisted layers alone`);
+          if (left > 0) {
+            const k2 = kernel();
+            const v2 = await mount(k2, inner);
+            k2.writeFile('/vol/after-crash', 'tidy\n');
+            await v2.flush();
+            await tidy(inner, `${label}: the next commit removed what was left`);
+            await v2.close();
+          } else {
+            await tidy(inner, `${label}: store is tidy`);
+          }
           if (!cut && !committed) {
             // Tried again, it commits it all.
             faulty.armed = false;
@@ -817,7 +861,7 @@ describe('volumes', () => {
     const k = kernel();
     const v = await mount(k, counting, {}, timers);
     counting.armed = true;
-    const puts = () => counting.calls.filter((c) => c === 'put manifest').length;
+    const puts = () => counting.calls.filter((c) => c === 'put manifest' || c === 'putIf manifest').length;
     // The first mount of an empty store commits what it copied once things are quiet.
     timers.advance(999);
     await wait(30);
