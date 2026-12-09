@@ -13,6 +13,8 @@ import {
   GRIDCRAFT_CLI,
   GRIDCRAFT_ENV,
   WORKBOOK_PATH,
+  WPS_DISPIMG_FIXTURE,
+  WPS_DISPIMG_PATH,
 } from '../../integration/gridcraft-cases.ts';
 import { NO_EGL_GPU, keysFor } from '../../integration/display-cases.ts';
 import { serveEmbedders } from '../embedders.mjs';
@@ -363,6 +365,120 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         }));
     }
     if (browserName !== 'webkit') {
+      await step('GridCraft renders WPS DISPIMG cell images proportionally on desktop, keeps formulas, and shows #REF! for missing IDs', () =>
+        withPage(false, async (p) => {
+          const fixtureBytes = fs.readFileSync(path.join(root, WPS_DISPIMG_FIXTURE));
+          await p.evaluate(
+            ([file, bytes]) => window.box.writeFile(file, new Uint8Array(bytes)),
+            [WPS_DISPIMG_PATH, Array.from(fixtureBytes)],
+          );
+          await startGridCraft(p, WPS_DISPIMG_PATH, true);
+          const w = await paintedWindow(p, path.posix.basename(WPS_DISPIMG_PATH));
+          await waitFor(
+            () => p.evaluate(() => window.box.exists(`/run/user/0/gridcraft/control-${window.gridCraftRun.pid}.sock`)),
+            Boolean,
+            'GridCraft control socket ready for WPS DISPIMG check',
+            15000,
+            100,
+          );
+          const ctl = (args) => p.evaluate(
+            ([args, env]) => window.box.exec(['/usr/bin/gridcraft', 'ctl', ...args], { env, timeoutMs: 30000 }),
+            [args, GRIDCRAFT_ENV],
+          );
+
+          // Verify DISPIMG cells keep original formulas and resolve picture metadata; missing ID shows #REF!, not #NAME?.
+          for (const [cell, id, width, height] of [
+            ['B2', 'ID_RED_01', 64, 32],
+            ['B3', 'ID_GREEN_02', 32, 64],
+            ['B4', 'ID_BLUE_03', 48, 48],
+          ]) {
+            const res = await ctl(['cell.get', JSON.stringify({ cell })]);
+            assert.equal(res.exitCode, 0, JSON.stringify(res));
+            const info = JSON.parse(res.stdout).result;
+            assert.equal(info.type, 'picture', res.stdout);
+            assert.equal(info.formula, `=DISPIMG("${id}",1)`, res.stdout);
+            assert.equal(info.input, `=DISPIMG("${id}",1)`, res.stdout);
+            assert.equal(info.text, `[图片 ${id} ${width}×${height} png]`, res.stdout);
+            assert.equal(info.picture?.id, id, res.stdout);
+            assert.equal(info.picture?.width, width, res.stdout);
+            assert.equal(info.picture?.height, height, res.stdout);
+          }
+          const missingRes = await ctl(['cell.get', '{"cell":"B5"}']);
+          assert.equal(missingRes.exitCode, 0, JSON.stringify(missingRes));
+          const missingInfo = JSON.parse(missingRes.stdout).result;
+          assert.equal(missingInfo.type, 'error', missingRes.stdout);
+          assert.equal(missingInfo.text, '#REF!', missingRes.stdout);
+          assert.equal(missingInfo.formula, '=DISPIMG("ID_MISSING_99",1)', missingRes.stdout);
+
+          // Select B2 so the formula bar shows =DISPIMG("ID_RED_01",1), then inspect rendered pixels in the grid.
+          const sel = await ctl(['engine.execute', JSON.stringify({ command: 'selection.set', params: { cell: 'B2' } })]);
+          assert.equal(sel.exitCode, 0, JSON.stringify(sel));
+          const boxes = await waitFor(
+            () => p.evaluate(async (id) => {
+              const png = await window.box.display.screenshot({ window: id });
+              if (!png?.length) return null;
+              const bmp = await createImageBitmap(new Blob([png], { type: 'image/png' }));
+              const c = new OffscreenCanvas(bmp.width, bmp.height);
+              const ctx = c.getContext('2d', { willReadFrequently: true });
+              ctx.drawImage(bmp, 0, 0);
+              bmp.close();
+              const { width, height } = c;
+              const { data } = ctx.getImageData(0, 0, width, height);
+              const yMin = Math.floor(height * 0.16);
+              const yMax = Math.floor(height * 0.90);
+              const mk = () => ({ count: 0, minX: width, maxX: -1, minY: height, maxY: -1 });
+              const red = mk();
+              const green = mk();
+              const blue = mk();
+              const add = (box, x, y) => {
+                box.count++;
+                if (x < box.minX) box.minX = x;
+                if (x > box.maxX) box.maxX = x;
+                if (y < box.minY) box.minY = y;
+                if (y > box.maxY) box.maxY = y;
+              };
+              for (let y = yMin; y < yMax; y++) {
+                for (let x = 0; x < width; x++) {
+                  const i = (y * width + x) * 4;
+                  const r = data[i], g = data[i + 1], b = data[i + 2];
+                  if (r >= 210 && g <= 50 && b >= 40 && b <= 80) add(red, x, y);
+                  else if (r <= 40 && g >= 175 && b >= 50 && b <= 90) add(green, x, y);
+                  else if (r <= 50 && g >= 70 && g <= 110 && b >= 215) add(blue, x, y);
+                }
+              }
+              return { width, height, red, green, blue };
+            }, w.id),
+            (b) => b && b.red.count >= 400 && b.green.count >= 400 && b.blue.count >= 400,
+            'GridCraft paints all three WPS DISPIMG images into cells B2:B4',
+            15000,
+            150,
+          );
+          const span = (b) => ({ w: b.maxX - b.minX + 1, h: b.maxY - b.minY + 1, cy: (b.minY + b.maxY) / 2 });
+          const r = span(boxes.red);
+          const g = span(boxes.green);
+          const b = span(boxes.blue);
+          assert.ok(r.cy < g.cy && g.cy < b.cy, `rows ordered B2 < B3 < B4: ${JSON.stringify({ r, g, b })}`);
+          assert.ok(r.w > r.h * 1.4, `ID_RED_01 (64x32) keeps 2:1 aspect: ${JSON.stringify(r)}`);
+          assert.ok(g.h > g.w * 1.4, `ID_GREEN_02 (32x64) keeps 1:2 aspect: ${JSON.stringify(g)}`);
+          assert.ok(Math.abs(b.w - b.h) <= Math.max(b.w, b.h) * 0.25, `ID_BLUE_03 (48x48) keeps 1:1 aspect: ${JSON.stringify(b)}`);
+
+          // Edit another cell in the desktop app, save, and verify images are preserved on disk.
+          const edit = await ctl(['engine.execute', JSON.stringify({ command: 'cell.set', params: { cell: 'C2', input: '15' } })]);
+          assert.equal(edit.exitCode, 0, JSON.stringify(edit));
+          const save = await ctl(['app.save', '{}']);
+          assert.equal(save.exitCode, 0, JSON.stringify(save));
+          const catAfter = await runCli(p, ['cat', WPS_DISPIMG_PATH]);
+          assert.equal(catAfter.exitCode, 0, JSON.stringify(catAfter));
+          assert.ok(catAfter.stdout.includes('[图片 ID_RED_01 64×32 png]'), catAfter.stdout);
+          assert.ok(catAfter.stdout.includes('[图片 ID_GREEN_02 32×64 png]'), catAfter.stdout);
+          assert.ok(catAfter.stdout.includes('[图片 ID_BLUE_03 48×48 png]'), catAfter.stdout);
+          assert.ok(catAfter.stdout.includes('65'), catAfter.stdout);
+
+          const close = await tool(p, 'desktop_manage', { action: 'close', window: w.id });
+          assert.equal(close.isError, false, close.content);
+          await launchedGridCraftGone(p);
+        }));
+
       await step("GridCraft's Open, Save and Save As are the desktop's chooser (the portal): the file it gives, the type changed, cancel; its own chooser once the page is gone or there is no bus", async () => {
         const context = await browser.newContext({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 1, locale: 'zh-CN' });
         try {

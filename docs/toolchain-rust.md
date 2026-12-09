@@ -119,6 +119,7 @@ eframe 0.37.0、egui-winit 0.37.0、egui-wgpu 0.37.0 仍依赖 winit 0.30.13。�
 
 - **与 WordCraft 的关键差异与坑**：`CRAFT_FONTCONFIG=0`（纯 Rust `skrifa` 直读 `/usr/share/fonts/{noto-sans-sc,office}`，无 C 字体栈、无内嵌简中字面，仍保留 `eframe` `default_fonts` 默认拉丁/Emoji 字体），体积仅为探索估算一半（sc1 独立桌面 25.09 MB / gz9 9.39 MB；合一单二进制 26.56 MB / gz6 9.93 MB，见 [craft-onebin.md](craft-onebin.md)）；内置 19 语种无需 `craft-i18n`，经 `gridcraft-language.patch` 默认跟随 `LANG` 不写死 `ui.json`——**坑：不要设 `GRIDCRAFT_NO_PREFS=1`，它会跳过 `Language::system()` 导致退回英文**；静止无光标闪烁不需 idle 补丁；`gridcraft-box-frame.patch` 在 WALI 上强制系统窗框（不论从桌面或命令行启动均由盒子画框）。
 - **实测与注意**（sc1 独立版，工作站，3 行工作簿，页面 / frame）：首帧 Chromium 153 765–790 / 896–970 ms、Firefox 155 848–959 / 760–810 ms（启动同步读 8.3 MB 全量 Noto Sans SC 仍首帧 <1 s 画出中文菜单与单元格，与 WordCraft 只走 fontconfig 首帧成方框形成对照），空闲 4 s 0 ms CPU / 0 换帧，线性内存 27 / 29 MiB（1 线程）。外部写入剪贴板后 Ctrl+V 须等 Wayland offer 读完、标题出现“— Edited”再保存；内置框字段名仍英文；Compose 警告同 WordCraft。截图：[gridcraft-box-desktop-zh.png](gridcraft-box-desktop-zh.png)、[gridcraft-native-chooser-zh.png](gridcraft-native-chooser-zh.png)、[gridcraft-native-sway-zh.png](gridcraft-native-sway-zh.png)。
+- **WPS 单元格内嵌图片**（`gridcraft-dispimg.patch`，`=_xlfn.DISPIMG("ID_...",1)` + `xl/cellimages.xml`）：图片载荷共享不克隆并计入 128 MiB 上限；单张超 16 MiB 或累计超限只丢超出的那几张，坏 CRC/坏 deflate 只丢那一张，不毒化整包。样表由 `tests/spreadsheets/make-wps-dispimg.mjs` 合成。
 
 ### 选择框经 portal
 

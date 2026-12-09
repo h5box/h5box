@@ -1,0 +1,1695 @@
+diff --git a/crates/calc/src/eval/call.rs b/crates/calc/src/eval/call.rs
+index a174d4e..e8b4ca5 100644
+--- a/crates/calc/src/eval/call.rs
++++ b/crates/calc/src/eval/call.rs
+@@ -82,6 +82,7 @@ impl<'h> Evaluator<'h> {
+             "INDEX" => self.index(args),
+             "XLOOKUP" => self.xlookup(args),
+             "CELL" => self.cell_info(args),
++            "DISPIMG" => self.dispimg_call(args),
+             "TRIMRANGE" => self.trimrange(args),
+             "GETPIVOTDATA" => self.getpivotdata(args),
+             "SUBTOTAL" | "AGGREGATE" => self.subtotal(name, args),
+@@ -299,6 +300,39 @@ impl<'h> Evaluator<'h> {
+         }
+     }
+ 
++    /// WPS `DISPIMG(id, [mode])`: resolves `id` against `Workbook::cell_images` (`xl/cellimages.xml`).
++    /// Returns an empty text value when the image exists (so the grid renders the picture instead
++    /// of `#NAME?` and cached XML saves cleanly), or `#REF!` when `id` is missing.
++    fn dispimg_call(&mut self, args: &[Expr]) -> Ev {
++        if args.is_empty() || args.len() > 2 {
++            return err(CellError::Value);
++        }
++        let id_val = self.arg_val(args, 0).unwrap_or_default().scalar();
++        if let Value::Error(e) = id_val {
++            return err(e);
++        }
++        let id = match id_val.to_text() {
++            Ok(s) => s,
++            Err(e) => return err(e),
++        };
++        if let Some(mode_arg) = args.get(1)
++            && !matches!(mode_arg, Expr::Missing)
++        {
++            let mode_val = self.value(mode_arg).scalar();
++            if let Value::Error(e) = mode_val {
++                return err(e);
++            }
++            if let Err(e) = mode_val.to_number() {
++                return err(e);
++            }
++        }
++        if !id.is_empty() && self.host.workbook().cell_images.contains_key(id.as_str()) {
++            Ev::V(Value::Text(Arc::from("")))
++        } else {
++            err(CellError::Ref)
++        }
++    }
++
+     pub(super) fn builtin(&mut self, name: &str, args: &[Expr]) -> Ev {
+         let Some(spec) = gridcraft_functions::lookup(name) else {
+             // A defined name holding a LAMBDA, or a LET-bound lambda.
+diff --git a/crates/calc/src/eval/special.rs b/crates/calc/src/eval/special.rs
+index 72adb5e..c893897 100644
+--- a/crates/calc/src/eval/special.rs
++++ b/crates/calc/src/eval/special.rs
+@@ -217,6 +217,7 @@ pub(super) fn is_special(n: &str) -> bool {
+             | "INDIRECT"
+             | "INDEX"
+             | "CELL"
++            | "DISPIMG"
+             | "TRIMRANGE"
+             | "GETPIVOTDATA"
+             | "SUBTOTAL"
+@@ -256,6 +257,7 @@ pub const SPECIAL_FUNCTIONS: &[&str] = &[
+     "INDIRECT",
+     "INDEX",
+     "CELL",
++    "DISPIMG",
+     "TRIMRANGE",
+     "GETPIVOTDATA",
+     "SUBTOTAL",
+diff --git a/crates/engine/src/cmd/inspect.rs b/crates/engine/src/cmd/inspect.rs
+index d664674..5efa940 100644
+--- a/crates/engine/src/cmd/inspect.rs
++++ b/crates/engine/src/cmd/inspect.rs
+@@ -105,7 +105,13 @@ fn read(s: &mut Session, p: &Json) -> Result<Json> {
+             let v = if formulas && let Some(f) = sh.cell(c).and_then(|x| x.formula.as_ref()) {
+                 json!(format!("={}", f.text))
+             } else if formatted {
+-                json!(crate::display::cell_text(&d.wb, sh, c))
++                if !sh.show_formulas
++                    && let Some((id, pic, _)) = d.wb.cell_picture(sh, c)
++                {
++                    json!(crate::display::picture_label(id.as_deref(), pic))
++                } else {
++                    json!(crate::display::cell_text(&d.wb, sh, c))
++                }
+             } else {
+                 value_json(&sh.value(c))
+             };
+@@ -123,14 +129,30 @@ fn cell_get(s: &mut Session, p: &Json) -> Result<Json> {
+     let c = cell_param_on(s, p, "cell", sheet)?.unwrap_or(d.selection.active);
+     let cell = sh.cell(c);
+     let style = d.wb.styles.get(sh.style_id(c));
++    let picture = d.wb.cell_picture(sh, c);
++    let text = match &picture {
++        Some((Some(id), pic, _)) if !sh.show_formulas => crate::display::picture_label(Some(id), pic),
++        _ => crate::display::cell_text(&d.wb, sh, c),
++    };
++    let picture_json = picture.as_ref().map(|(id, pic, alt)| {
++        let mut obj = json!({"mime": pic.mime, "alt": alt, "bytes": pic.data.len()});
++        if let Some(id) = id {
++            obj["id"] = json!(id);
++        }
++        if let Some((w, h)) = pic.dimensions() {
++            obj["width"] = json!(w);
++            obj["height"] = json!(h);
++        }
++        obj
++    });
+     Ok(json!({
+         "cell": c.a1(),
+         "value": value_json(&sh.value(c)),
+-        "type": if sh.cell_pictures.contains_key(&c) { "picture" } else { match sh.value(c) { Value::Empty => "empty", Value::Number(_) => "number", Value::Text(_) => "text", Value::Bool(_) => "boolean", Value::Error(_) => "error", Value::Array(_) => "array" } },
++        "type": if picture.is_some() { "picture" } else { match sh.value(c) { Value::Empty => "empty", Value::Number(_) => "number", Value::Text(_) => "text", Value::Bool(_) => "boolean", Value::Error(_) => "error", Value::Array(_) => "array" } },
+         "formula": cell.and_then(|x| x.formula.as_ref()).map(|f| format!("={}", f.text)),
+-        "text": crate::display::cell_text(&d.wb, sh, c),
++        "text": text,
+         "input": sh.input_text(c),
+-        "picture": sh.cell_pictures.get(&c).map(|picture| json!({"mime": picture.mime, "alt": picture.alt, "bytes": picture.data.len()})),
++        "picture": picture_json,
+         "spilledFrom": sh.spill_anchor(c).map(|a| a.a1()),
+         "spill": sh.spill_ranges.get(&c).map(|r| r.a1()),
+         "style": style,
+diff --git a/crates/engine/src/cmd/print/draw.rs b/crates/engine/src/cmd/print/draw.rs
+index 43a5eb0..8fbad6d 100644
+--- a/crates/engine/src/cmd/print/draw.rs
++++ b/crates/engine/src/cmd/print/draw.rs
+@@ -435,6 +435,10 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
+         }
+         if let Some(picture) = sh.cell_pictures.get(c) {
+             draw_cell_picture(pg, pics, (b.si, *c), &picture.data, (b.text_x(x, w), y, w, h), b.k);
++        } else if !sh.show_formulas
++            && let Some((_, picture, _)) = b.wb.cell_picture(sh, *c)
++        {
++            draw_cell_picture(pg, pics, (b.si, *c), &picture.data, (b.text_x(x, w), y, w, h), b.k);
+         } else if let Some(on) = checkbox_state(l, &sh.value(*c)) {
+             draw_checkbox(pg, (b.text_x(x, w), y, w, h), b.k, on);
+         } else {
+diff --git a/crates/engine/src/display.rs b/crates/engine/src/display.rs
+index 9f578ac..7eb2237 100644
+--- a/crates/engine/src/display.rs
++++ b/crates/engine/src/display.rs
+@@ -132,6 +132,19 @@ pub fn cell_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
+     shown_text(wb, sheet, c)
+ }
+ 
++/// Human- and agent-readable summary for an in-cell picture, e.g. `[图片 ID_001 640×480 png]`
++/// (WPS `DISPIMG`) or `[图片 640×480 png]` (static Excel `richData` picture).
++pub fn picture_label(id: Option<&str>, picture: &gridcraft_model::CellPicture) -> String {
++    let ext = picture.format_label();
++    let dims = picture.dimensions().map(|(w, h)| format!("{w}×{h}"));
++    match (id, dims) {
++        (Some(id), Some(d)) => format!("[图片 {id} {d} {ext}]"),
++        (Some(id), None) => format!("[图片 {id} {ext}]"),
++        (None, Some(d)) => format!("[图片 {d} {ext}]"),
++        (None, None) => format!("[图片 {ext}]"),
++    }
++}
++
+ /// A cell's value with its number format applied, independent of column width: no `#####`
+ /// and no General narrowing (Save As CSV/Text writes this). Formulas give their result. A number
+ /// shown as General (also through a coloured or sectioned General, or a Text format) is written
+diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
+index 9836427..d19ca42 100644
+--- a/crates/engine/src/tests.rs
++++ b/crates/engine/src/tests.rs
+@@ -8489,3 +8489,71 @@ fn a_refused_cut_paste_leaves_the_cut_to_paste_plainly() {
+     s.execute("edit.paste", json!({})).unwrap();
+     assert_eq!((v(&s, "E1"), v(&s, "C3"), v(&s, "D3")), (Value::Empty, Value::Number(1.0), Value::Number(2.0)));
+ }
++
++#[test]
++fn wps_dispimg_evaluates_displays_and_roundtrips() {
++    let png = original_cell_picture();
++    let mut wb = gridcraft_model::Workbook::new();
++    let mut images = std::collections::BTreeMap::new();
++    images.insert(
++        "ID_ALPHA".to_string(),
++        gridcraft_model::CellImage::new(
++            std::sync::Arc::new(gridcraft_model::CellPicture { data: png.clone(), mime: "image/png".into(), alt: String::new() }),
++            "alpha",
++        ),
++    );
++    wb.cell_images = std::sync::Arc::new(images);
++    {
++        let sh = wb.sheet_mut(0).unwrap();
++        sh.set_cell(CellRef::parse("A1").unwrap(), gridcraft_model::Cell::value(Value::text("ID_ALPHA")));
++        sh.set_cell(CellRef::parse("B1").unwrap(), gridcraft_model::Cell::formula(gridcraft_model::Formula::new(r#"=DISPIMG("ID_ALPHA",1)"#)));
++        sh.set_cell(CellRef::parse("B2").unwrap(), gridcraft_model::Cell::formula(gridcraft_model::Formula::new(r#"=DISPIMG("ID_NONE",1)"#)));
++        sh.set_cell(CellRef::parse("B3").unwrap(), gridcraft_model::Cell::formula(gridcraft_model::Formula::new(r#"=DISPIMG(A1,1)"#)));
++        sh.set_cell(CellRef::parse("B4").unwrap(), gridcraft_model::Cell::formula(gridcraft_model::Formula::new(r#"=@DISPIMG("ID_ALPHA",1)"#)));
++    }
++    let bytes = crate::io::save_bytes(&wb, "wps.xlsx").unwrap();
++    let mut s = Session::new();
++    s.execute("file.open", json!({"name": "wps.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
++
++    // Valid DISPIMG resolves without #NAME?, missing ID returns #REF!.
++    assert_eq!(v(&s, "B1"), Value::text(""));
++    assert_eq!(v(&s, "B2"), Value::Error(gridcraft_core::CellError::Ref));
++    assert_eq!(v(&s, "B3"), Value::text(""));
++    assert_eq!(v(&s, "B4"), Value::text(""));
++
++    // cell.get exposes picture metadata and keeps original formula.
++    let g1 = s.execute("cell.get", json!({"cell": "B1"})).unwrap();
++    assert_eq!(g1["type"], "picture");
++    assert_eq!(g1["formula"], r#"=DISPIMG("ID_ALPHA",1)"#);
++    assert_eq!(g1["input"], r#"=DISPIMG("ID_ALPHA",1)"#);
++    assert_eq!(g1["text"], "[图片 ID_ALPHA 4×2 png]");
++    assert_eq!(g1["picture"]["id"], "ID_ALPHA");
++    assert_eq!(g1["picture"]["alt"], "alpha");
++    assert_eq!(g1["picture"]["width"], 4);
++    assert_eq!(g1["picture"]["height"], 2);
++
++    let g2 = s.execute("cell.get", json!({"cell": "B2"})).unwrap();
++    assert_eq!(g2["type"], "error");
++    assert_eq!(g2["text"], "#REF!");
++    assert_eq!(g2["formula"], r#"=DISPIMG("ID_NONE",1)"#);
++    assert!(g2["picture"].is_null());
++
++    // sheet.read formatted produces readable labels, formulas=true produces formulas.
++    let read_fmt = s.execute("sheet.read", json!({"range": "B1:B4", "formatted": true})).unwrap();
++    assert_eq!(read_fmt["values"][0][0], "[图片 ID_ALPHA 4×2 png]");
++    assert_eq!(read_fmt["values"][1][0], "#REF!");
++    assert_eq!(read_fmt["values"][2][0], "[图片 ID_ALPHA 4×2 png]");
++    assert_eq!(read_fmt["values"][3][0], "[图片 ID_ALPHA 4×2 png]");
++
++    let read_fml = s.execute("sheet.read", json!({"range": "B1:B2", "formatted": true, "formulas": true})).unwrap();
++    assert_eq!(read_fml["values"][0][0], r#"=DISPIMG("ID_ALPHA",1)"#);
++    assert_eq!(read_fml["values"][1][0], r#"=DISPIMG("ID_NONE",1)"#);
++
++    // Editing another cell and saving keeps cellimages and DISPIMG formulas.
++    s.execute("cell.set", json!({"cell": "C1", "input": "keep-me"})).unwrap();
++    let out = crate::io::save_bytes(&s.doc().unwrap().wb, "wps-out.xlsx").unwrap();
++    let (wb2, _) = crate::io::open_bytes("wps-out.xlsx", &out).unwrap();
++    assert_eq!(wb2.cell_images.get("ID_ALPHA").unwrap().picture.data, png);
++    assert_eq!(wb2.cell_images.get("ID_ALPHA").unwrap().alt, "alpha");
++    assert_eq!(wb2.sheet(0).unwrap().value(CellRef::parse("C1").unwrap()), Value::text("keep-me"));
++}
+diff --git a/crates/model/src/cell.rs b/crates/model/src/cell.rs
+index 33186bd..c42d59a 100644
+--- a/crates/model/src/cell.rs
++++ b/crates/model/src/cell.rs
+@@ -89,6 +89,89 @@ pub struct CellPicture {
+     pub alt: String,
+ }
+ 
++/// A WPS in-cell image entry (`xl/cellimages.xml`): shares the encoded `Arc<CellPicture>` across
++/// entries that reference the same media part while keeping each entry's own `descr` (`alt`).
++#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
++pub struct CellImage {
++    pub picture: Arc<CellPicture>,
++    #[serde(default, skip_serializing_if = "String::is_empty")]
++    pub alt: String,
++}
++
++impl CellImage {
++    pub fn new(picture: Arc<CellPicture>, alt: impl Into<String>) -> CellImage {
++        CellImage { picture, alt: alt.into() }
++    }
++}
++
++/// Largest image pixel count accepted by in-cell picture readers and consumers.
++const MAX_PICTURE_PIXELS: u64 = 16_000_000;
++
++impl CellPicture {
++    /// Parses PNG/JPEG header dimensions and returns `(width, height, mime, ext)` when bounded.
++    pub fn image_info(data: &[u8]) -> Option<(u32, u32, &'static str, &'static str)> {
++        let info = if data.len() >= 33 && data.starts_with(b"\x89PNG\r\n\x1a\n") && data.get(8..16)? == b"\0\0\0\rIHDR" {
++            let w = u32::from_be_bytes(data.get(16..20)?.try_into().ok()?);
++            let h = u32::from_be_bytes(data.get(20..24)?.try_into().ok()?);
++            Some((w, h, "image/png", "png"))
++        } else if data.starts_with(&[0xff, 0xd8]) {
++            jpeg_dimensions(data).map(|(w, h)| (w, h, "image/jpeg", "jpeg"))
++        } else {
++            None
++        };
++        let (w, h, mime, ext) = info?;
++        (w > 0 && h > 0 && w <= 8192 && h <= 8192 && u64::from(w) * u64::from(h) <= MAX_PICTURE_PIXELS).then_some((w, h, mime, ext))
++    }
++
++    /// Header dimensions `(width, height)` of the encoded image, if valid PNG or JPEG.
++    pub fn dimensions(&self) -> Option<(u32, u32)> {
++        Self::image_info(&self.data).map(|(w, h, _, _)| (w, h))
++    }
++
++    /// Short format tag for human/CLI summaries (`"png"`, `"jpg"`, etc.).
++    pub fn format_label(&self) -> &str {
++        if self.mime.eq_ignore_ascii_case("image/png") {
++            "png"
++        } else if self.mime.eq_ignore_ascii_case("image/jpeg") || self.mime.eq_ignore_ascii_case("image/jpg") {
++            "jpg"
++        } else {
++            self.mime.strip_prefix("image/").unwrap_or("image")
++        }
++    }
++}
++
++fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
++    let mut offset = 2usize;
++    while offset < data.len() {
++        if *data.get(offset)? != 0xff {
++            return None;
++        }
++        while data.get(offset) == Some(&0xff) {
++            offset += 1;
++        }
++        let marker = *data.get(offset)?;
++        offset += 1;
++        if matches!(marker, 0xd9 | 0xda) {
++            return None;
++        }
++        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
++            continue;
++        }
++        let len = usize::from(u16::from_be_bytes(data.get(offset..offset.checked_add(2)?)?.try_into().ok()?));
++        let end = offset.checked_add(len)?;
++        if len < 2 || end > data.len() {
++            return None;
++        }
++        if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) && len >= 8 {
++            let h = u16::from_be_bytes(data.get(offset + 3..offset + 5)?.try_into().ok()?);
++            let w = u16::from_be_bytes(data.get(offset + 5..offset + 7)?.try_into().ok()?);
++            return Some((u32::from(w), u32::from(h)));
++        }
++        offset = end;
++    }
++    None
++}
++
+ #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+ pub struct Cell {
+     /// Constant value, or the cached result of the formula or Python code.
+diff --git a/crates/model/src/lib.rs b/crates/model/src/lib.rs
+index 869d2df..fa5d435 100644
+--- a/crates/model/src/lib.rs
++++ b/crates/model/src/lib.rs
+@@ -18,7 +18,7 @@ pub mod store;
+ pub mod style;
+ pub mod workbook;
+ 
+-pub use cell::{Cell, CellPicture, Formula};
++pub use cell::{Cell, CellImage, CellPicture, Formula};
+ pub use features::*;
+ pub use macros::*;
+ pub use password::PasswordHash;
+diff --git a/crates/model/src/workbook.rs b/crates/model/src/workbook.rs
+index 2c6689e..7bf8e91 100644
+--- a/crates/model/src/workbook.rs
++++ b/crates/model/src/workbook.rs
+@@ -1,13 +1,14 @@
+ //! Workbooks.
+ 
++use std::collections::BTreeMap;
+ use std::sync::Arc;
+ use std::sync::atomic::{AtomicUsize, Ordering};
+ 
+-use gridcraft_core::DateSystem;
+-use gridcraft_formula::Expr;
++use gridcraft_core::{CellRef, DateSystem, Value};
++use gridcraft_formula::{Expr, SheetSel, UnOp};
+ use serde::{Deserialize, Serialize};
+ 
+-use crate::cell::Formula;
++use crate::cell::{CellImage, CellPicture, Formula};
+ use crate::sheet::Sheet;
+ use crate::style::{StyleTable, Theme};
+ 
+@@ -285,6 +286,14 @@ pub struct Workbook {
+     /// the links in memory are still written for the old one. Not in JSON.
+     #[serde(skip)]
+     pub source_path: Option<std::path::PathBuf>,
++    /// WPS in-cell images (`xl/cellimages.xml`), keyed by `cNvPr/@name` (e.g. `"ID_..."`) and
++    /// displayed by `=DISPIMG(id, mode)` formulas. Shared across undo snapshots via `Arc`.
++    #[serde(default, skip_serializing_if = "is_empty_cell_images")]
++    pub cell_images: Arc<BTreeMap<String, CellImage>>,
++}
++
++fn is_empty_cell_images(images: &Arc<BTreeMap<String, CellImage>>) -> bool {
++    images.is_empty()
+ }
+ 
+ fn is_all(s: &ShowObjects) -> bool {
+@@ -589,7 +598,56 @@ impl Workbook {
+             source_dir: None,
+             region: gridcraft_core::region::default_region(),
+             source_path: None,
++            cell_images: Arc::default(),
++        }
++    }
++
++    /// Resolves the image id referenced by a WPS `=DISPIMG(id, [mode])` formula in `c`, if any.
++    pub fn dispimg_id(&self, sheet: &Sheet, c: CellRef) -> Option<String> {
++        let cell = sheet.cell(c)?;
++        let formula = cell.formula.as_deref()?;
++        formula.with_expr(|expr| self.dispimg_expr_id(sheet, expr)).flatten()
++    }
++
++    fn dispimg_expr_id(&self, sheet: &Sheet, mut expr: &Expr) -> Option<String> {
++        while let Expr::Unary(UnOp::At, inner) | Expr::Paren(inner) = expr {
++            expr = inner;
++        }
++        let Expr::Call(name, args) = expr else { return None };
++        if !name.eq_ignore_ascii_case("DISPIMG") || args.is_empty() || args.len() > 2 {
++            return None;
++        }
++        match args.first()? {
++            Expr::Text(id) if !id.is_empty() => Some(id.to_string()),
++            Expr::Ref(r) if r.range().is_single() => {
++                let target = match &r.sheet {
++                    SheetSel::Current => sheet,
++                    SheetSel::Named(name) => self.sheet(self.sheet_index(name)?)?,
++                    SheetSel::Span(..) => return None,
++                };
++                match target.value(r.range().start) {
++                    Value::Text(id) if !id.is_empty() => Some(id.to_string()),
++                    _ => None,
++                }
++            }
++            _ => None,
++        }
++    }
++
++    /// The in-cell picture rendered at `c`: either a static MS-XLSX rich-data picture
++    /// (`sheet.cell_pictures`, id = `None`) or a resolved WPS `DISPIMG` formula picture
++    /// (`self.cell_images`, id = `Some(id)`), together with its entry-specific alt text.
++    pub fn cell_picture<'a>(&'a self, sheet: &'a Sheet, c: CellRef) -> Option<(Option<String>, &'a Arc<CellPicture>, &'a str)> {
++        if let Some(pic) = sheet.cell_pictures.get(&c) {
++            return Some((None, pic, pic.alt.as_str()));
++        }
++        let cell = sheet.cell(c)?;
++        if cell.value.is_error() {
++            return None;
+         }
++        let id = self.dispimg_id(sheet, c)?;
++        let entry = self.cell_images.get(&id)?;
++        Some((Some(id), &entry.picture, entry.alt.as_str()))
+     }
+     pub fn sheet(&self, i: usize) -> Option<&Sheet> {
+         self.sheets.get(i).map(|s| s.as_ref())
+diff --git a/crates/ui-egui/src/grid/quadrant.rs b/crates/ui-egui/src/grid/quadrant.rs
+index a222222..7d13446 100644
+--- a/crates/ui-egui/src/grid/quadrant.rs
++++ b/crates/ui-egui/src/grid/quadrant.rs
+@@ -250,6 +250,12 @@ fn paint_cell_decorations(q: &QuadrantPaint<'_>, c: CellRef, rect: Rect, lk: &Lo
+         crate::cell_pictures::paint(p, rect, picture);
+         return true;
+     }
++    if !q.sheet.show_formulas
++        && let Some((_, picture, _)) = q.workbook.cell_picture(q.sheet, c)
++    {
++        crate::cell_pictures::paint(p, rect, picture);
++        return true;
++    }
+     if let Some(l) = cfl
+         && let Some((frac, rgb, gradient)) = l.bar
+     {
+diff --git a/crates/ui-egui/tests/it/cell_pictures.rs b/crates/ui-egui/tests/it/cell_pictures.rs
+index 3983896..408fe33 100644
+--- a/crates/ui-egui/tests/it/cell_pictures.rs
++++ b/crates/ui-egui/tests/it/cell_pictures.rs
+@@ -154,3 +154,46 @@ fn pictures_fit_current_geometry_and_selection_cannot_erase_them() {
+     assert_eq!(sheet.value(CellRef::new(0, 0)), Value::from("replacement"));
+     assert!(!sheet.cell_pictures.contains_key(&CellRef::new(0, 0)));
+ }
++
++#[test]
++fn wps_dispimg_paints_fitted_picture_and_keeps_formula_bar() {
++    let mut wb = gridcraft_engine::model::Workbook::new();
++    let mut images = std::collections::BTreeMap::new();
++    images.insert(
++        "ID_STRIPES".to_string(),
++        gridcraft_engine::model::CellImage::new(
++            Arc::new(gridcraft_engine::model::CellPicture { data: png(), mime: "image/png".into(), alt: String::new() }),
++            "",
++        ),
++    );
++    wb.cell_images = Arc::new(images);
++    {
++        let sh = wb.sheet_mut(0).unwrap();
++        sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::formula(gridcraft_engine::model::Formula::new(r#"=DISPIMG("ID_STRIPES",1)"#)));
++        sh.set_cell(CellRef::new(1, 0), gridcraft_engine::model::Cell::formula(gridcraft_engine::model::Formula::new(r#"=DISPIMG("ID_MISSING",1)"#)));
++    }
++    let bytes = gridcraft_engine::io::save_bytes(&wb, "wps-ui.xlsx").unwrap();
++    let mut h = harness(Default::default());
++    h.state_mut()
++        .run("file.open", json!({"name": "wps-ui.xlsx", "base64": gridcraft_engine::io::base64_encode(&bytes)}))
++        .unwrap();
++    h.state_mut().run("home.rowHeight", json!({"height": 100})).unwrap();
++    h.state_mut().run("home.columnWidth", json!({"width": 150})).unwrap();
++    h.run_steps(6);
++
++    // Only A1 renders a picture (aspect 2:1 centered in cell); A2 is #REF! with no picture mesh.
++    let meshes = image_meshes(&h);
++    assert_eq!(meshes.len(), 1);
++    assert!((meshes[0].0.width() / meshes[0].0.height() - 2.0).abs() < 0.001);
++    let d = h.state().session.active().unwrap();
++    let sheet = d.wb.active().unwrap();
++    let geo = Geo::new(sheet, h.state().grid.rect.unwrap(), h.state().view().scroll);
++    let cell = geo.cell_rect(sheet, CellRef::new(0, 0));
++    assert!(cell.contains_rect(meshes[0].0));
++    assert_eq!(cell.center(), meshes[0].0.center());
++
++    // Formula bar still shows the original DISPIMG formula and allows editing.
++    h.get_by_label(r#"=DISPIMG("ID_STRIPES",1)"#);
++    h.state_mut().begin_edit(None, false);
++    assert!(h.state().editor.is_some());
++}
+diff --git a/crates/xlsx/src/array_formula.rs b/crates/xlsx/src/array_formula.rs
+index 8041929..1b54aed 100644
+--- a/crates/xlsx/src/array_formula.rs
++++ b/crates/xlsx/src/array_formula.rs
+@@ -841,6 +841,7 @@ fn host_function(name: &str) -> bool {
+             | "INDIRECT"
+             | "INDEX"
+             | "CELL"
++            | "DISPIMG"
+             | "TRIMRANGE"
+             | "SUBTOTAL"
+             | "AGGREGATE"
+diff --git a/crates/xlsx/src/cellimages.rs b/crates/xlsx/src/cellimages.rs
+new file mode 100644
+index 0000000..f2a8be9
+--- /dev/null
++++ b/crates/xlsx/src/cellimages.rs
+@@ -0,0 +1,222 @@
++//! WPS Office in-cell embedded images (`xl/cellimages.xml` + `xl/_rels/cellimages.xml.rels`),
++//! referenced from worksheet formulas via `=_xlfn.DISPIMG("ID_...", 1)`.
++//!
++//! Normal XLSX round-trips keep the original `xl/cellimages.xml` and media parts byte-for-byte via
++//! `passthrough`. [`write`] acts as a fallback when a workbook holds `Workbook::cell_images`
++//! without preserved parts (for example after JSON deserialization or programmatic construction).
++
++use std::collections::{BTreeMap, HashMap};
++use std::fmt::Write as _;
++use std::sync::Arc;
++
++use gridcraft_model::{CellImage, CellPicture, Workbook};
++
++use crate::IoError;
++use crate::package::{Rel, normalize};
++use crate::read::Ctx;
++use crate::tables::EMU_PER_PX;
++use crate::write::{NS_REL, Out, Rels, XML_DECL};
++use crate::xml::{self, El, esc_attr};
++
++pub const REL_TYPE: &str = "http://www.wps.cn/officeDocument/2020/cellImage";
++const NS_ETC: &str = "http://www.wps.cn/officeDocument/2017/etCustomData";
++const NS_XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
++const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
++
++const MAX_IMAGE: u64 = 16 * 1024 * 1024;
++const MAX_IMAGES_TOTAL: usize = 128 * 1024 * 1024;
++const MAX_RECORDS: usize = 100_000;
++const MAX_XML: u64 = 16 * 1024 * 1024;
++
++fn find_part(cx: &mut Ctx<'_>, workbook_rels: &[Rel]) -> Option<String> {
++    let mut target: Option<String> = None;
++    for rel in workbook_rels.iter().filter(|r| r.kind.eq_ignore_ascii_case("cellImage") || r.kind.eq_ignore_ascii_case("cellImages")) {
++        if rel.external {
++            cx.warn("external cellImage relationship is unsupported; WPS cell images may be missing");
++            return None;
++        }
++        if target.as_ref().is_some_and(|old| normalize(old) != normalize(&rel.target)) {
++            cx.warn("conflicting cellImage relationships; using the first one");
++            continue;
++        }
++        target = Some(rel.target.clone());
++    }
++    target.or_else(|| cx.pkg.has("xl/cellimages.xml").then(|| "xl/cellimages.xml".to_string()))
++}
++
++fn extract_entry(el: &El) -> Option<(&str, &str, &str)> {
++    let pic = el.child("pic").unwrap_or(el);
++    let cnv = pic.child("nvPicPr")?.child("cNvPr")?;
++    let id = cnv.attr("name").filter(|s| !s.is_empty())?;
++    let alt = cnv.attr("descr").or_else(|| cnv.attr("title")).unwrap_or("");
++    let rid = pic.child("blipFill")?.child("blip")?.attr("embed").filter(|s| !s.is_empty())?;
++    Some((id, alt, rid))
++}
++
++struct MediaCache {
++    by_target: HashMap<String, Option<Arc<CellPicture>>>,
++    total_bytes: usize,
++}
++
++fn load_picture(
++    cx: &mut Ctx<'_>,
++    rid: &str,
++    alt: &str,
++    rels_by_id: &HashMap<&str, Option<&Rel>>,
++    cache: &mut MediaCache,
++) -> Option<CellImage> {
++    let Some(Some(rel)) = rels_by_id.get(rid) else {
++        cx.warn("some WPS cell images refer to missing or duplicate relationships");
++        return None;
++    };
++    if rel.external {
++        cx.warn("external WPS cell image targets are unsupported");
++        return None;
++    }
++    if !rel.kind.eq_ignore_ascii_case("image") {
++        cx.warn(format!("WPS cell image relationship {rid} is not an image relationship"));
++        return None;
++    }
++    let key = normalize(&rel.target);
++    if let Some(cached) = cache.by_target.get(&key) {
++        return cached.as_ref().map(|pic| CellImage::new(pic.clone(), alt));
++    }
++    let data = match cx.pkg.read_optional_limited(&rel.target, MAX_IMAGE) {
++        Ok(Some(bytes)) => bytes,
++        other => {
++            cx.warn(format!(
++                "WPS cell image target {} is missing, damaged or oversized: {}",
++                rel.target,
++                other.err().map(|e| e.to_string()).unwrap_or_default()
++            ));
++            cache.by_target.insert(key, None);
++            return None;
++        }
++    };
++    let Some((_, _, mime, _)) = CellPicture::image_info(&data) else {
++        cx.warn(format!("WPS cell image {} is not a supported PNG/JPEG image", rel.target));
++        cache.by_target.insert(key, None);
++        return None;
++    };
++    if cache.total_bytes.saturating_add(data.len()) > MAX_IMAGES_TOTAL {
++        cx.warn("WPS cell images exceed the 128 MiB workbook limit; remaining images were skipped");
++        cache.by_target.insert(key, None);
++        return None;
++    }
++    cache.total_bytes += data.len();
++    let pic = Arc::new(CellPicture { data, mime: mime.to_string(), alt: String::new() });
++    cache.by_target.insert(key, Some(pic.clone()));
++    Some(CellImage::new(pic, alt))
++}
++
++/// Reads WPS `xl/cellimages.xml` and maps each image ID (`cNvPr/@name`) to its shared payload and alt text.
++pub fn read(cx: &mut Ctx<'_>, workbook_rels: &[Rel]) -> Result<BTreeMap<String, CellImage>, IoError> {
++    let Some(path) = find_part(cx, workbook_rels) else { return Ok(BTreeMap::new()) };
++    let bytes = match cx.pkg.read_optional_limited(&path, MAX_XML) {
++        Ok(Some(bytes)) => bytes,
++        other => {
++            cx.warn(format!(
++                "missing, damaged or oversized WPS cellimages part {path}: {}",
++                other.err().map(|e| e.to_string()).unwrap_or_default()
++            ));
++            return Ok(BTreeMap::new());
++        }
++    };
++    let Ok(root) = xml::parse(&bytes) else {
++        cx.warn(format!("invalid WPS cellimages XML in {path}"));
++        return Ok(BTreeMap::new());
++    };
++    if !root.name.eq_ignore_ascii_case("cellImages") {
++        cx.warn(format!("unexpected root element <{}> in {path}", root.name));
++        return Ok(BTreeMap::new());
++    }
++    let rels = match cx.pkg.rels_optional_limited(&path, MAX_XML) {
++        Ok(rels) => rels,
++        Err(error) => {
++            cx.warn(format!("damaged or oversized WPS cellimages relationships for {path}: {error}"));
++            return Ok(BTreeMap::new());
++        }
++    };
++    let mut rels_by_id: HashMap<&str, Option<&Rel>> = HashMap::new();
++    for rel in &rels {
++        rels_by_id.entry(rel.id.as_str()).and_modify(|slot| *slot = None).or_insert(Some(rel));
++    }
++    let mut out = BTreeMap::new();
++    let mut cache = MediaCache { by_target: HashMap::new(), total_bytes: 0 };
++    let mut count = 0usize;
++    for el in root.kids("cellImage") {
++        count += 1;
++        if count > MAX_RECORDS {
++            cx.warn("too many WPS cell images; ignoring remaining entries");
++            break;
++        }
++        let Some((id, alt, rid)) = extract_entry(el) else {
++            cx.warn("skipped malformed WPS cellImage entry");
++            continue;
++        };
++        if out.contains_key(id) {
++            cx.warn(format!("duplicate WPS cell image id \"{id}\"; kept the first entry"));
++            continue;
++        }
++        if let Some(img) = load_picture(cx, rid, alt, &rels_by_id, &mut cache) {
++            out.insert(id.to_string(), img);
++        }
++    }
++    Ok(out)
++}
++
++/// Fallback writer for `Workbook::cell_images` when `xl/cellimages.xml` was not carried through
++/// `passthrough` (e.g. a workbook opened from JSON or built programmatically).
++pub fn write(wb: &Workbook, out: &mut Out, workbook_rels: &mut Rels) -> Result<(), IoError> {
++    if wb.cell_images.len() > MAX_RECORDS {
++        return Err(IoError::TooLarge("too many WPS cell images".into()));
++    }
++    let mut xml = format!(
++        "{XML_DECL}<etc:cellImages xmlns:xdr=\"{NS_XDR}\" xmlns:r=\"{NS_REL}\" xmlns:a=\"{NS_A}\" xmlns:etc=\"{NS_ETC}\">"
++    );
++    let mut img_rels = Rels::default();
++    let mut written: HashMap<*const CellPicture, (String, u32, u32)> = HashMap::new();
++    let mut media_n = 0u32;
++    let mut total = 0usize;
++    for (idx, (id, entry)) in wb.cell_images.iter().enumerate() {
++        let ptr = Arc::as_ptr(&entry.picture);
++        let (rid, w, h) = if let Some((rid, w, h)) = written.get(&ptr) {
++            (rid.clone(), *w, *h)
++        } else {
++            let data = &entry.picture.data;
++            total = total.saturating_add(data.len());
++            if data.len() as u64 > MAX_IMAGE || total > MAX_IMAGES_TOTAL {
++                return Err(IoError::TooLarge("WPS cell images exceed the 16 MiB image or 128 MiB workbook limit".into()));
++            }
++            let (w, h, mime, ext) = CellPicture::image_info(data)
++                .ok_or_else(|| IoError::Format("WPS cell images must be PNG/JPEG with at most 8192 pixels per side and 16 million pixels".into()))?;
++            let (file, part) = loop {
++                media_n = media_n.saturating_add(1);
++                let file = format!("wpsCellImage{media_n}.{ext}");
++                let part = format!("xl/media/{file}");
++                if out.kept.reserve(&part) || media_n == u32::MAX {
++                    break (file, part);
++                }
++            };
++            out.default_type(ext, mime);
++            out.part(&part, None, data.clone());
++            let rid = img_rels.add("image", &format!("media/{file}"));
++            written.insert(ptr, (rid.clone(), w, h));
++            (rid, w, h)
++        };
++        let cx = (f64::from(w) * EMU_PER_PX).round() as u64;
++        let cy = (f64::from(h) * EMU_PER_PX).round() as u64;
++        let descr = if entry.alt.is_empty() { String::new() } else { format!(" descr=\"{}\"", esc_attr(&entry.alt)) };
++        let _ = write!(
++            xml,
++            "<etc:cellImage><xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{}\" name=\"{}\"{descr}/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic></etc:cellImage>",
++            idx + 2,
++            esc_attr(id),
++        );
++    }
++    xml.push_str("</etc:cellImages>");
++    out.part("xl/cellimages.xml", Some("application/xml"), xml.into_bytes());
++    out.part("xl/_rels/cellimages.xml.rels", None, img_rels.xml().into_bytes());
++    workbook_rels.add_uri(REL_TYPE, "cellimages.xml");
++    Ok(())
++}
+diff --git a/crates/xlsx/src/lib.rs b/crates/xlsx/src/lib.rs
+index a153753..d2a0052 100644
+--- a/crates/xlsx/src/lib.rs
++++ b/crates/xlsx/src/lib.rs
+@@ -12,6 +12,7 @@
+ #![forbid(unsafe_code)]
+ 
+ mod array_formula;
++mod cellimages;
+ mod chart;
+ mod chartex;
+ mod controls;
+diff --git a/crates/xlsx/src/package.rs b/crates/xlsx/src/package.rs
+index 561dce4..2695d9b 100644
+--- a/crates/xlsx/src/package.rs
++++ b/crates/xlsx/src/package.rs
+@@ -114,6 +114,24 @@ impl<'a> Package<'a> {
+             })
+             .collect())
+     }
++
++    /// Relationships of an optional part, bounded to `maximum` bytes without poisoning the package
++    /// decompression budget when the `.rels` entry is damaged or oversized.
++    pub fn rels_optional_limited(&mut self, part: &str, maximum: u64) -> Result<Vec<Rel>, IoError> {
++        let rels_part = craft_opc::rels_path(part);
++        let Some(bytes) = self.read_optional_limited(&rels_part, maximum)? else {
++            return Ok(vec![]);
++        };
++        let rels = craft_opc::Rels::parse_in(&bytes, part, |n| self.opc.has(n).then(|| n.to_string()));
++        Ok(rels
++            .list
++            .into_iter()
++            .map(|r| {
++                let kind = r.kind().to_string();
++                Rel { id: r.id, kind, target: r.target, external: r.external }
++            })
++            .collect())
++    }
+ }
+ 
+ /// The first part whose declared unpacked size is over [`MAX_PART`], with that size.
+diff --git a/crates/xlsx/src/passthrough.rs b/crates/xlsx/src/passthrough.rs
+index 6b5ae6c..a02dfc0 100644
+--- a/crates/xlsx/src/passthrough.rs
++++ b/crates/xlsx/src/passthrough.rs
+@@ -109,7 +109,7 @@ const CT_VML: &str = "application/vnd.openxmlformats-officedocument.vmlDrawing";
+ /// Relationship kinds (last segment of the type) kept from the package root.
+ const PACKAGE_ROOTS: &[&str] = &["custom-properties", "extensibility", "webextensiontaskpanes"];
+ /// Relationship kinds kept from the workbook without a workbook element.
+-const WORKBOOK_ROOTS: &[&str] = &["customXml", "connections", "xmlMaps"];
++const WORKBOOK_ROOTS: &[&str] = &["customXml", "connections", "xmlMaps", "cellImage", "cellImages"];
+ /// Relationship kinds kept from a sheet without a sheet element.
+ const SHEET_ROOTS: &[&str] = &["queryTable", "tableSingleCells"];
+ /// Sheet relationship kinds that mean the sheet XML may hold elements worth keeping.
+@@ -188,6 +188,7 @@ const OWN_DIRS: &[&str] = &[
+     "xl/externallinks/",
+     "xl/connections.xml",
+     "xl/xmlmaps.xml",
++    "xl/cellimages.xml",
+     "xl/querytables/",
+     "xl/ctrlprops/",
+     "xl/embeddings/",
+diff --git a/crates/xlsx/src/passthrough/read.rs b/crates/xlsx/src/passthrough/read.rs
+index 8b29b57..391b386 100644
+--- a/crates/xlsx/src/passthrough/read.rs
++++ b/crates/xlsx/src/passthrough/read.rs
+@@ -4,7 +4,7 @@ use super::*;
+ /// rels part is damaged or too large (its part then can't be kept faithfully).
+ fn raw_rels(cx: &mut Ctx<'_>, part: &str) -> Result<Vec<PreservedRel>, String> {
+     let name = rels_part_name(part);
+-    let bytes = match cx.pkg.read_limited(&name, MAX_META) {
++    let bytes = match cx.pkg.read_optional_limited(&name, MAX_META) {
+         Ok(Some(b)) => b,
+         Ok(None) => return Ok(vec![]),
+         Err(e) => return Err(e.to_string()),
+@@ -134,7 +134,7 @@ impl KeptReader {
+                 return Err("it has too many parts".into());
+             }
+             let content_type = self.content_type(&name).ok_or_else(|| format!("{name} has no content type"))?;
+-            let data = match cx.pkg.read_limited(&name, MAX_KEPT_PART) {
++            let data = match cx.pkg.read_optional_limited(&name, MAX_KEPT_PART) {
+                 Ok(Some(d)) => d,
+                 Ok(None) => return Err(format!("{name} is missing")),
+                 Err(e) => return Err(e.to_string()),
+diff --git a/crates/xlsx/src/passthrough/write.rs b/crates/xlsx/src/passthrough/write.rs
+index f6636b7..4685e9b 100644
+--- a/crates/xlsx/src/passthrough/write.rs
++++ b/crates/xlsx/src/passthrough/write.rs
+@@ -147,11 +147,29 @@ fn rel_target(r: &PreservedRel, names: &NameMap) -> Option<String> {
+     if r.external { Some(r.target.clone()) } else { names.get(&normalize(&r.target)).map(|n| format!("/{n}")) }
+ }
+ 
++fn rel_target_for(owner: &str, r: &PreservedRel, names: &NameMap) -> Option<String> {
++    if r.external {
++        return Some(r.target.clone());
++    }
++    let target = names.get(&normalize(&r.target))?;
++    if normalize(owner) == "xl/cellimages.xml"
++        && target.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("xl/"))
++        && let Some(rel) = target.get(3..)
++    {
++        return Some(rel.to_string());
++    }
++    Some(format!("/{target}"))
++}
++
+ /// A kept part's relationships, ids unchanged, targets renamed.
+ pub(super) fn part_rels_xml(rels: &[PreservedRel], names: &NameMap) -> String {
++    part_rels_xml_for("", rels, names)
++}
++
++fn part_rels_xml_for(owner: &str, rels: &[PreservedRel], names: &NameMap) -> String {
+     let mut s = format!("{XML_DECL}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+     for r in rels {
+-        let Some(target) = rel_target(r, names) else { continue };
++        let Some(target) = rel_target_for(owner, r, names) else { continue };
+         let _ = write!(
+             s,
+             "<Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\"{}/>",
+@@ -190,7 +208,7 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap)
+             out.kept.patches.list.push((new.clone(), p.data.clone(), dxfs, p.num_fmts.clone()));
+         }
+         if !p.rels.is_empty() {
+-            out.part(&rels_part_name(&new), None, part_rels_xml(&p.rels, &names).into_bytes());
++            out.part(&rels_part_name(&new), None, part_rels_xml_for(&new, &p.rels, &names).into_bytes());
+         }
+     }
+     names
+@@ -201,6 +219,15 @@ pub(super) fn attach(rels: &mut Rels, list: &[PreservedRel], names: &NameMap) ->
+     let mut ids = HashMap::new();
+     for r in list {
+         if let Some(target) = rel_target(r, names) {
++            let target = if !r.external
++                && is_kind(r, &["cellImage", "cellImages"])
++                && target.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("/xl/"))
++                && let Some(rel) = target.get(4..)
++            {
++                rel.to_string()
++            } else {
++                target
++            };
+             let id = rels.add_raw(&r.rel_type, &target, r.external);
+             ids.insert(r.id.clone(), id);
+         }
+@@ -478,7 +505,19 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
+     }
+     let parts: Vec<PreservedPart> = p.parts.iter().filter(|q| !gone.contains(&normalize(&q.name))).cloned().collect();
+     let rels: Vec<PreservedRel> = p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str())).cloned().collect();
+-    let names = write_parts(out, &parts);
++    let mut initial = NameMap::new();
++    for r in rels.iter().filter(|r| !r.external && is_kind(r, &["cellImage", "cellImages"])) {
++        for norm in reachable(p, r) {
++            let Some(q) = parts.iter().find(|q| normalize(&q.name) == norm) else { continue };
++            if let Some(file) = norm.strip_prefix("xl/media/")
++                && !file.starts_with("cellimage")
++                && out.kept.reserve(&q.name)
++            {
++                initial.insert(norm, q.name.clone());
++            }
++        }
++    }
++    let names = write_parts_named(out, &parts, initial);
+     let ids = attach(wb_rels, &rels, &names);
+     for r in &p.package_rels {
+         if let Some(target) = rel_target(r, &names) {
+diff --git a/crates/xlsx/src/read.rs b/crates/xlsx/src/read.rs
+index b52cbe5..89fb27f 100644
+--- a/crates/xlsx/src/read.rs
++++ b/crates/xlsx/src/read.rs
+@@ -362,10 +362,18 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
+             vec![]
+         }
+     };
++    let cell_images = match crate::cellimages::read(&mut cx, &wb_rels) {
++        Ok(images) => images,
++        Err(error) => {
++            cx.warn(format!("WPS cell images could not be read ({error})"));
++            Default::default()
++        }
++    };
+     // The code of Python cells, which their formulas name by index.
+     cx.python = crate::python_part::read(&mut cx, &wb_rels)?;
+     let mut wb = Workbook::new();
+     wb.sheets.clear();
++    wb.cell_images = Arc::new(cell_images);
+ 
+     read_workbook_styles(&mut cx, &mut wb, &wb_rels)?;
+     read_shared_strings(&mut cx, &wb_rels)?;
+diff --git a/crates/xlsx/src/richdata.rs b/crates/xlsx/src/richdata.rs
+index 1aeaf5d..6dcf60e 100644
+--- a/crates/xlsx/src/richdata.rs
++++ b/crates/xlsx/src/richdata.rs
+@@ -20,53 +20,10 @@ const MAX_IMAGE: u64 = 16 * 1024 * 1024;
+ const MAX_IMAGES_TOTAL: usize = 128 * 1024 * 1024;
+ const MAX_RECORDS: usize = 100_000;
+ const MAX_XML: u64 = 16 * 1024 * 1024;
+-const MAX_PIXELS: u64 = 16_000_000;
+ 
+ /// Header dimensions bound decode allocations in consumers. Full decoding is left to the UI.
+ fn image_type(data: &[u8]) -> Option<(&'static str, &'static str)> {
+-    let dimensions = if data.len() >= 33 && data.starts_with(b"\x89PNG\r\n\x1a\n") && data.get(8..16)? == b"\0\0\0\rIHDR" {
+-        let w = u32::from_be_bytes(data.get(16..20)?.try_into().ok()?);
+-        let h = u32::from_be_bytes(data.get(20..24)?.try_into().ok()?);
+-        Some((w, h, "image/png", "png"))
+-    } else if data.starts_with(&[0xff, 0xd8]) {
+-        jpeg_dimensions(data).map(|(w, h)| (w, h, "image/jpeg", "jpeg"))
+-    } else {
+-        None
+-    };
+-    let (w, h, mime, ext) = dimensions?;
+-    (w > 0 && h > 0 && w <= 8192 && h <= 8192 && u64::from(w) * u64::from(h) <= MAX_PIXELS).then_some((mime, ext))
+-}
+-
+-fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+-    let mut offset = 2usize;
+-    while offset < data.len() {
+-        if *data.get(offset)? != 0xff {
+-            return None;
+-        }
+-        while data.get(offset) == Some(&0xff) {
+-            offset += 1;
+-        }
+-        let marker = *data.get(offset)?;
+-        offset += 1;
+-        if matches!(marker, 0xd9 | 0xda) {
+-            return None;
+-        }
+-        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+-            continue;
+-        }
+-        let len = usize::from(u16::from_be_bytes(data.get(offset..offset.checked_add(2)?)?.try_into().ok()?));
+-        let end = offset.checked_add(len)?;
+-        if len < 2 || end > data.len() {
+-            return None;
+-        }
+-        if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) && len >= 8 {
+-            let h = u16::from_be_bytes(data.get(offset + 3..offset + 5)?.try_into().ok()?);
+-            let w = u16::from_be_bytes(data.get(offset + 5..offset + 7)?.try_into().ok()?);
+-            return Some((u32::from(w), u32::from(h)));
+-        }
+-        offset = end;
+-    }
+-    None
++    CellPicture::image_info(data).map(|(_, _, mime, ext)| (mime, ext))
+ }
+ 
+ fn part(cx: &mut Ctx<'_>, rels: &[Rel], kind: &str) -> Option<String> {
+diff --git a/crates/xlsx/src/tables.rs b/crates/xlsx/src/tables.rs
+index a1d4eb8..993f230 100644
+--- a/crates/xlsx/src/tables.rs
++++ b/crates/xlsx/src/tables.rs
+@@ -139,6 +139,7 @@ const FUTURE_FUNCTIONS: &[&str] = &[
+     "DAYS",
+     "DECIMAL",
+     "DETECTLANGUAGE",
++    "DISPIMG",
+     "DROP",
+     "ENCODEURL",
+     "ERF.PRECISE",
+diff --git a/crates/xlsx/src/tests.rs b/crates/xlsx/src/tests.rs
+index 7308ad5..a94cb70 100644
+--- a/crates/xlsx/src/tests.rs
++++ b/crates/xlsx/src/tests.rs
+@@ -1,6 +1,7 @@
+ //! Integration-style tests: round trips, hand-written fixtures, hostile input and CSV.
+ 
+ mod array_export;
++mod cellimages_tests;
+ mod cellmetadata;
+ mod chart_book_names;
+ mod chart_bool_default;
+diff --git a/crates/xlsx/src/tests/cellimages_tests.rs b/crates/xlsx/src/tests/cellimages_tests.rs
+new file mode 100644
+index 0000000..ed70956
+--- /dev/null
++++ b/crates/xlsx/src/tests/cellimages_tests.rs
+@@ -0,0 +1,599 @@
++//! WPS Office `xl/cellimages.xml` + `=_xlfn.DISPIMG("ID_...",1)` tests.
++
++use std::collections::HashSet;
++use std::sync::Arc;
++
++use gridcraft_core::{CellRef, Value};
++use gridcraft_model::{Cell, CellImage, CellPicture, Formula, Image, Workbook};
++
++use super::make_zip;
++use crate::package::Package;
++use crate::{read_xlsx, write_xlsx};
++
++fn at(value: &str) -> CellRef {
++    CellRef::parse(value).unwrap()
++}
++
++fn png_chunk(out: &mut Vec<u8>, kind: &[u8], body: &[u8]) {
++    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
++    out.extend_from_slice(kind);
++    out.extend_from_slice(body);
++    let mut crc = !0u32;
++    for &byte in kind.iter().chain(body) {
++        crc ^= u32::from(byte);
++        for _ in 0..8 {
++            crc = (crc >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(crc & 1));
++        }
++    }
++    out.extend_from_slice(&(!crc).to_be_bytes());
++}
++
++/// Minimal valid RGB PNG of size `(w, h)` filled with `rgb`.
++fn solid_png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
++    padded_png(w, h, rgb, 0, b'A')
++}
++
++/// Valid RGB PNG padded with an ancillary `tEXt` chunk to reach `target_bytes` (when > 0).
++fn padded_png(w: u32, h: u32, rgb: [u8; 3], target_bytes: usize, tag: u8) -> Vec<u8> {
++    let mut raw = Vec::with_capacity((h as usize) * (1 + (w as usize) * 3));
++    for _ in 0..h {
++        raw.push(0);
++        for _ in 0..w {
++            raw.extend_from_slice(&rgb);
++        }
++    }
++    assert!(raw.len() <= u16::MAX as usize);
++    let len = raw.len() as u16;
++    let mut zlib = vec![0x78, 0x01, 0x01];
++    zlib.extend_from_slice(&len.to_le_bytes());
++    zlib.extend_from_slice(&(!len).to_le_bytes());
++    zlib.extend_from_slice(&raw);
++    let (mut a, mut b) = (1u32, 0u32);
++    for &n in &raw {
++        a = (a + u32::from(n)) % 65521;
++        b = (b + a) % 65521;
++    }
++    zlib.extend_from_slice(&((b << 16) | a).to_be_bytes());
++    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
++    let mut ihdr = Vec::with_capacity(13);
++    ihdr.extend_from_slice(&w.to_be_bytes());
++    ihdr.extend_from_slice(&h.to_be_bytes());
++    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
++    png_chunk(&mut png, b"IHDR", &ihdr);
++    png_chunk(&mut png, b"IDAT", &zlib);
++    if target_bytes > 0 {
++        let overhead = png.len() + 12 + 12;
++        assert!(target_bytes > overhead + 10);
++        let mut body = vec![b'A'; target_bytes - overhead];
++        body[..8].copy_from_slice(b"Comment\0");
++        body[8] = tag;
++        png_chunk(&mut png, b"tEXt", &body);
++    }
++    png_chunk(&mut png, b"IEND", &[]);
++    png
++}
++
++/// Mutates a named entry inside a `make_zip`-produced archive to inject a bad CRC or bad deflate stream.
++fn corrupt_zip_entry(zip_bytes: &mut [u8], target: &str, bad_crc: bool, bad_deflate: bool) {
++    let eocd = (0..=zip_bytes.len().saturating_sub(22))
++        .rev()
++        .find(|&i| zip_bytes[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])
++        .expect("EOCD");
++    let count = u16::from_le_bytes(zip_bytes[eocd + 10..eocd + 12].try_into().unwrap()) as usize;
++    let mut off = u32::from_le_bytes(zip_bytes[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
++    let mut found = false;
++    for _ in 0..count {
++        assert_eq!(&zip_bytes[off..off + 4], &[0x50, 0x4b, 0x01, 0x02]);
++        let name_len = u16::from_le_bytes(zip_bytes[off + 28..off + 30].try_into().unwrap()) as usize;
++        let extra_len = u16::from_le_bytes(zip_bytes[off + 30..off + 32].try_into().unwrap()) as usize;
++        let comment_len = u16::from_le_bytes(zip_bytes[off + 32..off + 34].try_into().unwrap()) as usize;
++        let local_off = u32::from_le_bytes(zip_bytes[off + 42..off + 46].try_into().unwrap()) as usize;
++        let name = std::str::from_utf8(&zip_bytes[off + 46..off + 46 + name_len]).unwrap().to_string();
++        if name == target {
++            found = true;
++            assert_eq!(&zip_bytes[local_off..local_off + 4], &[0x50, 0x4b, 0x03, 0x04]);
++            if bad_crc {
++                for pos in [off + 16, local_off + 14] {
++                    let crc = u32::from_le_bytes(zip_bytes[pos..pos + 4].try_into().unwrap()) ^ 0xffff_ffff;
++                    zip_bytes[pos..pos + 4].copy_from_slice(&crc.to_le_bytes());
++                }
++            }
++            if bad_deflate {
++                let l_name_len = u16::from_le_bytes(zip_bytes[local_off + 26..local_off + 28].try_into().unwrap()) as usize;
++                let l_extra_len = u16::from_le_bytes(zip_bytes[local_off + 28..local_off + 30].try_into().unwrap()) as usize;
++                let payload_start = local_off + 30 + l_name_len + l_extra_len;
++                // Set reserved deflate block type BTYPE=11 (invalid per RFC 1951).
++                zip_bytes[payload_start] = 0x06;
++                zip_bytes[payload_start + 1] ^= 0xff;
++            }
++        }
++        off += 46 + name_len + extra_len + comment_len;
++    }
++    assert!(found, "zip entry {target} not found");
++}
++
++/// Returns all raw entry names stored in a ZIP archive (preserving exact case and duplicates).
++fn raw_zip_names(zip_bytes: &[u8]) -> Vec<String> {
++    let eocd = (0..=zip_bytes.len().saturating_sub(22))
++        .rev()
++        .find(|&i| zip_bytes[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])
++        .expect("EOCD");
++    let count = u16::from_le_bytes(zip_bytes[eocd + 10..eocd + 12].try_into().unwrap()) as usize;
++    let mut off = u32::from_le_bytes(zip_bytes[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
++    let mut names = Vec::with_capacity(count);
++    for _ in 0..count {
++        assert_eq!(&zip_bytes[off..off + 4], &[0x50, 0x4b, 0x01, 0x02]);
++        let name_len = u16::from_le_bytes(zip_bytes[off + 28..off + 30].try_into().unwrap()) as usize;
++        let extra_len = u16::from_le_bytes(zip_bytes[off + 30..off + 32].try_into().unwrap()) as usize;
++        let comment_len = u16::from_le_bytes(zip_bytes[off + 32..off + 34].try_into().unwrap()) as usize;
++        names.push(std::str::from_utf8(&zip_bytes[off + 46..off + 46 + name_len]).unwrap().to_string());
++        off += 46 + name_len + extra_len + comment_len;
++    }
++    names
++}
++
++fn custom_wps_workbook(
++    entries: &[(&str, &str, Option<&str>)],
++    rels: &[(&str, &str, &str, bool)],
++    media: &[(&str, &[u8])],
++) -> Vec<u8> {
++    let ct = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
++  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
++  <Default Extension="xml" ContentType="application/xml"/>
++  <Default Extension="png" ContentType="image/png"/>
++  <Default Extension="bin" ContentType="application/octet-stream"/>
++  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
++  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
++  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
++  <Override PartName="/xl/cellimages.xml" ContentType="application/xml"/>
++</Types>"#;
++    let wb = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
++  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
++</workbook>"#;
++    let wb_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
++  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
++  <Relationship Id="rId2" Type="http://www.wps.cn/officeDocument/2020/cellImage" Target="cellimages.xml"/>
++  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
++</Relationships>"#;
++    let styles = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
++  <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
++  <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
++  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
++  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
++  <cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>
++</styleSheet>"#;
++    let mut sheet = String::from(
++        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Marker</t></is></c><c r="C1"><v>42</v></c></row>"#,
++    );
++    for (i, (id, _, _)) in entries.iter().take(20).enumerate() {
++        let row = i + 2;
++        sheet.push_str(&format!(
++            r#"<row r="{row}"><c r="A{row}" t="inlineStr"><is><t>{id}</t></is></c><c r="B{row}" t="str"><f>_xlfn.DISPIMG("{id}",1)</f><v></v></c></row>"#
++        ));
++    }
++    sheet.push_str("</sheetData></worksheet>");
++
++    let mut ci = String::from(
++        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><etc:cellImages xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:etc="http://www.wps.cn/officeDocument/2017/etCustomData">"#,
++    );
++    for (i, (id, rid, descr)) in entries.iter().enumerate() {
++        let descr_attr = descr.map(|d| format!(" descr=\"{d}\"")).unwrap_or_default();
++        ci.push_str(&format!(
++            r#"<etc:cellImage><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="{}" name="{id}"{descr_attr}/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="95250" cy="95250"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic></etc:cellImage>"#,
++            i + 2
++        ));
++    }
++    ci.push_str("</etc:cellImages>");
++
++    let mut ci_rels = String::from(
++        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
++    );
++    for (rid, ty, target, ext) in rels {
++        let mode = if *ext { " TargetMode=\"External\"" } else { "" };
++        ci_rels.push_str(&format!(r#"<Relationship Id="{rid}" Type="{ty}" Target="{target}"{mode}/>"#));
++    }
++    ci_rels.push_str("</Relationships>");
++
++    let mut parts: Vec<(&str, &[u8])> = vec![
++        ("[Content_Types].xml", ct.as_bytes()),
++        ("_rels/.rels", super::ROOT_RELS.as_bytes()),
++        ("xl/workbook.xml", wb.as_bytes()),
++        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
++        ("xl/styles.xml", styles.as_bytes()),
++        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
++        ("xl/cellimages.xml", ci.as_bytes()),
++        ("xl/_rels/cellimages.xml.rels", ci_rels.as_bytes()),
++    ];
++    parts.extend_from_slice(media);
++    make_zip(&parts)
++}
++
++const IMG_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
++
++fn wps_workbook_bytes(red: &[u8], blue: &[u8]) -> Vec<u8> {
++    let ct = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
++  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
++  <Default Extension="xml" ContentType="application/xml"/>
++  <Default Extension="png" ContentType="image/png"/>
++  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
++  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
++  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
++  <Override PartName="/xl/cellimages.xml" ContentType="application/xml"/>
++</Types>"#;
++    let wb = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
++  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
++</workbook>"#;
++    let wb_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
++  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
++  <Relationship Id="rId2" Type="http://www.wps.cn/officeDocument/2020/cellImage" Target="cellimages.xml"/>
++  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
++</Relationships>"#;
++    let sheet = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
++  <sheetData>
++    <row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c><c r="B1" t="inlineStr"><is><t>Photo</t></is></c></row>
++    <row r="2"><c r="A2" t="inlineStr"><is><t>Red</t></is></c><c r="B2" t="str"><f>_xlfn.DISPIMG("ID_RED_01",1)</f><v></v></c></row>
++    <row r="3"><c r="A3" t="inlineStr"><is><t>Blue</t></is></c><c r="B3" t="str"><f>_xlfn.DISPIMG("ID_BLUE_02",1)</f><v></v></c></row>
++    <row r="4"><c r="A4" t="inlineStr"><is><t>Missing</t></is></c><c r="B4" t="e"><f>_xlfn.DISPIMG("ID_MISSING",1)</f><v>#REF!</v></c></row>
++  </sheetData>
++</worksheet>"#;
++    let cellimages = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<etc:cellImages xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:etc="http://www.wps.cn/officeDocument/2017/etCustomData">
++  <etc:cellImage>
++    <xdr:pic>
++      <xdr:nvPicPr><xdr:cNvPr id="2" name="ID_RED_01" descr="red square"/><xdr:cNvPicPr/></xdr:nvPicPr>
++      <xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>
++      <xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="152400" cy="76200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>
++    </xdr:pic>
++  </etc:cellImage>
++  <etc:cellImage>
++    <xdr:pic>
++      <xdr:nvPicPr><xdr:cNvPr id="3" name="ID_BLUE_02"/><xdr:cNvPicPr/></xdr:nvPicPr>
++      <xdr:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>
++      <xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="76200" cy="152400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>
++    </xdr:pic>
++  </etc:cellImage>
++</etc:cellImages>"#;
++    let ci_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
++  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>
++  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image2.png"/>
++</Relationships>"#;
++    let styles = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
++  <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
++  <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
++  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
++  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
++  <cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>
++</styleSheet>"#;
++    make_zip(&[
++        ("[Content_Types].xml", ct.as_bytes()),
++        ("_rels/.rels", super::ROOT_RELS.as_bytes()),
++        ("xl/workbook.xml", wb.as_bytes()),
++        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
++        ("xl/styles.xml", styles.as_bytes()),
++        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
++        ("xl/cellimages.xml", cellimages.as_bytes()),
++        ("xl/_rels/cellimages.xml.rels", ci_rels.as_bytes()),
++        ("xl/media/image1.png", red),
++        ("xl/media/image2.png", blue),
++    ])
++}
++
++#[test]
++fn wps_cellimages_reads_and_roundtrips_without_loss() {
++    let red = solid_png(16, 8, [220, 40, 40]);
++    let blue = solid_png(8, 16, [40, 80, 220]);
++    let src = wps_workbook_bytes(&red, &blue);
++
++    let (wb, report) = read_xlsx(&src).unwrap();
++    assert!(report.warnings.is_empty(), "unexpected warnings: {:?}", report.warnings);
++    assert_eq!(wb.cell_images.len(), 2);
++    let p1 = wb.cell_images.get("ID_RED_01").unwrap();
++    assert_eq!(p1.picture.data, red);
++    assert_eq!(p1.picture.mime, "image/png");
++    assert_eq!(p1.alt, "red square");
++    assert_eq!(p1.picture.dimensions(), Some((16, 8)));
++
++    let sh = wb.sheet(0).unwrap();
++    assert_eq!(sh.cell(at("B2")).unwrap().formula.as_deref().unwrap().text, r#"DISPIMG("ID_RED_01",1)"#);
++    assert_eq!(
++        wb.cell_picture(sh, at("B2")).map(|(id, p, alt)| (id, p.data.clone(), alt)),
++        Some((Some("ID_RED_01".into()), red.clone(), "red square"))
++    );
++    assert!(wb.cell_picture(sh, at("B4")).is_none());
++
++    // Round-trip save without changes keeps cellimages.xml, its rels, media, and _xlfn.DISPIMG.
++    let saved = write_xlsx(&wb).unwrap();
++    let mut pkg = Package::open(&saved).unwrap();
++    let wb_rels = pkg.rels("xl/workbook.xml").unwrap();
++    let ci_rel = wb_rels.iter().find(|r| r.kind == "cellImage").expect("cellImage rel preserved");
++    assert_eq!(ci_rel.target, "xl/cellimages.xml");
++    let ci_rels = pkg.rels("xl/cellimages.xml").unwrap();
++    assert_eq!(ci_rels.len(), 2);
++    assert_eq!(pkg.read("xl/media/image1.png").unwrap().unwrap(), red);
++    assert_eq!(pkg.read("xl/media/image2.png").unwrap().unwrap(), blue);
++    let sheet_xml = String::from_utf8(pkg.read("xl/worksheets/sheet1.xml").unwrap().unwrap()).unwrap();
++    assert!(sheet_xml.contains(r#"_xlfn.DISPIMG("ID_RED_01",1)"#), "sheet xml: {sheet_xml}");
++    assert!(sheet_xml.contains(r#"_xlfn.DISPIMG("ID_BLUE_02",1)"#), "sheet xml: {sheet_xml}");
++    assert!(!sheet_xml.contains("_xlfn.SINGLE"), "must not wrap DISPIMG with @/SINGLE: {sheet_xml}");
++
++    // Second open after round-trip still reads identically.
++    let (wb2, report2) = read_xlsx(&saved).unwrap();
++    assert!(report2.warnings.is_empty(), "unexpected warnings on 2nd read: {:?}", report2.warnings);
++    assert_eq!(wb2.cell_images, wb.cell_images);
++    let sh2 = wb2.sheet(0).unwrap();
++    assert_eq!(sh2.cell(at("B2")).unwrap().formula.as_deref().unwrap().text, r#"DISPIMG("ID_RED_01",1)"#);
++}
++
++#[test]
++fn wps_cellimages_coexists_with_edits_floating_images_and_richdata() {
++    let red = solid_png(12, 12, [220, 40, 40]);
++    let blue = solid_png(12, 12, [40, 80, 220]);
++    let green = solid_png(10, 10, [40, 200, 80]);
++    let yellow = solid_png(6, 6, [230, 220, 40]);
++    let src = wps_workbook_bytes(&red, &blue);
++
++    let (mut wb, _) = read_xlsx(&src).unwrap();
++    // Edit another cell, add a floating image, and add an MS-XLSX static cell picture.
++    let sh = wb.sheet_mut(0).unwrap();
++    sh.set_cell(at("C2"), Cell::value(Value::text("edited")));
++    sh.images.push(Image {
++        id: 1,
++        data: Arc::new(green.clone()),
++        mime: "image/png".into(),
++        anchor: Default::default(),
++        alt: "floating".into(),
++    });
++    sh.set_picture(at("D2"), Arc::new(CellPicture { data: yellow.clone(), mime: "image/png".into(), alt: "rich".into() }));
++
++    let saved = write_xlsx(&wb).unwrap();
++    let (wb2, report2) = read_xlsx(&saved).unwrap();
++    assert!(report2.warnings.is_empty(), "warnings: {:?}", report2.warnings);
++    let sh2 = wb2.sheet(0).unwrap();
++    assert_eq!(sh2.value(at("C2")), Value::text("edited"));
++    assert_eq!(wb2.cell_images.get("ID_RED_01").unwrap().picture.data, red);
++    assert_eq!(wb2.cell_images.get("ID_BLUE_02").unwrap().picture.data, blue);
++    assert_eq!(sh2.images.len(), 1);
++    assert_eq!(*sh2.images[0].data, green);
++    assert_eq!(sh2.cell_pictures.get(&at("D2")).unwrap().data, yellow);
++}
++
++#[test]
++fn wps_cellimages_fallback_writer_when_not_preserved() {
++    let red = solid_png(8, 4, [200, 30, 30]);
++    let mut wb = Workbook::new();
++    let mut map = std::collections::BTreeMap::new();
++    map.insert(
++        "ID_SYNTH_1".to_string(),
++        CellImage::new(Arc::new(CellPicture { data: red.clone(), mime: "image/png".into(), alt: String::new() }), "synth"),
++    );
++    wb.cell_images = Arc::new(map);
++    wb.sheet_mut(0).unwrap().set_cell(at("A1"), Cell::formula(Formula::new(r#"=DISPIMG("ID_SYNTH_1",1)"#)));
++
++    let saved = write_xlsx(&wb).unwrap();
++    let (wb2, report2) = read_xlsx(&saved).unwrap();
++    assert!(report2.warnings.is_empty(), "warnings: {:?}", report2.warnings);
++    assert_eq!(wb2.cell_images.get("ID_SYNTH_1").unwrap().picture.data, red);
++    assert_eq!(wb2.cell_images.get("ID_SYNTH_1").unwrap().alt, "synth");
++}
++
++#[test]
++fn wps_cellimages_shares_arc_across_distinct_alt_without_cloning_or_oom() {
++    let big15 = padded_png(16, 8, [220, 40, 40], 15 * 1024 * 1024, b'S');
++    let ids: Vec<String> = (0..180).map(|i| format!("ID_SH_{i}")).collect();
++    let alts: Vec<String> = (0..180).map(|i| format!("alt_{i}")).collect();
++    let entries: Vec<(&str, &str, Option<&str>)> = ids.iter().zip(&alts).map(|(id, alt)| (id.as_str(), "rId1", Some(alt.as_str()))).collect();
++    let src = custom_wps_workbook(&entries, &[("rId1", IMG_REL, "media/image1.png", false)], &[("xl/media/image1.png", &big15)]);
++
++    let (mut wb, report) = read_xlsx(&src).unwrap();
++    assert!(report.warnings.is_empty(), "warnings: {:?}", report.warnings);
++    assert_eq!(wb.cell_images.len(), 180);
++    let first = wb.cell_images.get("ID_SH_0").unwrap();
++    let last = wb.cell_images.get("ID_SH_179").unwrap();
++    assert!(Arc::ptr_eq(&first.picture, &last.picture), "entries targeting the same media must share one Arc payload");
++    assert_eq!(first.alt, "alt_0");
++    assert_eq!(last.alt, "alt_179");
++
++    // Fallback writer (without passthrough) also deduplicates shared Arc payloads into one media part.
++    wb.preserved = None;
++    let saved = write_xlsx(&wb).unwrap();
++    let media_parts: Vec<String> = raw_zip_names(&saved).into_iter().filter(|n| n.to_ascii_lowercase().starts_with("xl/media/")).collect();
++    assert_eq!(media_parts.len(), 1, "shared Arc should write one media file: {media_parts:?}");
++    let (wb2, report2) = read_xlsx(&saved).unwrap();
++    assert!(report2.warnings.is_empty(), "warnings on reload: {:?}", report2.warnings);
++    assert_eq!(wb2.cell_images.len(), 180);
++    assert!(Arc::ptr_eq(&wb2.cell_images["ID_SH_0"].picture, &wb2.cell_images["ID_SH_179"].picture));
++    assert_eq!(wb2.cell_images["ID_SH_179"].alt, "alt_179");
++}
++
++#[test]
++fn wps_cellimages_corrupt_crc_or_deflate_does_not_poison_workbook() {
++    let red = solid_png(16, 8, [220, 40, 40]);
++    let blue = solid_png(8, 16, [40, 80, 220]);
++
++    for (entry, bad_crc, bad_deflate, expect_blue) in [
++        ("xl/media/image1.png", true, false, true),
++        ("xl/media/image1.png", false, true, true),
++        ("xl/cellimages.xml", true, false, false),
++        ("xl/_rels/cellimages.xml.rels", true, false, false),
++    ] {
++        let mut src = wps_workbook_bytes(&red, &blue);
++        corrupt_zip_entry(&mut src, entry, bad_crc, bad_deflate);
++        let (wb, report) = read_xlsx(&src).unwrap_or_else(|e| panic!("case ({entry}, crc={bad_crc}, deflate={bad_deflate}) failed to open: {e}"));
++        assert!(
++            !report.warnings.iter().any(|w| w.contains("more than 1 GB")),
++            "case {entry} poisoned decompression budget: {:?}",
++            report.warnings
++        );
++        assert!(!report.warnings.is_empty(), "case {entry} should emit a warning");
++        let sh = wb.sheet(0).unwrap();
++        assert_eq!(sh.value(at("A2")), Value::text("Red"), "sheet data intact for {entry}");
++        assert!(!wb.cell_images.contains_key("ID_RED_01"), "damaged image dropped for {entry}");
++        if expect_blue {
++            assert_eq!(wb.cell_images.get("ID_BLUE_02").expect("sibling image kept").picture.data, blue);
++        } else {
++            assert!(wb.cell_images.is_empty());
++        }
++    }
++}
++
++#[test]
++fn wps_cellimages_oversized_or_over_budget_keeps_valid_siblings() {
++    let blue = solid_png(8, 16, [40, 80, 220]);
++
++    // 1. Single image > 16 MiB drops only that image, keeping sibling valid image.
++    let over16 = padded_png(16, 8, [220, 40, 40], 16 * 1024 * 1024 + 100, b'H');
++    let src_over16 = custom_wps_workbook(
++        &[("ID_HUGE", "rId1", None), ("ID_BLUE_02", "rId2", None)],
++        &[("rId1", IMG_REL, "media/image1.png", false), ("rId2", IMG_REL, "media/image2.png", false)],
++        &[("xl/media/image1.png", &over16), ("xl/media/image2.png", &blue)],
++    );
++    let (wb, report) = read_xlsx(&src_over16).unwrap();
++    assert!(!report.warnings.is_empty());
++    assert!(!wb.cell_images.contains_key("ID_HUGE"));
++    assert_eq!(wb.cell_images.get("ID_BLUE_02").expect("sibling image kept").picture.data, blue);
++
++    // 2. Non-image garbage (> 128 MiB combined) must not eat the image budget before validation.
++    let junk15 = vec![b'X'; 15 * 1024 * 1024];
++    let junk_ids: Vec<String> = (1..=9).map(|i| format!("ID_JUNK_{i}")).collect();
++    let junk_rids: Vec<String> = (1..=9).map(|i| format!("rId{i}")).collect();
++    let junk_targets: Vec<String> = (1..=9).map(|i| format!("media/junk{i}.bin")).collect();
++    let junk_paths: Vec<String> = (1..=9).map(|i| format!("xl/media/junk{i}.bin")).collect();
++    let mut entries: Vec<(&str, &str, Option<&str>)> =
++        junk_ids.iter().zip(&junk_rids).map(|(id, rid)| (id.as_str(), rid.as_str(), None)).collect();
++    entries.push(("ID_GOOD", "rId10", None));
++    let mut rels: Vec<(&str, &str, &str, bool)> =
++        junk_rids.iter().zip(&junk_targets).map(|(rid, t)| (rid.as_str(), IMG_REL, t.as_str(), false)).collect();
++    rels.push(("rId10", IMG_REL, "media/good.png", false));
++    let mut media: Vec<(&str, &[u8])> = junk_paths.iter().map(|p| (p.as_str(), junk15.as_slice())).collect();
++    media.push(("xl/media/good.png", &blue));
++    let src_junk = custom_wps_workbook(&entries, &rels, &media);
++    let (wb_junk, report_junk) = read_xlsx(&src_junk).unwrap();
++    assert!(!report_junk.warnings.is_empty());
++    assert_eq!(wb_junk.cell_images.len(), 1);
++    assert_eq!(wb_junk.cell_images.get("ID_GOOD").expect("valid image kept after junk").picture.data, blue);
++
++    // 3. Cumulative > 128 MiB across distinct valid PNGs drops only excess images, keeping earlier + later fitting ones.
++    let bigs: Vec<Vec<u8>> = (0u8..9).map(|i| padded_png(16, 8, [20 + i * 20, 40, 80], 15 * 1024 * 1024, b'0' + i)).collect();
++    let big_ids: Vec<String> = (1..=9).map(|i| format!("ID_BIG_{i}")).collect();
++    let big_rids: Vec<String> = (1..=9).map(|i| format!("rId{i}")).collect();
++    let big_targets: Vec<String> = (1..=9).map(|i| format!("media/image{i}.png")).collect();
++    let big_paths: Vec<String> = (1..=9).map(|i| format!("xl/media/image{i}.png")).collect();
++    let mut entries: Vec<(&str, &str, Option<&str>)> =
++        big_ids.iter().zip(&big_rids).map(|(id, rid)| (id.as_str(), rid.as_str(), None)).collect();
++    entries.push(("ID_SMALL_10", "rId10", None));
++    let mut rels: Vec<(&str, &str, &str, bool)> =
++        big_rids.iter().zip(&big_targets).map(|(rid, t)| (rid.as_str(), IMG_REL, t.as_str(), false)).collect();
++    rels.push(("rId10", IMG_REL, "media/image10.png", false));
++    let mut media: Vec<(&str, &[u8])> = big_paths.iter().zip(&bigs).map(|(p, b)| (p.as_str(), b.as_slice())).collect();
++    media.push(("xl/media/image10.png", &blue));
++    let src_cum = custom_wps_workbook(&entries, &rels, &media);
++    let (wb_cum, report_cum) = read_xlsx(&src_cum).unwrap();
++    assert!(!report_cum.warnings.is_empty());
++    for i in 1..=8 {
++        assert!(wb_cum.cell_images.contains_key(&format!("ID_BIG_{i}")), "keeps image {i}");
++    }
++    assert!(!wb_cum.cell_images.contains_key("ID_BIG_9"), "drops 9th image over 128 MiB");
++    assert_eq!(wb_cum.cell_images.get("ID_SMALL_10").expect("keeps 10th small image").picture.data, blue);
++}
++
++#[test]
++fn wps_write_avoids_u32_overflow_and_case_insensitive_media_collisions() {
++    let red = solid_png(16, 8, [220, 40, 40]);
++    let green = solid_png(8, 16, [40, 200, 80]);
++    let f1 = solid_png(6, 6, [250, 0, 120]);
++    let f2 = solid_png(6, 6, [0, 250, 120]);
++    let f3 = solid_png(6, 6, [120, 0, 250]);
++
++    // 1. Preserved image4294967295.png + image2.png + 3 floating images: no u32 overflow / wrap / duplicate.
++    let src_max = custom_wps_workbook(
++        &[("ID_MAX", "rId1", None), ("ID_TWO", "rId2", None)],
++        &[("rId1", IMG_REL, "media/image4294967295.png", false), ("rId2", IMG_REL, "media/image2.png", false)],
++        &[("xl/media/image4294967295.png", &red), ("xl/media/image2.png", &green)],
++    );
++    let (mut wb_max, report) = read_xlsx(&src_max).unwrap();
++    assert!(report.warnings.is_empty(), "warnings: {:?}", report.warnings);
++    for (i, bytes) in [&f1, &f2, &f3].into_iter().enumerate() {
++        wb_max.sheet_mut(0).unwrap().images.push(Image {
++            id: (i + 1) as u32,
++            data: Arc::new(bytes.clone()),
++            mime: "image/png".into(),
++            anchor: Default::default(),
++            alt: format!("float-{i}"),
++        });
++    }
++    let saved_max = write_xlsx(&wb_max).unwrap();
++    let names_max = raw_zip_names(&saved_max);
++    let lower_max: HashSet<String> = names_max.iter().map(|n| n.to_ascii_lowercase()).collect();
++    assert_eq!(lower_max.len(), names_max.len(), "unique OPC part names: {names_max:?}");
++    assert!(!lower_max.contains("xl/media/image0.png"), "must not wrap to image0.png: {names_max:?}");
++    let (reloaded_max, rep_max) = read_xlsx(&saved_max).unwrap();
++    assert!(rep_max.warnings.is_empty(), "reload warnings: {:?}", rep_max.warnings);
++    assert_eq!(reloaded_max.cell_images["ID_MAX"].picture.data, red);
++    assert_eq!(reloaded_max.cell_images["ID_TWO"].picture.data, green);
++    assert_eq!(reloaded_max.sheet(0).unwrap().images.len(), 3);
++
++    // 2. Preserved uppercase XL/Media/Image1.png + 1 distinct floating image: no case-colliding xl/media/image1.png.
++    let src_upper = custom_wps_workbook(
++        &[("ID_UPPER", "rId1", None)],
++        &[("rId1", IMG_REL, "Media/Image1.png", false)],
++        &[("XL/Media/Image1.png", &red)],
++    );
++    let (mut wb_upper, report_upper) = read_xlsx(&src_upper).unwrap();
++    assert!(report_upper.warnings.is_empty(), "warnings: {:?}", report_upper.warnings);
++    wb_upper.sheet_mut(0).unwrap().images.push(Image {
++        id: 1,
++        data: Arc::new(f1.clone()),
++        mime: "image/png".into(),
++        anchor: Default::default(),
++        alt: "float-upper".into(),
++    });
++    let saved_upper = write_xlsx(&wb_upper).unwrap();
++    let media_upper: Vec<String> = raw_zip_names(&saved_upper).into_iter().filter(|n| n.to_ascii_lowercase().starts_with("xl/media/")).collect();
++    assert_eq!(media_upper.len(), 2, "media parts: {media_upper:?}");
++    let lower_media: HashSet<String> = media_upper.iter().map(|n| n.to_ascii_lowercase()).collect();
++    assert_eq!(lower_media.len(), 2, "case-insensitive unique media parts: {media_upper:?}");
++    let (reloaded_upper, rep_upper) = read_xlsx(&saved_upper).unwrap();
++    assert!(rep_upper.warnings.is_empty(), "reload warnings: {:?}", rep_upper.warnings);
++    assert_eq!(reloaded_upper.cell_images["ID_UPPER"].picture.data, red);
++    assert_eq!(reloaded_upper.sheet(0).unwrap().images.len(), 1);
++    assert_eq!(*reloaded_upper.sheet(0).unwrap().images[0].data, f1);
++}
++
++#[test]
++fn wps_cellimages_rejects_non_image_rel_external_and_traversal() {
++    let blue = solid_png(8, 16, [40, 80, 220]);
++    let red = solid_png(16, 8, [220, 40, 40]);
++    let ws_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet";
++    let src = custom_wps_workbook(
++        &[
++            ("ID_WRONG_TYPE", "rId1", None),
++            ("ID_EXTERNAL", "rId2", None),
++            ("ID_TRAVERSAL", "rId3", None),
++            ("ID_VALID", "rId4", Some("ok")),
++        ],
++        &[
++            ("rId1", ws_rel, "media/image1.png", false),
++            ("rId2", IMG_REL, "https://example.invalid/evil.png", true),
++            ("rId3", IMG_REL, "../../../etc/passwd", false),
++            ("rId4", IMG_REL, "media/image2.png", false),
++        ],
++        &[("xl/media/image1.png", &red), ("xl/media/image2.png", &blue)],
++    );
++    let (wb, report) = read_xlsx(&src).unwrap();
++    assert!(!report.warnings.is_empty());
++    assert!(!wb.cell_images.contains_key("ID_WRONG_TYPE"), "non-image rel type rejected");
++    assert!(!wb.cell_images.contains_key("ID_EXTERNAL"), "external rel rejected");
++    assert!(!wb.cell_images.contains_key("ID_TRAVERSAL"), "traversal target rejected");
++    assert_eq!(wb.cell_images.get("ID_VALID").expect("valid sibling kept").picture.data, blue);
++    assert_eq!(wb.cell_images.get("ID_VALID").unwrap().alt, "ok");
++}
+diff --git a/crates/xlsx/src/write.rs b/crates/xlsx/src/write.rs
+index 8845f1b..67f9cd9 100644
+--- a/crates/xlsx/src/write.rs
++++ b/crates/xlsx/src/write.rs
+@@ -69,6 +69,9 @@ impl Rels {
+     pub fn is_empty(&self) -> bool {
+         self.items.is_empty()
+     }
++    pub fn has_kind(&self, kind: &str) -> bool {
++        self.items.iter().any(|(_, ty, _, ext)| !ext && ty.rsplit('/').next().is_some_and(|k| k.eq_ignore_ascii_case(kind)))
++    }
+     pub fn xml(&self) -> String {
+         let mut s = format!("{XML_DECL}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+         for (id, ty, target, ext) in &self.items {
+@@ -153,24 +156,37 @@ impl Out {
+         if let Some(ct) = content_type {
+             self.overrides.push((format!("/{name}"), ct.to_string()));
+         }
+-        // Every `xl/media/image*.ext` part is indexed as it is added, preserved ones included, so a
+-        // later identical picture finds it instead of writing a second copy.
+-        if let Some((ext, file)) = name.strip_prefix("xl/media/").filter(|f| f.starts_with("image")).and_then(|f| Some((f.rsplit_once('.')?.1, f))) {
+-            self.media.entry((ext.to_string(), sha2::Sha256::digest(&data).into())).or_insert_with(|| file.to_string());
++        // Every `xl/media/*` part is reserved case-insensitively so fresh floating images never
++        // collide with preserved media (regardless of casing or large numeric suffixes), and
++        // `image*.*` parts are indexed by content hash so identical pictures are written once.
++        let trimmed = name.trim_start_matches('/');
++        if let Some(file) = trimmed.get(..9).filter(|p| p.eq_ignore_ascii_case("xl/media/")).and_then(|_| trimmed.get(9..)) {
++            self.kept.reserve(trimmed);
++            if file.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("image"))
++                && let Some((_, ext)) = file.rsplit_once('.')
++            {
++                self.media.entry((ext.to_ascii_lowercase(), sha2::Sha256::digest(&data).into())).or_insert_with(|| file.to_string());
++            }
+         }
+         self.parts.push((name.to_string(), data));
+     }
+     /// The `xl/media` file name (`imageN.ext`) holding `data`. A picture used on several sheets,
+     /// or twice on one, is written once and every drawing points to that part, as in Excel.
+     pub fn image_part(&mut self, ext: &str, data: &[u8]) -> String {
+-        let key = (ext.to_string(), sha2::Sha256::digest(data).into());
++        let key = (ext.to_ascii_lowercase(), sha2::Sha256::digest(data).into());
+         if let Some(file) = self.media.get(&key) {
+             return file.clone();
+         }
+-        self.images += 1;
+-        let file = format!("image{}.{ext}", self.images);
++        let (file, part) = loop {
++            self.images = self.images.saturating_add(1);
++            let file = format!("image{}.{ext}", self.images);
++            let part = format!("xl/media/{file}");
++            if self.kept.reserve(&part) || self.images == u32::MAX {
++                break (file, part);
++            }
++        };
+         // Not through `part`: that would hash the same bytes again to index them.
+-        self.parts.push((format!("xl/media/{file}"), data.to_vec()));
++        self.parts.push((part, data.to_vec()));
+         self.media.insert(key, file.clone());
+         file
+     }
+@@ -399,6 +415,9 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
+         );
+         wb_rels.add("sheetMetadata", "metadata.xml");
+     }
++    if !wb.cell_images.is_empty() && !wb_rels.has_kind("cellImage") && !wb_rels.has_kind("cellImages") {
++        crate::cellimages::write(wb, &mut out, &mut wb_rels)?;
++    }
+     if !out.persons.is_empty() {
+         let mut x = format!("{XML_DECL}<personList xmlns=\"{NS_THREADED}\" xmlns:x=\"{NS_MAIN}\">");
+         for (i, name) in out.persons.iter().enumerate() {

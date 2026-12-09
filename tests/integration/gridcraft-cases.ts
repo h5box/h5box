@@ -13,3 +13,8 @@ export const WORKBOOK_PATH = '/tmp/gridcraft.xlsx';
 export const CHINESE_LABEL = '中文销售汇总';
 export const FORMULA_TEXT = '=SUM(B1:B2)';
 export const FORMULA_VALUE = '42';
+
+export const WPS_DISPIMG_FIXTURE = 'tests/spreadsheets/wps-dispimg.xlsx';
+export const WPS_DISPIMG_PATH = '/tmp/wps-dispimg.xlsx';
+export const WPS_DISPIMG_SAVED = '/tmp/wps-dispimg-saved.xlsx';
+export const WPS_DISPIMG_EDITED = '/tmp/wps-dispimg-edited.xlsx';
