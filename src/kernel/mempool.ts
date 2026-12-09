@@ -33,8 +33,19 @@ import { subtract, totalBytes, type Range } from './ranges.ts';
 const POOL_COUNT = 8;
 /** ...with at most this many bytes written in total (what they hold of the host's memory). */
 const POOL_BYTES = 128 << 20;
-/** Memories written further are left to the garbage collector. */
+/** Threshold above which a memory uses the bounded large-memory slots rather than the regular pool. */
 export const POOL_MAX_MEMORY_BYTES = 64 << 20;
+/**
+ * Large memories (written past POOL_MAX_MEMORY_BYTES) kept at most: 2 covers sequential fork/exec
+ * and a 2-way concurrent fork/pipeline without leaking a new WebAssembly.Memory on every fork.
+ */
+const LARGE_POOL_COUNT = 2;
+/**
+ * Total written bytes kept in the large-memory slots (1 GiB): bounds idle retention while still
+ * keeping two <=512 MiB memories or one <=1 GiB memory (e.g. a glibc multi-threaded process that
+ * reaches 576–768 MiB before forking).
+ */
+const LARGE_POOL_BYTES = 1024 << 20;
 /** How long an allocation keeps retrying while the page is out of memories. */
 const RETRY_MS = 2000;
 /** The smallest maximum to fall back to when a larger one is refused (64 MiB). */
@@ -74,6 +85,7 @@ interface Entry {
   written: number;
   left: Range[];
   kept: boolean;
+  seq: number;
 }
 
 export interface MemoryPoolOptions {
@@ -86,9 +98,12 @@ export interface MemoryPoolOptions {
 
 export class MemoryPool {
   private readonly pool: Entry[] = [];
+  private readonly large: Entry[] = [];
   /** The maximum asked for, of the memories made with a smaller one. */
   private readonly asked = new WeakMap<WebAssembly.Memory, number>();
   private bytes = 0;
+  private largeBytes = 0;
+  private seq = 0;
   private readonly retryMs: number;
   private readonly onRefused: (() => void) | undefined;
   private readonly later: MemoryPoolOptions['later'];
@@ -174,15 +189,24 @@ export class MemoryPool {
     if (exact !== undefined && size > exact) return;
     const left = subtract(dirty ?? [{ addr: 0, len: size }], [{ addr: size, len: Infinity }]);
     const written = totalBytes(left);
-    if (written > POOL_MAX_MEMORY_BYTES) return;
-    this.pool.push({ memory, maxPages, asked: this.asked.get(memory) ?? maxPages, written, left, kept: exact !== undefined });
+    if (written > POOL_MAX_MEMORY_BYTES) {
+      if (written > LARGE_POOL_BYTES) return;
+      this.large.push({ memory, maxPages, asked: this.asked.get(memory) ?? maxPages, written, left, kept: exact !== undefined, seq: ++this.seq });
+      this.largeBytes += written;
+      this.stats.pooled++;
+      // Over budget: drop the oldest first so the memory that just exited stays for the next fork/exec.
+      while (this.large.length > LARGE_POOL_COUNT || this.largeBytes > LARGE_POOL_BYTES) this.remove(this.large, 0);
+      this.wipeLater();
+      return;
+    }
+    this.pool.push({ memory, maxPages, asked: this.asked.get(memory) ?? maxPages, written, left, kept: exact !== undefined, seq: ++this.seq });
     this.bytes += written;
     this.stats.pooled++;
     // Over budget: let the largest go first.
     while (this.pool.length > POOL_COUNT || this.bytes > POOL_BYTES) {
       let largest = 0;
       for (let i = 1; i < this.pool.length; i++) if (this.pool[i].written > this.pool[largest].written) largest = i;
-      this.remove(largest);
+      this.remove(this.pool, largest);
     }
     this.wipeLater();
   }
@@ -193,7 +217,7 @@ export class MemoryPool {
     this.wiping = true;
     this.later(() => {
       this.wiping = false;
-      const entry = this.pool.find((e) => e.left.length > 0);
+      const entry = this.pool.find((e) => e.left.length > 0) ?? this.large.find((e) => e.left.length > 0);
       if (!entry) return;
       const bytes = new Uint8Array(entry.memory.buffer);
       for (let budget = WIPE_SLICE; budget > 0 && entry.left.length > 0; ) {
@@ -212,6 +236,23 @@ export class MemoryPool {
   clear(): void {
     this.pool.length = 0;
     this.bytes = 0;
+    this.dropLarge();
+  }
+
+  /** Lets go of the bounded large-memory slots (when the box goes quiet or the host refuses a new memory). */
+  dropLarge(): void {
+    this.large.length = 0;
+    this.largeBytes = 0;
+  }
+
+  /** Appends memories currently kept in the large-memory slots to `out` (for WorkerPool.inUse accounting). */
+  addLargeMemories(out: WebAssembly.Memory[]): void {
+    for (let i = 0; i < this.large.length; i++) out.push(this.large[i].memory);
+  }
+
+  /** Memories currently kept in the large-memory slots. */
+  largeMemories(): WebAssembly.Memory[] {
+    return this.large.map((e) => e.memory);
   }
 
   private take(pages: number, maxPages: number, copy: Range[] | null, fit: 'small' | 'large' | 'exact'): Pooled | null {
@@ -220,33 +261,41 @@ export class MemoryPool {
     // ones were all the page had room for); unless for 'exact', one an
     // 'exact' image did not hand back first (grown, it is of no use to the
     // next such image). Then, for a copy, one not larger than asked (the copy
-    // decides its size), with the least left to clear besides what the copy
-    // overwrites, of those the least wiped (the others are for new images),
-    // and the largest (least to grow). Otherwise, for an image that grows, a
+    // decides its size), preferring an already-large memory when asked for one
+    // (avoiding inflating a small memory), with the least left to clear besides
+    // what the copy overwrites, of those the least wiped (the others are for
+    // new images), the largest (least to grow), and the most recently exited.
+    // Otherwise, for an image that grows or already wants a large memory, a
     // large one first; for any other, any but a large one (and for 'exact'
-    // none larger than asked); then the least left to wipe, and the largest or
-    // the smallest.
+    // none larger than asked); then the least left to wipe, the largest or
+    // the smallest, and the most recently exited.
+    let pickList: Entry[] = this.pool;
     let pick = -1;
     let pickKey: number[] = [];
-    for (let i = 0; i < this.pool.length; i++) {
-      const { asked, maxPages: max, memory, written, left, kept: handed } = this.pool[i];
-      const size = memory.buffer.byteLength;
-      if (asked !== maxPages || max < pages || ((copy || fit === 'exact') && size > want)) continue;
-      const large = size > POOL_MAX_MEMORY_BYTES ? 1 : 0;
-      const kept = fit !== 'exact' && handed ? 1 : 0;
-      const unwiped = totalBytes(left);
-      const key = copy
-        ? [-max, kept, totalBytes(subtract(left, copy)), written - unwiped, -size]
-        : fit === 'large'
-          ? [-max, kept, -large, unwiped, -size]
-          : [-max, kept, large, unwiped, size];
-      if (pick < 0 || before(key, pickKey)) {
-        pick = i;
-        pickKey = key;
+    const passes = this.large.length > 0 ? 2 : 1;
+    for (let pass = 0; pass < passes; pass++) {
+      const list = pass === 0 ? this.pool : this.large;
+      for (let i = 0; i < list.length; i++) {
+        const { asked, maxPages: max, memory, written, left, kept: handed, seq } = list[i];
+        const size = memory.buffer.byteLength;
+        if (asked !== maxPages || max < pages || ((copy || fit === 'exact') && size > want)) continue;
+        const large = size > POOL_MAX_MEMORY_BYTES ? 1 : 0;
+        const kept = fit !== 'exact' && handed ? 1 : 0;
+        const unwiped = totalBytes(left);
+        const key = copy
+          ? [-max, kept, -large, totalBytes(subtract(left, copy)), written - unwiped, -size, -seq]
+          : fit === 'large' || want > POOL_MAX_MEMORY_BYTES
+            ? [-max, kept, -large, unwiped, -size, -seq]
+            : [-max, kept, large, unwiped, size, -seq];
+        if (pick < 0 || before(key, pickKey)) {
+          pickList = list;
+          pick = i;
+          pickKey = key;
+        }
       }
     }
     if (pick < 0) return null;
-    const { memory, maxPages: max, left } = this.remove(pick);
+    const { memory, maxPages: max, left } = this.remove(pickList, pick);
     const size = memory.buffer.byteLength;
     if (!copy && left.length > 0) {
       // What the previous owner may have written and is not wiped yet.
@@ -265,9 +314,10 @@ export class MemoryPool {
     return copy ? { memory, maxPages: max, dirty: left } : { memory, maxPages: max };
   }
 
-  private remove(index: number): Entry {
-    const [entry] = this.pool.splice(index, 1);
-    this.bytes -= entry.written;
+  private remove(list: Entry[], index: number): Entry {
+    const [entry] = list.splice(index, 1);
+    if (list === this.large) this.largeBytes -= entry.written;
+    else this.bytes -= entry.written;
     return entry;
   }
 }

@@ -40,7 +40,7 @@ import { Vfs } from './fs/vfs.ts';
 import { fsnotify } from './inotify.ts';
 import { reapClosed, revokeLeases } from './lease.ts';
 import { Loader, checkArm64Args, keepArm64Module, type Arm64Option, type ExecImage, type LoadedExecutable } from './loader.ts';
-import { MemoryPool, stepDown, type Pooled } from './mempool.ts';
+import { MemoryPool, POOL_MAX_MEMORY_BYTES, stepDown, type Pooled } from './mempool.ts';
 import { subtract, totalBytes, within, type Range } from './ranges.ts';
 import { Mm } from './mm.ts';
 import { NetStack, Socket, type NetHost } from './net/socket.ts';
@@ -315,8 +315,11 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   readonly handlers: SyscallHandler[] = [];
   /** Linear memories of finished images, reused by the next spawn, exec or fork. */
   readonly memoryPool = new MemoryPool({
-    // The heaps of idle workers may be what keeps old memories alive (WorkerPool).
-    onRefused: () => this.workers.unpin(true),
+    // The heaps of idle workers (and large pooled slots) may be what keeps old memories alive.
+    onRefused: () => {
+      this.memoryPool.dropLarge();
+      this.workers.unpin(true);
+    },
     later: (fn) => void this.platform.yieldMacrotask().then(fn),
   });
 
@@ -412,8 +415,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       create: () => this.platform.createProcessWorker(),
       floor: opts.workerPool ?? 2,
       reuse: opts.workerReuse ?? this.platform.workerReuse ?? true,
-      inUse: () => [...this.procs.values()].map((p) => (p.state === 'running' ? p.memory : null)),
+      inUse: () => this.liveMemories(),
       log: (level, m) => this.platform.log(level, m),
+      onSettle: () => this.memoryPool.dropLarge(),
       // A module compiled just before the thread ended, which the worker sent before it went back to the pool.
       late: (msg) => {
         const m = msg as WorkerToKernel | undefined;
@@ -1003,7 +1007,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.acct.wake();
   }
 
-  private removeTask(task: Task): void {
+  private removeTask(task: Task, deferUnpin = false): void {
     task.exited = true;
     this.acct.retire(task);
     // The files it read without the kernel are the kernel's again: its channel goes with it (lease.ts).
@@ -1035,7 +1039,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       // an image or library with exception tags (declared or imported) still ends its worker, in case one does not.
       const server = task.server;
       const unwinds = quiet && server && !task.proc.image?.info.exceptions && !this.libraries.exceptions(task.proc);
-      this.workers.giveBack(worker, unwinds ? () => server.release() : null);
+      this.workers.giveBack(worker, unwinds ? () => server.release() : null, deferUnpin);
     }
   }
 
@@ -1142,6 +1146,14 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /** Whether the image's threads would get a reserve (spawnThread): it imports the call that starts them. */
   private mayReserve(image: ExecImage): boolean {
     return this.threadReserveBytes > 0 && image.info.imports.some((i) => i.name === THREAD_SPAWN_IMPORT);
+  }
+
+  /** Memories held by live processes or the pool's large-memory slots (not kept alive by worker heaps alone). */
+  private liveMemories(): WebAssembly.Memory[] {
+    const out: WebAssembly.Memory[] = [];
+    for (const p of this.procs.values()) if (p.memory) out.push(p.memory);
+    this.memoryPool.addLargeMemories(out);
+    return out;
   }
 
   /** Hands the memory of an image nobody runs any more back for reuse (not, if asked so, while a worker heap holds it). */
@@ -1371,6 +1383,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // and loaded the new one.
     this.whenInstantiated(task, (ok) => {
       this.retireMemory(old, ok);
+      if (old && (!ok || old.usedBytes > POOL_MAX_MEMORY_BYTES)) this.workers.unpin();
       this.onLoad?.(proc, false);
     });
     handed();
@@ -1701,19 +1714,23 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     proc.state = 'zombie';
     proc.exitStatus = status;
     proc.stopped = false;
-    for (const t of [...proc.threads.values()]) this.removeTask(t);
+    for (const t of [...proc.threads.values()]) this.removeTask(t, true);
     for (const hook of this.exitHooks) hook(proc);
     this.limits.leave(proc);
     if (proc.itimerReal.timer) clearTimeout(proc.itimerReal.timer);
     proc.itimerReal.timer = null;
     proc.fds.closeAll();
     if (proc.mm) {
-      proc.peakBytes = Math.max(proc.peakBytes, proc.mm.usedBytes);
-      proc.mm.release();
-      this.retireMemory(proc.mm);
+      const mm = proc.mm;
+      proc.peakBytes = Math.max(proc.peakBytes, mm.usedBytes);
+      mm.release();
+      proc.mm = null;
+      proc.memory = null;
+      this.retireMemory(mm);
+      this.workers.unpin();
+    } else {
+      proc.memory = null;
     }
-    proc.mm = null;
-    proc.memory = null;
     proc.argv = [];
     proc.env = [];
     proc.image = null;

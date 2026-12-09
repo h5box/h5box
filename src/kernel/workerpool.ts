@@ -99,6 +99,7 @@ export class WorkerPool {
   private readonly inUse: () => Iterable<WebAssembly.Memory | null>;
   private readonly log: (level: 'info' | 'warn', message: string) => void;
   private readonly late: ((msg: unknown) => void) | undefined;
+  private readonly onSettle: (() => void) | undefined;
   /** Idle workers, oldest first. */
   private readonly idle: Slot[] = [];
   /** Every worker that is not ended. */
@@ -125,6 +126,7 @@ export class WorkerPool {
     inUse: () => Iterable<WebAssembly.Memory | null>;
     log: (level: 'info' | 'warn', message: string) => void;
     late?: (msg: unknown) => void;
+    onSettle?: () => void;
   }) {
     this.create = opts.create;
     this.floor = Math.max(0, opts.floor);
@@ -134,6 +136,7 @@ export class WorkerPool {
     this.inUse = opts.inUse;
     this.log = opts.log;
     this.late = opts.late;
+    this.onSettle = opts.onSettle;
   }
 
   start(): void {
@@ -199,7 +202,7 @@ export class WorkerPool {
    * the worker's event loop: called if the pool keeps the worker
    * (SyscallServer.release). Otherwise the worker is ended.
    */
-  giveBack(worker: WorkerLike, release: (() => void) | null): void {
+  giveBack(worker: WorkerLike, release: (() => void) | null, deferUnpin = false): void {
     this.burst.delete(worker);
     this.activity();
     const k = this.known.get(worker);
@@ -211,7 +214,7 @@ export class WorkerPool {
       this.listen(worker);
     }
     // A process may have ended: memories it used are now kept by nobody but heaps.
-    this.unpin();
+    if (!deferUnpin) this.unpin();
   }
 
   /**
@@ -287,6 +290,7 @@ export class WorkerPool {
    */
   settle(): void {
     clearTimeout(this.quiet);
+    this.onSettle?.();
     this.target = Math.min(Math.max(CAP, this.floor), Math.max(this.floor, this.peak));
     this.burst = new Set();
     this.peak = 0;

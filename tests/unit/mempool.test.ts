@@ -163,18 +163,71 @@ describe('memory pool', () => {
 
   it('stays bounded', async () => {
     const pool = new MemoryPool();
-    const huge = (await pool.acquire(1100, 2048, null)).memory; // over 64 MiB
+    // Over 1 GiB (LARGE_POOL_BYTES): too large even for the large-memory slots.
+    const giant = (await pool.acquire(16385, 32768, null)).memory;
     const many = await Promise.all(Array.from({ length: 12 }, (_, i) => pool.acquire(1 + i, 2048, null)));
     for (const m of many) pool.release(m.memory, 2048, true);
-    pool.release(huge, 2048, true);
-    assert.equal(pool.stats.pooled, 12, 'the huge one is not kept at all');
-    // At most 8 are kept; the largest went first.
+    pool.release(giant, 32768, true);
+    assert.equal(pool.stats.pooled, 12, 'over LARGE_POOL_BYTES is not kept at all');
+    // At most 8 regular memories are kept; the largest went first.
     const reused: number[] = [];
     for (let i = 0; i < 8; i++) reused.push(pages((await pool.acquire(1, 2048, null)).memory));
     assert.deepEqual(reused, [1, 2, 3, 4, 5, 6, 7, 8]);
     assert.equal(pool.stats.created, 13);
     await pool.acquire(1, 2048, null);
     assert.equal(pool.stats.created, 14);
+  });
+
+  it('reuses large (>64 MiB) memories across repeated forks and execs while staying bounded', async () => {
+    const queue: (() => void)[] = [];
+    const pool = new MemoryPool({ later: (fn) => queue.push(fn) });
+    const bigPages = 1152; // 72 MiB (> POOL_MAX_MEMORY_BYTES)
+    const live = upTo(bigPages);
+
+    // Repeated fork of a 72 MiB process: prefers the large memory over growing a small pooled one, creating none.
+    const sm = (await pool.acquire(4, 4096, null)).memory;
+    const lg = (await pool.acquire(bigPages, 4096, null)).memory;
+    pool.release(sm, 4096, true);
+    pool.release(lg, 4096, true, live);
+    const createdBefore = pool.stats.created;
+    for (let i = 0; i < 40; i++) {
+      const got = await pool.acquire(bigPages, 4096, live);
+      assert.equal(got.memory, lg, `fork ${i} reuses the large memory instead of growing the small one`);
+      pool.release(got.memory, 4096, true, live);
+    }
+    assert.equal(pool.stats.created, createdBefore, 'no new memories created across 40 large forks');
+    assert.equal(pool.stats.reused, 40);
+    // Small exec still takes the small memory without wiping the large one.
+    assert.equal((await pool.acquire(2, 4096, null)).memory, sm);
+    // Sequential large exec reuses the large memory already pooled and wipes its written ranges.
+    new Uint8Array(lg.buffer).fill(0xaa, 0, 2 * PAGE);
+    const execGot = await pool.acquire(4, 4096, null);
+    assert.equal(execGot.memory, lg);
+    assert.ok(new Uint8Array(lg.buffer, 0, 2 * PAGE).every((x) => x === 0), 'wiped before exec');
+    // Bounded large slots: at most 2 kept, oldest evicted first so the just-exited memories stay.
+    const a = (await pool.acquire(bigPages, 4096, null)).memory;
+    const b = (await pool.acquire(bigPages, 4096, null)).memory;
+    const c = (await pool.acquire(bigPages, 4096, null)).memory;
+    pool.release(a, 4096, true, live);
+    pool.release(b, 4096, true, live);
+    pool.release(c, 4096, true, live);
+    assert.equal((await pool.acquire(bigPages, 4096, live)).memory, c, 'most recently exited large memory first');
+    assert.equal((await pool.acquire(bigPages, 4096, live)).memory, b, 'second most recent kept');
+    assert.notEqual((await pool.acquire(bigPages, 4096, live)).memory, a, 'oldest large memory was evicted');
+    // Total large-pool bytes capped at 1 GiB: releasing two 600 MiB memories keeps only the newest.
+    const p3 = new MemoryPool();
+    const big600Pages = 9600; // 600 MiB
+    const reg = (await p3.acquire(2, 32768, null)).memory;
+    const m1 = (await p3.acquire(big600Pages, 32768, null)).memory;
+    const m2 = (await p3.acquire(big600Pages, 32768, null)).memory;
+    p3.release(reg, 32768, true);
+    p3.release(m1, 32768, true, upTo(big600Pages));
+    p3.release(m2, 32768, true, upTo(big600Pages));
+    assert.deepEqual([...p3.largeMemories()], [m2], '600 + 600 MiB > 1 GiB: oldest evicted, newest kept');
+    // dropLarge() drops large slots without touching the regular pool.
+    p3.dropLarge();
+    assert.deepEqual([...p3.largeMemories()], []);
+    assert.equal((await p3.acquire(2, 32768, null)).memory, reg);
   });
 
   it('keeps a large memory written only so far, and wipes only that much', async () => {
@@ -195,9 +248,10 @@ describe('memory pool', () => {
     assert.equal((await pool.acquire(1, 4096, null)).memory, big);
     assert.equal(pool.stats.wipedOnTake, 2 << 20);
     assert.ok(view.every((x) => x === 0));
-    // Written all over, it is too large to keep.
+    // Written all over (80 MiB): goes into the bounded large-memory slots rather than the regular pool.
     pool.release(big, 4096, true);
-    assert.equal(pool.stats.pooled, 2);
+    assert.equal(pool.stats.pooled, 3);
+    assert.deepEqual([...pool.largeMemories()], [big]);
   });
 
   it('gives a large memory to an image that will grow it far, and the others any other first', async () => {
