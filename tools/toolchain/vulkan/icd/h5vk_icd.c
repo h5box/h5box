@@ -311,6 +311,7 @@ struct H5CommandBuffer {
 struct H5Fence {
     H5Device *dev;
     uint32_t id;
+    H5SynthFence *ref; /* shared refcounted fence ID when co-submitted with timeline semaphore(s) */
     int signaled;
     int submitted;
     uint64_t submit_seq;
@@ -2640,6 +2641,15 @@ typedef struct H5AppendedRb {
     uint32_t dst_ptr;
 } H5AppendedRb;
 
+static const VkTimelineSemaphoreSubmitInfo *find_timeline_info(const void *pNext) {
+    for (const VkBaseInStructure *n = (const VkBaseInStructure *)pNext; n; n = n->pNext) {
+        if (n->sType == VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO) {
+            return (const VkTimelineSemaphoreSubmitInfo *)n;
+        }
+    }
+    return NULL;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
     VkQueue queue, uint32_t submitCount, const VkSubmitInfo *pSubmits, VkFence fence) {
     H5Queue *q = (H5Queue *)queue;
@@ -2661,20 +2671,36 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
             total_reads += cb->reads_len;
             total_writes += cb->writes_len;
         }
+        const VkTimelineSemaphoreSubmitInfo *tsi = find_timeline_info(pSubmits[s].pNext);
         for (uint32_t k = 0; k < pSubmits[s].signalSemaphoreCount; k++) {
             H5Semaphore *sem = (H5Semaphore *)(uintptr_t)pSubmits[s].pSignalSemaphores[k];
-            if (sem && sem->type == VK_SEMAPHORE_TYPE_TIMELINE) has_timeline_signal = 1;
+            if (sem && sem->type == VK_SEMAPHORE_TYPE_TIMELINE && tsi && k < tsi->signalSemaphoreValueCount) {
+                has_timeline_signal = 1;
+            }
         }
     }
 
     uint32_t fence_id = user_fence ? user_fence->id : 0u;
-    H5SynthFence *synth_fence = NULL;
-    if (fence_id == 0u && has_timeline_signal) {
-        synth_fence = (H5SynthFence *)calloc(1, sizeof(*synth_fence));
-        if (!synth_fence) return VK_ERROR_OUT_OF_HOST_MEMORY;
-        synth_fence->id = next_id();
-        synth_fence->refs = 1u;
-        fence_id = synth_fence->id;
+    H5SynthFence *owned_synth = NULL;
+    H5SynthFence *shared_sf = NULL;
+    if (has_timeline_signal) {
+        if (user_fence) {
+            if (!user_fence->ref) {
+                H5SynthFence *uf = (H5SynthFence *)calloc(1, sizeof(*uf));
+                if (!uf) return VK_ERROR_OUT_OF_HOST_MEMORY;
+                uf->id = user_fence->id;
+                uf->refs = 1u;
+                user_fence->ref = uf;
+            }
+            shared_sf = user_fence->ref;
+        } else {
+            owned_synth = (H5SynthFence *)calloc(1, sizeof(*owned_synth));
+            if (!owned_synth) return VK_ERROR_OUT_OF_HOST_MEMORY;
+            owned_synth->id = next_id();
+            owned_synth->refs = 1u;
+            fence_id = owned_synth->id;
+            shared_sf = owned_synth;
+        }
     }
     /* Only fuse readbacks when this submit has a fence or timeline semaphore so completion is tracked exactly. */
     int can_fuse_rb = (fence_id != 0u);
@@ -3153,13 +3179,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
 
     /* Update signaled semaphores (binary & timeline). */
     for (uint32_t s = 0; s < submitCount; s++) {
-        const VkTimelineSemaphoreSubmitInfo *tsi = NULL;
-        for (const VkBaseInStructure *n = (const VkBaseInStructure *)pSubmits[s].pNext; n; n = n->pNext) {
-            if (n->sType == VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO) {
-                tsi = (const VkTimelineSemaphoreSubmitInfo *)n;
-                break;
-            }
-        }
+        const VkTimelineSemaphoreSubmitInfo *tsi = find_timeline_info(pSubmits[s].pNext);
         for (uint32_t k = 0; k < pSubmits[s].signalSemaphoreCount; k++) {
             H5Semaphore *sem = (H5Semaphore *)(uintptr_t)pSubmits[s].pSignalSemaphores[k];
             if (!sem) continue;
@@ -3170,10 +3190,27 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
                 uint64_t val = tsi->pSignalSemaphoreValues[k];
                 if (val > sem->value) sem->value = val;
                 if (fence_id != 0u) {
-                    /* Merge multiple VkSubmitInfo entries within the same vkQueueSubmit; append separate submits in order. */
-                    if (sem->pending_len > 0 && sem->pending[sem->pending_len - 1].gpu_seq == seq) {
-                        if (val > sem->pending[sem->pending_len - 1].target_value) {
-                            sem->pending[sem->pending_len - 1].target_value = val;
+                    /* Keep sem->pending sorted ascending by (target_value, gpu_seq);
+                       merge multiple VkSubmitInfo entries within the same vkQueueSubmit (same gpu_seq). */
+                    size_t found = sem->pending_len;
+                    for (size_t pi = 0; pi < sem->pending_len; pi++) {
+                        if (sem->pending[pi].gpu_seq == seq) {
+                            found = pi;
+                            break;
+                        }
+                    }
+                    if (found < sem->pending_len) {
+                        if (val > sem->pending[found].target_value) {
+                            sem->pending[found].target_value = val;
+                            while (found + 1 < sem->pending_len &&
+                                   (sem->pending[found].target_value > sem->pending[found + 1].target_value ||
+                                    (sem->pending[found].target_value == sem->pending[found + 1].target_value &&
+                                     sem->pending[found].gpu_seq > sem->pending[found + 1].gpu_seq))) {
+                                H5SemPending tmp = sem->pending[found];
+                                sem->pending[found] = sem->pending[found + 1];
+                                sem->pending[found + 1] = tmp;
+                                found++;
+                            }
                         }
                     } else {
                         if (sem->pending_len == sem->pending_cap) {
@@ -3185,8 +3222,19 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
                             }
                         }
                         if (sem->pending_len < sem->pending_cap) {
-                            if (synth_fence) synth_fence_ref(dev, synth_fence);
-                            sem->pending[sem->pending_len++] = (H5SemPending){ val, fence_id, synth_fence, seq };
+                            if (shared_sf) synth_fence_ref(dev, shared_sf);
+                            size_t ins = sem->pending_len;
+                            while (ins > 0 &&
+                                   (sem->pending[ins - 1].target_value > val ||
+                                    (sem->pending[ins - 1].target_value == val && sem->pending[ins - 1].gpu_seq > seq))) {
+                                ins--;
+                            }
+                            if (ins < sem->pending_len) {
+                                memmove(&sem->pending[ins + 1], &sem->pending[ins],
+                                        (sem->pending_len - ins) * sizeof(sem->pending[0]));
+                            }
+                            sem->pending[ins] = (H5SemPending){ val, fence_id, shared_sf, seq };
+                            sem->pending_len++;
                         } else {
                             need_oom_drain = 1;
                             oom_val = val;
@@ -3213,13 +3261,13 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
             }
         }
     }
-    if (synth_fence) {
-        release_synth_fence(dev, synth_fence);
-        synth_fence = NULL;
+    if (owned_synth) {
+        release_synth_fence(dev, owned_synth);
+        owned_synth = NULL;
     }
 
 cleanup:
-    free(synth_fence);
+    free(owned_synth);
     free(combined);
     free(fallback_rbs);
     free(appended_rbs);
@@ -3254,8 +3302,12 @@ static VKAPI_ATTR void VKAPI_CALL h5_vkDestroyFence(
     H5Device *dev = (H5Device *)device;
     H5Fence *f = (H5Fence *)(uintptr_t)fence;
     if (!dev || !f) return;
-    uint32_t args[2] = { dev->id, f->id };
-    h5vk_ring_send(H5VK_OP_DESTROY_FENCE, args, 2);
+    if (f->ref) {
+        release_synth_fence(dev, f->ref);
+    } else {
+        uint32_t args[2] = { dev->id, f->id };
+        h5vk_ring_send(H5VK_OP_DESTROY_FENCE, args, 2);
+    }
     free(f);
 }
 
@@ -3266,19 +3318,42 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkResetFences(
     uint32_t stack_args[18];
     uint32_t *args = (fenceCount <= 16) ? stack_args : (uint32_t *)malloc((2u + fenceCount) * sizeof(uint32_t));
     if (!args) return VK_ERROR_OUT_OF_HOST_MEMORY;
-    args[0] = dev->id;
-    args[1] = fenceCount;
+    H5SynthFence *stack_rel[16];
+    H5SynthFence **to_rel = (fenceCount <= 16) ? stack_rel : (H5SynthFence **)malloc(fenceCount * sizeof(*to_rel));
+    if (!to_rel) {
+        if (args != stack_args) free(args);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    uint32_t send_cnt = 0;
+    uint32_t rel_cnt = 0;
     for (uint32_t i = 0; i < fenceCount; i++) {
         H5Fence *f = (H5Fence *)(uintptr_t)pFences[i];
-        if (f) {
-            f->signaled = 0;
-            f->submitted = 0;
-            args[2u + i] = f->id;
-        } else {
-            args[2u + i] = 0;
+        if (!f) continue;
+        f->signaled = 0;
+        f->submitted = 0;
+        if (f->ref) {
+            int detached = 0;
+            pthread_mutex_lock(&dev->mu);
+            if (f->ref->refs > 1u) {
+                to_rel[rel_cnt++] = f->ref;
+                f->ref = NULL;
+                f->id = next_id();
+                detached = 1;
+            }
+            pthread_mutex_unlock(&dev->mu);
+            if (detached) continue;
         }
+        args[2u + send_cnt++] = f->id;
     }
-    h5vk_ring_send(H5VK_OP_RESET_FENCES, args, 2u + fenceCount);
+    if (send_cnt > 0u) {
+        args[0] = dev->id;
+        args[1] = send_cnt;
+        h5vk_ring_send(H5VK_OP_RESET_FENCES, args, 2u + send_cnt);
+    }
+    for (uint32_t i = 0; i < rel_cnt; i++) {
+        release_synth_fence(dev, to_rel[i]);
+    }
+    if (to_rel != stack_rel) free(to_rel);
     if (args != stack_args) free(args);
     return VK_SUCCESS;
 }

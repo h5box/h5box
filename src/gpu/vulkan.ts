@@ -1496,6 +1496,23 @@ export class VulkanSession {
     }
   }
 
+  private async mapRead(dev: VkDeviceState, buf: GPUBuffer, size: number): Promise<boolean> {
+    let mapErr: unknown;
+    const ok = await this.raceLost(
+      dev,
+      buf.mapAsync(MAP_READ, 0, size).then(
+        () => true,
+        (err) => {
+          mapErr = err;
+          return false;
+        },
+      ),
+      false,
+    );
+    if (!ok && mapErr !== undefined) throw mapErr;
+    return ok;
+  }
+
   private async uploadUnaligned(dev: VkDeviceState, mem: VkMemoryState, dstOff: number, data: Uint8Array): Promise<number[]> {
     const alignedOff = Math.floor(dstOff / 4) * 4;
     const alignedEnd = Math.ceil((dstOff + data.length) / 4) * 4;
@@ -1506,8 +1523,9 @@ export class VulkanSession {
       const enc = dev.device.createCommandEncoder();
       enc.copyBufferToBuffer(mem.buf, alignedOff, staging, 0, windowLen);
       dev.device.queue.submit([enc.finish()]);
-      await staging.mapAsync(MAP_READ, 0, windowLen);
-      if (this.closed || dev.lost) return [VK_RESULT.ERROR_DEVICE_LOST];
+      if (!(await this.mapRead(dev, staging, windowLen)) || this.closed || dev.lost) {
+        return [VK_RESULT.ERROR_DEVICE_LOST];
+      }
       const merged = new Uint8Array(windowLen);
       merged.set(new Uint8Array(staging.getMappedRange(0, windowLen)));
       staging.unmap();
@@ -1549,20 +1567,7 @@ export class VulkanSession {
         const enc = dev.device.createCommandEncoder();
         enc.copyBufferToBuffer(mem.buf, alignedOff, entry.buf, 0, alignedLen);
         dev.device.queue.submit([enc.finish()]);
-        let mapErr: unknown;
-        const mappedOk = await this.raceLost(
-          dev,
-          entry.buf.mapAsync(MAP_READ, 0, alignedLen).then(
-            () => true,
-            (err) => {
-              mapErr = err;
-              return false;
-            },
-          ),
-          false,
-        );
-        if (!mappedOk) {
-          if (mapErr !== undefined) throw mapErr;
+        if (!(await this.mapRead(dev, entry.buf, alignedLen))) {
           return [VK_RESULT.ERROR_DEVICE_LOST];
         }
         if (this.closed || dev.lost) {

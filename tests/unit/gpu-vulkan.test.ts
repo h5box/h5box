@@ -1598,6 +1598,69 @@ describe('gpu-vulkan: VulkanSession protocol, bounds guards & resource cleanup',
     hD.session.close();
     assert.deepEqual(hD.getVk()!.stats(), { devices: 0, buffers: 0, ephemeral: 0, pendingRings: 0 });
   });
+
+  it('B87 P1-3: uploadUnaligned staging.mapAsync races device.lost without hanging and releases staging buffer', async () => {
+    const withGuard = <T>(p: Promise<T>, label: string): Promise<T> =>
+      Promise.race([
+        p,
+        new Promise<never>((_, rej) => {
+          const t = setTimeout(() => rej(new Error(`${label}: HUNG (> 500 ms)`)), 500);
+          (t as { unref?: () => void }).unref?.();
+        }),
+      ]);
+
+    // Case A (PoC-C): unaligned BUFFER_UPLOAD with stalled staging.mapAsync wakes immediately on device.lost
+    const mockA = makeMockGpu({
+      onMapAsync: () => new Promise<void>(() => {}), // never settles
+    });
+    const hA = makeHarness(mockA.gpu);
+    assert.equal((await hA.callOp(hA.writer0, hA.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hA.callOp(hA.writer0, hA.ring0, VK_OP.CREATE_DEVICE, [1, 0, 0x30000, VK_ADAPTER_INFO_BYTES]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hA.callOp(hA.writer0, hA.ring0, VK_OP.ALLOC_MEMORY, [1, 10, 512, 0, 1]))[0], VK_RESULT.SUCCESS);
+    hA.u8.set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0x32000);
+
+    const uploadP = hA.callOp(hA.writer0, hA.ring0, VK_OP.BUFFER_UPLOAD, [1, 10, 3, 0, 0x32000, 10]);
+    await new Promise((r) => setTimeout(r, 15));
+    mockA.createdDevices[0].lose('unknown', 'simulated TDR during uploadUnaligned');
+    const resLost = await withGuard(uploadP, 'uploadUnaligned on device.lost');
+    assert.equal(resLost[0], VK_RESULT.ERROR_DEVICE_LOST);
+    assert.equal(hA.getVk()!.stats().ephemeral, 0, 'uploadUnaligned staging buffer must be released on device.lost');
+    const stagingA = mockA.createdBuffers.filter((b) => (b.usage & 1) !== 0);
+    assert.equal(stagingA.length, 1);
+    assert.equal(stagingA[0].destroyed, true, 'uploadUnaligned staging buffer must be destroyed');
+    hA.session.close();
+
+    // Case B: rejected staging.mapAsync still logs error, returns ERROR_DEVICE_LOST, and destroys staging buffer
+    const mockB = makeMockGpu({
+      onMapAsync: () => Promise.reject(new Error('simulated mapAsync failure')),
+    });
+    const hB = makeHarness(mockB.gpu);
+    assert.equal((await hB.callOp(hB.writer0, hB.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hB.callOp(hB.writer0, hB.ring0, VK_OP.CREATE_DEVICE, [1, 0, 0x30000, VK_ADAPTER_INFO_BYTES]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hB.callOp(hB.writer0, hB.ring0, VK_OP.ALLOC_MEMORY, [1, 10, 512, 0, 1]))[0], VK_RESULT.SUCCESS);
+    hB.u8.set([0xaa, 0xbb, 0xcc, 0xdd, 0xee], 0x32000);
+    const resRej = await withGuard(
+      hB.callOp(hB.writer0, hB.ring0, VK_OP.BUFFER_UPLOAD, [1, 10, 1, 0, 0x32000, 5]),
+      'uploadUnaligned on mapAsync rejection',
+    );
+    assert.equal(resRej[0], VK_RESULT.ERROR_DEVICE_LOST);
+    assert.ok(hB.logs.some((l) => l.includes('vulkan uploadUnaligned failed')), 'uploadUnaligned rejection must be logged');
+    assert.equal(hB.getVk()!.stats().ephemeral, 0);
+    hB.session.close();
+    assert.ok(mockB.createdBuffers.every((b) => b.destroyed));
+
+    // Case C: normal unaligned BUFFER_UPLOAD preserves adjacent bytes around [3..13)
+    const mockC = makeMockGpu();
+    const hC = makeHarness(mockC.gpu);
+    assert.equal((await hC.callOp(hC.writer0, hC.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hC.callOp(hC.writer0, hC.ring0, VK_OP.CREATE_DEVICE, [1, 0, 0x30000, VK_ADAPTER_INFO_BYTES]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hC.callOp(hC.writer0, hC.ring0, VK_OP.ALLOC_MEMORY, [1, 10, 64, 0, 1]))[0], VK_RESULT.SUCCESS);
+    mockC.createdBuffers[0].data.fill(0x5a);
+    hC.u8.set([0x11, 0x22, 0x33, 0x44, 0x55], 0x32000);
+    assert.equal((await hC.callOp(hC.writer0, hC.ring0, VK_OP.BUFFER_UPLOAD, [1, 10, 3, 0, 0x32000, 5]))[0], VK_RESULT.SUCCESS);
+    assert.deepEqual([...mockC.createdBuffers[0].data.subarray(0, 12)], [0x5a, 0x5a, 0x5a, 0x11, 0x22, 0x33, 0x44, 0x55, 0x5a, 0x5a, 0x5a, 0x5a]);
+    hC.session.close();
+  });
 });
 
 describe('gpu-vulkan: AArch64 GPU_IOC_RING (0x4802) ioctl LOW address guard', () => {
