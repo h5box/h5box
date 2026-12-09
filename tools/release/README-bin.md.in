@@ -27,6 +27,10 @@ npm run build
 
 对应源码附件 `h5box-apps-@VERSION@-source.tar` 随本程序包放在同一个 GitHub release：含各组件的上游源码包（原样）、h5box 的补丁、构建时的 `tools/toolchain/` 与重编的方法。GPL、LGPL、MPL 等许可给你的权利照常有效。
 
+## 发布说明
+
+h5box @VERSION@ 的变更摘要、升级须知、已知限制与后续计划见 h5box 仓库中的 `docs/releases/v@VERSION@.md`（与对应 GitHub release 正文一致）。
+
 ## 反馈
 
 发现许可文件、源码或说明有缺漏，请在 h5box 的 GitHub 仓库提 issue，写明文件名和缺了什么。

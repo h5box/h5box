@@ -31,6 +31,8 @@
 # name), in components.tsv (the wheels and the commits they were built with, what their recipes' sources are,
 # what the rebuilt programs' scripts pin) and in the documents, THIRD-PARTY.md.in, README-bin.md.in and
 # README-src.md.in here (edited by hand for each release; stage.sh fills in the numbers and the wheels' rows).
+# The public GitHub release notes body is maintained in docs/releases/v<version>.md (referenced by
+# README-bin.md.in and README-src.md.in).
 # As they are, they make the attachments of the release after 0.9.0 on 0.9.0's (the version is the argument),
 # with the package apps-sc3r-office.tgz.
 set -eu
