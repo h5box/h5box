@@ -1225,6 +1225,8 @@ describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
 
   it('sends cancel on the capture reply port when CAPTURE_REQUEST times out', async (t) => {
     const s = setupWebWin();
+    const origNow = performance.now.bind(performance);
+    Object.defineProperty(performance, 'now', { value: () => 1000, configurable: true, writable: true });
     try {
       const [iframe] = s.iframes;
       iframe.dispatchEvent(new Event('load'));
@@ -1245,64 +1247,71 @@ describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
       await tick();
       assert.deepEqual(seen, [{ type: 'cancel' }]);
     } finally {
+      Object.defineProperty(performance, 'now', { value: origNow, configurable: true, writable: true });
       s.cleanup();
     }
   });
 
   it('aborts in-flight CAPTURE_MARK and CAPTURE_REQUEST promptly on close, crashAll, and remove', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    for (const mode of ['layout', 'crashAll', 'remove'] as const) {
-      const teardown = (s: ReturnType<typeof setupWebWin>) => {
-        if (mode === 'layout') s.webwin.layout([]);
-        else if (mode === 'crashAll') s.webwin.crashAll();
-        else s.webwin.remove();
-      };
+    const origNow = performance.now.bind(performance);
+    Object.defineProperty(performance, 'now', { value: () => 1000, configurable: true, writable: true });
+    try {
+      for (const mode of ['layout', 'crashAll', 'remove'] as const) {
+        const teardown = (s: ReturnType<typeof setupWebWin>) => {
+          if (mode === 'layout') s.webwin.layout([]);
+          else if (mode === 'crashAll') s.webwin.crashAll();
+          else s.webwin.remove();
+        };
 
-      // Stage 1: in-flight CAPTURE_MARK.
-      const s1 = setupWebWin();
-      try {
-        s1.iframes[0].dispatchEvent(new Event('load'));
-        let settled = false;
-        let got: unknown = 'pending';
-        const cap = s1.webwin.capture(2, 4, 4).then((v) => ((settled = true), (got = v)));
-        await tick();
-        assert.equal(s1.marks.length, 1, `${mode}: mark sent`);
-        assert.equal(s1.messageListenerCount(), 1, `${mode}: message listener active`);
-        assert.equal(settled, false);
-        teardown(s1);
-        await tick();
-        assert.equal(settled, true, `${mode}: CAPTURE_MARK settles promptly`);
-        assert.equal(got, null);
-        assert.equal(s1.messageListenerCount(), 0, `${mode}: message listener removed`);
-        await cap;
-      } finally {
-        s1.cleanup();
-      }
+        // Stage 1: in-flight CAPTURE_MARK.
+        const s1 = setupWebWin();
+        try {
+          s1.iframes[0].dispatchEvent(new Event('load'));
+          let settled = false;
+          let got: unknown = 'pending';
+          const cap = s1.webwin.capture(2, 4, 4).then((v) => ((settled = true), (got = v)));
+          await tick();
+          assert.equal(s1.marks.length, 1, `${mode}: mark sent`);
+          assert.equal(s1.messageListenerCount(), 1, `${mode}: message listener active`);
+          assert.equal(settled, false);
+          teardown(s1);
+          await tick();
+          assert.equal(settled, true, `${mode}: CAPTURE_MARK settles promptly`);
+          assert.equal(got, null);
+          assert.equal(s1.messageListenerCount(), 0, `${mode}: message listener removed`);
+          await cap;
+        } finally {
+          s1.cleanup();
+        }
 
-      // Stage 2: in-flight CAPTURE_REQUEST.
-      const s2 = setupWebWin();
-      try {
-        const [iframe] = s2.iframes;
-        iframe.dispatchEvent(new Event('load'));
-        let settled = false;
-        let got: unknown = 'pending';
-        const cap = s2.webwin.capture(2, 4, 4).then((v) => ((settled = true), (got = v)));
-        await tick();
-        s2.view.dispatchEvent(Object.assign(new Event('message'), { source: iframe.contentWindow, data: { type: CAPTURE_MARKED, mark: s2.marks[0].mark } }));
-        await tick();
-        assert.equal(s2.requests.length, 1, `${mode}: CAPTURE_REQUEST sent`);
-        const seen: unknown[] = [];
-        s2.requests[0].port.onmessage = (ev: MessageEvent) => seen.push(ev.data);
-        assert.equal(settled, false);
-        teardown(s2);
-        await tick();
-        assert.equal(settled, true, `${mode}: CAPTURE_REQUEST settles promptly`);
-        assert.equal(got, null);
-        assert.deepEqual(seen, [{ type: 'cancel' }], `${mode}: cancel posted to capture reply port`);
-        await cap;
-      } finally {
-        s2.cleanup();
+        // Stage 2: in-flight CAPTURE_REQUEST.
+        const s2 = setupWebWin();
+        try {
+          const [iframe] = s2.iframes;
+          iframe.dispatchEvent(new Event('load'));
+          let settled = false;
+          let got: unknown = 'pending';
+          const cap = s2.webwin.capture(2, 4, 4).then((v) => ((settled = true), (got = v)));
+          await tick();
+          s2.view.dispatchEvent(Object.assign(new Event('message'), { source: iframe.contentWindow, data: { type: CAPTURE_MARKED, mark: s2.marks[0].mark } }));
+          await tick();
+          assert.equal(s2.requests.length, 1, `${mode}: CAPTURE_REQUEST sent`);
+          const seen: unknown[] = [];
+          s2.requests[0].port.onmessage = (ev: MessageEvent) => seen.push(ev.data);
+          assert.equal(settled, false);
+          teardown(s2);
+          await tick();
+          assert.equal(settled, true, `${mode}: CAPTURE_REQUEST settles promptly`);
+          assert.equal(got, null);
+          assert.deepEqual(seen, [{ type: 'cancel' }], `${mode}: cancel posted to capture reply port`);
+          await cap;
+        } finally {
+          s2.cleanup();
+        }
       }
+    } finally {
+      Object.defineProperty(performance, 'now', { value: origNow, configurable: true, writable: true });
     }
   });
 

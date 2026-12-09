@@ -616,4 +616,117 @@ describe('capture-draw: captureRgba cancellation', () => {
       }
     }
   });
+
+  it('aborts promptly without leaking an abort listener when cancelled after load resolves and before fonts.ready', async () => {
+    const saved = ['document', 'addEventListener', 'removeEventListener'].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+    const loadListeners = new Set<() => void>();
+    Object.defineProperty(globalThis, 'addEventListener', {
+      value: (type: string, fn: () => void) => {
+        if (type === 'load') loadListeners.add(fn);
+      },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'removeEventListener', {
+      value: (type: string, fn: () => void) => {
+        if (type === 'load') loadListeners.delete(fn);
+      },
+      configurable: true,
+    });
+    const doc = { readyState: 'loading', fonts: { ready: new Promise<void>(() => {}) } };
+    Object.defineProperty(globalThis, 'document', { value: doc, configurable: true });
+    try {
+      await import('../../src/portal/capture-draw.ts');
+      const script = (globalThis as Record<symbol, CaptureScript | undefined>)[Symbol.for(CAPTURE_GLOBAL)];
+      assert.ok(script?.captureRgba, 'captureRgba registered');
+
+      const ac = new AbortController();
+      let activeAbortListeners = 0;
+      const origAdd = ac.signal.addEventListener.bind(ac.signal);
+      const origRemove = ac.signal.removeEventListener.bind(ac.signal);
+      ac.signal.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) => {
+        if (type === 'abort') activeAbortListeners++;
+        origAdd(type, listener, opts);
+      }) as typeof ac.signal.addEventListener;
+      ac.signal.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) => {
+        if (type === 'abort') activeAbortListeners--;
+        origRemove(type, listener, opts);
+      }) as typeof ac.signal.removeEventListener;
+
+      let settled = false;
+      const p = script.captureRgba(4, 4, ac.signal).then(
+        () => ((settled = true), 'ok'),
+        (e) => ((settled = true), e),
+      );
+      await new Promise((r) => setImmediate(r));
+      assert.equal(loadListeners.size, 1, 'waiting on load listener');
+      assert.equal(activeAbortListeners, 1, 'abort listener attached for load');
+      assert.equal(settled, false);
+
+      // Resolve load and immediately abort in the same turn, before waitReady resumes into document.fonts.ready.
+      const [onLoad] = loadListeners;
+      onLoad();
+      ac.abort(new Error('cancelled-after-load'));
+      await new Promise((r) => setImmediate(r));
+
+      assert.equal(settled, true, 'must settle promptly when aborted between load and fonts.ready');
+      assert.equal(loadListeners.size, 0, 'load listener removed');
+      assert.equal(activeAbortListeners, 0, 'no abort listener leaked onto fonts.ready');
+      assert.equal(((await p) as Error).message, 'cancelled-after-load');
+    } finally {
+      for (const [name, d] of saved) {
+        if (d) Object.defineProperty(globalThis, name, d);
+        else delete (globalThis as Record<string, unknown>)[name];
+      }
+    }
+  });
+
+  it('aborts promptly between the two frame waits in capture() without scheduling a second frame', async () => {
+    const saved = ['document', 'requestAnimationFrame', 'cancelAnimationFrame'].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+    const rafCbs: FrameRequestCallback[] = [];
+    const cancelledRafs: number[] = [];
+    Object.defineProperty(globalThis, 'requestAnimationFrame', {
+      value: (cb: FrameRequestCallback) => rafCbs.push(cb),
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'cancelAnimationFrame', {
+      value: (id: number) => void cancelledRafs.push(id),
+      configurable: true,
+    });
+    const doc = { readyState: 'complete', fonts: { ready: Promise.resolve() } };
+    Object.defineProperty(globalThis, 'document', { value: doc, configurable: true });
+    try {
+      await import('../../src/portal/capture-draw.ts');
+      const script = (globalThis as Record<symbol, CaptureScript | undefined>)[Symbol.for(CAPTURE_GLOBAL)];
+      assert.ok(script?.capture, 'capture registered');
+
+      const posted: unknown[] = [];
+      let closed = false;
+      const reply = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: (msg: unknown) => void posted.push(msg),
+        close: () => {
+          closed = true;
+        },
+      };
+      script.capture({ fullPage: false, scale: 1, type: 'image/png', delayMs: null }, reply as unknown as MessagePort);
+      await new Promise((r) => setImmediate(r));
+      assert.equal(rafCbs.length, 1, 'waiting on first frame');
+      assert.equal(closed, false);
+
+      // Resolve the first frame and cancel in the same turn, before waitReady enters the second frame().
+      rafCbs[0](0);
+      reply.onmessage?.({ data: { type: 'cancel' } } as MessageEvent);
+      await new Promise((r) => setImmediate(r));
+
+      assert.equal(rafCbs.length, 1, 'must not schedule a second frame after abort');
+      assert.equal(cancelledRafs.length, 1, 'first frame rAF cleaned up');
+      assert.equal(closed, true, 'reply closed promptly on abort');
+      assert.deepEqual(posted, []);
+    } finally {
+      for (const [name, d] of saved) {
+        if (d) Object.defineProperty(globalThis, name, d);
+        else delete (globalThis as Record<string, unknown>)[name];
+      }
+    }
+  });
 });

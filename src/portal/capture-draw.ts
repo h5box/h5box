@@ -274,6 +274,7 @@ async function waitReady(delayMs: number | null, signal: AbortSignal): Promise<v
       signal.addEventListener('abort', onAbort, { once: true });
     });
   }
+  signal.throwIfAborted();
   if (document.fonts?.ready) {
     await new Promise<void>((resolve, reject) => {
       const done = (err?: unknown): void => {
@@ -289,8 +290,9 @@ async function waitReady(delayMs: number | null, signal: AbortSignal): Promise<v
   signal.throwIfAborted();
   // Two frames: what the page changed last is laid out and painted. A frame the browser does not paint (the
   // document is out of sight) is not waited for long.
-  const frame = (): Promise<void> =>
-    new Promise<void>((resolve, reject) => {
+  const frame = (): Promise<void> => {
+    signal.throwIfAborted();
+    return new Promise<void>((resolve, reject) => {
       let settled = false;
       const done = (err?: unknown): void => {
         if (settled) return;
@@ -306,6 +308,7 @@ async function waitReady(delayMs: number | null, signal: AbortSignal): Promise<v
       const raf = requestAnimationFrame(() => done());
       signal.addEventListener('abort', onAbort, { once: true });
     });
+  };
   if (delayMs === null) {
     await frame();
     await frame();
