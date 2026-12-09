@@ -178,6 +178,32 @@ export class BoxDisplay {
     this.env = env;
     this.screens = screens;
     this.portalBase = portalBase;
+    browserPolicies.set(this, {
+      canOpenLinks: (): { ok: boolean; reason?: string } => {
+        if (!this.screens) return { ok: false, reason: 'no page is attached to this box' };
+        if (!this.screens.here) return { ok: true };
+        if (this.shown?.links) return { ok: true };
+        return { ok: false, reason: "the screen is in this page, where box pages open only if attach(el, { web: { links } }) lets them" };
+      },
+      allowLink: async (url: string, port: number): Promise<{ allowed: boolean; reason?: string }> => {
+        const screens = this.screens;
+        if (!screens) return { allowed: false, reason: 'no page is attached to this box' };
+        let c: unknown;
+        do await (c = this.changing);
+        while (c !== this.changing);
+        const links = this.shown?.links;
+        if (!links) {
+          if (!screens.here) return { allowed: true };
+          return { allowed: false, reason: "the screen is in this page, where box pages open only if attach(el, { web: { links } }) lets them" };
+        }
+        try {
+          const yes = (await links({ type: 'Link', url, app: 'h5box-browser', port })) === true;
+          return yes ? { allowed: true } : { allowed: false, reason: "attach()'s web.links does not let this address open" };
+        } catch (err) {
+          return { allowed: false, reason: String((err as Error)?.message ?? err) };
+        }
+      },
+    });
   }
 
   private call<T>(op: string, ...args: unknown[]): Promise<T> {
@@ -458,34 +484,6 @@ export class BoxDisplay {
       .catch((err: unknown) => ({ error: String((err as Error)?.message ?? err), errno: (err as { errno?: number })?.errno ?? E.ACCES }))
       .then((reply) => this.link?.call('display', 'webAnswer', ask.ask, reply).catch(() => {}));
   }
-
-  /** @internal */
-  private readonly _browserPolicy = browserPolicies.set(this, {
-    canOpenLinks: (): { ok: boolean; reason?: string } => {
-      if (!this.screens) return { ok: false, reason: 'no page is attached to this box' };
-      if (!this.screens.here) return { ok: true };
-      if (this.shown?.links) return { ok: true };
-      return { ok: false, reason: "the screen is in this page, where box pages open only if attach(el, { web: { links } }) lets them" };
-    },
-    allowLink: async (url: string, port: number): Promise<{ allowed: boolean; reason?: string }> => {
-      const screens = this.screens;
-      if (!screens) return { allowed: false, reason: 'no page is attached to this box' };
-      let c: unknown;
-      do await (c = this.changing);
-      while (c !== this.changing);
-      const links = this.shown?.links;
-      if (!links) {
-        if (!screens.here) return { allowed: true };
-        return { allowed: false, reason: "the screen is in this page, where box pages open only if attach(el, { web: { links } }) lets them" };
-      }
-      try {
-        const yes = (await links({ type: 'Link', url, app: 'h5box-browser', port })) === true;
-        return yes ? { allowed: true } : { allowed: false, reason: "attach()'s web.links does not let this address open" };
-      } catch (err) {
-        return { allowed: false, reason: String((err as Error)?.message ?? err) };
-      }
-    },
-  });
 
   /**
    * Answers the file choosers the box's programs ask for through the session bus's portal (docs/display.md 会话总线与

@@ -10,7 +10,7 @@
 // DESKTOP_MAX_SIDE pixels a side and DESKTOP_MAX_PIXELS pixels, which the models' APIs take as they are.
 
 import type { AppInfo } from '../display/apps.ts';
-import type { Capture, InputEvent, InputOptions, WindowChange, WindowInfo } from '../display/index.ts';
+import type { Capture, InputEvent, InputOptions, WindowInfo } from '../display/index.ts';
 import { KEY_CODES, keyFor } from '../display/keys.ts';
 import { fitWithin } from '../display/pixels.ts';
 import { isH5BoxError } from '../api/link.ts';

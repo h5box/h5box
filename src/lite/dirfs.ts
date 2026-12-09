@@ -555,7 +555,6 @@ export class DirFs implements IFileSystem {
 
   cp(src: string, dest: string, options?: CpOptions): Promise<void> {
     const from = this.names(src);
-    const to = this.names(dest);
     return this.use(async () => {
       const e = await this.existing(from, 'cp');
       if (!e.dir) return this.writeFile(dest, await this.readFileBuffer(src));
