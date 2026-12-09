@@ -1,0 +1,37 @@
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+
+layout(local_size_x = 64) in;
+
+struct block_q4_0 {
+    float16_t d;
+    uint8_t qs[16];
+};
+struct block_q4_0_p16 {
+    float16_t d;
+    uint16_t qs[8];
+};
+
+layout(set = 0, binding = 0) readonly buffer A { block_q4_0 blocks[]; };
+layout(set = 0, binding = 0) readonly buffer Ap { block_q4_0_p16 blocks_p16[]; };
+layout(set = 0, binding = 1) writeonly buffer OutF32 { float out_f32[]; };
+layout(set = 0, binding = 2) buffer OutU8 { uint8_t out_u8[]; };
+layout(set = 0, binding = 3) buffer OutF16 { float16_t out_f16[]; };
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    float d = float(blocks[i].d);
+    uint sum = 0u;
+    for (uint j = 0u; j < 16u; j++) {
+        sum += uint(blocks[i].qs[j]);
+    }
+    uint p16_lo = uint(blocks_p16[i].qs[0]) & 0xffu;
+    float res = d * float(sum) + float(p16_lo);
+    out_f32[i] = res;
+    out_u8[i] = uint8_t((sum + i) & 0xffu);
+    out_f16[i] = float16_t(d * 2.0);
+}

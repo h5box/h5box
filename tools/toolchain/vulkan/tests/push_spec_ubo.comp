@@ -1,0 +1,19 @@
+#version 450
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const uint TAPS = 4u;
+layout(constant_id = 2) const float BIAS = 1.0;
+layout(push_constant) uniform PC { uint count; float scale; } pc;
+layout(set = 0, binding = 0) uniform Params { float weights[8]; } ubo;
+layout(set = 0, binding = 1) readonly buffer In { float x[]; };
+layout(set = 0, binding = 2) writeonly buffer Out { float y[]; };
+void main() {
+    float acc_arr[TAPS];
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count) return;
+    float s = 0.0;
+    for (uint t = 0u; t < TAPS; t++) {
+        acc_arr[t] = x[i] * ubo.weights[t];
+        s += acc_arr[t];
+    }
+    y[i] = s * pc.scale + BIAS;
+}

@@ -1,0 +1,16 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform PC { uint M; uint N; uint K; } pc;
+layout(set = 0, binding = 0) readonly buffer A { float a[]; };
+layout(set = 0, binding = 1) readonly buffer B { float b[]; };
+layout(set = 0, binding = 2) writeonly buffer C { float c[]; };
+void main() {
+    uint row = gl_GlobalInvocationID.y;
+    uint col = gl_GlobalInvocationID.x;
+    if (row >= pc.M || col >= pc.N) return;
+    float sum = 0.0;
+    for (uint k = 0u; k < pc.K; k++) {
+        sum += a[row * pc.K + k] * b[k * pc.N + col];
+    }
+    c[row * pc.N + col] = sum;
+}
