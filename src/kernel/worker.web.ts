@@ -20,7 +20,7 @@ import { PageFetch } from './net/fetch-page.ts';
 import { outboundBackend } from './net/route.ts';
 import { WispBackend } from './net/wisp.ts';
 import { opfsDriver } from './opfs.web.ts';
-import { createPacker } from './packer.web.ts';
+import { createChunkCodec, MAX_CODEC_WORKERS } from './packer.web.ts';
 import type { Platform, WorkerLike } from './platform.ts';
 import { KernelService } from './service.ts';
 import type { SerialHost } from '../serial/port.ts';
@@ -102,6 +102,8 @@ function createWebPlatform(processWorkerUrl: string, log: Platform['log'], nativ
   channel.port1.onmessage = () => waiting.shift()?.();
   let nativeWorks = false;
   void native.then((works) => (nativeWorks = works));
+  // A thread of the machine's is the kernel's own; cap helper count at MAX_CODEC_WORKERS.
+  const codec = createChunkCodec(Math.min(MAX_CODEC_WORKERS, Math.max(0, (self.navigator?.hardwareConcurrency || 1) - 1)));
   return {
     createProcessWorker: () => new WebProcessWorker(processWorkerUrl),
     yieldMacrotask: () =>
@@ -120,8 +122,9 @@ function createWebPlatform(processWorkerUrl: string, log: Platform['log'], nativ
     // No workerReuse: workers are reused in every engine, WebKit too (docs/process-start.md, 浏览器数字、已知局限与待复验).
     openStorage: (kind, location, readOnly) =>
       kind === 'opfs' ? opfsDriver(location, readOnly) : Promise.reject(new Error(`no ${kind} storage in a browser`)),
-    // A thread of the machine's is the kernel's own.
-    packChunk: createPacker(Math.min(4, (self.navigator?.hardwareConcurrency || 1) - 1)),
+    packChunk: codec.packChunk,
+    unpackChunk: codec.unpackChunk,
+    closeCodec: codec.close,
   };
 }
 

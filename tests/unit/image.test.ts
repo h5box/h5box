@@ -18,6 +18,8 @@ import {
   indexCheck,
   openImage,
   openImageUrl,
+  unpackChunkInline,
+  type ChunkUnpacker,
   type ImageCache,
   type ImageEntry,
   type OpenedImage,
@@ -976,5 +978,208 @@ describe('the header and index of an image pinned by a digest, kept in the cache
     } finally {
       await server.close();
     }
+  });
+});
+
+describe('parallel unpack, streaming Range, and deferred cache writes', () => {
+  before(() => void (globalThis.fetch = realFetch));
+
+  it('unpacks multiple chunks concurrently via ChunkUnpacker while preserving LRU order and deferred cache writes', async () => {
+    const payload = prose(5, CHUNK * 12 + 37);
+    const expected = bytesOf(payload);
+    const built = buildImage({ entries: [{ path: '/big.txt', data: payload }], chunkSize: CHUNK, mtime: 1_000_000 });
+    const cache = memoryCache();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let calls = 0;
+    let putDuringRead = 0;
+    let reading = false;
+    const origPut = cache.put;
+    cache.put = async (req, res) => {
+      if (reading) putDuringRead++;
+      return origPut(req, res);
+    };
+    const unpack: ChunkUnpacker = async (stored, rawLength, sum) => {
+      calls++;
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      // Deliberately complete earlier chunks slower so out-of-order completion is exercised.
+      await new Promise((r) => setTimeout(r, (15 - (calls % 15)) * 1));
+      const res = await unpackChunkInline(stored, rawLength, sum);
+      inFlight--;
+      return res;
+    };
+
+    const source = new BytesSource(built.image);
+    const opened = await openImage(source, { cache, cacheBase: 'https://example.test/img.h5img', memoryBudget: 2 * CHUNK, unpack });
+    const entry = flatten(opened.root).get('/big.txt')!;
+    reading = true;
+    const got = await opened.reader.read(entry.o!, entry.s!);
+    reading = false;
+    assert.deepEqual(got, expected);
+    assert.ok(maxInFlight >= 4, `expected concurrent unpacks, got maxInFlight=${maxInFlight}`);
+    assert.equal(putDuringRead, 0, 'cache.put is deferred until active read completes');
+
+    // LRU order stays ascending despite out-of-order unpack completion: the last chunk stays resident.
+    const reqsBefore = source.requests;
+    await opened.reader.read(entry.o! + entry.s! - 1, 1);
+    assert.equal(source.requests, reqsBefore, 'last chunk stays in memory LRU');
+
+    await settled();
+    assert.equal(cache.entries.size, opened.reader.stats.fetched, 'deferred cache puts flushed after read');
+
+    // Warm read also runs through parallel unpack and hits cache with zero source requests.
+    maxInFlight = 0;
+    const warmSource = new BytesSource(built.image);
+    const warm = await openImage(warmSource, { cache, cacheBase: 'https://example.test/img.h5img', unpack });
+    assert.deepEqual(await warm.reader.read(entry.o!, entry.s!), expected);
+    assert.equal(warmSource.requests, 1, 'warm read only fetched header/index');
+    assert.equal(warm.reader.stats.cached, opened.reader.stats.fetched);
+    assert.ok(maxInFlight >= 4, `expected concurrent cached unpacks, got maxInFlight=${maxInFlight}`);
+  });
+
+  it('rejects corrupt, wrong-size, and undecodable chunks on the parallel unpack path and refetches tampered cached chunks', async () => {
+    const payload = prose(9, CHUNK * 6 + 19);
+    const expected = bytesOf(payload);
+    const built = buildImage({ entries: [{ path: '/f.txt', data: payload }], chunkSize: CHUNK, mtime: 1_000_000 });
+    const entry = flatten(indexOf(built.image).root).get('/f.txt')!;
+
+    // 1. Corrupt byte on remote source -> EIO and never cached.
+    const damaged = built.image.slice();
+    const { dataOffset } = decodeHeader(built.image);
+    damaged[dataOffset + 12] ^= 0xff;
+    const cacheBad = memoryCache();
+    const openedBad = await openImage(new BytesSource(damaged), {
+      cache: cacheBad,
+      cacheBase: 'https://example.test/bad.h5img',
+      unpack: unpackChunkInline,
+    });
+    await assert.rejects(openedBad.reader.read(entry.o!, entry.s!), (err) => err instanceof KError && err.errno === E.IO && /image chunk 0 is corrupt/.test(err.message));
+    await settled();
+    assert.equal(cacheBad.entries.has(`https://example.test/.h5box-image/${built.id}/0`), false, 'corrupt chunk is not cached');
+
+    // 2. Wrong size and decompress failure reported by ChunkUnpacker -> EIO with matching message.
+    for (const [reason, pattern] of [
+      ['size', /has the wrong size/],
+      ['decompress', /does not decompress/],
+    ] as const) {
+      const opened = await openImage(new BytesSource(built.image), {
+        unpack: async () => ({ ok: false, reason }),
+      });
+      await assert.rejects(opened.reader.read(entry.o!, entry.s!), (err) => err instanceof KError && err.errno === E.IO && pattern.test(err.message));
+    }
+
+    // 3. Tampered cached chunk -> discarded, warned, and refetched cleanly through parallel unpack.
+    const cache = memoryCache();
+    const first = await openImage(new BytesSource(built.image), { cache, cacheBase: 'https://example.test/ok.h5img', unpack: unpackChunkInline });
+    assert.deepEqual(await first.reader.read(entry.o!, entry.s!), expected);
+    await settled();
+    const key = `https://example.test/.h5box-image/${built.id}/2`;
+    cache.entries.get(key)![0] ^= 0x55;
+    const warnings: string[] = [];
+    const second = await openImage(new BytesSource(built.image), {
+      cache,
+      cacheBase: 'https://example.test/ok.h5img',
+      unpack: unpackChunkInline,
+      warn: (m) => warnings.push(m),
+    });
+    assert.deepEqual(await second.reader.read(entry.o!, entry.s!), expected);
+    assert.equal(second.reader.stats.discarded, 1);
+    assert.equal(second.reader.stats.fetched, 1);
+    assert.match(warnings.join('\n'), /chunk 2 in the cache does not match/);
+  });
+
+  it('streams Range responses piece by piece, resumes after a mid-stream drop, and aborts on corrupt chunks', async (t) => {
+    const payload = noise(13, CHUNK * 10 + 111);
+    const built = buildImage({
+      entries: [
+        { path: '/a/pad.bin', data: noise(21, PAD) },
+        { path: '/z/stream.bin', data: payload },
+      ],
+      chunkSize: CHUNK,
+      mtime: 1_000_000,
+    });
+    const entry = flatten(indexOf(built.image).root).get('/z/stream.bin')!;
+    const headEnd = decodeHeader(built.image).dataOffset;
+    const img = built.image;
+
+    // Serve Range responses split into tiny 700-byte pieces, dropping mid-body once on the first data Range.
+    let droppedOnce = false;
+    let rangeCalls = 0;
+    t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+      const range = (init.headers as Record<string, string>).Range;
+      const [, a, bRaw] = /^bytes=(\d+)-(\d+)$/.exec(range)!.map(Number);
+      const b = Math.min(bRaw, img.length - 1);
+      const slice = img.subarray(a, b + 1);
+      const headers = { 'Content-Range': `bytes ${a}-${b}/${img.length}`, ETag: '"stream-v1"' };
+      if (a === 0) return new Response(slice.slice(), { status: 206, headers });
+      rangeCalls++;
+      const shouldDrop = !droppedOnce && a >= headEnd;
+      if (shouldDrop) droppedOnce = true;
+      let off = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (shouldDrop && off >= 2100) {
+            controller.error(new TypeError('connection reset'));
+            return;
+          }
+          if (off >= slice.length) {
+            controller.close();
+            return;
+          }
+          const next = Math.min(off + 700, slice.length);
+          controller.enqueue(slice.slice(off, next));
+          off = next;
+        },
+      });
+      return new Response(body, { status: 206, headers });
+    });
+
+    const opened = await openImageUrl('http://stream.test/img.h5img', { unpack: unpackChunkInline });
+    const got = await opened.reader.read(entry.o!, entry.s!);
+    assert.deepEqual(got, payload);
+    assert.equal(droppedOnce, true, 'exercised mid-stream drop');
+    assert.equal(rangeCalls, 2, 'resumed the remaining tail in one retry request');
+
+    // Corrupt chunk early in a streamed Range cancels the stream without fetching the tail.
+    const damaged = img.slice();
+    const firstChunk = Math.floor(entry.o! / CHUNK);
+    let dataPos = headEnd;
+    for (let i = 0; i < firstChunk; i++) dataPos += indexOf(img).chunks[i][0];
+    damaged[dataPos + 10] ^= 0xff;
+    let cancelled = false;
+    let pulls = 0;
+    t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+      const range = (init.headers as Record<string, string>).Range;
+      const [, a, bRaw] = /^bytes=(\d+)-(\d+)$/.exec(range)!.map(Number);
+      const b = Math.min(bRaw, damaged.length - 1);
+      const slice = damaged.subarray(a, b + 1);
+      const headers = { 'Content-Range': `bytes ${a}-${b}/${damaged.length}`, ETag: '"stream-v2"' };
+      if (a === 0) return new Response(slice.slice(), { status: 206, headers });
+      let off = 0;
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          pulls++;
+          if (off >= slice.length) {
+            controller.close();
+            return;
+          }
+          // Pause briefly after the first chunk so its SHA-256 rejection arrives before the rest streams.
+          if (off >= CHUNK) await new Promise((r) => setTimeout(r, 20));
+          const next = Math.min(off + CHUNK, slice.length);
+          controller.enqueue(slice.slice(off, next));
+          off = next;
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      return new Response(body, { status: 206, headers });
+    });
+
+    const bad = await openImageUrl('http://stream.test/bad.h5img', { unpack: unpackChunkInline });
+    await assert.rejects(bad.reader.read(entry.o!, entry.s!), (err) => err instanceof KError && err.errno === E.IO && /is corrupt/.test(err.message));
+    assert.equal(cancelled, true, 'corrupt chunk cancelled remaining stream');
+    assert.ok(pulls < 10, `expected early abort before streaming all chunks, got ${pulls} pulls`);
   });
 });

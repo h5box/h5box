@@ -206,6 +206,7 @@ export async function mountImage(kernel: Kernel, image: ImageSource, options: Mo
     sha256: options.sha256,
     warn: (message) => kernel.platform.log('warn', message),
     yieldTurn: () => kernel.platform.yieldMacrotask(),
+    unpack: kernel.platform.unpackChunk,
   };
   let opened: OpenedImage;
   if (typeof image === 'string') opened = await openImageUrl(image, { ...open, cache: options.cache, signal: kernel.stopped, first: options.first });

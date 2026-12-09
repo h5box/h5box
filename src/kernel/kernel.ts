@@ -857,6 +857,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.stopping.abort();
     this.acct.stop();
     this.workers.stop();
+    this.platform.closeCodec?.();
     Atomics.add(this.doorbell, 0, 1);
     Atomics.notify(this.doorbell, 0);
     for (const proc of [...this.procs.values()]) this.exitProcess(proc, A.wstatusSignaled(A.SIG.KILL));

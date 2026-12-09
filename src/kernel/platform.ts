@@ -3,7 +3,7 @@
 import type { WaitAsync, WaitAsyncResult } from '../shared/wait-async.ts';
 import type { ThreadStats } from '../shared/kstats.ts';
 import type { ExtDriver } from './fs/extfs.ts';
-import type { ChunkPacker } from './fs/image.ts';
+import type { ChunkPacker, ChunkUnpacker } from './fs/image.ts';
 import type { CodecHost } from './webcodecs.ts';
 import type { SerialHost } from '../serial/port.ts';
 import type { WorkerReuse } from './workerpool.ts';
@@ -59,6 +59,10 @@ export interface Platform {
   // --- snapshots (begin) ---
   /** Deflates the chunks of images being written (snapshot exports), off the kernel's thread; default on it. */
   packChunk?: ChunkPacker;
+  /** Verifies and inflates v3 image chunks off the kernel's thread; default inline on the kernel thread. */
+  unpackChunk?: ChunkUnpacker;
+  /** Ends any idle chunk codec helper workers when the box stops. */
+  closeCodec?(): void;
   // --- snapshots (end) ---
   /** Loads the display's module (src/display) when the embedder first enables it (kernel/display.ts); without it, no display. */
   loadDisplay?(): Promise<typeof import('../display/index.ts')>;

@@ -440,6 +440,8 @@ function checkIndex(raw: unknown, dataLength: number, version: number): ImageInd
 export interface ImageSource {
   /** Bytes [offset, offset + length): fewer only at the end of the image. */
   read(offset: number, length: number): Promise<Uint8Array>;
+  /** Optional streaming read: invokes `onPiece` with contiguous pieces in order as bytes arrive. */
+  readStream?(offset: number, length: number, onPiece: (piece: Uint8Array) => void): Promise<void>;
   /** Size of the whole image, once known. */
   readonly size: number | null;
   /** Requests made and bytes received so far. */
@@ -541,6 +543,100 @@ export class HttpSource implements ImageSource {
   }
 
   /**
+   * Streams bytes [offset, offset + length) in order via `res.body.getReader()`, overlapping network I/O with
+   * chunk verification and decompression. Retries transient failures from the undelivered tail.
+   */
+  async readStream(offset: number, length: number, onPiece: (piece: Uint8Array) => void): Promise<void> {
+    if (length <= 0) return;
+    if (this.whole) {
+      onPiece(this.whole.subarray(offset, offset + length));
+      return;
+    }
+    let delivered = 0;
+    for (let tried = 0; ; tried++) {
+      this.requests++;
+      const reqOffset = offset + delivered;
+      let failure: string;
+      try {
+        const res = await fetch(this.url, { headers: { Range: `bytes=${reqOffset}-${offset + length - 1}` }, cache: 'no-store' });
+        if (res.status >= 500 || res.status === 429 || res.status === 408) {
+          failure = `HTTP ${res.status}`;
+          await res.body?.cancel().catch(() => {});
+        } else {
+          const etag = res.headers.get('ETag');
+          if (this.etag && etag && etag !== this.etag) {
+            await res.body?.cancel().catch(() => {});
+            throw new KError(E.IO, `${this.url} changed on the server; reload`);
+          }
+          if (res.status === 200) {
+            const body = new Uint8Array(await res.arrayBuffer());
+            if (this.size !== null && body.length !== this.size) throw new KError(E.IO, `${this.url} changed on the server; reload`);
+            this.etag ??= etag;
+            this.bytes += body.length;
+            this.size = body.length;
+            this.whole = body;
+            onPiece(body.subarray(reqOffset, offset + length));
+            return;
+          }
+          if (res.status !== 206) {
+            await res.body?.cancel().catch(() => {});
+            throw new KError(E.IO, `cannot fetch ${this.url}: HTTP ${res.status}`);
+          }
+          const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(res.headers.get('Content-Range') ?? '');
+          if (!range || Number(range[1]) !== reqOffset) {
+            await res.body?.cancel().catch(() => {});
+            throw new KError(E.IO, `${this.url}: unexpected Content-Range`);
+          }
+          const total = Number(range[3]);
+          if (this.size !== null && total !== this.size) {
+            await res.body?.cancel().catch(() => {});
+            throw new KError(E.IO, `${this.url} changed on the server; reload`);
+          }
+          const expected = Number(range[2]) - reqOffset + 1;
+          if (!res.body) {
+            const body = new Uint8Array(await res.arrayBuffer());
+            if (body.length !== expected) throw new KError(E.IO, `${this.url}: short response`);
+            this.etag ??= etag;
+            this.size = total;
+            this.bytes += body.length;
+            onPiece(body);
+            return;
+          }
+          const reader = res.body.getReader();
+          let got = 0;
+          this.etag ??= etag;
+          this.size = total;
+          try {
+            for (;;) {
+              if (this.signal?.aborted) throw new KError(E.IO, `cannot fetch ${this.url}: aborted; the box stopped`);
+              const { value, done } = await reader.read();
+              if (done) break;
+              if (value.byteLength === 0) continue;
+              got += value.byteLength;
+              if (got > expected) throw new KError(E.IO, `${this.url}: short response`);
+              this.bytes += value.byteLength;
+              delivered += value.byteLength;
+              onPiece(value);
+            }
+          } catch (err) {
+            await reader.cancel().catch(() => {});
+            throw err;
+          }
+          if (got !== expected) throw new KError(E.IO, `${this.url}: short response`);
+          return;
+        }
+      } catch (err) {
+        if (err instanceof KError) throw err;
+        failure = String((err as Error)?.message ?? err);
+      }
+      if (tried === RETRY_MS.length) throw Object.assign(new KError(E.IO, `cannot fetch ${this.url}: ${failure}`), { unfetched: true as const });
+      if (this.signal?.aborted) throw new KError(E.IO, `cannot fetch ${this.url}: ${failure}`);
+      await pause(RETRY_MS[tried], this.signal);
+      if (this.signal?.aborted) throw new KError(E.IO, `cannot fetch ${this.url}: ${failure}; the box stopped`);
+    }
+  }
+
+  /**
    * Like read(), but the browser's HTTP cache may answer, once the server says the file has not changed
    * (it is asked every time). What it gives is what the server sent: no script of the origin can write it.
    */
@@ -616,19 +712,38 @@ export class HttpSource implements ImageSource {
 
 // --- reading ------------------------------------------------------------------------
 
-/** Compressed chunks kept across page loads, under the image id. */
+/** Cache API writes batched in one deferred turn, and total queued bytes cap. */
+const CACHE_PUT_BATCH = 8;
+const MAX_PENDING_CACHE_BYTES = 48 << 20;
+
+interface PendingPut {
+  body: Uint8Array | Uint8Array[];
+  bytes: number;
+}
+
+/** Compressed chunks kept across page loads, under the image id; writes are deferred off active reads. */
 class ChunkCache {
   private readonly cache: ImageCache;
   private readonly prefix: string;
+  private readonly isBusy: () => boolean;
+  private readonly pending = new Map<string, PendingPut>();
+  private pendingBytes = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private flushing = false;
 
-  constructor(cache: ImageCache, prefix: string) {
+  constructor(cache: ImageCache, prefix: string, isBusy: () => boolean) {
     this.cache = cache;
     this.prefix = prefix;
+    this.isBusy = isBusy;
   }
 
   async get(chunk: number): Promise<Uint8Array | null> {
+    return this.getKey(this.prefix + chunk);
+  }
+
+  async getKey(key: string): Promise<Uint8Array | null> {
     try {
-      const res = await this.cache.match(this.prefix + chunk);
+      const res = await this.cache.match(key);
       return res ? new Uint8Array(await res.arrayBuffer()) : null;
     } catch {
       return null;
@@ -636,12 +751,109 @@ class ChunkCache {
   }
 
   put(chunk: number, stored: Uint8Array): void {
-    this.cache.put(this.prefix + chunk, new Response(stored.slice())).catch(() => {});
+    const copy = stored.byteOffset === 0 && stored.byteLength === stored.buffer.byteLength ? stored : stored.slice();
+    this.enqueue(this.prefix + chunk, copy, copy.byteLength);
+  }
+
+  enqueue(key: string, body: Uint8Array | Uint8Array[], bytes: number): void {
+    if (bytes > MAX_PENDING_CACHE_BYTES) return;
+    const prev = this.pending.get(key);
+    if (prev) {
+      this.pendingBytes -= prev.bytes;
+      this.pending.delete(key);
+    }
+    while (this.pendingBytes + bytes > MAX_PENDING_CACHE_BYTES) {
+      const oldest = this.pending.keys().next();
+      if (oldest.done) break;
+      const entry = this.pending.get(oldest.value)!;
+      this.pendingBytes -= entry.bytes;
+      this.pending.delete(oldest.value);
+    }
+    this.pending.set(key, { body, bytes });
+    this.pendingBytes += bytes;
+    this.kick();
+  }
+
+  kick(): void {
+    if (this.flushing || this.timer !== null || this.pending.size === 0 || this.isBusy()) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.flush();
+    }, 0);
+    (this.timer as { unref?(): void }).unref?.();
+  }
+
+  private async flush(): Promise<void> {
+    if (this.flushing) return;
+    this.flushing = true;
+    try {
+      while (this.pending.size > 0 && !this.isBusy()) {
+        const batch: [string, PendingPut][] = [];
+        for (const entry of this.pending) {
+          batch.push(entry);
+          if (batch.length >= CACHE_PUT_BATCH) break;
+        }
+        for (const [key, item] of batch) {
+          this.pending.delete(key);
+          this.pendingBytes -= item.bytes;
+        }
+        await Promise.all(
+          batch.map(([key, item]) => {
+            const own = (b: Uint8Array): Uint8Array<ArrayBuffer> =>
+              b.buffer instanceof ArrayBuffer ? (b as Uint8Array<ArrayBuffer>) : b.slice();
+            const payload = Array.isArray(item.body) ? new Blob(item.body.map(own)) : own(item.body);
+            return this.cache.put(key, new Response(payload)).catch(() => {});
+          }),
+        );
+        if (this.pending.size > 0 && !this.isBusy()) {
+          await new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, 0);
+            (t as { unref?(): void }).unref?.();
+          });
+        }
+      }
+    } finally {
+      this.flushing = false;
+      if (this.pending.size > 0 && !this.isBusy()) this.kick();
+    }
   }
 
   drop(chunk: number): void {
-    this.cache.delete(this.prefix + chunk).catch(() => {});
+    this.dropKey(this.prefix + chunk);
   }
+
+  dropKey(key: string): void {
+    const prev = this.pending.get(key);
+    if (prev) {
+      this.pendingBytes -= prev.bytes;
+      this.pending.delete(key);
+    }
+    this.cache.delete(key).catch(() => {});
+  }
+}
+
+export type UnpackResult = { ok: true; data: Uint8Array } | { ok: false; reason: 'corrupt' | 'size' | 'decompress' };
+
+/** Verifies a v3 chunk's SHA-256 and inflates it to `rawLength` bytes (off the kernel thread when provided). */
+export type ChunkUnpacker = (
+  stored: Uint8Array,
+  rawLength: number,
+  expectedSha256: string,
+  single?: boolean,
+) => Promise<UnpackResult>;
+
+/** Inline ChunkUnpacker on this thread: checks SHA-256 first, then raw-inflates up to `rawLength`. */
+export async function unpackChunkInline(stored: Uint8Array, rawLength: number, expectedSha256: string): Promise<UnpackResult> {
+  if ((await sha256Hex(stored)) !== expectedSha256) return { ok: false, reason: 'corrupt' };
+  if (stored.length === rawLength) return { ok: true, data: stored.slice() };
+  let data: Uint8Array;
+  try {
+    data = await inflate(stored, rawLength, () => new KError(E.IO, 'size'));
+  } catch (err) {
+    return { ok: false, reason: err instanceof KError ? 'size' : 'decompress' };
+  }
+  if (data.length !== rawLength) return { ok: false, reason: 'size' };
+  return { ok: true, data };
 }
 
 export interface ReaderOptions {
@@ -655,10 +867,14 @@ export interface ReaderOptions {
   warn?: (message: string) => void;
   /** Yields a macrotask between decode/copy slices so large reads do not starve the kernel thread (display, syscalls). */
   yieldTurn?: () => Promise<void>;
+  /** Verifies and inflates v3 chunks off the kernel thread (Platform.unpackChunk); default inline. */
+  unpack?: ChunkUnpacker;
 }
 
-/** Chunks verified and inflated together before checking the slice budget. */
+/** Chunks verified and inflated together before checking the slice budget (inline path). */
 const DECODE_BATCH = 2;
+/** Chunks verified and inflated concurrently when a parallel ChunkUnpacker is provided. */
+const UNPACK_INFLIGHT = 16;
 /** Chunks asked of the persistent Cache API together before checking and decoding them. */
 const CACHE_BATCH = 32;
 /** Target work slice on the reader's thread (ms) before yielding a macrotask. */
@@ -685,11 +901,14 @@ export class ImageReader {
   private readonly persistent: ChunkCache | null;
   private readonly warn: ((message: string) => void) | undefined;
   private readonly yieldTurn: (() => Promise<void>) | undefined;
+  private readonly unpack: ChunkUnpacker | undefined;
   private readonly budget: number;
   /** Decompressed chunks, least recently used first. */
   private readonly memory = new Map<number, Uint8Array>();
   private memoryBytes = 0;
   private readonly pending = new Map<number, Promise<Uint8Array>>();
+  /** Active reads/prefetches: deferred cache puts wait until this drops to 0. */
+  private activeReads = 0;
   /** The start of the data region, if the read that brought the index brought it too. */
   private readonly prefix: Uint8Array;
 
@@ -715,10 +934,21 @@ export class ImageReader {
     this.budget = options.memoryBudget ?? DEFAULT_MEMORY_BUDGET;
     this.persistent =
       options.cache && options.cacheBase
-        ? new ChunkCache(options.cache, new URL(`${CACHE_PATH}${this.id}/`, options.cacheBase).href)
+        ? new ChunkCache(options.cache, new URL(`${CACHE_PATH}${this.id}/`, options.cacheBase).href, () => this.activeReads > 0)
         : null;
     this.warn = options.warn;
     this.yieldTurn = options.yieldTurn;
+    this.unpack = options.unpack;
+  }
+
+  private rawLength(i: number): number {
+    return Math.min(this.chunkSize, this.size - i * this.chunkSize);
+  }
+
+  private unpackError(i: number, reason: 'corrupt' | 'size' | 'decompress'): KError {
+    if (reason === 'corrupt') return new KError(E.IO, `image chunk ${i} is corrupt`);
+    if (reason === 'size') return new KError(E.IO, `image chunk ${i} has the wrong size`);
+    return new KError(E.IO, `image chunk ${i} does not decompress`);
   }
 
   /** Whether `stored` is chunk i as the index has it. */
@@ -731,41 +961,46 @@ export class ImageReader {
   async read(offset: number, length: number): Promise<Uint8Array> {
     const out = new Uint8Array(length);
     if (length === 0) return out;
-    const first = Math.floor(offset / this.chunkSize);
-    const last = Math.floor((offset + length - 1) / this.chunkSize);
-    const parts: (Uint8Array | Promise<Uint8Array>)[] = [];
-    const missing = new Map<number, PromiseWithResolvers<Uint8Array>>();
-    for (let i = first; i <= last; i++) {
-      const hit = this.memory.get(i);
-      if (hit) {
-        this.memory.delete(i);
-        this.memory.set(i, hit);
+    this.activeReads++;
+    try {
+      const first = Math.floor(offset / this.chunkSize);
+      const last = Math.floor((offset + length - 1) / this.chunkSize);
+      const parts: (Uint8Array | Promise<Uint8Array>)[] = [];
+      const missing = new Map<number, PromiseWithResolvers<Uint8Array>>();
+      for (let i = first; i <= last; i++) {
+        const hit = this.memory.get(i);
+        if (hit) {
+          this.memory.delete(i);
+          this.memory.set(i, hit);
+        }
+        const part = hit ?? this.pending.get(i);
+        if (part) {
+          parts.push(part);
+          continue;
+        }
+        const waiter = Promise.withResolvers<Uint8Array>();
+        this.pending.set(i, waiter.promise);
+        missing.set(i, waiter);
+        parts.push(waiter.promise);
       }
-      const part = hit ?? this.pending.get(i);
-      if (part) {
-        parts.push(part);
-        continue;
+      if (missing.size > 0) void this.load([...missing.keys()], missing);
+      const chunks = await Promise.all(parts);
+      let sliceStart = performance.now();
+      for (let k = 0; k < chunks.length; k++) {
+        if (k > 0 && (k & 7) === 0 && this.yieldTurn && performance.now() - sliceStart >= DECODE_SLICE_MS) {
+          await this.yieldTurn();
+          sliceStart = performance.now();
+        }
+        const chunk = chunks[k];
+        const start = (first + k) * this.chunkSize;
+        const from = Math.max(offset, start);
+        const to = Math.min(offset + length, start + chunk.length);
+        out.set(chunk.subarray(from - start, to - start), from - offset);
       }
-      const waiter = Promise.withResolvers<Uint8Array>();
-      this.pending.set(i, waiter.promise);
-      missing.set(i, waiter);
-      parts.push(waiter.promise);
+      return out;
+    } finally {
+      if (--this.activeReads === 0) this.persistent?.kick();
     }
-    if (missing.size > 0) void this.load([...missing.keys()], missing);
-    const chunks = await Promise.all(parts);
-    let sliceStart = performance.now();
-    for (let k = 0; k < chunks.length; k++) {
-      if (k > 0 && (k & 7) === 0 && this.yieldTurn && performance.now() - sliceStart >= DECODE_SLICE_MS) {
-        await this.yieldTurn();
-        sliceStart = performance.now();
-      }
-      const chunk = chunks[k];
-      const start = (first + k) * this.chunkSize;
-      const from = Math.max(offset, start);
-      const to = Math.min(offset + length, start + chunk.length);
-      out.set(chunk.subarray(from - start, to - start), from - offset);
-    }
-    return out;
   }
 
   /** Loads chunks from the persistent cache or the source, settling one waiter per chunk. */
@@ -776,6 +1011,9 @@ export class ImageReader {
       waiters.get(i)!.resolve(data);
       waiters.delete(i);
     };
+    const discard = (i: number): void => {
+      if (this.stats.discarded++ === 0) this.warn?.(`image ${this.id}: chunk ${i} in the cache does not match the image; read again`);
+    };
     try {
       let remote = chunks;
       if (this.persistent) {
@@ -784,27 +1022,53 @@ export class ImageReader {
         for (let off = 0; off < chunks.length; off += CACHE_BATCH) {
           const slice = chunks.slice(off, off + CACHE_BATCH);
           const found = await Promise.all(slice.map((i) => cache.get(i)));
-          const sliceStart = await this.forEachBatch(slice.length, (k) => {
-            const i = slice[k];
-            const stored = found[k];
-            if (!stored) {
-              remote.push(i);
-              return null;
+          if (this.unpack && slice.length > 0 && typeof this.sums[slice[0]] === 'string') {
+            const hits: { i: number; stored: Uint8Array }[] = [];
+            for (let k = 0; k < slice.length; k++) {
+              const stored = found[k];
+              if (!stored) remote.push(slice[k]);
+              else hits.push({ i: slice[k], stored });
             }
-            return (async () => {
-              if (await this.intact(i, stored)) {
-                settle(i, await this.decode(i, stored));
-                this.stats.cached++;
-                return;
+            if (hits.length > 0) {
+              const results = await this.unpackMany(hits, hits.length === 1 && chunks.length === 1);
+              for (let k = 0; k < hits.length; k++) {
+                const { i } = hits[k];
+                const res = results[k];
+                if (res.ok) {
+                  settle(i, res.data);
+                  this.stats.cached++;
+                } else if (res.reason === 'corrupt') {
+                  cache.drop(i);
+                  discard(i);
+                  remote.push(i);
+                } else {
+                  throw this.unpackError(i, res.reason);
+                }
               }
-              // Damaged, or changed by someone who can write the cache: gone, and read from the source.
-              cache.drop(i);
-              if (this.stats.discarded++ === 0) this.warn?.(`image ${this.id}: chunk ${i} in the cache does not match the image; read again`);
-              remote.push(i);
-            })();
-          });
-          if (off + CACHE_BATCH < chunks.length && this.yieldTurn && performance.now() - sliceStart >= DECODE_SLICE_MS) {
-            await this.yieldTurn();
+            }
+          } else {
+            const sliceStart = await this.forEachBatch(slice.length, (k) => {
+              const i = slice[k];
+              const stored = found[k];
+              if (!stored) {
+                remote.push(i);
+                return null;
+              }
+              return (async () => {
+                if (await this.intact(i, stored)) {
+                  settle(i, await this.decode(i, stored));
+                  this.stats.cached++;
+                  return;
+                }
+                // Damaged, or changed by someone who can write the cache: gone, and read from the source.
+                cache.drop(i);
+                discard(i);
+                remote.push(i);
+              })();
+            });
+            if (off + CACHE_BATCH < chunks.length && this.yieldTurn && performance.now() - sliceStart >= DECODE_SLICE_MS) {
+              await this.yieldTurn();
+            }
           }
         }
         remote.sort((a, b) => a - b);
@@ -824,6 +1088,23 @@ export class ImageReader {
         waiter.reject(error);
       }
     }
+  }
+
+  /** Verifies and inflates `items` through `this.unpack` with bounded concurrency, preserving order. */
+  private async unpackMany(items: { i: number; stored: Uint8Array }[], single: boolean): Promise<UnpackResult[]> {
+    const out = new Array<UnpackResult>(items.length);
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        const k = next++;
+        if (k >= items.length) return;
+        const { i, stored } = items[k];
+        out[k] = await this.unpack!(stored, this.rawLength(i), this.sums[i] as string, single);
+      }
+    };
+    const n = Math.min(UNPACK_INFLIGHT, items.length);
+    await Promise.all(Array.from({ length: n }, worker));
+    return out;
   }
 
   /** Runs `task(0..count-1)` in bounded concurrent batches, yielding a macrotask between time slices. */
@@ -848,15 +1129,20 @@ export class ImageReader {
   private async fetchRun(run: number[], settle: (i: number, data: Uint8Array) => void): Promise<void> {
     const start = this.starts[run[0]];
     const end = this.starts[run[run.length - 1] + 1];
+    const totalLen = end - start;
     // What the first read of the image brought beyond the index is not asked for again.
-    const have = Math.min(Math.max(this.prefix.length - start, 0), end - start);
+    const have = Math.min(Math.max(this.prefix.length - start, 0), totalLen);
+    if (this.unpack && typeof this.sums[run[0]] === 'string') {
+      await this.fetchRunParallel(run, start, totalLen, have, settle);
+      return;
+    }
     let bytes = this.prefix.subarray(start, start + have);
-    if (have < end - start) {
-      const rest = await this.source.read(this.dataOffset + start + have, end - start - have);
-      if (rest.length !== end - start - have) throw new KError(E.IO, 'image is truncated');
+    if (have < totalLen) {
+      const rest = await this.source.read(this.dataOffset + start + have, totalLen - have);
+      if (rest.length !== totalLen - have) throw new KError(E.IO, 'image is truncated');
       if (have === 0) bytes = rest;
       else {
-        const joined = new Uint8Array(end - start);
+        const joined = new Uint8Array(totalLen);
         joined.set(bytes);
         joined.set(rest, have);
         bytes = joined;
@@ -876,8 +1162,108 @@ export class ImageReader {
     run.forEach((i, k) => settle(i, decoded[k]));
   }
 
+  /** Streams `run` chunk-by-chunk into parallel `this.unpack` workers and settles in ascending chunk order. */
+  private async fetchRunParallel(
+    run: number[],
+    start: number,
+    totalLen: number,
+    have: number,
+    settle: (i: number, data: Uint8Array) => void,
+  ): Promise<void> {
+    let failed: unknown = null;
+    let nextSettle = 0;
+    let active = 0;
+    let doneCount = 0;
+    const ready = new Map<number, Uint8Array>();
+    const queue: { k: number; i: number; stored: Uint8Array }[] = [];
+    const allDone = Promise.withResolvers<void>();
+    allDone.promise.catch(() => {});
+    const single = run.length === 1;
+
+    const fail = (err: unknown): void => {
+      if (failed === null) {
+        failed = err;
+        allDone.reject(err);
+      }
+    };
+
+    const pump = (): void => {
+      while (failed === null && active < UNPACK_INFLIGHT && queue.length > 0) {
+        const { k, i, stored } = queue.shift()!;
+        active++;
+        this.unpack!(stored, this.rawLength(i), this.sums[i] as string, single).then(
+          (res) => {
+            active--;
+            if (failed !== null) return;
+            if (!res.ok) {
+              fail(this.unpackError(i, res.reason));
+              return;
+            }
+            this.persistent?.put(i, stored);
+            ready.set(k, res.data);
+            while (ready.has(nextSettle)) {
+              const d = ready.get(nextSettle)!;
+              ready.delete(nextSettle);
+              this.stats.fetched++;
+              settle(run[nextSettle], d);
+              nextSettle++;
+            }
+            if (++doneCount === run.length) allDone.resolve();
+            else pump();
+          },
+          fail,
+        );
+      }
+    };
+
+    let cursor = 0;
+    let fill = 0;
+    let totalFed = 0;
+    let buf: Uint8Array | null = null;
+    const feed = (piece: Uint8Array): void => {
+      if (failed !== null) throw failed;
+      totalFed += piece.length;
+      let at = 0;
+      while (at < piece.length && cursor < run.length) {
+        const i = run[cursor];
+        const need = this.starts[i + 1] - this.starts[i];
+        if (fill === 0 && piece.length - at >= need) {
+          const stored = piece.subarray(at, at + need);
+          at += need;
+          queue.push({ k: cursor++, i, stored });
+        } else {
+          buf ??= new Uint8Array(need);
+          const take = Math.min(need - fill, piece.length - at);
+          buf.set(piece.subarray(at, at + take), fill);
+          fill += take;
+          at += take;
+          if (fill === need) {
+            queue.push({ k: cursor++, i, stored: buf });
+            buf = null;
+            fill = 0;
+          }
+        }
+      }
+      pump();
+    };
+
+    try {
+      if (have > 0) feed(this.prefix.subarray(start, start + have));
+      if (have < totalLen) {
+        if (this.source.readStream) await this.source.readStream(this.dataOffset + start + have, totalLen - have, feed);
+        else feed(await this.source.read(this.dataOffset + start + have, totalLen - have));
+      }
+      if (failed !== null) throw failed;
+      if (totalFed !== totalLen) throw new KError(E.IO, 'image is truncated');
+    } catch (err) {
+      fail(err);
+      throw err;
+    }
+    await allDone.promise;
+  }
+
   private async decode(i: number, stored: Uint8Array): Promise<Uint8Array> {
-    const raw = Math.min(this.chunkSize, this.size - i * this.chunkSize);
+    const raw = this.rawLength(i);
     // Stored as is; copied so that a chunk never pins the response it came in.
     if (stored.length === raw) return stored.slice();
     let data: Uint8Array;
