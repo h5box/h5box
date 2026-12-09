@@ -48,7 +48,7 @@ done
 for a in "$BIN" "$SRC"; do
   (cd "$T/$a" && sha256sum -c --quiet SHA256SUMS && echo "$a: sha256sum -c of $(wc -l < SHA256SUMS) files OK")
   listed=$(cut -c67- "$T/$a/SHA256SUMS" | LC_ALL=C sort)
-  present=$(cd "$T/$a" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort)
+  present=$(cd "$T/$a" && find . -type f ! -path ./SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort)
   [ "$listed" = "$present" ] && echo "$a: every file listed" || { echo "$a: SHA256SUMS does not list exactly the files"; exit 1; }
 done
 

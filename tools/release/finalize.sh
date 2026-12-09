@@ -17,7 +17,7 @@ SRC=h5box-apps-$V-source
 cd "$S"
 # Written outside the attachment first: a file in it would be listed itself.
 for a in "$BIN" "$SRC"; do
-  (cd "$a" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort | xargs -d '\n' sha256sum) > "$R/work/$a.sha256"
+  (cd "$a" && find . -type f ! -path ./SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort | xargs -d '\n' sha256sum) > "$R/work/$a.sha256"
   mv "$R/work/$a.sha256" "$a/SHA256SUMS"
 done
 opts="--owner=0 --group=0 --numeric-owner --sort=name --mtime=${D}T00:00:00Z --hard-dereference --mode=u+rw,go+r,go-w"

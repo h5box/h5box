@@ -280,6 +280,7 @@ part() {
   t=$(top "$1")
   tar -xpf "$1" -C "$TMPD/part" "$t/$2"
   m=$(stat -c %Y "$TMPD/part/$t/$2")
+  rm -f "$3"
   (cd "$TMPD/part" && tar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@"$m" --mode=u+rw,go+r,go-w -cf - "$t/$2") |
     gzip -n -9 > "$3"
   rm -rf "$TMPD/part"

@@ -346,7 +346,7 @@ done
 cp THIRD-PARTY.md "$BIN/THIRD-PARTY.md"
 cp README-bin.md "$BIN/README.md"
 cp README-src.md "$SRC/README.md"
-(cd "$SRC" && find . -type f ! -name SHA256SUMS ! -name README.md | sed 's|^\./||' | LC_ALL=C sort | xargs -d '\n' sha256sum) > source.sha256
+(cd "$SRC" && find . -type f ! -path ./SHA256SUMS ! -path ./README.md | sed 's|^\./||' | LC_ALL=C sort | xargs -d '\n' sha256sum) > source.sha256
 rm -rf tmp
 echo "apps: $nfiles files ($nwheels wheels); source: $(wc -l < source.sha256) files, $(du -sh "$SRC" | cut -f1) (hard links)"
 echo STAGE-DONE
