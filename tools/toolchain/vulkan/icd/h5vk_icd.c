@@ -127,6 +127,13 @@ typedef struct H5SynthFence {
     uint32_t refs;
 } H5SynthFence;
 
+typedef struct H5SemPending {
+    uint64_t target_value;
+    uint32_t fence_id;
+    H5SynthFence *synth_fence;
+    uint64_t gpu_seq;
+} H5SemPending;
+
 struct H5Device {
     VK_LOADER_DATA loader_data;
     H5PhysicalDevice *phys;
@@ -302,9 +309,10 @@ struct H5Semaphore {
     pthread_mutex_t mu;
     pthread_cond_t cv;
     uint64_t value;
-    uint64_t prev_value;
-    uint32_t pending_fence_id;
-    H5SynthFence *synth_fence;
+    uint64_t completed_val;
+    H5SemPending *pending;
+    size_t pending_len;
+    size_t pending_cap;
     uint64_t gpu_seq;
 };
 
@@ -413,6 +421,17 @@ static void add_inflight_fused_locked(H5Device *dev, H5DeviceMemory *m, uint64_t
     }
     dev->inflight_fused[dev->inflight_fused_len++] = (H5InflightFused){ m, seq };
     m->inflight_fused_count++;
+}
+
+static void synth_fence_ref(H5Device *dev, H5SynthFence *sf) {
+    if (!sf) return;
+    if (dev) {
+        pthread_mutex_lock(&dev->mu);
+        sf->refs++;
+        pthread_mutex_unlock(&dev->mu);
+    } else {
+        sf->refs++;
+    }
 }
 
 static void release_synth_fence(H5Device *dev, H5SynthFence *sf) {
@@ -2603,6 +2622,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
         synth_fence = (H5SynthFence *)calloc(1, sizeof(*synth_fence));
         if (!synth_fence) return VK_ERROR_OUT_OF_HOST_MEMORY;
         synth_fence->id = next_id();
+        synth_fence->refs = 1u;
         fence_id = synth_fence->id;
     }
     /* Only fuse readbacks when this submit has a fence or timeline semaphore so completion is tracked exactly. */
@@ -3050,42 +3070,58 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
         for (uint32_t k = 0; k < pSubmits[s].signalSemaphoreCount; k++) {
             H5Semaphore *sem = (H5Semaphore *)(uintptr_t)pSubmits[s].pSignalSemaphores[k];
             if (!sem) continue;
-            H5SynthFence *old_sf = NULL;
+            int need_oom_drain = 0;
+            uint64_t oom_val = 0;
             pthread_mutex_lock(&sem->mu);
             if (sem->type == VK_SEMAPHORE_TYPE_TIMELINE && tsi && k < tsi->signalSemaphoreValueCount) {
                 uint64_t val = tsi->pSignalSemaphoreValues[k];
-                if (val > sem->value) {
-                    /* Preserve last confirmed completed value while any GPU signal is still pending. */
-                    if (sem->pending_fence_id == 0u) sem->prev_value = sem->value;
-                    sem->value = val;
-                }
-                if (sem->synth_fence != synth_fence) {
-                    old_sf = sem->synth_fence;
-                    sem->synth_fence = synth_fence;
-                    if (synth_fence) {
-                        pthread_mutex_lock(&dev->mu);
-                        synth_fence->refs++;
-                        pthread_mutex_unlock(&dev->mu);
+                if (val > sem->value) sem->value = val;
+                if (fence_id != 0u) {
+                    /* Merge multiple VkSubmitInfo entries within the same vkQueueSubmit; append separate submits in order. */
+                    if (sem->pending_len > 0 && sem->pending[sem->pending_len - 1].gpu_seq == seq) {
+                        if (val > sem->pending[sem->pending_len - 1].target_value) {
+                            sem->pending[sem->pending_len - 1].target_value = val;
+                        }
+                    } else {
+                        if (sem->pending_len == sem->pending_cap) {
+                            size_t nc = sem->pending_cap ? sem->pending_cap * 2 : 4;
+                            H5SemPending *np = (H5SemPending *)realloc(sem->pending, nc * sizeof(*np));
+                            if (np) {
+                                sem->pending = np;
+                                sem->pending_cap = nc;
+                            }
+                        }
+                        if (sem->pending_len < sem->pending_cap) {
+                            if (synth_fence) synth_fence_ref(dev, synth_fence);
+                            sem->pending[sem->pending_len++] = (H5SemPending){ val, fence_id, synth_fence, seq };
+                        } else {
+                            need_oom_drain = 1;
+                            oom_val = val;
+                        }
                     }
+                } else if (val > sem->completed_val) {
+                    sem->completed_val = val;
                 }
-                sem->pending_fence_id = fence_id;
                 sem->gpu_seq = seq;
             } else {
                 sem->value = 1;
+                sem->completed_val = 1;
                 sem->gpu_seq = seq;
             }
             pthread_cond_broadcast(&sem->cv);
             pthread_mutex_unlock(&sem->mu);
-            if (old_sf) release_synth_fence(dev, old_sf);
+            if (need_oom_drain) {
+                if (h5_vkQueueWaitIdle((VkQueue)&dev->queue) == VK_SUCCESS) {
+                    pthread_mutex_lock(&sem->mu);
+                    if (oom_val > sem->completed_val) sem->completed_val = oom_val;
+                    pthread_cond_broadcast(&sem->cv);
+                    pthread_mutex_unlock(&sem->mu);
+                }
+            }
         }
     }
-    if (synth_fence && synth_fence->refs == 0u) {
-        uint32_t dargs[2] = { dev->id, synth_fence->id };
-        h5vk_ring_send(H5VK_OP_DESTROY_FENCE, dargs, 2);
-        free(synth_fence);
-        synth_fence = NULL;
-    } else {
-        /* Ownership transferred to attached timeline semaphores. */
+    if (synth_fence) {
+        release_synth_fence(dev, synth_fence);
         synth_fence = NULL;
     }
 
@@ -3258,11 +3294,17 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkCreateSemaphore(
             const VkSemaphoreTypeCreateInfo *ti = (const VkSemaphoreTypeCreateInfo *)n;
             sem->type = ti->semaphoreType;
             sem->value = ti->initialValue;
-            sem->prev_value = ti->initialValue;
+            sem->completed_val = ti->initialValue;
         }
     }
     *pSemaphore = (VkSemaphore)(uintptr_t)sem;
     return VK_SUCCESS;
+}
+
+static uint64_t h5_monotonic_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
 static VKAPI_ATTR void VKAPI_CALL h5_vkDestroySemaphore(
@@ -3271,7 +3313,11 @@ static VKAPI_ATTR void VKAPI_CALL h5_vkDestroySemaphore(
     H5Device *dev = (H5Device *)device;
     H5Semaphore *sem = (H5Semaphore *)(uintptr_t)semaphore;
     if (!sem) return;
-    if (sem->synth_fence) release_synth_fence(dev ? dev : sem->dev, sem->synth_fence);
+    H5Device *d = dev ? dev : sem->dev;
+    for (size_t i = 0; i < sem->pending_len; i++) {
+        if (sem->pending[i].synth_fence) release_synth_fence(d, sem->pending[i].synth_fence);
+    }
+    free(sem->pending);
     pthread_cond_destroy(&sem->cv);
     pthread_mutex_destroy(&sem->mu);
     free(sem);
@@ -3282,74 +3328,123 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkGetSemaphoreCounterValue(
     H5Device *dev = (H5Device *)device;
     H5Semaphore *sem = (H5Semaphore *)(uintptr_t)semaphore;
     if (!dev || !sem || !pValue) return VK_ERROR_DEVICE_LOST;
-    pthread_mutex_lock(&sem->mu);
-    uint32_t fid = sem->pending_fence_id;
-    uint64_t val = sem->value;
-    uint64_t prev = sem->prev_value;
-    uint64_t gseq = sem->gpu_seq;
-    pthread_mutex_unlock(&sem->mu);
-    if (fid != 0) {
-        uint32_t args[2] = { dev->id, fid };
-        uint32_t res[8] = { 0 };
-        if (!h5vk_ring_call(H5VK_OP_GET_FENCE_STATUS, args, 2, res)) return VK_ERROR_DEVICE_LOST;
-        VkResult frc = (VkResult)(int32_t)res[0];
-        if (frc == VK_SUCCESS) {
-            H5SynthFence *done_sf = NULL;
-            pthread_mutex_lock(&sem->mu);
-            if (sem->pending_fence_id == fid) {
-                sem->pending_fence_id = 0;
-                sem->prev_value = sem->value;
-                done_sf = sem->synth_fence;
-                sem->synth_fence = NULL;
-            }
+    for (;;) {
+        pthread_mutex_lock(&sem->mu);
+        if (sem->pending_len == 0) {
+            *pValue = sem->completed_val;
             pthread_mutex_unlock(&sem->mu);
-            if (done_sf) release_synth_fence(dev, done_sf);
-            VkResult rrc = complete_submits(dev, gseq, 0);
-            if (rrc != VK_SUCCESS) return rrc;
-            *pValue = val;
-        } else if (frc == VK_NOT_READY) {
-            *pValue = prev;
-        } else {
+            return VK_SUCCESS;
+        }
+        H5SemPending head = sem->pending[0];
+        if (head.synth_fence) synth_fence_ref(dev, head.synth_fence);
+        uint64_t cur_completed = sem->completed_val;
+        pthread_mutex_unlock(&sem->mu);
+
+        uint32_t args[2] = { dev->id, head.fence_id };
+        uint32_t res[8] = { 0 };
+        if (!h5vk_ring_call(H5VK_OP_GET_FENCE_STATUS, args, 2, res)) {
+            if (head.synth_fence) release_synth_fence(dev, head.synth_fence);
+            return VK_ERROR_DEVICE_LOST;
+        }
+        VkResult frc = (VkResult)(int32_t)res[0];
+        if (frc == VK_NOT_READY) {
+            if (head.synth_fence) release_synth_fence(dev, head.synth_fence);
+            *pValue = cur_completed;
+            return VK_SUCCESS;
+        }
+        if (frc != VK_SUCCESS) {
+            if (head.synth_fence) release_synth_fence(dev, head.synth_fence);
             return frc;
         }
-    } else {
-        *pValue = val;
+        VkResult rrc = complete_submits(dev, head.gpu_seq, 0);
+        if (rrc != VK_SUCCESS) {
+            if (head.synth_fence) release_synth_fence(dev, head.synth_fence);
+            return rrc;
+        }
+        H5SynthFence *popped_sf = NULL;
+        pthread_mutex_lock(&sem->mu);
+        if (sem->pending_len > 0 &&
+            sem->pending[0].gpu_seq == head.gpu_seq &&
+            sem->pending[0].fence_id == head.fence_id) {
+            if (sem->pending[0].target_value > sem->completed_val) {
+                sem->completed_val = sem->pending[0].target_value;
+            }
+            popped_sf = sem->pending[0].synth_fence;
+            sem->pending_len--;
+            if (sem->pending_len > 0) {
+                memmove(&sem->pending[0], &sem->pending[1], sem->pending_len * sizeof(sem->pending[0]));
+            }
+            pthread_cond_broadcast(&sem->cv);
+        }
+        pthread_mutex_unlock(&sem->mu);
+        if (popped_sf) release_synth_fence(dev, popped_sf);
+        if (head.synth_fence) release_synth_fence(dev, head.synth_fence);
     }
-    return VK_SUCCESS;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL h5_vkWaitSemaphores(
     VkDevice device, const VkSemaphoreWaitInfo *pWaitInfo, uint64_t timeout) {
     H5Device *dev = (H5Device *)device;
     if (!dev || !pWaitInfo) return VK_ERROR_DEVICE_LOST;
+    int finite = (timeout != UINT64_MAX && timeout != 0ull);
+    uint64_t start_ns = finite ? h5_monotonic_ns() : 0ull;
     for (uint32_t i = 0; i < pWaitInfo->semaphoreCount; i++) {
         H5Semaphore *sem = (H5Semaphore *)(uintptr_t)pWaitInfo->pSemaphores[i];
         uint64_t target = pWaitInfo->pValues[i];
         if (!sem) continue;
-        pthread_mutex_lock(&sem->mu);
-        uint32_t fid = sem->pending_fence_id;
-        uint64_t val = sem->value;
-        uint64_t gseq = sem->gpu_seq;
-        pthread_mutex_unlock(&sem->mu);
-        if (val < target) return VK_TIMEOUT;
-        if (fid != 0) {
-            uint32_t args[6] = { dev->id, 1u, lo32(timeout), hi32(timeout), 1u, fid };
-            uint32_t res[8] = { 0 };
-            if (!h5vk_ring_call(H5VK_OP_WAIT_FENCES, args, 6, res)) return VK_ERROR_DEVICE_LOST;
-            VkResult rc = (VkResult)(int32_t)res[0];
-            if (rc != VK_SUCCESS) return rc;
-            H5SynthFence *done_sf = NULL;
+        for (;;) {
             pthread_mutex_lock(&sem->mu);
-            if (sem->pending_fence_id == fid) {
-                sem->pending_fence_id = 0;
-                sem->prev_value = sem->value;
-                done_sf = sem->synth_fence;
-                sem->synth_fence = NULL;
+            if (sem->completed_val >= target) {
+                pthread_mutex_unlock(&sem->mu);
+                break;
+            }
+            if (sem->value < target || sem->pending_len == 0) {
+                pthread_mutex_unlock(&sem->mu);
+                return VK_TIMEOUT;
+            }
+            H5SemPending head = sem->pending[0];
+            if (head.synth_fence) synth_fence_ref(dev, head.synth_fence);
+            pthread_mutex_unlock(&sem->mu);
+
+            uint64_t rem = timeout;
+            if (finite) {
+                uint64_t elapsed = h5_monotonic_ns() - start_ns;
+                rem = (elapsed < timeout) ? (timeout - elapsed) : 0ull;
+            }
+            uint32_t args[6] = { dev->id, 1u, lo32(rem), hi32(rem), 1u, head.fence_id };
+            uint32_t res[8] = { 0 };
+            if (!h5vk_ring_call(H5VK_OP_WAIT_FENCES, args, 6, res)) {
+                if (head.synth_fence) release_synth_fence(dev, head.synth_fence);
+                return VK_ERROR_DEVICE_LOST;
+            }
+            VkResult rc = (VkResult)(int32_t)res[0];
+            if (rc != VK_SUCCESS) {
+                if (head.synth_fence) release_synth_fence(dev, head.synth_fence);
+                return rc;
+            }
+            VkResult rrc = complete_submits(dev, head.gpu_seq, 0);
+            if (rrc != VK_SUCCESS) {
+                if (head.synth_fence) release_synth_fence(dev, head.synth_fence);
+                return rrc;
+            }
+            H5SynthFence *popped_sf = NULL;
+            pthread_mutex_lock(&sem->mu);
+            if (sem->pending_len > 0 &&
+                sem->pending[0].gpu_seq == head.gpu_seq &&
+                sem->pending[0].fence_id == head.fence_id) {
+                if (sem->pending[0].target_value > sem->completed_val) {
+                    sem->completed_val = sem->pending[0].target_value;
+                }
+                popped_sf = sem->pending[0].synth_fence;
+                sem->pending_len--;
+                if (sem->pending_len > 0) {
+                    memmove(&sem->pending[0], &sem->pending[1], sem->pending_len * sizeof(sem->pending[0]));
+                }
+                pthread_cond_broadcast(&sem->cv);
             }
             pthread_mutex_unlock(&sem->mu);
-            if (done_sf) release_synth_fence(dev, done_sf);
-            VkResult rrc = complete_submits(dev, gseq, 0);
-            if (rrc != VK_SUCCESS) return rrc;
+            if (popped_sf) release_synth_fence(dev, popped_sf);
+            if (head.synth_fence) release_synth_fence(dev, head.synth_fence);
         }
     }
     return VK_SUCCESS;
@@ -3357,22 +3452,15 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkWaitSemaphores(
 
 static VKAPI_ATTR VkResult VKAPI_CALL h5_vkSignalSemaphore(
     VkDevice device, const VkSemaphoreSignalInfo *pSignalInfo) {
-    H5Device *dev = (H5Device *)device;
+    (void)device;
     if (!pSignalInfo) return VK_ERROR_INITIALIZATION_FAILED;
     H5Semaphore *sem = (H5Semaphore *)(uintptr_t)pSignalInfo->semaphore;
     if (!sem) return VK_ERROR_INITIALIZATION_FAILED;
-    H5SynthFence *old_sf = NULL;
     pthread_mutex_lock(&sem->mu);
-    if (pSignalInfo->value > sem->value) {
-        sem->value = pSignalInfo->value;
-        sem->prev_value = pSignalInfo->value;
-        sem->pending_fence_id = 0;
-        old_sf = sem->synth_fence;
-        sem->synth_fence = NULL;
-    }
+    if (pSignalInfo->value > sem->value) sem->value = pSignalInfo->value;
+    if (pSignalInfo->value > sem->completed_val) sem->completed_val = pSignalInfo->value;
     pthread_cond_broadcast(&sem->cv);
     pthread_mutex_unlock(&sem->mu);
-    if (old_sf) release_synth_fence(dev ? dev : sem->dev, old_sf);
     return VK_SUCCESS;
 }
 

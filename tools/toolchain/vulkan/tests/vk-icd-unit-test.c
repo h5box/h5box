@@ -80,9 +80,9 @@ typedef struct MockUploadRec {
 typedef struct MockState {
     MockMem mems[64];
     size_t mem_cnt;
-    MockPendingRb rbs[64];
+    MockPendingRb rbs[512];
     size_t rb_cnt;
-    MockFence fences[128];
+    MockFence fences[512];
     size_t fence_cnt;
 
     /* Controls & observability */
@@ -120,7 +120,7 @@ static MockFence *mock_get_fence(uint32_t id, int create) {
     for (size_t i = 0; i < g_mock.fence_cnt; i++) {
         if (g_mock.fences[i].id == id) return &g_mock.fences[i];
     }
-    if (!create || g_mock.fence_cnt >= 128) return NULL;
+    if (!create || g_mock.fence_cnt >= 512) return NULL;
     MockFence *f = &g_mock.fences[g_mock.fence_cnt++];
     memset(f, 0, sizeof(*f));
     f->id = id;
@@ -355,7 +355,7 @@ int h5vk_ring_call(uint32_t op, const uint32_t *args, uint32_t nargs, uint32_t o
         }
         case H5VK_OP_GET_FENCE_STATUS: {
             MockFence *f = mock_get_fence(args[1], 0);
-            if (!f) {
+            if (!f || f->destroyed) {
                 out_res[0] = (uint32_t)VK_SUCCESS;
             } else if (f->error) {
                 out_res[0] = (uint32_t)f->error;
@@ -369,7 +369,7 @@ int h5vk_ring_call(uint32_t op, const uint32_t *args, uint32_t nargs, uint32_t o
             uint32_t cnt = args[4];
             for (uint32_t i = 0; i < cnt; i++) {
                 MockFence *f = mock_get_fence(args[5u + i], 0);
-                if (f && f->error) {
+                if (f && !f->destroyed && f->error) {
                     out_res[0] = (uint32_t)f->error;
                     return 1;
                 }
@@ -377,7 +377,7 @@ int h5vk_ring_call(uint32_t op, const uint32_t *args, uint32_t nargs, uint32_t o
             int any_ready = 0, all_ready = 1;
             for (uint32_t i = 0; i < cnt; i++) {
                 MockFence *f = mock_get_fence(args[5u + i], 0);
-                int rdy = (!f || f->signaled);
+                int rdy = (!f || f->destroyed || f->signaled);
                 if (rdy) any_ready = 1;
                 else all_ready = 0;
             }
@@ -386,7 +386,7 @@ int h5vk_ring_call(uint32_t op, const uint32_t *args, uint32_t nargs, uint32_t o
                 for (uint32_t i = 0; i < cnt; i++) mock_complete_fence(args[5u + i]);
                 for (uint32_t i = 0; i < cnt; i++) {
                     MockFence *f = mock_get_fence(args[5u + i], 0);
-                    if (f && f->error) {
+                    if (f && !f->destroyed && f->error) {
                         out_res[0] = (uint32_t)f->error;
                         return 1;
                     }
@@ -395,7 +395,7 @@ int h5vk_ring_call(uint32_t op, const uint32_t *args, uint32_t nargs, uint32_t o
             out_res[0] = (uint32_t)VK_SUCCESS;
             for (uint32_t i = 0; i < cnt && i < 224u; i++) {
                 MockFence *f = mock_get_fence(args[5u + i], 0);
-                if (!f || f->signaled) {
+                if (!f || f->destroyed || f->signaled) {
                     out_res[1u + (i >> 5)] |= (1u << (i & 31u));
                 }
             }
@@ -867,6 +867,138 @@ static void test_unfenced_submit_fallback(void) {
     printf("PASS icd_unfenced_submit_fallback\n");
 }
 
+/* ---------- Test 8 (B73 P0-1): pipelined multi-submit timeline semaphore queue, synth_fence lifetime, error & FREE_MEMORY(sync=1) ---------- */
+static void test_p0_1_pipelined_timeline_semaphore(void) {
+    /* Part A: PoC 1 + PoC 2 (two pipelined submits signaling same timeline semaphore to 1 then 2; Submit 2 completes first). */
+    TestEnv e = env_init();
+    g_mock.hold_fused_readbacks = 1;
+
+    VkBuffer bM1, bM2, bDev2;
+    VkDeviceMemory mM1, mM2, mDev2;
+    mk_buf(&e, 1024, 1, &bM1, &mM1);
+    mk_buf(&e, 1024, 1, &bM2, &mM2);
+    mk_buf(&e, 1024, 0, &bDev2, &mDev2);
+
+    uint32_t *pM1 = NULL, *pM2 = NULL;
+    TCHECK(h5_vkMapMemory(e.dev, mM1, 0, VK_WHOLE_SIZE, 0, (void **)&pM1) == VK_SUCCESS, "map M1");
+    TCHECK(h5_vkMapMemory(e.dev, mM2, 0, VK_WHOLE_SIZE, 0, (void **)&pM2) == VK_SUCCESS, "map M2");
+    for (int i = 0; i < 256; i++) { pM1[i] = 0xDEADBEEFu; pM2[i] = 0x12345678u; }
+
+    VkSemaphoreTypeCreateInfo stci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = 0 };
+    VkSemaphoreCreateInfo sci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &stci };
+    VkSemaphore tsem = VK_NULL_HANDLE;
+    TCHECK(h5_vkCreateSemaphore(e.dev, &sci, NULL, &tsem) == VK_SUCCESS, "create tsem");
+
+    /* Submit 1 (seq=1, VK_NULL_HANDLE fence, signal tsem=1): slow fused readback writing 0xCAFEBABE to M1 */
+    VkCommandBuffer cb1 = mk_cb(&e);
+    h5_vkCmdFillBuffer(cb1, bM1, 0, 512, 0xCAFEBABEu);
+    h5_vkEndCommandBuffer(cb1);
+    uint64_t v1 = 1, v2 = 2;
+    VkTimelineSemaphoreSubmitInfo t1 = { .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &v1 };
+    VkSubmitInfo si1 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &t1, .commandBufferCount = 1, .pCommandBuffers = &cb1, .signalSemaphoreCount = 1, .pSignalSemaphores = &tsem };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si1, VK_NULL_HANDLE) == VK_SUCCESS, "submit 1");
+    TCHECK(g_mock.rb_cnt == 1 && g_mock.rbs[0].done == 0, "Submit 1 fused rb must be pending");
+    uint32_t sf1_id = g_mock.rbs[0].fence_id;
+    TCHECK(sf1_id != 0, "Submit 1 must allocate synth_fence");
+
+    /* Submit 2 (seq=2, VK_NULL_HANDLE fence, signal tsem=2): fast 0-submit DIRECT_UPLOAD completing immediately */
+    VkCommandBuffer cb2 = mk_cb(&e);
+    VkBufferCopy cp2 = { 0, 0, 256 };
+    h5_vkCmdCopyBuffer(cb2, bM2, bDev2, 1, &cp2);
+    h5_vkEndCommandBuffer(cb2);
+    VkTimelineSemaphoreSubmitInfo t2 = { .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &v2 };
+    VkSubmitInfo si2 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &t2, .commandBufferCount = 1, .pCommandBuffers = &cb2, .signalSemaphoreCount = 1, .pSignalSemaphores = &tsem };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si2, VK_NULL_HANDLE) == VK_SUCCESS, "submit 2");
+    TCHECK(g_mock.direct_upload_cmds >= 1, "Submit 2 uses DIRECT_UPLOAD");
+
+    /* PoC 1 & 2 invariant checks BEFORE Submit 1 finishes: */
+    TCHECK(g_mock.destroy_fence_calls == 0, "P0-1: Submit 2 must NOT destroy Submit 1 synth_fence while Submit 1 is still pending");
+    uint32_t sf1_args[2] = { ((H5Device *)e.dev)->id, sf1_id };
+    uint32_t sf1_res[8] = { 0 };
+    TCHECK(h5vk_ring_call(H5VK_OP_GET_FENCE_STATUS, sf1_args, 2, sf1_res) && (VkResult)(int32_t)sf1_res[0] == VK_NOT_READY,
+           "P0-1 PoC2: sf1 must remain alive & NOT_READY on Worker (never prematurely deleted -> false VK_SUCCESS)");
+
+    uint64_t cur = 99;
+    TCHECK(h5_vkGetSemaphoreCounterValue(e.dev, tsem, &cur) == VK_SUCCESS, "get counter while Submit 1 pending");
+    TCHECK(cur == 0, "P0-1: counter must remain 0 while Submit 1 is pending (even though Submit 2 already completed)");
+    TCHECK(pM1[0] == 0xDEADBEEFu && g_mock.rbs[0].done == 0, "Submit 1 rb still pending");
+    H5Device *hdev = (H5Device *)e.dev;
+    H5DeviceMemory *hm1 = (H5DeviceMemory *)(uintptr_t)mM1;
+    TCHECK(hm1->inflight_fused_count == 1 && hdev->inflight_fused_len == 1, "M1 must remain tracked in inflight_fused");
+
+    /* Wait for tsem >= 1 first: must complete sf1 (and destroy sf1), while leaving sf2 pending if not yet done */
+    VkSemaphoreWaitInfo swi1 = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &tsem, .pValues = &v1 };
+    TCHECK(h5_vkWaitSemaphores(e.dev, &swi1, UINT64_MAX) == VK_SUCCESS, "wait tsem>=1");
+    TCHECK(g_mock.rbs[0].done == 1 && pM1[0] == 0xCAFEBABEu, "P0-1: Submit 1 fused readback must have written 0xCAFEBABE before wait(1) returned");
+    TCHECK(hm1->inflight_fused_count == 0 && hdev->inflight_fused_len == 0, "P0-1: inflight_fused must be fully settled with zero leak");
+    TCHECK(g_mock.destroy_fence_calls == 1, "P0-1: wait(1) must destroy sf1 only, keeping sf2 until waited/queried");
+
+    /* Wait for tsem >= 2: settles sf2 and destroys sf2 */
+    VkSemaphoreWaitInfo swi2 = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &tsem, .pValues = &v2 };
+    TCHECK(h5_vkWaitSemaphores(e.dev, &swi2, UINT64_MAX) == VK_SUCCESS, "wait tsem>=2");
+    TCHECK(h5_vkGetSemaphoreCounterValue(e.dev, tsem, &cur) == VK_SUCCESS && cur == 2, "P0-1: counter must reach 2");
+    TCHECK(g_mock.destroy_fence_calls == 2, "P0-1: both synth fences must be destroyed after completion");
+
+    h5_vkDestroySemaphore(e.dev, tsem, NULL);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb1);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb2);
+    h5_vkUnmapMemory(e.dev, mM1); h5_vkUnmapMemory(e.dev, mM2);
+    h5_vkDestroyBuffer(e.dev, bM1, NULL); h5_vkFreeMemory(e.dev, mM1, NULL);
+    h5_vkDestroyBuffer(e.dev, bM2, NULL); h5_vkFreeMemory(e.dev, mM2, NULL);
+    h5_vkDestroyBuffer(e.dev, bDev2, NULL); h5_vkFreeMemory(e.dev, mDev2, NULL);
+    env_destroy(&e);
+
+    /* Part B: Freeing M1 while Submit 1 is still pending (after Submit 2 finished and counter was queried) MUST use FREE_MEMORY(sync=1),
+       AND Submit 1 mapAsync error must NOT be swallowed by Submit 2 succeeding! */
+    e = env_init();
+    g_mock.hold_fused_readbacks = 1;
+    mk_buf(&e, 1024, 1, &bM1, &mM1);
+    mk_buf(&e, 1024, 1, &bM2, &mM2);
+    mk_buf(&e, 1024, 0, &bDev2, &mDev2);
+    TCHECK(h5_vkMapMemory(e.dev, mM1, 0, VK_WHOLE_SIZE, 0, (void **)&pM1) == VK_SUCCESS, "map M1 B");
+    TCHECK(h5_vkMapMemory(e.dev, mM2, 0, VK_WHOLE_SIZE, 0, (void **)&pM2) == VK_SUCCESS, "map M2 B");
+    TCHECK(h5_vkCreateSemaphore(e.dev, &sci, NULL, &tsem) == VK_SUCCESS, "create tsem B");
+
+    cb1 = mk_cb(&e);
+    h5_vkCmdFillBuffer(cb1, bM1, 0, 512, 0xCAFEBABEu);
+    h5_vkEndCommandBuffer(cb1);
+    si1.pCommandBuffers = &cb1;
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si1, VK_NULL_HANDLE) == VK_SUCCESS, "submit 1 B");
+    sf1_id = g_mock.rbs[0].fence_id;
+
+    cb2 = mk_cb(&e);
+    h5_vkCmdCopyBuffer(cb2, bM2, bDev2, 1, &cp2);
+    h5_vkEndCommandBuffer(cb2);
+    si2.pCommandBuffers = &cb2;
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si2, VK_NULL_HANDLE) == VK_SUCCESS, "submit 2 B");
+
+    /* Query counter (still 0), then free M1 while rb1 is still in flight -> must use sync=1 (no UAF!) */
+    TCHECK(h5_vkGetSemaphoreCounterValue(e.dev, tsem, &cur) == VK_SUCCESS && cur == 0, "counter 0 B");
+    int sync_before = g_mock.free_sync_calls;
+    int async_before = g_mock.free_async_calls;
+    h5_vkDestroyBuffer(e.dev, bM1, NULL);
+    h5_vkFreeMemory(e.dev, mM1, NULL);
+    TCHECK(g_mock.free_sync_calls == sync_before + 1 && g_mock.free_async_calls == async_before,
+           "P0-1 PoC2: freeing M1 while pipelined Submit 1 is in flight must send FREE_MEMORY(sync=1)");
+
+    /* Now fail Submit 1 with VK_ERROR_DEVICE_LOST while Submit 2 succeeded -> must propagate error, never swallow! */
+    g_mock.force_fence_error = VK_ERROR_DEVICE_LOST;
+    mock_complete_fence(sf1_id);
+    TCHECK(h5_vkGetSemaphoreCounterValue(e.dev, tsem, &cur) == VK_ERROR_DEVICE_LOST,
+           "P0-1: Submit 1 error must propagate via GetSemaphoreCounterValue, not be swallowed by Submit 2");
+    TCHECK(h5_vkWaitSemaphores(e.dev, &swi2, UINT64_MAX) == VK_ERROR_DEVICE_LOST,
+           "P0-1: Submit 1 error must propagate via WaitSemaphores(tsem>=2), not be swallowed by Submit 2");
+
+    h5_vkDestroySemaphore(e.dev, tsem, NULL);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb1);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb2);
+    h5_vkUnmapMemory(e.dev, mM2);
+    h5_vkDestroyBuffer(e.dev, bM2, NULL); h5_vkFreeMemory(e.dev, mM2, NULL);
+    h5_vkDestroyBuffer(e.dev, bDev2, NULL); h5_vkFreeMemory(e.dev, mDev2, NULL);
+    env_destroy(&e);
+    printf("PASS icd_p0_1_pipelined_timeline_semaphore\n");
+}
+
 int main(void) {
     test_p0_1_inflight_appended_rb();
     test_p0_2_ooo_waitall_false_and_free_sync();
@@ -875,6 +1007,7 @@ int main(void) {
     test_p1_4_timeline_merged_and_synth_destroy();
     test_p1_5_and_p1_6_partial_ranges();
     test_unfenced_submit_fallback();
+    test_p0_1_pipelined_timeline_semaphore();
     printf("ALL_ICD_UNIT_TESTS_PASSED\n");
     return 0;
 }
