@@ -21,7 +21,7 @@ import { STACK_BASE, STACK_BYTES, loadSegments, mainStack, parseElf, type ElfIma
 import { CACHE_ID } from './cache.ts';
 import { ARENA_BYTES, instantiateCore } from './core.ts';
 import { createEngine, type Engine } from './engine.ts';
-import { KEEP, RESTARTABLE, SCRATCH_BYTES, SIGINFO_BYTES, SS_DISABLE, SS_ONSTACK, createArm64Syscalls, syscallName, writeArm64SigInfo, type Arm64SyscallHost, type SigInfoPayload, type SyscallResult } from './syscalls.ts';
+import { KEEP, RESTARTABLE, SIGINFO_BYTES, SS_DISABLE, SS_ONSTACK, createArm64Syscalls, syscallName, writeArm64SigInfo, type Arm64SyscallHost, type SigInfoPayload, type SyscallResult } from './syscalls.ts';
 
 /** What the worker gives the runtime of the generic process runtime's parts, so that this module does not carry them again. */
 export interface Arm64Deps {

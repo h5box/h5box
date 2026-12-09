@@ -122,7 +122,6 @@ const IOV_MAX = 1024;
 /** Where a struct msghdr of the WALI layer is put together in the scratch area: past IOV_MAX of its iovecs. */
 const MSGHDR_AT = 8 * IOV_MAX;
 const MSGHDR_BYTES = 40;
-const SIZEOF_STAT_X86 = 144;
 const SIZEOF_RUSAGE_KERNEL = 144;
 const SIZEOF_SYSINFO_KERNEL = 112;
 const UTS_FIELD = 65;
