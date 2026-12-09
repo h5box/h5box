@@ -1257,6 +1257,42 @@ describe('parallel unpack, streaming Range, and deferred cache writes', () => {
     assert.match(warnings.join('\n'), /chunk 0 in the cache does not match/);
   });
 
+  it('persists shared boundary chunks of a stripe so adjacent files opened in reverse order stay 0-fetch warm', async () => {
+    // Two large files sharing a mid-chunk boundary (chunk 8): file A warms stripe s/0-8 plus boundary chunk 8,
+    // then file B (chunks 8..16) only fetches 9..16 in the same session. A fresh reader opening B first must hit 0 fetches.
+    const bigChunk = 128 * 1024;
+    const dataA = noise(41, bigChunk * 8 + 40_000);
+    const dataB = noise(42, bigChunk * 8 + 40_000);
+    const built = buildImage({
+      entries: [
+        { path: '/a.bin', data: dataA },
+        { path: '/b.bin', data: dataB },
+      ],
+      chunkSize: bigChunk,
+      mtime: 1_000_000,
+    });
+    const tree = flatten(indexOf(built.image).root);
+    const a = tree.get('/a.bin')!;
+    const b = tree.get('/b.bin')!;
+    assert.equal(Math.floor((a.o! + a.s! - 1) / bigChunk), Math.floor(b.o! / bigChunk), 'files share boundary chunk');
+
+    const cache = memoryCache();
+    const base = 'https://example.test/boundary.h5img';
+    const cold = await openImage(new BytesSource(built.image), { cache, cacheBase: base, unpack: unpackChunkInline });
+    assert.deepEqual(await cold.reader.read(a.o!, a.s!), dataA);
+    assert.deepEqual(await cold.reader.read(b.o!, b.s!), dataB);
+    await settled();
+
+    // Fresh reader opens B before A: boundary chunk 8 must come from persistent cache, zero source reads for data.
+    const warmSource = new BytesSource(built.image);
+    const warm = await openImage(warmSource, { cache, cacheBase: base, unpack: unpackChunkInline });
+    assert.deepEqual(await warm.reader.read(b.o!, b.s!), dataB);
+    assert.equal(warmSource.requests, 1, 'header/index only');
+    assert.equal(warm.reader.stats.fetched, 0);
+    await settled();
+    assert.ok([...cache.entries.keys()].some((k) => k.includes(`/${built.id}/s/8-16`)), 'B stripe promoted after warm hit');
+  });
+
   it('colocates requested directories contiguously after warm without pulling them into warm', () => {
     const dupA = noise(31, CHUNK * 2 + 100);
     const dupB = noise(32, CHUNK * 2 + 100);

@@ -1018,8 +1018,10 @@ export class ImageReader {
       missing.set(i, waiter);
     }
     if (missing.size === 0) return;
+    const shareFirst = offset > first * this.chunkSize;
+    const shareLast = offset + length < Math.min((last + 1) * this.chunkSize, this.size);
     this.activeReads++;
-    void this.load([...missing.keys()], missing, first, last).finally(() => {
+    void this.load([...missing.keys()], missing, first, last, shareFirst, shareLast).finally(() => {
       if (--this.activeReads === 0) this.persistent?.kick();
     });
   }
@@ -1050,7 +1052,9 @@ export class ImageReader {
         missing.set(i, waiter);
         parts.push(waiter.promise);
       }
-      if (missing.size > 0) void this.load([...missing.keys()], missing, first, last);
+      const shareFirst = offset > first * this.chunkSize;
+      const shareLast = offset + length < Math.min((last + 1) * this.chunkSize, this.size);
+      if (missing.size > 0) void this.load([...missing.keys()], missing, first, last, shareFirst, shareLast);
       const chunks = await Promise.all(parts);
       let sliceStart = performance.now();
       for (let k = 0; k < chunks.length; k++) {
@@ -1090,6 +1094,8 @@ export class ImageReader {
     waiters: Map<number, PromiseWithResolvers<Uint8Array>>,
     spanFirst = chunks[0],
     spanLast = chunks[chunks.length - 1],
+    shareFirst = false,
+    shareLast = false,
   ): Promise<void> {
     const settle = (i: number, data: Uint8Array): void => {
       this.remember(i, data);
@@ -1286,6 +1292,10 @@ export class ImageReader {
           const parts: Uint8Array[] = [];
           for (let i = c.first; i <= c.last; i++) parts.push(c.stored.get(i)!);
           this.persistent.putStripe(c.first, c.last, parts, this.starts[c.last + 1] - this.starts[c.first]);
+          // When a stripe's first or last chunk is shared with an adjacent file outside this span, also keep
+          // that boundary chunk under its per-chunk key so another app reading the neighbor first avoids a refetch.
+          if (shareFirst && c.first === spanFirst) this.persistent.put(c.first, parts[0]);
+          if (shareLast && c.last === spanLast) this.persistent.put(c.last, parts[parts.length - 1]);
         }
       }
     } catch (err) {
