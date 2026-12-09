@@ -30,3 +30,14 @@ NODE24=/path/to/node24/bin/node WASMTIME=/path/to/wasmtime H5BOX_JIT=$PWD node b
   - Alpine Linux `v3.22` `aarch64` 包（`dl-cdn.alpinelinux.org`）：`busybox`（GPL-2.0）、`musl`（MIT，含 `ld-musl-aarch64.so.1`）。
   - CPython 3.14.10（`python-build-standalone`，经 `uv` 0.13+ 拉取 x86_64 与 aarch64 glibc 构建）：PSF-2.0。
 - 浏览器与公开 CI 基准：上面的 `bench/run.mjs` 仅跑在 Node 宿主上；面向公开读者、在 GitHub 免费公共跑机上运行的 CI 流水线位于 `bench/ci/`、`bench/site/` 与 `.github/workflows/bench.yml`：主榜在 `ubuntu-24.04` 跑 **Chromium Wasm 路径对照同机原生 Linux**（7 大类 47 项 / 52 指标），另在免费标准 ARM 跑机 `ubuntu-24.04-arm` 并行跑实验性 **ARM64 翻译对照同机原生 ARM64 Linux**（`kernels`/`tools`/`kernel`/`python` 4 类 36 项 + 真实 ARM 宿主 `smp order` 内存序验证，均附 Sigstore 证明；`bench/prepare.sh` 传 `BENCH_PREPARE_ARCH=aarch64` 可只取 aarch64 CPython）。公开看板见 <https://bench.h5box.dev/>，完整口径、复现与验真步骤见 [docs/bench-ci.md](../docs/bench-ci.md)。
+- 浏览器侧 ARM64 + Vulkan 与直接 WebGPU 的对比使用 `demo/vulkan-bench.html`（基线见 `results/20261209-1356-vulkan.{json,md}`）。
+
+## Vulkan 传输与计算基准（浏览器）
+
+在构建完 `demo/` 并就位 `demo/apps/arm64-vulkan/` 后，用 `bench/vulkan.mjs` 启动带 COOP/COEP 响应头的静态服务，在真机桌面浏览器（如 Windows Chrome + 独显）复测：
+
+```bash
+npm run build                                    # 生成 demo/dist/gpu.vulkan.js 与 demo/dist/vulkan-bench.js
+node bench/vulkan.mjs --port 8080                # 核对产物并起服；打开 http://localhost:8080/vulkan-bench.html
+node bench/vulkan.mjs --compare results/<新>.json # 与基线 results/20261209-1356-vulkan.json 生成对比表
+```
