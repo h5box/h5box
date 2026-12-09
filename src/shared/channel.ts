@@ -447,6 +447,9 @@ export class SyscallClient {
   }
 }
 
+/** Sentinel returned by a kernel handler that already encoded its reply into `task.server`'s channel buffer. */
+export const REPLY_READY = '\u0000reply-ready\u0000';
+
 /** Kernel side of one channel. */
 export class SyscallServer {
   readonly channel: Channel;
@@ -476,13 +479,28 @@ export class SyscallServer {
     return { nr, args };
   }
 
-  respond(value: KValue): void {
-    const enc = this.enc.reset();
-    enc.value(value);
-    this.hdr[CH_RES_LEN] = enc.pos;
+  /** Reserves an 8-byte-aligned T_BYTES reply of `len` bytes in `channel.data` and returns the payload offset. */
+  prepareBytesReply(len: number): number {
+    return this.enc.reset().writeBytesHeader(len);
+  }
+
+  /** Byte length of the T_BYTES payload prepared by `prepareBytesReply()` (for trace logging). */
+  encodedBytesLen(): number {
+    return this.enc.pos - 5 - (-(this.channel.data.byteOffset + 5) & 7);
+  }
+
+  /** Publishes an already-encoded reply in `channel.data`. */
+  publishEncoded(): void {
+    this.hdr[CH_RES_LEN] = this.enc.pos;
     // Never revive a dead thread.
     if (Atomics.compareExchange(this.hdr, CH_STATE, ST_REQUEST, ST_RESPONSE) !== ST_REQUEST) return;
     Atomics.notify(this.hdr, CH_STATE);
+  }
+
+  respond(value: KValue): void {
+    const enc = this.enc.reset();
+    enc.value(value);
+    this.publishEncoded();
   }
 
   setSignalPending(pending: boolean): void {

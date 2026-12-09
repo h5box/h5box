@@ -14,11 +14,12 @@ import {
   SIG,
   S_IFIFO,
 } from '../shared/abi.ts';
+import { REPLY_READY, type SyscallServer } from '../shared/channel.ts';
 import type { KValue } from '../shared/codec.ts';
 import { E, KError } from '../shared/errno.ts';
 import { File } from './fs/file.ts';
 import type { Task } from './task.ts';
-import { WaitQueue, sleepOn } from './wait.ts';
+import { WaitQueue, sleepOn, type Wakeable } from './wait.ts';
 
 export const PIPE_BUF = 4096;
 export const DEFAULT_PIPE_CAPACITY = 65536;
@@ -46,6 +47,8 @@ export class Pipe {
   private len = 0;
   private reserved = 0;
   private readonly hooks: PipeHooks | null;
+  private writerWaiter: Wakeable | null = null;
+  private writerNeed = 0;
   readers = 0;
   writers = 0;
   readonly readWait = new WaitQueue();
@@ -84,14 +87,33 @@ export class Pipe {
     if (delta <= 0) return;
     this.hooks?.alloc?.(delta);
     const next = new Uint8Array(nextCap);
-    if (this.len > 0) this.peekInto(next.subarray(0, this.len));
+    if (this.len > 0) this.copyOut(next, 0, this.len);
     this.buf = next;
     this.head = 0;
+    this.writerWaiter = null;
+    this.writerNeed = 0;
+    this.writeWait.wake();
+  }
+
+  /** Records the minimum free space needed by the sole blocked PipeEnd.write waiter `w`. */
+  setWriterNeed(w: Wakeable, need: number): void {
+    this.writerWaiter = w;
+    this.writerNeed = need;
+  }
+
+  /** Wakes blocked writers and poll/epoll watchers when space may satisfy them. */
+  wakeWriters(): void {
+    if (this.writerWaiter !== null && this.writeWait.isOnly(this.writerWaiter) && this.space < this.writerNeed) {
+      return;
+    }
+    this.writerWaiter = null;
+    this.writerNeed = 0;
     this.writeWait.wake();
   }
 
   setCapacity(capacity: number): void {
     if (capacity < this.len) throw new KError(E.BUSY);
+    const prevCap = this.cap;
     if (this.hooks?.reserve) {
       const delta = capacity - this.reserved;
       if (delta !== 0) {
@@ -107,12 +129,20 @@ export class Pipe {
         this.head = 0;
       } else {
         const next = new Uint8Array(capacity);
-        this.peekInto(next.subarray(0, this.len));
+        this.copyOut(next, 0, this.len);
         this.buf = next;
         this.head = 0;
       }
       this.hooks?.alloc?.(this.buf.byteLength - prev);
     }
+    if (capacity > prevCap) this.wakeWriters();
+  }
+
+  /** Wakes all waiters on writeWait unconditionally (e.g. reader closed or capacity grown). */
+  wakeAllWriters(): void {
+    this.writerWaiter = null;
+    this.writerNeed = 0;
+    this.writeWait.wake();
   }
 
   /** Lets go of the bytes, the backing buffer and any reserved capacity (no one reads it any more). */
@@ -121,6 +151,8 @@ export class Pipe {
     this.buf = EMPTY;
     this.cap = 0;
     this.head = this.len = 0;
+    this.writerWaiter = null;
+    this.writerNeed = 0;
     if (prev > 0) this.hooks?.alloc?.(-prev);
     if (this.reserved > 0) {
       const r = this.reserved;
@@ -129,11 +161,11 @@ export class Pipe {
     }
   }
 
-  private peekInto(out: Uint8Array): void {
+  private copyOut(dst: Uint8Array, offset: number, n: number): void {
     const cap = this.buf.byteLength;
-    const first = Math.min(out.byteLength, cap - this.head);
-    out.set(this.buf.subarray(this.head, this.head + first), 0);
-    if (first < out.byteLength) out.set(this.buf.subarray(0, out.byteLength - first), first);
+    const first = Math.min(n, cap - this.head);
+    dst.set(this.head === 0 && first === cap ? this.buf : this.buf.subarray(this.head, this.head + first), offset);
+    if (first < n) dst.set(this.buf.subarray(0, n - first), offset + first);
   }
 
   /** Returns a copy of up to `max` bytes without consuming them. */
@@ -141,8 +173,19 @@ export class Pipe {
     const n = Math.min(max, this.len);
     if (n === 0) return EMPTY;
     const out = new Uint8Array(n);
-    this.peekInto(out);
+    this.copyOut(out, 0, n);
     return out;
+  }
+
+  /** Removes up to `max` bytes, copying them into `dst` at `offset`, and returns the count. */
+  takeInto(dst: Uint8Array, offset: number, max: number): number {
+    const n = Math.min(max, this.len);
+    if (n === 0) return 0;
+    this.copyOut(dst, offset, n);
+    this.head = (this.head + n) % this.buf.byteLength;
+    this.len -= n;
+    if (this.len === 0) this.head = 0;
+    return n;
   }
 
   /** Removes and returns up to `max` bytes. */
@@ -150,10 +193,7 @@ export class Pipe {
     const n = Math.min(max, this.len);
     if (n === 0) return EMPTY;
     const out = new Uint8Array(n);
-    this.peekInto(out);
-    this.head = (this.head + n) % this.buf.byteLength;
-    this.len -= n;
-    if (this.len === 0) this.head = 0;
+    this.takeInto(out, 0, n);
     return out;
   }
 
@@ -175,8 +215,12 @@ export class Pipe {
     const cap = this.buf.byteLength;
     const tail = (this.head + this.len) % cap;
     const first = Math.min(n, cap - tail);
-    this.buf.set(data.subarray(0, first), tail);
-    if (first < n) this.buf.set(data.subarray(first, n), 0);
+    if (first === data.byteLength) {
+      this.buf.set(data, tail);
+    } else {
+      this.buf.set(data.subarray(0, first), tail);
+      if (first < n) this.buf.set(data.subarray(first, n), 0);
+    }
     this.len += n;
     return n;
   }
@@ -209,61 +253,140 @@ export class PipeEnd extends File {
     return new PipeEnd(this.pipe, flags, this.kill);
   }
 
-  async read(task: Task | null, len: number): Promise<Uint8Array> {
+  read(task: Task | null, len: number): Uint8Array | Promise<Uint8Array> {
     if (!this.canRead) throw new KError(E.BADF);
+    if (len === 0) return EMPTY;
     const pipe = this.pipe;
-    if (len === 0) return new Uint8Array(0);
+    if (pipe.available > 0) {
+      const data = pipe.take(len);
+      pipe.wakeWriters();
+      return data;
+    }
+    if (pipe.writers === 0) return EMPTY;
+    if (this.nonblock) throw new KError(E.AGAIN);
+    return this.readWait(task, len);
+  }
+
+  private async readWait(task: Task | null, len: number): Promise<Uint8Array> {
+    const pipe = this.pipe;
     while (pipe.available === 0) {
-      if (pipe.writers === 0) return new Uint8Array(0);
+      if (pipe.writers === 0) return EMPTY;
       if (this.nonblock) throw new KError(E.AGAIN);
       await sleepOn(task, pipe.readWait);
     }
     const data = pipe.take(len);
-    pipe.writeWait.wake();
+    pipe.wakeWriters();
     return data;
   }
 
-  async write(task: Task | null, data: Uint8Array): Promise<number> {
+  /** Reads directly into `server`'s channel response buffer without an intermediate allocation. */
+  readInto(task: Task, len: number, server: SyscallServer): KValue | Promise<KValue> {
+    if (!this.canRead) throw new KError(E.BADF);
+    if (len === 0) return EMPTY;
+    const pipe = this.pipe;
+    if (pipe.available > 0) {
+      const n = Math.min(len, pipe.available);
+      const off = server.prepareBytesReply(n);
+      pipe.takeInto(server.channel.data, off, n);
+      pipe.wakeWriters();
+      return REPLY_READY;
+    }
+    if (pipe.writers === 0) return EMPTY;
+    if (this.nonblock) throw new KError(E.AGAIN);
+    return this.readIntoWait(task, len, server);
+  }
+
+  private async readIntoWait(task: Task, len: number, server: SyscallServer): Promise<KValue> {
+    const pipe = this.pipe;
+    while (pipe.available === 0) {
+      if (pipe.writers === 0) return EMPTY;
+      if (this.nonblock) throw new KError(E.AGAIN);
+      await sleepOn(task, pipe.readWait);
+    }
+    if (task.exited || task.proc.state !== 'running') return 0;
+    const n = Math.min(len, pipe.available);
+    const off = server.prepareBytesReply(n);
+    pipe.takeInto(server.channel.data, off, n);
+    pipe.wakeWriters();
+    return REPLY_READY;
+  }
+
+  /**
+   * Writes `data` to the pipe. When `pinned` is true, `data` lives in the calling task's
+   * syscall channel and stays immutable while the task is blocked, avoiding `data.slice()`.
+   */
+  write(task: Task | null, data: Uint8Array, pinned = false): number | Promise<number> {
     if (!this.canWrite) throw new KError(E.BADF);
     const pipe = this.pipe;
     const total = data.byteLength;
     if (total === 0) return 0;
+    if (pipe.readers === 0) {
+      if (task) this.kill(task, SIG.PIPE);
+      throw new KError(E.PIPE);
+    }
+    // Writes of up to PIPE_BUF bytes are atomic: all or nothing.
+    const atomic = total <= PIPE_BUF;
     let written = 0;
-    // The source view may be reused once we go to sleep: keep our own copy.
-    let pending: Uint8Array | null = null;
+    if (pipe.space >= (atomic ? total : 1)) {
+      written = pipe.put(data);
+      pipe.readWait.wake();
+      if (written === total) return written;
+    }
+    if (this.nonblock) {
+      if (written > 0) return written;
+      throw new KError(E.AGAIN);
+    }
+    // The source view may be reused once we go to sleep unless pinned by a blocked syscall.
+    const rest = pinned ? (written === 0 ? data : data.subarray(written)) : data.slice(written);
+    return this.writeWait(task, rest, written, total, atomic);
+  }
+
+  private async writeWait(
+    task: Task | null,
+    rest: Uint8Array,
+    written: number,
+    total: number,
+    atomic: boolean,
+  ): Promise<number> {
+    const pipe = this.pipe;
+    let off = 0;
     for (;;) {
-      if (pipe.readers === 0) {
-        if (task) this.kill(task, SIG.PIPE);
-        if (written > 0) return written;
-        throw new KError(E.PIPE);
-      }
-      const src = pending ?? data;
-      const remaining = total - written;
-      // Writes of up to PIPE_BUF bytes are atomic: all or nothing.
-      const atomic = total <= PIPE_BUF;
-      if (pipe.space >= (atomic ? remaining : 1)) {
-        let n: number;
-        try {
-          n = pipe.put(src.subarray(written));
-        } catch (err) {
-          if (written > 0) return written;
-          throw err;
-        }
-        written += n;
-        pipe.readWait.wake();
-        if (written === total) return written;
-        continue;
-      }
-      if (this.nonblock) {
-        if (written > 0) return written;
-        throw new KError(E.AGAIN);
-      }
-      if (!pending) pending = data.slice();
+      const need = atomic ? total - written : 1;
+      const waiting = sleepOn(task, pipe.writeWait);
+      if (task?.waiter) pipe.setWriterNeed(task.waiter, need);
       try {
-        await sleepOn(task, pipe.writeWait);
+        await waiting;
       } catch (err) {
         if (written > 0) return written;
         throw err;
+      }
+      if (task?.exited) return written;
+      for (;;) {
+        if (pipe.readers === 0) {
+          if (task) this.kill(task, SIG.PIPE);
+          if (written > 0) return written;
+          throw new KError(E.PIPE);
+        }
+        const remaining = total - written;
+        if (pipe.space >= (atomic ? remaining : 1)) {
+          let n: number;
+          try {
+            n = pipe.put(off === 0 ? rest : rest.subarray(off));
+          } catch (err) {
+            if (written > 0) return written;
+            throw err;
+          }
+          written += n;
+          off += n;
+          pipe.readWait.wake();
+          if (written === total) return written;
+          continue;
+        }
+        if (this.nonblock) {
+          if (written > 0) return written;
+          throw new KError(E.AGAIN);
+        }
+        break;
       }
     }
   }
@@ -297,7 +420,7 @@ export class PipeEnd extends File {
     if (this.canWrite) pipe.writers--;
     if (pipe.readers === 0 && pipe.writers === 0) pipe.drop();
     pipe.readWait.wake();
-    pipe.writeWait.wake();
+    pipe.wakeAllWriters();
     pipe.openWait.wake();
   }
 

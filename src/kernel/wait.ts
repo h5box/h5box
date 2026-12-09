@@ -75,25 +75,57 @@ export interface Wakeable {
 }
 
 export class WaitQueue {
-  private waiters = new Set<Wakeable>();
+  private one: Wakeable | null = null;
+  private many: Set<Wakeable> | null = null;
 
   add(w: Wakeable): void {
-    this.waiters.add(w);
+    if (this.many !== null) {
+      this.many.add(w);
+      return;
+    }
+    if (this.one === null || this.one === w) {
+      this.one = w;
+      return;
+    }
+    this.many = new Set([this.one, w]);
+    this.one = null;
   }
 
   remove(w: Wakeable): void {
-    this.waiters.delete(w);
+    if (this.many !== null) {
+      this.many.delete(w);
+      if (this.many.size === 0) this.many = null;
+      return;
+    }
+    if (this.one === w) this.one = null;
   }
 
   get size(): number {
-    return this.waiters.size;
+    return this.many !== null ? this.many.size : this.one !== null ? 1 : 0;
+  }
+
+  /** True when `w` is the sole waiter currently registered on this queue. */
+  isOnly(w: Wakeable): boolean {
+    return this.many === null ? this.one === w : this.many.size === 1 && this.many.has(w);
   }
 
   /** Wakes every sleeper on this queue. */
   wake(): void {
-    if (this.waiters.size === 0) return;
-    const all = [...this.waiters];
-    for (const w of all) w.wake();
+    if (this.many === null) {
+      const w = this.one;
+      if (w !== null) w.wake();
+      return;
+    }
+    const size = this.many.size;
+    if (size === 0) return;
+    if (size === 1) {
+      for (const w of this.many) {
+        w.wake();
+        return;
+      }
+    }
+    const all = [...this.many];
+    for (let i = 0; i < all.length; i++) all[i].wake();
   }
 }
 

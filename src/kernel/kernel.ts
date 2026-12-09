@@ -7,7 +7,7 @@
 // syscall is an ordinary synchronous call.
 
 import * as A from '../shared/abi.ts';
-import { BoxRealtime, CH_NR, Channel, SyscallServer, createDoorbell, hostNow, wallAhead } from '../shared/channel.ts';
+import { BoxRealtime, CH_NR, Channel, REPLY_READY, SyscallServer, createDoorbell, hostNow, wallAhead } from '../shared/channel.ts';
 import { CodecOverflow, type KValue } from '../shared/codec.ts';
 import { E, KError, errnoName, restarting } from '../shared/errno.ts';
 import { kcallName } from '../shared/kcalls.ts';
@@ -1020,13 +1020,22 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     task.inSyscall = false;
     this.acct.wake();
     if (this.trace) {
-      const shown = typeof value === 'number' && value < 0 ? errnoName(value) : traceArgs([value]);
+      const shown =
+        value === REPLY_READY
+          ? `<${task.server!.encodedBytesLen()} bytes>`
+          : typeof value === 'number' && value < 0
+            ? errnoName(value)
+            : traceArgs([value]);
       this.platform.log('debug', `[${task.tid}] ${kcallName(nr)} -> ${shown}`);
     }
-    try {
-      task.server!.respond(value);
-    } catch (err) {
-      task.server!.respond(this.errorToErrno(err, nr));
+    if (value === REPLY_READY) {
+      task.server!.publishEncoded();
+    } else {
+      try {
+        task.server!.respond(value);
+      } catch (err) {
+        task.server!.respond(this.errorToErrno(err, nr));
+      }
     }
   }
 

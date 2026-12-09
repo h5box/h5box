@@ -107,13 +107,8 @@ export class Encoder {
       this.need(1);
       this.u8[this.pos++] = T_NULL;
     } else if (v instanceof Uint8Array) {
-      const pad = -(this.u8.byteOffset + this.pos + 5) & 7;
-      this.need(5 + pad + v.byteLength);
-      this.u8[this.pos++] = T_BYTES;
-      this.dv.setUint32(this.pos, v.byteLength, true);
-      this.pos += 4 + pad;
-      this.u8.set(v, this.pos);
-      this.pos += v.byteLength;
+      const start = this.writeBytesHeader(v.byteLength);
+      this.u8.set(v, start);
     } else if (Array.isArray(v)) {
       this.need(5);
       this.u8[this.pos++] = T_ARRAY;
@@ -133,6 +128,21 @@ export class Encoder {
         this.value((v as { [key: string]: KValue })[k]);
       }
     }
+  }
+
+  /**
+   * Writes a T_BYTES tag, length and 8-byte alignment padding for `len` bytes,
+   * advances `pos` past the payload, and returns the payload start offset in `u8`.
+   */
+  writeBytesHeader(len: number): number {
+    const pad = -(this.u8.byteOffset + this.pos + 5) & 7;
+    this.need(5 + pad + len);
+    this.u8[this.pos++] = T_BYTES;
+    this.dv.setUint32(this.pos, len, true);
+    this.pos += 4 + pad;
+    const start = this.pos;
+    this.pos += len;
+    return start;
   }
 
   /** Writes a u32 byte length followed by UTF-8 bytes. */

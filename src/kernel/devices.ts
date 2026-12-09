@@ -19,6 +19,21 @@ export const DEV_PTMX = makedev(5, 2);
 export const PTS_MAJOR = 136;
 
 const EMPTY = new Uint8Array(0);
+const ZERO_MAX = 1 << 20;
+let zeroBuf: Uint8Array = EMPTY;
+
+/** Returns a shared read-only zero buffer of `len` bytes (up to ZERO_MAX without allocating per read). */
+function zeros(len: number): Uint8Array {
+  if (len === 0) return EMPTY;
+  if (len <= zeroBuf.byteLength) return zeroBuf.subarray(0, len);
+  if (len <= ZERO_MAX) {
+    let cap = Math.max(65536, zeroBuf.byteLength);
+    while (cap < len) cap <<= 1;
+    zeroBuf = new Uint8Array(Math.min(cap, ZERO_MAX));
+    return zeroBuf.subarray(0, len);
+  }
+  return new Uint8Array(len);
+}
 
 abstract class DeviceFile extends File {
   seek(_offset: number, whence: number): number {
@@ -46,13 +61,13 @@ export class NullFile extends DeviceFile {
 
 export class ZeroFile extends DeviceFile {
   read(_task: unknown, len: number): Uint8Array {
-    return new Uint8Array(len);
+    return zeros(len);
   }
   write(_task: unknown, data: Uint8Array): number {
     return data.byteLength;
   }
   pread(len: number): Uint8Array {
-    return new Uint8Array(len);
+    return zeros(len);
   }
   pwrite(data: Uint8Array): number {
     return data.byteLength;

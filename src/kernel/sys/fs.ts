@@ -159,13 +159,16 @@ export function installFsSyscalls(k: Kernel): void {
   h[K.read] = (task, fd: number, len: number) => {
     const file = task.proc.fds.get(fd);
     if (file.flags & A.O_PATH) throw new KError(E.BADF);
-    return file.read(task, Math.min(len >>> 0, MAX_IO_BYTES));
+    const want = Math.min(len >>> 0, MAX_IO_BYTES);
+    if (file instanceof PipeEnd && task.server !== null) return file.readInto(task, want, task.server);
+    return file.read(task, want);
   };
 
   h[K.write] = (task, fd: number, data: Uint8Array) => {
     const file = task.proc.fds.get(fd);
     if (file.flags & A.O_PATH) throw new KError(E.BADF);
-    return file.write(task, k.limits.fitWrite(task, file, -1, data));
+    const fit = k.limits.fitWrite(task, file, -1, data);
+    return file instanceof PipeEnd ? file.write(task, fit, task.server !== null) : file.write(task, fit);
   };
 
   h[K.pread] = (task, fd: number, len: number, pos: number) => {
@@ -215,7 +218,8 @@ export function installFsSyscalls(k: Kernel): void {
     };
     let r: number | Promise<number>;
     try {
-      r = pos < 0 ? file.write(task, k.limits.fitWrite(task, file, -1, data)) : file.pwriteAsync(k.limits.fitWrite(task, file, pos, data), pos);
+      const fit = k.limits.fitWrite(task, file, pos < 0 ? -1 : pos, data);
+      r = pos < 0 ? (file instanceof PipeEnd ? file.write(task, fit, task.server !== null) : file.write(task, fit)) : file.pwriteAsync(fit, pos);
     } catch (err) {
       restore();
       throw err;
