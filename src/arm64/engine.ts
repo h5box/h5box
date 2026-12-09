@@ -20,6 +20,7 @@
 import { CACHE_CLAIMS, CACHE_CLAIM_SLOTS, CACHE_GROW_BYTES, CACHE_LOG, CACHE_RECORDS, CACHE_TEXT, CACHE_TOP, RECORD_HEAD, RECORD_OWNER, RECORD_REGION } from './cache.ts';
 import { ARENA_BYTES, SLOT_PENDING, TRANSLATE_FMA, TRANSLATE_FOLLOW_ALL, TRANSLATE_FOLLOW_NONE, TRANSLATE_SINGLE, TRANSLATE_TAIL_CALLS, coreInterpreter, type Core } from './core.ts';
 import { CODE_CHANGES, CODE_EPOCH, CODE_FILE_SLOTS, CODE_FILES, CODE_RING, type Cpu } from './cpu.ts';
+import { hasFusedMadd, hasTailCalls } from './features.ts';
 
 export interface Engine {
   /** Runs from cpu.pc for about `budget` instructions; returns why it stopped (EXIT_* of cpu.ts) with cpu.pc at the next instruction. */
@@ -77,36 +78,6 @@ export interface EngineOptions {
  */
 export const HOT = 1000;
 
-/** Whether the engine has tail calls (`return_call`), by which a region goes on to the next: (func return_call 0). */
-const TAIL_CALLS = WebAssembly.validate(
-  new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x12, 0x00, 0x0b]),
-);
-
-/**
- * Whether the relaxed multiply-add of relaxed SIMD rounds once here, as a fused multiply-add does, for doubles and
- * for singles: (1 + 2^-27)(1 - 2^-27) - 1 is -2^-54 then, and 0 with the product rounded first (1 + 2^-13 and
- * 1 - 2^-13 for singles). The specification lets an engine do either; those that have FMA instructions use them.
- */
-function fusedMadd(): boolean {
-  const splats = (from: number, op: number): number[] => [0, 1, 2].flatMap((i) => [0x20, from + i, 0xfd, op]);
-  // (f64, f64, f64, f32, f32, f32) -> i32: both are not zero.
-  const body = [
-    0x00, ...splats(0, 0x14), 0xfd, 0x87, 0x02, 0xfd, 0x21, 0x00, 0x44, 0, 0, 0, 0, 0, 0, 0, 0, 0x62,
-    ...splats(3, 0x13), 0xfd, 0x85, 0x02, 0xfd, 0x1f, 0x00, 0x43, 0, 0, 0, 0, 0x5c, 0x71, 0x0b,
-  ];
-  const bytes = new Uint8Array([
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0b, 0x01, 0x60, 0x06, 0x7c, 0x7c, 0x7c, 0x7d, 0x7d, 0x7d, 0x01, 0x7f,
-    0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a, body.length + 2, 0x01, body.length, ...body,
-  ]);
-  try {
-    const f = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports.f as (...v: number[]) => number;
-    return f(1 + 2 ** -27, 1 - 2 ** -27, -1, 1 + 2 ** -13, 1 - 2 ** -13, -1) === 1;
-  } catch {
-    return false;
-  }
-}
-const FMA = fusedMadd();
-
 /**
  * How long a thread waits for another that is translating the address it has come to (a translation takes well
  * under a millisecond): whoever claimed the address may have been ended before giving it back.
@@ -129,8 +100,8 @@ export function createEngine(cpu: Cpu, options: EngineOptions): Engine {
 
   const table = core.__indirect_function_table;
   const flags =
-    (TAIL_CALLS ? TRANSLATE_TAIL_CALLS : 0) |
-    (FMA ? TRANSLATE_FMA : 0) |
+    (hasTailCalls() ? TRANSLATE_TAIL_CALLS : 0) |
+    (hasFusedMadd() ? TRANSLATE_FMA : 0) |
     (options.single ? TRANSLATE_SINGLE : 0) |
     (options.calls === 'all' ? TRANSLATE_FOLLOW_ALL : options.calls === 'none' ? TRANSLATE_FOLLOW_NONE : 0);
   const cache = options.jit && options.cache ? new Int32Array(options.cache) : null;
@@ -166,8 +137,8 @@ export function createEngine(cpu: Cpu, options: EngineOptions): Engine {
     modules.length = 0;
     none.length = 0;
     free.length = 0;
-    // What the cache has is still there to be taken.
-    for (const pc of known.keys()) core.core_register(state, pc, SLOT_PENDING);
+    // What the cache has is still there to be taken (up to the SLOT_PENDING budget; the rest stays in `known`).
+    for (const pc of known.keys()) if (core.core_register(state, pc, SLOT_PENDING) === 0) break;
   };
   /** Drops what was translated from code between `first` and `last`. */
   const drop = (first: number, last: number): void => {
@@ -223,6 +194,7 @@ export function createEngine(cpu: Cpu, options: EngineOptions): Engine {
   /** Reads what the cache's log has got since it was last read: the addresses of those regions are pending here. */
   const scan = (): void => {
     if (!cache) return;
+    let pendingFull = false;
     for (let at: number; read < CACHE_RECORDS && (at = Atomics.load(cache, CACHE_LOG + read)) !== 0; read++) {
       if (!trusted(cache[(at >> 2) + RECORD_OWNER])) continue;
       for (let i = 0, e = (at >> 2) + RECORD_HEAD; i < cache[at >> 2]; i++, e += RECORD_REGION) {
@@ -230,7 +202,7 @@ export function createEngine(cpu: Cpu, options: EngineOptions): Engine {
         const records = known.get(cache[e]);
         if (records) records.push(at >> 2);
         else known.set(cache[e], [at >> 2]);
-        core.core_register(state, cache[e], SLOT_PENDING);
+        if (!pendingFull && core.core_register(state, cache[e], SLOT_PENDING) === 0) pendingFull = true;
       }
     }
   };
