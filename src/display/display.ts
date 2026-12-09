@@ -896,7 +896,7 @@ export class Display implements ClientHost {
   /** Each client's live xdg_wm_base resources, for ping/pong round trips (waitSynced). */
   private readonly wmBases = new Map<Client, Set<Resource>>();
   /** Pending input(..., { sync: true }) waits: resolved on matching pong + subsequent window commit, user takeover, disconnect or SYNC_MS. */
-  private readonly syncWaiters = new Set<{ client: Client; serial: number; ponged: boolean; frames: number; done(): void }>();
+  private readonly syncWaiters = new Set<{ client: Client; serial: number; ponged: boolean; step(): void; done(): void }>();
   /** Whether the input being fed committed text through a text input (input(): its sync waits a frame more). */
   private textCommitted = false;
   /** Whether the input being fed is an agent's (input() with source 'agent'): its printable ASCII is typed as keys. */
@@ -1659,10 +1659,10 @@ export class Display implements ClientHost {
       this.updatePointer();
       this.refresh();
     }
+    const fresh = st.buffer !== undefined || st.damaged || st.source !== undefined;
     if (w && this.screen) {
       // What it shows anew, and what is new on the page: newly shown in the window (a window mapped, the tree of a
       // popup mapped in it).
-      const fresh = st.buffer !== undefined || st.damaged || st.source !== undefined;
       const root = this.root(s);
       for (const p of this.layers(w)) if ((p.s === s && fresh) || (was ? !was.has(p.s) : this.root(p.s) === root)) this.paint(p.s);
     }
@@ -1670,7 +1670,9 @@ export class Display implements ClientHost {
       this.frames.push(...st.frames);
       this.scheduleFrames();
     }
-    if (w || before) this.onClientCommit(s.client);
+    // A bare frame-callback request (wl_surface.frame + commit with no attach/damage, as winit sends before redrawing)
+    // is not a completed frame for waitSynced().
+    if ((w || before) && (fresh || !st.frames.length)) this.onClientCommit(s.client);
   }
 
   /**
@@ -3733,15 +3735,18 @@ export class Display implements ClientHost {
     }
     if (agent) this.agentDid(events);
     const target = options?.sync ? (this.keyboardOn ?? this.pointerOn) : null;
-    const synced = target ? this.waitSynced(target, this.textCommitted ? 2 : 1) : null;
+    const click = !this.textCommitted && events.some((e) => e.type === 'button' && !e.pressed);
+    const synced = target ? this.waitSynced(target, this.textCommitted || click ? 2 : 1, click ? 150 : 0) : null;
     return synced ? this.dropping.then(() => synced) : this.dropping;
   }
 
   /**
    * Waits for the target's client to read the events just queued (xdg_wm_base.ping -> pong) and then commit a window
-   * surface `frames` times (InputOptions), bounded by SYNC_MS; wakes early if the client goes or the user takes over. Flushing here writes the input events and ping together in one socket send so they arrive in wire order.
+   * surface `frames` times (InputOptions), bounded by SYNC_MS (with optional shorter `grace` ms cap for an extra
+   * post-click frame); wakes early if the client goes or the user takes over. Flushing here writes the input events and
+   * ping together in one socket send so they arrive in wire order.
    */
-  private waitSynced(target: Surface, frames: number): Promise<void> {
+  private waitSynced(target: Surface, frames: number, grace = 0): Promise<void> {
     const client = target.client;
     const wm = this.wmBases.get(client)?.values().next().value;
     if (!wm || client.dead) {
@@ -3756,8 +3761,21 @@ export class Display implements ClientHost {
         clearTimeout(timer);
         if (this.syncWaiters.delete(waiter)) resolve();
       };
-      const waiter = { client, serial, ponged: false, frames, done };
-      const timer = setTimeout(() => {
+      const waiter = {
+        client,
+        serial,
+        ponged: false,
+        step: () => {
+          if (--frames === 0) done();
+          else if (grace) {
+            clearTimeout(timer);
+            timer = setTimeout(done, grace);
+            (timer as { unref?: () => void }).unref?.();
+          }
+        },
+        done,
+      };
+      let timer = setTimeout(() => {
         if (!waiter.ponged) {
           const w = this.windowOf(target);
           this.log_(`display: input sync: the program of ${w ? `window ${w.id} "${w.top.title}"` : 'a surface'} (process ${client.pid}) did not answer a ping within ${SYNC_MS} ms; the input goes on`);
@@ -3774,7 +3792,7 @@ export class Display implements ClientHost {
   }
 
   private onClientCommit(client: Client): void {
-    for (const w of [...this.syncWaiters]) if (w.client === client && w.ponged && --w.frames === 0) w.done();
+    for (const w of [...this.syncWaiters]) if (w.client === client && w.ponged) w.step();
   }
 
   /** Whether a call is an agent's (and taken now): EINVAL for options that are none, the arbiter's refusal, ESTALE. */

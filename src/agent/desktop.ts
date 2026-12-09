@@ -11,7 +11,7 @@
 
 import type { AppInfo } from '../display/apps.ts';
 import type { Capture, InputEvent, InputOptions, WindowInfo } from '../display/index.ts';
-import { KEY_CODES, keyFor } from '../display/keys.ts';
+import { KEY_CODES, keyFor, VISIBLE_ASCII } from '../display/keys.ts';
 import { fitWithin } from '../display/pixels.ts';
 import { isH5BoxError } from '../api/link.ts';
 import { DESKTOP_MAX_PIXELS, DESKTOP_MAX_SIDE, type DisplayOps, type Rect, type WaitUntil, type WindowMatch } from './display-ops.ts';
@@ -21,6 +21,8 @@ import type { JobOps, ToolOutput } from './toolkit.ts';
 
 /** How long after input the windows are watched for what it changed. */
 const SETTLE_MS = 300;
+/** Short settle cap for actions that do not normally change windows or trigger a redraw (e.g. pointer move, activate). */
+const BRIEF_SETTLE_MS = 50;
 /** How long `run` waits for a window by default, and a wait at most. */
 const RUN_MS = 10000;
 const WAIT_MAX_MS = 60000;
@@ -255,11 +257,11 @@ export class Desktop {
     return out.join('\n');
   }
 
-  /** The windows as they settle after an action: what changed within SETTLE_MS. */
-  private async settled(before: WindowInfo[], signal?: AbortSignal): Promise<WindowInfo[]> {
+  /** The windows as they settle after an action: what changed within `ms` (default SETTLE_MS). */
+  private async settled(before: WindowInfo[], signal?: AbortSignal, ms = SETTLE_MS): Promise<WindowInfo[]> {
     const now = await this.display.windows();
-    if (JSON.stringify(now) !== JSON.stringify(before)) return now;
-    return (await this.display.wait('changes', {}, SETTLE_MS, signal)).windows;
+    if (ms <= 0 || JSON.stringify(now) !== JSON.stringify(before)) return now;
+    return (await this.display.wait('changes', {}, ms, signal)).windows;
   }
 
   // --- look -----------------------------------------------------------------------------
@@ -346,7 +348,7 @@ export class Desktop {
   }
 
   /** The events of one action, in batches (a drag's press, its steps, its release), and what it did, said. */
-  private async events(a: InputAction, window: number | undefined, windows: WindowInfo[]): Promise<{ batches: InputEvent[][]; pauses: number[]; said: string }> {
+  private async events(a: InputAction, window: number | undefined, windows: WindowInfo[]): Promise<{ batches: InputEvent[][]; pauses: number[]; syncs?: boolean[]; said: string }> {
     const button = a.button ?? 'left';
     if (!['left', 'right', 'middle', 'side', 'extra'].includes(button)) throw new ToolError(`button must be left, right or middle, not ${JSON.stringify(button)}`);
     const at = async (): Promise<InputEvent[]> => {
@@ -403,9 +405,22 @@ export class Desktop {
         if (!Number.isInteger(times) || times < 1 || times > 100) throw new ToolError('repeat must be a whole number from 1 to 100');
         return { batches: [[...(await at()), ...combo(keyCodes(a.keys), times)]], pauses: [], said: `pressed ${a.keys}${times > 1 ? ` ${times} times` : ''}` };
       }
-      case 'type':
+      case 'type': {
         if (typeof a.text !== 'string' || a.text === '') throw new ToolError('type needs text');
-        return one([[...(await at()), { type: 'text', text: a.text }]], `typed ${[...a.text].length} character(s)`);
+        const move = await at();
+        // Printable ASCII is sent by the display as wl_keyboard keys in one batch; programs that open an inline editor
+        // on the first key (e.g. GridCraft in Ready mode) drop subsequent keys arriving in that same frame before the
+        // editor has focus. Syncing after the first character gives the editor a frame to mount before the rest lands.
+        if (VISIBLE_ASCII.test(a.text) && a.text.length > 1) {
+          return {
+            batches: [[...move, { type: 'text', text: a.text[0] }], [{ type: 'text', text: a.text.slice(1) }]],
+            pauses: [],
+            syncs: [true, false],
+            said: `typed ${a.text.length} character(s)`,
+          };
+        }
+        return one([[...move, { type: 'text', text: a.text }]], `typed ${[...a.text].length} character(s)`);
+      }
       case 'wait': {
         const ms = a.ms ?? 500;
         if (!Number.isInteger(ms) || ms < 0 || ms > PAUSE_MAX_MS) throw new ToolError(`wait needs ms, a whole number from 0 to ${PAUSE_MAX_MS}`);
@@ -430,6 +445,10 @@ export class Desktop {
     const done: string[] = [];
     let failure: string | null = null;
     let error = false;
+    let sent = false;
+    let waited = false;
+    let refused = false;
+    let nonMoveSent = false;
     for (let i = 0; i < actions.length && !failure; i++) {
       const a = actions[i];
       if (!a || typeof a !== 'object') throw new ToolError(`action ${i + 1} is not an object`);
@@ -459,22 +478,33 @@ export class Desktop {
         }
         const events = plan.batches[b];
         if (events?.length) {
-          const batchOptions = syncAfter && b === plan.batches.length - 1 ? { ...bound, sync: true } : bound;
+          const sync = Boolean(plan.syncs?.[b]) || (syncAfter && b === plan.batches.length - 1);
+          const batchOptions = sync ? { ...bound, sync: true } : bound;
           try {
             await this.display.input(events, batchOptions);
+            sent = true;
+            if (a.type !== 'move') nonMoveSent = true;
           } catch (err) {
+            if (isH5BoxError(err, 'EBUSY') || isH5BoxError(err, 'ECANCELED')) refused = true;
             failure = this.refused(err, i, actions.length, b > 0 ? a.type : null);
             error = true;
             break;
           }
         }
-        if (plan.pauses[b]) await pause(plan.pauses[b], signal);
+        if (plan.pauses[b]) {
+          await pause(plan.pauses[b], signal);
+          waited = true;
+        }
       }
       if (!failure) done.push(plan.said);
     }
-    const v = this.screen ?? (await this.peek());
-    const after = await this.settled(before, signal);
-    const changed = this.changes(before, after, v);
+    const after =
+      !sent && !waited
+        ? before
+        : !sent || refused
+          ? await this.display.windows()
+          : await this.settled(before, signal, nonMoveSent ? SETTLE_MS : BRIEF_SETTLE_MS);
+    const changed = after === before ? '' : this.changes(before, after, this.screen ?? (await this.peek()));
     const parts = [done.length ? `Done: ${done.join('; ')}.` : '', failure ?? '', changed || (done.length ? 'No window changed.' : '')].filter(Boolean);
     const out: ToolOutput = { content: parts.join('\n'), isError: error };
     if (!options.screenshot) return out;
@@ -513,7 +543,8 @@ export class Desktop {
     if (!Number.isInteger(window)) throw new ToolError(`${action} needs window: the number of a window (list the windows)`);
     const v = this.screen ?? (await this.look());
     const before = await this.call('the windows', () => this.display.windows());
-    if (!before.some((w) => w.id === window)) throw new ToolError(`there is no window ${window}; list the windows`);
+    const target = before.find((w) => w.id === window);
+    if (!target) throw new ToolError(`there is no window ${window}; list the windows`);
     const px = (n: number | undefined, k: number, name: string, positive = false): number | undefined => {
       if (n === undefined) return undefined;
       if (typeof n !== 'number' || !Number.isFinite(n) || (positive && n <= 0)) throw new ToolError(`${name} must be a ${positive ? 'positive ' : ''}number`);
@@ -546,7 +577,19 @@ export class Desktop {
       if (action.startsWith('tile_') && isH5BoxError(err, 'EOPNOTSUPP')) return { content: `Window ${window} cannot be tiled to a half (its size is fixed or does not fit half the screen, or it is a file chooser). The window was not changed (${action}).`, isError: true };
       return { content: this.refused(err, 0, 1, null).replace(' Action 1 was not done.', ` The window was not ${action === 'activate' ? 'activated' : action === 'close' ? 'asked to close' : `changed (${action})`}.`), isError: true };
     }
-    const after = await this.settled(before, signal);
+    // Compositor-synchronous operations (activate, minimize, move, page-window updates) and no-op state requests do not
+    // wait the full SETTLE_MS for an async client configure that will not arrive.
+    const sameState =
+      (action === 'activate' && before.at(-1)?.id === window && target.focused) ||
+      (action === 'maximize' && target.state === 'maximized') ||
+      (action === 'tile_left' && target.state === 'tiled-left') ||
+      (action === 'tile_right' && target.state === 'tiled-right') ||
+      (action === 'restore' && target.state === 'normal') ||
+      (action === 'fullscreen' && target.state === 'fullscreen') ||
+      (action === 'minimize' && target.state === 'minimized');
+    const syncOp = action === 'activate' || action === 'minimize' || action === 'move' || ('kind' in target && action !== 'close');
+    const settleMs = sameState ? 0 : syncOp ? BRIEF_SETTLE_MS : SETTLE_MS;
+    const after = await this.settled(before, signal, settleMs);
     const did = action === 'close' ? `Asked window ${window} to close (its program may ask first, such as to save).` : `Window ${window}: ${action}.`;
     return { content: [did, this.changes(before, after, v) || 'No window changed yet (its program may take a moment).'].join('\n'), isError: false };
   }

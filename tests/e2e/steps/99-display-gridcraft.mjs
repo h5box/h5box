@@ -479,6 +479,106 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           await launchedGridCraftGone(p);
         }));
 
+      await step('GridCraft fast-typing header and formula column via desktop_input lands every cell accurately', () =>
+        withPage(false, async (p) => {
+          const fastWb = '/tmp/gridcraft-fast-type.xlsx';
+          const seed = [
+            ['产品', '数量', '单价'],
+            ['苹果', 12, 8.5],
+            ['香蕉', 30, 3.2],
+            ['樱桃', 5, 42],
+            ['橙子', 18, 6.0],
+            ['葡萄', 10, 15.5],
+          ];
+          const mk = await runCli(p, [
+            'run',
+            '--cmd', `range.setValues=${JSON.stringify({ range: 'A1:C6', values: seed })}`,
+            '--out', fastWb,
+          ]);
+          assert.equal(mk.exitCode, 0, JSON.stringify(mk));
+
+          await startGridCraft(p, fastWb, true);
+          const w = await paintedWindow(p, 'gridcraft-fast-type.xlsx');
+          await waitFor(
+            () => p.evaluate(() => window.box.exists(`/run/user/0/gridcraft/control-${window.gridCraftRun.pid}.sock`)),
+            Boolean,
+            'GridCraft control socket ready for fast-typing check',
+            15000,
+            100,
+          );
+          const ctl = (args) => p.evaluate(
+            ([args, env]) => window.box.exec(['/usr/bin/gridcraft', 'ctl', ...args], { env, timeoutMs: 30000 }),
+            [args, GRIDCRAFT_ENV],
+          );
+
+          // Navigate to D1 in one desktop_input call (click inside grid + Ctrl+Home + Right*3), then fast-type header
+          // and 5 formulas in a single batched desktop_input call.
+          const shot = await tool(p, 'desktop_look', { action: 'screenshot', window: w.id });
+          assert.equal(shot.isError, false, shot.content);
+          const nav = await tool(p, 'desktop_input', {
+            window: w.id,
+            actions: [
+              { type: 'click', x: 90, y: 240 },
+              { type: 'key', keys: 'ctrl+Home' },
+              { type: 'key', keys: 'Right', repeat: 3 },
+            ],
+          });
+          assert.equal(nav.isError, false, nav.content);
+
+          const hdr = await tool(p, 'desktop_input', {
+            actions: [
+              { type: 'type', text: 'Total' },
+              { type: 'key', keys: 'Return' },
+            ],
+          });
+          assert.equal(hdr.isError, false, hdr.content);
+
+          const formulas = await tool(p, 'desktop_input', {
+            actions: [
+              { type: 'type', text: '=B2*C2' }, { type: 'key', keys: 'Return' },
+              { type: 'type', text: '=B3*C3' }, { type: 'key', keys: 'Return' },
+              { type: 'type', text: '=B4*C4' }, { type: 'key', keys: 'Return' },
+              { type: 'type', text: '=B5*C5' }, { type: 'key', keys: 'Return' },
+              { type: 'type', text: '=B6*C6' }, { type: 'key', keys: 'Return' },
+            ],
+          });
+          assert.equal(formulas.isError, false, formulas.content);
+
+          const expected = [
+            ['D1', 'Total', null, 'Total'],
+            ['D2', '=B2*C2', '=B2*C2', '102'],
+            ['D3', '=B3*C3', '=B3*C3', '96'],
+            ['D4', '=B4*C4', '=B4*C4', '210'],
+            ['D5', '=B5*C5', '=B5*C5', '108'],
+            ['D6', '=B6*C6', '=B6*C6', '155'],
+          ];
+          for (const [cell, input, formula, text] of expected) {
+            const res = await ctl(['cell.get', JSON.stringify({ cell })]);
+            assert.equal(res.exitCode, 0, JSON.stringify(res));
+            const info = JSON.parse(res.stdout).result;
+            assert.equal(info.input, input, `${cell} input: ${res.stdout}`);
+            assert.equal(info.formula, formula, `${cell} formula: ${res.stdout}`);
+            assert.equal(info.text, text, `${cell} text: ${res.stdout}`);
+          }
+          for (let row = 1; row <= 6; row++) {
+            const res = await ctl(['cell.get', JSON.stringify({ cell: `E${row}` })]);
+            assert.equal(res.exitCode, 0, JSON.stringify(res));
+            const info = JSON.parse(res.stdout).result;
+            assert.equal(info.input, '', `E${row} must stay empty: ${res.stdout}`);
+          }
+          const insp = await ctl(['document.inspect', '{}']);
+          assert.equal(insp.exitCode, 0, JSON.stringify(insp));
+          const doc = JSON.parse(insp.stdout).result;
+          assert.equal(doc.mode, 'Ready', insp.stdout);
+          assert.equal(doc.activeCell, 'D7', insp.stdout);
+
+          const saved = await ctl(['app.save', '{}']);
+          assert.equal(saved.exitCode, 0, JSON.stringify(saved));
+          const close = await tool(p, 'desktop_manage', { action: 'close', window: w.id });
+          assert.equal(close.isError, false, close.content);
+          await launchedGridCraftGone(p);
+        }));
+
       await step("GridCraft's Open, Save and Save As are the desktop's chooser (the portal): the file it gives, the type changed, cancel; its own chooser once the page is gone or there is no bus", async () => {
         const context = await browser.newContext({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 1, locale: 'zh-CN' });
         try {

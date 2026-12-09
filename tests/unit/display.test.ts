@@ -4744,10 +4744,54 @@ describe('display: synced input (InputOptions.sync)', () => {
     await tick();
     assert.equal(resolved, false, 'non-window commit does not resolve');
 
+    // A bare frame-callback request (wl_surface.frame + commit without attach/damage, as winit sends before redrawing)
+    // must not satisfy sync before the actual frame commit arrives.
+    const cb = c.id('wl_callback');
+    c.request(w.surface, 'frame', [cb]);
+    c.request(w.surface, 'commit');
+    await tick();
+    assert.equal(resolved, false, 'bare frame-callback commit without buffer or damage does not resolve sync');
+
     // Window surface commit after pong resolves sync immediately.
     c.request(w.surface, 'commit');
     await synced;
     assert.equal(resolved, true);
+
+    // A frame-callback commit WITH damage/buffer (real drawn frame, e.g. eglSwapBuffers) resolves sync immediately.
+    let resolved2 = false;
+    const synced2 = display.input([{ type: 'key', key: 'KeyB', pressed: true }, { type: 'key', key: 'KeyB', pressed: false }], { source: 'agent', sync: true }).then(() => {
+      resolved2 = true;
+    });
+    await tick();
+    const ping2 = c.events().find((e) => e.id === ids.wm && e.name === 'ping');
+    assert.ok(ping2);
+    c.request(ids.wm, 'pong', [ping2.args[0]]);
+    const cb2 = c.id('wl_callback');
+    c.request(w.surface, 'frame', [cb2]);
+    c.request(w.surface, 'damage', [0, 0, 40, 30]);
+    c.request(w.surface, 'commit');
+    await synced2;
+    assert.equal(resolved2, true);
+
+    // A synced pointer click waits for a second commit (for toolkits that settle click focus/selection on the next
+    // frame) and resolves immediately when it arrives, or after a short grace cap (< SYNC_MS) for 1-frame clients.
+    let clickResolved = false;
+    const clickSync = display.input(
+      [{ type: 'pointer', x: 10, y: 10 }, { type: 'button', button: 'left', pressed: true }, { type: 'button', button: 'left', pressed: false }],
+      { source: 'agent', sync: true },
+    ).then(() => {
+      clickResolved = true;
+    });
+    await tick();
+    const clickPing = c.events().find((e) => e.id === ids.wm && e.name === 'ping');
+    assert.ok(clickPing);
+    c.request(ids.wm, 'pong', [clickPing.args[0]]);
+    c.request(w.surface, 'commit');
+    await tick();
+    assert.equal(clickResolved, false, 'click sync waits past first commit for optional second frame');
+    c.request(w.surface, 'commit');
+    await clickSync;
+    assert.equal(clickResolved, true, 'click sync resolves immediately on second commit');
 
     // Invalid sync option is rejected.
     assert.throws(() => display.input([], { sync: 'yes' as never }), { errno: 22 });
@@ -4781,7 +4825,7 @@ describe('display: synced input (InputOptions.sync)', () => {
       // Silent client that never answers ping resolves cleanly after timeout without hanging.
       const silent = await connect(host, 8);
       const sIds = await silent.setup();
-      await silent.window(host, sIds, 40, 30, solid(40, 30, BLUE));
+      const wSilent = await silent.window(host, sIds, 40, 30, solid(40, 30, BLUE));
       silent.events();
       const t2 = performance.now();
       await display.input([{ type: 'key', key: 'KeyC', pressed: true }, { type: 'key', key: 'KeyC', pressed: false }], { sync: true });
@@ -4795,6 +4839,22 @@ describe('display: synced input (InputOptions.sync)', () => {
       assert.ok(ping);
       silent.request(sIds.wm, 'pong', [ping.args[0]]);
       await s3;
+      assert.equal(logs.filter((m) => m.includes('did not answer a ping')).length, 1, logs.join('\n'));
+
+      // A 1-frame client after a synced click finishes at the short grace cap (< SYNC_MS) without a ping warning.
+      silent.events();
+      const tGrace = performance.now();
+      const s4 = display.input(
+        [{ type: 'pointer', x: 10, y: 10 }, { type: 'button', button: 'left', pressed: true }, { type: 'button', button: 'left', pressed: false }],
+        { sync: true },
+      );
+      await tick();
+      const ping4 = silent.events().findLast((e) => e.id === sIds.wm && e.name === 'ping');
+      assert.ok(ping4);
+      silent.request(sIds.wm, 'pong', [ping4.args[0]]);
+      silent.request(wSilent.surface, 'commit');
+      await s4;
+      assert.ok(performance.now() - tGrace < 350, '1-frame click finishes at short grace cap rather than full SYNC_MS');
       assert.equal(logs.filter((m) => m.includes('did not answer a ping')).length, 1, logs.join('\n'));
     } finally {
       p.close();

@@ -420,4 +420,123 @@ describe('agent: the desktop tools', () => {
     assert.equal(r3.isError, false, r3.content);
     assert.deepEqual(sent.map((s) => s.options.sync ?? false), [false, false, false]);
   });
+
+  it('splits multi-character printable ASCII type into a synced first character followed by the rest', async () => {
+    const { ops, sent } = fakeDisplay({ width: 1280, height: 800, scale: 1 });
+    const kit = new FakeKit(ops);
+    await runTool(kit, 'desktop_look', { action: 'windows' });
+
+    // Standalone multi-char ASCII type: first char synced, rest unsynced.
+    const r1 = await runTool(kit, 'desktop_input', { actions: [{ type: 'type', x: 10, y: 20, text: 'Total' }] });
+    assert.equal(r1.isError, false, r1.content);
+    assert.match(r1.content, /^Done: typed 5 character\(s\)\./);
+    assert.deepEqual(sent.map((s) => [s.events, s.options.sync ?? false]), [
+      [[{ type: 'pointer', x: 10.5, y: 20.5 }, { type: 'text', text: 'T' }], true],
+      [[{ type: 'text', text: 'otal' }], false],
+    ]);
+
+    // Multi-char ASCII type followed by Return: both halves synced, Return unsynced.
+    sent.length = 0;
+    const r2 = await runTool(kit, 'desktop_input', { actions: [{ type: 'type', text: '=B2*C2' }, { type: 'key', keys: 'Return' }] });
+    assert.equal(r2.isError, false, r2.content);
+    assert.deepEqual(sent.map((s) => [s.events, s.options.sync ?? false]), [
+      [[{ type: 'text', text: '=' }], true],
+      [[{ type: 'text', text: 'B2*C2' }], true],
+      [[{ type: 'key', key: 'Enter', pressed: true }, { type: 'key', key: 'Enter', pressed: false }], false],
+    ]);
+
+    // Single-char ASCII and non-ASCII stay in one batch.
+    sent.length = 0;
+    await runTool(kit, 'desktop_input', { actions: [{ type: 'type', text: 'x' }] });
+    await runTool(kit, 'desktop_input', { actions: [{ type: 'type', text: '合计' }] });
+    assert.deepEqual(sent.map((s) => [s.events, s.options.sync ?? false]), [
+      [[{ type: 'text', text: 'x' }], false],
+      [[{ type: 'text', text: '合计' }], false],
+    ]);
+  });
+
+  it('does not wait SETTLE_MS when refused by arbiter or no input is sent, caps non-screen-changing actions, and keeps normal settle wait', async () => {
+    const { ops, state } = fakeDisplay({ width: 1280, height: 800, scale: 1 });
+    const waits: number[] = [];
+    ops.wait = async (until, m, ms) => {
+      waits.push(ms);
+      if (ms > 0) await new Promise((r) => setTimeout(r, ms));
+      const met = until === 'appears' && state.windows.some((w) => !m.except?.includes(w.id));
+      return { met, windows: state.windows.map((w) => ({ ...w })), ms };
+    };
+    const kit = new FakeKit(ops);
+    await runTool(kit, 'desktop_look', { action: 'windows' });
+
+    // Refused with EBUSY (holding): skips SETTLE_MS wait completely.
+    waits.length = 0;
+    state.refuse = new H5BoxError('the user holds a key or button on the screen', 16);
+    const t0 = performance.now();
+    const ebusy = await runTool(kit, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
+    assert.equal(ebusy.isError, true);
+    assert.deepEqual(waits, [], 'EBUSY must not call display.wait');
+    assert.ok(performance.now() - t0 < 100, `EBUSY took too long: ${performance.now() - t0}ms`);
+
+    // Refused with ECANCELED on first action: skips SETTLE_MS wait completely.
+    waits.length = 0;
+    state.refuse = new H5BoxError('released', 125);
+    const t1 = performance.now();
+    const ecanceled = await runTool(kit, 'desktop_input', { actions: [{ type: 'mouse_up' }] });
+    assert.equal(ecanceled.isError, true);
+    assert.deepEqual(waits, [], 'ECANCELED must not call display.wait');
+    assert.ok(performance.now() - t1 < 100, `ECANCELED took too long: ${performance.now() - t1}ms`);
+
+    // Refused with ECANCELED mid-batch after an earlier action succeeded: skips SETTLE_MS wait too.
+    waits.length = 0;
+    const origInput = ops.input;
+    let calls = 0;
+    ops.input = async (events, options) => {
+      if (++calls === 2) throw new H5BoxError('released', 125);
+      return origInput(events, options);
+    };
+    const t2 = performance.now();
+    const mid = await runTool(kit, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }, { type: 'key', keys: 'b' }] });
+    ops.input = origInput;
+    assert.equal(mid.isError, true);
+    assert.deepEqual(waits, [], 'mid-batch ECANCELED must not call display.wait');
+    assert.ok(performance.now() - t2 < 100, `mid-batch ECANCELED took too long: ${performance.now() - t2}ms`);
+
+    // No-input actions (move without coords, wait): skip SETTLE_MS wait completely.
+    waits.length = 0;
+    const t3 = performance.now();
+    const noopMove = await runTool(kit, 'desktop_input', { actions: [{ type: 'move' }] });
+    const waitZero = await runTool(kit, 'desktop_input', { actions: [{ type: 'wait', ms: 0 }] });
+    assert.equal(noopMove.isError, false);
+    assert.equal(waitZero.isError, false);
+    assert.deepEqual(waits, [], 'no-input actions must not call display.wait');
+    assert.ok(performance.now() - t3 < 100, `no-input actions took too long: ${performance.now() - t3}ms`);
+
+    // Pointer-only move uses a short settle cap (< 300 ms).
+    waits.length = 0;
+    const moved = await runTool(kit, 'desktop_input', { actions: [{ type: 'move', x: 10, y: 10 }] });
+    assert.equal(moved.isError, false);
+    assert.equal(waits.length, 1);
+    assert.ok(waits[0] > 0 && waits[0] < 300, `pointer move settle cap should be short, got ${waits[0]}`);
+
+    // desktop_manage activate on an already-focused topmost window does not wait SETTLE_MS.
+    waits.length = 0;
+    const t4 = performance.now();
+    const actFocused = await runTool(kit, 'desktop_manage', { action: 'activate', window: 1 });
+    assert.equal(actFocused.isError, false);
+    assert.deepEqual(waits, [], 'activate on already-focused topmost window must not wait');
+    assert.ok(performance.now() - t4 < 100);
+
+    // desktop_manage activate on an unfocused window uses at most a short cap (< 300 ms).
+    state.windows.push(win(2, { focused: false }));
+    waits.length = 0;
+    const actUnfocused = await runTool(kit, 'desktop_manage', { action: 'activate', window: 2 });
+    assert.equal(actUnfocused.isError, false);
+    assert.equal(waits.length, 1);
+    assert.ok(waits[0] > 0 && waits[0] < 300, `activate settle cap should be short, got ${waits[0]}`);
+
+    // Normal input retains the 300 ms settle wait semantics.
+    waits.length = 0;
+    const normal = await runTool(kit, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
+    assert.equal(normal.isError, false);
+    assert.deepEqual(waits, [300], 'normal input retains SETTLE_MS wait');
+  });
 });
