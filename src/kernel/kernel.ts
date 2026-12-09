@@ -40,7 +40,8 @@ import { Vfs } from './fs/vfs.ts';
 import { fsnotify } from './inotify.ts';
 import { reapClosed, revokeLeases } from './lease.ts';
 import { Loader, checkArm64Args, keepArm64Module, type Arm64Option, type ExecImage, type LoadedExecutable } from './loader.ts';
-import { MemoryPool, POOL_MAX_MEMORY_BYTES, stepDown, type Pooled } from './mempool.ts';
+import { MemoryPool, stepDown, type Pooled } from './mempool.ts';
+import { subtract, totalBytes, within, type Range } from './ranges.ts';
 import { Mm } from './mm.ts';
 import { NetStack, Socket, type NetHost } from './net/socket.ts';
 // --- outbound networking (begin) ---
@@ -1050,10 +1051,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private allocMemory(image: ExecImage, as: bigint, group: ResourceGroup | null, held: number, cap = Infinity): Promise<Pooled | null> {
     if (image.script !== undefined) return Promise.resolve(null);
     const max = capPages(image, as);
-    if (image.descriptor.abi !== 'wasi') return this.memoryPool.acquire(image.initialPages, max, false, this.mayReserve(image) ? 'large' : 'small');
+    if (image.descriptor.abi !== 'wasi') return this.memoryPool.acquire(image.initialPages, max, null, this.mayReserve(image) ? 'large' : 'small');
     const left = Math.min(this.limits.memoryLeft(group, held), cap);
     const room = Math.max(image.initialPages, Math.floor(left / A.WASM_PAGE_SIZE));
-    return this.memoryPool.acquire(image.initialPages, room < max ? Math.max(image.initialPages, stepDown(room)) : max, false, 'exact');
+    return this.memoryPool.acquire(image.initialPages, room < max ? Math.max(image.initialPages, stepDown(room)) : max, null, 'exact');
   }
 
   /** Whether the image's threads would get a reserve (spawnThread): it imports the call that starts them. */
@@ -1065,7 +1066,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private retireMemory(mm: Mm | null, quiet = true): void {
     if (!mm) return;
     const safe = quiet && mm.reusable && !mm.held && this.workers.mayShare(mm.memory);
-    this.memoryPool.release(mm.memory, mm.maxBytes / A.WASM_PAGE_SIZE, safe, mm.dirtyBytes, mm.exact);
+    this.memoryPool.release(mm.memory, mm.maxBytes / A.WASM_PAGE_SIZE, safe, mm.writtenRanges(), mm.exact);
   }
 
   private setImage(proc: Process, image: ExecImage, memory: Pooled | null, argv: string[], env: string[]): void {
@@ -1082,11 +1083,6 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       proc.mm.mayChange = (sb) => !sb.ungranted(proc, proc.cred);
       proc.mm.exact = memory!.exact;
     }
-    // With thread reserves (WebKit), a memory larger than the pool keeps when written all over is an earlier
-    // image's (spawnThread): this image holds the rest as one too, and gives it back written only as far as it went.
-    // Not a WASI image: it writes all of its memory without the kernel, which then cannot tell how far it went.
-    const large = (proc.mm?.memory.buffer.byteLength ?? 0) > POOL_MAX_MEMORY_BYTES;
-    if (proc.mm && large && this.threadReserveBytes && image.descriptor.abi !== 'wasi') proc.mm.reserve(0);
     proc.image = image;
     proc.wasiShared = image.descriptor.abi === 'wasi' ? new SharedArrayBuffer(WASI_SHARED_BYTES) : null;
     proc.exe = image.path;
@@ -1310,13 +1306,13 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const release = this.limits.startTask(parent, parent.cred, group, this.limits.memoryOf(parent));
     let got: Pooled;
     try {
-      // Not wiped: the parent's image is copied over it before the child runs (copyImage).
-      got = await this.memoryPool.acquire(pages, parent.mm!.maxBytes / A.WASM_PAGE_SIZE, true);
+      // Not wiped: what the parent uses is copied over it before the child runs (copyImage).
+      got = await this.memoryPool.acquire(pages, parent.mm!.maxBytes / A.WASM_PAGE_SIZE, parent.mm!.liveRanges());
     } catch (err) {
       release();
       throw err;
     }
-    const { memory, maxPages, dirty: stale = 0 } = got;
+    const { memory, maxPages, dirty: stale = [] } = got;
     const giveBack = (): void => {
       release();
       this.memoryPool.release(memory, maxPages, true, stale);
@@ -1364,7 +1360,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // Without the image first, the start function would run on what an earlier owner left: that goes first.
     const imageFirst = !image.info.hasActiveData;
     if (imageFirst) this.copyImage(parentMem, ctask, stale);
-    else new Uint8Array(memory.buffer, 0, stale).fill(0);
+    else this.clearStale(memory, stale, []);
     const ready = new Promise<boolean>((resolve) => this.whenInstantiated(ctask, resolve));
     ctask.worker!.postMessage(msg);
     await ready;
@@ -1375,26 +1371,36 @@ export class Kernel implements FsHost, TtyHost, NetHost {
         this.exitProcess(child, A.wstatusSignaled(A.SIG.KILL));
         return NO_REPLY;
       }
-      this.copyImage(parentMem, ctask, stale);
+      this.copyImage(parentMem, ctask, []);
     }
     ctask.worker!.postMessage({ type: 'go' });
     return child.pid;
   }
 
   /**
-   * Copies the parent's image over the child's memory as far as the parent may have written it (the child's
-   * Mm.dirtyBytes, cloned from the parent's): past that, the parent's memory is a reserve nothing was handed out
-   * of. Clears what is left there of an earlier owner (the first `stale` bytes, Pooled.dirty) (fork()).
+   * Copies what the parent uses of its memory over the child's (its live ranges, which the child's Mm took over as
+   * what it may have written: Mm.clone), and clears the rest of what an earlier owner left there (`stale`,
+   * Pooled.dirty) (fork()).
    */
-  private copyImage(parent: WebAssembly.Memory, child: Task, stale: number): void {
+  private copyImage(parent: WebAssembly.Memory, child: Task, stale: Range[]): void {
     const bytes = new Uint8Array(child.proc.memory!.buffer);
-    const copied = Math.min(child.proc.mm!.dirtyBytes, bytes.length);
-    bytes.set(new Uint8Array(parent.buffer, 0, copied));
-    if (stale > copied) bytes.fill(0, copied, stale);
+    const from = new Uint8Array(parent.buffer);
+    const live = within(child.proc.mm!.writtenRanges(), 0, bytes.length);
+    for (const r of live) bytes.set(from.subarray(r.addr, r.addr + r.len), r.addr);
+    this.memoryPool.stats.forkCopied += totalBytes(live);
+    this.clearStale(child.proc.memory!, stale, live);
     // --- signal poll (begin) ---
     // The copy brought the parent's words along.
     this.updatePollWord(child);
     // --- signal poll (end) ---
+  }
+
+  /** Clears what an earlier owner left in a fork child's memory (`stale`, Pooled.dirty) but for what is copied over it (`copied`). */
+  private clearStale(memory: WebAssembly.Memory, stale: Range[], copied: Range[]): void {
+    const bytes = new Uint8Array(memory.buffer);
+    const clear = subtract(stale, copied);
+    for (const r of clear) bytes.fill(0, r.addr, r.addr + r.len);
+    this.memoryPool.stats.forkCleared += totalBytes(clear);
   }
 
   // --- nodejs (begin) ---

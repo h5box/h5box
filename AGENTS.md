@@ -243,7 +243,8 @@ flowchart TB
 - 审计只挂 null 判断字段（`k.audit`），不加 kcall；事件经 `Audit`/`mark()`；exec/exit 与宿主命令中止别挪 Worker。
 - Worker 复用（`workerpool.ts`）：JS 可执行、带异常标签、用户代码里被杀的不复用；`release()` 仅留用后调；采样把 RELEASED 当未跑；
   await 后用进程内存先核 `task.exited`/`proc.mm`（或 `Mm.hold`）；穿用户帧抛只经 `unwind()`、接处先 `unwound()`。
-- 内存池：fork 不清零，先拷父映像（`Mm.dirtyBytes`）再实例化（主动段先清 `Pooled.dirty`）；预留与按脏清/拷仅 WebKit 生效。
+- 内存池：各平台只清写过的区间、fork 只拷在用区间（`Mm.liveRanges`）后实例化（先清 `Pooled.dirty`）；野指针写到没映射处
+  不拷不清（用户 12-09 接受）。PROT_NONE 交出不清（`Mm.uncleared`），给权限时才清并记进写过的；三者的关系见 `mm.ts` 文件头。
 - AArch64 翻译：改翻译器须过随机程序对拍；语义只写核心（`arm64.js` 禁写），新增登记 `called()`/`effects()` 与测试表；
   有序访存（`LDAR`/`STLR`、屏障、原子）禁改普通访存或挪并；生成代码只看 `region.rs` 副本（源与模块须一致）。
 

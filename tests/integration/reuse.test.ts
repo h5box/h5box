@@ -16,6 +16,7 @@ import { audioPlanes, parseConfig } from '../../src/kernel/webcodecs.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { boot, PROGRAMS_DIR, type TestKernel } from './helpers.ts';
+import type { Range } from '../../src/kernel/ranges.ts';
 import { wasi } from './wasi-wat.ts';
 
 /** `wasm` with one more data segment, active (4 bytes at 1000): instantiating it writes the memory (kernel.ts fork()). */
@@ -68,6 +69,51 @@ function wat(text: string): Uint8Array {
 }
 
 const pagesOf = (out: string): number => Number(/pages=(\d+)/.exec(out)?.[1]);
+
+/**
+ * Runs `reuse fork` with the child's memory full of what an earlier owner left (0x77), as far as the pool says, and
+ * checks, as the child exits, that its memory holds nothing outside what it may have written (its parent's part):
+ * the rest was cleared, not copied. Resolves with the size of the child's memory.
+ */
+async function forkSeesNothingElse(t: TestKernel): Promise<number> {
+  const pool = t.kernel.memoryPool;
+  const { acquire, release } = pool;
+  const children = new Set<WebAssembly.Memory>();
+  let size = 0;
+  let stray = -2;
+  pool.acquire = async (pages, maxPages, copy, grows) => {
+    const got = await acquire.call(pool, pages, maxPages, copy, grows);
+    if (copy) {
+      new Uint8Array(got.memory.buffer).fill(0x77);
+      got.dirty = [{ addr: 0, len: got.memory.buffer.byteLength }];
+      children.add(got.memory);
+    }
+    return got;
+  };
+  pool.release = (memory, ...rest) => {
+    const written = rest[2];
+    if (children.has(memory) && written) {
+      const bytes = new Uint8Array(memory.buffer);
+      let at = 0;
+      stray = -1;
+      for (const r of [...written, { addr: bytes.length, len: 0 }]) {
+        const i = bytes.subarray(at, r.addr).findIndex((x) => x !== 0);
+        if (i >= 0 && stray < 0) stray = at + i;
+        at = r.addr + r.len;
+      }
+      size = bytes.length;
+    }
+    release.call(pool, memory, ...rest);
+  };
+  try {
+    const r = await t.exec(['reuse', 'fork']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.equal(stray, -1, 'the child\'s memory holds something outside what it may have written');
+    return size;
+  } finally {
+    Object.assign(pool, { acquire, release });
+  }
+}
 
 describe('memory reuse', () => {
   let t: TestKernel;
@@ -133,6 +179,13 @@ describe('memory reuse', () => {
     assert.equal(stats().reused - before.reused, 2, 'parent and child both reused a memory');
   });
 
+  it('a forked child gets only what its parent uses copied, and sees nothing else of what its memory held', async () => {
+    const copied = t.kernel.memoryPool.stats.forkCopied;
+    const size = await forkSeesNothingElse(t);
+    const perFork = t.kernel.memoryPool.stats.forkCopied - copied;
+    assert.ok(perFork > 0 && perFork < size, `copied ${perFork} of ${size} bytes`);
+  });
+
   it('a forked child starts whatever its memory held (not wiped: the parent\'s image goes in first)', async () => {
     // Every word 1, as left by an earlier owner: where __wasm_init_memory, the start function, finds that, another
     // thread is initialising the memory, and an instance made before the image was copied in would wait for good.
@@ -142,7 +195,7 @@ describe('memory reuse', () => {
       const got = await acquire.call(pool, pages, maxPages, copy);
       if (copy) {
         new Uint32Array(got.memory.buffer).fill(1);
-        got.dirty = got.memory.buffer.byteLength;
+        got.dirty = [{ addr: 0, len: got.memory.buffer.byteLength }];
       }
       return got;
     };
@@ -164,7 +217,7 @@ describe('memory reuse', () => {
       const got = await acquire.call(pool, pages, maxPages, copy);
       if (copy) {
         new Uint32Array(got.memory.buffer).fill(1);
-        got.dirty = got.memory.buffer.byteLength;
+        got.dirty = [{ addr: 0, len: got.memory.buffer.byteLength }];
       }
       return got;
     };
@@ -318,7 +371,7 @@ describe('memory reuse', () => {
 
 describe('memory reuse with a thread reserve (Platform.threadReserveBytes)', () => {
   const reserve = 128 << 20;
-  type Entry = { memory: WebAssembly.Memory; dirty: number };
+  type Entry = { memory: WebAssembly.Memory; written: number };
   /** Runs `threads`; resolves with its memory once pooled, or null if it went to the garbage collector. */
   async function threads(t: TestKernel): Promise<Entry | null> {
     const pool = t.kernel.memoryPool as unknown as { pool: Entry[] };
@@ -341,7 +394,7 @@ describe('memory reuse with a thread reserve (Platform.threadReserveBytes)', () 
         const big = await threads(t);
         if (!big) continue;
         kept++;
-        assert.ok(big.dirty < 16 << 20, `${big.dirty} bytes to wipe`);
+        assert.ok(big.written < 16 << 20, `${big.written} bytes to wipe`);
         assert.ok(big.memory.buffer.byteLength < reserve + (32 << 20), 'not grown by another reserve');
       }
       assert.ok(kept >= 4, `kept ${kept} of 8: ${JSON.stringify(t.kernel.memoryPool.stats)}`);
@@ -357,7 +410,7 @@ describe('memory reuse with a thread reserve (Platform.threadReserveBytes)', () 
         back = pool.pool.find((e) => e.memory.buffer.byteLength > reserve);
         if (!back) await new Promise((resolve) => setTimeout(resolve, 5));
       }
-      assert.ok(back && back.dirty < 16 << 20, `${back?.dirty} bytes to wipe`);
+      assert.ok(back && back.written < 16 << 20, `${back?.written} bytes to wipe`);
     } finally {
       t.stop();
     }
@@ -367,7 +420,7 @@ describe('memory reuse with a thread reserve (Platform.threadReserveBytes)', () 
     const t = boot({ kernel: { threadReserveBytes: reserve } });
     const pool = t.kernel.memoryPool;
     const release = pool.release;
-    const back: { bytes: number; dirty?: number }[] = [];
+    const back: { bytes: number; dirty?: Range[] }[] = [];
     pool.release = (memory, ...rest) => {
       back.push({ bytes: memory.buffer.byteLength, dirty: rest[2] });
       release.call(pool, memory, ...rest);
@@ -391,7 +444,7 @@ describe('memory reuse with a thread reserve (Platform.threadReserveBytes)', () 
       assert.equal(r.code, 0, r.stderr);
       assert.equal(r.stdout, '3\n', 'the pages it declares');
       for (let k = 0; k < 200 && !back.length; k++) await new Promise((resolve) => setTimeout(resolve, 5));
-      assert.deepEqual(back, [{ bytes: 3 * 65536, dirty: 3 * 65536 }]);
+      assert.deepEqual(back, [{ bytes: 3 * 65536, dirty: [{ addr: 0, len: 3 * 65536 }] }]);
       const check = await t.exec(['reuse', 'check']);
       assert.equal(check.code, 0, check.stderr + check.stdout);
     } finally {
@@ -426,37 +479,12 @@ describe('memory reuse with a thread reserve (Platform.threadReserveBytes)', () 
     }
   });
 
-  it('a fork in such a memory copies only what the parent may have written, and the child sees nothing else', async () => {
+  it('a fork in such a memory copies only what the parent uses, and the child sees nothing else', async () => {
     const t = boot({ kernel: { threadReserveBytes: reserve } });
-    const pool = t.kernel.memoryPool;
-    const { acquire, release } = pool;
-    const children = new Set<WebAssembly.Memory>();
-    let past: number | null = null;
-    // The child's memory full of what an earlier owner left (0x77), as far as the pool says.
-    pool.acquire = async (pages, maxPages, copy, grows) => {
-      const got = await acquire.call(pool, pages, maxPages, copy, grows);
-      if (copy) {
-        new Uint8Array(got.memory.buffer).fill(0x77);
-        got.dirty = got.memory.buffer.byteLength;
-        children.add(got.memory);
-      }
-      return got;
-    };
-    // As the child exits: past what it may have written (its parent's part), nothing at all.
-    pool.release = (memory, ...rest) => {
-      const dirty = rest[2];
-      if (children.has(memory) && dirty !== undefined) {
-        past = new Uint8Array(memory.buffer, dirty).findIndex((x) => x !== 0);
-        assert.ok(memory.buffer.byteLength > reserve, 'the parent ran in the reserved memory');
-      }
-      release.call(pool, memory, ...rest);
-    };
     try {
       while (!(await threads(t)));
-      // reuse writes all over its memory past its mappings (reuse.c dirty()); only the reserved memory is pooled.
-      const r = await t.exec(['reuse', 'fork']);
-      assert.equal(r.code, 0, r.stderr + r.stdout);
-      assert.equal(past, -1, 'the child\'s memory holds something past what its parent may have written');
+      // Only the reserved memory is pooled: the fork's parent runs in it.
+      assert.ok((await forkSeesNothingElse(t)) > reserve, 'the parent ran in the reserved memory');
     } finally {
       t.stop();
     }

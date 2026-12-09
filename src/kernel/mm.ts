@@ -25,19 +25,26 @@
 // /dev/shm are exempt: musl keeps named semaphores there (sem_open), whose
 // count is the kernel's; shm_open, the other use, fails with ENOSYS.
 //
+// What the process may have written is kept as ranges (`written`): its image, what was ever handed out with access
+// (unmapping leaves the bytes there), what was made accessible later and what the program grew the memory by itself.
+// A fork copies of it only what is still in use (liveRanges): the child clears the rest before it hands it out, and
+// what was never handed out is not its own on Linux either (a fault there). The memory pool wipes only these ranges
+// before another process gets the memory (mempool.ts). What a stray pointer wrote past them (no fault here, as there
+// is none for any address of a linear memory) is neither copied nor wiped: a later process that reads where nothing
+// was handed out to it may see it.
+//
 // A mapping without access (PROT_NONE) is not cleared when it is handed out: nothing may read it before it is made
 // accessible (mprotect, a mapping put over it), which clears it then. Programs that reserve address space this way
-// (Go's heap, its address hints that are all refused here, a thread stack's guard) do not pay for clearing it.
+// (Go's heap, its address hints that are all refused here, a thread stack's guard) do not pay for clearing it. What
+// of it may hold old bytes (in `written`) is kept as `uncleared`; the rest is zero and is not written until it is
+// made accessible, so it joins `written` only then. A fork copies the uncleared bytes with the rest in use (the
+// child clears them as the parent would); the pool wipes them with the rest of `written`.
 
 import { MAP_ANONYMOUS, MAP_FIXED, MAP_SHARED, MREMAP_MAYMOVE, PAGE_SIZE, PROT_WRITE, WASM_PAGE_SIZE } from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
 import { pathToString, type File } from './fs/file.ts';
 import type { Inode, SuperBlock } from './fs/inode.ts';
-
-interface Range {
-  addr: number;
-  len: number;
-}
+import { addRange, bridge, cutRange, subtract, within, type Range } from './ranges.ts';
 
 interface SharedMapping extends Range {
   file: File;
@@ -50,21 +57,10 @@ interface SharedMapping extends Range {
 /** `n` rounded up to whole pages: lengths are unsigned and can be 2 GiB or more, beyond what bitwise operators keep. */
 const pageUp = (n: number): number => Math.ceil(n / PAGE_SIZE) * PAGE_SIZE;
 
-/** `ranges` (sorted) without [addr, addr+len). */
-function cut(ranges: Range[], addr: number, len: number): Range[] {
-  const end = addr + len;
-  const next: Range[] = [];
-  for (const r of ranges) {
-    const rEnd = r.addr + r.len;
-    if (rEnd <= addr || r.addr >= end) {
-      next.push(r);
-      continue;
-    }
-    if (r.addr < addr) next.push({ addr: r.addr, len: addr - r.addr });
-    if (rEnd > end) next.push({ addr: end, len: rEnd - end });
-  }
-  return next;
-}
+/** Written ranges at most this far apart are one (ranges.ts bridge): copying or wiping a gap costs less than a split. */
+const WRITTEN_GAP = 64 << 10;
+/** At most this many written ranges: the smallest gaps are filled past it. */
+const WRITTEN_MOST = 32;
 
 /** The address spaces (processes) with shared mappings of each file. */
 const sharers = new Map<Inode, Set<Mm>>();
@@ -100,14 +96,14 @@ export class Mm {
   grownSeen = 0;
   /** While the threads are being made to see a grow: when they have (sigpoll.ts growthSeen). */
   growthFence: Promise<void> | null = null;
-  /** Highest address ever handed out: memory below it may hold stale data. */
+  /** Highest address ever handed out (usedBytes). */
   private highWater: number;
-  /** The size of the memory as the kernel last left it: larger, and the program grew it itself. */
+  /** The size of the memory as the kernel last saw it: larger, and the program grew it itself. */
   private known: number;
-  /** Past what is handed out, the memory is a reserve that only a stray pointer writes to (reserve()). */
-  private reserving = false;
-  /** With a reserve: how far the process may have written besides what is handed out (dirtyBytes). */
-  private written: number;
+  /** What the process may have written (see the top of the file), sorted, bridged over short gaps; zero past it. */
+  private written: Range[];
+  /** What the program grew the memory by itself: in use as long as the memory is. */
+  private grown: Range[] = [];
   /**
    * Called before the memory in use (usedBytes) grows to the given bytes: it may
    * refuse with ENOMEM (limits.ts).
@@ -128,31 +124,44 @@ export class Mm {
     this.highWater = this.base;
     this.maxBytes = maxBytes;
     this.known = memory.buffer.byteLength;
-    this.written = this.base;
+    this.written = this.base > 0 ? [{ addr: 0, len: this.base }] : [];
+  }
+
+  /** What the process may have written (see the top of the file): the memory pool wipes this before another process gets the memory. */
+  writtenRanges(): Range[] {
+    this.noteOwnGrowth(this.memory.buffer.byteLength);
+    return this.written.map((r) => ({ ...r }));
   }
 
   /**
-   * How far from the start the process may have written to its memory (the
-   * memory pool wipes that much before another process gets it): all of it
-   * (a stray pointer reaches every byte), unless the kernel holds the rest as
-   * a reserve (reserve()). All of it again if the program grew the memory
-   * itself (the memory.grow instruction) since the kernel last did.
+   * What of the memory a forked child gets copied (see the top of the file): the image, what is mapped and what
+   * the program grew the memory by itself; not what was unmapped, nor what was never handed out.
    */
-  get dirtyBytes(): number {
-    const size = this.memory.buffer.byteLength;
-    if (size > this.known || !this.reserving) return size;
-    return Math.max(this.written, this.highWater);
+  liveRanges(): Range[] {
+    this.noteOwnGrowth(this.memory.buffer.byteLength);
+    let live = subtract(within(this.written, 0, this.end), this.free);
+    for (const g of this.grown) live = addRange(live, g.addr, g.len);
+    return bridge(live, WRITTEN_GAP, WRITTEN_MOST);
   }
 
-  /** The memory was `size` bytes before the kernel grows it: more than it left, and the program grew it. */
+  /** `len` bytes from `addr` may now be written. */
+  private mayWrite(addr: number, len: number): void {
+    this.written = bridge(addRange(this.written, addr, len), WRITTEN_GAP, WRITTEN_MOST);
+  }
+
+  /** The memory is `size` bytes: past what the kernel last saw, the program grew it itself, and may write all of that. */
   private noteOwnGrowth(size: number): void {
-    if (size > this.known) this.written = Math.max(this.written, size);
+    if (size <= this.known) return;
+    this.mayWrite(this.known, size - this.known);
+    this.grown = addRange(this.grown, this.known, size - this.known);
+    this.known = size;
   }
 
-  /** New mappings must read as zero: clear whatever part was used before. */
+  /** New mappings must read as zero: clear what of them may have been written before. */
   private zeroIfDirty(addr: number, len: number): void {
-    const stop = Math.min(addr + len, this.highWater);
-    if (stop > addr) this.bytes.fill(0, addr, stop);
+    const mem = this.bytes;
+    for (const r of within(this.written, addr, len)) mem.fill(0, r.addr, r.addr + r.len);
+    this.mayWrite(addr, len);
     if (addr + len > this.highWater) this.highWater = addr + len;
   }
 
@@ -209,9 +218,8 @@ export class Mm {
    * of the mappings that will need it, without handing out any address
    * (Kernel.threadReserveBytes): as far as the maximum allows, not at all if
    * the host refuses, nor if the memory is that large already (one reused
-   * from a process that had a reserve, mempool.ts). From then on the memory
-   * past what is handed out does not count as written (dirtyBytes); with no
-   * `bytes`, that alone (a memory that came that large, Kernel.setImage).
+   * from a process that had a reserve, mempool.ts). Nothing of it counts as
+   * written until it is handed out (writtenRanges).
    */
   reserve(bytes: number): void {
     try {
@@ -219,7 +227,6 @@ export class Mm {
     } catch {
       // Then the mappings grow it as they need, as without a reserve.
     }
-    this.reserving = true;
   }
 
   private takeFree(len: number): number | null {
@@ -266,37 +273,31 @@ export class Mm {
 
   /** Removes [addr, addr+len) from the free list (for MAP_FIXED). */
   private carve(addr: number, len: number): void {
-    this.free = cut(this.free, addr, len);
+    this.free = cutRange(this.free, addr, len);
   }
 
-  /** [at, at+size) is handed out without access: what it held before stays until it is made accessible. */
+  /** [at, at+size) is handed out without access: what of it may hold old bytes stays until it is made accessible. */
   private leaveUncleared(at: number, size: number): void {
-    const stop = Math.min(at + size, this.highWater);
-    const next = cut(this.uncleared, at, size);
-    if (stop > at) {
-      let i = 0;
-      while (i < next.length && next[i].addr < at) i++;
-      next.splice(i, 0, { addr: at, len: stop - at });
-    }
+    let next = cutRange(this.uncleared, at, size);
+    for (const r of within(this.written, at, size)) next = addRange(next, r.addr, r.len);
     this.uncleared = next;
     if (at + size > this.highWater) this.highWater = at + size;
   }
 
-  /** What of [addr, addr+len) was left uncleared is cleared now: it becomes accessible. */
-  private clearUncleared(addr: number, len: number): void {
-    const end = addr + len;
-    for (const r of this.uncleared) {
-      const from = Math.max(r.addr, addr);
-      const to = Math.min(r.addr + r.len, end);
-      if (to > from) this.bytes.fill(0, from, to);
-    }
-    this.uncleared = cut(this.uncleared, addr, len);
+  /** [addr, addr+len) becomes accessible: what of it was left uncleared is cleared now, and it may be written. */
+  private makeAccessible(addr: number, len: number): void {
+    const mem = this.bytes;
+    for (const r of within(this.uncleared, addr, len)) mem.fill(0, r.addr, r.addr + r.len);
+    this.uncleared = cutRange(this.uncleared, addr, len);
+    const from = Math.max(addr, this.base);
+    const to = Math.min(addr + len, this.end);
+    if (to > from) this.mayWrite(from, to - from);
   }
 
   /** mprotect: access given to what had none clears what it held (see the top of the file). */
   mprotect(addr: number, len: number, prot: number): void {
     if (addr % PAGE_SIZE !== 0) throw new KError(E.INVAL);
-    if (prot !== 0 && len > 0) this.clearUncleared(addr, pageUp(len));
+    if (prot !== 0 && len > 0) this.makeAccessible(addr, pageUp(len));
   }
 
   /**
@@ -341,7 +342,7 @@ export class Mm {
     if (prot === 0 && !fromFile) this.leaveUncleared(at, size);
     else {
       this.zeroIfDirty(at, size);
-      this.uncleared = cut(this.uncleared, at, size);
+      this.uncleared = cutRange(this.uncleared, at, size);
     }
     const mem = this.bytes;
     if (fromFile) {
@@ -492,7 +493,7 @@ export class Mm {
     const start = Math.max(addr, this.base);
     const end = Math.min(addr + size, this.end);
     this.unmapShared(start, end - start);
-    this.uncleared = cut(this.uncleared, start, end - start);
+    this.uncleared = cutRange(this.uncleared, start, end - start);
     this.carve(start, end - start);
     this.addFree(start, end - start);
   }
@@ -509,8 +510,8 @@ export class Mm {
     }
     // Growing: all of the old length is to be one mapping.
     if (!this.isMapped(oldAddr, oldSize)) throw new KError(E.FAULT);
-    // The mapping stays accessible as it was; one without access is given its contents now (they move or grow).
-    this.clearUncleared(oldAddr, oldSize);
+    // Its contents move or grow: one without access is given them now, and counts as accessible from here on.
+    this.makeAccessible(oldAddr, oldSize);
     const grow = newSize - oldSize;
     const tail = oldAddr + oldSize;
     // Extend in place when the mapping is the last one or is followed by free space.
@@ -541,15 +542,19 @@ export class Mm {
     return addr >= this.base && end <= this.end && !this.free.some((r) => r.addr < end && r.addr + r.len > addr);
   }
 
-  /** Copies the bookkeeping for a forked child that owns `memory`, which may have a smaller maximum (mempool.ts). */
+  /**
+   * Copies the bookkeeping for a forked child that owns `memory`, which may have a smaller maximum (mempool.ts). The
+   * child's memory is to be the parent's live ranges and zero elsewhere (Kernel.copyImage): what the child may have
+   * written is those (its writtenRanges until it runs).
+   */
   clone(memory: WebAssembly.Memory, maxBytes: number): Mm {
+    const live = this.liveRanges();
     const mm = new Mm(memory, this.base, maxBytes);
     mm.end = this.end;
     mm.highWater = this.highWater;
     mm.known = this.known;
-    mm.reserving = this.reserving;
-    // The parent's contents, copied.
-    mm.written = this.dirtyBytes;
+    mm.written = live;
+    mm.grown = this.grown.map((r) => ({ ...r }));
     mm.free = this.free.map((r) => ({ ...r }));
     mm.uncleared = this.uncleared.map((r) => ({ ...r }));
     mm.shared = this.shared.map((m) => ({ ...m, file: m.file.ref(), synced: m.synced.slice() }));

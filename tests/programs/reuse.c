@@ -1,12 +1,17 @@
 // Memory reuse: nothing a process leaves in its memory is visible to the next.
 //
-//   reuse dirty   marks its static data, the deep end of its stack and every
-//                 byte above its heap (after growing the memory), then exits
+//   reuse dirty   marks its static data, the deep end of its stack, its heap
+//                 and a large mapping, half of it handed back, then exits
+//                 (what it writes is its own: the kernel wipes what it handed
+//                 out, not what a stray pointer reaches past that); also a
+//                 mapping made without access and given it before marking,
+//                 and a marked one reserved over without access (PROT_NONE)
 //   reuse check   verifies that it sees none of that: its memory reads as a
 //                 fresh one would, and no 64 bytes of it anywhere are marked
 //                 (prints the memory size it was given)
 //   reuse fork    a forked child sees exactly its parent's memory: same size,
-//                 same contents
+//                 same contents; what the parent reserved without access
+//                 reads as zero once the child gives it access
 //   reuse spin    marks memory forever (to be killed while in user code)
 //   reuse futex   waits on a futex forever (to be killed while blocked)
 #include "wali.h"
@@ -26,14 +31,47 @@ static u8 *map(usize len) {
   return (u8 *)(usize)p;
 }
 
+// A reservation: no access, so the kernel need not clear what it held until it is given access.
+static u8 *reserve(usize len) {
+  i64 p = sys_mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  CHECK(p > 0);
+  return (u8 *)(usize)p;
+}
+
+static void give_access(u8 *p, usize len) { CHECK(sys_mprotect(p, len, PROT_READ | PROT_WRITE) == 0); }
+
+// Marked, then reserved over without access: what it held is still there, never to be read.
+static u8 *reserve_over_marked(usize len) {
+  u8 *p = map(len);
+  memset(p, MARK, len);
+  CHECK(sys_mmap(p, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == (i64)(usize)p);
+  return p;
+}
+
+#define RESERVED (256u << 10)
+
+// Reserved past any hole (so fresh) and given access in its middle only, far from all else written.
+static u8 *reserve_and_use(void) {
+  u8 *p = reserve(BIG) + BIG / 4;
+  give_access(p, RESERVED);
+  return p;
+}
+
 static usize memory_top(void) { return (usize)__builtin_wasm_memory_size(0) * 65536; }
+
+static u8 *heap_mark; // marked by dirty(), on its heap
 
 static void dirty(void) {
   memset(bss, MARK, sizeof bss);
   data_word = 0xdead;
   memset(&__stack_low, MARK, STACK_PROBE);
-  map(BIG);
-  memset(heap_cur, MARK, memory_top() - (usize)heap_cur);
+  heap_mark = alloc(4096);
+  memset(heap_mark, MARK, 4096);
+  u8 *big = map(BIG);
+  memset(big, MARK, BIG);
+  CHECK(sys_munmap(big + BIG / 2, BIG / 2) == 0);
+  memset(reserve_and_use(), MARK, RESERVED);
+  reserve_over_marked(RESERVED);
 }
 
 static int all_zero(const u8 *p, usize len) {
@@ -59,14 +97,24 @@ static int fork_check(void) {
   dirty();
   u8 *pattern = map(1 << 20);
   for (usize i = 0; i < (1 << 20); i++) pattern[i] = (u8)(i * 7);
+  // Reserved, given access and written: the child has it as any other mapping.
+  u8 *late = reserve_and_use();
+  for (usize i = 0; i < RESERVED; i++) late[i] = (u8)(i * 11);
+  // Reserved and never given access, fresh or over what was marked: zero to the child once it gives access.
+  u8 *none = reserve(RESERVED);
+  u8 *stale = reserve_over_marked(RESERVED);
   int fds[2];
   CHECK(sys_pipe(fds) == 0);
   int pid = (int)sys_fork();
   CHECK(pid >= 0);
   if (pid == 0) {
     CHECK(data_word == 0xdead && bss[0] == MARK && bss[sizeof bss - 1] == MARK);
-    CHECK(*heap_cur == MARK && (&__stack_low)[0] == MARK);
+    CHECK(heap_mark[4095] == MARK && (&__stack_low)[0] == MARK);
     for (usize i = 0; i < (1 << 20); i++) CHECK(pattern[i] == (u8)(i * 7));
+    for (usize i = 0; i < RESERVED; i++) CHECK(late[i] == (u8)(i * 11));
+    give_access(none, RESERVED);
+    give_access(stale, RESERVED);
+    CHECK(all_zero(none, RESERVED) && all_zero(stale, RESERVED));
     usize top = memory_top();
     CHECK(sys_write(fds[1], &top, sizeof top) == sizeof top);
     exit(0);
@@ -78,6 +126,8 @@ static int fork_check(void) {
   int st = 0;
   CHECK(sys_wait4(pid, &st, 0, NULL) == pid);
   CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+  give_access(stale, RESERVED);
+  CHECK(all_zero(stale, RESERVED));
   print("fork ok pages=%u\n", child_top / 65536);
   return 0;
 }
@@ -107,6 +157,9 @@ int app_main(int argc, char **argv) {
   usize top = memory_top();
   CHECK(all_zero((u8 *)heap_cur, top - (usize)heap_cur));
   CHECK(all_zero(map(BIG), BIG));
+  u8 *late = reserve(RESERVED);
+  give_access(late, RESERVED);
+  CHECK(all_zero(late, RESERVED));
   CHECK(!marked(memory_top()));
   print("check ok pages=%u\n", top / 65536);
   return 0;

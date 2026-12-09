@@ -42,10 +42,10 @@ function consistent(t: TestKernel, live: Set<WorkerLike>, label: string): void {
   assert.equal(live.size, s.idle + running, `${label}: workers alive = idle + running (${JSON.stringify(s)})`);
   assert.ok(s.idle <= 8, `${label}: ${s.idle} idle workers`);
   assert.ok(s.pinned <= 16, `${label}: ${s.pinned} memories kept alive by idle heaps`);
-  const pool = t.kernel.memoryPool as unknown as { pool: { dirty: number }[]; bytes: number };
-  const dirty = pool.pool.reduce((n, e) => n + e.dirty, 0);
-  assert.equal(pool.bytes, dirty, `${label}: the memory pool adds up`);
-  assert.ok(pool.pool.length <= 8 && dirty <= 128 << 20, `${label}: ${pool.pool.length} memories, ${dirty} bytes pooled`);
+  const pool = t.kernel.memoryPool as unknown as { pool: { written: number }[]; bytes: number };
+  const written = pool.pool.reduce((n, e) => n + e.written, 0);
+  assert.equal(pool.bytes, written, `${label}: the memory pool adds up`);
+  assert.ok(pool.pool.length <= 8 && written <= 128 << 20, `${label}: ${pool.pool.length} memories, ${written} bytes pooled`);
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

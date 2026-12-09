@@ -98,10 +98,12 @@ struct ksockaddr_in {
 #define SEEK_CUR 1
 #define SEEK_END 2
 
+#define PROT_NONE 0
 #define PROT_READ 1
 #define PROT_WRITE 2
 #define MAP_SHARED 1
 #define MAP_PRIVATE 2
+#define MAP_FIXED 0x10
 #define MAP_ANONYMOUS 0x20
 #define MREMAP_MAYMOVE 1
 
@@ -168,6 +170,7 @@ WALI(SYS_lseek) i64 sys_lseek(int fd, i64 offset, int whence);
 WALI(SYS_mmap) i64 sys_mmap(void *addr, usize len, int prot, int flags, int fd, i64 offset);
 WALI(SYS_munmap) i64 sys_munmap(void *addr, usize len);
 WALI(SYS_mremap) i64 sys_mremap(void *addr, usize oldlen, usize newlen, int flags, void *newaddr);
+WALI(SYS_mprotect) i64 sys_mprotect(void *addr, usize len, int prot);
 WALI(SYS_rt_sigaction) i64 sys_rt_sigaction(int sig, const struct ksigaction *act, struct ksigaction *old, usize size);
 WALI(SYS_rt_sigprocmask) i64 sys_rt_sigprocmask(int how, const u64 *set, u64 *old, usize size);
 WALI(SYS_ioctl) i64 sys_ioctl(int fd, int request, void *arg);
