@@ -10,7 +10,8 @@ Most documents are written in Chinese. The project's own overview is the [README
 - [architecture.md](architecture.md): how the kernel, processes, filesystem, images, Portal, networking and
   isolated origins fit together; browser differences and gaps.
 - [embedding.md](embedding.md): putting a box in your page: requirements, files to deploy, caching, preloading.
-- [testing.md](testing.md): the regression: commands, how tests are chosen, known flaky tests, gate results.
+- [testing.md](testing.md): the regression: commands, how tests are chosen, known flaky tests, result files and summary.
+- [releases/v0.10.0.md](releases/v0.10.0.md): v0.10.0 public release notes (features, benchmarks, security fixes, limits, v0.11 plan).
 
 ## Using the box
 
@@ -31,16 +32,17 @@ Most documents are written in Chinese. The project's own overview is the [README
 - [display.md](display.md): graphical programs (a Wayland subset), windows, clipboard, input, keyboard.
 - [desktop.md](desktop.md): the desktop shell: program registry, file explorer, task manager, notepad, file chooser.
 - [browser.md](browser.md): the browser inside the box: page host, Playwright, pywebview, app windows.
-- [webgpu.md](webgpu.md): `webgpu.h` onto the browser's WebGPU. [audio.md](audio.md): sound (playback).
-  [serial.md](serial.md): Web Serial as `/dev/ttyUSB<n>`.
+- [gui.md](gui.md): GUI architecture, OpenGL ES → WebGL 2 command ring and GPU worker.
+  [webgpu.md](webgpu.md): `webgpu.h` onto the browser's WebGPU.
+- [audio.md](audio.md): sound (playback). [serial.md](serial.md): Web Serial as `/dev/ttyUSB<n>`.
 
 ## Programs and toolchains
 
 - [toolchain.md](toolchain.md): the C/C++ toolchain and how each program is built.
-  [toolchain-rust.md](toolchain-rust.md): Rust, wgpu, eframe and the office programs.
+  [toolchain-rust.md](toolchain-rust.md): Rust, wgpu, eframe and the 7 office and creative programs.
 - [userland.md](userland.md): GNU userland and on-demand programs. [dynamic-loading.md](dynamic-loading.md):
   `dlopen`, Python C extensions, C++ exceptions.
-- [craft-onebin.md](craft-onebin.md): the office programs as one binary with a command-line control channel.
+- [craft-onebin.md](craft-onebin.md): the 7 office and creative programs as one binary with a command-line control channel.
 - [third-party-programs.md](third-party-programs.md): what the release's program bundle contains, licenses, builds.
 - Node.js in the box: [node-addons.md](node-addons.md), [node-async-context.md](node-async-context.md),
   [node-sqlite.md](node-sqlite.md); the guide is [src/nodejs/AGENTS.md](../src/nodejs/AGENTS.md).
@@ -49,6 +51,7 @@ Most documents are written in Chinese. The project's own overview is the [README
 
 - [compat.md](compat.md): common agent commands against real Linux, system call profiles.
 - [compat/](compat/): results of the Node.js, npm and CPython test suites, lane by lane.
+- [bench/README.md](../bench/README.md): reproducible cross-runtime benchmark suite (Wasm, ARM64 JIT, native Linux).
 
 ## Security reviews
 
@@ -59,11 +62,12 @@ Most documents are written in Chinese. The project's own overview is the [README
 
 Records of investigations. Where a feature was built, the manuals above describe what exists now.
 
-- Graphics: [gui.md](gui.md) (GUI and the two graphics bridges), [craft-gpu.md](craft-gpu.md) (GPU needs of
-  three office programs), [llama.md](llama.md) (llama.cpp on CPU and WebGPU).
+- Graphics: [craft-gpu.md](craft-gpu.md) (GPU needs of PhotoCraft, CADCraft and SolidCraft),
+  [llama.md](llama.md) (llama.cpp on CPU and WebGPU).
 - Office programs: [gridcraft-explore.md](gridcraft-explore.md), [wordcraft-size.md](wordcraft-size.md),
   [craft-mcp-explore.md](craft-mcp-explore.md), [portal-chooser.md](portal-chooser.md) (session bus and file chooser).
-- Runtime: [jspi-threads.md](jspi-threads.md) (threads on JSPI stacks), [go-wasm.md](go-wasm.md),
+- Runtime: [arm64-jit-survey.md](arm64-jit-survey.md) (survey of AArch64-to-Wasm translators),
+  [jspi-threads.md](jspi-threads.md) (threads on JSPI stacks), [go-wasm.md](go-wasm.md),
   [go-threads.md](go-threads.md), [inbox-cc.md](inbox-cc.md) (a C compiler in the box, not pursued),
   [rolldown-wasm-panic.md](rolldown-wasm-panic.md), [browser-capabilities.md](browser-capabilities.md).
 - Prototypes from these live in [prototypes/](../prototypes/) and are not part of the build.

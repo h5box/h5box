@@ -18,7 +18,7 @@
   免网关 fetch 网络（`net/fetch*.ts`：tlsproxy、inject、handler、allow）；跨域 git 经 `tools/cors-proxy.mjs`。
 - Portal（`src/portal/`）：SW 把 `/__portal__/<box>/<端口>/` 转进 box，前端路由不用配 base（`routing.ts`）；
   `enablePortals({ csp })` 追加 CSP（非边界）；`stopPortal` 停服务；`capturePortal` 截图（页面自绘）；`share` 走 `relay/`
-- 媒体：`/dev/webcodecs`（`kernel/webcodecs*.ts`，ffmpeg 经它）；声音 `/dev/dsp`（`kernel/dsp.ts`，只播放）。
+- 媒体与外设：`/dev/webcodecs`（ffmpeg）；声音 `/dev/dsp`（只播放）；串口 `/dev/ttyUSB<n>`（Web Serial）。
 - 外部存储（`fs/extfs.ts`、`fs/localdir.ts`、`shared/dir-access.ts`）：`box.mount` 挂 Blob（只读）、OPFS、宿主目录、
   目录句柄，就地读写（执行位与链接来自 git 覆盖层）；`local` 子目录在内存，给 `localVolume` 落卷里；改后调 `box.invalidate`；重叠的成组。
 - 资源上限（`docs/limits.md`）：rlimit 生效；`boot({ limits })` 管 box 的内存、进程、任务、文件字节与节点数，命令的 `limits`
@@ -69,7 +69,7 @@ h5box/
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
 │   ├── arm64/        AArch64→Wasm 翻译（runtime、engine、cache、elf、syscalls、core/→core.wasm）
 │   │                 禁：kernel 只导 elf/cache；arm64.js 经 Arm64Deps 注入；核心禁可变静态量
-│   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、截图、公网分享
+│   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、截图、公网分享；browser/ 盒内浏览器宿主与代理
 │   ├── frame/        frame 页面（专用源上）：启动内核、加 CSP、注册并回答 Portal 的 SW
 │   ├── display/      显示：合成、仲裁、登记、画师；screen、shell、desktop、webwin、tasks、notepad、files/。内核只经 host.ts
 │   ├── gpu/          GPU Worker：命令环，GLES、EGL→WebGL 2，webgpu.h→WebGPU；C 侧 toolchain/gles/、webgpu/
@@ -80,7 +80,7 @@ h5box/
 │   └── node/         Node 宿主：worker_threads 平台、直连网络、宿主目录、目的地策略、guard
 │                     禁：别处另写接入检查与服务器命令行的公共参数（guard.ts，网关、中继、示例共用）
 ├── userland/         自带用户态：toolbox.c（shell + 37 个命令，另有宿主命令的桩 hostcmd）、wali.h、产物 bin/
-├── examples/、bin/   agent-remote（服务器示例、多用户 MCP 边车 sidecar.ts）；h5box.mjs（在本机终端里进入 box）
+├── examples/、bin/   agent-remote（单用户与多用户 MCP 边车）；h5box.mjs（本机终端进 box）；bench/ 跨运行时基准套件
 ├── tests/
 │   ├── unit/         纯逻辑单元测试；integration/ 在 Node 里启动真实内核，跑 C 测试程序、shell 和第三方程序
 │   ├── e2e/          Playwright 驱动演示页（三种浏览器）；steps/ 每组一个文件
@@ -102,10 +102,8 @@ h5box/
 ```mermaid
 flowchart TB
   subgraph 外部
-    srv["嵌入方后端：模型循环、ToolkitHub、MCP（src/agent/remote、mcp.ts）"]
-    model[("模型 API")]
-    gw["网关 gateway/：Wisp 服务器"]
-    relay["中继 relay/：按 Host 转访客连接"]
+    srv["嵌入方后端：模型循环、ToolkitHub、MCP（src/agent/remote、mcp.ts）"]; model[("模型 API")]
+    gw["网关 gateway/：Wisp 服务器"]; relay["中继 relay/：按 Host 转访客连接"]
     inet[("外部主机")]; visitor[("访客")]
   end
   subgraph 页面
@@ -127,10 +125,8 @@ flowchart TB
     idb[("卷的存放处：嵌入方给，如 IndexedDB")]; rootfs[("rootfs.h5img：Range 按需下载，Cache API 缓存")]
     disp["显示 display.js（按需进内核）：Wayland 子集、窗口、程序登记、剪贴板；显示 Worker 画、外壳画框与桌面、GPU Worker 画 GL、WebGPU"]
   end
-  srv --> model
-  srv -- "工具调用：页面发起的 WebSocket" --> agent
-  agent -- "公共 API：exec、文件、kill" --> page
-  page -- "postMessage：调用与事件" --> kernel
+  srv --> model; srv -- "工具调用：页面发起的 WebSocket" --> agent
+  agent -- "公共 API：exec、文件、kill" --> page; page -- "postMessage：调用与事件" --> kernel
   page -. "frame 模式：MessagePort" .-> frame -.-> kernel
   page -. "回退（fallback: lite）：调用与事件" .-> lite
   sw -- "端口请求（预览、桌面的网页窗口）" --> page
@@ -155,46 +151,43 @@ flowchart TB
 - `docs/testing.md`：回归手册：两档（按改动、整套）、命令、选择规则、收尾检查、结果文件、在 Docker 里各道同时跑。
 - `docs/architecture.md`：架构、镜像格式、Portal 与中继、出站网络、隔离的源、信号、进程之间、Node.js、浏览器差异与缺口。
 - `docs/toolchain.md`：C 工具链手册（镜像、编译与预处理、各程序的构建、C 扩展、Wayland 客户端栈、踩坑）；Rust 见 `toolchain-rust.md`。
-- `docs/toolchain-rust.md`：Rust/WALI、rustix、wgpu 与 eframe 构建、ArtCraft 配方与 WordCraft 实测。
+- `docs/toolchain-rust.md`：Rust/WALI、rustix、wgpu 与 eframe 构建、7 款办公与创作程序配方与实测。
 - `docs/agent.md`：给外部 agent 的执行沙箱：`box.exec` 与进程控制、`h5box/agent` 的会话、文件与桌面工具、各家适配。
 - `docs/agent-remote.md`：agent 在服务器、box 在浏览器：部署、断线语义、MCP 与边车、协议（可照着实现另一端）、安全边界。
-- 调研记录（不是现状手册，如 `craft-mcp-explore`、`inbox-cc`）：分组见 `docs/README.md`。
-- `docs/craft-onebin.md`：办公程序把 CLI 合进桌面版的原型（体积、启动、`wordcraft ctl`），原型在 `prototypes/craft-onebin/`。
+- 调研记录（含已落地项的早期调研如 `portal-chooser`、`craft-gpu`、`gridcraft-explore` 与未落地探索）：分组见 `docs/README.md`。
+- `docs/craft-onebin.md`：7 款办公与创作程序合一与每进程 Unix 套接字 `ctl`：设计约定、跨程序分歧与实测。
 - `docs/fetch-network.md`：免网关的 fetch 网络：分流、TLS 终结、证书与信任、头的规则、失败时、密钥注入与白名单。
 - `docs/local-dir.md`：本地目录挂载：用法、语义映射、覆盖层、写入与缓存、句柄报的错、自己写的句柄、同一个目录挂两处。
 - `docs/images.md`：打镜像：`--programs` 与依赖的两张表、放自己的文件（`--extra` 或手拼，签名是对嵌入方的承诺）、摘要、CJK 字体层。
 - `docs/limits.md`：资源上限与用量：计量、rlimit、box 与命令的上限、默认值的依据、开销与数字。
 - `docs/host-commands.md`：宿主命令（由嵌入页面实现的命令）：用法、语义、设备协议、安全边界、数字、限制。
 - `docs/snapshots.md`：快照：检查点与回滚、导出的层与克隆、`local` 子目录、格式与完整性（摘要钉住什么）、安全边界、数字。
-- `docs/volumes.md`：持久卷（`box.mount` 的 `volume`、目录挂载的 `localVolume`）：用法、存放接口、语义、格式、落盘、合并、数字、分步。
-- `docs/gui.md`：图形界面与两条桥的调研（形态、实验、线程与命令环、分期、取舍）；`docs/webgpu.md`：WebGPU 的选型、做法与数字。
+- `docs/volumes.md`：持久卷（`box.mount` 的 `volume`、目录挂载的 `localVolume`）：用法、存放接口、语义、格式、落盘、合并与数字。
+- `docs/gui.md`：图形界面与 OpenGL ES→WebGL 2 命令环桥、浏览器实测与数字；`docs/webgpu.md`：WebGPU 桥、wgpu 与 eframe。
 - `docs/security/`：三份安全审查（网关与中继；盒里页面到内核的边界；内核，附复现脚本 `kernel-repro/`），文首是结论与各条现状。
 - `docs/tasks/`：交出去做的任务书（自包含：目标、先读、要做、不做、验收、交付），共用的规矩在 `README.md`；做完并进手册后删。
 - `docs/display.md`：显示：`box.display` 的用法、窗口与屏幕（含贴边）、外壳、剪贴板、键盘、输入法、指针锁与全屏、拖入、常亮、agent 与用户的仲裁、协议。
 - `docs/desktop.md`：桌面：程序登记/图标/启动、桌面模式、网页/文件窗口、回收站/撤销、任务管理器、记事本、此电脑、选择框、贴边与键盘。
 - `docs/browser.md`：盒里的浏览器：页面宿主、冒充 Chromium（CDP 子集）、浏览器应用、pywebview 后端、DIP 隔离。
-- `docs/browser-capabilities.md`：浏览器轻量能力的核实、实测与取舍；已做：指针锁全屏、frame 的 `allow`、存储、声音、输入法、拖入、常亮、串口
-- `docs/audio.md`：声音（只播放）：`box.audio` 的用法、`/dev/dsp` 与 ioctl 表、采样率与缓冲、手势、frame、数字、要人测、以后。
-- `docs/serial.md`：串口 `/dev/ttyUSB<n>`（Web Serial，按需）：用法与入口、设备与 ioctl、安全边界、与 Linux 的差别、数字、真设备清单。
+- `docs/browser-capabilities.md`：浏览器轻量能力的核实、实测与取舍；已做：指针锁全屏、frame 的 `allow`、存储、声音、输入法、拖入、常亮、串口。
+- `docs/audio.md`：声音（只播放）：`/dev/dsp` 播放、每流采样率与缓冲、无手势与 frame、数字、要人测与未做。
+- `docs/serial.md`：串口 `/dev/ttyUSB<n>`（Web Serial，按需）：入口与 frame、线路参数与收发、安全边界、与 Linux 差别、数字、真设备清单。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
 - `docs/lite.md`：精简 box：何时回退、能做与不能做、给模型的说明、跑在哪里、限制、体积、依赖与许可、以后。
 - `docs/userland.md`：GNU 用户态与按需程序：清单与许可、构建、登记表、与 Debian 的不同、测试。
-- `docs/third-party-programs.md`：release 附带程序包（两个附件）的组件、许可与构建提交，出附件用 `tools/release/`；发版时更新。
-- `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
+- `docs/third-party-programs.md`：release 程序包与源码附件（`tools/release/`）；`docs/releases/` 公开发布说明。
+- `docs/process-start.md`：进程启动与 Worker 复用：做法、内存池清零、Node 启动、`posix_spawn`、数字与已知局限。
 - `docs/wasi.md`：内核直接运行 WASI preview1 程序：用法、描述符与路径、与 WALI 的差别、线程、wasi-testsuite、数字。
-- `docs/arm64-jit.md`、`arm64-jit-survey.md`：AArch64→Wasm 翻译的设计、用法、数字、测法、接手与同类项目对照。
+- `docs/arm64-jit.md`、`arm64-jit-survey.md`：AArch64→Wasm 翻译的设计、用法、数字、测法、限制与同类项目对照。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断、只读文件的租约。
-- `docs/compat/`：各条兼容道的记录（过了多少、修了什么、已知差异）：node-*、npm-*、python-*。
-- `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–7 步已做：wheel、C++ 异常、Rust 扩展、255 个库）。
-- `docs/go-wasm.md`、`go-threads.md`：Go 编到 Wasm 的实测（脚本 `prototypes/go-wasm/`）；真多线程要改哪些地方（两条路线、工作量）
-- `docs/craft-gpu.md`：PhotoCraft/CADCraft/SolidCraft 显卡摸底：WebGL 2 缺口与数字（`prototypes/craft-gpu/`）
-- `docs/llama.md`：llama.cpp（CPU、WebGPU）进盒子的摸底：补丁、体积、正确性、速度与上限、真显卡的数（原型 `prototypes/llama/`）
+- `docs/compat/`：各条兼容道的记录（过了多少、修了什么、已知差异）：node-*、npm-*、python-*；`bench/README.md` 跨运行时基准。
+- `docs/dynamic-loading.md`：dlopen 装载设计、线程同步、C++ 异常、CPython 23 个预编 wheel 与 255 库上限。
+- `docs/go-wasm.md`、`go-threads.md`：Go/Wasm 实测与多线程摸底；`docs/llama.md`：llama.cpp 摸底。
 - `docs/jspi-threads.md`：同线程内核（每线程 JSPI 栈）调研与原型：不能取代现有模型；12-07 拟取代精简 box，待定。
-- `docs/portal-chooser.md`：会话总线与 FileChooser 调研；已做，现状见 display.md、desktop.md、toolchain-rust.md。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。
 - 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`、`tools/toolchain/rust/`。
-- `docs/handover.md`：主会话的交接（11-30）：停在哪、接下来、等用户定的事，合入、回归、部署、发版的做法，红线与待办。
+- `docs/handover.md`：主会话交接：停在哪、接下来、等用户定的事，合入、回归、部署、发版的做法，红线与待办。
 - `README.md`（英文）与 `README.zh.md`：定位、快速开始、嵌入与 agent 的例子、性能；保持精简、两份同改。`CLAUDE.md`：工作流约定。
 - `docs/demo.png`：演示页截图（README 引用）。`LICENSE`、`NOTICE`：Apache-2.0 与第三方材料的说明。
 
@@ -268,18 +261,14 @@ flowchart TB
 - 11-18 06:43 用户决定：没有共享内存时回退到精简 box（已做，`docs/lite.md`）；Service Worker 补隔离头不做；“同线程内核”12-07 等用户想好。
 - 11-18 用户决定（发布）：17:20 不发 npm，先发 GitHub release v0.1.0；17:35 带预编译的第三方程序包（附许可文本与清单，对应源码与
   构建脚本同放一个 release，旧程序不重编）；17:45 链进第三方程序的自有源文件 `Apache-2.0 OR MIT`；18:05 带上 WALI 预编译的 vim。
-- 已发布到 v0.9.0（12-07 01:42，c086812，回归树 517c89a：dist、程序包、校验和；源码附件用户定暂不上传，在工作站 `w85-rel090/out-1`；
-  更早的见各标签）。演示站跟主干走（12-05 用户定：预览站全过就直接换）；`w48-preview/` 的 `preview.sh` 换预览、`replace.sh` 换演示。
-  发版：`tools/release/release.sh <版本> [日期]`（四个 `RELEASE_*` 给位置）出程序包与源码两个附件，对应关系在 `components.tsv`；
-  `node.jsexe` 取发版回归的；11-25 用户定源码附件不传、留在用户电脑；release 的 `SHA256SUMS` = `pack:dist` 的加程序包一行；
-  用户 Windows 主机的 `gh` 建草稿（`--target <全哈希>`，公开时打轻量标签；容器推标签 403）、核对再发（每次单独授权，删临时文件）。
+- 已发布到 v0.9.0（12-07 01:42，c086812，回归树 517c89a；更早见标签）；v0.10.0 为公开版（源码附件随 release 同传，流程见
+  `third-party-programs.md` 与 `handover.md`）。演示站跟主干，`w48-preview/` 的 `preview.sh`/`replace.sh` 更新；
+  用户 Windows 主机的 `gh` 建草稿（`--target <全哈希>`，容器推标签 403）、核对再发（每次单独授权）。
 - 踩坑：单元测试里 MessageChannel 不关，test runner 不退出；BusyBox ash 前台跑 applet 不起新进程，按进程个数写的断言要分 shell。
 - 环境（11-16 授权；12-05 03:27 再授权七天，到 12-12 03:27）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
-  合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
-  用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
-  8080/8090/8091，WSL 重启后要 `docker start`）；回归 `w11-regress/regress.sh <源码包> <sha256> [参数]`（`cache/`、
-  `results/`），包 `w10/apps-sc3g-deck-pdf.tgz`（换包 `H5BOX_APPS=`）；DNS fake-IP，网关带 `--allow-net`。
-  一次只跑一个吃 CPU 的：`regress.sh` 自己排队，别的起容器的命令包进 `w11-regress/with-lock.mjs`（`--list` 看队列），只放多核的编译与回归。
+  合计最多 16 核（0-15 号，8 物理核）；WSL 文件缓存不还给 Windows，临时文件用完即删；一切在 `~/h5box-toolchain/` 与 `h5box-*` 容器。
+  演示 `demo-w8/`（`h5box-demo`，8080/8090/8091）；回归 `w11-regress/regress.sh`（换包 `H5BOX_APPS=`）；
+  吃多核命令一律经 `w11-regress/with-lock.mjs` 排队（DNS fake-IP，网关带 `--allow-net`）。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。
 - 踩坑：空桩与不实的说明要到真实使用才暴露：新功能合入前拿真实工程在演示里跑；发版前在干净树上照 README 走一遍。
