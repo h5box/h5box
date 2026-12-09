@@ -768,7 +768,19 @@ export class ProcessRuntime implements WaliHost {
     for (;;) {
       const r = this.sys.call(K.sig_take);
       if (typeof r === 'number' || r === null || typeof r !== 'object') break;
-      const s = r as unknown as { signo: number; handler: number; oldMask: bigint; restart: boolean };
+      const s = r as unknown as {
+        signo: number;
+        handler: number;
+        oldMask: bigint;
+        restart: boolean;
+        errno?: number;
+        code?: number;
+        pid?: number;
+        uid?: number;
+        status?: number;
+        value?: bigint;
+        addr?: bigint;
+      };
       ran = true;
       if (!s.restart) restart = false;
       // --- dynamic loading (begin) ---
@@ -778,9 +790,19 @@ export class ProcessRuntime implements WaliHost {
       const fn = this.table ? this.table.get(s.handler) : null;
       if (!fn) fault(`signal ${s.signo}: handler ${s.handler} is not a function`);
       if (this.sigScratch === 0) this.sigScratch = this.mmap(4096);
-      const info = this.sigScratch;
+      const info = this.sigScratch + Math.min(this.signalDepth, 3) * 1024;
       this.mem.zero(info, 1024);
       this.mem.setI32(info, s.signo);
+      this.mem.setI32(info + 4, s.errno ?? 0);
+      this.mem.setI32(info + 8, s.code ?? 0);
+      if (s.addr !== undefined) {
+        this.mem.setU32(info + 16, Number(BigInt.asUintN(32, s.addr)));
+      } else {
+        this.mem.setI32(info + 16, s.pid ?? 0);
+        this.mem.setU32(info + 20, s.uid ?? 0);
+        if (s.status !== undefined) this.mem.setI32(info + 24, s.status);
+        else if (s.value !== undefined) this.mem.setU32(info + 24, Number(BigInt.asUintN(32, s.value)));
+      }
       this.signalDepth++;
       // Three-argument form covers both plain and SA_SIGINFO handlers.
       fn(s.signo, info, info + 256);

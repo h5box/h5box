@@ -419,15 +419,42 @@ export function createAdminSyscalls(ctx: AdminContext): Record<string, WaliImpl>
       if (size >>> 0 !== 8) return -E.INVAL;
       const tp = ts >>> 0;
       if (tp !== 0 && !validTimespec(tp)) return -E.INVAL;
-      const r = n(K.sigtimedwait, mem.u64(set >>> 0), tp === 0 ? -1 : S.readTimespec(mem, tp));
-      if (r < 0) return r;
+      const r = call(K.sigtimedwait, mem.u64(set >>> 0), tp === 0 ? -1 : S.readTimespec(mem, tp));
+      if (typeof r === 'number') {
+        if (r < 0) return r;
+        const ip = info >>> 0;
+        if (ip !== 0) {
+          mem.zero(ip, SIZEOF_SIGINFO);
+          mem.setI32(ip, r);
+        }
+        return r;
+      }
+      const s = r as unknown as {
+        signo: number;
+        errno?: number;
+        code?: number;
+        pid?: number;
+        uid?: number;
+        status?: number;
+        value?: bigint;
+        addr?: bigint;
+      };
       const ip = info >>> 0;
       if (ip !== 0) {
-        // siginfo_t: si_signo, si_errno, si_code (SI_USER), sender unknown.
         mem.zero(ip, SIZEOF_SIGINFO);
-        mem.setI32(ip, r);
+        mem.setI32(ip, s.signo);
+        mem.setI32(ip + 4, s.errno ?? 0);
+        mem.setI32(ip + 8, s.code ?? 0);
+        if (s.addr !== undefined) {
+          mem.setU32(ip + 16, Number(BigInt.asUintN(32, s.addr)));
+        } else {
+          mem.setI32(ip + 16, s.pid ?? 0);
+          mem.setU32(ip + 20, s.uid ?? 0);
+          if (s.status !== undefined) mem.setI32(ip + 24, s.status);
+          else if (s.value !== undefined) mem.setU32(ip + 24, Number(BigInt.asUintN(32, s.value)));
+        }
       }
-      return r;
+      return s.signo;
     },
   };
   return impl;

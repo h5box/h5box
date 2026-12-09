@@ -1107,7 +1107,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     },
     SYS_kill: (pid, sig) => n(K.kill, pid, sig),
     SYS_tkill: (tid, sig) => n(K.tkill, tid, sig),
-    SYS_tgkill: (_tgid, tid, sig) => n(K.tkill, tid, sig),
+    SYS_tgkill: (tgid, tid, sig) => n(K.tkill, tid, sig, tgid),
     SYS_set_tid_address: (ptr) => n(K.set_tid_address, ptr >>> 0),
     SYS_set_robust_list: () => 0,
     SYS_get_robust_list: () => -E.NOSYS,
@@ -1194,7 +1194,16 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     },
     SYS_rt_sigsuspend: (mask) => n(K.sigsuspend, mem.u64(mask >>> 0)),
     SYS_rt_sigreturn: () => 0,
-    SYS_rt_sigqueueinfo: () => -E.NOSYS,
+    SYS_rt_sigqueueinfo: (pid, sig, info) => {
+      const p = info >>> 0;
+      if (p === 0) return -E.FAULT;
+      return n(K.kill, pid, sig, { code: mem.i32at(p + 8), errno: mem.i32at(p + 4), value: BigInt(mem.u32(p + 24)) });
+    },
+    SYS_rt_tgsigqueueinfo: (tgid, tid, sig, info) => {
+      const p = info >>> 0;
+      if (p === 0) return -E.FAULT;
+      return n(K.tkill, tid, sig, tgid, { code: mem.i32at(p + 8), errno: mem.i32at(p + 4), value: BigInt(mem.u32(p + 24)) });
+    },
     SYS_sigaltstack: (ss, old) => {
       const s = ss >>> 0;
       const r = call(
@@ -1383,14 +1392,17 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   // --- python (end) ---
   // --- pidfd, preadv2 (begin) ---
   impl.SYS_pidfd_open = (pid, flags) => n(K.pidfd_open, pid, flags >>> 0);
-  // pidfd_send_signal(pidfd, sig, siginfo_t *info, flags): of the siginfo_t only si_signo (it must be `sig`) and si_code count.
+  // pidfd_send_signal(pidfd, sig, siginfo_t *info, flags): passes si_code and si_value from siginfo_t.
   impl.SYS_pidfd_send_signal = (fd, sig, info, flags) => {
     let code: number | null = null;
-    if (info >>> 0 !== 0) {
-      if (mem.i32at(info >>> 0) !== sig) return -E.INVAL;
-      code = mem.i32at((info >>> 0) + 8);
+    let value: bigint | undefined;
+    const p = info >>> 0;
+    if (p !== 0) {
+      if (mem.i32at(p) !== sig) return -E.INVAL;
+      code = mem.i32at(p + 8);
+      value = BigInt(mem.u32(p + 24));
     }
-    return n(K.pidfd_send_signal, fd, sig, flags >>> 0, code);
+    return n(K.pidfd_send_signal, fd, sig, flags >>> 0, code, value);
   };
   // --- pidfd, preadv2 (end) ---
   // --- kernel gaps (begin) ---
