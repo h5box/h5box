@@ -666,27 +666,64 @@ describe('display: drawing and input', () => {
     assert.throws(() => display.input([{ type: 'wiggle' } as never]), { errno: 22 });
   });
 
-  it('fires frame callbacks at the frame rate, and answers wl_display.sync at once', async () => {
-    const { host } = start({ width: 16, height: 16, frameRate: 20 });
-    const c = await connect(host);
-    const ids = await c.setup();
-    const w = await c.window(host, ids, 4, 4, solid(4, 4, [0, 0, 0, 255]));
-    c.events();
-    const times: number[] = [];
-    for (let i = 0; i < 4; i++) {
-      const cb = c.id('wl_callback');
-      c.request(w.surface, 'frame', [cb]);
+  it('fires frame callbacks at the frame rate, and answers wl_display.sync at once', async (t) => {
+    // Drive the clock deterministically: real timers + setTimeout(2) polling subtract any polling or event-loop
+    // delay after fireFrames() from the next frame's wait (scheduleFrames paces from lastFrame, not the next commit).
+    const origNow = Object.getOwnPropertyDescriptor(performance, 'now');
+    let now = 1000;
+    Object.defineProperty(performance, 'now', { value: () => now, configurable: true, writable: true });
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    try {
+      const { host } = start({ width: 16, height: 16, frameRate: 20 });
+      const c = await connect(host);
+      const ids = await c.setup();
+      const w = await c.window(host, ids, 4, 4, solid(4, 4, [0, 0, 0, 255]));
+      c.events();
+      const advance = async (ms: number): Promise<void> => {
+        for (let i = 0; i < ms; i++) {
+          now += 1;
+          t.mock.timers.tick(1);
+        }
+        await tick();
+      };
+      // First frame callback fires without waiting a full frame period (lastFrame is -Infinity).
+      const first = c.id('wl_callback');
+      c.request(w.surface, 'frame', [first]);
       c.request(w.surface, 'commit');
-      const t0 = performance.now();
-      while (!c.events().some((e) => e.id === cb && e.name === 'done')) await new Promise((r) => setTimeout(r, 2));
-      times.push(performance.now() - t0);
+      await tick();
+      let got = c.events();
+      if (!got.length) {
+        await advance(1);
+        got = c.events();
+      }
+      assert.deepEqual(got.map((e) => [e.id, e.name, e.args[0]]), [[first, 'done', now], [1, 'delete_id', first]]);
+      // After the first, each waits until lastFrame + 50 ms (whether committed at once or after a 15 ms delay);
+      // wl_display.sync still answers immediately while a frame callback is waiting.
+      for (const late of [0, 15, 0]) {
+        if (late) await advance(late);
+        const cb = c.id('wl_callback');
+        c.request(w.surface, 'frame', [cb]);
+        c.request(w.surface, 'commit');
+        await tick();
+        const wait = 50 - late;
+        await advance(wait - 1);
+        assert.deepEqual(c.events(), [], `frame callback fired before ${wait} ms`);
+        if (late === 0) {
+          const syncCb = c.id('wl_callback');
+          c.request(1, 'sync', [syncCb]);
+          await tick();
+          assert.deepEqual(c.events().map((e) => [e.id, e.name]), [[syncCb, 'done'], [1, 'delete_id']]);
+        }
+        const expected = now + 1;
+        await advance(1);
+        assert.deepEqual(c.events().map((e) => [e.id, e.name, e.args[0]]), [[cb, 'done', expected], [1, 'delete_id', cb]]);
+      }
+      c.conn.close();
+    } finally {
+      t.mock.timers.reset();
+      if (origNow) Object.defineProperty(performance, 'now', origNow);
+      else delete (performance as { now?: unknown }).now;
     }
-    // After the first, each waits for the next tick of 50 ms.
-    for (const t of times.slice(1)) assert.ok(t > 40, times.join());
-    const cb = c.id('wl_callback');
-    c.request(1, 'sync', [cb]);
-    await tick();
-    assert.deepEqual(c.events().map((e) => e.name), ['done', 'delete_id']);
   });
 
   it('keeps the pointer on the surface a button went down on until all are up; buttons are paired', async () => {
