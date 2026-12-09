@@ -637,7 +637,6 @@ describe('display on a page: frame keyboard handoff by the user\'s order (Screen
     mock.restoreAll();
   });
 
-  const AHEAD = 60;
   function setup() {
     mock.timers.enable({ apis: ['setTimeout'] });
     const state = { hasFocus: true, now: 0, retakes: 0 };

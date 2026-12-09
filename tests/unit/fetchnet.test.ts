@@ -401,7 +401,7 @@ describe('fetch network: the bridge', () => {
     await sink.until(() => sink.text().includes('0\r\n\r\n'));
     assert.match(sink.text(), /^HTTP\/1\.1 302 Found\r\nLocation: http:\/\/example\.test\/new\r\nContent-Length: 0\r\n[^]*HTTP\/1\.1 200 OK/);
 
-    const away = await bridge(async (url) => respond('x', { url: 'https://elsewhere.test/', redirected: true }), { allow: ['example.test'] });
+    const away = await bridge(async () => respond('x', { url: 'https://elsewhere.test/', redirected: true }), { allow: ['example.test'] });
     away.conn.write(enc('GET /go HTTP/1.1\r\n\r\n'));
     await away.sink.until(() => away.sink.closed !== undefined);
     assert.match(away.sink.text(), /^HTTP\/1\.1 403 Forbidden\r\n[^]*elsewhere\.test, which is not in the allowlist/);

@@ -260,7 +260,7 @@ async function run(commands: Commands, stdin: Uint8Array[] = [], name = Object.k
   host.event(callEvent(name));
   // The call runs to its exit.
   for (let i = 0; i < 100 && !calls.some(([m]) => m === 'hostCommandExit'); i++) await new Promise((r) => setImmediate(r));
-  const out = calls.map(([m, id, a, b]) => (m === 'hostCommandWrite' ? [m, a, dec.decode(b as Uint8Array)] : [m, a]));
+  const out = calls.map(([m, , a, b]) => (m === 'hostCommandWrite' ? [m, a, dec.decode(b as Uint8Array)] : [m, a]));
   return out;
 }
 
@@ -349,7 +349,7 @@ describe('host command handlers', () => {
   });
 
   it('abort a call whose process ended: writes refused, the result ignored', async () => {
-    const { link, calls, emit, end } = fakeLink();
+    const { link, calls, end } = fakeLink();
     const host = new HostCommandHost(link, {} as H5Box);
     let finish!: () => void;
     let signal!: AbortSignal;

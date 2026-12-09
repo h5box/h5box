@@ -2505,23 +2505,23 @@ describe('display: fractional scales (wp_fractional_scale_v1, wp_viewporter)', (
   });
 
   it('refuses what the protocols forbid: a second viewport or fractional scale, bad values, a source not whole or outside the buffer, a surface gone', async () => {
-    const cases: [string, (c: TestClient, ids: Ids, vp: number, viewporter: number, fm: number, surface: number) => void, 'viewport' | 'viewporter' | 'fm', number][] = [
-      ['a second viewport', (c, ids, vp, viewporter, fm, surface) => c.request(viewporter, 'get_viewport', [c.id('wp_viewport'), surface]), 'viewporter', 0],
-      ['a destination of 0', (c, ids, vp) => c.request(vp, 'set_destination', [0, 5]), 'viewport', 0],
-      ['a negative source', (c, ids, vp) => c.request(vp, 'set_source', [-2, 0, 1, 1]), 'viewport', 0],
-      ['a source not whole, no destination', (c, ids, vp, viewporter, fm, surface) => {
+    const cases: [string, (c: TestClient, vp: number, viewporter: number, fm: number, surface: number) => void, 'viewport' | 'viewporter' | 'fm', number][] = [
+      ['a second viewport', (c, _vp, viewporter, _fm, surface) => c.request(viewporter, 'get_viewport', [c.id('wp_viewport'), surface]), 'viewporter', 0],
+      ['a destination of 0', (c, vp) => c.request(vp, 'set_destination', [0, 5]), 'viewport', 0],
+      ['a negative source', (c, vp) => c.request(vp, 'set_source', [-2, 0, 1, 1]), 'viewport', 0],
+      ['a source not whole, no destination', (c, vp, _viewporter, _fm, surface) => {
         c.request(vp, 'set_source', [0, 0, 2.5, 3]);
         c.request(surface, 'commit');
       }, 'viewport', 1],
-      ['a source outside the buffer', (c, ids, vp, viewporter, fm, surface) => {
+      ['a source outside the buffer', (c, vp, _viewporter, _fm, surface) => {
         c.request(vp, 'set_source', [0, 0, 100, 100]);
         c.request(surface, 'commit');
       }, 'viewport', 2],
-      ['its surface gone', (c, ids, vp, viewporter, fm, surface) => {
+      ['its surface gone', (c, vp, _viewporter, _fm, surface) => {
         c.request(surface, 'destroy');
         c.request(vp, 'set_destination', [5, 5]);
       }, 'viewport', 3],
-      ['a second fractional scale', (c, ids, vp, viewporter, fm, surface) => {
+      ['a second fractional scale', (c, _vp, _viewporter, fm, surface) => {
         c.request(fm, 'get_fractional_scale', [c.id('wp_fractional_scale_v1'), surface]);
         c.request(fm, 'get_fractional_scale', [c.id('wp_fractional_scale_v1'), surface]);
       }, 'fm', 0],
@@ -2535,7 +2535,7 @@ describe('display: fractional scales (wp_fractional_scale_v1, wp_viewporter)', (
       const w = await c.window(host, ids, 10, 10, solid(10, 10, RED));
       const vp = c.id('wp_viewport');
       c.request(viewporter, 'get_viewport', [vp, w.surface]);
-      act(c, ids, vp, viewporter, fm, w.surface);
+      act(c, vp, viewporter, fm, w.surface);
       await tick();
       await tick();
       const error = c.events().find((e) => e.name === 'error');
@@ -3497,7 +3497,7 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
    * A client with a pointer, a data device of `version` (none: 0) and a 40 × 20 window at `x`: what it hears of drags
    * as lines, and the offer it was last entered with.
    */
-  async function dropClient(host: FakeHost, display: Display, pid: number, version = 3) {
+  async function dropClient(host: FakeHost, pid: number, version = 3) {
     const c = await connect(host, pid);
     const ids = await c.setup();
     c.request(ids.seat, 'get_pointer', [c.id('wl_pointer')]);
@@ -3532,7 +3532,7 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
 
   it('drops files of the embedder\'s on a window that takes them: mounted, URIs to receive, finish; the pointer comes back', async () => {
     const { host, display } = startDrops();
-    const a = await dropClient(host, display, 1);
+    const a = await dropClient(host, 1);
     display.input([{ type: 'pointer', x: 5, y: 5 }]);
     await tick();
     a.heard();
@@ -3561,7 +3561,7 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
 
   it("drops the embedder's text; a client that refuses gets leave at once and nothing is mounted; one without a data device, nothing", async () => {
     const { host, display } = startDrops();
-    const a = await dropClient(host, display, 1);
+    const a = await dropClient(host, 1);
     display.input([{ type: 'drop', x: 10, y: 8, text: 'some text\nand more' }]);
     await tick();
     assert.deepEqual(a.heard().filter((l) => !l.startsWith('pointer')), ['source_actions 1', `enter 10 8 ${TEXTS.join(',')}`]);
@@ -3583,7 +3583,7 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
     assert.ok(performance.now() - t0 < 500, 'at once');
     assert.equal(host.mounted.size, 0);
     // No data device: the drop goes to no one, and is done at once.
-    const b = await dropClient(host, display, 2, 0);
+    const b = await dropClient(host, 2, 0);
     display.update(2, { x: 100, y: 0 });
     display.input([{ type: 'drop', x: 110, y: 8, files: [{ path: 'f', blob: new Blob(['x']) }] }]);
     await new Promise((r) => setTimeout(r, 20));
@@ -3593,7 +3593,7 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
 
   it("waits for both parts of the answer when a client sends them in two writes: accept, then set_actions a while later, or the other way round", async () => {
     const { host, display } = startDrops();
-    const a = await dropClient(host, display, 1);
+    const a = await dropClient(host, 1);
     const args = { accept: [0, URIS], set_actions: [1, 1] };
     for (const [n, order] of [[1, ['accept', 'set_actions']], [2, ['set_actions', 'accept']]] as const) {
       const done = display.input([{ type: 'drop', x: 10, y: 8, files: [{ path: `f${n}`, blob: new Blob([String(n)]) }] }]);
@@ -3614,8 +3614,8 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
 
   it('follows a drag of the page\'s from window to window, tells the page its dropEffect, leaves; a version 2 device takes without actions', async () => {
     const { host, display } = startDrops();
-    const a = await dropClient(host, display, 1);
-    const b = await dropClient(host, display, 2, 2);
+    const a = await dropClient(host, 1);
+    const b = await dropClient(host, 2, 2);
     display.update(2, { x: 100, y: 0 });
     const p = attachPage(display, { width: 200, height: 100, scale: 1 });
     const effects = () => p.toPage.filter((m) => m.type === 'drag').map((m) => (m as { effect: string }).effect);
@@ -3668,13 +3668,13 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
       await until(() => (a.heard(), a.all.slice(from).some((l) => l.startsWith('enter'))), 'enter');
     };
     for (const [args, code] of [[[8, 0], 1], [[3, 3], 2], [[1, 2], 2]] as const) {
-      const a = await dropClient(host, display, 1);
+      const a = await dropClient(host, 1);
       await drop(a);
       a.c.request(a.offer(), 'set_actions', args as never);
       await tick();
       assert.deepEqual(a.c.events().find((e) => e.name === 'error')?.args.slice(0, 2), [a.offer(), code], JSON.stringify(args));
     }
-    const a = await dropClient(host, display, 1);
+    const a = await dropClient(host, 1);
     await drop(a);
     a.c.request(a.offer(), 'finish');
     await tick();
@@ -3688,7 +3688,7 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
 
   it("drops of the embedder's one after another, each once the one before is done; the page's input ends no drag, and the page moves no drop of the embedder's", async () => {
     const { host, display } = startDrops();
-    const a = await dropClient(host, display, 1);
+    const a = await dropClient(host, 1);
     // A client that takes each drag as it enters (as SDL does).
     const takes = setInterval(() => {
       for (const l of a.heard()) if (l.startsWith('enter')) for (const [name, args] of [['accept', [0, URIS]], ['set_actions', [1, 1]]] as const) a.c.request(a.offer(), name, args as never);
@@ -3742,7 +3742,7 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
 
   it('a client that destroys its offer while its files go into the box gets no drop; the next drag enters it afresh', async () => {
     const { host, display } = startDrops();
-    const a = await dropClient(host, display, 1);
+    const a = await dropClient(host, 1);
     let release = (): void => {};
     host.hold = new Promise((r) => (release = r));
     const done = display.input([{ type: 'drop', x: 10, y: 8, files: [{ path: 'f', blob: new Blob(['x']) }] }]);
@@ -3767,7 +3767,7 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
 
   it(`keeps the last ${16} drops' files: an older one goes once it is not in use`, async () => {
     const { host, display } = startDrops();
-    const a = await dropClient(host, display, 1);
+    const a = await dropClient(host, 1);
     const dropOne = async (n: number) => {
       const from = a.all.length;
       const done = display.input([{ type: 'drop', x: 10, y: 8, files: [{ path: `f${n}`, blob: new Blob([String(n)]) }] }]);
@@ -3790,8 +3790,8 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
 
   it('shell drag (in-box paths): offers text/uri-list with COPY only, real paths without mounting, enter/leave order, reject/Esc/finish errors', async () => {
     const { host, display, logs } = startDrops();
-    const a = await dropClient(host, display, 1);
-    const b = await dropClient(host, display, 2);
+    const a = await dropClient(host, 1);
+    const b = await dropClient(host, 2);
     display.update(2, { x: 100, y: 0 });
     const p = attachPage(display, { width: 200, height: 100, scale: 1 });
     const effects = () => p.toPage.filter((m) => m.type === 'drag').map((m) => (m as { effect: string }).effect);
@@ -3908,7 +3908,7 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
       }
       assert.equal(host.mounted.size, 0);
       // Protocol error: finish before drop on a shell drag offer disconnects with invalid_finish (0).
-      const c = await dropClient(host, display, 3);
+      const c = await dropClient(host, 3);
       display.update(3, { x: 0, y: 50 });
       p.fromPage({ type: 'drag', x: 10, y: 55, files: true });
       await until(() => c.heard().some((l) => l.startsWith('enter')), 'enter c');
@@ -3933,8 +3933,8 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
     assert.throws(() => dropData([], null, [tooLong]), { errno: 22 });
 
     const { host, display, logs } = startDrops();
-    const a = await dropClient(host, display, 1);
-    const b = await dropClient(host, display, 2);
+    const a = await dropClient(host, 1);
+    const b = await dropClient(host, 2);
     const p = attachPage(display, { width: 200, height: 100, scale: 1 });
     const dragMsgs = () => p.toPage.filter((m): m is Extract<ToPage, { type: 'drag' }> => m.type === 'drag');
     try {

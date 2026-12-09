@@ -701,7 +701,7 @@ describe('an image whose first request the page made (prefetchImageHead)', () =>
   });
 
   it('keeps the ETag of the page\'s answer: a later read that finds another one fails as for a file that changed', async () => {
-    const { server, real } = await served();
+    const { server } = await served();
     try {
       const first = (await prefetchImageHead(server.url))!;
       const image = await openImageUrl(server.url, { first: { ...first, etag: '"someone else"' } });
