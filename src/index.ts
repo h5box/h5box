@@ -54,7 +54,7 @@ export type { BoxLimits, BoxUsage, GroupUsage, LimitEvent, LimitHit, LimitKind, 
 export type { AuditBatch, AuditEvent, AuditOptions, FileOp, NoteEvent } from './kernel/audit.ts';
 export type { Arm64CacheOption } from './kernel/platform.ts';
 export type { BoxAudit } from './api/audit.ts';
-export type { AttachOptions, BoxDisplay, DisplayCapture, DisplayInfo, DisplayInput, DisplayInputOptions, DisplayOperator, DisplayOptions, WindowChange, WindowInfo, WindowState } from './api/display.ts';
+export type { AgentActivity, AttachOptions, BoxDisplay, DisplayCapture, DisplayInfo, DisplayInput, DisplayInputOptions, DisplayOperator, DisplayOptions, WindowChange, WindowInfo, WindowState } from './api/display.ts';
 export type { AppIcon, AppInfo, AppsOptions, DesktopOptions, DesktopStrings, IconOptions, LaunchOptions, PickAnswer, PickFilter, PickKind, PickOptions, WebLink, WebWindowOptions } from './api/display.ts';
 export type { FileAnswer, FileAsk, FileAskHandler, FileFilter } from './api/display.ts';
 export type { AudioInfo, AudioState, AudioStreamInfo, BoxAudio } from './api/audio.ts'; // sound

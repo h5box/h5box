@@ -525,7 +525,11 @@ export class Desktop {
       const when = held ? 'they are holding a key or button' : wait ? `they used it just now; wait at least ${Math.ceil(Number(wait[1]) / 100) / 10} s` : 'they are using it';
       return `The user is using the desktop (${when}): what they do comes first.${rest} Wait, then take a screenshot (things may have changed) before you try again; if they keep using it, ask them.`;
     }
-    if (isH5BoxError(err, 'ECANCELED')) return `The user took over the desktop while you held keys or buttons down${midway ? ` (during ${midway})` : ''}: they were released for you.${rest} Take a screenshot before you go on.`;
+    if (isH5BoxError(err, 'ECANCELED')) {
+      return /paused by the user/.test(err.message)
+        ? `[PAUSED_BY_USER] The user paused agent control: wait until resumed before taking further desktop actions.${rest}`
+        : `The user took over the desktop while you held keys or buttons down${midway ? ` (during ${midway})` : ''}: they were released for you.${rest} Take a screenshot before you go on.`;
+    }
     if (isH5BoxError(err, 'ESTALE')) {
       this.screen = null;
       return `The screen changed since you last looked (its size or scale): your positions no longer fit it.${rest} Take a new screenshot, or list the windows, and work the positions out again.`;

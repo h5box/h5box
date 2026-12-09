@@ -482,8 +482,21 @@ describe('agent: the desktop tools', () => {
     const t1 = performance.now();
     const ecanceled = await runTool(kit, 'desktop_input', { actions: [{ type: 'mouse_up' }] });
     assert.equal(ecanceled.isError, true);
+    assert.doesNotMatch(ecanceled.content, /\[PAUSED_BY_USER\]/);
+    assert.match(ecanceled.content, /The user took over the desktop while you held keys or buttons down/);
     assert.deepEqual(waits, [], 'ECANCELED must not call display.wait');
     assert.ok(performance.now() - t1 < 100, `ECANCELED took too long: ${performance.now() - t1}ms`);
+
+    // Refused with sticky-pause ECANCELED: translates to [PAUSED_BY_USER] in < 20 ms without waiting SETTLE_MS.
+    waits.length = 0;
+    state.refuse = new H5BoxError('agent control is paused by the user: wait until resumed', 125);
+    const tPause = performance.now();
+    const paused = await runTool(kit, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
+    const pauseMs = performance.now() - tPause;
+    assert.equal(paused.isError, true);
+    assert.match(paused.content, /^\[PAUSED_BY_USER\] The user paused agent control: wait until resumed before taking further desktop actions\./);
+    assert.deepEqual(waits, [], 'paused ECANCELED must not call display.wait');
+    assert.ok(pauseMs < 20, `paused ECANCELED took too long: ${pauseMs.toFixed(1)}ms`);
 
     // Refused with ECANCELED mid-batch after an earlier action succeeded: skips SETTLE_MS wait too.
     waits.length = 0;

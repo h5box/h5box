@@ -294,4 +294,4 @@ addEventListener('message', function onStart(ev: MessageEvent) {
     port.postMessage({ type: 'boot-error', error: serializeError(err) } satisfies FromKernelWorker),
   );
 });
-if (parent !== window) parent.postMessage({ type: FRAME_HELLO, persist: true, serial: true }, '*');
+if (parent !== window) parent.postMessage({ type: FRAME_HELLO, persist: true, serial: true, agentHandoff: true }, '*');

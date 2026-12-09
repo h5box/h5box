@@ -116,7 +116,7 @@ export function boxDisplay(box: H5Box, resize?: Resizer): DisplayOps {
     close: (id, options) => d.close(id, options),
     operator: () => d.operator(),
     readClipboard: () => d.readClipboard(),
-    writeClipboard: (text) => d.writeClipboard(text),
+    writeClipboard: (text) => d.writeClipboard(text, { source: 'agent' }),
     apps: () => d.apps(),
     launch: (id, options) => d.launch(id, options),
     wait: (until, match, ms, signal) => waitWindows(d, until, match, ms, signal),

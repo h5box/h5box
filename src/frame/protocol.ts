@@ -42,11 +42,12 @@ export interface FrameBoot {
   fallback?: 'lite';
 }
 
-/** The frame's first message; `persist`, `serial`: it takes those requests (a frame.js older than h5box.js does not say so). */
+/** The frame's first message; `persist`, `serial`, `agentHandoff`: it takes those requests/options (a frame.js older than h5box.js does not say so). */
 export interface FrameHello {
   type: typeof FRAME_HELLO;
   persist?: true;
   serial?: true;
+  agentHandoff?: true;
 }
 
 export interface FrameStart {

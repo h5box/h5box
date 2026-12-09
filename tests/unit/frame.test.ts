@@ -280,12 +280,25 @@ describe('the frame in the embedding page (openFrame)', () => {
       this.children.push(el);
       el.parentNode = this;
     }
+    contains(el: unknown): boolean {
+      return this.children.includes(el as FakeIframe);
+    }
   }
   class FakeIframe {
     parentNode: FakeNode | null = null;
     onload: (() => void) | null = null;
     src = '';
     allow = '';
+    hidden = false;
+    style = { cssText: '' };
+    readonly ownerDocument = {
+      body: null as unknown,
+      activeElement: null as unknown,
+      addEventListener() {},
+      removeEventListener() {},
+      hasFocus: () => true,
+      defaultView: { addEventListener() {}, removeEventListener() {}, focus() {} },
+    };
     readonly attributes: Record<string, string> = {};
     readonly posted: { message: unknown; origin: string; ports: MessagePort[] }[] = [];
     readonly contentWindow = { postMessage: (message: unknown, origin: string, ports: MessagePort[]) => void this.posted.push({ message, origin, ports }) };
@@ -310,6 +323,7 @@ describe('the frame in the embedding page (openFrame)', () => {
       document: { body, documentElement: body, createElement: () => iframes[iframes.push(new FakeIframe()) - 1] },
       addEventListener: (type: string, l: (ev: unknown) => void) => (listeners.get(type) ?? listeners.set(type, new Set()).get(type)!).add(l),
       removeEventListener: (type: string, l: (ev: unknown) => void) => listeners.get(type)?.delete(l),
+      HTMLElement: class {},
     };
     const saved = Object.fromEntries(Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
     for (const [k, v] of Object.entries(globals)) Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
@@ -504,7 +518,7 @@ describe('the frame in the embedding page (openFrame)', () => {
     const opening = openFrame({ url: `${BOX}/frame.html`, parent: parent as unknown as Element }, boot);
     const iframe = iframes.at(-1)!;
     message(iframe.contentWindow, BOX, hello);
-    const { link, portals } = await opening;
+    const { link, portals, screens } = await opening;
     const [kernel, control] = iframe.posted[0].ports;
     // `old`: a frame.js older than h5box.js: 'none' knows nothing of the portals' csp (it serves without, and does
     // not say with what); 'owner' adds it itself, where a page of the box gets around it (it says so, not its worker).
@@ -516,6 +530,7 @@ describe('the frame in the embedding page (openFrame)', () => {
       workerPings: 0,
       calls: [] as string[],
       portals: [] as FrameRequest[],
+      displays: [] as FrameRequest[],
       old: false as false | 'none' | 'owner',
       reply: null as Record<string, unknown> | null,
       /** persistStorage() asked of the frame: their ids (the test answers on the port). */
@@ -524,6 +539,11 @@ describe('the frame in the embedding page (openFrame)', () => {
     control.onmessage = (ev: MessageEvent) => {
       const req = ev.data as FrameRequest;
       if (req.type === 'persist') frame.persists.push(req.id);
+      if (req.type === 'display') {
+        frame.displays.push(req);
+        const info = req.op === 'attach' ? { width: 800, height: 600, scale: 1, frameRate: 10, socket: '/run/wayland-0', env: {} } : undefined;
+        control.postMessage({ type: 'display', id: req.id, ...(info ? { info } : {}) } satisfies FrameReply);
+      }
       if (req.type === 'portals') {
         frame.portals.push(req);
         const said = frame.old === 'none' ? {} : frame.old === 'owner' ? { csp: req.csp } : { csp: req.csp, worker: true as const };
@@ -557,7 +577,7 @@ describe('the frame in the embedding page (openFrame)', () => {
       await flush();
     };
     await flush();
-    return { link, box, portals, iframe, frame, heard, look, message, ports: [kernel, control] };
+    return { link, box, portals, screens, parent, iframe, frame, heard, look, message, ports: [kernel, control] };
   }
   const gone = (why: string) => `EIO the box's frame stopped responding and was shut down (${why}); boot a new one`;
 
@@ -804,6 +824,47 @@ describe('the frame in the embedding page (openFrame)', () => {
     assert.deepEqual(heard, [gone('its page was loaded again')]);
     await assert.rejects(link.call('exists', '/'), /its page was loaded again/);
     for (const p of ports) p.close();
+  });
+
+  it('old frame (no agentHandoff in FrameHello): plain attach works, handoff pause or controls rejects EOPNOTSUPP', async () => {
+    const old = await started({ hello: {} });
+    const container = old.parent as unknown as Element;
+    await assert.rejects(old.screens.attach(container, { agent: { handoff: 'pause' } }), {
+      code: 'EOPNOTSUPP',
+      message: /older than h5box\.js/,
+    });
+    await assert.rejects(old.screens.attach(container, { agent: { controls: 'pause-only' } }), {
+      code: 'EOPNOTSUPP',
+      message: /older than h5box\.js/,
+    });
+    await assert.rejects(old.screens.attach(container, { agent: { controls: true } }), {
+      code: 'EOPNOTSUPP',
+      message: /older than h5box\.js/,
+    });
+    assert.equal(old.frame.displays.length, 0, 'older frame was not asked to attach');
+    // Plain attach without new options still works on older frame.
+    const info = await old.screens.attach(container, {});
+    assert.equal(info.width, 800);
+    assert.equal(old.frame.displays.length, 1);
+    await old.screens.detach();
+    const closedOld = old.link.close();
+    mock.timers.tick(300);
+    await closedOld;
+    for (const p of old.ports) p.close();
+    restore();
+    mock.timers.reset();
+    mock.restoreAll();
+
+    // New frame with agentHandoff: true accepts handoff: 'pause' and controls.
+    const fresh = await started({ hello: { agentHandoff: true } });
+    const info2 = await fresh.screens.attach(fresh.parent as unknown as Element, { agent: { handoff: 'pause', controls: 'pause-only' } });
+    assert.equal(info2.width, 800);
+    assert.equal(fresh.frame.displays.length, 1);
+    await fresh.screens.detach();
+    const closedFresh = fresh.link.close();
+    mock.timers.tick(300);
+    await closedFresh;
+    for (const p of fresh.ports) p.close();
   });
 });
 
@@ -1140,7 +1201,7 @@ describe('watching the keyboard in a frame (watchKeyboard)', () => {
 describe("the frame's page calls what the frame's side calls (FrameGate)", () => {
   const refused = (errno: number) => (err: unknown) => (err as { errno?: number }).errno === errno && /^E[A-Z]+: /.test((err as Error).message);
   /** display()'s operations that are the embedder's (kernel/display.ts displayCall). */
-  const EMBEDDERS_DISPLAY = ['enable', 'windows', 'info', 'screenshot', 'capture', 'input', 'watch', 'started', 'watchApps', 'operator', 'watchOperator', 'webAnswer', 'readClipboard', 'writeClipboard'];
+  const EMBEDDERS_DISPLAY = ['enable', 'windows', 'info', 'screenshot', 'capture', 'input', 'watch', 'started', 'watchApps', 'operator', 'watchOperator', 'pauseAgent', 'resumeAgent', 'setAgentActivity', 'webAnswer', 'readClipboard', 'writeClipboard'];
 
   it('refuses every other method of the kernel service with EACCES, before it is made', () => {
     const gate = new FrameGate();

@@ -367,7 +367,7 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
     keyboard?.stop();
     keyboard = on ? watchKeyboard(iframe, (to, seq, at) => control.port1.postMessage({ type: 'keyboard', to, seq, at, now: performance.now() } satisfies FrameRequest)) : null;
   };
-  return { link, portals, screens: frameScreens(iframe, watchKeys, (request) => {
+  return { link, portals, screens: frameScreens(iframe, watchKeys, hello, older, (request) => {
     const id = nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -393,7 +393,7 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
  */
 type FrameDisplayAsk = FrameRequest extends infer R ? (R extends { type: 'display' } ? Omit<R, 'type' | 'id'> : never) : never;
 
-function frameScreens(iframe: HTMLIFrameElement, watchKeys: (on: boolean) => void, ask: (request: FrameDisplayAsk) => Promise<Extract<FrameReply, { type: 'display' }>>): ScreenHost {
+function frameScreens(iframe: HTMLIFrameElement, watchKeys: (on: boolean) => void, hello: FrameHello, older: (what: string) => H5BoxError, ask: (request: FrameDisplayAsk) => Promise<Extract<FrameReply, { type: 'display' }>>): ScreenHost {
   let shown = false;
   const answer = async (request: Parameters<typeof ask>[0]): Promise<Extract<FrameReply, { type: 'display' }>> => {
     const reply = await ask(request);
@@ -408,6 +408,9 @@ function frameScreens(iframe: HTMLIFrameElement, watchKeys: (on: boolean) => voi
     here: false,
     async attach(container, options) {
       if (shown) throw new H5BoxError('EBUSY: box.display is attached to a page already: detach() first', E.BUSY);
+      if ((options.agent?.handoff === 'pause' || options.agent?.controls !== undefined) && hello.agentHandoff !== true) {
+        throw older('box.display.attach() agent handoff/controls');
+      }
       if (!container.contains(iframe)) {
         const move = (container as Element & { moveBefore?: (node: Node, child: Node | null) => void }).moveBefore;
         if (typeof move !== 'function') {

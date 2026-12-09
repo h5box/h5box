@@ -3,7 +3,7 @@
 import type { BrowserHostApi } from '../browser/host.ts';
 import type { AppIcon, AppInfo, AppsOptions, IconOptions, LaunchOptions } from '../display/apps.ts';
 import type { DesktopOptions, DesktopStrings } from '../display/desktop.ts';
-import type { Capture, DisplayInfo, DisplayOptions, FileAnswer, FileAsk, InputEvent, InputOptions, Operator, PickAnswer, PickFilter, PickKind, PickOptions, WebAsk, WindowChange, WindowInfo, WindowState } from '../display/index.ts';
+import type { AgentActivity, Capture, DisplayInfo, DisplayOptions, FileAnswer, FileAsk, InputEvent, InputOptions, Operator, PickAnswer, PickFilter, PickKind, PickOptions, WebAsk, WindowChange, WindowInfo, WindowState } from '../display/index.ts';
 import type { Screen, ScreenOptions } from '../display/page.ts';
 import type { GpuStart } from '../gpu/protocol.ts';
 import { E } from '../shared/errno.ts';
@@ -11,7 +11,7 @@ import { handedIfBlob } from '../shared/handoff.ts';
 import { preloadModules, ScreenLoad, screenModules } from './display-load.ts';
 import { H5BoxError, type KernelLink, type WorkerLink } from './link.ts';
 
-export type { Capture as DisplayCapture, DisplayInfo, DisplayOptions, InputEvent as DisplayInput, InputOptions as DisplayInputOptions, Operator as DisplayOperator, WindowChange, WindowInfo, WindowState };
+export type { AgentActivity, Capture as DisplayCapture, DisplayInfo, DisplayOptions, InputEvent as DisplayInput, InputOptions as DisplayInputOptions, Operator as DisplayOperator, WindowChange, WindowInfo, WindowState };
 export type { AppIcon, AppInfo, AppsOptions, DesktopOptions, DesktopStrings, IconOptions, LaunchOptions };
 export type { FileAnswer, FileAsk, FileFilter } from '../display/index.ts';
 export type { PickAnswer, PickFilter, PickKind, PickOptions };
@@ -397,6 +397,21 @@ export class BoxDisplay {
     return this.call('operator');
   }
 
+  /** Sticky-pauses agent control (releasing any keys or buttons the agent held); only the embedder may call it. */
+  pauseAgent(by?: 'user' | 'embedder'): Promise<void> {
+    return this.call('pauseAgent', ...(by === undefined ? [] : [by]));
+  }
+
+  /** Resumes sticky-paused agent control immediately with no quietMs residue; only the embedder may call it. */
+  resumeAgent(): Promise<void> {
+    return this.call('resumeAgent');
+  }
+
+  /** Sets or clears high-level agent activity on operator() (auto-expires after idleMs); only the embedder may call it. */
+  setAgentActivity(activity: AgentActivity | null): Promise<void> {
+    return this.call('setAgentActivity', activity);
+  }
+
   /** Calls `listener` with operator() each time who operates, the agent's pointer or the user's holding changes; returns what stops it. */
   onOperator(listener: (operator: Operator) => void): () => void {
     this.operatorListeners.push(listener);
@@ -433,10 +448,10 @@ export class BoxDisplay {
    * text, offered as the text types; or bytes by type ({ 'image/png': bytes }: a Uint8Array, a Blob, or text as UTF-8),
    * offered as those types alone. EINVAL for anything else.
    */
-  writeClipboard(data: string | Record<string, Uint8Array | Blob | string>): Promise<void> {
+  writeClipboard(data: string | Record<string, Uint8Array | Blob | string>, options?: InputOptions): Promise<void> {
     // Blobs go to the kernel handed over (shared/handoff.ts); the kernel checks the rest.
     const handed = data && typeof data === 'object' && Object.getPrototypeOf(data) === Object.prototype ? Object.fromEntries(Object.entries(data).map(([k, v]) => [k, handedIfBlob(v)])) : data;
-    return this.call('writeClipboard', handed);
+    return this.call('writeClipboard', handed, ...(options === undefined ? [] : [options]));
   }
 
   /**

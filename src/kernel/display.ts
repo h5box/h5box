@@ -640,6 +640,15 @@ export async function displayCall(
       case 'watchOperator':
         d.watchOperator(args[0] ? (operator) => tell({ type: 'operator', operator }) : null);
         return d.operator();
+      case 'pauseAgent':
+        d.pauseAgent(args[0] as never);
+        return undefined;
+      case 'resumeAgent':
+        d.resumeAgent();
+        return undefined;
+      case 'setAgentActivity':
+        d.setAgentActivity(args[0] as never);
+        return undefined;
       case 'webAnswer':
         d.webAnswer(args[0] as number, args[1]);
         return undefined;
@@ -696,7 +705,7 @@ export async function displayCall(
       case 'readClipboard':
         return await d.readClipboard(args[0] as string | undefined);
       case 'writeClipboard':
-        d.writeClipboard(args[0] as never);
+        d.writeClipboard(args[0] as never, args[1] as never);
         return undefined;
       case 'attach':
         return d.attach(args[0] as ScreenInit);

@@ -181,12 +181,16 @@ export default async function ({ page, step, assert, has, root, browserName }) {
   try {
     await step('agent desktop on a page: a scaled screenshot clicked where it shows, the user first, the notice', async () => {
       const p = await open();
+      const appsReqs = [];
+      p.on('request', (req) => { if (/\/display\.apps\.js(?:\?|$)/.test(req.url())) appsReqs.push(req.url()); });
       await p.evaluate(async ([quietMs, idleMs]) => {
         window.box = await window.g.boot();
         await window.box.display.enable();
         await window.box.display.attach(window.g.container(1600, 1000), { agent: { quietMs, idleMs } });
         window.kit = new window.agent.AgentToolkit(window.box, { desktop: true });
       }, [quietMs, idleMs]);
+      // Non-desktop page (shell: true, desktop: false): display.apps.js is not fetched.
+      assert.equal(appsReqs.length, 0, 'non-desktop attach makes 0 requests for display.apps.js');
       const { job } = await desktop(p, 'page', true);
       // The shell's buttons are the user's too: a click on the panel starts the quiet time.
       const task = p.locator('.panel button').first();
@@ -232,12 +236,18 @@ export default async function ({ page, step, assert, has, root, browserName }) {
 
     await step('agent desktop with the desktop mode: a press or a key on the taskbar is the user\'s input, the notice goes', async () => {
       const p = await open();
+      const appsReqs = [];
+      p.on('request', (req) => { if (/\/display\.apps\.js(?:\?|$)/.test(req.url())) appsReqs.push(req.url()); });
       await p.evaluate(async ([quietMs, idleMs]) => {
         window.box = await window.g.boot();
         await window.box.display.enable();
         await window.box.display.attach(window.g.container(1600, 1000), { desktop: true, agent: { quietMs, idleMs } });
         window.kit = new window.agent.AgentToolkit(window.box, { desktop: true });
       }, [quietMs, idleMs]);
+      // Desktop mode loads display.apps.js on demand and lists applications cleanly.
+      const deskApps = await p.evaluate(() => window.box.display.apps());
+      assert.ok(Array.isArray(deskApps), 'desktop mode lists apps via lazy display.apps.js');
+      assert.ok(appsReqs.length >= 1, `desktop mode fetches display.apps.js on demand, got ${appsReqs.length}`);
       await tool(p, 'desktop_look', { action: 'windows' });
       const move = async (x) => {
         const r = await tool(p, 'desktop_input', { actions: [{ type: 'move', x, y: 300 }] });
@@ -285,6 +295,165 @@ export default async function ({ page, step, assert, has, root, browserName }) {
       if (browserName === 'firefox') console.log("  the real mouse in the frame not tried: Playwright's Firefox sends no mouse events into a cross-origin iframe");
       await desktop(p, 'frame', browserName !== 'firefox');
       await p.evaluate(() => window.box.shutdown());
+    });
+
+    await step("agent handoff 'pause': sticky pause past quietMs, 0 ms resume, webwin no self-pause & click pause, cross-origin frame", async () => {
+      // 1) Direct page: sticky pause, < 8 px jitter guard, refusal past quietMs, 0 ms resume, and webwin focus handoff.
+      const p = await open();
+      const appsReqs = [];
+      p.on('request', (req) => { if (/\/display\.apps\.js(?:\?|$)/.test(req.url())) appsReqs.push(req.url()); });
+      await p.evaluate(async () => {
+        window.box = await window.g.boot();
+        await window.box.display.enable();
+        await window.box.display.attach(window.g.container(1600, 1000), {
+          web: { links: () => true },
+          agent: { handoff: 'pause', quietMs: 400, idleMs: 4000 },
+        });
+        window.kit = new window.agent.AgentToolkit(window.box, { desktop: true });
+      });
+      assert.equal(appsReqs.length, 0, 'handoff pause page with shell: true fetches 0 display.apps.js');
+
+      const run = await tool(p, 'desktop_manage', { action: 'run', command: 'wl-client handoff org.example.handoff 220 140 00ff00' });
+      assert.equal(run.isError, false, run.content);
+      const job = Number(/job (\d+)/.exec(run.content)[1]);
+      await until(p, job, /^mapped$/m);
+      const w = (await p.evaluate(() => window.box.display.windows()))[0];
+      await tool(p, 'desktop_look', { action: 'screenshot' });
+
+      // Agent clicks window -> who === 'agent', not paused.
+      const moveOk = await p.evaluate(async ([x, y]) => {
+        await window.box.display.input([{ type: 'pointer', x, y }], { source: 'agent' });
+        return window.box.display.operator();
+      }, [w.x + 100, w.y + 60]);
+      assert.equal(moveOk.who, 'agent');
+      assert.equal(moveOk.paused, undefined);
+
+      // < 8 px pointer jitter does not pause.
+      await p.mouse.move(w.x + 20, w.y + 20);
+      await p.mouse.move(w.x + 25, w.y + 20);
+      await p.waitForTimeout(80);
+      const afterJitter = await p.evaluate(() => window.box.display.operator());
+      assert.equal(afterJitter.paused, undefined, '< 8 px jitter must not pause');
+
+      // Real user click triggers sticky pause immediately.
+      await p.mouse.click(w.x + 25, w.y + 20);
+      await untilHeard(p, (o) => o.paused === true && o.pausedBy === 'user', 'click triggers sticky pause');
+
+      // Wait 2.5 s (past quietMs = 400 ms and default 2000 ms): agent input/update/launch/writeClipboard still refused ECANCELED.
+      await p.waitForTimeout(2500);
+      const stillPaused = await p.evaluate(() => window.box.display.operator());
+      assert.deepEqual([stillPaused.who, stillPaused.paused, stillPaused.pausedBy], [null, true, 'user']);
+
+      const refusedInput = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
+      assert.equal(refusedInput.isError, true);
+      assert.match(refusedInput.content, /^\[PAUSED_BY_USER\]/, refusedInput.content);
+
+      const codes = await p.evaluate(async (wid) => {
+        const codeOf = (pr) => pr.then(() => 'ok', (e) => e.code ?? String(e));
+        const input = await codeOf(window.box.display.input([{ type: 'key', key: 'KeyA', pressed: true }], { source: 'agent' }));
+        const update = await codeOf(window.box.display.update(wid, { focused: true }, { source: 'agent' }));
+        const launch = await codeOf(window.box.display.launch('web.desktop', { source: 'agent' }));
+        const clipAgent = await codeOf(window.box.display.writeClipboard('blocked', { source: 'agent' }));
+        await window.box.display.writeClipboard('embedder-ok');
+        const clipRead = await window.box.display.readClipboard();
+        return { input, update, launch, clipAgent, clipRead };
+      }, w.id);
+      assert.deepEqual(codes, { input: 'ECANCELED', update: 'ECANCELED', launch: 'ECANCELED', clipAgent: 'ECANCELED', clipRead: 'embedder-ok' });
+
+      // resumeAgent() unblocks immediately (0 ms delay, 0 EBUSY residue).
+      const resumed = await p.evaluate(async ([x, y]) => {
+        await window.box.display.resumeAgent();
+        await window.box.display.input([{ type: 'pointer', x, y }], { source: 'agent' });
+        await window.box.display.writeClipboard('agent-ok', { source: 'agent' });
+        return { op: window.box.display.operator(), clip: await window.box.display.readClipboard() };
+      }, [w.x + 80, w.y + 50]);
+      assert.equal(resumed.op.paused, undefined);
+      assert.equal(resumed.clip, 'agent-ok');
+
+      // 2) webwin: AI launch & activation never self-pause; user click into focused webwin iframe pauses immediately.
+      await p.evaluate(async () => {
+        await window.box.enablePortals({ serviceWorkerUrl: '/dist/portal.sw.js' });
+        await window.box.writeFile('/srv/www/index.html', '<!doctype html><body style="margin:0;background:#0a0"><button id="b" style="width:100vw;height:100vh">ok</button></body>');
+        window.webServer = window.box.run('/bin/toolbox', ['httpd', '-p', '8124', '/srv/www']);
+        for (let i = 0; i < 200 && !(await window.box.fetch(8124, { path: '/index.html' }).then((r) => r.status === 200, () => false)); i++) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        await window.box.writeFile('/usr/share/applications/web.desktop', '[Desktop Entry]\nType=Link\nName=Web\nURL=http://localhost:8124/index.html\n');
+        // Focus .screen so webwin keyboard() programmatically calls target.frame.focus().
+        const host = [...document.querySelectorAll('body *')].find((e) => e.shadowRoot?.querySelector('.screen'));
+        host.shadowRoot.querySelector('.screen').focus();
+      });
+      const webId = await p.evaluate(async () => {
+        await window.box.display.input([{ type: 'pointer', x: 10, y: 10 }], { source: 'agent' });
+        return window.box.display.launch('web.desktop', { source: 'agent' });
+      });
+      assert.equal(appsReqs.length, 1, 'display.apps.js loaded once on first launch()');
+      await p.waitForTimeout(300);
+      assert.equal((await p.evaluate(() => window.box.display.operator())).paused, undefined, 'AI launch of webwin must not self-pause');
+      // Repeated AI focus switches between wl-client and webwin: 0 self-pause.
+      for (let i = 0; i < 5; i++) {
+        await p.evaluate(async ([wlId, wwId]) => {
+          await window.box.display.update(wlId, { focused: true }, { source: 'agent' });
+          await window.box.display.update(wwId, { focused: true }, { source: 'agent' });
+        }, [w.id, webId]);
+        await p.waitForTimeout(40);
+      }
+      assert.equal((await p.evaluate(() => window.box.display.operator())).paused, undefined, 'AI activating webwin repeatedly must not self-pause');
+
+      // Put focus on .screen (programmatic, no user input) while webwin remains the display's focused window, then click inside webwin iframe -> sticky pause.
+      const ww = (await p.evaluate(() => window.box.display.windows())).find((x) => x.id === webId);
+      assert.ok(ww && ww.focused, 'webwin is focused');
+      await p.evaluate(async () => {
+        const host = [...document.querySelectorAll('body *')].find((e) => e.shadowRoot?.querySelector('.screen'));
+        host.shadowRoot.querySelector('.screen').focus();
+        await window.box.display.setAgentActivity({ label: 'Working in app' });
+      });
+      await p.waitForTimeout(40);
+      await p.mouse.click(ww.x + Math.floor(ww.width / 2), ww.y + Math.floor(ww.height / 2));
+      await untilHeard(p, (o) => o.paused === true && o.pausedBy === 'user', 'clicking focused webwin iframe triggers sticky pause');
+      await p.evaluate(() => window.box.shutdown());
+
+      // 3) Cross-origin frame: handoff 'pause' attach + pauseAgent/resumeAgent/setAgentActivity + onOperator (+ real mouse on Chromium).
+      const pf = await open();
+      const movable = await pf.evaluate(() => typeof Element.prototype.moveBefore === 'function');
+      await pf.evaluate(async ([url, movable]) => {
+        const frame = movable ? url : { url, parent: window.g.container(1600, 1000) };
+        window.box = await window.g.boot({ frame, rootfs: new URL('/demo/rootfs.h5img', url).href });
+        await window.box.display.enable();
+        window.ops = [];
+        window.box.display.onOperator((o) => window.ops.push(o));
+        await window.box.display.attach(window.g.container(1600, 1000), { agent: { handoff: 'pause', quietMs: 400, idleMs: 4000 } });
+        window.kit = new window.agent.AgentToolkit(window.box, { desktop: true });
+      }, [frameUrl, movable]);
+
+      await pf.evaluate(async () => {
+        await window.box.display.setAgentActivity({ label: 'Frame task', badge: 'ctl' });
+        await window.box.display.pauseAgent('embedder');
+      });
+      await untilHeard(pf, (o) => o.paused === true && o.pausedBy === 'embedder', 'frame pauseAgent');
+      const frameOps = await pf.evaluate(() => window.ops);
+      assert.ok(frameOps.some((o) => o.activity?.label === 'Frame task'), 'frame onOperator heard activity');
+      assert.ok(frameOps.some((o) => o.paused === true && o.pausedBy === 'embedder'), 'frame onOperator heard paused');
+      await pf.evaluate(() => window.box.display.resumeAgent());
+      await untilHeard(pf, (o) => o.paused !== true, 'frame resumeAgent');
+
+      if (browserName !== 'firefox') {
+        const runF = await tool(pf, 'desktop_manage', { action: 'run', command: 'wl-client fpause org.example.fpause 200 120 0000ff' });
+        const jobF = Number(/job (\d+)/.exec(runF.content)[1]);
+        await until(pf, jobF, /^mapped$/m);
+        const wf = (await pf.evaluate(() => window.box.display.windows()))[0];
+        await pf.evaluate(([x, y]) => window.box.display.input([{ type: 'pointer', x, y }], { source: 'agent' }), [wf.x + 50, wf.y + 50]);
+        await pf.mouse.click(wf.x + 20, wf.y + 20);
+        await untilHeard(pf, (o) => o.paused === true && o.pausedBy === 'user', 'frame real mouse triggers sticky pause');
+        await pf.waitForTimeout(2500);
+        const fCode = await pf.evaluate(() => window.box.display.input([{ type: 'key', key: 'KeyA', pressed: true }], { source: 'agent' }).then(() => 'ok', (e) => e.code));
+        assert.equal(fCode, 'ECANCELED');
+        await pf.evaluate(async ([x, y]) => {
+          await window.box.display.resumeAgent();
+          await window.box.display.input([{ type: 'pointer', x, y }], { source: 'agent' });
+        }, [wf.x + 60, wf.y + 60]);
+      }
+      await pf.evaluate(() => window.box.shutdown());
     });
   } finally {
     for (const c of opened) await c.close();
