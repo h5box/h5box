@@ -1,7 +1,7 @@
 # h5box
 
 **给 WebAssembly 程序的 Linux 兼容内核，跑在浏览器标签页里。**
-不模拟 CPU，启动约 1 MB，不要服务器，为 AI agent 做的沙箱。
+WebAssembly 程序直接跑、不模拟 CPU，另可选地跑 AArch64 Linux 程序（默认关）；启动约 1 MB，不要服务器，为 AI agent 做的沙箱。
 
 [English](README.md)
 

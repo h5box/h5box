@@ -1,8 +1,8 @@
 # AGENTS.md
 
 ## 项目导航
-- 简介：h5box 是跑在浏览器标签页里、给 WebAssembly 程序的 Linux 兼容内核（不模拟 CPU、不要服务器）；也给外部 AI agent
-  当执行沙箱：模型循环在 box 外，box 只执行命令、改文件（`docs/agent.md`）。仓库 `h5box/h5box`，默认分支 `main`。
+- 简介：h5box 是跑在浏览器标签页里的 Linux 兼容内核，WebAssembly 程序直接跑、不模拟 CPU，另可选地跑 AArch64 Linux 程序（默认关），不要服务器；
+  也给外部 AI agent 当执行沙箱：模型循环在 box 外，box 只执行命令、改文件（`docs/agent.md`）。仓库 `h5box/h5box`，默认分支 `main`。
 - 技术栈：TypeScript（Node ≥ 22.18 直接运行 .ts）、esbuild、Binaryen；程序用 C/C++、Rust 编（clang + wasm-ld）。
 - ABI：WALI，每个 Linux 系统调用是 Wasm import `wali.SYS_*`，布局同 x86-64；WASI preview1 程序也直接跑（`docs/wasi.md`）。
 - 入口：浏览器 `src/index.ts` 的 `boot()` → `src/api/h5box.ts` 的 `H5Box`；Node `src/node/index.ts`

@@ -1,7 +1,7 @@
 # h5box
 
 **A Linux-compatible kernel for WebAssembly programs, running in a browser tab.**
-No CPU emulation, about 1 MB to boot, no server, built as a sandbox for AI agents.
+WebAssembly programs run directly with no CPU emulation, and AArch64 Linux programs also run optionally (off by default); about 1 MB to boot, no server, built as a sandbox for AI agents.
 
 [中文说明](README.zh.md)
 
