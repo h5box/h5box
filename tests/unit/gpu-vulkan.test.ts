@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { createArm64Syscalls, SCRATCH_BYTES, type Arm64SyscallHost } from '../../src/arm64/syscalls.ts';
 import type { ProcessMemory } from '../../src/gpu/gles.ts';
 import { GPU_IOC_RING } from '../../src/gpu/protocol.ts';
-import { HEADER_BYTES, RESULT, RingReader, RingWriter, STATE, STATE_LOST, STATE_OK } from '../../src/gpu/ring.ts';
+import { HEADER_BYTES, loseRing, RESULT, RingReader, RingWriter, STATE, STATE_LOST, STATE_OK } from '../../src/gpu/ring.ts';
 import { GpuSession } from '../../src/gpu/session.ts';
 import { NagaTranslator, VulkanSession } from '../../src/gpu/vulkan.ts';
 import {
@@ -58,7 +58,7 @@ function packSpec(entries: [number, number, number, number?][]): Uint8Array {
 }
 
 /** Minimal mock WebGPU implementation backed by real JS Uint8Array buffers for Node unit testing. */
-function makeMockGpu() {
+function makeMockGpu(opts?: { onCreateCommandEncoder?: () => void; onRequestAdapter?: () => Promise<void> }) {
   const createdBuffers: { data: Uint8Array; destroyed: boolean; size: number; usage: number }[] = [];
   const createdDevices: { destroyed: boolean }[] = [];
   const dispatches: { gx: number; gy: number; gz: number; indirect?: boolean; bgCount: number }[] = [];
@@ -120,6 +120,7 @@ function makeMockGpu() {
         createComputePipeline: (d: unknown) => ({ d }),
         createComputePipelineAsync: async (d: unknown) => ({ d }),
         createCommandEncoder: () => {
+          opts?.onCreateCommandEncoder?.();
           const ops: (() => void)[] = [];
           return {
             copyBufferToBuffer: (src: ReturnType<typeof makeBuffer>, so: number, dst: ReturnType<typeof makeBuffer>, doff: number, sz: number) => {
@@ -166,7 +167,10 @@ function makeMockGpu() {
   };
 
   const gpu = {
-    requestAdapter: async () => adapter,
+    requestAdapter: async () => {
+      if (opts?.onRequestAdapter) await opts.onRequestAdapter();
+      return adapter;
+    },
     wgslLanguageFeatures: new Set(['uniform_buffer_standard_layout']),
   } as unknown as GPU;
 
@@ -174,7 +178,7 @@ function makeMockGpu() {
 }
 
 /** Harness that runs a real GpuSession + VulkanSession over a SharedArrayBuffer guest memory. */
-function makeHarness(gpu: GPU | undefined) {
+function makeHarness(gpu: GPU | undefined, opts?: { now?: () => number }) {
   const sab = new SharedArrayBuffer(512 << 10);
   const u8 = new Uint8Array(sab);
   const i32 = new Int32Array(sab);
@@ -195,7 +199,7 @@ function makeHarness(gpu: GPU | undefined) {
       captured: () => {},
       ringError: (base, msg) => ringErrors.push({ base, msg }),
       log: (m) => logs.push(m),
-      now: () => performance.now(),
+      now: opts?.now ?? (() => performance.now()),
       vulkan: () => {
         vk = new VulkanSession(
           {
@@ -204,7 +208,7 @@ function makeHarness(gpu: GPU | undefined) {
             resume: (base) => {
               resumed.push(base);
               const ring = session.rings.get(base);
-              if (ring) session.serve(ring);
+              if (ring && !ring.reader.lost) session.serve(ring);
             },
             log: (m) => logs.push(m),
           },
@@ -239,7 +243,7 @@ function makeHarness(gpu: GPU | undefined) {
     return out;
   };
 
-  return { sab, u8, i32, session, writer0, ring0, callOp, ringErrors, logs, getVk: () => vk };
+  return { sab, u8, i32, session, writer0, ring0, callOp, ringErrors, logs, resumed, getVk: () => vk };
 }
 
 describe('gpu-vulkan: NagaTranslator (src/gpu/naga.wasm)', () => {
@@ -456,6 +460,106 @@ describe('gpu-vulkan: VulkanSession protocol, bounds guards & resource cleanup',
     assert.equal((await h.callOp(writer1, ring1, VK_OP.GET_FENCE_STATUS, [1, 123]))[0], VK_RESULT.SUCCESS);
     assert.equal(Atomics.load(h.i32, (ringBase1 >>> 2) + STATE), STATE_OK);
     h.session.close();
+  });
+
+  it('snapshots QUEUE_SUBMIT stream against shared-memory TOCTOU and rejects malformed word counts without hanging', async () => {
+    let onEncoder = (): void => {};
+    const mock = makeMockGpu({ onCreateCommandEncoder: () => onEncoder() });
+    const h = makeHarness(mock.gpu);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.CREATE_DEVICE, [1, 0, 0x30000, VK_ADAPTER_INFO_BYTES]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 10, 256, 0, 1]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 11, 256, 0, 0]))[0], VK_RESULT.SUCCESS);
+
+    const streamAddr = 0x35000;
+    const validStream = new Uint32Array([VK_CMD.COPY_BUFFER, 10, 10, 11, 0, 0, 0, 0, 16, 0]);
+    const sabWords = new Uint32Array(h.sab, streamAddr, 16);
+
+    // Simulate a racing guest thread overwriting wc -> 0 between pass 1 (pre-scan) and pass 2 (encode).
+    h.u8.set(new Uint8Array(validStream.buffer), streamAddr);
+    let mutated = 0;
+    onEncoder = () => {
+      mutated++;
+      sabWords[1] = 0;
+    };
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 41, streamAddr, validStream.byteLength]))[0], VK_RESULT.SUCCESS);
+    assert.equal(mutated, 1);
+
+    // Same TOCTOU race overwriting wc -> huge out-of-bounds word count between passes.
+    h.u8.set(new Uint8Array(validStream.buffer), streamAddr);
+    onEncoder = () => {
+      mutated++;
+      sabWords[1] = 0x7fffffff;
+    };
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 42, streamAddr, validStream.byteLength]))[0], VK_RESULT.SUCCESS);
+    assert.equal(mutated, 2);
+    onEncoder = () => {};
+
+    // Malformed streams (wc = 0, wc = 1, wc OOB, truncated header, unaligned length) must return error without hang/throw.
+    const badStreams: Uint8Array[] = [
+      new Uint8Array(new Uint32Array([VK_CMD.PIPELINE_BARRIER, 0]).buffer),
+      new Uint8Array(new Uint32Array([VK_CMD.PIPELINE_BARRIER, 1]).buffer),
+      new Uint8Array(new Uint32Array([VK_CMD.COPY_BUFFER, 99, 10, 11]).buffer),
+      new Uint8Array(new Uint32Array([VK_CMD.PIPELINE_BARRIER]).buffer),
+      new Uint8Array([VK_CMD.PIPELINE_BARRIER, 0, 0, 0, 2, 0]),
+    ];
+    for (const bad of badStreams) {
+      h.u8.set(bad, streamAddr);
+      assert.equal(
+        (await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 0, streamAddr, bad.byteLength]))[0],
+        VK_RESULT.ERROR_INITIALIZATION_FAILED,
+      );
+      assert.equal(Atomics.load(h.i32, (h.writer0.base >>> 2) + STATE), STATE_OK);
+    }
+    h.session.close();
+  });
+
+  it('yields synchronous Vulkan commands at K18 deadline and skips reply/resume when a ring is marked lost', async () => {
+    let clock = 0;
+    const mock1 = makeMockGpu();
+    const h1 = makeHarness(mock1.gpu, { now: () => (clock += 5) });
+    assert.equal((await h1.callOp(h1.writer0, h1.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h1.callOp(h1.writer0, h1.ring0, VK_OP.CREATE_DEVICE, [1, 0, 0x30000, VK_ADAPTER_INFO_BYTES]))[0], VK_RESULT.SUCCESS);
+
+    // Queue 5 synchronous Vulkan commands and serve with a deadline that expires on the first command.
+    for (let i = 0; i < 5; i++) h1.writer0.put(VK_OP.GET_FENCE_STATUS, [1, 100 + i]);
+    h1.writer0.ring();
+    const yieldsBefore = h1.session.yields;
+    const served = h1.session.serve(h1.ring0, clock + 4);
+    assert.equal(served, true);
+    assert.equal(h1.session.yields, yieldsBefore + 1);
+    assert.ok(h1.ring0.reader.pending() > 0, 'synchronous Vulkan flood must yield at deadline instead of draining the ring');
+    h1.session.serve(h1.ring0, Infinity);
+    assert.equal(h1.ring0.reader.pending(), 0);
+    h1.session.close();
+
+    // Verify runAsync() checks r.lost before answering/resuming when kernel marks ring lost mid-flight.
+    let releaseAdapter!: () => void;
+    const adapterGate = new Promise<void>((resolve) => {
+      releaseAdapter = resolve;
+    });
+    const mock2 = makeMockGpu({ onRequestAdapter: () => adapterGate });
+    const h2 = makeHarness(mock2.gpu);
+    assert.equal((await h2.callOp(h2.writer0, h2.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
+
+    const hdr = h2.writer0.base >>> 2;
+    const resumedBefore = h2.resumed.length;
+    h2.writer0.put(VK_OP.ENUMERATE_ADAPTER, [0x30000, VK_ADAPTER_INFO_BYTES]);
+    h2.writer0.ring();
+    assert.equal(h2.session.serve(h2.ring0), false);
+    assert.equal(h2.getVk()!.stats().pendingRings, 1);
+
+    loseRing(h2.sab, h2.writer0.base);
+    const replyAfterLose = Atomics.load(h2.i32, hdr + 3);
+    h2.i32[hdr + RESULT] = 0x55aa1234;
+    releaseAdapter();
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(h2.getVk()!.stats().pendingRings, 0, 'pendingRings must be cleared even when ring is lost');
+    assert.equal(Atomics.load(h2.i32, hdr + 3), replyAfterLose, 'must not write REPLY to a lost ring');
+    assert.equal(h2.i32[hdr + RESULT], 0x55aa1234, 'must not overwrite RESULT on a lost ring');
+    assert.equal(h2.resumed.length, resumedBefore, 'must not schedule resume() for a lost ring');
+    h2.session.close();
   });
 });
 

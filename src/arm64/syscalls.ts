@@ -5,6 +5,7 @@
 // layouts and go straight through by name; the ones below differ and are converted here, the structures
 // through a scratch area in the process's memory. docs/arm64-jit.md has the table.
 
+import { GPU_IOC_RING } from '../gpu/protocol.ts';
 import * as A from '../shared/abi.ts';
 import type { KValue } from '../shared/codec.ts';
 import { E } from '../shared/errno.ts';
@@ -223,9 +224,6 @@ const SIZED: Record<string, [number, number][]> = {
   sendto: [[1, 2]], recvfrom: [[1, 2]], setsockopt: [[3, 4]], getrandom: [[0, 1]], mincore: [[2, 1]],
   sched_setaffinity: [[2, 1]], sched_getaffinity: [[2, 1]], epoll_pwait: [[1, 2]], epoll_pwait2: [[1, 2]],
 };
-
-/** /dev/gpu command-ring registration ioctl whose argument is a guest ring base address (src/gpu/protocol.ts). */
-const GPU_IOC_RING = 0x4802;
 
 /** The terminal, socket and device requests of ioctl that take an address, besides those whose number says so (_IOC_DIR). */
 const IOCTL_POINTERS = new Set([

@@ -425,6 +425,7 @@ export class VulkanSession {
       .then((reply) => {
         if (this.closed || this.droppedRings.has(base)) return;
         this.pendingRings.delete(base);
+        if (r.lost) return;
         r.answer(reply);
         this.host.resume(base);
       });
@@ -825,7 +826,10 @@ export class VulkanSession {
           r.answer([VK_RESULT.ERROR_OUT_OF_HOST_MEMORY]);
           return false;
         }
-        const rc = this.executeSubmit(dev, fenceId, streamView);
+        // Snapshot the command stream out of SharedArrayBuffer before two-pass parsing (prevents guest TOCTOU).
+        const streamCopy = new Uint8Array(streamBytes);
+        streamCopy.set(streamView);
+        const rc = this.executeSubmit(dev, fenceId, streamCopy);
         r.answer([rc]);
         return false;
       }
@@ -1438,10 +1442,22 @@ export class VulkanSession {
       };
 
       for (let pos = 0; pos < totalWords; ) {
+        if (pos + 2 > totalWords) {
+          this.releaseEphemeral(dev, tempBufs);
+          return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+        }
         const op = word(pos);
         const wc = word(pos + 1);
+        if (wc < 2 || pos + wc > totalWords) {
+          this.releaseEphemeral(dev, tempBufs);
+          return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+        }
         switch (op) {
           case VK_CMD.BIND_PIPELINE: {
+            if (wc < 3) {
+              this.releaseEphemeral(dev, tempBufs);
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
             const p = dev.pipelines.get(word(pos + 2));
             if (!p) {
               this.releaseEphemeral(dev, tempBufs);
@@ -1642,6 +1658,10 @@ export class VulkanSession {
             break;
           }
           case VK_CMD.UPDATE_BUFFER: {
+            if (wc < 6) {
+              this.releaseEphemeral(dev, tempBufs);
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
             const dstMem = dev.memories.get(word(pos + 2));
             const dstOff = u64(word(pos + 3), word(pos + 4));
             const info = updateOffsets.get(pos);
