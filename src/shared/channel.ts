@@ -55,9 +55,13 @@ export const ST_RELEASED = 5;
  */
 export class ThreadReleased {}
 
-export const DEFAULT_CHANNEL_BYTES = 1 << 20;
-/** Largest single read/write payload that is guaranteed to fit. */
-export const MAX_IO_BYTES = DEFAULT_CHANNEL_BYTES - CH_HEADER_BYTES - 4096;
+/**
+ * Default per-thread syscall channel size: 1 MiB payload plus 8 KiB for header,
+ * lease words, codec framing/alignment and socket metadata, so 1 MiB I/O never splits.
+ */
+export const DEFAULT_CHANNEL_BYTES = (1 << 20) + 8192;
+/** Largest single read/write payload that is guaranteed to fit (exact 1 MiB). */
+export const MAX_IO_BYTES = 1 << 20;
 
 /**
  * The lease words: the last LEASE_SLOTS Int32 of the channel, one for each file the thread reads without the

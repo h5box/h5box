@@ -882,7 +882,7 @@ describe('syscall behaviour', () => {
           (if (i64.eq (call $readv (i32.load (i32.const 512)) (i32.const 256) (i32.const 5)) (i64.const ${-E.AGAIN}))
             (then (local.set $status (i32.or (local.get $status) (i32.const 8)))))
           (drop (call $pipe2 (i32.const 520) (i32.const 0)))
-          (drop (call $fcntl (i32.load (i32.const 524)) (i32.const ${A.F_SETPIPE_SZ}) (i32.const ${1 << 20})))
+          (drop (call $fcntl (i32.load (i32.const 524)) (i32.const ${A.F_SETPIPE_SZ}) (i32.const ${2 << 20})))
           (drop (call $write (i32.load (i32.const 524)) (i32.const 4096) (i32.const ${MAX})))
           (if (i64.eq (call $readv (i32.load (i32.const 520)) (i32.const 256) (i32.const 5)) (i64.const ${MAX}))
             (then (local.set $status (i32.or (local.get $status) (i32.const 16)))))

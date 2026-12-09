@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { Channel, SyscallServer } from '../../src/shared/channel.ts';
+import { Channel, DEFAULT_CHANNEL_BYTES, MAX_IO_BYTES, SyscallServer } from '../../src/shared/channel.ts';
 import { CodecOverflow, Decoder, Encoder, decodeOsBytes, encodeOsBytes, osBytesLength, utf8Decode, type KValue } from '../../src/shared/codec.ts';
 import { packStat, unpackStat, type KStat } from '../../src/shared/kcalls.ts';
 import fs from 'node:fs';
@@ -152,6 +152,46 @@ describe('syscall message codec', () => {
     const reply = new Decoder(channel.data).value() as { ok: boolean; bytes: Uint8Array };
     assert.equal(reply.ok, true);
     assert.deepEqual([...reply.bytes], [5]);
+  });
+
+  it('fits a full 1 MiB (MAX_IO_BYTES) request and reply with 8-byte alignment in a default Channel', () => {
+    assert.equal(MAX_IO_BYTES, 1 << 20);
+    assert.equal(DEFAULT_CHANNEL_BYTES, (1 << 20) + 8192);
+    const channel = new Channel();
+    const payload = new Uint8Array(MAX_IO_BYTES);
+    payload[0] = 0x5a;
+    payload[MAX_IO_BYTES - 1] = 0xa5;
+
+    // K.write-shaped request [fd, 1 MiB].
+    new Encoder(channel.data).value([3, payload]);
+    const req = new Decoder(channel.data).value() as [number, Uint8Array];
+    assert.equal(req[0], 3);
+    assert.equal(req[1].byteOffset & 7, 0);
+    assert.equal(req[1].byteLength, MAX_IO_BYTES);
+    assert.equal(req[1][0], 0x5a);
+    assert.equal(req[1][MAX_IO_BYTES - 1], 0xa5);
+
+    // K.recvfrom-shaped reply with 1 MiB data + addr + rights + cred metadata.
+    const server = new SyscallServer(channel);
+    server.respond({
+      data: payload,
+      addr: { family: 2, addr: '127.0.0.1', port: 8080 },
+      rights: Array.from({ length: 64 }, (_, i) => i + 10),
+      cred: { pid: 1, uid: 0, gid: 0 },
+    });
+    const recv = new Decoder(channel.data).value() as { data: Uint8Array; rights: number[] };
+    assert.equal(recv.data.byteOffset & 7, 0);
+    assert.equal(recv.data.byteLength, MAX_IO_BYTES);
+    assert.equal(recv.rights.length, 64);
+
+    // Direct prepareBytesReply for 1 MiB K.read.
+    const off = server.prepareBytesReply(MAX_IO_BYTES);
+    assert.equal((channel.data.byteOffset + off) & 7, 0);
+    channel.data.set(payload, off);
+    assert.equal(server.encodedBytesLen(), MAX_IO_BYTES);
+    const readRep = new Decoder(channel.data).value() as Uint8Array;
+    assert.equal(readRep.byteOffset & 7, 0);
+    assert.equal(readRep.byteLength, MAX_IO_BYTES);
   });
 });
 

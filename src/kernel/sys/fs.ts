@@ -14,7 +14,7 @@ import type { Vfs } from '../fs/vfs.ts';
 import type { Kernel } from '../kernel.ts';
 import { breakLeases, grantLease } from '../lease.ts';
 import { Socket } from '../net/socket.ts';
-import { PIPE_BUF, PIPE_MAX_SIZE, PipeEnd } from '../pipe.ts';
+import { PIPE_BUF, PIPE_MAX_SIZE, PIPE_USER_SOFT, PipeEnd } from '../pipe.ts';
 import { userSigInfo } from '../siginfo.ts';
 import type { Task } from '../task.ts';
 import { sleepOn, type WaitQueue } from '../wait.ts';
@@ -510,7 +510,7 @@ export function installFsSyscalls(k: Kernel): void {
           if (arg < 0) throw new KError(E.INVAL);
           if (arg > PIPE_MAX_SIZE && task.proc.cred.euid !== 0) throw new KError(E.PERM);
           let size = PIPE_BUF;
-          const want = Math.min(arg, PIPE_MAX_SIZE);
+          const want = Math.min(arg, task.proc.cred.euid === 0 ? PIPE_USER_SOFT : PIPE_MAX_SIZE);
           while (size < want) size <<= 1;
           file.pipe.setCapacity(size);
           return size;
