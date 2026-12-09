@@ -1182,4 +1182,78 @@ describe('parallel unpack, streaming Range, and deferred cache writes', () => {
     assert.equal(cancelled, true, 'corrupt chunk cancelled remaining stream');
     assert.ok(pulls < 10, `expected early abort before streaming all chunks, got ${pulls} pulls`);
   });
+
+  it('caches large files as compressed stripes verified per chunk and refetches tampered or truncated stripes', async () => {
+    // 1.5 MiB with 128 KiB chunks -> 12 chunks (>= STRIPE_MIN_CHUNKS and >= STRIPE_MIN_BYTES) -> 1 stripe.
+    const bigChunk = 128 * 1024;
+    const payload = new Uint8Array(bigChunk * 12);
+    payload.set(bytesOf(prose(7, bigChunk * 6)), 0);
+    payload.set(noise(17, bigChunk * 6), bigChunk * 6);
+    const built = buildImage({ entries: [{ path: '/app.wasm', data: payload }], chunkSize: bigChunk, mtime: 1_000_000 });
+    const entry = flatten(indexOf(built.image).root).get('/app.wasm')!;
+
+    const cache = memoryCache();
+    let matches = 0;
+    const origMatch = cache.match;
+    cache.match = async (req) => {
+      matches++;
+      return origMatch(req);
+    };
+    const base = 'https://example.test/desktop.h5img';
+    const cold = await openImage(new BytesSource(built.image), { cache, cacheBase: base, unpack: unpackChunkInline });
+    assert.deepEqual(await cold.reader.read(entry.o!, entry.s!), payload);
+    await settled();
+    const stripeKeys = [...cache.entries.keys()].filter((k) => k.includes(`/${built.id}/s/`));
+    assert.equal(stripeKeys.length, 1, `expected 1 stripe entry, got ${JSON.stringify([...cache.entries.keys()])}`);
+    assert.equal(cache.entries.size, 1, 'no per-chunk duplicates written for full stripe');
+
+    // Warm read hits the single stripe in 1 cache.match with zero data source requests.
+    matches = 0;
+    const warmSource = new BytesSource(built.image);
+    const warm = await openImage(warmSource, { cache, cacheBase: base, unpack: unpackChunkInline });
+    assert.deepEqual(await warm.reader.read(entry.o!, entry.s!), payload);
+    assert.equal(matches, 1, 'single Cache API lookup for the entire stripe');
+    assert.equal(warmSource.requests, 1, 'header/index only');
+    assert.equal(warm.reader.stats.cached, 12);
+    assert.equal(warm.reader.stats.fetched, 0);
+
+    // Tamper 1 byte inside chunk 7 (an incompressible chunk inside the stripe): per-chunk SHA-256 must catch it.
+    const stripeKey = stripeKeys[0];
+    const saved = cache.entries.get(stripeKey)!.slice();
+    const tampered = saved.slice();
+    let chunk7Off = 0;
+    for (let i = 0; i < 7; i++) chunk7Off += indexOf(built.image).chunks[i][0];
+    tampered[chunk7Off + 32] ^= 0xff;
+    cache.entries.set(stripeKey, tampered);
+
+    const warnings: string[] = [];
+    const refetchSource = new BytesSource(built.image);
+    const afterTamper = await openImage(refetchSource, {
+      cache,
+      cacheBase: base,
+      unpack: unpackChunkInline,
+      warn: (m) => warnings.push(m),
+    });
+    assert.deepEqual(await afterTamper.reader.read(entry.o!, entry.s!), payload);
+    assert.equal(afterTamper.reader.stats.discarded, 1);
+    assert.equal(afterTamper.reader.stats.cached, 11);
+    assert.equal(afterTamper.reader.stats.fetched, 1, 'only the tampered chunk was refetched');
+    assert.match(warnings.join('\n'), /chunk 7 in the cache does not match/);
+    await settled();
+    assert.deepEqual(cache.entries.get(stripeKey), saved, 'clean stripe restored after refetch');
+
+    // Truncated stripe in Cache API -> discarded, warned, and refetched in full.
+    cache.entries.set(stripeKey, saved.subarray(0, 100));
+    warnings.length = 0;
+    const afterTrunc = await openImage(new BytesSource(built.image), {
+      cache,
+      cacheBase: base,
+      unpack: unpackChunkInline,
+      warn: (m) => warnings.push(m),
+    });
+    assert.deepEqual(await afterTrunc.reader.read(entry.o!, entry.s!), payload);
+    assert.equal(afterTrunc.reader.stats.discarded, 1);
+    assert.equal(afterTrunc.reader.stats.fetched, 12);
+    assert.match(warnings.join('\n'), /chunk 0 in the cache does not match/);
+  });
 });

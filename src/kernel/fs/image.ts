@@ -750,6 +750,32 @@ class ChunkCache {
     }
   }
 
+  private stripeKey(first: number, last: number): string {
+    return `${this.prefix}s/${first}-${last}`;
+  }
+
+  /** Reads a cached compressed stripe for [first, last]: null on miss, 'bad' on length mismatch. */
+  async getStripe(first: number, last: number, expectedBytes: number): Promise<Uint8Array | 'bad' | null> {
+    try {
+      const res = await this.cache.match(this.stripeKey(first, last));
+      if (!res) return null;
+      const len = res.headers.get('Content-Length');
+      if (len !== null && Number(len) !== expectedBytes) return 'bad';
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      return bytes.byteLength === expectedBytes ? bytes : 'bad';
+    } catch {
+      return null;
+    }
+  }
+
+  putStripe(first: number, last: number, parts: Uint8Array[], bytes: number): void {
+    this.enqueue(this.stripeKey(first, last), parts, bytes);
+  }
+
+  dropStripe(first: number, last: number): void {
+    this.dropKey(this.stripeKey(first, last));
+  }
+
   put(chunk: number, stored: Uint8Array): void {
     const copy = stored.byteOffset === 0 && stored.byteLength === stored.buffer.byteLength ? stored : stored.slice();
     this.enqueue(this.prefix + chunk, copy, copy.byteLength);
@@ -787,6 +813,7 @@ class ChunkCache {
     if (this.flushing) return;
     this.flushing = true;
     try {
+      let sliceStart = performance.now();
       while (this.pending.size > 0 && !this.isBusy()) {
         const batch: [string, PendingPut][] = [];
         for (const entry of this.pending) {
@@ -805,11 +832,12 @@ class ChunkCache {
             return this.cache.put(key, new Response(payload)).catch(() => {});
           }),
         );
-        if (this.pending.size > 0 && !this.isBusy()) {
+        if (this.pending.size > 0 && !this.isBusy() && performance.now() - sliceStart >= DECODE_SLICE_MS) {
           await new Promise<void>((resolve) => {
             const t = setTimeout(resolve, 0);
             (t as { unref?(): void }).unref?.();
           });
+          sliceStart = performance.now();
         }
       }
     } finally {
@@ -877,8 +905,27 @@ const DECODE_BATCH = 2;
 const UNPACK_INFLIGHT = 16;
 /** Chunks asked of the persistent Cache API together before checking and decoding them. */
 const CACHE_BATCH = 32;
+/** Minimum chunk count and raw byte span for coalesced compressed-stripe caching (keeps small reads per-chunk). */
+const STRIPE_MIN_CHUNKS = 6;
+const STRIPE_MIN_BYTES = 1 << 20;
+/** Maximum chunks packed into a single Cache API stripe entry (~25 MiB compressed for 256 KiB chunks). */
+const MAX_STRIPE_CHUNKS = 256;
 /** Target work slice on the reader's thread (ms) before yielding a macrotask. */
 const DECODE_SLICE_MS = 6;
+
+/** Tight owned copy of `bytes` so cached entries never pin a multi-MiB response buffer. */
+function tightCopy(bytes: Uint8Array): Uint8Array {
+  return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer
+    ? bytes
+    : bytes.slice();
+}
+
+/** Tracks verified stored chunks collected for a compressed stripe pending a single deferred Cache API write. */
+interface StripeCollector {
+  first: number;
+  last: number;
+  stored: Map<number, Uint8Array>;
+}
 
 /**
  * Reads file contents out of an image. Chunks are fetched only when needed;
@@ -983,7 +1030,7 @@ export class ImageReader {
         missing.set(i, waiter);
         parts.push(waiter.promise);
       }
-      if (missing.size > 0) void this.load([...missing.keys()], missing);
+      if (missing.size > 0) void this.load([...missing.keys()], missing, first, last);
       const chunks = await Promise.all(parts);
       let sliceStart = performance.now();
       for (let k = 0; k < chunks.length; k++) {
@@ -1003,8 +1050,27 @@ export class ImageReader {
     }
   }
 
-  /** Loads chunks from the persistent cache or the source, settling one waiter per chunk. */
-  private async load(chunks: number[], waiters: Map<number, PromiseWithResolvers<Uint8Array>>): Promise<void> {
+  /** Splits [first, last] into stripe ranges eligible for single-entry compressed-stripe caching. */
+  private stripeRanges(first: number, last: number): [number, number][] {
+    const count = last - first + 1;
+    if (!this.persistent || count < STRIPE_MIN_CHUNKS || typeof this.sums[first] !== 'string') return [];
+    const rawSpan = Math.min((last + 1) * this.chunkSize, this.size) - first * this.chunkSize;
+    if (rawSpan < STRIPE_MIN_BYTES) return [];
+    const ranges: [number, number][] = [];
+    for (let a = first; a <= last; a += MAX_STRIPE_CHUNKS) {
+      const b = Math.min(a + MAX_STRIPE_CHUNKS - 1, last);
+      if (b - a + 1 >= STRIPE_MIN_CHUNKS) ranges.push([a, b]);
+    }
+    return ranges;
+  }
+
+  /** Loads chunks from the persistent cache (compressed stripes, then per-chunk) or the source, settling one waiter per chunk. */
+  private async load(
+    chunks: number[],
+    waiters: Map<number, PromiseWithResolvers<Uint8Array>>,
+    spanFirst = chunks[0],
+    spanLast = chunks[chunks.length - 1],
+  ): Promise<void> {
     const settle = (i: number, data: Uint8Array): void => {
       this.remember(i, data);
       this.pending.delete(i);
@@ -1016,11 +1082,116 @@ export class ImageReader {
     };
     try {
       let remote = chunks;
+      const chunkCollector = new Map<number, StripeCollector>();
+      const collectors: StripeCollector[] = [];
+      const attachCollector = (a: number, b: number): StripeCollector | null => {
+        // Only write a stripe when this load covers every chunk of [a, b].
+        for (let i = a; i <= b; i++) if (!waiters.has(i)) return null;
+        const c: StripeCollector = { first: a, last: b, stored: new Map() };
+        collectors.push(c);
+        for (let i = a; i <= b; i++) chunkCollector.set(i, c);
+        return c;
+      };
+
       if (this.persistent) {
         const cache = this.persistent;
         remote = [];
-        for (let off = 0; off < chunks.length; off += CACHE_BATCH) {
-          const slice = chunks.slice(off, off + CACHE_BATCH);
+        const perChunk: number[] = [];
+        const resolved = new Set<number>();
+        const ranges = this.stripeRanges(spanFirst, spanLast);
+        if (ranges.length > 0) {
+          const stripeLookups = await Promise.all(
+            ranges.map(async ([a, b]) => {
+              const expected = this.starts[b + 1] - this.starts[a];
+              const got = await cache.getStripe(a, b, expected);
+              return { a, b, got };
+            }),
+          );
+          for (const { a, b, got } of stripeLookups) {
+            const needed: number[] = [];
+            for (let i = a; i <= b; i++) if (waiters.has(i)) needed.push(i);
+            if (needed.length === 0) continue;
+            if (got === null) {
+              attachCollector(a, b);
+              continue;
+            }
+            if (got === 'bad') {
+              cache.dropStripe(a, b);
+              discard(needed[0]);
+              attachCollector(a, b);
+              continue;
+            }
+            // Stripe hit: still verify every chunk's SHA-256 against index.chunks[i] before decoding.
+            const base = this.starts[a];
+            const hits = needed.map((i) => ({ i, stored: got.subarray(this.starts[i] - base, this.starts[i + 1] - base) }));
+            let damaged = false;
+            const validStored: [number, Uint8Array][] = [];
+            if (this.unpack) {
+              const results = await this.unpackMany(hits, false);
+              for (let k = 0; k < hits.length; k++) {
+                const { i, stored } = hits[k];
+                const res = results[k];
+                if (res.ok) {
+                  settle(i, res.data);
+                  this.stats.cached++;
+                  resolved.add(i);
+                  validStored.push([i, stored]);
+                } else if (res.reason === 'corrupt') {
+                  if (!damaged) {
+                    damaged = true;
+                    cache.dropStripe(a, b);
+                  }
+                  discard(i);
+                  remote.push(i);
+                  resolved.add(i);
+                } else {
+                  throw this.unpackError(i, res.reason);
+                }
+              }
+            } else {
+              const decoded = new Array<Uint8Array | null>(hits.length);
+              await this.forEachBatch(hits.length, (k) => {
+                const { i, stored } = hits[k];
+                return (async () => {
+                  if (await this.intact(i, stored)) {
+                    decoded[k] = await this.decode(i, stored);
+                  } else {
+                    decoded[k] = null;
+                  }
+                })();
+              });
+              for (let k = 0; k < hits.length; k++) {
+                const { i, stored } = hits[k];
+                const data = decoded[k];
+                if (data !== null) {
+                  settle(i, data);
+                  this.stats.cached++;
+                  resolved.add(i);
+                  validStored.push([i, stored]);
+                } else {
+                  if (!damaged) {
+                    damaged = true;
+                    cache.dropStripe(a, b);
+                  }
+                  discard(i);
+                  remote.push(i);
+                  resolved.add(i);
+                }
+              }
+            }
+            if (damaged && needed.length === b - a + 1) {
+              const c: StripeCollector = { first: a, last: b, stored: new Map() };
+              for (const [i, stored] of validStored) c.stored.set(i, tightCopy(stored));
+              collectors.push(c);
+              for (const i of needed) if (!c.stored.has(i)) chunkCollector.set(i, c);
+            }
+          }
+        }
+
+        for (const i of chunks) if (!resolved.has(i)) perChunk.push(i);
+
+        for (let off = 0; off < perChunk.length; off += CACHE_BATCH) {
+          const slice = perChunk.slice(off, off + CACHE_BATCH);
           const found = await Promise.all(slice.map((i) => cache.get(i)));
           if (this.unpack && slice.length > 0 && typeof this.sums[slice[0]] === 'string') {
             const hits: { i: number; stored: Uint8Array }[] = [];
@@ -1032,9 +1203,10 @@ export class ImageReader {
             if (hits.length > 0) {
               const results = await this.unpackMany(hits, hits.length === 1 && chunks.length === 1);
               for (let k = 0; k < hits.length; k++) {
-                const { i } = hits[k];
+                const { i, stored } = hits[k];
                 const res = results[k];
                 if (res.ok) {
+                  chunkCollector.get(i)?.stored.set(i, tightCopy(stored));
                   settle(i, res.data);
                   this.stats.cached++;
                 } else if (res.reason === 'corrupt') {
@@ -1056,6 +1228,7 @@ export class ImageReader {
               }
               return (async () => {
                 if (await this.intact(i, stored)) {
+                  chunkCollector.get(i)?.stored.set(i, tightCopy(stored));
                   settle(i, await this.decode(i, stored));
                   this.stats.cached++;
                   return;
@@ -1066,7 +1239,7 @@ export class ImageReader {
                 remote.push(i);
               })();
             });
-            if (off + CACHE_BATCH < chunks.length && this.yieldTurn && performance.now() - sliceStart >= DECODE_SLICE_MS) {
+            if (off + CACHE_BATCH < perChunk.length && this.yieldTurn && performance.now() - sliceStart >= DECODE_SLICE_MS) {
               await this.yieldTurn();
             }
           }
@@ -1080,7 +1253,21 @@ export class ImageReader {
         if (run && run[run.length - 1] === i - 1) run.push(i);
         else runs.push([i]);
       }
-      await Promise.all(runs.map((run) => this.fetchRun(run, settle)));
+      const cacheChunk = (i: number, stored: Uint8Array): void => {
+        const c = chunkCollector.get(i);
+        if (c) c.stored.set(i, tightCopy(stored));
+        else this.persistent?.put(i, stored);
+      };
+      await Promise.all(runs.map((run) => this.fetchRun(run, settle, cacheChunk)));
+      if (this.persistent && collectors.length > 0) {
+        for (const c of collectors) {
+          const need = c.last - c.first + 1;
+          if (c.stored.size !== need) continue;
+          const parts: Uint8Array[] = [];
+          for (let i = c.first; i <= c.last; i++) parts.push(c.stored.get(i)!);
+          this.persistent.putStripe(c.first, c.last, parts, this.starts[c.last + 1] - this.starts[c.first]);
+        }
+      }
     } catch (err) {
       const error = err instanceof KError ? err : new KError(E.IO, String((err as Error)?.message ?? err));
       for (const [i, waiter] of waiters) {
@@ -1126,14 +1313,18 @@ export class ImageReader {
     return sliceStart;
   }
 
-  private async fetchRun(run: number[], settle: (i: number, data: Uint8Array) => void): Promise<void> {
+  private async fetchRun(
+    run: number[],
+    settle: (i: number, data: Uint8Array) => void,
+    cacheChunk: (i: number, stored: Uint8Array) => void,
+  ): Promise<void> {
     const start = this.starts[run[0]];
     const end = this.starts[run[run.length - 1] + 1];
     const totalLen = end - start;
     // What the first read of the image brought beyond the index is not asked for again.
     const have = Math.min(Math.max(this.prefix.length - start, 0), totalLen);
     if (this.unpack && typeof this.sums[run[0]] === 'string') {
-      await this.fetchRunParallel(run, start, totalLen, have, settle);
+      await this.fetchRunParallel(run, start, totalLen, have, settle, cacheChunk);
       return;
     }
     let bytes = this.prefix.subarray(start, start + have);
@@ -1154,7 +1345,7 @@ export class ImageReader {
         const i = run[k];
         const stored = bytes.subarray(this.starts[i] - start, this.starts[i + 1] - start);
         if (!(await this.intact(i, stored))) throw new KError(E.IO, `image chunk ${i} is corrupt`);
-        this.persistent?.put(i, stored);
+        cacheChunk(i, stored);
         decoded[k] = await this.decode(i, stored);
       })(),
     );
@@ -1169,6 +1360,7 @@ export class ImageReader {
     totalLen: number,
     have: number,
     settle: (i: number, data: Uint8Array) => void,
+    cacheChunk: (i: number, stored: Uint8Array) => void,
   ): Promise<void> {
     let failed: unknown = null;
     let nextSettle = 0;
@@ -1199,7 +1391,7 @@ export class ImageReader {
               fail(this.unpackError(i, res.reason));
               return;
             }
-            this.persistent?.put(i, stored);
+            cacheChunk(i, stored);
             ready.set(k, res.data);
             while (ready.has(nextSettle)) {
               const d = ready.get(nextSettle)!;
