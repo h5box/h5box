@@ -381,6 +381,156 @@ describe('arm64 translator: regions', () => {
     assert.deepEqual([cpu.x[0], cpu.x[2]], [0xdeadbeefn, 0xcafebaben]);
   });
 
+  it('SHA-256 MOV+SHA256H+SHA256H2 peephole fusion fires only when safe (aliases, jump targets, region limits)', () => {
+    const movV = (d: number, n: number) => (0x4ea01c00 | (n << 16) | (n << 5) | d) >>> 0;
+    const sha256h = (d: number, n: number, m: number) => (0x5e004000 | (m << 16) | (n << 5) | d) >>> 0;
+    const sha256h2 = (d: number, n: number, m: number) => (0x5e005000 | (m << 16) | (n << 5) | d) >>> 0;
+    const NOP = 0xd503201f;
+    const SVC = 0xd4000001;
+    const seedV = (): void => {
+      for (let r = 0; r < 8; r++) {
+        cpu.vd.setBigUint64(r * 16, 0x0123456789abcdef0n ^ (BigInt(r + 1) * 0x1111222233334444n), true);
+        cpu.vd.setBigUint64(r * 16 + 8, 0xfedcba9876543210n ^ (BigInt(r + 1) * 0x5555666677778888n), true);
+      }
+    };
+    const translateLen = (words: number[]): number => {
+      start(words);
+      seedV();
+      const len = core.core_translate(STATE, PC, ARENA, ARENA_BYTES, 0, TRANSLATE_SINGLE);
+      assert.ok(len > 0);
+      return len;
+    };
+    const lockstep = (label: string, words: number[], x: Record<number, bigint> = {}, limit = 0): void => {
+      start(words, x);
+      seedV();
+      const c0 = cpu.count;
+      assert.equal(interpret(1000), EXIT_SVC, `${label}: interp`);
+      const want = [cpu.pc, cpu.count - c0, Buffer.from(cpu.vb.subarray(0, 8 * 16)).toString('hex')].join(' ');
+
+      start(words, x);
+      seedV();
+      engine = createEngine(cpu, { memory: machine.memory, state: STATE, core, jit: true, arena: () => ARENA, threshold: 1, limit });
+      const [why, ran, translated] = go(1000);
+      assert.equal(why, EXIT_SVC, `${label}: jit`);
+      assert.equal([cpu.pc, ran, Buffer.from(cpu.vb.subarray(0, 8 * 16)).toString('hex')].join(' '), want, `${label}: state`);
+      assert.equal(translated, ran - 1, `${label}: all non-svc translated`);
+    };
+
+    // 1. Positive fusion: contiguous MOV+SHA256H+SHA256H2 produces strictly smaller Wasm than with a NOP between H and H2.
+    const fusedCode = [movV(2, 0), sha256h(0, 1, 3), sha256h2(1, 2, 3), SVC];
+    const unfusedCode = [movV(2, 0), sha256h(0, 1, 3), NOP, sha256h2(1, 2, 3), SVC];
+    const fusedLen = translateLen(fusedCode);
+    const unfusedLen = translateLen(unfusedCode);
+    assert.ok(fusedLen + 100 < unfusedLen, `expected fusion to shrink Wasm: fused=${fusedLen}, unfused=${unfusedLen}`);
+    lockstep('fused distinct (t=2,a=0,b=1,w=3)', fusedCode);
+    // b == w is also safe to fuse.
+    const bwCode = [movV(2, 0), sha256h(0, 1, 1), sha256h2(1, 2, 1), SVC];
+    assert.ok(translateLen(bwCode) + 100 < translateLen([movV(2, 0), sha256h(0, 1, 1), NOP, sha256h2(1, 2, 1), SVC]));
+    lockstep('fused b==w', bwCode);
+
+    // 2. Aliasing guards: each forbidden alias must NOT fuse and must match the interpreter bit-for-bit.
+    const aliases: [string, number[]][] = [
+      ['t == a', [movV(0, 0), sha256h(0, 1, 3), sha256h2(1, 0, 3), SVC]],
+      ['t == b', [movV(1, 0), sha256h(0, 1, 3), sha256h2(1, 1, 3), SVC]],
+      ['t == w', [movV(3, 0), sha256h(0, 1, 3), sha256h2(1, 3, 3), SVC]],
+      ['a == b', [movV(2, 0), sha256h(0, 0, 3), sha256h2(0, 2, 3), SVC]],
+      ['a == w', [movV(2, 0), sha256h(0, 1, 0), sha256h2(1, 2, 0), SVC]],
+      ['wrong mov src', [movV(2, 4), sha256h(0, 1, 3), sha256h2(1, 2, 3), SVC]],
+      ['wrong sha256h2 rd', [movV(2, 0), sha256h(0, 1, 3), sha256h2(4, 2, 3), SVC]],
+      ['wrong sha256h2 rn', [movV(2, 0), sha256h(0, 1, 3), sha256h2(1, 4, 3), SVC]],
+      ['wrong sha256h2 rm', [movV(2, 0), sha256h(0, 1, 3), sha256h2(1, 2, 4), SVC]],
+    ];
+    for (const [label, code] of aliases) {
+      assert.ok(translateLen(code) > fusedLen + 100, `${label} must not fuse`);
+      lockstep(label, code);
+    }
+
+    // 3. Jump target landing on sha256h (index 2) or sha256h2 (index 3) splits the basic block -> must not fuse across it.
+    // cbz x0, +2 (to sha256h); mov v2, v0; sha256h v0, v1, v3; sha256h2 v1, v2, v3; svc
+    const jumpToH = [cbz(0, 0, 2), movV(2, 0), sha256h(0, 1, 3), sha256h2(1, 2, 3), SVC];
+    lockstep('jump to sha256h (taken)', jumpToH, { 0: 0n });
+    lockstep('jump to sha256h (fallthrough)', jumpToH, { 0: 1n });
+    const jumpToH2 = [cbz(0, 0, 3), movV(2, 0), sha256h(0, 1, 3), sha256h2(1, 2, 3), SVC];
+    lockstep('jump to sha256h2 (taken)', jumpToH2, { 0: 0n });
+    lockstep('jump to sha256h2 (fallthrough)', jumpToH2, { 0: 1n });
+
+    // 4. Region limit cutting inside the 3-instruction sequence.
+    lockstep('limit=1 split', fusedCode, {}, 1);
+    lockstep('limit=2 split', fusedCode, {}, 2);
+  });
+
+  it('SHA scalar lane cache and deferred V write-back stay exact across evictions, aliases, called(), NaN fallback, and side exits', () => {
+    const sha1h = (d: number, n: number) => (0x5e280800 | (n << 5) | d) >>> 0;
+    const sha1su1 = (d: number, n: number) => (0x5e281800 | (n << 5) | d) >>> 0;
+    const sha1c = (d: number, n: number, m: number) => (0x5e000000 | (m << 16) | (n << 5) | d) >>> 0;
+    const sha1p = (d: number, n: number, m: number) => (0x5e001000 | (m << 16) | (n << 5) | d) >>> 0;
+    const sha1m = (d: number, n: number, m: number) => (0x5e002000 | (m << 16) | (n << 5) | d) >>> 0;
+    const sha1su0 = (d: number, n: number, m: number) => (0x5e003000 | (m << 16) | (n << 5) | d) >>> 0;
+    const aese = (d: number, n: number) => (0x4e284800 | (n << 5) | d) >>> 0;
+    const faddS = (d: number, n: number, m: number) => (0x1e202800 | (m << 16) | (n << 5) | d) >>> 0;
+    const ldrX2FromX1 = 0xf9400022;
+    const SVC = 0xd4000001;
+    const seedV = (): void => {
+      for (let r = 0; r < 10; r++) {
+        for (let lane = 0; lane < 4; lane++) {
+          cpu.vd.setUint32(r * 16 + lane * 4, Math.imul(r + 1, 0x9e3779b1) ^ Math.imul(lane + 3, 0x85ebca6b), true);
+        }
+      }
+      // Put a signaling-like NaN payload in s9 for NaN cold-path check.
+      cpu.vd.setUint32(9 * 16, 0x7fc01234, true);
+    };
+    const lockstep = (label: string, words: number[], x: Record<number, bigint> = {}, expectExit = EXIT_SVC): void => {
+      start(words, x);
+      seedV();
+      const wantWhy = interpret(1000);
+      assert.equal(wantWhy, expectExit, `${label}: interp`);
+      const want = [cpu.pc, Buffer.from(cpu.vb.subarray(0, 10 * 16)).toString('hex')].join(' ');
+      start(words, x);
+      seedV();
+      engine = createEngine(cpu, { memory: machine.memory, state: STATE, core, jit: true, arena: () => ARENA, threshold: 1 });
+      const [why] = go(1000);
+      assert.equal(why, expectExit, `${label}: jit`);
+      assert.equal([cpu.pc, Buffer.from(cpu.vb.subarray(0, 10 * 16)).toString('hex')].join(' '), want, `${label}: state`);
+    };
+
+    // Chaining, >3 sv evictions (v0,v1,v2,v3), >2 se evictions (v4,v5,v6), self-aliases (d==n, d==m, d==n==m), and sha1su0/sha1su1.
+    lockstep('sha1 cache evictions + aliases', [
+      sha1h(4, 0),
+      sha1h(5, 1),
+      sha1h(6, 2),
+      sha1c(0, 4, 7),
+      sha1p(1, 5, 7),
+      sha1m(2, 6, 7),
+      sha1c(3, 4, 7),
+      sha1h(0, 0),
+      sha1c(1, 1, 7),
+      sha1p(2, 5, 2),
+      sha1m(3, 3, 3),
+      sha1su0(7, 8, 2),
+      sha1su1(7, 3),
+      SVC,
+    ]);
+    // Flush before called() (aese reading scalar-cached v0 & v4) and before NaN cold-path (fadd s8, s9, s1).
+    lockstep('flush before called() and NaN fallback', [
+      sha1h(4, 0),
+      sha1c(0, 4, 7),
+      aese(0, 4),
+      sha1h(5, 0),
+      sha1p(1, 5, 7),
+      faddS(8, 9, 1),
+      sha1m(0, 5, 8),
+      SVC,
+    ]);
+    // Flush before a faulting side_if load: Cpu.v[] must reflect all preceding SHA writes.
+    lockstep('flush before faulting side_if', [
+      sha1h(4, 0),
+      sha1c(0, 4, 7),
+      sha1su1(7, 8),
+      ldrX2FromX1,
+      SVC,
+    ], { 1: 0x8000n }, EXIT_FAULT);
+  });
+
   it('so does a load or store of structures, before it changes anything; the last 64 bytes it does itself', () => {
     // add x2, x2, #1; ld4 {v0.16b-v3.16b}, [x1], #64 (st4 the same); add x2, x2, #1; svc #0
     const top = BigInt(machine.memory.buffer.byteLength);

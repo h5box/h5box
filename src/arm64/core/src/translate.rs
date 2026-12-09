@@ -99,8 +99,14 @@ const L_SA: u32 = 17;
 const L_SB: u32 = 18;
 const FIXED: [u8; 16] = [I64, I32, I32, I32, I64, I64, I64, I64, I64, I64, I64, I32, F64, F64, F32, F32];
 const FIRST_X: u32 = 19;
-/// Locals beyond the fixed ones at most: the general registers' (i64), the V registers' and one all zero (v128).
-const MAX_LOCALS: usize = 32 + 33 + VTEMPS;
+/// Locals beyond the fixed ones at most: the general registers' (i64), the V registers' and one all zero (v128),
+/// lanes.rs temporaries (v128), and crypto scalar cache + scratch temporaries (i32).
+const SC_NONE: u8 = 0xff;
+const SV_SLOTS: usize = 3;
+const SE_SLOTS: usize = 2;
+const SC_SCRATCH: usize = SV_SLOTS * 4 + SE_SLOTS;
+const CTEMPS: usize = SC_SCRATCH + 9;
+const MAX_LOCALS: usize = 32 + 33 + VTEMPS + CTEMPS;
 /// The flags among the registers, where a set of them is a bit each.
 const FLAGS_BIT: u64 = 1 << 32;
 
@@ -302,6 +308,22 @@ struct Module {
     helper: bool,
 }
 
+/// Intra-block scalar i32 lane cache for SHA-1 / SHA-256 state registers: avoids packing/unpacking
+/// v128 locals between consecutive SHA rounds within the same basic block.
+#[derive(Clone, Copy)]
+struct Scache {
+    /// V-register cached as 4 i32 lanes in clocal(k*4 .. k*4+4), or SC_NONE.
+    sv: [u8; SV_SLOTS],
+    /// V-register cached as [lane0, 0, 0, 0] in clocal(SV_SLOTS*4 + k), or SC_NONE.
+    se: [u8; SE_SLOTS],
+    sv_next: u8,
+    se_next: u8,
+}
+
+impl Scache {
+    const EMPTY: Self = Self { sv: [SC_NONE; SV_SLOTS], se: [SC_NONE; SE_SLOTS], sv_next: 0, se_next: 0 };
+}
+
 struct Em<'a> {
     c: Buf,
     r: &'a mut Region,
@@ -359,6 +381,12 @@ struct Em<'a> {
     /// The constants lanes.rs splats (the size of their elements, the value).
     consts: [(u8, u64); VCONSTS],
     nconsts: usize,
+    /// Scalar i32 temporaries for inlined SHA-1 / SHA-256 rounds and scalar lane cache.
+    ctemp: [u8; CTEMPS],
+    /// V registers modified in the current basic block whose locals have not yet been written back to the block.
+    vdirty: u32,
+    /// Intra-block scalar i32 lane cache for SHA-1 / SHA-256 state registers.
+    sc: Scache,
 }
 
 /// Where V[r] is in the block.
@@ -573,6 +601,7 @@ impl<'a> Em<'a> {
     /// Out by the side, at the instruction at `pc` with `done` of the block completed, if the condition `cond`
     /// pushes holds: the way out's number under the condition, and one br_if.
     fn side_if(&mut self, pc: u32, done: u32, cond: impl FnOnce(&mut Self)) {
+        self.flush_v();
         if self.side_number(pc, done) {
             cond(self);
             self.op(BR_IF);
@@ -1753,6 +1782,8 @@ impl<'a> Em<'a> {
                 self.lanes_at(w);
                 return lanes::vector(self, w) == Some(true);
             }
+            OP_CRYPTO_SHA2 => return self.crypto_sha2(w),
+            OP_CRYPTO_SHA3 => return self.crypto_sha3(w),
             OP_LDST_SIMD_MULTI | OP_LDST_SIMD_MULTIP | OP_LDST_SIMD_SINGLE | OP_LDST_SIMD_SINGLEP => return self.structures(w),
             // MOVI, MVNI, ORR, BIC and FMOV (vector, immediate): fp.rs modimm() has the constant.
             OP_SIMD_MODIMM => {
@@ -1950,23 +1981,222 @@ impl<'a> Em<'a> {
     // --- the V registers, and scalar floating point -----------------------------------------------------------
     // fp.rs again, for the rows that run most.
 
-    /// The local V[r] is in, noting that the region has it in a local.
+    /// The local V[r] is in, noting that the region has it in a local, without touching the scalar cache.
     #[inline(never)]
-    fn vlocal(&mut self, r: usize) -> u32 {
+    fn vlocal_raw(&mut self, r: usize) -> u32 {
         self.vt |= 1 << r;
         if self.vl[r] == 0 {
             self.vl[r] = self.new_local(V128);
         }
         self.vl[r] as u32
     }
-    /// Pops a vector into V[r]: its local, and the block (as set_reg_sp() does).
+    /// The local V[r] is in, materialising any scalar-cached lanes first.
+    #[inline(never)]
+    fn vlocal(&mut self, r: usize) -> u32 {
+        self.scache_materialize(r);
+        self.vlocal_raw(r)
+    }
+    /// Pops a vector into V[r]: its local, deferring the write-back to the block until flush_v().
     #[inline(never)]
     fn vput(&mut self, r: usize) {
-        let l = self.vlocal(r);
+        self.scache_drop(r);
+        let l = self.vlocal_raw(r);
         self.set(l);
-        self.get(L_BLOCK);
-        self.get(l);
-        self.simd_access(V128_STORE, 4, vat(r));
+        self.vdirty |= 1 << r;
+    }
+    fn scache_find_sv(&self, r: usize) -> Option<usize> {
+        let mut k = 0;
+        while k < SV_SLOTS {
+            if self.sc.sv[k] == r as u8 {
+                return Some(k);
+            }
+            k += 1;
+        }
+        None
+    }
+    fn scache_find_se(&self, r: usize) -> Option<usize> {
+        let mut k = 0;
+        while k < SE_SLOTS {
+            if self.sc.se[k] == r as u8 {
+                return Some(k);
+            }
+            k += 1;
+        }
+        None
+    }
+    fn scache_drop(&mut self, r: usize) {
+        if let Some(k) = self.scache_find_sv(r) {
+            self.sc.sv[k] = SC_NONE;
+        }
+        if let Some(k) = self.scache_find_se(r) {
+            self.sc.se[k] = SC_NONE;
+        }
+    }
+    /// Packs a scalar-cached V[r] back into its v128 local (net stack 0) and marks it dirty.
+    #[inline(never)]
+    fn scache_materialize(&mut self, r: usize) {
+        if let Some(k) = self.scache_find_sv(r) {
+            self.sc.sv[k] = SC_NONE;
+            let l0 = self.clocal(k * 4);
+            self.get(l0);
+            self.simd(SPLAT[2]);
+            let mut j = 1;
+            while j < 4 {
+                let lj = self.clocal(k * 4 + j);
+                self.get(lj);
+                self.simd(REPLACE_LANE[2]);
+                self.c.byte(j as u8);
+                j += 1;
+            }
+            let l = self.vlocal_raw(r);
+            self.set(l);
+            self.vdirty |= 1 << r;
+        } else if let Some(k) = self.scache_find_se(r) {
+            self.sc.se[k] = SC_NONE;
+            self.vzero();
+            let l0 = self.clocal(SV_SLOTS * 4 + k);
+            self.get(l0);
+            self.simd(REPLACE_LANE[2]);
+            self.c.byte(0);
+            let l = self.vlocal_raw(r);
+            self.set(l);
+            self.vdirty |= 1 << r;
+        }
+    }
+    /// Flushes all scalar-cached and deferred dirty V registers to the thread's block.
+    #[inline(never)]
+    fn flush_v(&mut self) {
+        let mut k = 0;
+        while k < SV_SLOTS {
+            let r = self.sc.sv[k];
+            if r != SC_NONE {
+                self.scache_materialize(r as usize);
+            }
+            k += 1;
+        }
+        let mut k = 0;
+        while k < SE_SLOTS {
+            let r = self.sc.se[k];
+            if r != SC_NONE {
+                self.scache_materialize(r as usize);
+            }
+            k += 1;
+        }
+        let mut dirty = self.vdirty;
+        self.vdirty = 0;
+        while dirty != 0 {
+            let r = dirty.trailing_zeros() as usize;
+            dirty &= !(1 << r);
+            self.get(L_BLOCK);
+            self.get(self.vl[r] as u32);
+            self.simd_access(V128_STORE, 4, vat(r));
+        }
+    }
+    /// Allocates (or reuses) a 4-lane scalar cache slot for V[r], evicting an unpinned slot if full.
+    #[inline(never)]
+    fn scache_alloc_sv(&mut self, r: usize, pin0: usize, pin1: usize) -> usize {
+        if let Some(k) = self.scache_find_sv(r) {
+            return k;
+        }
+        if let Some(k) = self.scache_find_se(r) {
+            self.sc.se[k] = SC_NONE;
+        }
+        let mut k = 0;
+        while k < SV_SLOTS {
+            if self.sc.sv[k] == SC_NONE {
+                self.sc.sv[k] = r as u8;
+                return k;
+            }
+            k += 1;
+        }
+        let mut tries = 0;
+        let mut k = self.sc.sv_next as usize;
+        while tries < SV_SLOTS {
+            let cur = self.sc.sv[k] as usize;
+            if cur != pin0 && cur != pin1 {
+                self.sc.sv_next = ((k + 1) % SV_SLOTS) as u8;
+                self.scache_materialize(cur);
+                self.sc.sv[k] = r as u8;
+                return k;
+            }
+            k = (k + 1) % SV_SLOTS;
+            tries += 1;
+        }
+        self.scache_materialize(self.sc.sv[0] as usize);
+        self.sc.sv[0] = r as u8;
+        0
+    }
+    /// Allocates (or reuses) a 1-lane zero-extended scalar cache slot for V[r].
+    #[inline(never)]
+    fn scache_alloc_se(&mut self, r: usize) -> usize {
+        if let Some(k) = self.scache_find_se(r) {
+            return k;
+        }
+        if let Some(k) = self.scache_find_sv(r) {
+            self.sc.sv[k] = SC_NONE;
+        }
+        let mut k = 0;
+        while k < SE_SLOTS {
+            if self.sc.se[k] == SC_NONE {
+                self.sc.se[k] = r as u8;
+                return k;
+            }
+            k += 1;
+        }
+        let k = self.sc.se_next as usize;
+        self.sc.se_next = ((k + 1) % SE_SLOTS) as u8;
+        self.scache_materialize(self.sc.se[k] as usize);
+        self.sc.se[k] = r as u8;
+        k
+    }
+    /// Reads the four i32 lanes of V[r] into `dst[0..4]` without mutating cache ownership.
+    #[inline(never)]
+    fn scache_read4(&mut self, r: usize, dst: [u32; 4]) {
+        if let Some(k) = self.scache_find_sv(r) {
+            let mut j = 0;
+            while j < 4 {
+                let l = self.clocal(k * 4 + j);
+                self.get(l);
+                self.set(dst[j]);
+                j += 1;
+            }
+        } else if let Some(k) = self.scache_find_se(r) {
+            let l0 = self.clocal(SV_SLOTS * 4 + k);
+            self.get(l0);
+            self.set(dst[0]);
+            let mut j = 1;
+            while j < 4 {
+                self.i32c(0);
+                self.set(dst[j]);
+                j += 1;
+            }
+        } else {
+            let lv = self.vlocal_raw(r);
+            let mut j = 0;
+            while j < 4 {
+                self.get(lv);
+                self.simd(EXTRACT_LANE_U[2]);
+                self.c.byte(j as u8);
+                self.set(dst[j]);
+                j += 1;
+            }
+        }
+    }
+    /// Pushes lane 0 (u32) of V[r] onto the Wasm stack without mutating cache ownership.
+    #[inline(never)]
+    fn scache_read0(&mut self, r: usize) {
+        if let Some(k) = self.scache_find_sv(r) {
+            let l0 = self.clocal(k * 4);
+            self.get(l0);
+        } else if let Some(k) = self.scache_find_se(r) {
+            let l0 = self.clocal(SV_SLOTS * 4 + k);
+            self.get(l0);
+        } else {
+            let lv = self.vlocal_raw(r);
+            self.get(lv);
+            self.simd(EXTRACT_LANE_U[2]);
+            self.c.byte(0);
+        }
     }
     /// Pushes a vector that is all zero (a local never set), for what is to be put into a V register.
     #[inline(never)]
@@ -1986,6 +2216,424 @@ impl<'a> Em<'a> {
         self.simd(op);
         self.c.uleb(align);
         self.c.uleb(offset)
+    }
+    #[inline(never)]
+    fn simd_shuffle(&mut self, t: [u8; 16]) {
+        self.simd(I8X16_SHUFFLE);
+        let mut i = 0;
+        while i < 16 {
+            self.c.byte(t[i]);
+            i += 1;
+        }
+    }
+    #[inline(never)]
+    fn vtemp_local(&mut self, i: usize) -> u32 {
+        if self.vtemp[i] == 0 {
+            self.vtemp[i] = self.new_local(V128);
+        }
+        self.vtemp[i] as u32
+    }
+    #[inline(never)]
+    fn clocal(&mut self, i: usize) -> u32 {
+        if self.ctemp[i] == 0 {
+            self.ctemp[i] = self.new_local(I32);
+        }
+        self.ctemp[i] as u32
+    }
+    /// Pushes sigma1(v) = rotr(v,17) ^ rotr(v,19) ^ (v>>10) on each i32x4 lane of v128 local `vt`.
+    #[inline(never)]
+    fn emit_sha256_sigma1(&mut self, vt: u32) {
+        self.get(vt);
+        self.i32c(17);
+        self.simd(I32X4_SHR_U);
+        self.get(vt);
+        self.i32c(15);
+        self.simd(I32X4_SHL);
+        self.simd(V128_XOR);
+        self.get(vt);
+        self.i32c(19);
+        self.simd(I32X4_SHR_U);
+        self.simd(V128_XOR);
+        self.get(vt);
+        self.i32c(13);
+        self.simd(I32X4_SHL);
+        self.simd(V128_XOR);
+        self.get(vt);
+        self.i32c(10);
+        self.simd(I32X4_SHR_U);
+        self.simd(V128_XOR);
+    }
+    /// Emits four SHA-256 rounds reading X from V[x_reg], Y from V[y_reg], W from V[w_reg],
+    /// optionally saving old X to `save_x_to`, and writing updated X to `out_x` and/or updated Y to `out_y`.
+    fn emit_sha256_rounds(
+        &mut self,
+        x_reg: usize,
+        y_reg: usize,
+        w_reg: usize,
+        out_x: Option<usize>,
+        out_y: Option<usize>,
+        save_x_to: Option<usize>,
+    ) {
+        let lw = self.vlocal(w_reg);
+        let mut s = [0u32; 8];
+        let mut i = 0;
+        while i < 8 {
+            s[i] = self.clocal(SC_SCRATCH + i);
+            i += 1;
+        }
+        let lt1 = self.clocal(SC_SCRATCH + 8);
+        self.scache_read4(x_reg, [s[0], s[1], s[2], s[3]]);
+        self.scache_read4(y_reg, [s[4], s[5], s[6], s[7]]);
+        if let Some(t) = save_x_to {
+            let kt = self.scache_alloc_sv(t, x_reg, y_reg);
+            let mut j = 0;
+            while j < 4 {
+                let lj = self.clocal(kt * 4 + j);
+                self.get(s[j]);
+                self.set(lj);
+                j += 1;
+            }
+        }
+        let mut round = 0;
+        while round < 4 {
+            let [la, lb, lc, ld, le, lf, lg, lh] = s;
+            // t1 = h + (rotr(e,6)^rotr(e,11)^rotr(e,25)) + (((f^g)&e)^g) + W[round]
+            self.get(lh);
+            self.get(le);
+            self.i32c(6);
+            self.op(ROTR);
+            self.get(le);
+            self.i32c(11);
+            self.op(ROTR);
+            self.op(XOR);
+            self.get(le);
+            self.i32c(25);
+            self.op(ROTR);
+            self.op(XOR);
+            self.op(ADD);
+            self.get(lf);
+            self.get(lg);
+            self.op(XOR);
+            self.get(le);
+            self.op(AND);
+            self.get(lg);
+            self.op(XOR);
+            self.op(ADD);
+            self.get(lw);
+            self.simd(EXTRACT_LANE_U[2]);
+            self.c.byte(round as u8);
+            self.op(ADD);
+            self.set(lt1);
+            if round < 3 || out_y.is_some() {
+                // new_e = d + t1 (overwrites dead ld)
+                self.get(ld);
+                self.get(lt1);
+                self.op(ADD);
+                self.set(ld);
+            }
+            if round < 3 || out_x.is_some() {
+                // new_a = t1 + (rotr(a,2)^rotr(a,13)^rotr(a,22)) + ((a&b)|((a|b)&c)) (overwrites dead lh)
+                self.get(lt1);
+                self.get(la);
+                self.i32c(2);
+                self.op(ROTR);
+                self.get(la);
+                self.i32c(13);
+                self.op(ROTR);
+                self.op(XOR);
+                self.get(la);
+                self.i32c(22);
+                self.op(ROTR);
+                self.op(XOR);
+                self.op(ADD);
+                self.get(la);
+                self.get(lb);
+                self.op(AND);
+                self.get(la);
+                self.get(lb);
+                self.op(OR);
+                self.get(lc);
+                self.op(AND);
+                self.op(OR);
+                self.op(ADD);
+                self.set(lh);
+            }
+            s = [lh, la, lb, lc, ld, le, lf, lg];
+            round += 1;
+        }
+        if let Some(dx) = out_x {
+            let kx = self.scache_alloc_sv(dx, out_y.unwrap_or(usize::MAX), save_x_to.unwrap_or(usize::MAX));
+            let mut j = 0;
+            while j < 4 {
+                let lj = self.clocal(kx * 4 + j);
+                self.get(s[j]);
+                self.set(lj);
+                j += 1;
+            }
+        }
+        if let Some(dy) = out_y {
+            let ky = self.scache_alloc_sv(dy, out_x.unwrap_or(usize::MAX), save_x_to.unwrap_or(usize::MAX));
+            let mut j = 0;
+            while j < 4 {
+                let lj = self.clocal(ky * 4 + j);
+                self.get(s[4 + j]);
+                self.set(lj);
+                j += 1;
+            }
+        }
+    }
+    /// Peephole fusion for `mov Vt.16b, Va.16b; sha256h Qa, Qb, Vw; sha256h2 Qb, Qt, Vw` within one basic block:
+    /// runs the 4 SHA-256 rounds once instead of twice when registers do not alias in a way that alters sequential semantics.
+    fn sha256_fused(&mut self, w0: u32, w1: u32, w2: u32) -> bool {
+        // w0 must be `orr Vt.16b, Va.16b, Va.16b` (mov Vt.16b, Va.16b).
+        if w0 & 0xffe0_fc00 != 0x4ea0_1c00 {
+            return false;
+        }
+        let a0 = ((w0 >> 5) & 31) as usize;
+        if a0 != ((w0 >> 16) & 31) as usize {
+            return false;
+        }
+        if decode(w1) != OP_CRYPTO_SHA3 || ((w1 >> 12) & 7) != 4 {
+            return false;
+        }
+        if decode(w2) != OP_CRYPTO_SHA3 || ((w2 >> 12) & 7) != 5 {
+            return false;
+        }
+        let t = (w0 & 31) as usize;
+        let a = (w1 & 31) as usize;
+        let b = ((w1 >> 5) & 31) as usize;
+        let w = ((w1 >> 16) & 31) as usize;
+        let d2 = (w2 & 31) as usize;
+        let n2 = ((w2 >> 5) & 31) as usize;
+        let m2 = ((w2 >> 16) & 31) as usize;
+        if a0 != a || d2 != b || n2 != t || m2 != w {
+            return false;
+        }
+        if t == a || t == b || t == w || a == b || a == w {
+            return false;
+        }
+        self.emit_sha256_rounds(a, b, w, Some(a), Some(b), Some(t));
+        true
+    }
+    /// Inlined SHA1H, SHA1SU1 and SHA256SU0 (row crypto_sha2).
+    fn crypto_sha2(&mut self, w: u32) -> bool {
+        let op = (w >> 12) & 3;
+        let d = (w & 31) as usize;
+        let n = ((w >> 5) & 31) as usize;
+        match op {
+            0 => {
+                // SHA1H Sd, Sn: [rotr(Vn[0], 2), 0, 0, 0], kept in the 1-lane scalar cache.
+                let tmp = self.clocal(SC_SCRATCH);
+                self.scache_read0(n);
+                self.i32c(2);
+                self.op(ROTR);
+                self.set(tmp);
+                let k = self.scache_alloc_se(d);
+                let lk = self.clocal(SV_SLOTS * 4 + k);
+                self.get(tmp);
+                self.set(lk);
+            }
+            1 => {
+                // SHA1SU1 Vd.4S, Vn.4S
+                let ld = self.vlocal(d);
+                let ln = self.vlocal(n);
+                let vt0 = self.vtemp_local(0);
+                let vt1 = self.vtemp_local(1);
+                self.get(ld);
+                self.get(ln);
+                self.vzero();
+                self.simd_shuffle([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+                self.simd(V128_XOR);
+                self.tee(vt0);
+                self.i32c(1);
+                self.simd(I32X4_SHL);
+                self.get(vt0);
+                self.i32c(31);
+                self.simd(I32X4_SHR_U);
+                self.simd(V128_OR);
+                self.tee(vt0);
+                // Lane 3 ^= rotl32(lane 0, 1) without leaving SIMD registers.
+                self.vzero();
+                self.get(vt0);
+                self.simd_shuffle([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 18, 19]);
+                self.tee(vt1);
+                self.i32c(1);
+                self.simd(I32X4_SHL);
+                self.get(vt1);
+                self.i32c(31);
+                self.simd(I32X4_SHR_U);
+                self.simd(V128_OR);
+                self.simd(V128_XOR);
+                self.vput(d);
+            }
+            2 => {
+                // SHA256SU0 Vd.4S, Vn.4S
+                let ld = self.vlocal(d);
+                let ln = self.vlocal(n);
+                let vt0 = self.vtemp_local(0);
+                self.get(ld);
+                self.get(ld);
+                self.get(ln);
+                self.simd_shuffle([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+                self.tee(vt0);
+                self.i32c(7);
+                self.simd(I32X4_SHR_U);
+                self.get(vt0);
+                self.i32c(25);
+                self.simd(I32X4_SHL);
+                self.simd(V128_XOR);
+                self.get(vt0);
+                self.i32c(18);
+                self.simd(I32X4_SHR_U);
+                self.simd(V128_XOR);
+                self.get(vt0);
+                self.i32c(14);
+                self.simd(I32X4_SHL);
+                self.simd(V128_XOR);
+                self.get(vt0);
+                self.i32c(3);
+                self.simd(I32X4_SHR_U);
+                self.simd(V128_XOR);
+                self.simd(I32X4_ADD);
+                self.vput(d);
+            }
+            _ => return false,
+        }
+        true
+    }
+    /// Inlined SHA1C/P/M, SHA1SU0, SHA256H/H2 and SHA256SU1 (row crypto_sha3).
+    fn crypto_sha3(&mut self, w: u32) -> bool {
+        let op = (w >> 12) & 7;
+        let d = (w & 31) as usize;
+        let n = ((w >> 5) & 31) as usize;
+        let m = ((w >> 16) & 31) as usize;
+        match op {
+            0..=2 => {
+                // SHA1C, SHA1P, SHA1M: 4 rounds in i32 locals, keeping V[d] in the scalar lane cache.
+                let lm_v = self.vlocal(m);
+                let mut s = [0u32; 5];
+                let mut i = 0;
+                while i < 5 {
+                    s[i] = self.clocal(SC_SCRATCH + i);
+                    i += 1;
+                }
+                self.scache_read4(d, [s[0], s[1], s[2], s[3]]);
+                self.scache_read0(n);
+                self.set(s[4]);
+                let mut round = 0;
+                while round < 4 {
+                    let [la, lb, lc, ld, le] = s;
+                    self.get(la);
+                    self.i32c(5);
+                    self.op(ROTL);
+                    match op {
+                        0 => {
+                            // Choose: ((c ^ d) & b) ^ d
+                            self.get(lc);
+                            self.get(ld);
+                            self.op(XOR);
+                            self.get(lb);
+                            self.op(AND);
+                            self.get(ld);
+                            self.op(XOR);
+                        }
+                        1 => {
+                            // Parity: b ^ c ^ d
+                            self.get(lb);
+                            self.get(lc);
+                            self.op(XOR);
+                            self.get(ld);
+                            self.op(XOR);
+                        }
+                        _ => {
+                            // Majority: (b & c) | ((b | c) & d)
+                            self.get(lb);
+                            self.get(lc);
+                            self.op(AND);
+                            self.get(lb);
+                            self.get(lc);
+                            self.op(OR);
+                            self.get(ld);
+                            self.op(AND);
+                            self.op(OR);
+                        }
+                    }
+                    self.op(ADD);
+                    self.get(le);
+                    self.op(ADD);
+                    self.get(lm_v);
+                    self.simd(EXTRACT_LANE_U[2]);
+                    self.c.byte(round as u8);
+                    self.op(ADD);
+                    self.set(le);
+                    self.get(lb);
+                    self.i32c(2);
+                    self.op(ROTR);
+                    self.set(lb);
+                    s = [le, la, lb, lc, ld];
+                    round += 1;
+                }
+                let k = self.scache_alloc_sv(d, usize::MAX, usize::MAX);
+                let mut j = 0;
+                while j < 4 {
+                    let lj = self.clocal(k * 4 + j);
+                    self.get(s[j]);
+                    self.set(lj);
+                    j += 1;
+                }
+            }
+            3 => {
+                // SHA1SU0 Vd.4S, Vn.4S, Vm.4S
+                let ld = self.vlocal(d);
+                let ln = self.vlocal(n);
+                let lm = self.vlocal(m);
+                self.get(ld);
+                self.get(ln);
+                self.simd_shuffle([8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]);
+                self.get(ld);
+                self.simd(V128_XOR);
+                self.get(lm);
+                self.simd(V128_XOR);
+                self.vput(d);
+            }
+            4 => self.emit_sha256_rounds(d, n, m, Some(d), None, None),
+            5 => self.emit_sha256_rounds(n, d, m, None, Some(d), None),
+            6 => {
+                // SHA256SU1 Vd.4S, Vn.4S, Vm.4S
+                let ld = self.vlocal(d);
+                let ln = self.vlocal(n);
+                let lm = self.vlocal(m);
+                let vt0 = self.vtemp_local(0);
+                let vt1 = self.vtemp_local(1);
+                // base = Vd + [Vn[1], Vn[2], Vn[3], Vm[0]]
+                self.get(ld);
+                self.get(ln);
+                self.get(lm);
+                self.simd_shuffle([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+                self.simd(I32X4_ADD);
+                self.set(vt0);
+                // vt1 = [Vm[2], Vm[3], 0, 0] -> sigma1(vt1) = [s1(Vm[2]), s1(Vm[3]), 0, 0]
+                self.get(lm);
+                self.vzero();
+                self.simd_shuffle([8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]);
+                self.set(vt1);
+                // vt0 = [r0, r1, base[2], base[3]]
+                self.get(vt0);
+                self.emit_sha256_sigma1(vt1);
+                self.simd(I32X4_ADD);
+                self.tee(vt0);
+                // vt1 = [0, 0, r0, r1] -> sigma1(vt1) = [0, 0, s1(r0), s1(r1)]
+                self.vzero();
+                self.get(vt0);
+                self.simd_shuffle([0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23]);
+                self.set(vt1);
+                self.emit_sha256_sigma1(vt1);
+                self.simd(I32X4_ADD);
+                self.vput(d);
+            }
+            _ => return false,
+        }
+        true
     }
     /// Pushes the scalar in V[r]: a double, or a single.
     #[inline(never)]
@@ -2284,6 +2932,7 @@ impl<'a> Em<'a> {
         let t = if double { L_DA } else { L_SA };
         self.set(t);
         self.op(DROP);
+        self.flush_v();
         self.get(t);
         self.get(t);
         self.op(fl(F_NE, double));
@@ -2587,6 +3236,7 @@ impl<'a> Em<'a> {
         if slot == 0 {
             return false;
         }
+        self.flush_v();
         if flags & FLAGS_READ != 0 {
             self.materialise();
             self.get(L_BLOCK);
@@ -2909,18 +3559,27 @@ impl<'a> Em<'a> {
         while i < plain {
             self.pc = b.start + 4 * i;
             self.index = i;
-            let at = (self.c.len, self.kind, self.buse[x], self.bdef[x], self.vt);
+            let at = (self.c.len, self.kind, self.buse[x], self.bdef[x], self.vt, self.vdirty, self.sc);
             // From the copy the region was found in (region.rs), not from the memory again.
             let w = unsafe { *((b.words + 4 * i) as usize as *const u32) };
+            if i + 2 < plain {
+                let w1 = unsafe { *((b.words + 4 * (i + 1)) as usize as *const u32) };
+                let w2 = unsafe { *((b.words + 4 * (i + 2)) as usize as *const u32) };
+                if self.sha256_fused(w, w1, w2) {
+                    i += 3;
+                    continue;
+                }
+            }
             let done = self.insn(w) || {
                 // No code of its own for this encoding: the interpreter's handler, if it is one that is called.
                 // With nothing left of the attempt: not what it emitted, nor what it noted of the block.
-                (self.c.len, self.kind, self.buse[x], self.bdef[x], self.vt) = at;
+                (self.c.len, self.kind, self.buse[x], self.bdef[x], self.vt, self.vdirty, self.sc) = at;
                 self.call(w)
             };
             if !done {
                 // Neither: the block ends here, and nothing leaves it but this.
-                (self.c.len, self.kind, self.buse[x], self.bdef[x], self.vt) = at;
+                (self.c.len, self.kind, self.buse[x], self.bdef[x], self.vt, self.vdirty, self.sc) = at;
+                self.flush_v();
                 if x == 0 && i == 0 {
                     self.empty = true;
                 }
@@ -2928,6 +3587,7 @@ impl<'a> Em<'a> {
             }
             i += 1;
         }
+        self.flush_v();
         self.pc = b.start + 4 * plain;
         self.index = plain;
         // How the flags are kept where the block's edges leave it (kind_into() of its successors reads this). A
@@ -3350,6 +4010,9 @@ unsafe fn function(m: &mut Module, cpu: &mut Cpu, r: &mut Region, k: usize, at: 
         vtop: 0,
         consts: [(0, 0); VCONSTS],
         nconsts: 0,
+        ctemp: [0; CTEMPS],
+        vdirty: 0,
+        sc: Scache::EMPTY,
     };
     let mut found = e.r.discover(e.cpu, entry, limit);
     if found {
@@ -3566,6 +4229,8 @@ impl Lanes for Em<'_> {
             self.place(d, v, how);
             return true;
         };
+        self.settle();
+        self.flush_v();
         self.operands(&[v, v]);
         self.simd(if double { F64X2_NE } else { F32X4_NE });
         self.keep(how);

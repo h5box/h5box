@@ -220,8 +220,19 @@ function program(rnd: (n: number) => number, length: number, shape: Shape = {}):
           return 0x0e200800 | ((sz === 3 ? 1 : rnd(2)) << 30) | (uu << 29) | (sz << 22) | (op << 12) | (v() << 5) | v();
         }
         case 7:
-          // tbl and tbx with a table of two to four registers.
-          return 0x0e000000 | (rnd(2) << 30) | (v() << 16) | ((1 + rnd(3)) << 13) | (rnd(2) << 12) | (v() << 5) | v();
+          // tbl and tbx with a table of two to four registers; ARMv8.0 crypto (SHA-1, SHA-256, AES).
+          if (rnd(2)) return 0x0e000000 | (rnd(2) << 30) | (v() << 16) | ((1 + rnd(3)) << 13) | (rnd(2) << 12) | (v() << 5) | v();
+          switch (rnd(3)) {
+            case 0:
+              // aese, aesd, aesmc, aesimc
+              return 0x4e284800 | (rnd(4) << 12) | (v() << 5) | v();
+            case 1:
+              // sha1h, sha1su1, sha256su0
+              return 0x5e280800 | (rnd(3) << 12) | (v() << 5) | v();
+            default:
+              // sha1c, sha1p, sha1m, sha1su0, sha256h, sha256h2, sha256su1
+              return 0x5e000000 | (v() << 16) | (rnd(7) << 12) | (v() << 5) | v();
+          }
         case 8:
           // The scalar forms of 64 bits: add, sub, cmtst, cmeq, cmgt, cmhi, cmge, cmhs; shl, sshr, ushr.
           if (rnd(2)) return 0x5ee00400 | (u << 29) | (v() << 16) | ([16, 17, 6, 7][rnd(4)] << 11) | (v() << 5) | v();
@@ -381,6 +392,33 @@ function program(rnd: (n: number) => number, length: number, shape: Shape = {}):
     }
     const s = sf();
     const bits = s ? 64 : 32;
+    // Occasionally emit a 3-instruction MOV + SHA256H + SHA256H2 fusion pattern (distinct and aliased registers)
+    // when the next two slots are free of loop/call plans; forward branches may still land in the middle.
+    if (called && i + 2 < length && loopAt[i + 1] === -1 && loopAt[i + 2] === -1 && plan[i + 1] === 0 && plan[i + 2] === 0 && rnd(25) === 0) {
+      let a: number;
+      let b: number;
+      let t: number;
+      let vw: number;
+      if (rnd(3) !== 0) {
+        // All distinct among v0..v3 -> triggers peephole fusion when kept in one block.
+        const perm = [0, 1, 2, 3];
+        for (let k = 3; k > 0; k--) {
+          const j = rnd(k + 1);
+          [perm[k], perm[j]] = [perm[j], perm[k]];
+        }
+        [a, b, t, vw] = perm;
+      } else {
+        // Random (often aliased) registers -> exercises aliasing guards.
+        [a, b, t, vw] = [v(), v(), v(), v()];
+      }
+      words.push(
+        u(0x4ea01c00 | (a << 16) | (a << 5) | t),
+        u(0x5e004000 | (vw << 16) | (b << 5) | a),
+        u(0x5e005000 | (vw << 16) | (t << 5) | b),
+      );
+      i += 2;
+      continue;
+    }
     const pick = called && rnd(3) === 0 ? 100 + rnd(30) : rnd(100);
     let w: number;
     if (pick >= 100) {

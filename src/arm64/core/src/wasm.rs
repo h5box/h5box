@@ -130,6 +130,7 @@ pub const XOR: u8 = 0x73;
 pub const SHL: u8 = 0x74;
 pub const SHR_S: u8 = 0x75;
 pub const SHR_U: u8 = 0x76;
+pub const ROTL: u8 = 0x77;
 pub const ROTR: u8 = 0x78;
 
 pub const I32_WRAP_I64: u8 = 0xa7;
@@ -213,6 +214,9 @@ pub const V128_AND: u32 = 0x4e;
 pub const V128_ANDNOT: u32 = 0x4f;
 pub const V128_OR: u32 = 0x50;
 pub const V128_XOR: u32 = 0x51;
+pub const I32X4_SHL: u32 = 0xab;
+pub const I32X4_SHR_U: u32 = 0xad;
+pub const I32X4_ADD: u32 = 0xae;
 pub const F32X4_NEG: u32 = 0xe1;
 pub const F64X2_NEG: u32 = 0xed;
 /// Relaxed SIMD: a * b + c in each lane, rounded once or twice as the engine has it.
