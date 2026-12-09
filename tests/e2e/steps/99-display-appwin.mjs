@@ -18,7 +18,7 @@ import path from 'node:path';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { fixtureDir } from '../../../tools/nodejs/fetch-fixtures.mjs';
 import { serveEmbedders } from '../embedders.mjs';
-import { clickIn, pressesReach } from '../frame-focus.mjs';
+import { clickIn, pointerReaches, pressesReach } from '../frame-focus.mjs';
 import { fillBox, serveHostFiles, urlPath } from '../host-files.mjs';
 
 const within = (ms, what, promise) =>
@@ -59,6 +59,7 @@ function inspectAppDesktop() {
     shields: [...root.querySelectorAll('.shield')].map((s) => mid(s)),
     inertCount: root.querySelectorAll('[inert]').length,
     webs: [...root.querySelectorAll('.web')].map((w) => ({
+      window: Number(w.parentElement?.dataset?.window || 0),
       off: w.classList.contains('off'),
       hasIframe: !!w.querySelector('iframe'),
       rect: mid(w),
@@ -100,11 +101,12 @@ function inspectAppDesktop() {
 /** Dispatches a file drop into a target frame (Chromium: real CDP drag; Firefox: DataTransfer drop). */
 async function dropFileOnFrame(p, frame, filePath, fileName, content, browserName) {
   if (browserName === 'chromium') {
+    const box = await frame.locator('body').boundingBox();
+    const x = Math.round(box.x + box.width / 2);
+    const y = Math.round(box.y + box.height / 2);
+    await pointerReaches(p, frame, x, y);
     const cdp = await p.context().newCDPSession(p);
     try {
-      const box = await frame.locator('body').boundingBox();
-      const x = Math.round(box.x + box.width / 2);
-      const y = Math.round(box.y + box.height / 2);
       const data = { items: [], files: [filePath], dragOperationsMask: 1 };
       await cdp.send('Input.dispatchDragEvent', { type: 'dragEnter', x, y, data });
       await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', x, y, data });
@@ -445,6 +447,7 @@ def on_drop(e):
 
 def on_ready():
     w1.dom.document.events.drop += on_drop
+    print('PWV_DROP_READY:1', flush=True)
 
 w1.events.loaded += on_ready
 webview.start(menu=app_menu)
@@ -544,7 +547,10 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       p.on('pageerror', (e) => console.log(`    [appwin pageerror] ${e}`));
       await p.goto(srv.pageAt());
       const screenOf = () => (useFrame ? p.frames().find((f) => f.url().startsWith(frameUrl)) : p);
-      if (useFrame && browserName !== 'firefox') pressesReach(p, screenOf);
+      // Wait for Chromium's compositor hit-test to reach the screen document before clicking overlays (menus, modals,
+      // pickers): in page mode, app windows still run in DIP OOPIFs (enablePortals isolate), so stale hit-test data
+      // routes an immediate click to the underlying app iframe instead of the overlay button.
+      if (browserName !== 'firefox') pressesReach(p, screenOf);
       await p.evaluate(
         async ([img, fUrl]) => {
           const { boot } = await import('/dist/h5box.js');
@@ -649,6 +655,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           const dragBox = await w2Frame.locator('#drag-label').boundingBox();
           const sx = Math.round(dragBox.x + dragBox.width / 2);
           const sy = Math.round(dragBox.y + dragBox.height / 2);
+          if (browserName !== 'firefox') await pointerReaches(p, w2Frame, sx, sy);
           await p.mouse.move(sx, sy);
           await p.mouse.down();
           await p.mouse.move(sx + 40, sy + 25, { steps: 5 });
@@ -707,21 +714,23 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           assert(c1.ok === false, `Escape should cancel confirmDialog: ${JSON.stringify(c1)}`);
 
           // 4. ConfirmDialog #2: click OK -> true.
-          const uiDlg2 = await waitUntil(async () => {
+          const dlg2 = await waitUntil(async () => {
             const d = await screenOf().evaluate(inspectAppDesktop);
-            return d?.dialogs?.find((x) => x.label === 'Apply Change') ? d : null;
+            const dlg = d?.dialogs?.find((x) => x.label === 'Apply Change');
+            return dlg?.ok && dlg.ok.w > 0 && dlg.ok.h > 0 ? dlg : null;
           }, 'confirmDialog #2 opened');
-          await p.mouse.click(uiDlg2.dialogs[0].ok.x, uiDlg2.dialogs[0].ok.y);
+          await p.mouse.click(dlg2.ok.x, dlg2.ok.y);
           const c2 = JSON.parse(await waitUntil(() => getLogLine(p, 'proto', 'PROTO_CONFIRM2:'), 'PROTO_CONFIRM2'));
           assert(c2.ok === true, `OK should confirm: ${JSON.stringify(c2)}`);
 
           // 5. MessageDialog (warning): only OK button, no Cancel.
-          const uiMsg = await waitUntil(async () => {
+          const msgDlg = await waitUntil(async () => {
             const d = await screenOf().evaluate(inspectAppDesktop);
-            return d?.dialogs?.find((x) => x.label === 'Heads Up') ? d : null;
+            const dlg = d?.dialogs?.find((x) => x.label === 'Heads Up');
+            return dlg?.ok && dlg.ok.w > 0 && dlg.ok.h > 0 ? dlg : null;
           }, 'messageDialog opened');
-          assert(uiMsg.dialogs[0].cancel === null && uiMsg.dialogs[0].ok !== null, 'messageDialog should have OK only');
-          await p.mouse.click(uiMsg.dialogs[0].ok.x, uiMsg.dialogs[0].ok.y);
+          assert(msgDlg.cancel === null && msgDlg.ok !== null, 'messageDialog should have OK only');
+          await p.mouse.click(msgDlg.ok.x, msgDlg.ok.y);
           const m1 = JSON.parse(await waitUntil(() => getLogLine(p, 'proto', 'PROTO_MSG:'), 'PROTO_MSG'));
           assert(m1.ok === true, `messageDialog should resolve ok:true`);
 
@@ -810,6 +819,10 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
 
             // Unfocused drop onto .web container (after second window takes focus).
             await waitUntil(() => getLogLine(p, 'drop', 'DROP_UNFOCUSED_READY:'), 'DROP_UNFOCUSED_READY');
+            await waitUntil(async () => {
+              const d = await screenOf().evaluate(inspectAppDesktop);
+              return d?.webs?.some((w) => w.off);
+            }, 'unfocused .web container rendered', 10000);
             await screenOf().evaluate(
               ([name, body]) => {
                 const host = document.querySelector('#screen > div') ?? [...document.body.children].find((el) => el.shadowRoot);
@@ -881,11 +894,21 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
             const mainWin = pwvWinsBefore.find((w) => w.decorated !== false && w.title === 'PWV S3 Main');
             assert(framelessWin && mainWin, `expected 2 pywebview windows, got ${JSON.stringify(pwvWinsBefore)}`);
             await p.evaluate((id) => window.box.display.update(id, { focused: true }), framelessWin.id);
-            await new Promise((r) => setTimeout(r, 120));
+            await waitUntil(async () => {
+              const d = await screenOf().evaluate(inspectAppDesktop);
+              return d?.webs?.find((w) => w.window === framelessWin.id)?.off === false;
+            }, 'pywebview frameless window focused in DOM', 10000);
+
+            await waitUntil(
+              () => framelessFrame.evaluate(() => Boolean(window.webkit?.messageHandlers?.jsBridge)).catch(() => false),
+              'pywebview frameless agent attached',
+              15000,
+            );
 
             const dragRect = await framelessFrame.locator('#pwv-drag').boundingBox();
             const dx0 = Math.round(dragRect.x + dragRect.width / 2);
             const dy0 = Math.round(dragRect.y + dragRect.height / 2);
+            if (browserName !== 'firefox') await pointerReaches(p, framelessFrame, dx0, dy0);
             await p.mouse.move(dx0, dy0);
             await p.mouse.down();
             await p.mouse.move(dx0 + 70, dy0 + 45, { steps: 6 });
@@ -918,8 +941,12 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
             await waitUntil(async () => (await mainFrame.locator('#menu-status').textContent()) === 'menu:nested-ok', 'pywebview menu callback DOM update', 15000);
 
             // 3. FilesDropped / pywebviewFullPath: drop file onto pywebview main window and read it in Python.
+            await waitUntil(() => getLogLine(p, 'pwv', 'PWV_DROP_READY:'), 'pywebview drop listener ready', 20000);
             await p.evaluate((id) => window.box.display.update(id, { focused: true }), mainWin.id);
-            await new Promise((r) => setTimeout(r, 150));
+            await waitUntil(async () => {
+              const d = await screenOf().evaluate(inspectAppDesktop);
+              return d?.webs?.find((w) => w.window === mainWin.id)?.off === false;
+            }, 'pywebview main window focused in DOM', 10000);
             await dropFileOnFrame(p, mainFrame, dropFilePy, 'py-drop.txt', 'pywebview-dropped-file-42', browserName);
             await waitUntil(
               async () => (await mainFrame.locator('#drop-status').textContent()) === 'drop:pywebview-dropped-file-42',
@@ -931,11 +958,12 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
 
             // 4. True desktop modal confirmation dialog from pywebview.
             await mainFrame.locator('#run-confirm').click();
-            const confirmUi = await waitUntil(async () => {
+            const confirmDlg = await waitUntil(async () => {
               const d = await screenOf().evaluate(inspectAppDesktop);
-              return d?.dialogs?.find((x) => x.label === 'PyConfirm') ? d : null;
+              const dlg = d?.dialogs?.find((x) => x.label === 'PyConfirm');
+              return dlg?.ok && dlg.ok.w > 0 && dlg.ok.h > 0 ? dlg : null;
             }, 'pywebview modal confirmation dialog');
-            await p.mouse.click(confirmUi.dialogs[0].ok.x, confirmUi.dialogs[0].ok.y);
+            await p.mouse.click(confirmDlg.ok.x, confirmDlg.ok.y);
             await waitUntil(async () => (await mainFrame.locator('#dlg-status').textContent()) === 'confirm:true', 'pywebview confirm result');
 
             // 5. Folder file dialog from pywebview.

@@ -331,7 +331,7 @@ interface AppWindowState {
   initialNavStarted: boolean;
   mountWaiters: (() => void)[];
   dragRegion: AppDragRegion | null;
-  drag: { startX: number; startY: number; scale: number; inFlight: boolean; pending: { x: number; y: number } | null } | null;
+  drag: { startX: number; startY: number; scale: number; inFlight: boolean; pending: { x: number; y: number } | null; ended: boolean } | null;
   menu: AppMenuItem[];
   menuBarEl: HTMLElement | null;
   menuClose: (() => void) | null;
@@ -1096,18 +1096,20 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
 
   function flushAppDrag(tab: Tab): void {
     const app = tab.app;
-    if (!app?.drag || app.drag.inFlight || !app.drag.pending || app.displayId === null || !env.updateWindow) return;
-    const next = app.drag.pending;
-    app.drag.pending = null;
-    app.drag.inFlight = true;
-    const scale = app.drag.scale || 1;
+    const drag = app?.drag;
+    if (!drag || drag.inFlight || !drag.pending || app.displayId === null || !env.updateWindow) return;
+    const next = drag.pending;
+    drag.pending = null;
+    drag.inFlight = true;
+    const scale = drag.scale || 1;
     void env
       .updateWindow(app.displayId, { x: Math.round(next.x) * scale, y: Math.round(next.y) * scale })
       .catch(() => {})
       .finally(() => {
-        if (!app.drag) return;
-        app.drag.inFlight = false;
-        if (app.drag.pending) flushAppDrag(tab);
+        if (app.drag !== drag) return;
+        drag.inFlight = false;
+        if (drag.pending) flushAppDrag(tab);
+        else if (drag.ended) app.drag = null;
       });
   }
 
@@ -1167,24 +1169,29 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
     if (msg.type === 'appDragStart') {
       const app = tab.app;
       if (!app || app.displayId === null || app.state === 'maximized' || app.state === 'fullscreen') return;
-      app.drag = { startX: app.x, startY: app.y, scale: lastDisplayScale, inFlight: false, pending: null };
+      const drag = { startX: app.x, startY: app.y, scale: lastDisplayScale, inFlight: false, pending: null, ended: false };
+      app.drag = drag;
       void env.displayInfo?.().then((info) => {
         if (info?.scale) {
           lastDisplayScale = info.scale;
-          if (app.drag) app.drag.scale = info.scale;
+          if (app.drag === drag) drag.scale = info.scale;
         }
       }, () => {});
       return;
     }
     if (msg.type === 'appDragMove') {
       const app = tab.app;
-      if (!app?.drag || app.displayId === null) return;
+      if (!app?.drag || app.drag.ended || app.displayId === null) return;
       app.drag.pending = { x: app.drag.startX + msg.dx, y: app.drag.startY + msg.dy };
       flushAppDrag(tab);
       return;
     }
     if (msg.type === 'appDragEnd') {
-      if (tab.app) tab.app.drag = null;
+      const app = tab.app;
+      if (!app?.drag) return;
+      app.drag.ended = true;
+      flushAppDrag(tab);
+      if (!app.drag.inFlight) app.drag = null;
       return;
     }
     if (msg.type === 'appDrop') {

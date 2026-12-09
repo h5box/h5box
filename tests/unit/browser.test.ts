@@ -381,4 +381,84 @@ describe('browser host: captureTabRgba readiness and navigation retry (host.ts)'
       Object.defineProperty(performance, 'now', { value: origNow, configurable: true, writable: true });
     }
   });
+
+  it('flushes final pending app drag position when appDragEnd arrives while updateWindow is in flight', async () => {
+    await withFakeHostDom(async ({ win, iframes, stage }) => {
+      const updates: Array<{ id: number; change: Record<string, unknown>; resolve: () => void }> = [];
+      let createdTabId = '';
+      const host = createBrowserHost({
+        boxId: () => 'b1',
+        inFrame: false,
+        canOpenLinks: () => ({ ok: true }),
+        allowLink: async () => ({ allowed: true }),
+        openBrowserWindow: async () => 1,
+        openAppWindow: async (opts) => {
+          createdTabId = String(opts.hostTab);
+          setImmediate(() => {
+            host.attachAppWindow(createdTabId, 42, stage as unknown as HTMLElement, { setTitle() {}, close() {} });
+          });
+          return 42;
+        },
+        updateWindow: (id, change) =>
+          new Promise<void>((resolve) => {
+            updates.push({ id, change, resolve });
+          }),
+        displayInfo: async () => ({ width: 1100, height: 720, scale: 1 }),
+      });
+      const kch = new MessageChannel();
+      const ports: MessagePort[] = [kch.port1, kch.port2];
+      const kernelMsgs: Array<{ type: string; data?: string }> = [];
+      kch.port1.onmessage = (ev: MessageEvent) => kernelMsgs.push(ev.data as { type: string; data?: string });
+      host.attachKernelPort(kch.port2);
+      try {
+        kch.port1.postMessage({ type: 'open', session: 1, pid: 10, pids: [10], mode: 'app', protocolVersion: 1, argv: [] });
+        await tick();
+        kch.port1.postMessage({
+          type: 'msg',
+          session: 1,
+          data: JSON.stringify({
+            id: 1,
+            method: 'app.createWindow',
+            params: { uid: 'w1', x: 100, y: 80, width: 300, height: 180, frameless: true },
+          }),
+        });
+        for (let i = 0; i < 20 && !kernelMsgs.some((m) => m.type === 'send' && m.data?.includes('"id":1')); i++) await tick();
+        assert.ok(createdTabId, 'expected app window hostTab');
+
+        const ach = new MessageChannel();
+        ports.push(ach.port1, ach.port2);
+        const hello: AgentHelloMessage = { type: AGENT_HELLO, tabId: createdTabId, url: 'about:blank', title: '', loaderId: 'L1' };
+        win.dispatchEvent(Object.assign(new Event('message'), { origin: 'http://box.test', source: iframes[0].contentWindow, data: hello, ports: [ach.port2] }));
+        await tick();
+
+        // Start drag and issue an initial move that stays in flight while the final move + appDragEnd arrive.
+        ach.port1.postMessage({ type: 'appDragStart', screenX: 150, screenY: 100 });
+        ach.port1.postMessage({ type: 'appDragMove', dx: 20, dy: 10 });
+        await tick();
+        assert.equal(updates.length, 1);
+        assert.deepEqual(updates[0].change, { x: 120, y: 90 });
+
+        ach.port1.postMessage({ type: 'appDragMove', dx: 70, dy: 45 });
+        ach.port1.postMessage({ type: 'appDragEnd' });
+        await tick();
+        assert.equal(updates.length, 1, 'second update waits for first in-flight updateWindow');
+
+        // Completing the first update must still flush the queued final drag position.
+        updates[0].resolve();
+        await tick();
+        assert.equal(updates.length, 2, 'final pending drag position must not be dropped on appDragEnd');
+        assert.deepEqual(updates[1].change, { x: 170, y: 125 });
+
+        // Once the final update settles, drag state is cleared and stray moves are ignored.
+        updates[1].resolve();
+        await tick();
+        ach.port1.postMessage({ type: 'appDragMove', dx: 200, dy: 200 });
+        await tick();
+        assert.equal(updates.length, 2, 'moves after ended drag must be ignored');
+      } finally {
+        host.close();
+        for (const p of ports) p.close();
+      }
+    });
+  });
 });
