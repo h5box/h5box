@@ -127,6 +127,7 @@ def field_frame():
     field.update(commits=[], all=False, keys='', enter=False, redraw=False)
 STATES = {1: 'maximized', 2: 'fullscreen', 3: 'resizing', 4: 'activated'}
 asked = [None]
+win = {'mapped': False, 'size': None, 'buffer': None, 'bw': 0, 'bh': 0}
 TEXT = 'text/plain;charset=utf-8'
 copy = opts[opts.index('--copy') + 1].encode() if '--copy' in opts else b'x' * int(opts[opts.index('--copy-bytes') + 1]) if '--copy-bytes' in opts else None
 copy_key = opts[opts.index('--copy-key') + 1].encode() if '--copy-key' in opts else None
@@ -324,7 +325,20 @@ def handle(obj, op, p):
     elif k == 'wm_base' and op == 0:
         send(obj, 3, p[:4])
     elif k == 'xdg_surface' and op == 0:
-        configures.append(struct.unpack_from('<I', p)[0])
+        serial = struct.unpack_from('<I', p)[0]
+        if win['mapped']:
+            # Ack and redraw inside handle() once mapped so configures arriving during the post-map
+            # roundtrip() or --frames loop are not left unhandled when control enters the main loop.
+            send(xdg_surface, 4, u(serial))
+            if '--resize' in opts and asked[0] and asked[0] != win['size']:
+                win['size'] = asked[0]
+                win['buffer'], win['bw'], win['bh'] = quadrants(*win['size'])
+                send(surface, 6)
+                out('drawn', *win['size'])
+            else:
+                send(surface, 6)
+        else:
+            configures.append(serial)
     elif k == 'toplevel' and op == 0:
         w, h, n = struct.unpack_from('<iiI', p)
         states = struct.unpack_from('<%dI' % (n // 4), p, 12)
@@ -552,8 +566,9 @@ def quadrants(w, h):
     return buffer, bw, bh
 if scale != 1:
     send(surface, 8, i(scale))
-buffer, bw, bh = quadrants(W, H)
-size_now = (W, H)
+win['buffer'], win['bw'], win['bh'] = quadrants(W, H)
+win['size'] = (W, H)
+win['mapped'] = True
 send(surface, 6)
 roundtrip()
 out('mapped')
@@ -574,8 +589,8 @@ if frames:
         kind[cb] = 'callback'
         send(surface, 3, u(cb))
         if '--redraw' in opts:
-            send(surface, 1, u(buffer) + i(0) + i(0))
-            send(surface, 9, i(0) + i(0) + i(bw) + i(bh))
+            send(surface, 1, u(win['buffer']) + i(0) + i(0))
+            send(surface, 9, i(0) + i(0) + i(win['bw']) + i(win['bh']))
         send(surface, 6)
         while cb not in done:
             handle(*next_event())
@@ -586,15 +601,6 @@ while True:
     # A frame ends where the input read so far does: no whole message left, nothing more within 5 ms.
     if order and (len(buf) < 8 or len(buf) < struct.unpack_from('<I', buf, 4)[0] >> 16) and not select.select([sock], [], [], 0.005)[0]:
         field_frame()
-    if kind.get(obj) == 'xdg_surface' and op == 0:
-        send(xdg_surface, 4, u(configures.pop()))
-        if '--resize' in opts and asked[0] and asked[0] != size_now:
-            size_now = asked[0]
-            buffer, bw, bh = quadrants(*size_now)
-            send(surface, 6)
-            out('drawn', *size_now)
-        else:
-            send(surface, 6)
 `;
 
 /** Key presses and releases (input()'s) that type `text` on the display's US keymap: Shift for capitals and shifted symbols; "\n" is Enter. */
