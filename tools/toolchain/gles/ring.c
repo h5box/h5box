@@ -14,12 +14,20 @@
  *
  * h5box's own (SPDX-License-Identifier: Apache-2.0 OR MIT).
  */
+#ifndef __wasm__
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/futex.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
+#ifndef __wasm__
+#include <sys/syscall.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -67,6 +75,7 @@ static pthread_mutex_t following = PTHREAD_MUTEX_INITIALIZER;
 
 static uint32_t load(volatile uint32_t *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
 
+#ifdef __wasm__
 static void wake(volatile uint32_t *p) {
   __builtin_wasm_memory_atomic_notify((int *)p, 1);
 }
@@ -80,6 +89,20 @@ void h5_sleep_on(volatile uint32_t *p, uint32_t seen, uint64_t ns) {
   struct timespec t = {(time_t)(ns / 1000000000u), (long)(ns % 1000000000u)};
   h5_sys_futex(p, FUTEX_WAIT_PRIVATE, seen, &t, NULL, 0);
 }
+#else
+static void wake(volatile uint32_t *p) {
+  int saved = errno;
+  syscall(SYS_futex, p, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+  errno = saved;
+}
+
+void h5_sleep_on(volatile uint32_t *p, uint32_t seen, uint64_t ns) {
+  int saved = errno;
+  struct timespec t = {(time_t)(ns / 1000000000u), (long)(ns % 1000000000u)};
+  syscall(SYS_futex, p, FUTEX_WAIT_PRIVATE, seen, &t, NULL, 0);
+  errno = saved;
+}
+#endif
 
 int h5_spin_on(volatile uint32_t *p, uint32_t seen) {
   for (int i = 0; i < SPIN; i++)
@@ -146,6 +169,14 @@ static struct ring *get_ring(void) {
     ring_failed = 1;
     return NULL;
   }
+#if UINTPTR_MAX > UINT32_MAX
+  if ((uintptr_t)mem > UINT32_MAX) {
+    free(mem);
+    free(r);
+    ring_failed = 1;
+    return NULL;
+  }
+#endif
   memset(mem, 0, H5_RING_HEADER_BYTES);
   r->h = mem;
   r->data = (uint32_t *)((char *)mem + H5_RING_HEADER_BYTES);
@@ -227,6 +258,7 @@ uint32_t *h5_begin(int op, int nargs, size_t bytes) {
   struct ring *r = ring ? ring : get_ring();
   if (!r) return NULL;
   if (op >= H5_ORDERED_OP && __atomic_load_n(&last, __ATOMIC_RELAXED) != r) follow(r);
+  if (bytes > r->size || bytes > (size_t)H5_RING_MAX_WORDS * 4) return NULL;
   uint32_t words = 1 + (uint32_t)nargs + (uint32_t)((bytes + 3) / 4);
   if (words > H5_RING_MAX_WORDS || words * 4 > r->size) return NULL;
   uint32_t off = r->next & (r->size - 1);
@@ -342,6 +374,9 @@ void h5_close_ring(void) {
 
 /* Puts a command with data (h5_data_cmd): 0 if it could not, 1 if its data went inline (or it has none), 2 if by pointer. */
 static int put_data(int op, int nargs, const uint32_t *args, const void *data, size_t len) {
+#if UINTPTR_MAX > UINT32_MAX
+  if (data && ((uintptr_t)data > UINT32_MAX || len > UINT32_MAX)) return 0;
+#endif
   int inline_ = data && len <= H5_INLINE_MAX;
   int extra = !data ? 1 : inline_ ? 2 : 3;
   uint32_t *w = h5_begin(op, nargs + extra, inline_ ? len : 0);
@@ -371,6 +406,9 @@ const uint32_t *h5_data_ask(int op, int nargs, const uint32_t *args, const void 
 }
 
 void h5_offset_cmd(int op, int nargs, const uint32_t *args, uintptr_t offset, size_t len) {
+#if UINTPTR_MAX > UINT32_MAX
+  if (offset > UINT32_MAX || len > UINT32_MAX) return;
+#endif
   uint32_t *w = h5_begin(op, nargs + 3, 0);
   if (!w) return;
   memcpy(w, args, (size_t)nargs * 4);

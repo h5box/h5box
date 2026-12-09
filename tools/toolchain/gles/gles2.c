@@ -12,11 +12,27 @@
  *
  * h5box's own (SPDX-License-Identifier: Apache-2.0 OR MIT).
  */
+#ifndef __wasm__
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 
 #define H5GL_DEFINE_FUNCTIONS 1
 #include "h5gl.h"
+
+#if UINTPTR_MAX > UINT32_MAX
+/* Ring words are 32-bit: guest pointers lie in [0, 2^32) and WebGL buffer offsets/sizes in [0, INT32_MAX]. */
+static inline int bad_ptr(const void *p) { return (uintptr_t)p > UINT32_MAX; }
+static inline int bad_off(uintptr_t v) { return v > INT32_MAX; }
+static inline int bad_len(size_t v) { return v > UINT32_MAX; }
+#else
+static inline int bad_ptr(const void *p) { (void)p; return 0; }
+static inline int bad_off(uintptr_t v) { (void)v; return 0; }
+static inline int bad_len(size_t v) { (void)v; return 0; }
+#endif
 
 _Thread_local struct h5_gl *h5_current;
 
@@ -262,6 +278,7 @@ GL_APICALL void GL_APIENTRY glVertexAttribPointer(GLuint index, GLint size, GLen
     /* A client array (no buffer bound): its data goes with each draw that uses it (h5ClientArray). */
     if (!gl->vao && !gl->array_buffer) return;
   }
+  if (bad_off((uintptr_t)pointer)) return h5_error(GL_INVALID_VALUE, NULL);
   put(H5_OP_glVertexAttribPointer, 6, (uint32_t[]){index, (uint32_t)size, type, normalized ? 1u : 0u, (uint32_t)stride, (uint32_t)(uintptr_t)pointer});
 }
 
@@ -270,6 +287,7 @@ GL_APICALL void GL_APIENTRY glVertexAttribIPointer(GLuint index, GLint size, GLe
     h5_error(GL_INVALID_OPERATION, "glVertexAttribIPointer: client arrays of integers are not supported, use a buffer");
     return;
   }
+  if (bad_off((uintptr_t)pointer)) return h5_error(GL_INVALID_VALUE, NULL);
   put(H5_OP_glVertexAttribIPointer, 5, (uint32_t[]){index, (uint32_t)size, type, (uint32_t)stride, (uint32_t)(uintptr_t)pointer});
 }
 
@@ -324,6 +342,7 @@ GL_APICALL void GL_APIENTRY glDrawArraysInstanced(GLenum mode, GLint first, GLsi
 static void draw_elements(int op, int nargs, uint32_t *args, GLsizei count, GLenum type, const void *indices) {
   struct h5_gl *gl = h5_current;
   int client = gl && !element_buffer(gl);
+  if (count < 0 || (client ? bad_ptr(indices) : bad_off((uintptr_t)indices))) return h5_error(GL_INVALID_VALUE, NULL);
   if (count > 0 && uses_client_arrays()) {
     if (!client) return h5_error(GL_INVALID_OPERATION, "glDrawElements: client vertex arrays with indices in a buffer are not supported");
     GLuint max = 0;
@@ -470,11 +489,17 @@ GL_APICALL GLint GL_APIENTRY glGetAttribLocation(GLuint program, const GLchar *n
 GL_APICALL GLint GL_APIENTRY glGetUniformLocation(GLuint program, const GLchar *name) { return named(H5_OP_glGetUniformLocation, program, name, -1); }
 GL_APICALL GLuint GL_APIENTRY glGetUniformBlockIndex(GLuint program, const GLchar *name) { return (GLuint)named(H5_OP_glGetUniformBlockIndex, program, name, -1); }
 
-GL_APICALL void GL_APIENTRY glGetProgramiv(GLuint program, GLenum pname, GLint *params) { ask(H5_OP_glGetProgramiv, 3, (uint32_t[]){program, pname, (uint32_t)(uintptr_t)params}); }
-GL_APICALL void GL_APIENTRY glGetShaderiv(GLuint shader, GLenum pname, GLint *params) { ask(H5_OP_glGetShaderiv, 3, (uint32_t[]){shader, pname, (uint32_t)(uintptr_t)params}); }
+GL_APICALL void GL_APIENTRY glGetProgramiv(GLuint program, GLenum pname, GLint *params) {
+  if (bad_ptr(params)) return h5_error(GL_INVALID_VALUE, NULL);
+  ask(H5_OP_glGetProgramiv, 3, (uint32_t[]){program, pname, (uint32_t)(uintptr_t)params});
+}
+GL_APICALL void GL_APIENTRY glGetShaderiv(GLuint shader, GLenum pname, GLint *params) {
+  if (bad_ptr(params)) return h5_error(GL_INVALID_VALUE, NULL);
+  ask(H5_OP_glGetShaderiv, 3, (uint32_t[]){shader, pname, (uint32_t)(uintptr_t)params});
+}
 
 static void text(int op, GLuint object, GLsizei bufSize, GLsizei *length, GLchar *out) {
-  if (bufSize < 0) return h5_error(GL_INVALID_VALUE, NULL);
+  if (bufSize < 0 || bad_ptr(length) || bad_ptr(out)) return h5_error(GL_INVALID_VALUE, NULL);
   ask(op, 4, (uint32_t[]){object, (uint32_t)bufSize, (uint32_t)(uintptr_t)length, (uint32_t)(uintptr_t)out});
 }
 GL_APICALL void GL_APIENTRY glGetProgramInfoLog(GLuint program, GLsizei bufSize, GLsizei *length, GLchar *infoLog) { text(H5_OP_glGetProgramInfoLog, program, bufSize, length, infoLog); }
@@ -482,18 +507,19 @@ GL_APICALL void GL_APIENTRY glGetShaderInfoLog(GLuint shader, GLsizei bufSize, G
 GL_APICALL void GL_APIENTRY glGetShaderSource(GLuint shader, GLsizei bufSize, GLsizei *length, GLchar *source) { text(H5_OP_glGetShaderSource, shader, bufSize, length, source); }
 
 static void active(int op, GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLint *size, GLenum *type, GLchar *name) {
-  if (bufSize < 0) return h5_error(GL_INVALID_VALUE, NULL);
+  if (bufSize < 0 || bad_ptr(length) || bad_ptr(size) || bad_ptr(type) || bad_ptr(name)) return h5_error(GL_INVALID_VALUE, NULL);
   ask(op, 7, (uint32_t[]){program, index, (uint32_t)bufSize, (uint32_t)(uintptr_t)length, (uint32_t)(uintptr_t)size, (uint32_t)(uintptr_t)type, (uint32_t)(uintptr_t)name});
 }
 GL_APICALL void GL_APIENTRY glGetActiveAttrib(GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLint *size, GLenum *type, GLchar *name) { active(H5_OP_glGetActiveAttrib, program, index, bufSize, length, size, type, name); }
 GL_APICALL void GL_APIENTRY glGetActiveUniform(GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLint *size, GLenum *type, GLchar *name) { active(H5_OP_glGetActiveUniform, program, index, bufSize, length, size, type, name); }
 
 GL_APICALL void GL_APIENTRY glGetAttachedShaders(GLuint program, GLsizei maxCount, GLsizei *count, GLuint *shaders) {
-  if (maxCount < 0) return h5_error(GL_INVALID_VALUE, NULL);
+  if (maxCount < 0 || bad_ptr(count) || bad_ptr(shaders)) return h5_error(GL_INVALID_VALUE, NULL);
   ask(H5_OP_glGetAttachedShaders, 4, (uint32_t[]){program, (uint32_t)maxCount, (uint32_t)(uintptr_t)count, (uint32_t)(uintptr_t)shaders});
 }
 
 GL_APICALL void GL_APIENTRY glGetShaderPrecisionFormat(GLenum shadertype, GLenum precisiontype, GLint *range, GLint *precision) {
+  if (bad_ptr(range) || bad_ptr(precision)) return h5_error(GL_INVALID_VALUE, NULL);
   ask(H5_OP_glGetShaderPrecisionFormat, 4, (uint32_t[]){shadertype, precisiontype, (uint32_t)(uintptr_t)range, (uint32_t)(uintptr_t)precision});
 }
 
@@ -535,14 +561,14 @@ GL_APICALL void GL_APIENTRY glVertexAttrib4fv(GLuint index, const GLfloat *v) { 
 /* --- buffers and textures --------------------------------------------------------------------------------- */
 
 GL_APICALL void GL_APIENTRY glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) {
-  if (size < 0) return h5_error(GL_INVALID_VALUE, NULL);
+  if (size < 0 || bad_off((uintptr_t)size) || bad_ptr(data)) return h5_error(GL_INVALID_VALUE, NULL);
   /* A new data store: a mapping of the old one goes (GL unmaps it). */
   mapping(h5_current, bound_buffer(target), 1);
   h5_data_cmd(H5_OP_glBufferData, 3, (uint32_t[]){target, (uint32_t)size, usage}, data, data ? (size_t)size : 0);
 }
 
 GL_APICALL void GL_APIENTRY glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data) {
-  if (size < 0 || offset < 0) return h5_error(GL_INVALID_VALUE, NULL);
+  if (size < 0 || offset < 0 || bad_off((uintptr_t)offset) || bad_off((uintptr_t)size) || bad_ptr(data)) return h5_error(GL_INVALID_VALUE, NULL);
   if (!size || !data) return;
   h5_data_cmd(H5_OP_glBufferSubData, 2, (uint32_t[]){target, (uint32_t)offset}, data, (size_t)size);
 }
@@ -550,8 +576,13 @@ GL_APICALL void GL_APIENTRY glBufferSubData(GLenum target, GLintptr offset, GLsi
 /* A texture's pixels: from the bound pixel unpack buffer, at the offset `pixels` is (GL ES 3.0), else `bytes` of
  * the process's memory (none for NULL). */
 static void pixels_cmd(int op, int nargs, const uint32_t *args, const void *pixels, size_t bytes) {
-  if (bound_buffer(GL_PIXEL_UNPACK_BUFFER)) h5_offset_cmd(op, nargs, args, (uintptr_t)pixels, bytes);
-  else h5_data_cmd(op, nargs, args, bytes ? pixels : NULL, bytes);
+  if (bound_buffer(GL_PIXEL_UNPACK_BUFFER)) {
+    if (bad_off((uintptr_t)pixels) || bad_len(bytes)) return h5_error(GL_INVALID_VALUE, NULL);
+    h5_offset_cmd(op, nargs, args, (uintptr_t)pixels, bytes);
+  } else {
+    if (bad_ptr(pixels) || bad_len(bytes)) return h5_error(GL_INVALID_VALUE, NULL);
+    h5_data_cmd(op, nargs, args, bytes ? pixels : NULL, bytes);
+  }
 }
 
 GL_APICALL void GL_APIENTRY glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void *pixels) {
@@ -582,10 +613,13 @@ GL_APICALL void GL_APIENTRY glTexParameteriv(GLenum target, GLenum pname, const 
 
 GL_APICALL void GL_APIENTRY glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels) {
   /* Into the bound pixel pack buffer, at the offset `pixels` is (GL ES 3.0). */
-  if (bound_buffer(GL_PIXEL_PACK_BUFFER))
+  if (bound_buffer(GL_PIXEL_PACK_BUFFER)) {
+    if (bad_off((uintptr_t)pixels)) return h5_error(GL_INVALID_VALUE, NULL);
     return put(H5_OP_h5ReadPixelsToBuffer, 7, (uint32_t[]){(uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)height, format, type, (uint32_t)(uintptr_t)pixels});
+  }
   size_t n = h5_current ? image_bytes(h5_current->pack, width, height, format, type) : 0;
   if (!n) return;
+  if (bad_ptr(pixels) || bad_len(n)) return h5_error(GL_INVALID_VALUE, NULL);
   ask(H5_OP_glReadPixels, 8, (uint32_t[]){(uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)height, format, type, (uint32_t)(uintptr_t)pixels, (uint32_t)n});
 }
 
@@ -620,6 +654,7 @@ GL_APICALL void GL_APIENTRY glBindBufferBase(GLenum target, GLuint index, GLuint
   put(H5_OP_glBindBufferBase, 3, (uint32_t[]){target, index, buffer});
 }
 GL_APICALL void GL_APIENTRY glBindBufferRange(GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size) {
+  if ((offset > 0 && bad_off((uintptr_t)offset)) || (size > 0 && bad_off((uintptr_t)size))) return h5_error(GL_INVALID_VALUE, NULL);
   bind_indexed(target, buffer);
   put(H5_OP_glBindBufferRange, 5, (uint32_t[]){target, index, buffer, (uint32_t)offset, (uint32_t)size});
 }
@@ -650,7 +685,7 @@ GL_APICALL void GL_APIENTRY glGetQueryiv(GLenum target, GLenum pname, GLint *par
 GL_APICALL void GL_APIENTRY glGetQueryObjectuiv(GLuint id, GLenum pname, GLuint *params) { ask(H5_OP_glGetQueryObjectuiv, 3, (uint32_t[]){id, pname, (uint32_t)(uintptr_t)params}); }
 
 /* Syncs: a GLsync is a name of the library's. */
-static uint32_t sync_name(GLsync sync) { return (uint32_t)(uintptr_t)sync; }
+static uint32_t sync_name(GLsync sync) { return bad_ptr(sync) ? UINT32_MAX : (uint32_t)(uintptr_t)sync; }
 
 GL_APICALL GLsync GL_APIENTRY glFenceSync(GLenum condition, GLbitfield flags) {
   if (condition != GL_SYNC_GPU_COMMANDS_COMPLETE) return h5_error(GL_INVALID_ENUM, NULL), (GLsync)0;
@@ -692,7 +727,7 @@ GL_APICALL void *GL_APIENTRY glMapBufferRange(GLenum target, GLintptr offset, GL
   GLbitfield known = GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_FLUSH_EXPLICIT_BIT | GL_MAP_UNSYNCHRONIZED_BIT;
   if (!gl) return NULL;
   if (!binding(gl, target)) return h5_error(GL_INVALID_ENUM, NULL), NULL;
-  if (offset < 0 || length < 0 || (access & ~known)) return h5_error(GL_INVALID_VALUE, NULL), NULL;
+  if (offset < 0 || length < 0 || bad_off((uintptr_t)offset) || bad_off((uintptr_t)length) || (access & ~known)) return h5_error(GL_INVALID_VALUE, NULL), NULL;
   int read = (access & GL_MAP_READ_BIT) != 0, write = (access & GL_MAP_WRITE_BIT) != 0;
   if (!buffer || mapping(gl, buffer, 0) || length == 0 || (!read && !write) ||
       (read && (access & (GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_UNSYNCHRONIZED_BIT))) ||
@@ -700,7 +735,7 @@ GL_APICALL void *GL_APIENTRY glMapBufferRange(GLenum target, GLintptr offset, GL
     return h5_error(GL_INVALID_OPERATION, NULL), NULL;
   struct h5_map *m = calloc(1, sizeof *m);
   void *ptr = malloc((size_t)length);
-  if (!m || !ptr) {
+  if (!m || !ptr || bad_ptr(ptr)) {
     free(m), free(ptr);
     return h5_error(GL_OUT_OF_MEMORY, NULL), NULL;
   }
@@ -726,7 +761,7 @@ GL_APICALL void *GL_APIENTRY glMapBufferRange(GLenum target, GLintptr offset, GL
 GL_APICALL void GL_APIENTRY glFlushMappedBufferRange(GLenum target, GLintptr offset, GLsizeiptr length) {
   struct h5_map *m = mapping(h5_current, bound_buffer(target), 0);
   if (!m || !(m->access & GL_MAP_FLUSH_EXPLICIT_BIT)) return h5_error(GL_INVALID_OPERATION, NULL);
-  if (offset < 0 || length < 0 || offset + length > m->length) return h5_error(GL_INVALID_VALUE, NULL);
+  if (offset < 0 || length < 0 || offset > m->length || length > m->length - offset) return h5_error(GL_INVALID_VALUE, NULL);
   if (length) glBufferSubData(target, m->offset + offset, length, (char *)m->ptr + offset);
 }
 
@@ -913,6 +948,7 @@ GL_APICALL GLenum GL_APIENTRY glCheckFramebufferStatus(GLenum target) { return a
 
 /* glGet: the snapshot's values (glGetIntegerv's words, written as the type asks: as the worker writes them), else the worker's. */
 static void get(GLenum pname, int type, void *data) {
+  if (bad_ptr(data)) return h5_error(GL_INVALID_VALUE, NULL);
   int n = 0;
   const int32_t *v = type != H5_GET_INTEGER64 ? snapshot_of(h5_current, pname, &n, 1) : NULL;
   if (!v) {

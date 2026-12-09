@@ -473,6 +473,7 @@ static EGLSurface window_surface(struct display *d, const struct config *c, stru
     last_error = EGL_BAD_ALLOC;
     return EGL_NO_SURFACE;
   }
+#if WAYLAND_VERSION_MAJOR > 1 || (WAYLAND_VERSION_MAJOR == 1 && WAYLAND_VERSION_MINOR >= 23)
   /* A window may be on a connection of its own (EGL_DEFAULT_DISPLAY): EGL's display for that connection. */
   struct wl_display *wl = wl_proxy_get_display((struct wl_proxy *)win->surface);
   if (d->wl != wl) {
@@ -484,6 +485,7 @@ static EGLSurface window_surface(struct display *d, const struct config *c, stru
     wayland(d);
     d->initialized = 1;
   }
+#endif
   if (!d->gpu) {
     fprintf(stderr, "libEGL: the Wayland display has no h5box_gpu_v1: no window can be drawn with OpenGL ES there\n");
     last_error = EGL_BAD_NATIVE_WINDOW;
