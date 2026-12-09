@@ -5,7 +5,6 @@
 // layouts and go straight through by name; the ones below differ and are converted here, the structures
 // through a scratch area in the process's memory. docs/arm64-jit.md has the table.
 
-import { GPU_IOC_RING } from '../gpu/protocol.ts';
 import * as A from '../shared/abi.ts';
 import type { KValue } from '../shared/codec.ts';
 import { E } from '../shared/errno.ts';
