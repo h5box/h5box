@@ -192,7 +192,7 @@ export const RULES: Rule[] = [
     follow: false,
   },
   { id: 'declarations', match: /\.d\.(m|c)?ts$/, why: 'types only: the type check', select: [] },
-  { id: 'docs', match: /\.md$|^docs\/|^LICENSES\/|(^|\/)\.gitignore$/, why: 'documentation', select: [] },
+  { id: 'docs', match: /\.md$|^docs\/|^LICENSES\/|(^|\/)\.gitignore$|^\.gitleaksignore$/, why: 'documentation', select: [] },
 ];
 
 /** The image maker's lists (tools/mkrootfs.mjs, tools/userland.mjs): which programs and files an image has, with what, and why. */

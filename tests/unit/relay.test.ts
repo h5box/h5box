@@ -581,6 +581,7 @@ dGVzdDAKBggqhkjOPQQDAgNIADBFAiANoV3bHnmVZX7il1dBsixRbcWs7How5D0q
 quOHs1ye7gIhAMy6ijEGFwc+rfRhiW51kks+SFrns6LNSRVLYsaftybE
 -----END CERTIFICATE-----
 `;
+// 测试用的自签证书，不保护任何东西
 const KEY = `-----BEGIN PRIVATE KEY-----
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgqV7eGlbNomEaMTL7
 EQqg9cvyZdabboKFVxTkRnwIv5WhRANCAASij+W09sZ0OdjBueolLCXL/m6mtvZC

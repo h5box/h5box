@@ -271,6 +271,7 @@ export class FetchBackend implements NetBackend {
 
   attach(kernel: BackendKernel): void {
     this.kernel = kernel;
+    kernel.watchHelper?.(this.opts.tlsproxy ?? '/usr/bin/tlsproxy');
     this.ca = CertAuthority.create();
     this.ca.catch((err) => kernel.log('warn', `fetch network: no certificate authority, HTTPS is unavailable: ${message(err)}`));
   }
@@ -467,7 +468,7 @@ export class FetchBackend implements NetBackend {
     t.ready = (async () => {
       if (!k || !this.ca) throw new Error('no kernel');
       const program = this.opts.tlsproxy ?? '/usr/bin/tlsproxy';
-      if (!k.exists(program)) {
+      if (!(k.hasHelper ? k.hasHelper(program) : k.exists(program))) {
         if (!this.warned) k.log('warn', `fetch network: HTTPS needs ${program} (tlsproxy) in the box`);
         this.warned = true;
         throw new Error(`no ${program}`);

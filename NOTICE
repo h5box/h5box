@@ -72,6 +72,13 @@ Third-party material in this repository:
   by Fredrik Lundh and contributors, Copyright (c) 2010 by Jeffrey 'Alex'
   Clark and contributors).
 
+Other binaries in this repository: userland/bin/toolbox.wasm is built from
+userland/toolbox.c (with userland/include/wali.h) and
+tests/programs/addons/bin/napi-basic.node is built from
+tests/programs/addons/napi-basic.c, both by tools/build-programs.mjs with
+-nostdlib -ffreestanding -fno-builtin. Both are this project's own code and
+neither statically links compiler-rt, a C library or any other library.
+
 Programs built with the scripts in tools/toolchain/ (BusyBox, bash, git and
 others) are not part of this repository and keep their own licences. The
 kernel and the browser bundles contain no copyleft code: copyleft programs

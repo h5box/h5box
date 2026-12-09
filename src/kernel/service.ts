@@ -189,6 +189,49 @@ async function mkdirs(k: Kernel, path: string, mode = 0o755, cred: Cred = k.host
   await Promise.all(work);
 }
 
+/** A mount placed by the embedder (mountStorage() / mountVolume()): identity and its resolved Mount.path when mounted. */
+interface MountedRecord {
+  mount: Mount;
+  atPath: string;
+}
+
+/** External storage mounts placed by mountStorage(), by kernel and normalized mount path (K5). */
+const storageMounts = new WeakMap<Kernel, Map<string, MountedRecord>>();
+
+function rememberStorageMount(k: Kernel, path: string, mount: Mount): void {
+  let map = storageMounts.get(k);
+  if (!map) storageMounts.set(k, (map = new Map()));
+  map.set(absolute(path), { mount, atPath: mount.path });
+}
+
+function forgetStorageMount(k: Kernel, mount: Mount): void {
+  const map = storageMounts.get(k);
+  if (!map) return;
+  for (const [key, reg] of map) if (reg.mount === mount) map.delete(key);
+}
+
+/**
+ * The mount placed at `path` (normalized) according to `reg`, if that exact mount still sits at `path` now
+ * (not covered or replaced by a bind/move mount or a redirected symbolic link).
+ */
+function verifiedMount(k: Kernel, abs: string, reg: MountedRecord | undefined): Mount | null {
+  if (!reg) return null;
+  let m: Mount | null = null;
+  try {
+    m = k.vfs.mountRootedAt(k.vfs.walk(k.hostCtx, k.vfs.root, abs, true, null).path);
+  } catch (err) {
+    if (!(err instanceof KError)) throw err;
+  }
+  return m === reg.mount && m.path === reg.atPath ? m : null;
+}
+
+/** The external storage mount mountStorage() placed at `path`, if it is still what sits there now. */
+function mountedStorageAt(k: Kernel, path: string): Mount | null {
+  const abs = absolute(path);
+  const m = verifiedMount(k, abs, storageMounts.get(k)?.get(abs));
+  return m && m.sb instanceof ExtFs ? m : null;
+}
+
 /**
  * The grants `paths` ask for (writable): each must be where external storage
  * is mounted (EINVAL otherwise); those whose changes need none are left out.
@@ -199,14 +242,9 @@ export function grantsFor(k: Kernel, paths: unknown): Grant[] {
   const grants: Grant[] = [];
   for (const p of paths) {
     const path = typeof p === 'string' && p !== '' ? absolute(p) : null;
-    let m: Mount | null = null;
-    try {
-      if (path) m = k.vfs.mountRootedAt(k.vfs.walk(k.hostCtx, k.vfs.root, path, true, null).path);
-    } catch (err) {
-      if (!(err instanceof KError)) throw err;
-    }
-    if (!m || !(m.sb instanceof ExtFs)) throw new KError(E.INVAL, `writable: ${String(p)} is not where external storage is mounted`);
-    const fs = m.sb;
+    const m = path ? mountedStorageAt(k, path) : null;
+    if (!m) throw new KError(E.INVAL, `writable: ${String(p)} is not where external storage is mounted`);
+    const fs = m.sb as ExtFs;
     if (fs.grants && !grants.some((g) => g.fs === fs)) grants.push({ fs, path: path! });
   }
   return grants;
@@ -309,6 +347,7 @@ async function mountNow(k: Kernel, path: string, source: MountSource, options: M
     const m = vfs.addMount(at, { sb: fs, source: label, fstype: fs.fstype, flags: A.MS_NOSUID | A.MS_NODEV | A.MS_RELATIME });
     fs.join(found);
     vol?.attach(m);
+    rememberStorageMount(k, path, m);
   } catch (err) {
     vol?.discard();
     fs.release();
@@ -333,8 +372,8 @@ async function mountNow(k: Kernel, path: string, source: MountSource, options: M
  * volume's unmount does: once this resolves the store has all of it and the key is free.
  */
 export async function unmountStorage(k: Kernel, path: string, inUse: (m: Mount) => string | null = () => null): Promise<void> {
-  const m = k.vfs.mountRootedAt(k.vfs.walk(k.hostCtx, k.vfs.root, path, true, null).path);
-  if (!m || !(m.sb instanceof ExtFs)) throw new KError(E.INVAL, `no external storage is mounted on ${path}`);
+  const m = mountedStorageAt(k, path);
+  if (!m) throw new KError(E.INVAL, `no external storage is mounted on ${path}`);
   const free = (): void => {
     const why = inUse(m) ?? mountBusy(k, m);
     if (why) throw new KError(E.BUSY, `${path} is in use: ${why}`);
@@ -343,12 +382,14 @@ export async function unmountStorage(k: Kernel, path: string, inUse: (m: Mount) 
   const vol = volumesOf(k).find((v) => v.mounted === m);
   if (vol) {
     await vol.settle();
+    if (mountedStorageAt(k, path) !== m) throw new KError(E.INVAL, `no external storage is mounted on ${path}`);
     free();
   }
   // No grant outlives the mount (where a box's own bind mount keeps it alive, its changes need one all the same).
-  m.sb.grants?.clear();
+  (m.sb as ExtFs).grants?.clear();
+  forgetStorageMount(k, m);
   k.vfs.removeMount(m);
-  await Promise.all([m.sb.closed, vol?.closed]);
+  await Promise.all([(m.sb as ExtFs).closed, vol?.closed]);
 }
 
 const isPort = (store: unknown): store is MessagePort => typeof MessagePort === 'function' && store instanceof MessagePort;
@@ -418,6 +459,8 @@ export class KernelService {
   private readonly procs = new Map<number, Process>();
   /** The writing ends of the stdin of processes spawned with openStdin. */
   private readonly stdins = new Map<number, PipeEnd>();
+  /** Standalone volumes mounted through mountVolume(), by normalized mount path (K5). */
+  private readonly volumeMounts = new Map<string, MountedRecord>();
   private nextHandle = 1;
   private snapshotStore: Snapshots | null = null;
   /** Fetches the contents of lazily installed files. */
@@ -747,6 +790,7 @@ export class KernelService {
       await mkdirs(this.kernel, path);
       return mountVolume(this.kernel, path, s, options);
     });
+    this.volumeMounts.set(absolute(path), { mount: v.mounted!, atPath: v.mounted!.path });
     const info: MountInfo = { path, fstype: 'volume', writable: 'always', files: 0, directories: 0, bytes: v.fs.usedBytes };
     const files = new Set<Inode>();
     const walk = (dir: MemDir): void => {
@@ -764,9 +808,9 @@ export class KernelService {
 
   /** The volume mounted on `path`, if one is: its own, or the one a directory mounted there keeps its local subdirectories in. */
   private volumeAt(path: string): Volume | null {
-    const vfs = this.kernel.vfs;
-    const m = vfs.mountRootedAt(vfs.walk(this.ctx, this.root, path, true, null).path);
-    return (m && volumesOf(this.kernel).find((v) => v.mounted?.sb === m.sb)) ?? null;
+    const abs = absolute(path);
+    const m = mountedStorageAt(this.kernel, abs) ?? verifiedMount(this.kernel, abs, this.volumeMounts.get(abs));
+    return (m && volumesOf(this.kernel).find((v) => v.mounted === m)) ?? null;
   }
 
   private volume(path: string): Volume {
@@ -788,10 +832,13 @@ export class KernelService {
   }
 
   /** Commits what is left and unmounts the volume on `path`; EBUSY, saying why, while something in the box uses it. */
-  unmountVolume(path: string): Promise<void> {
+  async unmountVolume(path: string): Promise<void> {
     const v = this.volume(path);
     // A directory whose local subdirectories it keeps goes as external storage does (unmountStorage commits it first).
-    return v.mounted!.sb === v.fs ? v.unmount(this.embedderUses) : unmountStorage(this.kernel, path, this.embedderUses);
+    if (v.mounted!.sb !== v.fs) return unmountStorage(this.kernel, path, this.embedderUses);
+    const m = v.mounted!;
+    await v.unmount(this.embedderUses);
+    for (const [key, reg] of this.volumeMounts) if (reg.mount === m) this.volumeMounts.delete(key);
   }
 
   /** Why the embedder keeps mount `m` in use: a file it opened (open()) is on it. */
@@ -1057,10 +1104,9 @@ export class KernelService {
 
   /** The external storage mounted on `path`. */
   private extFs(path: string): ExtFs {
-    const vfs = this.kernel.vfs;
-    const m = vfs.mountRootedAt(vfs.walk(this.ctx, this.root, path, true, null).path);
-    if (!m || !(m.sb instanceof ExtFs)) throw new KError(E.INVAL, `no external storage is mounted on ${path}`);
-    return m.sb;
+    const m = mountedStorageAt(this.kernel, path);
+    if (!m) throw new KError(E.INVAL, `no external storage is mounted on ${path}`);
+    return m.sb as ExtFs;
   }
 
   /**
@@ -1082,13 +1128,27 @@ export class KernelService {
   invalidate(path: string, recursive = false): void {
     const at = absolute(String(path));
     const within = (p: string, m: string): boolean => m === '/' || p === m || p.startsWith(`${m}/`);
+    const registered = storageMounts.get(this.kernel);
+    if (!registered) return;
     const mounts = this.kernel.vfs.listMounts();
     // The mount it lies on: the deepest mount point at or above it, the last of those stacked there.
     let on = mounts[0];
     for (const m of mounts) if (within(at, m.path) && m.path.length >= on.path.length) on = m;
-    if (on.sb instanceof ExtFs) on.sb.invalidate(on.root, at.slice(on.path.length).split('/').filter((n) => n !== ''), recursive === true);
+    const live = (mountPath: string, reg: MountedRecord): boolean => mountedStorageAt(this.kernel, mountPath) === reg.mount;
+    if (on.sb instanceof ExtFs) {
+      for (const [mountPath, reg] of registered) {
+        if (reg.mount === on && live(mountPath, reg)) {
+          on.sb.invalidate(on.root, at.slice(on.path.length).split('/').filter((n) => n !== ''), recursive === true);
+          break;
+        }
+      }
+    }
     if (recursive !== true) return;
-    for (const m of mounts) if (m.path !== at && within(m.path, at) && m.sb instanceof ExtFs) m.sb.invalidate(m.root, [], true);
+    for (const [mountPath, reg] of registered) {
+      if (reg.atPath !== at && within(reg.atPath, at) && live(mountPath, reg)) {
+        (reg.mount.sb as ExtFs).invalidate(reg.mount.root, [], true);
+      }
+    }
   }
 
   /** Unmounts external storage mounted with mount(), or a volume (unmountVolume()); EBUSY, saying why, while something in the box uses it. */

@@ -11,7 +11,7 @@ import { BoxRealtime, CH_NR, Channel, SyscallServer, createDoorbell, hostNow, wa
 import { CodecOverflow, type KValue } from '../shared/codec.ts';
 import { E, KError, errnoName, restarting } from '../shared/errno.ts';
 import { kcallName } from '../shared/kcalls.ts';
-import { WASI_SHARED_BYTES } from '../wasm/module.ts';
+import { WASI_SHARED_BYTES, isWasm } from '../wasm/module.ts';
 import {
   DEV_CONSOLE,
   DEV_FULL,
@@ -289,6 +289,15 @@ export function trapSignal(message: string): number {
   return /unreachable|divi(?:de|sion)|remainder|integer overflow/i.test(message) ? A.SIG.ILL : A.SIG.SEGV;
 }
 
+function normalizeHelperPath(path: string): string {
+  const out: string[] = [];
+  for (const part of path.split('/')) {
+    if (part === '..') out.pop();
+    else if (part !== '' && part !== '.') out.push(part);
+  }
+  return `/${out.join('/')}`;
+}
+
 export class Kernel implements FsHost, TtyHost, NetHost {
   readonly platform: Platform;
   hostname: string;
@@ -318,6 +327,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private readonly doorbellSab: SharedArrayBuffer;
   private readonly doorbell: Int32Array;
   private readonly taskList: Task[] = [];
+  /** Trusted host- or base-image-installed helper executables by normalized path (K6). */
+  private readonly helpers = new Map<string, { load: LazyContent | null; image: Promise<ExecImage> | null }>();
   private nextPid = 2;
   private running = false;
   private readonly stopping = new AbortController();
@@ -675,11 +686,57 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     if (this.audit) this.audit.changedAt(null, 'chmod', this.vfs.walk(this.hostCtx, this.vfs.root, path, true, null).path, { mode });
   }
 
+  /** Registers a helper path so only host- or plain-image-installed WebAssembly bytes may run as a helper (K6). */
+  watchHelper(path: string): void {
+    const abs = normalizeHelperPath(path);
+    if (!this.helpers.has(abs)) this.helpers.set(abs, { load: null, image: null });
+  }
+
+  /** Normalized paths registered for kernel helpers (imagefs.ts checks them in plain base images). */
+  watchedHelpers(): Iterable<string> {
+    return this.helpers.keys();
+  }
+
+  /** Whether a trusted helper source is held for `path`. */
+  hasHelper(path: string): boolean {
+    return this.helpers.get(normalizeHelperPath(path))?.load != null;
+  }
+
+  /** Records an immutable byte loader for a watched helper path (host install or plain base image). */
+  setHelperSource(path: string, load: LazyContent): void {
+    const entry = this.helpers.get(normalizeHelperPath(path));
+    if (!entry) return;
+    entry.load = load;
+    entry.image = null;
+  }
+
+  private async loadHelper(path: string, argv: string[]): Promise<LoadedExecutable> {
+    const abs = normalizeHelperPath(path);
+    const entry = this.helpers.get(abs);
+    if (!entry?.load) throw new KError(E.NOENT, `no trusted helper at ${abs}`);
+    if (!entry.image) {
+      const load = entry.load;
+      const pending = Promise.resolve(load()).then((bytes) => this.loader.compileBytes(abs, bytes));
+      entry.image = pending;
+      pending.catch(() => {
+        if (entry.image === pending) entry.image = null;
+      });
+    }
+    return { image: await entry.image, argv };
+  }
+
   /** Creates or replaces a regular file. */
   writeFile(path: string, data: Uint8Array | string, mode = 0o644): void {
     const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
     const { file } = this.createFileNode(path, mode, bytes.byteLength);
     file.setContents(bytes.slice());
+    if (this.helpers.size > 0 && (mode & 0o111) !== 0 && isWasm(bytes)) {
+      const abs = normalizeHelperPath(path);
+      if (this.helpers.has(abs)) {
+        const copy = bytes.slice();
+        this.setHelperSource(abs, () => copy);
+      }
+    }
   }
 
   /** Creates a regular file whose contents are produced on first use. */
@@ -691,6 +748,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       fsnotify(file, A.IN_MODIFY);
     }
     file.sb.changed(file);
+    if (this.helpers.size > 0 && (mode & 0o111) !== 0) this.setHelperSource(path, loader);
   }
 
   private createFileNode(path: string, mode: number, size: number): { file: MemFile; existed: boolean } {
@@ -1180,7 +1238,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       if (!cwd[cwd.length - 1].inode.isDir) throw new KError(E.NOTDIR);
       ctx.cwd = cwd;
     }
-    const loaded = await this.loader.load(ctx, cred, ctx.cwd, opts.path, argv, null);
+    const loaded = opts.helper
+      ? await this.loadHelper(opts.path, argv)
+      : await this.loader.load(ctx, cred, ctx.cwd, opts.path, argv, null);
     // --- arm64 (begin) ---
     checkArm64Args(loaded.image, loaded.argv, env);
     // --- arm64 (end) ---

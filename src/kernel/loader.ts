@@ -217,6 +217,12 @@ export class Loader {
     return image;
   }
   // --- arm64 (end) ---
+
+  /** Compiles a WebAssembly module from bytes held outside the box's VFS (kernel helpers: K6). */
+  compileBytes(path: string, bytes: Uint8Array): Promise<ExecImage> {
+    if (!isWasm(bytes)) return Promise.reject(new KError(E.NOEXEC, `${path}: not a WebAssembly module`));
+    return compileImage(bytes).then((image) => ({ ...image, path }));
+  }
 }
 
 function compileImage(bytes: Uint8Array): Promise<ExecImage> {

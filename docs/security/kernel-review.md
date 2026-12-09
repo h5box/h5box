@@ -175,6 +175,8 @@ root 进程随后报 `my memory was written by someone else: "PWWNED!!"`（前�
 
 **修法**：授权认挂载本身：记下 `box.mount()` 在每个路径建的 `ExtFs`（或 `Mount`），此刻在那里的不是它就拒；卸载与 `invalidate` 同理。
 
+处理：已修（tests/integration/security-sec-grant.test.ts 的 K5 四条：mountStorage/mountVolume 按规范路径记下所建的 Mount 与挂载时路径，grantsFor、unmountStorage、extFs、invalidate 与 volumeAt 核对当前位于该路径的仍是同一个 Mount 且未移位，被 bind/move 覆盖、移走或换成符号链接一律拒或忽略；盒内 root 的普通 bind/move 挂载照 Linux 保留，未加限制）。
+
 ### K6 替换 `/usr/bin/tlsproxy`：内核把盒里的程序当辅助进程起（中，复现）
 
 **位置**：`src/kernel/net/fetch.ts:424`、`:441`：辅助程序就是 box 可写文件系统里 `/usr/bin/tlsproxy` 那个文件；`src/kernel/net/backend-kernel.ts:29` 以 `helper: true` 起它，
@@ -187,6 +189,8 @@ root 进程随后报 `my memory was written by someone else: "PWWNED!!"`（前�
 审计只有 `command`、`exec /bin/evil`、`file create /usr/bin/tlsproxy`、`chmod`、`exit`、`command-end`。
 
 **修法**：辅助程序从内核持有的字节起（或只有宿主能写的只读位置），或核对它的摘要；不是从那里起的进程照常归到命令、照常审计。
+
+处理：已修（tests/integration/security-sec-grant.test.ts 的 K6 四条：FetchBackend 附着内核时登记辅助程序路径，内核只接受普通基础镜像（不含快照层）与宿主可执行 WebAssembly 写入（writeFile/writeLazyFile 带执行位）提供的不可变加载源，helper 启动一律只从该源编译 WebAssembly（拒绝 `#!` 与 JS 可执行文件）、不再读盒内 VFS，盒内替换、删除、符号链接、绑定挂载与快照层覆盖均不生效；盒内程序直接执行 `/usr/bin/tlsproxy` 照旧归到该命令并照常审计）。
 
 ### K7 `memory.grow` 绕过 box 与命令的内存上限（中，复现）
 

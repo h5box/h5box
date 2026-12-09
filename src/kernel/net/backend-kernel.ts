@@ -17,6 +17,8 @@ export const HELPER_MEMORY = 32 * 1024 * 1024;
 export function backendKernel(k: Kernel): BackendKernel {
   const decoder = new TextDecoder();
   return {
+    watchHelper: (path) => k.watchHelper(path),
+    hasHelper: (path) => k.hasHelper(path),
     async spawnHelper(path, argv) {
       const name = argv[0] ?? path;
       const log = (data: Uint8Array): void => {

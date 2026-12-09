@@ -249,11 +249,62 @@ export function checkExtents(root: ImageEntry, below: ImageReader[]): void {
   walk(root);
 }
 
+/**
+ * Finds the executable regular file at `path` inside a plain image's index tree (following in-image
+ * symlinks and hard links) and returns a lazy loader for its bytes, or null if absent.
+ */
+function imageHelperLoader(root: ImageEntry, path: string, reader: ImageReader): LazyContent | null {
+  let links: Map<number, ImageEntry> | null = null;
+  const resolveHardlink = (e: ImageEntry): ImageEntry => {
+    if (e.i === undefined || e.m !== undefined) return e;
+    if (!links) {
+      links = new Map();
+      const scan = (n: ImageEntry): void => {
+        if (n.i !== undefined && n.m !== undefined) links!.set(n.i, n);
+        for (const c of n.c ?? []) scan(c);
+      };
+      scan(root);
+    }
+    return links.get(e.i) ?? e;
+  };
+  let cur = path;
+  for (let depth = 0; depth < 8; depth++) {
+    const parts = cur.split('/').filter((p) => p !== '' && p !== '.');
+    let node: ImageEntry | undefined = root;
+    let redirect: string | null = null;
+    for (let i = 0; i < parts.length; i++) {
+      const child = node.c?.find((c) => c.n === parts[i]);
+      if (!child || child.w) return null;
+      const entry = resolveHardlink(child);
+      if ((entry.m & S_IFMT) === S_IFLNK && entry.l) {
+        const rest = parts.slice(i + 1).join('/');
+        const base = entry.l.startsWith('/') ? entry.l : `/${parts.slice(0, i).join('/')}/${entry.l}`;
+        redirect = rest ? `${base}/${rest}` : base;
+        break;
+      }
+      if (i < parts.length - 1 && (entry.m & S_IFMT) !== S_IFDIR) return null;
+      node = entry;
+    }
+    if (redirect !== null) {
+      const out: string[] = [];
+      for (const p of redirect.split('/')) {
+        if (p === '..') out.pop();
+        else if (p !== '' && p !== '.') out.push(p);
+      }
+      cur = `/${out.join('/')}`;
+      continue;
+    }
+    if ((node.m & S_IFMT) !== S_IFREG || (node.m & 0o111) === 0 || !(node.s! > 0)) return null;
+    return imageLoader(entryExtents(node, reader, null));
+  }
+  return null;
+}
+
 /** Populates the root filesystem; `below`: a layer's lower images (null for a plain image). */
 function populate(kernel: Kernel, root: ImageEntry, reader: ImageReader, below: ImageReader[] | null): number {
   const fs = kernel.rootfs;
   const layer = below !== null;
-  return layEntries(fs, fs.root, root, {
+  const count = layEntries(fs, fs.root, root, {
     reader,
     below,
     // The mount points of /dev and /proc stay.
@@ -272,6 +323,13 @@ function populate(kernel: Kernel, root: ImageEntry, reader: ImageReader, below: 
       if (!layer) origins.get(dir)?.names?.add(name);
     },
   });
+  if (!layer) {
+    for (const path of kernel.watchedHelpers()) {
+      const load = imageHelperLoader(root, path, reader);
+      if (load) kernel.setHelperSource(path, load);
+    }
+  }
+  return count;
 }
 
 /** How layEntries() lays a tree: where the contents are, and what the caller keeps of it. */

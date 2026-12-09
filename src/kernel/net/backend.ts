@@ -121,6 +121,13 @@ export interface NetRecord {
 /** What the kernel offers a backend (backend-kernel.ts). */
 export interface BackendKernel {
   /**
+   * Registers a helper executable path (K6) so the kernel holds the bytes
+   * installed by the host or a plain image rather than reading the box's VFS.
+   */
+  watchHelper?(path: string): void;
+  /** Whether the host or a plain image installed a trusted helper executable at `path`. */
+  hasHelper?(path: string): boolean;
+  /**
    * Starts a program of the box as a helper of the kernel: named "[argv0]" in
    * the process list, with a small memory, no terminal; its output goes to the kernel log.
    */

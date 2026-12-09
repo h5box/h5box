@@ -3,6 +3,7 @@
 // nodejs-tls.test.ts and tests/e2e/steps/55-nodejs-tls.mjs.
 
 /** A self-signed P-256 certificate for box.test, and its key. */
+// 测试用的自签证书，不保护任何东西
 export const BOX_KEY = `-----BEGIN PRIVATE KEY-----
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg4ZrrlnnKX0XtxXc3
 3KkTPIYPQ0weD6TZHlKVHdTb/ZmhRANCAARTGvR9UwPIqEKTKlDO0c8q2rWqWywP
