@@ -10,8 +10,8 @@
 #define WALI_THREADS
 #include "wali.h"
 
-// 160 MiB in all: the kernel keeps memories of up to 64 MiB for the next
-// process (mempool.ts), which then need not grow.
+// 160 MiB in all (~22 grows from a fresh memory, or ~8 past a 64 MiB reserve).
+// mempool.ts keeps larger memories too (up to 1 GiB), so run in a fresh box.
 #define ROUNDS 40
 #define MAP_BYTES (4 << 20)
 

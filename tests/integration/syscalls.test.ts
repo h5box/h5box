@@ -510,11 +510,20 @@ describe('syscall behaviour', () => {
   });
 
   it('threads: a thread that stays in WebAssembly sees memory just grown for another (atomics there, growrace.c)', async () => {
-    // V8 trapped in each run without the kernel's wait (sigpoll.ts growthSeen); each run grows the memory about 20 times.
+    // V8 trapped in each run without the kernel's wait (sigpoll.ts growthSeen); each run uses a new box so its
+    // memory pool is empty (the first mapping grows while the thread is still starting, ~22 grows per run).
     for (let i = 0; i < 3; i++) {
-      const r = await t.exec(['growrace']);
-      assert.equal(r.code, 0, r.stderr + r.stdout);
-      assert.match(r.stdout, /^growrace ok: grew \d+ times, first in round \d+\n$/);
+      const box = boot();
+      try {
+        const r = await box.exec(['growrace']);
+        assert.equal(r.code, 0, r.stderr + r.stdout);
+        const m = /^growrace ok: grew (\d+) times, first in round (\d+)\n$/.exec(r.stdout);
+        assert.ok(m, r.stdout);
+        assert.ok(Number(m[1]) >= 10, r.stdout);
+        assert.ok(Number(m[2]) < 4, r.stdout);
+      } finally {
+        box.stop();
+      }
     }
   });
 
