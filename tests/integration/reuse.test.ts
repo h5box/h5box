@@ -374,12 +374,12 @@ describe('memory reuse with a thread reserve (Platform.threadReserveBytes)', () 
   type Entry = { memory: WebAssembly.Memory; written: number };
   /** Runs `threads`; resolves with its memory once pooled, or null if it went to the garbage collector. */
   async function threads(t: TestKernel): Promise<Entry | null> {
-    const pool = t.kernel.memoryPool as unknown as { pool: Entry[] };
+    const pool = t.kernel.memoryPool as unknown as { large: Entry[] };
     const unsafe = t.kernel.memoryPool.stats.unsafe;
     assert.match((await t.exec(['threads'])).stdout, /^threads ok/);
     // It comes back once the last thread has; not if one was still in user code then.
     for (let k = 0; k < 200 && t.kernel.memoryPool.stats.unsafe === unsafe; k++) {
-      const big = pool.pool.find((e) => e.memory.buffer.byteLength > reserve);
+      const big = pool.large.find((e) => e.memory.buffer.byteLength > reserve);
       if (big) return big;
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
@@ -404,10 +404,10 @@ describe('memory reuse with a thread reserve (Platform.threadReserveBytes)', () 
       assert.equal(check.code, 0, check.stderr + check.stdout);
       assert.ok(pagesOf(check.stdout) * 65536 > reserve, check.stdout);
       // Back in the pool after it, though reuse has no reserve of its own: written only as far as it went.
-      const pool = t.kernel.memoryPool as unknown as { pool: Entry[] };
+      const pool = t.kernel.memoryPool as unknown as { large: Entry[] };
       let back: Entry | undefined;
       for (let k = 0; k < 200 && !back; k++) {
-        back = pool.pool.find((e) => e.memory.buffer.byteLength > reserve);
+        back = pool.large.find((e) => e.memory.buffer.byteLength > reserve);
         if (!back) await new Promise((resolve) => setTimeout(resolve, 5));
       }
       assert.ok(back && back.written < 16 << 20, `${back?.written} bytes to wipe`);

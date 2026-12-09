@@ -254,6 +254,34 @@ describe('memory pool', () => {
     assert.deepEqual([...pool.largeMemories()], [big]);
   });
 
+  it('routes and bounds sparsely-written memories by linear size so PROT_NONE reservations stay out of the regular pool', async () => {
+    const pool = new MemoryPool();
+    // 80 MiB linear memory with only 1 MiB written (>64 MiB linear): uses the large-memory slots, not the regular pool.
+    const sparse80 = (await pool.acquire(1280, 32768, null)).memory;
+    pool.release(sparse80, 32768, true, upTo(16));
+    assert.deepEqual([...pool.largeMemories()], [sparse80], '80 MiB linear / 1 MiB written goes to large slots');
+    pool.dropLarge();
+    assert.deepEqual([...pool.largeMemories()], [], 'dropLarge() drops sparsely-written large memory');
+    assert.notEqual((await pool.acquire(1, 32768, null)).memory, sparse80, 'not left behind in the regular pool');
+
+    // >1 GiB linear memory with <=64 MiB written (e.g. Go PROT_NONE heap): rejected from both pools.
+    const sparseGiant = (await pool.acquire(16385, 32768, null)).memory;
+    const pooledBefore = pool.stats.pooled;
+    pool.release(sparseGiant, 32768, true, upTo(800)); // 50 MiB written, >1 GiB linear
+    assert.equal(pool.stats.pooled, pooledBefore, '>1 GiB linear memory is not pooled even with <=64 MiB written');
+    assert.deepEqual([...pool.largeMemories()], []);
+    assert.notEqual((await pool.acquire(1, 32768, null)).memory, sparseGiant);
+
+    // Sub-64 MiB sparsely-written memories stay bounded by total linear size (<=128 MiB POOL_BYTES).
+    const p2 = new MemoryPool();
+    const m40 = await Promise.all(Array.from({ length: 5 }, () => p2.acquire(640, 4096, null))); // 5 x 40 MiB = 200 MiB
+    for (const m of m40) p2.release(m.memory, 4096, true, upTo(16)); // 1 MiB written each
+    let kept = 0;
+    const set = new Set(m40.map((m) => m.memory));
+    for (let i = 0; i < 5; i++) if (set.has((await p2.acquire(1, 4096, null)).memory)) kept++;
+    assert.equal(kept, 3, '5 x 40 MiB linear bounded to 3 (120 MiB <= 128 MiB)');
+  });
+
   it('gives a large memory to an image that will grow it far, and the others any other first', async () => {
     const pool = new MemoryPool();
     const small = (await pool.acquire(2, 4096, null)).memory;

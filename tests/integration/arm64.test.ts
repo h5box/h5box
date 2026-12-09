@@ -826,6 +826,82 @@ describe('AArch64 regressions: low-memory guards, clone tids, page invalidation 
       }
     }
   });
+
+  it('large PROT_NONE reservations (400 MiB and 1200 MiB) do not cause WorkerPool to kill workers on subsequent forks', async () => {
+    const reserveElf = (mib: number): Uint8Array =>
+      tinyElf({
+        vaddr: 0x400000,
+        code: [
+          // mmap(0, mib << 20, PROT_NONE(0), MAP_PRIVATE|MAP_ANONYMOUS(0x22), -1, 0)
+          movz(0, 0), ...mov32(1, mib << 20), movz(2, 0), movz(3, 0x22), u(0x92800004), movz(5, 0), movz(8, 222), svc(),
+          movz(0, 0), movz(8, 94), svc(),
+        ],
+      });
+    // Forks `count` times (clone(SIGCHLD) + wait4) and exits 0.
+    const forkLoopElf = (count: number): Uint8Array =>
+      tinyElf({
+        vaddr: 0x400000,
+        code: [
+          movz(19, count),
+          // loop (index 1):
+          movz(0, 17), movz(1, 0), movz(2, 0), movz(3, 0), movz(4, 0), movz(8, 220), svc(),
+          cbnz(0, 4),
+          movz(0, 0), movz(8, 94), svc(), // child: exit_group(0)
+          // parent (index 12): wait4(pid, 0, 0, 0)
+          movz(1, 0), movz(2, 0), movz(3, 0), movz(8, 260), svc(),
+          subsI(19, 19, 1),
+          bCond(1, -17), // b.ne loop
+          movz(0, 0), movz(8, 94), svc(),
+        ],
+      });
+
+    // Case 1: 400 MiB PROT_NONE (> 256 MiB pinnedBytes, 2 x ~406 MiB <= 1 GiB LARGE_POOL_BYTES) -> routed to large slots.
+    {
+      const t = boot({ kernel: { arm64: true } });
+      try {
+        t.kernel.mkdirp('/a64');
+        t.kernel.writeFile('/a64/res400', reserveElf(400), 0o755);
+        t.kernel.writeFile('/a64/fork20', forkLoopElf(20), 0o755);
+        const rRes = await t.exec(['/a64/res400'], { timeoutMs: 30000 });
+        assert.equal(rRes.code, 0, rRes.stderr);
+        assert.equal(t.kernel.memoryPool.largeMemories().length, 1, '400 MiB PROT_NONE must be in large slots');
+        const w0 = t.kernel.workers.stats();
+        const rFork = await t.exec(['/a64/fork20'], { timeoutMs: 30000 });
+        assert.equal(rFork.code, 0, rFork.stderr);
+        const w1 = t.kernel.workers.stats();
+        assert.equal(w1.ended - w0.ended, 0, `expected 0 worker terminations after 400 MiB PROT_NONE: ${JSON.stringify({ w0, w1 })}`);
+        assert.ok(w1.reused - w0.reused >= 18, `expected high worker reuse: ${JSON.stringify({ w0, w1 })}`);
+        t.kernel.memoryPool.dropLarge();
+        assert.equal(t.kernel.memoryPool.largeMemories().length, 0, 'dropLarge() must clear 400 MiB PROT_NONE slots');
+      } finally {
+        t.stop();
+      }
+    }
+
+    // Case 2: 1200 MiB PROT_NONE (> 1 GiB LARGE_POOL_BYTES, Go heap shape) -> dropped on exit, subsequent forks stay small & reuse workers.
+    {
+      const t = boot({ kernel: { arm64: true } });
+      try {
+        t.kernel.mkdirp('/a64');
+        t.kernel.writeFile('/a64/res1200', reserveElf(1200), 0o755);
+        t.kernel.writeFile('/a64/fork20', forkLoopElf(20), 0o755);
+        const rRes = await t.exec(['/a64/res1200'], { timeoutMs: 30000 });
+        assert.equal(rRes.code, 0, rRes.stderr);
+        assert.equal(t.kernel.memoryPool.stats.pooled, 0, '>1 GiB PROT_NONE memory must not be pooled');
+        assert.equal(t.kernel.memoryPool.largeMemories().length, 0);
+        // Warm run cleans up any worker that held the dropped 1200 MiB memory; second run must have 0 ended and full reuse.
+        assert.equal((await t.exec(['/a64/fork20'], { timeoutMs: 30000 })).code, 0);
+        const w0 = t.kernel.workers.stats();
+        assert.equal((await t.exec(['/a64/fork20'], { timeoutMs: 30000 })).code, 0);
+        const w1 = t.kernel.workers.stats();
+        assert.equal(w1.ended - w0.ended, 0, `expected 0 worker terminations on second fork loop: ${JSON.stringify({ w0, w1 })}`);
+        assert.ok(w1.reused - w0.reused >= 20, `expected full worker reuse: ${JSON.stringify({ w0, w1 })}`);
+        assert.ok(w1.pinnedMiB < 64, `subsequent forks must stay on small memory, got pinnedMiB=${w1.pinnedMiB}`);
+      } finally {
+        t.stop();
+      }
+    }
+  });
 });
 
 describe('AArch64 programs: off by default', () => {

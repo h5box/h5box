@@ -1413,7 +1413,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // and loaded the new one.
     this.whenInstantiated(task, (ok) => {
       this.retireMemory(old, ok);
-      if (old && (!ok || old.usedBytes > POOL_MAX_MEMORY_BYTES)) this.workers.unpin();
+      if (old && (!ok || old.memory.buffer.byteLength > POOL_MAX_MEMORY_BYTES)) this.workers.unpin();
       this.onLoad?.(proc, false);
     });
     handed();
