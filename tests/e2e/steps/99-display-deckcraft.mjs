@@ -231,6 +231,47 @@ async function paintedWindow(p, expectedTitle) {
 
 const windowTitle = (p, id) => p.evaluate(async (id) => (await window.box.display.windows()).find((w) => w.id === id)?.title, id);
 
+/**
+ * Waits until GPU swaps stay completely quiet for `settleMs + idleMs` continuously (default 1.5 s + 2.5 s = 4 s)
+ * with the final swap occurring within `settleCapMs` (default 12 s).
+ *
+ * DeckCraft triggers a one-shot zero-diff delayed redraw ~6.4 s after launch (or ~7.8-8 s under heavy load).
+ * Requiring a continuous quiet stretch after settling rides out that one-shot redraw regardless of CPU load while
+ * still catching continuous or periodic repaints (anything swapping more often than once per `settleMs + idleMs`
+ * fails at the settle cap with the recorded `[elapsedMs, swaps]` timeline).
+ */
+async function assertIdleZeroSwaps(p, gpu, assert, {
+  settleMs = 1500,
+  idleMs = 2500,
+  settleCapMs = 12000,
+  pollMs = 200,
+  label = 'DeckCraft must not swap frames while idle',
+} = {}) {
+  const swaps = () => gpu.evaluate(() => self.h5boxGpu.swaps);
+  const quietMs = settleMs + idleMs;
+  const t0 = performance.now();
+  let last = await swaps();
+  assert.equal(typeof last, 'number', `${label}: expected numeric h5boxGpu.swaps, got ${String(last)}`);
+  let stableSince = performance.now();
+  const timeline = [[0, last]];
+  for (;;) {
+    await p.waitForTimeout(pollMs);
+    const sampledAt = performance.now();
+    const cur = await swaps();
+    if (cur !== last) {
+      const now = performance.now();
+      last = cur;
+      stableSince = now;
+      timeline.push([Math.round(now - t0), cur]);
+      if (stableSince - t0 > settleCapMs) {
+        assert.fail(`${label} (no ${quietMs} ms quiet window within ${settleCapMs} ms settle cap; swaps=${JSON.stringify(timeline)})`);
+      }
+    } else if (sampledAt - stableSince >= quietMs) {
+      return timeline;
+    }
+  }
+}
+
 export default async function ({ page, step, skip, assert, root, browserName }) {
   const appsDir = path.join(root, 'demo/apps');
   const have = (file) => fs.existsSync(path.join(appsDir, file));
@@ -294,23 +335,10 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           assert.equal(langPayload.ok, true, langRes.stdout);
           assert.equal(langPayload.result?.current, 'zh-hans', langRes.stdout);
 
-          // Wait until GPU swaps stay unchanged for 1 consecutive second (up to 15 s), then confirm zero swaps while idle.
+          // Wait until DeckCraft settles past startup + its one-shot delayed redraw, then confirm 0 swaps while idle.
           if (!frame) {
             const gpu = await waitFor(() => p.workers().find((wk) => wk.url().includes('gpu.worker.js')), Boolean, 'DeckCraft GPU worker', 15000);
-            const swaps = () => gpu.evaluate(() => self.h5boxGpu.swaps);
-            let last = await swaps();
-            let stableSince = performance.now();
-            await waitFor(async () => {
-              const cur = await swaps();
-              if (cur !== last) {
-                last = cur;
-                stableSince = performance.now();
-              }
-              return performance.now() - stableSince >= 1000;
-            }, Boolean, 'DeckCraft startup swaps settle for 1 s', 15000, 200);
-            const before = await swaps();
-            await p.waitForTimeout(2500);
-            assert.equal(await swaps() - before, 0, 'DeckCraft must not swap frames while idle');
+            await assertIdleZeroSwaps(p, gpu, assert);
           }
 
           // Edit via ctl and verify localized Chinese edited title ("— 已编辑") + Chinese UI language ("zh-hans").
