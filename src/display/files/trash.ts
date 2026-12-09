@@ -7,12 +7,12 @@
 // info file goes after it. What is not on the trash's file system is removed for good, asked first, and said why.
 
 import { BIN } from '../home.ts';
-import { dirOf, nameOf, type Files, type Id } from './client.ts';
+import type { Files, Id } from './client.ts';
 import { TRASH_EMPTY, TRASH_FULL } from './icons.ts';
 import type { Dirs, Item, SystemIcon } from './model.ts';
 import type { Ops, Task } from './ops.ts';
 import type { MenuItem } from './shell.ts';
-import { fill, type FileWords } from './words.ts';
+import type { FileWords } from './words.ts';
 
 /** What the trash is given by the file layer. */
 export interface TrashHost {

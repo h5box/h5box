@@ -16,7 +16,7 @@ import { createFileShell, FILES_STYLE } from './files/shell.ts';
 import { cellsOf, keyOf, SPOTS, SPOTS_MAX, spotsOf, type Spots } from './files/spots.ts';
 import type { FileWindow } from './files/window.ts';
 import { fill, notepadWords, taskWords } from './files/words.ts';
-import { BIN, DESKTOP as DESKTOP_DIR, HOME } from './home.ts';
+import { DESKTOP as DESKTOP_DIR, HOME } from './home.ts';
 import type { DisplayCall } from './page.ts';
 import { framePart, type PageWord, type ScreenWindow, type ToPage } from './screen.ts';
 import type { Shell } from './shell.ts';

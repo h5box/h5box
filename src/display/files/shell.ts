@@ -12,7 +12,7 @@ import type { DisplayCall } from '../page.ts';
 import type { PageWord } from '../screen.ts';
 import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts';
 import { COMPUTER as COMPUTER_ICON, DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
-import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing, type SystemIcon } from './model.ts';
+import { Dirs, itemsOf, sorted, type Item, type Listing, type SystemIcon } from './model.ts';
 import { appFor, knownMime, NOTEPAD_MAX, previewOf, textOf, typeOf } from './open.ts';
 import { Ops, type Clip, type Engine, type Source } from './ops.ts';
 import { BIN, COMPUTER } from '../home.ts';
