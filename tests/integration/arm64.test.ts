@@ -1040,6 +1040,52 @@ for (const [engine, option] of ENGINES) {
       assert.equal(r.stdout, 'SHA2-256(stdin)= ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nfpqXEo7wtKRZNTE7CEMP2g==\n1\n', r.stderr);
     });
 
+    it('musl: openssl advertises HWCAP SHA1/SHA2 by default (armcap=0x19), matches Node crypto on 256 KiB, and handles forced AES without SIGILL', async () => {
+      const ver = await t.exec(['/a64/dyn/openssl', 'version', '-a'], { timeoutMs: 60000 });
+      assert.equal(ver.code, 0, ver.stderr);
+      assert.match(ver.stdout, /OPENSSL_armcap=0x19\b/, ver.stdout);
+
+      const payload = Buffer.alloc(256 * 1024);
+      for (let i = 0; i < payload.length; i++) payload[i] = (i * 131 + 17) & 0xff;
+      t.kernel.mkdirp('/tmp');
+      t.kernel.writeFile('/tmp/crypto-256k.bin', payload);
+      const wantSha256 = `SHA2-256(/tmp/crypto-256k.bin)= ${createHash('sha256').update(payload).digest('hex')}\n`;
+      const wantSha1 = `SHA1(/tmp/crypto-256k.bin)= ${createHash('sha1').update(payload).digest('hex')}\n`;
+
+      const d256 = await t.exec(['/a64/dyn/openssl', 'dgst', '-sha256', '/tmp/crypto-256k.bin'], { timeoutMs: 60000 });
+      assert.equal(d256.code, 0, d256.stderr);
+      assert.equal(d256.stdout, wantSha256);
+
+      const d1 = await t.exec(['/a64/dyn/openssl', 'dgst', '-sha1', '/tmp/crypto-256k.bin'], { timeoutMs: 60000 });
+      assert.equal(d1.code, 0, d1.stderr);
+      assert.equal(d1.stdout, wantSha1);
+
+      const d256Ref = await t.exec(['/a64/dyn/openssl', 'dgst', '-sha256', '/tmp/crypto-256k.bin'], { env: { OPENSSL_armcap: '0' }, timeoutMs: 60000 });
+      assert.equal(d256Ref.code, 0, d256Ref.stderr);
+      assert.equal(d256Ref.stdout, wantSha256);
+
+      // Force ARMv8 AES instructions (AESE/AESD/AESMC/AESIMC): must produce identical ciphertext and decrypt cleanly without SIGILL.
+      const aesKey = '000102030405060708090a0b0c0d0e0f';
+      const aesIv = '0f0e0d0c0b0a09080706050403020100';
+      const plain = 'ARMv8 AES canonical check payload for encrypt and decrypt round-trip!';
+      const encDefault = await t.exec(['/a64/dyn/openssl', 'enc', '-aes-128-cbc', '-a', '-K', aesKey, '-iv', aesIv], { stdin: plain, timeoutMs: 60000 });
+      assert.equal(encDefault.code, 0, encDefault.stderr);
+      const encHw = await t.exec(['/a64/dyn/openssl', 'enc', '-aes-128-cbc', '-a', '-K', aesKey, '-iv', aesIv], {
+        env: { OPENSSL_armcap: '0x05' },
+        stdin: plain,
+        timeoutMs: 60000,
+      });
+      assert.equal(encHw.code, 0, encHw.stderr);
+      assert.equal(encHw.stdout, encDefault.stdout);
+      const decHw = await t.exec(['/a64/dyn/openssl', 'enc', '-aes-128-cbc', '-d', '-a', '-K', aesKey, '-iv', aesIv], {
+        env: { OPENSSL_armcap: '0x05' },
+        stdin: encHw.stdout,
+        timeoutMs: 60000,
+      });
+      assert.equal(decHw.code, 0, decHw.stderr);
+      assert.equal(decHw.stdout, plain);
+    });
+
     it('musl: ld.so run by itself is ldd, and runs a program it is given', async () => {
       const r = await sh('ldd /a64/dyn/openssl; /lib/ld-musl-aarch64.so.1 /a64/dyn/busybox echo through ld.so');
       assert.match(r.stdout, /libssl\.so\.3 => \/usr\/lib\/libssl\.so\.3 \(0x[0-9a-f]+\)\n/);
@@ -1138,6 +1184,17 @@ for (const [engine, option] of ENGINES) {
         assert.equal(r.code, 0);
       });
     }
+
+    it('python3: hashlib sha256 and sha1 on 512 KiB match Node crypto', async () => {
+      const unit = Buffer.alloc(1021);
+      for (let i = 0; i < unit.length; i++) unit[i] = (i * 37 + 11) & 0xff;
+      const buf = Buffer.concat(Array.from({ length: 512 }, () => unit));
+      const want = `${createHash('sha256').update(buf).digest('hex')} ${createHash('sha1').update(buf).digest('hex')}\n`;
+      const script = 'import hashlib; b = bytes((i * 37 + 11) & 255 for i in range(1021)) * 512; print(hashlib.sha256(b).hexdigest(), hashlib.sha1(b).hexdigest())';
+      const r = await t.exec(['/a64/dyn/python3', '-S', '-c', script], { timeoutMs: 120000 });
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(r.stdout, want);
+    });
   });
 }
 

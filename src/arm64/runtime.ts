@@ -92,8 +92,8 @@ const AT_SECURE = 23;
 const AT_RANDOM = 25;
 const AT_HWCAP2 = 26;
 const AT_EXECFN = 31;
-/** What the core has of the optional features: FP, ASIMD, CRC32, ATOMICS (LSE). */
-const HWCAP = 0x1 | 0x2 | 0x80 | 0x100;
+/** What the core has of the optional features: FP, ASIMD, SHA1, SHA2, CRC32, ATOMICS (LSE). AES and PMULL stay off. */
+const HWCAP = 0x1 | 0x2 | 0x20 | 0x40 | 0x80 | 0x100;
 
 interface ForkState {
   block: number;

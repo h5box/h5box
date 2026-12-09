@@ -6,7 +6,7 @@
 
 - **开关与默认拒绝**：`boot({ arm64: true })` 开启翻译，`boot({ arm64: { jit: false } })` 仅解释（排查翻译差异时用）；Node 命令行对应 `--arm64` / `--arm64-no-jit`。关闭时 AArch64 ELF 一律报 `ENOEXEC`，不下载按需产物 `arm64.js` 与 `arm64.core.wasm`。
 - **演示站与内置示例**：`/dev.html` 与桌面首页 `/` 用 `?arm64=1`（翻译）或 `?arm64=interp`（仅解释）开启，开发者视图控制台调 `window.boot()` 继承同一设置。演示镜像将 `hello`/`compute`/`threads` 原始 ELF 放 `/opt/arm64/bin/`，`/opt/arm64/<名>` 经 `/bin/toolbox env` 包装——避免未开启时 `ENOEXEC` 触发 BusyBox ash 把 ELF 当 shell 脚本解析，改为打印 `Exec format error` 与 `?arm64=1` 提示。
-- **按需载入与失败语义**：内核在首次装载 AArch64 程序时拉取并编译一次 `arm64.core.wasm`（145,281 B，Node zlib gzip -9 54,636 B；模块随映像发给进程 Worker），进程 Worker 首次运行它时载入 `arm64.js`（合入主干 `3c348c0` 实测 35,922 B / gzip 15,289 B）。核心拉取失败时该次 `execve` 报 `ENOEXEC` 且**不缓存失败**，下一次执行会重试。
+- **按需载入与失败语义**：内核在首次装载 AArch64 程序时拉取并编译一次 `arm64.core.wasm`（160,239 B，Node zlib gzip -9 61,755 B；模块随映像发给进程 Worker），进程 Worker 首次运行它时载入 `arm64.js`（合入主干 `3c348c0` 实测 35,922 B / gzip 15,289 B）。核心拉取失败时该次 `execve` 报 `ENOEXEC` 且**不缓存失败**，下一次执行会重试。
 - **动态链接前提**：有 `PT_INTERP` 时内核一并装入解释器（如 `/lib/ld-musl-aarch64.so.1`、`/lib/ld-linux-aarch64.so.1`），之后由 `ld.so` 自行 `openat`/`mmap` 依赖库；盒内须备齐解释器与库文件（缺解释器报 `ENOENT`，非 AArch64 报 `ENOEXEC`）。
 
 ## 取舍与跨模块约定
@@ -16,10 +16,10 @@
 | EL0 用户态、客户地址 = 线性内存偏移 | 无页表与软件 TLB，访存一次边界检查即可，直接复用 `Mm`、fork 复制与内存池；代价是无只读/不可执行页保护且受 2 GiB 线性内存上限约束。 |
 | 执行与翻译放 Rust → Wasm 核心，JS 不留语义 | JS BigInt 解释器约 12 MIPS，Wasm 核心 60–190 MIPS；热代码、解释器与区域表往返不出 Wasm，JS 仅做编译/实例化与系统调用换算。删掉原 JS 解释器避免了双份维护与约一倍包体积；指令语义只写核心一处，未内联指令经函数表调核心（~4 ns）不断开区域。 |
 | 按“区域”而非基本块成函数 | 块间转移（寄存器写回/重装与间接调用）是主要开销；沿直接分支收集基本块成单个 Wasm 函数，循环与内部直接分支留在 Wasm 局部变量内。 |
-| 核心零可变静态量 | 导入进程共享内存，常量落在 `1024..0xfac`（构建脚本硬查 `<= 32 KiB`），可变状态全在每线程 320 KiB 状态区；线程间无共享写入，fork 子进程拿副本即跑。 |
+| 核心零可变静态量 | 导入进程共享内存，常量落在 `1024..0x1a00`（构建脚本硬查 `<= 32 KiB`，含 CRC32/CRC32C 查找表 2 KiB 与 AES S-box/InvS-box 512 B），可变状态全在每线程 320 KiB 状态区；线程间无共享写入，fork 子进程拿副本即跑。 |
 | `lanes.rs` 泛型两份实例 | 200+ 种 Advanced SIMD 整寄存器形式对同一 `Lanes` trait 写一次，解释器（`Regs`）与翻译器（`Em`）各实例化一份——解释器与手写同速、无需双处对齐，代价是 `core.wasm` 多 ~12 KB。 |
 | 显式边界检查而非 Wasm trap | Wasm trap 会丢失寄存器局部变量；在访存前显式越界检查并旁路退回解释器，再由解释器报精确 `SIGSEGV`。 |
-| 仅做到 ARMv8.0 划界 | 核心补齐 ARMv8.0 全部标量浮点与 Advanced SIMD，避免编译器自动向量化程序动辄 `SIGILL`；`AT_HWCAP` 只报 `FP | ASIMD | CRC32 | ATOMICS`，v8.0 之后扩展一律 `SIGILL`。 |
+| 仅做到 ARMv8.0 划界 | 核心补齐 ARMv8.0 全部标量浮点、Advanced SIMD 与 ARMv8.0 加密扩展（SHA-1/SHA-256 内联翻译并含 `MOV+SHA256H+SHA256H2` 融合；AES 四条指令仅走 `called()` 规范语义防 `+crypto` 二进制 `SIGILL`；64 位 `PMULL`/`PMULL2` 经 Karatsuba 加速）；`AT_HWCAP` 报 `FP | ASIMD | SHA1 | SHA2 | CRC32 | ATOMICS`（`AES` 与 `PMULL` 不上报，默认继续走更快的 NEON vpaes/软件路径），v8.0 之后扩展一律 `SIGILL`。 |
 | NaN 按架构传播；FMA 运行时探测 | 标量/向量浮点遇 NaN 时走冷路径调核心按 `FPProcessNaNs` 算（`float` 夹具量不出开销）。Wasm `relaxed_madd` 规范不保证单次舍入，启动时用 `(1±2⁻²⁷)` / `(1±2⁻¹³)` 实测 f64 与 f32 均融合才开 `TRANSLATE_FMA`（~1 ns vs 核心三路径精确软件 FMA 15–23 ns）。 |
 | `brk` 固定在映像末尾 | 与 WALI 程序一致，libc 自动退回 `mmap`，不改动内核 `Mm`。 |
 | 解释器紧接主程序之后 | 不同于 Linux 放在 mmap 顶：两者同在内存起始段，`brk` 仍为程序末尾，mmap 区在其后，且主程序与解释器（musl 即 libc）天然共用一块翻译缓存。 |
@@ -38,7 +38,7 @@
 ## 地址空间
 
 - **上限与拒载**：线性内存上限 **2 GiB**（`maxPages = 32768`，WALI 层指针为有符号 32 位）。ELF 任一段 `< 64 KiB` 或映像末尾 `> 2 GiB − 64 MiB`（`elf.ts`）直接 `ENOEXEC`；客户 64 位地址高 32 位非零或 `< 64 KiB` 一律 `SIGSEGV`（空指针解引用/调用均触发）。
-- **64 KiB 以下保留区**：归核心与运行时专用（`1024..0xfac` 核心常量；`0x8000` `CODE_*`；`0x8208` `PAIR_LOCK`；`0x8400` `CODE_FILES` 127 槽；`0xc000` `CODE_MAP`）。系统调用所有地址参数、iovec/`msghdr`/`execve`/`pselect6`、`/dev/webcodecs`（4 个 ioctl）的嵌套 64 位指针与 `/dev/gpu`（`GPU_IOC_RING`）环地址落在 `< 64 KiB` 或 `>= 2³²` 均回 `EFAULT`（防止 WALI 低 32 位截断覆写核心常量或锁）；`NULL` 仅在 `NULLABLE` 或 0 字节 `SIZED` 放行。
+- **64 KiB 以下保留区**：归核心与运行时专用（`1024..0x1a00` 核心常量；`0x8000` `CODE_*`；`0x8208` `PAIR_LOCK`；`0x8400` `CODE_FILES` 127 槽；`0xc000` `CODE_MAP`）。系统调用所有地址参数、iovec/`msghdr`/`execve`/`pselect6`、`/dev/webcodecs`（4 个 ioctl）的嵌套 64 位指针与 `/dev/gpu`（`GPU_IOC_RING`）环地址落在 `< 64 KiB` 或 `>= 2³²` 均回 `EFAULT`（防止 WALI 低 32 位截断覆写核心常量或锁）；`NULL` 仅在 `NULLABLE` 或 0 字节 `SIZED` 放行。
 - **程序摆放与主线程栈**：
   - **PIE（静态与动态相同）**：主程序固定装在 `64 KiB + 2 MiB`（`PIE_BASE = 0x210000`），下方 2 MiB 为主线程栈，栈溢出落入 `< 64 KiB` 报 `SIGSEGV`；状态区与翻译工作区从 mmap 区分配。
   - **定址程序（`ET_EXEC`）**：按链接地址装入。链接低于 `0x210000`（如 Go 从 `64 KiB` 起）时栈从 mmap 区取（下方无保护间隙）；链接够高（GNU ld 4 MiB、zig/lld 16 MiB）时，`mainStack()` 把线程状态区（320 KiB）、翻译工作区（1 MiB）与至多 8 MiB 栈塞进程序下方空洞，避免额外扩内存（4 MiB BusyBox 进程从 7.2 降至 5.9 MiB）。但 `[0, Mm.base)`（页对齐后的 `image.end`）仍整段记为写过：未用到的低地址空洞计入进程用量、fork 复制与池回收清零。
@@ -89,12 +89,12 @@ AArch64 用 `asm-generic/unistd.h` 调用表，经 `src/arm64/syscalls.ts` 转�
   - **经 PLT 直达**：认出标准 PLT 桩（可选 `bti c` + `adrp/ldr/add/br x17`），翻译时读 GOT 槽直达目标函数（跳过指回 PLT ±64 KiB 内的未绑定 lazy 槽），运行时比对槽值变化则退回解释，并将 PLT 桩与 GOT 槽记入源——使动态链接 `sh` 从慢三成追平静态版。
   - 放弃的优化：Wasm 无 callee-saved 寄存器，跨调用保活仍走宿主栈，因此未做 `x19–x30`/参数寄存器优化；`br` 仅占 `sh` 转移 2%、`awk` 7%，内联缓存收益低未做；`SLICE` 从 `65536` 拉到 `2²⁰` 无可测收益。
 - **寄存器写穿与局部变量**：
-  - 通用寄存器、V 寄存器与惰性标志（`FK`/`FA`/`FB`，跨区域原样传递、仅在派发边界与 `nzcv` 互换）全部**写入即同步状态区**（write-through），出口/调用前/旁路零写回。原“仅出口写回”因每次访存旁路都把改过寄存器的活跃区间拉满整函数，致 V8 溢出栈占翻译执行时间 ~20%；改写穿后 `sh` 快 ~10%、`awk` 快 ~15%、Wasm 小 15%，仅极紧凑无访存循环变慢（空 `subs; b.ne` 0.72 → 1.08 ns，`float` −4%）。同块重设或设而不读确有冗余存，但实测目标负载访存过密，把写穿推迟到下一个可能离开点（访存/调用/块末）省不了几次存，故未做。V 寄存器全量入口/调后加载+写穿（试过按脏标志写回仅 `float` +3% / `awk` −2.5% 在噪声内；试过入口延迟加载无差别）。
+  - 通用寄存器与惰性标志（`FK`/`FA`/`FB`，跨区域原样传递、仅在派发边界与 `nzcv` 互换）全部**写入即同步状态区**（write-through），出口/调用前/旁路零写回。原“仅出口写回”因每次访存旁路都把改过寄存器的活跃区间拉满整函数，致 V8 溢出栈占翻译执行时间 ~20%；改写穿后 `sh` 快 ~10%、`awk` 快 ~15%、Wasm 小 15%，仅极紧凑无访存循环变慢（空 `subs; b.ne` 0.72 → 1.08 ns，`float` −4%）。V 寄存器入口/调后全量加载，但在**单个基本块内延迟写回**（`vdirty` 位图，在访存旁路检查、调核心 `call()`、浮点 NaN 冷路径与基本块末统一刷回状态区），并针对 SHA-1/SHA-256 维护基本块内标量通道缓存（`Scache`：3 槽四通道 + 2 槽单通道），消除 64/80 轮循环中每 4 轮一次的 XMM 打包/拆包与百余次冗余 `v128.store` 导致的栈溢出。
   - 局部变量按首次出现动态声明：基线编译器入函数清零全部声明变量，固定声明 32 i64 + 33 v128 曾让 `md5sum` 慢 10%。
 - **访存、旁路与核心调用**：
   - 单次无符号比较 `(addr − 64 KiB) > (limit − 64 KiB − 64)` 同时拦截 `< 64 KiB`、越界与高 32 位非零（`SLACK = 64 B` 覆盖最大结构向量访存）；0–64 KiB 偏移直接复用基址局部（`base_kept()`）；原子指令额外查对齐，未对齐旁路交解释器防 Wasm trap。
   - 旁路出口压成单个打包整数跳至 `sided()`（~7 B vs 旧 ~18 B，离入口超 400 万条退回旧法）；无区域用标志帮助函数的模块（python 启动占 5/6）把函数 0 缩为 `unreachable` 桩。以上将 python 启动 Wasm 从 ~38 B/条压到 ~32 B/条（并入使 `sh` Wasm 体积增约六成至 ~1,005 KB；剩余大头：写穿 14%/单次 7–10 B、访存检查 ~14 B/次、预算 6%/每块 7 B、收尾 5.6%/~120 B）。
-  - 解码表 77 行中：**72 行**有内联快路径，38 行在 `interp.rs` `called()` 中（其中 **35 行**有常用编码内联，`OP_FP_DP3` 仅在 `TRANSLATE_FMA` 开启时内联；**3 行** `ldstexcl_pair`/`casp`/`simd_scalar_3diff` 全走核心调用——`lanes.rs` 对所有 `scalar` 三不同宽形式恒返回 `Some(false)`），2 行（`svc`/`brk`）在 `region.rs` 记为 `Class::Stop` 始终截断基本块；另 `IC IVAU` 属 `OP_SYS`（`Class::Plain`），在 `translate.rs` `effects()` 返回 `None` 处旁路退出交解释器执行。仍调核心的主要类别包括 CRC32、原子极值、非 `TPIDR_EL0` 系统寄存器、`FRINTA`/`FCVTA*`、半精度转换，以及 Wasm 缺整寄存器指令的 SIMD（按寄存器移位、32/64 位饱和、`SQDMULH`、`PMUL`/`PMULL`、`CLS`/`CLZ`/`RBIT`、估算与浮点 NaN 冷路径）。调用核心处理函数约 4 ns/条，但带活跃 V 寄存器时因宿主调用约定不保留向量寄存器跃升至 ~20+ ns（未内联的按寄存器移位 35–40 ns，64 位饱和/估算 50–170 ns）。
+  - 解码表 80 行中：**74 行**有内联快路径（含 `crypto_sha2`/`crypto_sha3` 全部 10 条 SHA-1/SHA-256 指令与基本块内 `MOV+SHA256H+SHA256H2` 窥孔融合），41 行在 `interp.rs` `called()` 中（其中 **37 行**有常用编码内联，`OP_FP_DP3` 仅在 `TRANSLATE_FMA` 开启时内联；**4 行** `ldstexcl_pair`/`casp`/`simd_scalar_3diff`/`crypto_aes` 全走核心调用——`lanes.rs` 对所有 `scalar` 三不同宽形式恒返回 `Some(false)`，`crypto_aes` 仅保规范语义不内联），2 行（`svc`/`brk`）在 `region.rs` 记为 `Class::Stop` 始终截断基本块；另 `IC IVAU` 属 `OP_SYS`（`Class::Plain`），在 `translate.rs` `effects()` 返回 `None` 处旁路退出交解释器执行。仍调核心的主要类别包括 CRC32（双 256 项查表加速）、AES（`AESE`/`AESD`/`AESMC`/`AESIMC`）、原子极值、非 `TPIDR_EL0` 系统寄存器、`FRINTA`/`FCVTA*`、半精度转换，以及 Wasm 缺整寄存器指令的 SIMD（按寄存器移位、32/64 位饱和、`SQDMULH`、`PMUL`/`PMULL` 经 3×32 位 Karatsuba 加速、`CLS`/`CLZ`/`RBIT`、估算与浮点 NaN 冷路径）。调用核心处理函数约 4 ns/条，但带活跃 V 寄存器时因宿主调用约定不保留向量寄存器跃升至 ~20+ ns（未内联的按寄存器移位 35–40 ns，64 位饱和/估算 50–170 ns）。
 - **表满与回收**：区域表仅用半满（4096 项，待取至多 2048 项），新模块余量不足时**整表清空**再整体登记，保证模块内区域全在或全不在；摘掉模块时函数表槽按长度归还空闲表，不随作废次数无限增长。
 
 ### 共用
@@ -112,7 +112,7 @@ AArch64 用 `asm-generic/unistd.h` 调用表，经 `src/arm64/syscalls.ts` 转�
 
 以下除标注 Chromium 158 外，均测于 4 核云端容器、Node 22（容器常见 20–30% 抖动）。
 
-- **体积**：`src/arm64/core.wasm` **145,281 B（Node zlib gzip -9 54,636 B）**；合并主干 `3c348c0` 基线 `dist/arm64.js` 35,922 B（gzip 15,289 B），常驻增量 `kernel.worker.js` +7,303 B、`process.worker.js` +524 B、`h5box.js` +30 B、`frame.js` +14 B、`lite.js` +8 B。
+- **体积**：`src/arm64/core.wasm` **160,239 B（Node zlib gzip -9 61,755 B，`__data_end = 0x1a00`）**；合并主干 `3c348c0` 基线 `dist/arm64.js` 35,922 B（gzip 15,289 B），常驻增量 `kernel.worker.js` +7,303 B、`process.worker.js` +524 B、`h5box.js` +30 B、`frame.js` +14 B、`lite.js` +8 B（加密扩展一期未增加首屏及 `arm64.js` 字节）。
 - **编译与传输代价**：V8 验证+基线编译 ~75 ns/B，优化编译 ~0.4 µs/B（与函数大小无关）。1,000 模块（~2.8 KB/个）随启动消息发送：Chromium 新 Worker 6–9 ms、复用 Worker 0.6–1.7 ms（Node 27 / 0.5 ms），自行编译需 62–76 ms。后台编译 Worker 实测收益 `< 1%`，不做。
 
 **浏览器（Chromium 158）同盒连续运行中位数（ms）**：
@@ -148,7 +148,7 @@ AArch64 用 `asm-generic/unistd.h` 调用表，经 `src/arm64/syscalls.ts` 转�
 | BusyBox `md5sum` 1.1 MB（1,170 万条） | 1,000–2,000 MIPS | 紧凑循环无调用 |
 | `float` 夹具 ×40（6,000 万条，47% 浮点） | ~1,200 MIPS（本机 `-O2` 31 ms 的 ~1.6×） | 写穿比旧版慢 ~4% |
 | `neon` 夹具 ×40（5,100 万条，169 种形式） | 22.8 ms（解释 381 ms） | 调核心占比 0.1% |
-| `openssl speed -bytes 1024` | sha256 112、sha1 172、md5 297、aes-128-cbc 233 MB/s | 未报 AES/SHA2 HWCAP，走 NEON vpaes 与标量 SHA |
+| `openssl speed -evp`（16 KiB，默认 `OPENSSL_armcap=0x19`） | sha256 437（1 KiB 322）、sha1 954（1 KiB 552）、aes-128-gcm 172、aes-128-cbc 290 MB/s | 开启 `HWCAP_SHA1`/`SHA2` 后较标量（sha256 209、sha1 419 MB/s）提速 2.09× / 2.28×；AES/GCM 仍走 NEON vpaes，基本块延迟写回附带令 GCM 快 30%（工作站 Node 22.23 三次中位） |
 | 单条内联 SIMD / 单次调用加返回（减空循环） | SIMD 1.0–1.4 ns（`ld3` 6.8 ns，半精度 `fcvtl` 调核心 51 ns） | 并入调用量不出；`bl` 2.8–4.4 ns；`blr` 4.1 ns |
 
 ## 多线程
@@ -176,7 +176,7 @@ AArch64 用 `asm-generic/unistd.h` 调用表，经 `src/arm64/syscalls.ts` 转�
 
 ## 测试与核对
 
-- **证明链与盲区**：核心由 7,710 条 Unicorn 2.1.4 向量（2,947 条未定义；FP/ASIMD 用 Cortex-A72 型号，其余用全功能型号含 LSE）+ 手写 `RARE`/精确整数 FMA（单双精度各 4.5 万难舍入组）+ 本机 C 参照夹具（`compute`/`flow`/`float`/`neon`，`float` 关自动向量化与隐式融合）作证；翻译器与核心解释器锁步比对（向量、`CALLED` 区域中段同步、600+400 种子随机程序与夹具）。**盲区**：云端无法装 `qemu-user`，尚无全程序级 `qemu-aarch64` 对拍；未内联行两边跑同一处理函数，仅靠向量与手写用例防双边同错。
+- **证明链与盲区**：核心由 8,030 条 Unicorn 2.1.4 向量（含 320 条加密扩展向量：80 `crypto_aes`、80 `crypto_sha2`、160 `crypto_sha3`；FP/ASIMD 与加密扩展用 Cortex-A72 型号，其余用全功能型号含 LSE）+ FIPS 197（AES-128/192/256）与 FIPS 180-4（SHA-1/SHA-256）规范向量 + 手写 `RARE`/精确整数 FMA（单双精度各 4.5 万难舍入组）+ 本机 C 参照夹具（`compute`/`flow`/`float`/`neon`，`float` 关自动向量化与隐式融合）作证；翻译器与核心解释器锁步比对（向量、`CALLED` 区域中段同步、600+400 种子随机程序、SHA256 窥孔融合与标量缓存定向测试及夹具）。**盲区**：云端无法装 `qemu-user`，尚无全程序级 `qemu-aarch64` 对拍；未内联行两边跑同一处理函数，仅靠向量与手写用例防双边同错。
 - **Unicorn 2.1.4 怪癖与向量生成约束**（`tests/programs/arm64/gen-vectors.py`）：窄于 64 位 `LDSMIN` 等误拿全 `Rs` 比较（向量仅留 64 位，窄版在 `arm64-core.test.ts` 手写）；独占监视器跨次残留（每次先执行 `CLREX`）且缓存 TB（须调 `ctl_remove_cache`）。`gen-vectors.py` 与 `tests/unit/arm64-machine.ts` 各维护一份 `initial()` 初态函数，改一侧必须同步改另一侧；每行使用独立 PRNG（增改单行不扰动他行向量）；Unicorn 仅装在临时 venv 生成向量，不入库。
 - **外部包与常用命令**：
   - 第三方测试程序（Alpine / Debian / Go）不入库，用 `node tests/programs/arm64/fetch.mjs` 按 sha256 取到 `demo/apps/arm64/`（缺则跳过；上游镜像只留最新修订，失效需更新脚本版本与摘要）。
@@ -187,7 +187,7 @@ AArch64 用 `asm-generic/unistd.h` 调用表，经 `src/arm64/syscalls.ts` 转�
 ## 已知限制与未解决项
 
 - **浮点边界（`fp.rs` 偏离项）**：舍入恒为就近偶数（忽略 `FPCR` 舍入模式与 `DN`/`FZ`/`AH`）；`FPSR` 仅 `QC` 准确，其余异常标志（IOC/DZC/OFC/UFC/IXC/IDC）恒 0。若补，应限定在非默认 `FPCR`/触碰 `FPSR` 时退回解释器，不拖慢翻译路径。
-- **ARMv8.0 之后扩展**：半精度算术（FEAT_FP16）、点积、RDM、FHM、FCMA、`FRINT32/64`、`FJCVTZS`、BF16、I8MM、SVE、ARMv8.3 `LDAPR` 以及加密扩展（AES/SHA，64 位 `PMULL` 除外）均 `SIGILL` 并写内核日志（`openssl`/Go TLS 走软件实现）。
+- **ARMv8.0 之后扩展**：半精度算术（FEAT_FP16）、点积、RDM、FHM、FCMA、`FRINT32/64`、`FJCVTZS`、BF16、I8MM、SVE、ARMv8.3 `LDAPR` 与 ARMv8.2+ 加密扩展（SHA3/SHA512/SM3/SM4）均 `SIGILL` 并写内核日志；ARMv8.0 加密扩展全部 14 条指令（SHA-1/SHA-256/AES）与 64 位 `PMULL` 均已具备规范语义，默认 `AT_HWCAP` 仅开放 `SHA1`/`SHA2`（`AES`/`PMULL` 维持不上报，避免拖慢默认 NEON 路径）。
 - **缓存与内存上限（复审遗留）**：
   - 跨映像翻译缓存（每文件至多 32 MiB SAB + 内核模块 Map，不计入进程 `limits.memory`，而状态区/栈/工作区计入）尚无总量限额或淘汰机制（各线程以记录字偏移索引 `known` 与 `moduleOf`，无法原地单条 LRU 淘汰，做淘汰只能整块替换），长会话跑大量程序或在 WebKit 共享内存预算下需补限额；
   - `jit.rs` 区域表开放寻址探测循环无 `REGION_ENTRIES` 步数上限（单进程自损填满 `BLOCK_REGIONS` 可致自身 Worker 死循环，须外部 `kill`）；
