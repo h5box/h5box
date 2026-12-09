@@ -83,8 +83,8 @@ export function createAdminSyscalls(ctx: AdminContext): Record<string, WaliImpl>
     return v;
   };
 
-  /** Runs a *ctl call whose result is a number or { ret, ds | info }, writing what it returns at `buf`. */
-  const ctl = (r: KValue, buf: number, writeDs: (ds: Record<string, any>) => void, writeInfo: (info: (number | bigint)[]) => void): number => {
+  /** Runs a *ctl call whose result is a number or { ret, ds | info }. */
+  const ctl = (r: KValue, writeDs: (ds: Record<string, any>) => void, writeInfo: (info: (number | bigint)[]) => void): number => {
     if (typeof r === 'number') return r;
     const res = r as { ret: number; ds?: Record<string, any>; info?: (number | bigint)[] };
     if (res.ds) writeDs(res.ds);
@@ -100,7 +100,6 @@ export function createAdminSyscalls(ctx: AdminContext): Record<string, WaliImpl>
     const set = cmd === A.IPC_SET ? readSet(buf, 88) : null;
     return ctl(
       call(K.msgctl, id, cmd, set),
-      buf,
       (ds) => {
         mem.zero(buf, SIZEOF_MSQID_DS);
         writePerm(buf, ds.perm);
@@ -156,7 +155,6 @@ export function createAdminSyscalls(ctx: AdminContext): Record<string, WaliImpl>
     }
     return ctl(
       call(K.semctl, id, num, cmd, cmd === A.IPC_SET ? readSet(p) : null),
-      p,
       (ds) => {
         mem.zero(p, SIZEOF_SEMID_DS);
         writePerm(p, ds.perm);
@@ -177,7 +175,6 @@ export function createAdminSyscalls(ctx: AdminContext): Record<string, WaliImpl>
     const set = cmd === A.IPC_SET ? readSet(buf) : null;
     return ctl(
       call(K.shmctl, id, cmd, set),
-      buf,
       (ds) => {
         mem.zero(buf, SIZEOF_SHMID_DS);
         writePerm(buf, ds.perm);

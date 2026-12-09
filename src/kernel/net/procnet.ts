@@ -3,7 +3,7 @@
 
 import { AF_INET, AF_INET6, AF_UNIX, SOCK_DGRAM, SOCK_STREAM } from '../../shared/abi.ts';
 import { NET_INTERFACES } from '../../shared/netif.ts';
-import type { NetStack, SockAddr, Socket } from './socket.ts';
+import type { NetStack, SockAddr } from './socket.ts';
 
 // TCP states as /proc/net/tcp numbers them.
 const TCP_ESTABLISHED = 0x01;

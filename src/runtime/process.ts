@@ -150,7 +150,6 @@ export class ProcessRuntime implements WaliHost {
   private signalDepth = 0;
   private entry: Entry = { kind: 'start' };
   private warned = new Set<string>();
-  private debug = false;
   /** Kernel-call statistics (StartMessage.stats), and when the fork() in progress last moved on. */
   private stats: ProcessStats | null = null;
   private forkMark = 0;
@@ -201,7 +200,6 @@ export class ProcessRuntime implements WaliHost {
     this.argv = msg.argv;
     this.envFile = msg.envFile;
     this.bootTime = msg.bootTime;
-    this.debug = msg.debug ?? false;
     this.image = msg.image;
     this.mem = new Mem(msg.memory);
 
