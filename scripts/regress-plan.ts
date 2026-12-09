@@ -164,6 +164,12 @@ export const RULES: Rule[] = [
     select: [],
     follow: false,
   },
+  {
+    id: 'ci',
+    match: /^\.github\/workflows\//,
+    why: 'GitHub Actions jobs (the AArch64 memory-order check on an ARM host): run on GitHub, by hand and at most a few times a day, not a gate',
+    select: [],
+  },
   { id: 'compat', match: /^tests\/compat\//, why: 'npm run test:compat and the profiles: run by hand, not a gate', select: [] },
   {
     id: 'release',
