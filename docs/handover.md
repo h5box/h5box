@@ -29,13 +29,13 @@
 - **程序包是 `w10/apps-sc3o-photo.tgz`**（12-08 图像编辑合入起：sc3n 加 `photocraft.{wasm,desktop,svg}`，157 个文件；sc3n 是 CAD 合入时 sc3i5 加 `cadcraft.{wasm,desktop,svg}`；sc3i5 是三维建模合入时 sc3l 加 `modeling.{wasm,desktop,svg}`，其余 148 个逐字节相同；sc3l 是 12-07 拖放合入时 `apps-sc3g-deck-pdf.tgz` 只换了打过 winit 拖放补丁的 `pdfcraft.wasm`；sc3g 是 12-06 “演示”返工合入时 `apps-sc3f2-pdf.tgz` 只换了“演示”的程序；sc3f2 是 `apps-sc3e2-deck.tgz` 加“PDF”的三个文件；
   sc3e2 是 `apps-sc3d-frame.tgz` 加“演示”的程序与桌面条目；sc3d 是 `apps-sc3a-spawn.tgz` 只换了表格的程序与桌面条目；sc3a 是 `apps-sc2d-onebin.tgz` 里
   那 11 个程序换成 sc3 重编的；sc2d 是 v0.8.0 的 `apps-sc2b.tgz`
-  换上合一的两个办公程序、去掉两个独立的 CLI；`third-party-programs.md` 四节“候选包”；v0.9.0 发出的是它加发版回归编出的
+  换上合一的两个办公程序、去掉两个独立的 CLI；[third-party-programs.md](third-party-programs.md#候选包-apps-sc3a-spawntgz)；v0.9.0 发出的是它加发版回归编出的
   `node.jsexe`、`node-amaro.js`）：仓库里终端、Python、盒里 Node 的密码学与四个办公程序的测试要配它；工作站回归默认的包就是它（预览站默认演示包，见下）
   （改前的脚本是 `regress.sh.bak-sc3n`、`.bak-sc3i5`、`.bak-sc3l`，更早的 `.bak-sc3g`、`.bak-sc3f2` 等），本机的 `demo/apps` 也要是这个包的。环境的停止检查要求未推的提交都推上去，所以没过门槛的提交也会先在开发分支上，`main` 只快进到过了门槛的那个提交。
 - **演示站另用 `w10/apps-sc3l-demo4.tgz`**（12-08 用户定：开发中出了包的程序先放进演示站，好提前找问题）：默认包 sc3o 加 `apps-sc3k-llama` 的
   `llama.wasm`，158 个文件，与前一个 `apps-sc3l-demo3.tgz`（sc3n 加图像编辑与 llama）逐字节相同；`preview.sh` 默认就是它（改前 `preview.sh.bak-demo3`、`.bak-demo2`）。
   这些程序出了新包就照此重打（旧的不覆盖），都合入主干后演示站回到默认包。
-- **门槛的近况**：v0.7.0 之后每一批的门槛、败的归类与根因都在 `docs/testing.md`（门槛表 `46b1125` 起的各行、偶发清单 11-30 与 12-01 的条目、“失败的归类”），逐批的经过见 `10ce817f` 上本节的旧版。
+- **门槛的近况**：v0.7.0 之后各批门槛的历史流水已随 `docs/testing.md` 压缩移出（查 git 历史），当前未解决偶发与处理原则见 [testing.md](testing.md#失败的归类)，逐批经过见 `10ce817f` 上本节的旧版。
   最近四轮都是整套（`full`），六道拦截道第一遍全过：`d005a88d`、`5f9bdc83`、`034b91a1` 与发版回归 `366d3dcc`；WebKit 记录道后两轮都是 429 过、3 败、23 跳过，败的三条登记在第 9 节。
   发版之后的 `875d9e33`（开发依赖）按改动跑了五道的全部文件，第一遍全过（`w56-875d9e33-1201-182816`）。
   11-30 18:07 重启过 WSL（第 6 节），机器快了约四分之一：此后各轮的用时不要和 11-21 到 11-30 之间的直接比。
@@ -55,10 +55,10 @@
 - **授权**：工作站的 ssh 授权是按会话给的，接手的会话要请用户重新授权（经用户配的 SSH 连接器申请：给用户授权页的链接，
   批了才能用，一次一天；到期时间记在 `AGENTS.md`“项目记忆”的环境一条）；用户的 Windows 主机（发版用）每次单独授权。
   发 v0.9.0 用的那次主机授权到 12-12 03:27，主机上的临时文件发完就删了。
-- 12-05 合入浏览器的标签页移进窗口标题栏（`520c2fa`；门槛在工作站，`docs/testing.md` 门槛表 520c2fa 一行与偶发清单 12-05 的两条）。
-  同日修了它首跑露出的偶发：盒里浏览器的首个空白页在路上时不再另赋地址（`8cc291b`，门槛表同名一行）；办公程序合一的原型合入（`a39e59d`，结论 [craft-onebin.md](craft-onebin.md)，等用户定，第 3 节）。
+- 12-05 合入浏览器的标签页移进窗口标题栏（`520c2fa`，门槛在工作站）。
+  同日修了它首跑露出的偶发：盒里浏览器的首个空白页在路上时不再另赋地址（`8cc291b`）；办公程序合一的原型合入（`a39e59d`，结论 [craft-onebin.md](craft-onebin.md)，等用户定，第 3 节）。
 - 12-04 合入盒里浏览器第 1、2 段（[browser.md](browser.md)）；12-04 又合入命令提速与第 3 段（应用窗口的底层能力），任务书的四段都做完了（任务书已删，结论在 browser.md），交来照第 5 节审、过门槛、合入。
-- **下次发版说明要写的不兼容改动**：新程序包里 11 个程序（sc3 上重编的 9 个命令行程序及 `deckcraft.wasm`、`pdfcraft.wasm`）导入 `wali.SYS_h5box_spawn`，放在旧 dist 上回 `ENOSYS`、起不了子进程（`make` 跑不了 recipe；第三方清单“候选包 `apps-sc3a-spawn.tgz`”的“发版时”）。盒里浏览器第 1 段：页面模式与同站 frame 下 Portal 的文档带 `Document-Isolation-Policy: isolate-and-credentialless`（跨站 frame 不加）；Chromium 里嵌入方脚本读 Portal `<iframe>` 的 `contentDocument` 会抛 `SecurityError`，盒里的页面也碰不到嵌入页的 DOM；`postMessage`、`box.fetch()`、`box.capturePortal()` 不受影响。直接操作 Portal iframe DOM 的集成改用 `postMessage`，或把 frame 部署到独立的跨站源。
+- **下次发版说明要写的不兼容改动**：新程序包里 11 个程序（sc3 上重编的 9 个命令行程序及 `deckcraft.wasm`、`pdfcraft.wasm`）导入 `wali.SYS_h5box_spawn`，放在旧 dist 上回 `ENOSYS`、起不了子进程（`make` 跑不了 recipe；见 [third-party-programs.md](third-party-programs.md#候选包-apps-sc3a-spawntgz)）。盒里浏览器第 1 段：页面模式与同站 frame 下 Portal 的文档带 `Document-Isolation-Policy: isolate-and-credentialless`（跨站 frame 不加）；Chromium 里嵌入方脚本读 Portal `<iframe>` 的 `contentDocument` 会抛 `SecurityError`，盒里的页面也碰不到嵌入页的 DOM；`postMessage`、`box.fetch()`、`box.capturePortal()` 不受影响。直接操作 Portal iframe DOM 的集成改用 `postMessage`，或把 frame 部署到独立的跨站源。
 
 ## 2. 接下来
 
@@ -67,8 +67,8 @@ v0.8.0 发完之后，用户说下一批不着急（12-01 18:51；往下怎么�
 
 1. **WebKit 里一次起 40 个进程内核停住**（`99-display-shell-tasks` 页面一步）：12-01 查过（子代理约 1 小时 40 分，只查不改；主会话逐条对过工作站上的日志，改了报告里两处说过头的）。
    卡在内核建进程内存的那一句（WebKit 里 `new WebAssembly.Memory` 不回来），与共享内存的额度是两件事；WebKit 里的原因没查到底，产品与测试都没改。
-   结论、数字、没查清的在 `docs/testing.md` 偶发清单 12-01 的一条与 `architecture.md` 缺口 20；日志、探针与跟踪补丁在工作站 `w56-w-webkit-stall/`。**改不改、怎么改等用户定（第 3 节）。**
-2. **开发依赖的审计**（12-01 做了，`875d9e33`，过了门槛进了主干）：`overrides` 把 `undici` 钉到 7.30.2、锁文件里 `cross-spawn` 升到 7.1.2，`npm audit` 0 条，产物逐字节不变（`docs/testing.md` 门槛表 875d9e33 一行）。
+   结论、数字、没查清的在 [testing.md](testing.md#当前未解决的已知偶发与失败) WebKit 一节与 `architecture.md` 缺口 20；日志、探针与跟踪补丁在工作站 `w56-w-webkit-stall/`。**改不改、怎么改等用户定（第 3 节）。**
+2. **开发依赖的审计**（12-01 做了，`875d9e33`，过了门槛进了主干）：`overrides` 把 `undici` 钉到 7.30.2、锁文件里 `cross-spawn` 升到 7.1.2，`npm audit` 0 条，产物逐字节不变。
    v0.8.0 的发版说明里那一句写的还是 11-30 的结果：用户 12-01 定，已经发布了就先不改，前后的情形记在文档里。
 3. **“启动更快”没做的三处**：frame 模式里页面预取镜像开头、`exportSnapshot()` 指定排最前的路径、Firefox 与 WebKit 的启动时间没量
    （`docs/status.md`“路线图”的“余项”启动成本一条）。
@@ -134,7 +134,7 @@ v0.8.0 这一轮的备查：
   真 Safari 上有没有这回事没有实测（只有 Playwright 的构建）。主会话的建议：有苹果设备就先做一个自测页在真机上量；确实会卡，先丙一轮、不成再乙；甲随哪一条都可以顺手做。
 - 按改动的门槛要不要带上 WebKit 记录道（只跑计划里的步骤文件、只作记录）：`8df58a8` 那一轮带了，29 个步骤文件 291 秒、与别的道同时跑，
   整轮没有变长；不带的话，只在 WebKit 败的测试毛病要到发版前的整套才看得到（11-30 那一次攒了三类 23 条）。12-01 再问过，还没答复。
-- **12-01 定了的**：v0.8.0 的发版说明不改（18:51，“发布了就先不改了”；“依赖审计”一句与现在的结果对不上，前后记在 `docs/testing.md` 门槛表 875d9e33 一行）；版本号 v0.8.0、发、演示站换（16:33）；盒里 Node 的 WebCrypto 做甲、LaTeX 导出的头一行换、frame 模式键盘交接剩下的一种漏键根治，都跟这一版（04:41）；
+- **12-01 定了的**：v0.8.0 的发版说明不改（18:51，“发布了就先不改了”；“依赖审计”一句与现在的结果对不上，见提交 `875d9e33`）；版本号 v0.8.0、发、演示站换（16:33）；盒里 Node 的 WebCrypto 做甲、LaTeX 导出的头一行换、frame 模式键盘交接剩下的一种漏键根治，都跟这一版（04:41）；
   libdbus 取 Academic Free License 2.1 没问题；上游的品牌许可文件**不放进程序包**（“能不放就不放，或者简要一句话，体积优先”：随包的 `THIRD-PARTY.md` 里有一句说明）；
   余下的五条兼容道往后放（12-05 交出去、当天都做完进了主干，见第 11 节）；开发分支上放不放没过门槛的提交由主会话定（照现在的做法：先推开发分支，`main` 只快进到过了门槛的）。
 - **12-03 08:28 定的方向（没排期）：盒里的浏览器能力**。场景：AI 测自己在盒里做的网站；AI 写的应用装好给用户用。用浏览器的是盒里的程序（盒外经 `box.run` 也能用），命令就用 `playwright-cli`（不做 MCP）；桌面上要有一个浏览器应用；截图近似即可；先只保 Chromium。
@@ -208,7 +208,7 @@ v0.8.0 这一轮的备查：
   6. 排着队还没起跑的一轮要撤：`with-lock.mjs --list` 里票名末尾是它的 PID，核对 `/proc/<pid>/cmdline` 是那一轮再 `kill -TERM`。
      WebKit 记录道有一片挂住不收尾（步骤都超时了、机器空着；默认要等满 3600 秒）：`docker top <那一道的容器> -eo pid,etime,comm`
      找 `WPEWebProcess`，核对后 TERM，这一道就收尾、照常出结果；要限时就给 `regress.sh` 加 `--timeout <秒>`。
-- **已知偶发**在 `docs/testing.md` 的偶发清单与 `docs/status.md`“还留着的”；近来常见：Firefox `Target crashed`（`12-worker-reuse`、
+- **已知偶发**在 [testing.md](testing.md#当前未解决的已知偶发与失败) 与 [status.md](status.md)“还留着的”；近来常见：Firefox `Target crashed`（`12-worker-reuse`、
   `72-webcodecs`、`99-display-shell-tasks`）、满载下的计时类。机器空闲时单跑反而更容易露出次序类的毛病：压测要加负载也要试空载串行。
 
 ## 6. 预览站与演示站（工作站 `~/h5box-toolchain/w48-preview/`）
@@ -265,10 +265,10 @@ v0.8.0 这一轮的备查：
   `picker.ts` 一处）没排查；frame 模式键盘交接根治（`034b91a1`）之后还剩的情形在 `docs/status.md`“启动、任务栏与键盘的已知限制”。
 - **第二批余下**：通知区没开始；“设置”用户定先不加（原型量到首屏包 +680，预算 400）。文件拖进程序窗口 12-07 进主干（`2e11a19`，[display.md](display.md)“拖放”；winit 共用补丁 `winit-0.30-wayland-dnd.patch` 四个办公程序下次重编自动带上，三维建模的 winit 没有这段代码）。
 - **同线程 box**（status.md 路线图一行）：用 JSPI 在一个线程上跑真内核，免隔离头、去掉 just-bash、只做命令行。12-07 用户提出后
-  又说没有 JSPI 的浏览器会没有退路，JSPI 等用户想好再说；别主动催。真做前还要定 [jspi-threads.md](jspi-threads.md) 第 8 节余下两件。
+  又说没有 JSPI 的浏览器会没有退路，JSPI 等用户想好再说；别主动催。真做前还要定 [jspi-threads.md](jspi-threads.md#动手前待拍板与推荐分步) 余下两件。
 - **WebKit 记录道**：等指针的帮手、没有 OPFS 的几步、`99-display-shell-places` 在没有 `moveBefore` 时起不来，这三类测试的毛病已改
   （`8df58a8` 一批）。`99-desktop-page`“没取到的文件叫得出名字”一步 12-01 随“启动更快”改好了（WebKit 里第一次通过）。
-  还败的（`docs/testing.md` 偶发清单）：`99-display-shell-tasks` 页面一步（12-01 查过：进程数到不了 40 是 WebKit 的共享内存额度；约一半的情形等满 300 秒是内核停在
+  还败的（[testing.md](testing.md#当前未解决的已知偶发与失败)）：`99-display-shell-tasks` 页面一步（12-01 查过：进程数到不了 40 是 WebKit 的共享内存额度；约一半的情形等满 300 秒是内核停在
   建共享内存的那一句里，WebKit 里的原因没查到底，怎么办等用户定，第 3 节）、`89-display-portal` frame 的会话总线一步（没查到根因）；帮手修好后才走得到的两条：`99-display-webwin`
   frame“屏幕的文档晚到”一步（12-01 随键盘交接的根治 `034b91a1` 第一次通过）、`99-display-shell-notepad` frame 一步（查清：WebKit 里记事本按 Tab，`execCommand('insertText')`
   自己加内联样式，被 frame 的 CSP 记一条违规，制表符照常进文本；产品没改，要不要在 WebKit 里换写法或让步骤认这一条，没定）。
@@ -285,8 +285,7 @@ v0.8.0 这一轮的备查：
   （嵌入方 12-07 报，未核实）：打开或新建之后离开起始页，或补一个关它的命令。
 - **其余**：显示缩放（估 1–2 天）；记事本最小宽 360 在窄屏上超出；任务栏按钮右键没有“关闭”；启动占位不认子进程的载入；
   README 的 `boot({ frame })` 一句只写了核实过的做法；
-  `docs/compat/node-proc.md` 把 4 个 JSStream 测试列为不支持而 `js_stream.ts` 已有；`docs/architecture.md` 的 Node 表里几行过时；
-  兼容道遗留的已知差异在各自的 `docs/compat/` 手册里。
+  兼容道遗留的已知差异在各自的 `docs/compat/` 手册里（`docs/compat/node-proc.md` 的 4 个 `JSStream` 用例已注明系 `net` 道补齐前所测）。
 - **盒里的浏览器不放行时说的是开发者的英文**：没开 portal 时窗口里是 `EOPNOTSUPP: box.enablePortals() must be called…`，`web.links` 不放行时
   标签页是 SW 的 “Cannot open external address” 页，嵌入方换不成给用户看的话（演示的桌面页 12-05 用自己的提示条说明）。
 - **`src/shared/unwind.ts` 的 `trapError` 钉住进程 Worker 第一个进程的内存**（12-08 内存那一批的复审查出，不在那一批的范围里没改）：错误对象是
@@ -329,7 +328,7 @@ v0.8.0 这一轮的备查：
   程序包 73 个程序里 9 个只因 posix_spawn、system、popen 或 Rust 的 Command 导 fork，重链约省 5.1 MB（gzip 1.47 MB）。用户随后定“甲”：出镜像、重链、出包，
   三段一起进主干（第 1 节第一条）。第 3 段 `21-posix-spawn-3`（12-05 17:16 起）18:10 交回、没有提问；主会话核过新包的摘要、
   与底包只差那 11 个文件、导入表里没有 fork，合入 main。内核监听队列照 Linux（07:30 开，标签 `listen-backlog`）08:05 做完，审过，与 npm web 一道一起过门槛进了主干（`00bbd30`、`81a5a38`）。
-- **12-05 合入**（三批一起过门槛，见 `docs/testing.md` 门槛表）：`13-craft-onebin-product` 办公程序合一做成正式功能（用户 12-05 05:38 定；控制通道走按进程号的
+- **12-05 合入**（三批一起过门槛）：`13-craft-onebin-product` 办公程序合一做成正式功能（用户 12-05 05:38 定；控制通道走按进程号的
   Unix 套接字，用法 [craft-onebin.md](craft-onebin.md)）：首轮审出 `ctl` 连不上就删套接字等几处，07:21 退回同一对话（`13b-craft-onebin-fix`），09:33 交回，
   复审没有新问题；新程序包 `w10/apps-sc2d-onebin.tgz` 换成回归与预览站的默认。`14-compat-node-data`：子代理审出的三处必改（zlib 的 `params()` 离开 0 级后压坏、
   多成员 gzip 吞掉尾随垃圾、`isUtf8` 小调用慢 64%）照 Node 26 改好，取舍与三列计时在 [compat/node-data.md](compat/node-data.md)（brotli 512 字节小块仍慢 2%～6%，

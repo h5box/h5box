@@ -1,6 +1,6 @@
 # WebGPU：webgpu.h 到浏览器的 WebGPU
 
-> 现状：盒内 C/C++ 程序照上游 `webgpu-headers`（`a1dc7740`）核心 API 链静态库 `libwebgpu`，Rust 程序经自定义后端 `h5box-wgpu`（`wgpu::Instance::from_custom`）或 `wgpu` GLES 后端；调用经与 GLES 共用的命令环进进程的 GPU Worker，按需载入 `gpu.webgpu.js` 落到浏览器的 WebGPU。只在浏览器 Worker 能拿到 WebGPU adapter 时可画（[gui.md](gui.md) 取舍 7），否则按 `webgpu.h` 如实失败不挂住。构建命令与校验见 [toolchain.md](toolchain.md)（“WebGPU：libwebgpu 与示例”“raylib 与 Dear ImGui”）及 [toolchain-rust.md](toolchain-rust.md)（“wgpu 与 winit”“eframe 与 winit 0.30”）；Wayland 表面、canvas 托管与静止截图两段时限见 [display.md](display.md)（“OpenGL ES 的窗口”）。
+> 现状：盒内 C/C++ 程序照上游 `webgpu-headers`（`a1dc7740`）核心 API 链静态库 `libwebgpu`，Rust 程序经自定义后端 `h5box-wgpu`（`wgpu::Instance::from_custom`）或 `wgpu` GLES 后端；调用经与 GLES 共用的命令环进进程的 GPU Worker，按需载入 `gpu.webgpu.js` 落到浏览器的 WebGPU。只在浏览器 Worker 能拿到 WebGPU adapter 时可画（[gui.md](gui.md#总体形态与取舍)），否则按 `webgpu.h` 如实失败不挂住。构建命令与校验见 [toolchain.md](toolchain.md)（“WebGPU：libwebgpu 与示例”“raylib 与 Dear ImGui”）及 [toolchain-rust.md](toolchain-rust.md)（“wgpu 与 winit”“eframe 与 winit 0.30”）；Wayland 表面、canvas 托管与静止截图两段时限见 [display.md](display.md)（“OpenGL ES 的窗口”）。
 
 ## 选型：Dawn wire 与自己生成的序列化
 
@@ -79,7 +79,7 @@
 
 ### wgpu 与 winit 在 wasm32 的 Linux 上
 
-实测修正 [gui.md](gui.md) 4.4 的假设：上游 `wgpu-hal` 30.0.2 与 `glow` 0.17 对任何非 Emscripten `wasm32` 一律编 WebGL（web-sys）后端并丢弃 `khronos-egl`/`libloading`；`winit` 0.30/0.31 对 `target_family = "wasm"` 一律走 `winit-web`，且其 Wayland 后端总经 `client_system` 调 C `libwayland-client`（`wayland-dlopen` 只决定静态链还是 `dlopen`），键盘经 `xkbcommon-dl` 强制 `dlopen` `libxkbcommon`（缺失即在键盘出现时 `unwrap()` panic）。跨 crate 补丁、GL `GLintptr`/`GLsizeiptr` 6 函数宽度垫片与 `dlsym(RTLD_DEFAULT)` 见 [toolchain-rust.md](toolchain-rust.md#wgpu-与-winit)。另须守住一处 EGL 契约：`gles/egl.c` 必须报 **`EGL_NATIVE_RENDERABLE = EGL_TRUE`**（同 Mesa），否则 `wgpu-hal` 拒认窗口表面（`"gl not compatible with provided surface"`）。
+实测修正早期按常规 Linux 目标的假设（另见 [gui.md](gui.md#两条桥共用底座与-webgpu-衔接)）：上游 `wgpu-hal` 30.0.2 与 `glow` 0.17 对任何非 Emscripten `wasm32` 一律编 WebGL（web-sys）后端并丢弃 `khronos-egl`/`libloading`；`winit` 0.30/0.31 对 `target_family = "wasm"` 一律走 `winit-web`，且其 Wayland 后端总经 `client_system` 调 C `libwayland-client`（`wayland-dlopen` 只决定静态链还是 `dlopen`），键盘经 `xkbcommon-dl` 强制 `dlopen` `libxkbcommon`（缺失即在键盘出现时 `unwrap()` panic）。跨 crate 补丁、GL `GLintptr`/`GLsizeiptr` 6 函数宽度垫片与 `dlsym(RTLD_DEFAULT)` 见 [toolchain-rust.md](toolchain-rust.md#wgpu-与-winit)。另须守住一处 EGL 契约：`gles/egl.c` 必须报 **`EGL_NATIVE_RENDERABLE = EGL_TRUE`**（同 Mesa），否则 `wgpu-hal` 拒认窗口表面（`"gl not compatible with provided surface"`）。
 
 ### EGL 等库：静态链接，不用侧模块（第 0 项）
 
@@ -133,7 +133,7 @@ crate 经 `dlopen` 找 `libEGL`/`libwayland-*`/`libxkbcommon`（后续 `static-d
 
 四个程序静止 4 s 均测得 **0 呈现 / 0 GPU 命令 / 0 进程 CPU**。同机比 `webgpu` 比 `glow` 体积仅多 1.5%（gz 1.3%），每帧 GPU Worker 仅为 Glow 的 33–44%（29 vs 36 命令，环字节 19.8 vs 19.4 KB 相当）；`WebGPU+GL` 退回 GL 时走 `wgpu` 同路，另多一次问 adapter（未单独量数）。
 
-**推荐（默认仍选 `glow`）**：受限于 [gui.md](gui.md) 取舍 7——无 WebGPU adapter 时纯 `webgpu` 只能退 3，而 `webgpu+gl` 退回四版里最慢的 `wgpu` GLES（命令为 Glow 5 倍、工作站首帧晚近一倍）。待 Firefox/Safari Worker 普遍有 WebGPU 或 Worker 提供软件退路后，纯 `webgpu` 可替代 `glow` 作默认：
+**推荐（默认仍选 `glow`）**：受限于 WebGPU 平台覆盖取舍（[gui.md](gui.md#总体形态与取舍)）——无 WebGPU adapter 时纯 `webgpu` 只能退 3，而 `webgpu+gl` 退回四版里最慢的 `wgpu` GLES（命令为 Glow 5 倍、工作站首帧晚近一倍）。待 Firefox/Safari Worker 普遍有 WebGPU 或 Worker 提供软件退路后，纯 `webgpu` 可替代 `glow` 作默认：
 
 | 场合 | 推荐特性 | 理由 |
 | --- | --- | --- |
@@ -187,5 +187,5 @@ crate 经 `dlopen` 找 `libEGL`/`libwayland-*`/`libxkbcommon`（后续 `static-d
 
 - **仅核心 API**：不做 Dawn / `wgpu-native` 扩展；SPIR-V 着色器、非 Wayland 表面、`MultipleDevicesPerAdapter`、`ShaderSourceSPIRV` 及 `timedWaitAnyMaxCount > 64` 均不支持（请求不支持的 instance 特性或超限令 `wgpuCreateInstance` 返回 `NULL`）。`set_immediates` 仅浏览器提供 `setImmediates` 时可用，否则报 uncaptured 校验错误。`h5box-wgpu` 目前仅映射 16 项 `wgpu::Features` 与 4 项 `WgslLanguageFeatures`（不含 `subgroups`/`texture-formats-tier1` 等较新核心特性）。
 - **表面、截屏与混用边界**：`rgba16float` 表面无法被 `box.display.screenshot()` 截屏（返回 `null`）；单进程先连 WebGPU 再用 GL 时缺少 WebGL 2 探测，延后到 `eglMakeCurrent` 报 `EGL_BAD_ALLOC`；放掉设备最后引用不立即释放显存（Worker 的 `deviceIds` 强引用持有至会话 `close()`，提前释放须显式 `destroy()`）；多线程未同步并发操作同一对象为未定义行为（同原生），换线程须等前环排空；Rust/winit 静态 `libxkbcommon` 无 Compose 表（无死键，见 [display.md](display.md)“键盘”）。
-- **未测真机（待人测）**：全部画图与性能仅在无头 Chromium SwiftShader（153/158）核对，未实测真 GPU 上的 Chromium（Windows/macOS/ChromeOS/Linux Vulkan）、Firefox 141+（Windows）/ 145+（macOS）Worker WebGPU（各平台支持矩阵见 [gui.md](gui.md) 2.4）、Safari 26（macOS/iOS，需确认 Worker `navigator.gpu` 与 OffscreenCanvas `webgpu` 出帧），以及真 GPU 下 ImGui 1280×800 与 eframe 帧时对比（亦未试完整 `egui_demo_app` 或 egui 文件拖入）。
-- **后续**：若 Chromium 145 试验的 Worker `mapSync()` 进标准，`mapAsync` 在 Worker 侧可少一次异步；Dawn C++ 示例待三期后续补；单帧上万条命令负载再评估是否生成 switch 派发。
+- **未测真机（待人测）**：全部画图与性能仅在无头 Chromium SwiftShader（153/158）核对，未实测真 GPU 上的 Chromium（Windows/macOS/ChromeOS/Linux Vulkan）、Firefox 141+（Windows）/ 145+（macOS）Worker WebGPU（各平台支持矩阵见 [gui.md](gui.md#浏览器支持基线截至-2026-11-21)）、Safari 26（macOS/iOS，需确认 Worker `navigator.gpu` 与 OffscreenCanvas `webgpu` 出帧），以及真 GPU 下 ImGui 1280×800 与 eframe 帧时对比（亦未试完整 `egui_demo_app` 或 egui 文件拖入）。
+- **后续**：若 Chromium 145 试验的 Worker `mapSync()` 进标准，`mapAsync` 在 Worker 侧可少一次异步；Dawn C++ 示例待后续补；单帧上万条命令负载再评估是否生成 switch 派发。

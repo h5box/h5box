@@ -94,7 +94,7 @@ C/C++ 与 Rust 侧模块的编译参数、库目录及 `check-dl.py` 用法见 [
 - **C++ 运行库选型与带异常 `libunwind` 构建坑**：侧模块静态链 PIC 版 `libc++.a` 每库约 +50 KB 起（带异常 +250 KB 起），改经 `DT_NEEDED` 共用 `libc++.so`（整份 1.54 MB）则客户库可压至 17 KB；因 `LIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON` 已将 libc++abi 并入 `libc++.a`，用 `--whole-archive` 打 `libc++.so` 时不可再同包 `libc++abi.a`（否则报重复定义 `__cxa_bad_cast`，见 `tools/toolchain/check-dl.py`）。编带异常的 `libunwind`（`Unwind-wasm.c`）须设 `LIBUNWIND_HIDE_SYMBOLS=ON`（wasm 非 ELF/Mach-O，否则走 `__declspec` 编不过），并从归档删除两个对 wasm 编出空 `.o` 的汇编文件（`UnwindRegistersRestore.S.o`/`UnwindRegistersSave.S.o`），免得 `wasm-ld` 每次链接告警。
 - **Rust 目标名与 maturin 绕法**：PyO3 构建脚本用 `target-lexicon` 解析 `TARGET`，将第五段视为二进制格式，遇到 `wasm32-wali-linux-musl-side` 会直接 panic；`maturin_wheel` 复制目标定义改名为 `wasm32-wali_side-linux-musl`。maturin 拒绝 wasm32 Linux，须不传 `--target` 照构建机运行，改由 cargo `--config build.target=...`、`PYO3_CONFIG_FILE`（从目标 sysconfig 生成）和 `_PYTHON_HOST_PLATFORM` 衔接；**不可改用 `PYO3_CROSS_LIB_DIR`**——maturin 不将其视为交叉编译、仍跑宿主解释器取配置，致 `struct.calcsize("P")` 拿到宿主的 8 而非目标的 4。
 - **升级工具链必验默认值**：LLVM 23 的默认隐藏可见性、`-shared` 默认 `crt1-reactor.o`、未定义符号报错、`__wasm_call_ctors` 不导出、弱定义既导又出、`-fwasm-exceptions` 旧编码与 `lib/<triplet>/eh` 搜索路径均可能随版本变动，升级 LLVM / wasi-sdk / Rust 后须重跑 `tools/toolchain/check-dl.py` 核对 `default` 行。
-- **未通的路径**：Rust 主程序 `-rdynamic` 未通（libc 重复定义且缺 `__multc3`，见 [toolchain-rust.md](toolchain-rust.md)“不能用或不一样的”）；带 C 代码的 Rust crate 未通（`cc` crate 不认自定义目标名）。
+- **未通的路径**：Rust 主程序 `-rdynamic` 未通（libc 重复定义且缺 `__multc3`，见 [toolchain-rust.md](toolchain-rust.md#镜像构建与运行时边界)）；带 C 代码的 Rust crate 未通（`cc` crate 不认自定义目标名）。
 
 ## C++ 异常
 

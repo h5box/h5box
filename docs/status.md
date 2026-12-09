@@ -1,7 +1,6 @@
 # 现状与路线图
 
-一页总览：现在能做什么、哪里不行、下一步做什么。机制、数字与测法在各专题手册（各行的链接）；逐批的经过、历次回归与已做完的事在 git 历史、
-[testing.md](testing.md) 的门槛表与各版本的 release 说明里，这里不记。
+一页总览：现在能做什么、哪里不行、下一步做什么。机制、数字与测法在各专题手册（各行的链接）；逐批的经过、历次回归与已做完的事在 git 历史与各版本的 release 说明里，当前回归规则与已知偶发见 [testing.md](testing.md)，这里不记。
 
 **当前版本 v0.9.0**（12-07 01:42 东八；标签 v0.9.0 在 c086812，[release](https://github.com/h5box/h5box/releases/tag/v0.9.0)）：附 dist 发布件、程序包与 `SHA256SUMS`。
 程序包是发版回归所用的 `apps-sc3g-deck-pdf` 加那一轮编出的 `node.jsexe`、`node-amaro.js`（150 个文件）；对应源码附件照常生成、核对，不上传，
@@ -68,11 +67,11 @@
 | --- | --- |
 | 显示（[display.md](display.md)）：`box.display.enable()` 之后 Wayland 客户（`wl_shm`、`xdg_shell` 的子集，子表面、弹出窗口、光标、分数缩放）连得上、出帧、收键鼠；`attach(容器)` 把窗口画进页面的 canvas（默认外壳带标题栏与面板）；文本与带类型的剪贴板、拖入文件与文字（盒外拖进来，或从外壳的文件窗口、桌面拖到程序窗口；[display.md](display.md)“拖放”）、输入法（`zwp_text_input_v3`）；嵌入方列窗口、截图、注入输入；显示的模块用到才载入 | ✅（Node、Chromium、Firefox 的回归全过，WebKit 上显示的步骤通过）；没有拖出、键表只有 US |
 | 真实的客户：foot 1.28.0、SDL3、LVGL 9.6.0、raylib 6.2、Dear ImGui 1.93.0，示例只在镜像点名时带上（[display.md](display.md)“真实的客户端”、[gui.md](gui.md)）；CJK 字体层按需装（[images.md](images.md)） | ✅ |
-| OpenGL ES（[gui.md](gui.md)“二期”）：GL 程序经 `/dev/gpu` 由页面建的 GPU Worker 在 WebGL 2 上画；`libEGL`、`libGLESv2` 静态链接，ES 2.0 与 3.0；一个 box 同时至多 8 个 GPU Worker | ✅（Chromium、Firefox；WebKit 的 Worker 里没有 WebGL 2，EGL 如实起不来、SDL3 退回软件渲染） |
+| OpenGL ES（[gui.md](gui.md#opengl-es--webgl-2-桥与命令环)）：GL 程序经 `/dev/gpu` 由页面建的 GPU Worker 在 WebGL 2 上画；`libEGL`、`libGLESv2` 静态链接，ES 2.0 与 3.0；一个 box 同时至多 8 个 GPU Worker | ✅（Chromium、Firefox；WebKit 的 Worker 里没有 WebGL 2，EGL 如实起不来、SDL3 退回软件渲染） |
 | WebGPU（[webgpu.md](webgpu.md)）：webgpu.h 的程序经同一条命令环调浏览器的 WebGPU，多线程、计算管线、多窗口；Rust 的 wgpu 走 gles 后端或自定义后端 `h5box-wgpu`，eframe 0.37 两种都能（[webgpu.md](webgpu.md#eframe-037-第-4-项)） | ✅（带开关的 Chromium 核对了像素；没有 adapter 时如实失败，两条都开的退回 GL；有 GPU 的浏览器要人测） |
 | 桌面（[desktop.md](desktop.md)）：`attach(容器, { desktop })` 给桌面图标、任务栏与启动器（按 `.desktop` 登记）、贴边与显示桌面、文件窗口（就是桌面：回收站、撤销、拖动、预览）、此电脑与属性、记事本、任务管理器、外壳自己的选择框（盒里程序经 portal 的 `FileChooser` 也用它）、网页窗口（`Type=Link` 的页面开在 iframe 里）；只按电脑浏览器做 | ✅（单元、集成、Chromium 页面与 frame、Firefox 页面有测试；Playwright 的 Firefox 够不着跨源 frame，那里只核对像素与接口） |
 | 盒里的浏览器（[browser.md](browser.md)）：原版 `playwright-cli`、`@playwright/test` 不改就能操作盒自己的网站（盒里冒充的 Chromium 讲 CDP 的子集，宿主浏览器渲染）；桌面上有浏览器应用；pywebview 后端、`h5box-webapp`、`webview-nodejs` 把本地 Web 服务开成应用窗口（公开的协议 v1） | ✅ Chromium（页面与跨站 frame） |
-| 办公程序（[craft-onebin.md](craft-onebin.md)、[toolchain-rust.md](toolchain-rust.md)）：“文档”WordCraft 0.18.1、“表格”GridCraft 0.19.1、“演示”DeckCraft、“PDF”PdfCraft 0.23.2，各合成一个二进制（桌面版、CLI 与每进程 Unix 套接字的 `ctl`），简中界面、各自格式读写、portal 选择框与剪贴板；PDF 的表单只能静态填写（不跑表单脚本，12-06 用户定） | ✅（Chromium、Firefox 的页面与 frame；CLI 在 Node 也能用；桌面版要 Worker 里的 WebGL 2，WebKit 没有） |
+| 办公与创作程序（[craft-onebin.md](craft-onebin.md)、[toolchain-rust.md](toolchain-rust.md)、[third-party-programs.md](third-party-programs.md)）：“文档”WordCraft 0.18.1、“表格”GridCraft 0.19.1、“演示”DeckCraft、“PDF”PdfCraft 0.23.2，以及“图像编辑”PhotoCraft 0.23.1、“CAD”CADCraft 0.21.0、“三维建模”SolidCraft 0.57.0（`modeling`，504 枚自绘界面图标），7 款各合为单个二进制（桌面、CLI 与每进程 Unix 套接字 `ctl`，配 `/usr/bin/ctl` 助手），简中界面、portal 选择框与剪贴板；后三款优先 WebGPU、自动退回 WebGL 2；PDF 表单仅静态填写 | ✅（Chromium、Firefox 的页面与 frame；CLI 在 Node 也能用；桌面版要 Worker 里的 WebGL 2，WebKit 没有） |
 
 ### 外设与媒体
 
@@ -102,7 +101,7 @@ agent 的模型循环跑在 box 外，box 只负责执行，h5box 不调用任�
 | --- | --- |
 | `box.exec`（超时与中止结束整棵进程树、输出保留头尾）、`box.kill`、`box.terminate`；`h5box/agent`：保持状态的 shell 会话、后台进程、文件工具（读图片、`toolImage()`）与 V4A 补丁，接 Claude、OpenAI 与通用函数工具；镜像里的 `/etc/h5box/agent.md` 告诉模型环境里有什么（[agent.md](agent.md)） | ✅ |
 | agent 在服务器上时由页面发起连接提供工具，另有 MCP 服务器（stdio、Streamable HTTP）与多用户边车（[agent-remote.md](agent-remote.md)） | ✅ |
-| 桌面工具（[agent.md](agent.md)“桌面工具”）：`desktop_look`、`desktop_input`、`desktop_manage`，默认关；坐标按模型上一张图；一套键鼠两个人用时用户优先（`EBUSY`、`ECANCELED`、`ESTALE`，[display.md](display.md)“输入的来源与仲裁”） | ✅；网页窗口的内容不在截图里，经 bash 起的程序认不出是 agent 起的 |
+| 桌面工具（[agent.md](agent.md)“桌面工具”）：`desktop_look`、`desktop_input`、`desktop_manage`，默认关；坐标按模型上一张图；一套键鼠两个人用时用户优先（`EBUSY`、`ECANCELED`、`ESTALE`，[display.md](display.md)“输入的来源与仲裁”） | ✅；内置外壳窗口（`files`/`tasks`/`notepad`/`picker`）的内容不在截图里（`attach()` 后 `web`/`browser` 窗口会合成进截图），经 bash 起的程序认不出是 agent 起的 |
 
 ## 回归与各浏览器
 
@@ -110,14 +109,14 @@ agent 的模型循环跑在 box 外，box 只负责执行，h5box 不调用任�
   记为已知缺口（项目所有者 2026-11-18 定的）。回归是一条命令（[testing.md](testing.md)）：`npm run regress` 由改动算出要跑什么（只改文档不跑，拿不准就全跑），
   `npm run regress:docker` 在工作站上各道同时跑；两档：每批合入前的 `affected`，发版前的整套 `full`（再加 WebKit 与不带程序包的 Chromium）。
 - **现在的整套**：v0.9.0 的发版回归（12-07，517c89a3，程序包 `apps-sc3g-deck-pdf.tgz`），六道拦截道第一遍全过：类型检查过，单元 1410/0/1、集成 1689/0/3、
-  Chromium 153 558/0/3、Firefox 155 496/0/63、不带程序包的 Chromium 253/0/31（过/败/跳过）；WebKit 26.6 只作记录 438/7/28，没过的 7 条在
-  [testing.md](testing.md) 门槛表那一行（Wisp 网关一步、外连一步、桌面页缺文件的提示措辞、记事本 frame 的 CSP、任务管理器一步、Portal 隔离（WebKit 没有 DIP）、
-  `89-display-portal` 的 frame 一步）。之后各批的门槛也在门槛表里。
+  Chromium 153 558/0/3、Firefox 155 496/0/63、不带程序包的 Chromium 253/0/31（过/败/跳过）；WebKit 26.6 只作记录 438/7/28，没过的 7 条
+  已登记在 [testing.md](testing.md#当前未解决的已知偶发与失败)（Wisp 网关一步、外连一步、桌面页缺文件的提示措辞、记事本 frame 的 CSP、任务管理器一步、Portal 隔离（WebKit 没有 DIP）、
+  `89-display-portal` 的 frame 一步）；之后各批的门槛见 git 历史。
 - **没测的**：真正的 Safari（macOS、iOS）与各家的移动版没有自动测试，WebKit 的结论只对 Playwright 的 Linux 构建成立；手机上只有 Android 的 Edge 手测过（[display.md](display.md)“输入法”）。
-- **已知失败与偶发**：去处是 [testing.md](testing.md) 的“失败的归类”（偶发清单：查清的、没查清的、怎么处理）与门槛表；各浏览器的缺口与数字在 [architecture.md](architecture.md) 的“浏览器差异”。
+- **已知失败与偶发**：去处是 [testing.md](testing.md#失败的归类)“失败的归类”（未解决的偶发清单与处理原则）；各浏览器的缺口与数字在 [architecture.md](architecture.md#浏览器差异)“浏览器差异”。
   失败不自动重试；已知的单独复跑并记一次。
 - **还留着的**（近来常见）：Firefox 的内容进程偶发崩溃（`Target crashed`，缺口 9：`12-worker-reuse`、`72-webcodecs`、`99-display-shell-tasks`，多在六道同时跑时；遇到就单跑那个文件）；
-  WebKit 的缺口 3（任务管理器一步起不满 40 个进程）与缺口 20（见已知限制“浏览器”）；满载下的计时类断言；Chromium `99-display-pywebview` 的 frame 一步（等窗口关掉超时）。
+  WebKit 的缺口 3（任务管理器一步起不满 40 个进程）与缺口 20（见已知限制“浏览器”）；满载下的计时类断言。
 
 ## 与 BrowserPod 的对照
 
@@ -160,7 +159,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 
 | 内容 | 体积 |
 | --- | --- |
-| 运行时的三个脚本（`h5box.js` 99,694 B、`kernel.worker.js` 482,669 B、`process.worker.js` 96,036 B） | 678,399 B（236,272 / 203,558 B） |
+| 运行时的三个脚本（`h5box.js` 99,694 B、`kernel.worker.js` 482,669 B、`process.worker.js` 96,036 B；现行主干加入 WASI、串口与 ARM64 钩子后合计约 770 KB / brotli 约 230 KB，见 [embedding.md](embedding.md)） | 678,399 B（236,272 / 203,558 B） |
 | 只有自带 toolbox 的镜像（一个请求取完；6aa95a0 时量的） | 233.7 KiB |
 | BusyBox 默认系统（演示镜像）：启动读头和索引 262,144 B，第一次起 shell 再读 754,690 B，两个 Range 请求 | 1,016,834 B |
 | `frame` 模式另加的 `frame.html`、`frame.js` | 17,918 B（7,782 / 6,875 B） |
@@ -212,7 +211,7 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 - **挂载的近似**：bind 接近 rbind；只读 bind 只拦创建与写方式打开（可写文件系统上的只读绑定里 chmod、chown、utimes 仍成功，`O_RDONLY|O_TRUNC` 不截断）；`nosuid`、`nodev`、`noexec` 只记录不生效。
 - **不是 UTF-8 的文件名**：盒里按原字节保留（PEP 383 的转义），镜像、快照、卷、Node 宿主的目录原样进出；只收文本名字的外部存储（OPFS、目录句柄、非 Linux 宿主的目录）建这种名字得 `EINVAL`；页面的文件接口拿到的是带转义的字符串（[compat/python-fs.md](compat/python-fs.md)）。
 - **报告的内存是个设定值**：`free`、`/proc/meminfo`、`sysinfo` 默认报 2 GiB（启动选项 `memory` 改），它不限制什么，要限制用 `limits.memoryBytes`（[limits.md](limits.md)）。
-- **资源上限**：到顶只让分配失败，不杀进程；默认只限进程数和任务数，跑不可信的负载要同时设 `memoryBytes`；浏览器里量不到 JS 可执行文件的堆；文件字节只计内存文件系统里 box 自己写的（[limits.md](limits.md)）。
+- **资源上限**：到顶只让分配失败，不杀进程（仅命令 CPU 到顶发 `SIGKILL`）；默认只限 96 进程与 256 任务，跑不可信负载要同时设 `memoryBytes`；浏览器里量不到 JS 可执行文件的堆；`fsBytes` 计内存文件系统、持久卷内存部分、`memfd` 与已删仍开文件（不计基础镜像与外部存储；基础镜像内容缓存另受 `imageCacheBytes` 约束，默认 64 MiB）；`memoryBytes` 含五类内核缓冲与 `dlopen` 持有库，其余未收齐项见 [limits.md](limits.md)。
 - **文件系统在内存里**：单个文件至多 2 GiB（外部存储不受此限），镜像里的文件第一次用时整份读入；卷的挂载点下以卷里的为准（镜像更新不进卷）；卷的存放处同源的 JS 写得到，摘要钉不住卷里的 `~/.profile`（[architecture.md](architecture.md)“启动时读、同源 JS 写得到的东西”）。
 - **镜像格式与摘要**：写的是 `.h5img` 版本 3，v0.1.0 的 `dist` 读不了；版本 1、2 只有 CRC-32，带摘要时以 `EINVAL` 拒绝；不给摘要时信的是服务器，给了摘要要放在 box 的源之外（[snapshots.md](snapshots.md)“格式与完整性”）。
 - **外部存储**：页面的文件、OPFS、宿主目录挂载时读整棵树，挂载期间外部的改动看不到；不存权限、属主和时间，没有链接，`rename` 不是原子的；同一个 OPFS 目录同时只挂进一个 box；WebKit 的 OPFS 配额约 1000 MB（frame 里约十分之一）；OPFS 上建大量小文件慢（[architecture.md](architecture.md)“外部存储”；本地目录的见 [local-dir.md](local-dir.md)“限制”）。
@@ -224,13 +223,13 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 - **Portal**：请求体整体缓冲，Chromium 的 SW 把响应体整份读进内存；WebSocket 垫片不覆盖页面建的 Worker；公网分享要页面一直开着、只有 HTTP/1.1、单连接约 10 MB/s（往返 50 ms 时）；frame 模式下 Portal 页面不受 frame 的网络策略约束，`enablePortals({ csp })` 一个源只有一条、挡不住存心绕过的；v0.9.0 起 Portal 的文档带 DIP，Chromium 里嵌入方不能再用脚本碰 Portal iframe 的 DOM（改用 `postMessage`、`box.capturePortal()`）（[architecture.md](architecture.md)“Portal”“嵌入方追加的 CSP”，[browser.md](browser.md)）。
 - **`frame` 没了的判定**：摘出、重新加载当即判定；崩溃、被导航走前台 10–11 秒（后台 3–4 分钟）；frame 的源上的 `dist/` 要与嵌入方的 `h5box.js` 同一版本（[architecture.md](architecture.md)“隔离的源”）。
 - **frame 模式下盒里的页面能直接触发下载**：frame 放行下载之后，盒里的任何页面不经手势就能让浏览器下载（Chromium 153 实测，Firefox、WebKit 没验；不做开关，[architecture.md](architecture.md)“隔离的源”）。
-- **盒里的页面能以页面的身份读写盒里的文件**：frame 模式下 Firefox、WebKit 里盒里的页面（端口预览、`Link` 的页面）碰得到 frame 的文档，能调 frame 自己用的显示操作（任务管理器、记事本、以 root 读写的 `files`）；Chromium 里 frame 的文档带 DIP 时碰不到；页面模式下盒里的页面与嵌入页同源、够得着嵌入页。根治要分源，见路线图“余项”（[desktop.md](desktop.md)“网页窗口/安全”，[security/page-kernel-boundary-review.md](security/page-kernel-boundary-review.md)）。
+- **盒里的页面能以页面的身份读写盒里的文件**：frame 模式下 Firefox、WebKit 里盒里的页面（端口预览、`Link` 的页面）碰得到 frame 的文档，能调 frame 自己用的显示操作（任务管理器、记事本、以 root 读写的 `files`）；Chromium 里 frame 的文档带 DIP 时碰不到；页面模式下盒里的页面与嵌入页同源、够得着嵌入页。根治要分源，见路线图“余项”（[desktop.md](desktop.md#安全)“网页窗口”下的“安全”，[security/page-kernel-boundary-review.md](security/page-kernel-boundary-review.md)）。
 - **Node.js 不在沙箱内**：JS 可执行文件在 Worker 里以它所在源的权限运行，box 里任何程序都能写一个再执行，读写这个源的存储、绕过出站策略；所以默认关闭（得 `EACCES`），开 `jsExecutables: true` 前要么信任 box 里的内容，要么用 `boot({ frame })`（[architecture.md](architecture.md)“隔离的源”）。
 - **Node.js 的其他限制**：浏览器里 JS 进程没有内存上限，用尽通常让标签页崩溃；用到 `http`、`crypto`/TLS 的各占一个 WebAssembly 内存、计入进程额度；Portal 预览只说 HTTP/1.1；机器码的 `.node` 跑不了，没有 `node --inspect` 的协议端点；`vm` 的新上下文是近似；`util.inspect` 里程序的 promise、全局 `Proxy`、`--use-openssl-ca`、`--abort-on-uncaught-exception` 与原生的差别见 [compat/node-misc.md](compat/node-misc.md)、[compat/npm-tools.md](compat/npm-tools.md)。
 - **前端工程**：没有 wasm32 构建的原生依赖靠替身（第一次用到时连 registry 装）；TypeScript 7 的项目由 TypeScript 6.0 检查；顶层标签页里打开 Portal 地址时应用看到路径前缀；经中继分享 Vite 的开发服务器要让它接受中继的域名（[architecture.md](architecture.md)“原生依赖的替身”）。
 - **Python**：`multiprocessing` 里要共享内存的 `Value`、`Array`、`shared_memory`、`Barrier` 不能用；经 C 代码的深递归在浏览器里几百层就 `SIGSEGV`；没有 `ctypes`（[toolchain.md](toolchain.md)“Python”）。
-- **盒里的 Python 包**：numpy、pandas 的 C++ 部分不带异常（内存不够时中止），没有浮点异常的警告，两个参数的 ufunc 对超出 32 位的 int 报 `OverflowError`；dateutil 的时区 2038 年起不准；Pillow、lxml 缺几个库；matplotlib 没有图形界面后端与中日韩字形；Rust 扩展 panic 即 `SIGABRT`；pyarrow、scipy、orjson、cryptography 没有（[dynamic-loading.md](dynamic-loading.md) 第 4–6 步）。
-- **C++ 异常**：没人接的异常先跑完析构再 `terminate`；catch 块里 `fork` 得 `ENOSYS`、`setjmp` 被拒；带异常的库不能 `--side-asyncify`；整套做法依赖引擎“陷阱的错误对象 `catch_all` 接不住”，规范里没有依据，测试每次先查（[dynamic-loading.md](dynamic-loading.md) 第 5 步）。
+- **盒里的 Python 包**：numpy、pandas 的 C++ 部分不带异常（内存不够时中止），没有浮点异常的警告，两个参数的 ufunc 对超出 32 位的 int 报 `OverflowError`；dateutil 的时区 2038 年起不准；Pillow、lxml 缺几个库；matplotlib 没有图形界面后端与中日韩字形；Rust 扩展 panic 即 `SIGABRT`；pyarrow、scipy、orjson、cryptography 没有（[dynamic-loading.md](dynamic-loading.md#cpython-与预编译-wheel)）。
+- **C++ 异常**：没人接的异常先跑完析构再 `terminate`；catch 块里 `fork` 得 `ENOSYS`、`setjmp` 被拒；带异常的库不能 `--side-asyncify`；整套做法依赖引擎“陷阱的错误对象 `catch_all` 接不住”，规范里没有依据，测试每次先查（[dynamic-loading.md](dynamic-loading.md#c-异常)）。
 - **BusyBox 与 bash**：BusyBox 的 `logread`、`hwclock`、`ping` 等不能用，`wget` 的 https 不校验证书（[toolchain.md](toolchain.md)“BusyBox”）；bash 的 `time` 的 user 时间是近似值，`printf` 用 double（“bash”）。
 - **FFmpeg**：没有 AV1 的软件编码；不直接读 https 地址（`http://` 可以）；没有汇编优化，比原生慢；浏览器的编码器旋钮少、各家有自己的毛病；限核的容器里 Firefox、WebKit 报宿主的核数，软件 VP8 编码要 `-threads` 指定（[architecture.md](architecture.md)“FFmpeg”）。
 - **agent 工具**：shell 会话的输出不是终端（vim、less、top 不能在 bash 工具里用）；远程通道拥塞时输出事件会丢一部分（最终结果完整），断线时被打断的调用结局未知；开着 exec、shell 或 jobs 时路径限制不构成边界；grep 的正则没有防回溯（[agent.md](agent.md)“已知限制”）。
@@ -254,12 +253,10 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 | 模块 | 进度 | 估计 |
 | --- | --- | --- |
 | 动态装载与 Python 的第三方原生包（[dynamic-loading.md](dynamic-loading.md)） | 七步已做（`dlopen`、C 扩展、编好的 wheel、C++ 异常、Rust 扩展、一个进程 255 个库）；余下按包推进；没有 Fortran 编译器，scipy 不在计划里 | 按包 |
-| 图像编辑与 CAD：PhotoCraft 0.23.1（盒里叫“图像编辑”）、CADCraft 0.21.0（“CAD”），storytold 家；SolidCraft（参数化三维 CAD，“三维建模”），tangency-labs 家 | 进行中，三个 12-07 起并行（[handover.md](handover.md) 第 1 节）；共用补丁与显卡摸底 12-07 都做完（[craft-gpu.md](craft-gpu.md)：Chromium、Firefox 都能用，WebKit 起不来）。用户定的：要做、名字与图标；SolidCraft 的界面图标自己重画、用不上的删掉，改过的版本不用它的名字和图标发。简中上游已有（PhotoCraft 2,657 条、CADCraft 1,270 条） | 未估 |
 | 本地大模型：llama.cpp（MIT）连同 WebGPU 后端编进盒子，先做 `llama-cli`、`llama-server`（聊天网页与 OpenAI 兼容的本机接口） | 摸底完（12-07，[llama.md](llama.md)）：CPU 版能用；真显卡上 WebGPU 预填充约为 8 线程 CPU 的 13 倍；Firefox 的 Worker 没有 WebGPU、退 CPU；单文件模型目前到约 2B | 2.5–4 人天 |
 | 原生 pnpm 12：用 Rust 的 WALI 工具链把 pnpm 12 编成盒里的原生程序，不再经 `@pnpm/wasm` | 未开始（12-05 用户定入路线图）。现在经替身跑通但慢（workspace 一组 39.5 s，盒外原生 1.4 s；[npm-pm.md](compat/npm-pm.md)），12.0–12.9 没有 Wasm 构建，替身不认 `NODE_EXTRA_CA_CERTS`。先在工作站编原型、对照量时间与体积再定；要先试 Rust 的 TLS 依赖能不能编到 WALI | 未估 |
 | Go：盒里跑 Go 程序，目标含真多线程（12-06 用户定） | 第一步量完（[go-wasm.md](go-wasm.md)），多线程摸底完（[go-threads.md](go-threads.md)）；先做了内核直接运行 WASI 程序，多线程原型暂缓。路线 A（`wasip1` 加线程）先做，路线 B（自己的 `linux/wasm32`，等上游 Go 1.28 的 `wasm32`）再做；最大的风险是 Go 在 Wasm 上只有协作式抢占；要长期自己维护一份改过的 Go 工具链 | A 5–8 人周，B 再加 8–12 人周 |
 | 同线程 box：拿不到共享内存时用 JSPI 把所有进程、线程放进内核所在的线程，跑真的内核与程序，取代精简 box | 未开始，等用户想好再说（12-07 用户先定入后续计划、不急）。用户提的边界：不要隔离响应头；去掉 just-bash、精简 box 整个删掉；只做命令行。还要定：去掉 just-bash 后没有 JSPI 的浏览器不再有回退（用户在考虑）、两种方式共用一份程序包还是另备、现有方式的系统调用往返允许慢多少（调研建议 3% 以内）。调研与原型见 [jspi-threads.md](jspi-threads.md) | 未估 |
-| WASI 程序直接运行的余项（[wasi.md](wasi.md)） | Go 的基准、wasi-sdk 编的 pthread 程序待补 | — |
 | 串口的真设备（[serial.md](serial.md)“真设备清单”） | ESP32-S3、MicroPython 板按清单在线上演示上测 | — |
 | Node.js | 还缺 `node --inspect` 的协议端点；五条兼容道 12-05 做完、随 v0.9.0 发出，余下的差异在各 `docs/compat/` 手册（如 [compat/node-proc.md](compat/node-proc.md)、[compat/node-net.md](compat/node-net.md)） | — |
 | 性能 | 只读文件由线程自己读（租约，[compat.md](compat.md#只读文件的租约做了)）之后，进程自己的状态（`mmap`、信号掩码等）还没搬；Firefox、WebKit 与浏览器里的真实负载没量 | — |
@@ -272,12 +269,12 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 ### 余项（没排期）
 
 - 启动成本：frame 模式里页面预取镜像开头（镜像在 frame 里读，要把头经启动消息交给内核）；`exportSnapshot()` 不能指定启动要读的排最前；Firefox、WebKit 的启动往返没量。
-- 盒里的页面（端口预览、网页窗口）与控制面分源（11-27 定往后放：要单独的源，盒与盒再隔开还要通配域名，部署要求太高；[desktop.md](desktop.md)“网页窗口/安全”）。
+- 盒里的页面（端口预览、网页窗口）与控制面分源（11-27 定往后放：要单独的源，盒与盒再隔开还要通配域名，部署要求太高；[desktop.md](desktop.md#安全)“网页窗口”下的“安全”）。
 - `desktop_input` 的 `type` 的语义（11-28 定以后统一考虑）：`\t`、`\n` 这类控制字符算什么；用临时键表打任意文字，顺带去掉“只收键盘的程序打不了中文”。
 - 桌面第二批余下：通知区没开始，“设置”先不加（11-30 定）；`xdg_toplevel` 的 `set_parent` 没实现。
 - 精简 box：挂载套挂载、读镜像里的文件、后台任务没做；用 Service Worker 给页面补隔离响应头的办法不做（见上表“同线程 box”）。
 - 宿主命令：远程一端注册（以后加，默认关）。
-- 开发依赖：`just-bash` 换上修过的 `undici` 之后，去掉 `package.json` 里 `overrides` 对 `undici` 的覆盖（[testing.md](testing.md) 门槛表 875d9e33 一行）。
+- 开发依赖：`just-bash` 换上修过的 `undici` 之后，去掉 `package.json` 里 `overrides` 对 `undici` 的覆盖（见提交 `875d9e33`）。
 
 ### 待定
 

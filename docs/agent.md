@@ -1,6 +1,6 @@
 # 给 AI agent 用的执行沙箱
 
-> 现状：模型循环跑在 box 外（嵌入页面或后端），box 只执行命令、改文件，不调用任何模型 API、不要凭据。公共 API 入口在 [src/api/h5box.ts](../src/api/h5box.ts)、[src/api/exec.ts](../src/api/exec.ts)；agent 层（`h5box/agent` → `dist/agent.js`，源码 [src/agent/](../src/agent/)，仅依赖公共 API）提供保持状态的 shell 会话、后台进程、文件工具、读图片、桌面工具（默认关）及 Claude / OpenAI / 通用函数工具适配；MCP 适配走独立服务端入口 `h5box/agent/mcp`（[src/agent/mcp.ts](../src/agent/mcp.ts)，不进浏览器包 `dist/agent.js`）。远程部署、协议与 MCP 见 [agent-remote.md](agent-remote.md)；无共享内存回退的精简 box（`LiteBox`）见 [lite.md](lite.md)“shell 会话与 agent 的工具”。
+> 现状：模型循环跑在 box 外（嵌入页面或后端），box 只执行命令、改文件，不调用任何模型 API、不要凭据。公共 API 入口在 [src/api/h5box.ts](../src/api/h5box.ts)、[src/api/exec.ts](../src/api/exec.ts)；agent 层（`h5box/agent` → `dist/agent.js`，源码 [src/agent/](../src/agent/)，仅依赖公共 API）提供保持状态的 shell 会话、后台进程、文件工具、读图片、桌面工具（默认关）及 Claude / OpenAI / 通用函数工具适配；MCP 适配走独立服务端入口 `h5box/agent/mcp`（[src/agent/mcp.ts](../src/agent/mcp.ts)，不进浏览器包 `dist/agent.js`）。远程部署、协议与 MCP 见 [agent-remote.md](agent-remote.md)；无共享内存回退的精简 box（`LiteBox`）见 [lite.md](lite.md#命令会话宿主命令与-agent)“命令、会话、宿主命令与 agent”。
 
 ## 跨模块约定与公共 API 暗坑
 
@@ -10,7 +10,7 @@
 - **进程结束与停服务**：
   - `box.exec` 不给 `stdin` 时立即 EOF（防读 stdin 的程序挂住）；命令中 `&` 放后台的子进程在正常结束时继续运行，超时或中止（`AbortSignal`）时随整个命令组一并结束（`terminateTree` 反复向内核发整树信号直到清空，先 `SIGTERM`+`SIGCONT`，宽限期默认 2000 ms 后 `SIGKILL`）；**中止不抛 `AbortError`**，`box.exec` 与 `sh.run` 均正常 resolve 并返回 `aborted: true`（信号已中止时 `box.exec` 直接返回 `aborted: true, pid: 0`）；被信号结束时 `exitCode` 为 `null`。`box.run` 默认读完 `stdin` 即 EOF，持续写入须带 `{ openStdin: true }`；宿主启动的进程各自成新会话与新进程组首进程。
   - **停会话里的后台服务禁杀 `-pgid`**：会话 shell 无作业控制，后台任务与会话 shell 及同会话别的服务共享 `pgid`；改用 `box.stopPortal(port)`（见 [architecture.md](architecture.md)“Portal：流式响应、原始连接与 WebSocket”的“按端口停服务”）。
-- **精简 box 适配要点**：`new AgentToolkit(box)` 无需分支，但 `offersCheckpoints` 与 `offersDesktop` 恒为 `false`、`kit.jobs` 报 `EOPNOTSUPP`、`LiteShell` 仅保工作目录与变量（不保函数/别名，整行失败时状态回退至执行前；详见 [lite.md](lite.md)“shell 会话与 agent 的工具”）。
+- **精简 box 适配要点**：`new AgentToolkit(box)` 无需分支，但 `offersCheckpoints` 与 `offersDesktop` 恒为 `false`、`kit.jobs` 报 `EOPNOTSUPP`、`LiteShell` 仅保工作目录与变量（不保函数/别名，整行失败时状态回退至执行前；详见 [lite.md](lite.md#命令会话宿主命令与-agent)“命令、会话、宿主命令与 agent”）。
 
 ## shell 会话（`ShellSession`）
 

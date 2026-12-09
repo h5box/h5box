@@ -47,7 +47,7 @@
 | 运行时缺口 | 75 | 3 | 救回 71 条（其中 4 条 `process` 凭据测试同时依赖内核默认 `/etc/passwd` 与 `/etc/group` 补 `nobody`/`nogroup`）；1 条（`test-child-process-fork-net-socket.js`）解除超时后暴露上游 `lib/net.js` 竞争，改后计入测试不适用；剩余 3 条为引擎/解析器边界（8 MiB `Uint8Array` 的 `Object.keys` 开销、`eval` 栈帧函数名、acorn 报错文本） |
 | 内核缺口 | 0 | 0 | 独立内核提交补齐 `/etc/passwd` 与 `/etc/group` 的 `nobody`/`nogroup`，与 `credentials` 绑定一同归入上行救回的 4 条凭据测试 |
 | 测试宿主 | 0 | 0 | `.js` 无宿主版本缺口 |
-| 不支持且不打算 | 33 | 33 | `process.execve`（8）、`--process-timeout`（5）、V8 堆/CPU 剖析与快照（4）、`JSStream`（4）、`inspector` 协议（3）、`--expose-gc`（3）、V8 内部选项/`%` 内建（5）、动态改 `process.env.TZ` 切宿主 ICU 时区（1） |
+| 不支持且不打算 | 33 | 33 | `process.execve`（8）、`--process-timeout`（5）、V8 堆/CPU 剖析与快照（4）、`JSStream`（4；本道测于 `net` 道合入前，后已在 `src/nodejs/bindings/js_stream.ts` 实现，见 [node-net.md](node-net.md)）、`inspector` 协议（3）、`--expose-gc`（3）、V8 内部选项/`%` 内建（5）、动态改 `process.env.TZ` 切宿主 ICU 时区（1） |
 | 测试不适用 | 4 | 5 | 4 条缺源码树 `doc/`、`lib/`、`deps/` 或已编译 C++ 插件；1 条（`test-child-process-fork-net-socket.js`）为上游 `lib/net.js` `_usingWorkers` 竞争（已在原生 Linux Node 复现） |
 | C 侧 | 0 | 0 | 无 |
 
@@ -134,7 +134,7 @@
 | `parallel/test-worker-heap-profile.js` | 依赖 V8 堆剖析 API（`this[kHandle]?.startHeapProfile is not a function`） | 不支持且不打算 |
 | `parallel/test-worker-heap-snapshot.js` | 依赖 V8 堆快照 API（`this[kHandle]?.takeHeapSnapshot is not a function`） | 不支持且不打算 |
 | `parallel/test-worker-heap-statistics.js` | 夹具 `fixtures/worker-name.js` 依赖 `inspector` 的 `NodeWorker.enable` 事件（超时），且依赖 `worker.getHeapStatistics()` | 不支持且不打算 |
-| `parallel/test-worker-http2-generic-streams-terminate.js` | 依赖 `JSStream`（纯 JS 流包装为底层 `StreamBase`，盒内明确报错不支持） | 不支持且不打算 |
+| `parallel/test-worker-http2-generic-streams-terminate.js` | 依赖 `JSStream`（本道测于 `net` 道合入前，后已在 `src/nodejs/bindings/js_stream.ts` 实现，见 [node-net.md](node-net.md)） | 不支持且不打算 |
 | `parallel/test-worker-http2-stream-terminate.js` | 同上，依赖 `JSStream` | 不支持且不打算 |
 | `parallel/test-worker-message-channel-sharedarraybuffer.js` | 依赖 V8 `--expose-gc`（`globalThis.gc is not a function`） | 不支持且不打算 |
 | `parallel/test-worker-message-port-transfer-native.js` | 依赖 `JSStream`（通过 `MessagePort` 传递原生 `JSStream` 包装） | 不支持且不打算 |

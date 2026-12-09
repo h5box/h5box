@@ -177,7 +177,7 @@ WebAssembly 程序只能调内核导入，但 **JS 可执行文件**（默认关
 - **端口边界**：内核端口直通内核 Worker（frame 主线程不在数据通路上）；frame 自己对内核的端口受 `FRAME_CALLS`（`kernel/frame-gate.ts`）约束，越权 `EACCES`。`box.share`（含中继令牌）与卷存放处留在嵌入页，不进 frame。嵌入页不信任 frame 发来的任何数据（Portal URL 自行拼接）。
 - **网络策略（`framePolicy`，`src/frame/protocol.ts`）**：启动 Worker 前插入 `<meta http-equiv="Content-Security-Policy">`：
   `default-src 'self'; img-src 'self' data:; script-src 'self' blob: 'unsafe-eval' 'wasm-unsafe-eval'; worker-src blob: <portal.sw.js>; connect-src 'self' <wisp/connect/fetchSources>; object-src 'none'; base-uri 'none'; form-action 'self'`。
-  所有 Worker 均从 `blob:` 启动以继承策略（URL Worker 会逃逸，故 `worker-src` 不含 `'self'`、`cacheWorkerScript: false` 在 frame 中无效）；`network.wisp` 自动加入 `connect-src`（路径以 `/` 结尾按前缀匹配，**策略文本含网关 URL 与令牌、盒内程序可见**）；`frame.connect` 路径以 `/` 结尾放行前缀否则仅单个资源，**注意 CSP 中 `ws:` 源同时匹配同主机的 `wss:`/`http:`/`https:`**；镜像需放 frame 同源或列进 `connect` 并开 CORS（预检 `Range`/`If-None-Match`，暴露 `Content-Range`）；**Portal 页面不受此策略约束**（Firefox/WebKit 无 DIP 时甚至能操纵 frame 页借其网络与 SW，见 [desktop.md](desktop.md)“网页窗口/安全”）。
+  所有 Worker 均从 `blob:` 启动以继承策略（URL Worker 会逃逸，故 `worker-src` 不含 `'self'`、`cacheWorkerScript: false` 在 frame 中无效）；`network.wisp` 自动加入 `connect-src`（路径以 `/` 结尾按前缀匹配，**策略文本含网关 URL 与令牌、盒内程序可见**）；`frame.connect` 路径以 `/` 结尾放行前缀否则仅单个资源，**注意 CSP 中 `ws:` 源同时匹配同主机的 `wss:`/`http:`/`https:`**；镜像需放 frame 同源或列进 `connect` 并开 CORS（预检 `Range`/`If-None-Match`，暴露 `Content-Range`）；**Portal 页面不受此策略约束**（Firefox/WebKit 无 DIP 时甚至能操纵 frame 页借其网络与 SW，见 [desktop.md](desktop.md#安全)“网页窗口”下的“安全”）。
 - **隔离头、iframe 属性与能力**：
 
 | 隔离路径 | 嵌入页面 | `frame.html` | 浏览器 |
@@ -372,7 +372,7 @@ FFmpeg 9.0.2（`ffmpeg` 与 `ffprobe` 合一，默认 LGPL，GPL 另带 x264/x26
 17. **盒内墙钟不跟宿主墙钟（已修）**——内核读钟与 `acct.ts` 滴答至多每秒比对一次 `Date.now()`，偏离 > 100 ms 即同步设 `BoxRealtime`（`CLOCK_MONOTONIC` 与时限不变）。
 18. **Chromium：frame 卷提交时渲染进程被 Mojo 终止（绕法已上，未证实根治）**——`Bad blob references in BlobRegistry::Register` 疑因跨进程切片 IndexedDB 异步登记的 Blob。绕法：`shared/handoff.ts` 由交出页统一重包 `new Blob([b])`/`new File(...)`（~0.11–0.14 ms，零拷贝）再传内核。未证实：原复现率极低（1/49），且若检查改为在嵌入页失败则风险转移至嵌入页。
 19. **Chromium：宿主墙钟拨动后新起进程 Worker 时钟快出拨动之和（已修）**——Worker `timeOrigin` 锁死启动时墙钟，曾致新进程 `date` 错位、`TFD_TIMER_ABSTIME` 晚到 2–5 s。现每映像比对 `wallAhead()`，差 >50 ms 经 `K.host_time` 校准、>100 ms 移 `hostSkew`（JS 可执行文件每次启动校准；100 ms 内不移，Node 原生库 `CLOCK_MONOTONIC` 仍相对 Worker 启动）。
-20. **WebKit：内核停死在 `new WebAssembly.Memory({ shared: true })`（未修）**——开 Worker 复用且先杀一批再并发起大量进程时触发（最小复现 46/162、`99-display-shell-tasks` 10/15；关复用 0/55 但起进程慢 2.6–4.4×），与缺口 3 额度独立，疑卡在同步整堆 GC，未得最小纯 JS 复现（详述见 [testing.md](testing.md) 12-01 条）。
+20. **WebKit：内核停死在 `new WebAssembly.Memory({ shared: true })`（未修）**——开 Worker 复用且先杀一批再并发起大量进程时触发（最小复现 46/162、`99-display-shell-tasks` 10/15；关复用 0/55 但起进程慢 2.6–4.4×），与缺口 3 额度独立，疑卡在同步整堆 GC，未得最小纯 JS 复现（详述见 [testing.md](testing.md#当前未解决的已知偶发与失败) WebKit 一节）。
 
 ## Node.js（原型）
 

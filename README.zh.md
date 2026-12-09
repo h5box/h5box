@@ -33,7 +33,7 @@ npm run build
 npm run serve
 ```
 
-打开 <http://localhost:8080/> 是一台浏览器里的电脑：文件资源管理器、任务管理器、记事本都在，装了程序包时还有终端、文字处理与电子表格；
+打开 <http://localhost:8080/> 是一台浏览器里的电脑：文件资源管理器、任务管理器、记事本都在，装了程序包时还有终端与办公程序；
 主文件夹存在浏览器里，刷新后还在（地址末尾加 `#reset` 清空重来；`?lang=zh`／`?lang=en` 换语言）。
 <http://localhost:8080/dev.html> 是开发者视图：终端加进程、文件、Portal 与活动面板。
 
@@ -55,7 +55,7 @@ tar -xzf h5box-apps-0.9.0.tar.gz -C demo --strip-components=1 h5box-apps-0.9.0/a
 npm run build
 ```
 
-包里的 Node.js 运行时（`node`、`npm`）是实验性的，默认关闭：开发者视图的地址加 `?node=1` 才能运行（原因见下文“浏览器与限制”）。
+包里的 Node.js 运行时（`node`、`npm`）是实验性的，默认关闭：在桌面页或开发者视图的地址加 `?node=1` 才能运行（原因见下文“浏览器与限制”）。
 
 ## 嵌进页面
 

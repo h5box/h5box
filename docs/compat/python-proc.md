@@ -152,7 +152,7 @@ python3 -m test -j2 --timeout 600 --junit-xml /out/mp_<m>.xml test_multiprocessi
 
 - **现象**：
   1. `multiprocessing.shared_memory` 调用 `_posixshmem.shm_open()` 直接返回 `OSError(38, 'Function not implemented')`（`tools/toolchain/patches/wali-musl-process-shared.patch` 有意设计）。
-  2. `multiprocessing.Barrier`（进程模式）与测试辅助类 `_DummyList` 通过 `multiprocessing.heap.BufferWrapper` 使用 `mmap(MAP_SHARED)` 在父子进程间共享计数器；因 h5box 每个 Wasm 进程持独立线性内存副本，子进程写入父进程不可见，导致 `Bunch.wait_for_finished()` 死等至超时（[toolchain.md](../toolchain.md)“Python — multiprocessing”已记明）。
+  2. `multiprocessing.Barrier`（进程模式）与测试辅助类 `_DummyList` 通过 `multiprocessing.heap.BufferWrapper` 使用 `mmap(MAP_SHARED)` 在父子进程间共享计数器；因 h5box 每个 Wasm 进程持独立线性内存副本，子进程写入父进程不可见，导致 `Bunch.wait_for_finished()` 死等至超时（[toolchain.md](../toolchain.md#python) `multiprocessing` 一条已记明）。
 - **最小复现**：
   ```sh
   node bin/h5box.mjs --rootfs demo/rootfs.h5img python3 -c '

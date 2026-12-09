@@ -241,7 +241,7 @@ LVGL 9.6.0（`NAMED_ONLY`）：每 16 ms（`LV_DEF_REFR_PERIOD`）轮询输入�
 | foot 1× → 1.5× 对照轮 | Chromium/WebKit 首帧 298–400 → 330–491 ms（+30–90 ms）、`cat` 1 MB 184–213 → 221–396 ms、按键中位 5.3–9.2 → 8.4–9.9 ms、内存 8 → 12 MiB；同轮 Firefox 1× 首帧 524 ms、`cat` 1 MB 659 ms、按键中位 28.9 ms | `92-display-foot.mjs`，工作站并发回归 |
 | CJK 字体层（`fonts-noto-sans-sc`） | 挂载 5.9–10.2 ms；首字前仅 2 请求 325 KB，不拖慢 foot 启动（Node 400–482 vs 390–434 ms）；首字单请求拉取 6.92 MB（24–39 ms）；foot 内存 7.3 → 15.6 MiB | 本机 4 核 Chromium / Node |
 | LVGL / SDL3 菜单 | 单跑轮：LVGL 首帧 76–124 ms、自动滚 ~60 fps、内存 4 MiB，SDL3 右键到菜单上屏 7.8–10.8 ms；并发回归轮：LVGL 首帧 97–100 ms（WebKit 363 ms），SDL3 菜单 Chromium 9.4 ms / Firefox 25.9 ms | `93`/`94-display-*.mjs`，工作站 |
-| GLES 命令环与 SDL3（软件渲染） | 写 `glUniform4f` 20–53 ns、端到端 143–158 ns、`glGetError` 120–185 µs、交换间隔 0 两次交换中位 Chromium 0.02 ms vs Firefox 0.18–0.20 ms、VSync 16.6 ms；SDL3 200 精灵 VSync 进程 CPU：GL 0.06–0.13 / 0.03–0.06 ms vs 软件 0.75–0.80 / 2.19–2.42 ms（Chromium / Firefox；二期第 2 步见 [gui.md](gui.md)，WebGPU 见 [webgpu.md](webgpu.md)） | `95-display-gl.mjs`，工作站 |
+| GLES 命令环与 SDL3（软件渲染） | 写 `glUniform4f` 20–53 ns、端到端 143–158 ns、`glGetError` 120–185 µs、交换间隔 0 两次交换中位 Chromium 0.02 ms vs Firefox 0.18–0.20 ms、VSync 16.6 ms；SDL3 200 精灵 VSync 进程 CPU：GL 0.06–0.13 / 0.03–0.06 ms vs 软件 0.75–0.80 / 2.19–2.42 ms（Chromium / Firefox；更多 GLES、raylib 与 Dear ImGui 见 [gui.md](gui.md#测过的数字gles--gpu-worker)，WebGPU 见 [webgpu.md](webgpu.md)） | `95-display-gl.mjs`，工作站 |
 | 拖入大文件 | Node 96 MiB 664–1125 ms（GC 后缓冲增 0）；Chromium 64 MiB 357–670 ms；拒绝程序 21–32 ms | `display-drop.test.ts` / `99-display-drop.mjs` |
 | 会话总线 | Node 无页面首次连总线至 `ServiceUnknown` 端到端 13–22 ms（按需拆分前 13–16 ms，载入 `display.bus.js` 增约 0–6 ms）；2048 条 8-argN 规则广播 ~0.5 ms；1 MiB 空数组转发 ~4 ms | `session-bus.test.ts`，Node |
 

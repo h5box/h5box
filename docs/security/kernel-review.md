@@ -497,7 +497,7 @@ architecture.md 把塞满缓存只算作“多读几次”。修法：读正文�
 ### K34 WebSocket 握手带 cookie（低，代码）
 
 `fetch()` 一律 `credentials: 'omit'`（`src/kernel/net/fetch.ts:917`），但 `WebSocket` 没有这个选项（`fetch.ts:390-395`、`:1016-1018`），握手带上浏览器给目标源的 cookie。
-[fetch-network.md](../fetch-network.md)“安全边界”第一条“浏览器不带 cookie……打不开用户在别处登录的会话”对 WebSocket 不成立。frame 模式下内核在 h5box 的专用源上，第三方 cookie 多被浏览器挡掉；
+[fetch-network.md](../fetch-network.md)“安全边界”里“浏览器不带 cookie……打不开用户在别处登录的会话”对 WebSocket 不成立。frame 模式下内核在 h5box 的专用源上，第三方 cookie 多被浏览器挡掉；
 页面模式下 box 本来与嵌入页同源（已知）。剩下的是用户登录了的第三方站点，取决于浏览器的第三方 cookie 策略，没在浏览器里验。修法：文档写明只对 fetch 成立；要不带 cookie 就要求有 `allow`，或经网关。
 
 处理：只改文档（fetch-network.md“安全边界”：不带 cookie 只对 fetch 成立，WebSocket 由浏览器定，嵌入方用 `allow` 或网关；代码不变）。

@@ -43,7 +43,7 @@ npm run serve
 ```
 
 <http://localhost:8080/> is a desktop in the browser (file explorer, task manager, notepad; with the program
-bundle also a terminal, a word processor and a spreadsheet). The home folder is kept in the browser across reloads.
+bundle also a terminal and office apps). The home folder is kept in the browser across reloads.
 <http://localhost:8080/dev.html> is the developer view: a terminal with process, file, Portal and activity panels.
 
 Or enter a box from your own terminal, without a browser:
@@ -66,8 +66,8 @@ tar -xzf h5box-apps-0.9.0.tar.gz -C demo --strip-components=1 h5box-apps-0.9.0/a
 npm run build
 ```
 
-The bundle's Node.js runtime (`node`, `npm`) is experimental and off by default: add `?node=1` to the developer
-view's address to run it (why: see the sandbox boundary below).
+The bundle's Node.js runtime (`node`, `npm`) is experimental and off by default: add `?node=1` to the desktop or
+developer view's address to run it (why: see the sandbox boundary below).
 
 ## Embed it in a page
 
