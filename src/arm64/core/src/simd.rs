@@ -119,18 +119,41 @@ fn shift(cpu: &mut Cpu, x: i128, by: i32, bits: u32, round: bool, saturate: Opti
     }
 }
 
-/// Polynomial multiplication (carry-less) of two 64-bit elements.
+/// Carry-less (polynomial) product of two 32-bit values via 4-bit spaced u64 multiplies:
+/// each masked factor has at most 8 set bits 4 apart, so column sums are <= 8 < 16 and never carry into the next lane.
+#[inline(always)]
+fn clmul32(a: u32, b: u32) -> u64 {
+    let a = a as u64;
+    let b = b as u64;
+    let a0 = a & 0x1111_1111;
+    let a1 = a & 0x2222_2222;
+    let a2 = a & 0x4444_4444;
+    let a3 = a & 0x8888_8888;
+    let b0 = b & 0x1111_1111;
+    let b1 = b & 0x2222_2222;
+    let b2 = b & 0x4444_4444;
+    let b3 = b & 0x8888_8888;
+    let r0 = a0.wrapping_mul(b0) ^ a1.wrapping_mul(b3) ^ a2.wrapping_mul(b2) ^ a3.wrapping_mul(b1);
+    let r1 = a0.wrapping_mul(b1) ^ a1.wrapping_mul(b0) ^ a2.wrapping_mul(b3) ^ a3.wrapping_mul(b2);
+    let r2 = a0.wrapping_mul(b2) ^ a1.wrapping_mul(b1) ^ a2.wrapping_mul(b0) ^ a3.wrapping_mul(b3);
+    let r3 = a0.wrapping_mul(b3) ^ a1.wrapping_mul(b2) ^ a2.wrapping_mul(b1) ^ a3.wrapping_mul(b0);
+    (r0 & 0x1111_1111_1111_1111)
+        | (r1 & 0x2222_2222_2222_2222)
+        | (r2 & 0x4444_4444_4444_4444)
+        | (r3 & 0x8888_8888_8888_8888)
+}
+
+/// Polynomial multiplication (carry-less) of two 64-bit elements (3 x 32-bit Karatsuba), returning (lo, hi).
 #[inline(never)]
-fn clmul(a: u64, b: u64) -> u128 {
-    let mut r = 0u128;
-    let mut i = 0;
-    while i < 64 {
-        if (b >> i) & 1 != 0 {
-            r ^= (a as u128) << i;
-        }
-        i += 1;
-    }
-    r
+fn clmul(a: u64, b: u64) -> (u64, u64) {
+    let al = a as u32;
+    let ah = (a >> 32) as u32;
+    let bl = b as u32;
+    let bh = (b >> 32) as u32;
+    let lo = clmul32(al, bl);
+    let hi = clmul32(ah, bh);
+    let mid = clmul32(al ^ ah, bl ^ bh) ^ lo ^ hi;
+    (lo ^ (mid << 32), hi ^ (mid >> 32))
 }
 
 // --- lanes.rs on the registers in the block -----------------------------------------------------------------
@@ -458,7 +481,7 @@ pub unsafe fn three_same(cpu: &mut Cpu, insn: u32, pc: u64) -> u64 {
                 shift(cpu, x, by, bits, opcode >= 10, if opcode & 1 != 0 { Some(sign) } else { None })
             }
             // PMUL: the low byte of the polynomial product.
-            19 => clmul(x as u64, y as u64) as u64,
+            19 => clmul32(x as u32, y as u32),
             // SQDMULH, SQRDMULH: the high half of twice the product.
             _ => sat(cpu, (2 * x * y + if u { 1 << (bits - 1) } else { 0 }) >> bits, bits, true),
         };
@@ -691,19 +714,19 @@ pub unsafe fn scalar_pair(cpu: &mut Cpu, insn: u32, pc: u64) -> u64 {
 /// The three-register forms that widen or narrow, vector and scalar (Advanced SIMD three different), element by
 /// element: the saturating doubling multiplications (accumulating) and PMULL.
 pub unsafe fn three_diff(cpu: &mut Cpu, insn: u32, pc: u64) -> u64 {
+    if (insn >> 12) & 15 == 14 && (insn >> 22) & 3 == 3 && !bit(insn, 29) && !bit(insn, 28) {
+        // PMULL, PMULL2 of 64 bits: one 128-bit product.
+        let half = bit(insn, 30) as usize;
+        let (lo, hi) = clmul(vget(cpu, rn(insn))[half], vget(cpu, rm(insn))[half]);
+        vset(cpu, rd(insn), lo, hi);
+        return pc + 4;
+    }
     on_whole!(three_diff, cpu, insn, pc);
     let q = bit(insn, 30);
     let scalar = bit(insn, 28);
     let size = (insn >> 22) & 3;
     let opcode = (insn >> 12) & 15;
     let (n, m, d) = (rn(insn), rm(insn), rd(insn));
-    if opcode == 14 && size == 3 {
-        // PMULL, PMULL2 of 64 bits: one 128-bit product.
-        let half = q as usize;
-        let r = clmul(vget(cpu, n)[half], vget(cpu, m)[half]);
-        vset(cpu, d, r as u64, (r >> 64) as u64);
-        return pc + 4;
-    }
     // SQDMLAL, SQDMLSL, SQDMULL (vector and scalar), and PMULL of bytes.
     let bits = 8u32 << size;
     let half = if scalar { 1 } else { 8 >> size };
@@ -714,7 +737,7 @@ pub unsafe fn three_diff(cpu: &mut Cpu, insn: u32, pc: u64) -> u64 {
         let x = el(cpu, n, size, base + i, opcode != 14);
         let y = el(cpu, m, size, base + i, opcode != 14);
         out[i as usize] = if opcode == 14 {
-            clmul(x as u64, y as u64) as u64
+            clmul32(x as u32, y as u32)
         } else {
             // Twice the product saturated, then the sum saturated.
             let p = sat(cpu, 2 * x * y, 2 * bits, true) as i64 as i128;

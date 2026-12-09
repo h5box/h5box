@@ -222,6 +222,68 @@ describe('arm64 core: cases by hand', () => {
       assert.equal((cpu.fpsr & (1 << 27)) !== 0, saturated, `${what}: FPSR.QC`);
     }
   });
+
+  it('PMULL/PMULL2 64-bit carry-less multiply matches reference across edge patterns and GHASH inputs', () => {
+    const clmulRef = (a: bigint, b: bigint): bigint => {
+      let r = 0n;
+      for (let i = 0n; i < 64n; i++) if ((b >> i) & 1n) r ^= a << i;
+      return r;
+    };
+    const cases: [bigint, bigint][] = [
+      [0n, 0n],
+      [1n, 1n],
+      [1n << 63n, 1n << 63n],
+      [0xffffffffffffffffn, 0xffffffffffffffffn],
+      [0xaaaaaaaaaaaaaaaaan & 0xffffffffffffffffn, 0x5555555555555555n],
+      [0x1111111111111111n, 0xffffffffffffffffn],
+      [0x8888888888888888n, 0x8888888888888888n],
+      // NIST SP 800-38D AES-128-GCM Test Case 2 H halves
+      [0x66e94bd4ef8a2c3bn, 0x884cfa59ca342b2en],
+      [0x0388dace60b6a392n, 0xf328c2b971b2fe78n],
+    ];
+    let s = 0x123456789abcdef0n;
+    const next64 = (): bigint => {
+      s = (s * 6364136223846793005n + 1442695040888963407n) & 0xffffffffffffffffn;
+      return s;
+    };
+    for (let i = 0; i < 64; i++) cases.push([next64(), next64()]);
+    // pmull v0.1q, v1.1d, v2.1d (0x0ee2e020) and pmull2 v0.1q, v1.2d, v2.2d (0x4ee2e020)
+    for (const [q, insn] of [[0, 0x0ee2e020], [1, 0x4ee2e020]] as const) {
+      for (const [a, b] of cases) {
+        cpu.vb.fill(0);
+        cpu.vd.setBigUint64(16 + q * 8, a, true);
+        cpu.vd.setBigUint64(32 + q * 8, b, true);
+        assert.equal(exec([insn]), EXIT_BUDGET);
+        assert.equal(machine.vreg(0), clmulRef(a, b), `pmull${q ? '2' : ''}(${a.toString(16)}, ${b.toString(16)})`);
+      }
+    }
+  });
+
+  it('CRC32 and CRC32C match IEEE 802.3 and Castagnoli check values across B/H/W/X widths', () => {
+    // "123456789" -> IEEE CRC32 = 0xcbf43926, Castagnoli CRC32C = 0xe3069283
+    const bytes = [0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39];
+    const runCrc = (castagnoli: boolean, mode: 'b' | 'h' | 'w' | 'x'): number => {
+      const c = castagnoli ? 1 : 0;
+      const op = (sz: number) => (0x1ac24000 | ((sz === 3 ? 1 : 0) << 31) | (c << 12) | (sz << 10)) >>> 0; // crc32* w0, w0, w2/x2
+      let crc = 0xffffffffn;
+      let i = 0;
+      const step = mode === 'b' ? 1 : mode === 'h' ? 2 : mode === 'w' ? 4 : 8;
+      while (i < bytes.length) {
+        const take = i + step <= bytes.length ? step : 1;
+        let v = 0n;
+        for (let k = 0; k < take; k++) v |= BigInt(bytes[i + k]) << BigInt(8 * k);
+        const sz = take === 1 ? 0 : take === 2 ? 1 : take === 4 ? 2 : 3;
+        assert.equal(exec([op(sz)], { 0: crc, 2: v }), EXIT_BUDGET);
+        crc = cpu.x[0];
+        i += take;
+      }
+      return Number((crc ^ 0xffffffffn) & 0xffffffffn);
+    };
+    for (const mode of ['b', 'h', 'w', 'x'] as const) {
+      assert.equal(runCrc(false, mode), 0xcbf43926, `crc32${mode}`);
+      assert.equal(runCrc(true, mode), 0xe3069283, `crc32c${mode}`);
+    }
+  });
 });
 
 describe('arm64 core: the fused multiply-add rounds once', () => {

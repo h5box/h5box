@@ -920,18 +920,51 @@ fn csel(cpu: &mut Cpu, insn: u32, pc: u64) -> u64 {
     pc + 4
 }
 
-fn crc32(mut crc: u32, value: u64, bytes: u32, poly: u32) -> u32 {
+const fn crc32_table(poly: u32) -> [u32; 256] {
+    let mut t = [0u32; 256];
     let mut i = 0;
-    while i < bytes {
-        crc ^= ((value >> (8 * i)) & 0xff) as u32;
+    while i < 256 {
+        let mut c = i as u32;
         let mut k = 0;
         while k < 8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ poly } else { crc >> 1 };
+            c = if c & 1 != 0 { (c >> 1) ^ poly } else { c >> 1 };
             k += 1;
         }
+        t[i] = c;
         i += 1;
     }
-    crc
+    t
+}
+
+static CRC32_IEEE: [u32; 256] = crc32_table(0xedb8_8320);
+static CRC32_CASTAGNOLI: [u32; 256] = crc32_table(0x82f6_3b78);
+
+#[inline(always)]
+fn crc32_byte(crc: u32, b: u8, table: &[u32; 256]) -> u32 {
+    (crc >> 8) ^ table[((crc as u8) ^ b) as usize]
+}
+
+fn crc32(mut crc: u32, value: u64, sz: u32, castagnoli: bool) -> u32 {
+    let table = if castagnoli { &CRC32_CASTAGNOLI } else { &CRC32_IEEE };
+    let lo = value as u32;
+    crc = crc32_byte(crc, lo as u8, table);
+    if sz == 0 {
+        return crc;
+    }
+    crc = crc32_byte(crc, (lo >> 8) as u8, table);
+    if sz == 1 {
+        return crc;
+    }
+    crc = crc32_byte(crc, (lo >> 16) as u8, table);
+    crc = crc32_byte(crc, (lo >> 24) as u8, table);
+    if sz == 2 {
+        return crc;
+    }
+    let hi = (value >> 32) as u32;
+    crc = crc32_byte(crc, hi as u8, table);
+    crc = crc32_byte(crc, (hi >> 8) as u8, table);
+    crc = crc32_byte(crc, (hi >> 16) as u8, table);
+    crc32_byte(crc, (hi >> 24) as u8, table)
 }
 
 fn dp2(cpu: &mut Cpu, insn: u32, pc: u64) -> u64 {
@@ -963,7 +996,7 @@ fn dp2(cpu: &mut Cpu, insn: u32, pc: u64) -> u64 {
             if op & 0x38 != 0x10 || (sz == 3) != sf {
                 return undefined(cpu, pc);
             }
-            crc32(a as u32, m, 1 << sz, if op & 4 != 0 { 0x82f6_3b78 } else { 0xedb8_8320 }) as u64
+            crc32(a as u32, m, sz, op & 4 != 0) as u64
         }
     };
     cpu.set_reg(rd(insn), sf, r);
