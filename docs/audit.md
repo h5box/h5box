@@ -1,180 +1,68 @@
 # 审计记录
 
-box 里跑的多半是别人写的命令（例如 AI agent 写的）。嵌入方要知道它们做了什么：起了哪些程序、改了哪些文件、连了哪里、碰到了哪些上限。打开审计后，内核把这些按进程和命令记成事件流，放在页面的内存里，可以读、订阅、导出。
+> 现状：`boot({ audit: true | AuditOptions })`（Node：`bootH5Box` / `kernel.audit`）在内存中按进程与命令记下事件流，经 `box.audit`（`read` / `subscribe` / `export` / `note`）访问；默认关闭。完整类型、默认值、事件字段与接口见 [`src/kernel/audit.ts`](../src/kernel/audit.ts)、[`src/api/audit.ts`](../src/api/audit.ts)、[`src/kernel/service.ts`](../src/kernel/service.ts)、[`src/agent/toolkit.ts`](../src/agent/toolkit.ts) 与 [`src/agent/remote/serve.ts`](../src/agent/remote/serve.ts)（演示页开发者视图的活动面板见 [`demo/activity.ts`](../demo/activity.ts)，桌面首页未开审计）。本文只记定位边界、设计取舍、跨模块约定、暗坑与实测开销。
 
-先说清楚它是什么、不是什么：
+## 定位与边界
 
-- **这是给嵌入方看的可见性，不是安全边界。** 沙箱的边界仍然是 box 本身（见 [architecture.md](architecture.md)）。审计只记录发生了什么，不阻止任何事；它的取舍（汇总、挤掉旧事件）也意味着它不保证完整。
-- **记录里可能有敏感内容**：命令行参数（可能带令牌或密码）、访问的 URL（可能带查询参数）、agent 工具调用的参数和结果摘要。转存或发出去之前请按自己的策略处理。
-- **不记的东西**：环境变量、stdin 的内容、文件的内容、读文件（只记改动）、单个系统调用。
-- **只在当前页面里。** 刷新就没了；缓冲满了最旧的被挤掉（`dropped` 说明丢了多少）。要留底，就订阅它，把事件存到页面之外（自己的服务器、IndexedDB 等）。
-- **远程默认读不到。** 经 agent 通道（[agent-remote.md](agent-remote.md)）连进来的服务器要读审计流，页面必须在 `allow.tools` 里显式写上 `'audit'`；默认集合里没有它。
+- **只提供可见性，不是安全边界**：沙箱边界仍是 box（[architecture.md](architecture.md)）。审计只记录不拦截；汇总与环形缓冲挤掉旧事件也决定它不保证完整。
+- **记录含敏感信息**：命令行参数（可能带令牌或密码）、URL（含查询串）、agent 工具参数（含桌面 `type` 明文与坐标）与结果摘要，转存或外发前须按策略处理。
+- **刻意不记的内容**：环境变量、stdin、文件内容、读文件（仅记改动）、单次系统调用。
+- **仅存当前页面内存**：刷新即清空；按条数（默认 20000）与 JSON 字符长度（`capacityBytes` 默认 8 MiB，实按 `JSON.stringify(event).length + 1` UTF-16 码元计，非 UTF-8 字节）挤掉最旧事件，**最新一条总保留**（单条超限也不丢）；`seq` 从 1 连续，缺口与 `dropped` 指示覆盖。需留底须用 `subscribe`（约每 100 ms 批量推送）存到页面外。
+- **关闭时的行为差异**：普通 box 未开审计时，`note()` 静默返回 `0`，`read`/`subscribe`/`export` 报 `EINVAL`；精简 box（[lite.md](lite.md)）忽略 `audit` 选项（入 `ignoredOptions`），`note()` 返回 `0`、`subscribe()` 抛 `EINVAL`，但 `read()`/`export()` 经 `LiteService` 报 `EOPNOTSUPP`。
 
-## 打开与读取
+## 归属与记录语义
 
-```ts
-const box = await boot({ rootfs, audit: true });          // 或 audit: { capacity, capacityBytes, summarize, ignore, perDir }
-box.audit.enabled;                                         // true
-const { events, last, dropped } = await box.audit.read({ since: 0, limit: 1000 });
-const stop = box.audit.subscribe((events) => save(events)); // 之后的新事件，约每 100 ms 一批
-const lines = await box.audit.export();                    // 缓冲里的全部，JSON Lines
-await box.audit.note({ type: 'turn', text: '…' });         // 页面自己的事件（见下）
-```
+- **跨模块硬约束**：审计只在内核挂 null 判断字段（`k.audit` 等），不加 kcall、不进分发；`exec`/`exit` 留在内核 `setImage`/`exitHooks`，不可挪入进程 Worker，使记录与 Worker 复用及异常强杀（`SIGKILL`/超时/回滚）解耦。
+- **进程与命令**：
+  - 文件改动、出网、监听归到发起进程及其所属命令组（`cmd`，[limits.md](limits.md)）：嵌入方启动的进程以自身 pid 为 `cmd`，shell 会话里的命令为负数；shell 自身重定向与内建算到其当前执行命令（`proc.childGroup ?? proc.group`）；嵌入方接口（`box.writeFile` 等）与桌面文件视图（`page-files.ts`）以 `pid: 0`（无 `cmd`）记入。
+  - “写要授予”挂载（[local-dir.md](local-dir.md)“写要授予：只有被授予的那条命令能改”）的授予仅记在 `command` 开始事件的 `writable` 字段（获授的需授予挂载点数组，无授予时省略），不另记授予/收回事件，也不标在 `file` 事件上。
+  - **仅 `exec` 过的进程记 `exit`**（经 `setImage`：宿主启动、`execve`、`posix_spawn`、JS 子进程）；只 `fork` 未 `exec` 的子进程不记 `exec`/`exit`（但其文件、出网、监听仍归其 `pid`/`cmd`）；`init`（pid 1）不记。`argv` 截断至 4096 字符（`ARGV_CHARS`）。
+  - `exit` 与 `command-end` 均经 `queueMicrotask` 延后至 `exitProcess()` 关闭全部文件之后再入流，保证文件关闭与 `files` 冲刷先于结束事件；被 `init` 立即回收的孤儿进程在 `reaped()` 保留 `proc.group`，使 `exit` 仍归原命令。
+- **HTTPS 归属发起程序、内核辅助进程排除**：
+  - fetch 网络（[fetch-network.md](fetch-network.md)）由辅助进程 `tlsproxy`（每连接 `fork` 一子进程）终结 TLS；内核在 `connectInside` 经 `Audit.onBehalf(sock, sink)` 绑定原连接归属，`tlsproxy` 子进程再连往 `FETCH_ADDRESS` 时 `servedBy()` 扫描其 fd 表的 `peer` 找回原程序（`curl`/`pip`/`git`），并发多连接互不串属。
+  - 内核自己的辅助进程（`SpawnOptions.helper`，如 `tlsproxy`）及其子进程的 `command`/`command-end`/`exec`/`exit`/文件/监听全部排除，不进记录；正因该排除边界存在，为防盒内替换 `/usr/bin/tlsproxy` 借辅助进程逃避审计（[security/kernel-review.md](security/kernel-review.md) K6），内核以 `watchHelper`/`loadHelper` 仅从普通基础镜像或宿主写入的不可变 Wasm 源加载辅助程序，盒内程序直接执行 `/usr/bin/tlsproxy` 仍照常归到该命令并审计。
+- **文件、出网、监听与上限的盲区与约定**：
+  - **常规文件写入在最后一次关闭（`File.unref()` 引用归零）时记一条 `create`/`write`**，归属**打开者**而非最后写入或关闭者；未新建、未实际截短（`O_TRUNC` 且原大小 > 0）且写入 0 字节则不记。**`truncate`/`ftruncate`/`fallocate`/`utimensat` 与 `mmap(MAP_SHARED)` 写回不记**（写模式无 `O_TRUNC` 打开后仅做 `ftruncate` 关闭时静默无事件）；`rename` 按源目录归类。
+  - `net` 订阅 `NetStack.onRecord`：fetch 网络记 HTTP(S)/WebSocket 与白名单拒绝；经 `{ wisp }` 配置的 Wisp 网关由 `AllowedBackend` 记 TCP 连接打开与白名单拒绝（无字节/结束；Node 直接传裸 `WispBackend` 实例绕过 `outboundBackend` 时不记）；**Node `DirectBackend`（`--net direct`）与所有 UDP 均不记**（详见 [fetch-network.md](fetch-network.md)“与网关的分工、frame 模式与记录”）。
+  - `listen` 仅记非 `AF_UNIX` 且不在 `internalPorts` 的单套接字首次监听；`limit` 与 `box.onLimit` 共用节流（同 box 或同命令组同类型每秒至多 1 条，进程自身 `rlimit` 不记）。
 
-Node 里是 `bootH5Box({ audit: true })`，也可以直接用 `kernel.audit`（`src/kernel/audit.ts`）。
+## 汇总与目录归类
 
-- `read` 返回 `since` 之后的事件。`last` 是目前最新的 seq，下次把它作为 `since` 传入。`dropped` 是 `since` 之后已经被挤掉、读不到的条数。seq 从 1 起连续编号，中间有缺口就说明丢了。
-- 没开审计时，`enabled` 为 `false`，`note()` 静默返回 0（不抛错），`read`、`subscribe`、`export` 报 `EINVAL`。默认不开。
+为防 `npm install` 等批量写入挤爆缓冲，设两层汇总：
 
-| 选项 | 默认 | 说明 |
-|---|---|---|
-| `capacity` | 20000 | 缓冲最多保留多少条，超了挤掉最旧的 |
-| `capacityBytes` | 8 MiB | 同时按 JSON 字节数限制；最新的一条总会保留 |
-| `summarize` | `**/node_modules`、`**/.git`、`**/__pycache__`、`**/site-packages`、`**/.venv`、`**/.npm`、`**/.cache` | 这些目录里的改动只计数不逐条列出（picomatch 模式，匹配绝对路径）；`[]` 表示全部逐条列出 |
-| `ignore` | `/proc`、`/dev`、`/sys`、`/run` | 这些目录里的改动完全不记 |
-| `perDir` | 16 | 一条命令在同一个目录里最多逐条列出多少个改动，其余只计数 |
+- **`summarize` 目录与 `/tmp`**：命中 `summarize`（默认 `node_modules`/`.git`/`__pycache__` 等，picomatch 匹配绝对路径，`dot: true`）只计数为 `files`；**`/tmp` 与 `/var/tmp` 刻意不在默认 `summarize` 内**，临时脚本与下载物仍逐条列出。
+- **`perDir` 与 `files` 的计数粒度及坑**：
+  - 其他目录中，每条命令每目录仅逐条列前 `perDir`（默认 16）次改动，其余汇总为 `files`（计数键 `(cmd, dir)`，表满 4096 项整表清空重计）。**交互终端 shell 从开到关算一条命令**，`perDir` 跨整段会话累计；agent 的 shell 会话每条命令各自开组重计。
+  - **`files` 汇总事件按 `(pid, cmd, dir)` 聚合**（同命令内多进程改同目录各自出一条），每秒、已 `exec` 进程结束、命令结束或 `read()` 时冲刷。
+  - **外部存储（`ExtFs`：本地目录、OPFS、Node 宿主目录、Blob 挂载）不受 `perDir` 限制**（用户文件逐条列），但 `summarize` 照常生效；**持久卷（`VolumeFs`）继承 `MemFs` 而非 `ExtFs`，仍受 `perDir` 限制**。
+- **目录归类缓存与正则风险**：按最短匹配前缀决定（`ignore` 优先于 `summarize`），沿用已缓存上级结果、仅测未缓存层，缓存至多 4096 条（FIFO 淘汰）；模式在记录生命周期内固定，改名/删除不会令缓存失效。实测（`tests/unit/audit.test.ts`，4 核容器）：`mkdir -p` 2047 层链，每层重测全部前缀占内核线程约 **35 s**，改增量缓存后降为 **66–98 ms**。模式在内核线程上匹配盒内程序可控的路径名，**禁用易回溯写法**（如重复扩展通配、单段多个 `*`）。
 
-## 事件
+## 页面、远程事件（note）与快照
 
-每条事件都有这些字段：
-
-- `seq`：编号。
-- `time`：毫秒时间戳。
-- `pid`：进程号。0 表示嵌入方（页面经 API 写文件）或内核自己。
-- `cmd`：所属命令（资源组，[limits.md](limits.md)）。嵌入方起的进程是它的 pid；shell 会话里的命令（agent 的 bash 工具）是负数；同一条命令派生出的进程都带同一个 `cmd`。
-
-| `type` | 字段 | 何时 |
-|---|---|---|
-| `command` | `kind`（`process` / `shell`），`limits`，`writable`（这条命令得到授予的写要授予的挂载的挂载点，[local-dir.md](local-dir.md) 的“写要授予”；没有就不在） | 一条命令开始：嵌入方起进程，或 shell 会话开始一条命令 |
-| `command-end` | `ms`，`cpuMs`，`limits`（起过作用的上限） | 命令结束 |
-| `exec` | `ppid`，`path`，`argv`（最多 4096 字符），`cwd` | 进程执行程序 |
-| `exit` | `code` 或 `signal`，`cpuMs`，`peakBytes`，`ms` | 进程结束 |
-| `file` | `op`，`path`，`mount`，`fs`；`bytes`、`size`、`truncated`（写），`to`（rename），`target`（symlink），`mode`（chmod） | 改动一个文件。写入在最后一次关闭时记一条，包括写了多少字节、关闭时的大小 |
-| `files` | `path`，`mount`，`fs`，`ops`（各操作的次数），`bytes`，`since` | 只计数的改动：一条命令在一个目录里的汇总，每秒、命令结束时或读取时报一次 |
-| `net` | `record`（`kind`、`host`、`port`、`method`、`url`、`status`、`bytes`、`route`、`ms`、`cut`） | 向外的 HTTP(S) 请求、WebSocket、TCP 连接，包括被白名单拒绝的 |
-| `listen` | `port` | 开始监听 TCP 端口 |
-| `limit` | `kind`，`scope`，`limit`，`count` | 碰到上限（同 `box.onLimit`） |
-| `checkpoint` | `id` | 建了一个检查点（[snapshots.md](snapshots.md)） |
-| `rollback` | `id`，`killed`（结束的进程数），`changed`（放回的条目数） | 回滚到检查点 `id`（见下） |
-| 其他 | 自定 | `note()` 写入的事件，带 `source` |
-
-`file` 的 `op`：`write`、`create`、`mkdir`、`mknod`、`symlink`、`link`、`unlink`、`rmdir`、`rename`、`chmod`、`chown`。
-
-## 归属
-
-- **进程与命令。** 文件改动、连接、监听都记在做这件事的进程名下，同时带上它所属的命令。shell 自身做的事（重定向写文件、内建命令）算到它当前正在执行的那条命令上。
-- **HTTPS 归到发起它的程序。**
-  - 经 fetch 网络（[fetch-network.md](fetch-network.md)）出去的 HTTPS，在 box 里是由内核的辅助进程 tlsproxy 解开 TLS 的。tlsproxy 为每个连接 fork 一个子进程。
-  - 内核记下每个解开的连接是替谁建的。tlsproxy 的子进程再发请求时，按它手里那条连接找回原来的程序。
-  - 所以 `net` 事件的 pid 和 cmd 是发请求的 curl、pip 或 git。两个进程同时请求不同的主机，各归各的（集成测试核对过）。
-- **内核的辅助进程不记。** tlsproxy 这类进程（`spawnHelper`）以及它们的子进程，其 `exec`、`exit`、文件、监听都不出现在记录里。
-
-## 汇总
-
-一条 `npm install` 可以写上万个文件，逐条记会把缓冲挤爆，所以有两层汇总：
-
-1. `summarize` 列出的目录（node_modules、.git 等）里的改动只计数，每个目录一条 `files`。
-2. 其他目录里，一条命令在同一个目录里只逐条列出前 `perDir` 个改动，其余计入 `files`。
-   - 终端里的交互 shell 从开到关算一条命令（agent 的 shell 会话则每条命令各算一条），所以 `perDir` 按整段会话累计：在 `/tmp` 里改过 16 次之后，那里的改动只计数。
-
-**外部存储不受 `perDir` 限制。** 外部存储包括页面打开的本地目录、OPFS 目录、Node 的宿主目录和 Blob 挂载（`fs/extfs.ts` 的各种文件系统）。这些是用户自己的文件，所以每个改动都逐条列出；`summarize` 照常生效，node_modules 仍然只计数。
-
-`/tmp` 和 `/var/tmp` 不在默认的 `summarize` 里：放在那里的脚本和下载的东西照样逐条记录。
-
-**归类的代价。** 一个目录归哪一类（`ignore`、`summarize` 或逐条列出）由它最短的、被模式匹配上的前缀决定。
-- 上级已经归过类时就沿用上级的结果，只拿模式测还没归过类的那几层，每层测一次。结果按路径记住，至多 4096 个目录，最早的先丢。
-- 结果只取决于路径和模式，模式在记录的整个生命周期里不变，所以改名、删除都不会让记住的结果过时。
-- 实测：`mkdir -p` 一条 2047 层的链，以前要占内核线程约 35 秒（每个新目录把所有前缀重测一遍），现在约 70 毫秒。
-- 这些模式在内核线程上、对 box 里的程序起的路径名做匹配。不要用会回溯的写法，例如重复的扩展通配、一个路径段里好几个 `*`。
-
-## 页面与远程的事件（note）
-
-- **页面自己的事件。** `box.audit.note({ type, … })` 让页面写入自己的事件，例如 agent 的一轮对话。
-  - 内核的类型不能用，否则报 `EINVAL`。这些类型是 `command`、`command-end`、`exec`、`exit`、`file`、`files`、`net`、`listen`、`limit`、`checkpoint`、`rollback`。
-  - 一条事件的 JSON 最多 8 KiB。
-- **`source` 由页面一侧写入，事件本身改不了。** 页面直接写的是 `'page'`，经 agent 通道写的是 `'remote'`，并带 `connection`（标识这次连接，每次连上都换新的）。
-  - 事件里自带的 `source`、`connection`、`pid`、`cmd`、`seq`、`time` 一律丢掉，pid 恒为 0。所以 note 冒充不了内核的事件。
-- **内核自己的标记走另一个入口**（`Audit.mark()`：检查点与回滚），不经过 `note()`。
+- **防冒充与来源边界**：`note()` 拒绝 `KERNEL_TYPES` 与空类型，限制 `JSON.stringify(fields).length ≤ 8192`（UTF-16 码元，不含被剥离字段），并丢弃事件自带的 `seq`/`time`/`pid`/`cmd`/`source`/`connection`（`pid` 恒为 0）。`source`（`'page'` / `'remote'`）与 `connection`（每次连上新生成）只能由页面侧写入；内核全局标记（`checkpoint`/`rollback`）走内部 `Audit.mark()`，不带 `source`。
+- **经 agent 通道的开放取舍**：`audit.read` 默认禁止（含命令行/URL 等敏感信息，须页面在 `allow.tools` 显式加 `'audit'`），而 `audit.note` 默认开放且无分组限制（供远端适配层自动上报工具调用），改以每 box 令牌桶限速防刷屏；长轮询上限、限速与握手细节见 [agent-remote.md](agent-remote.md)“协议（版本 1）”。
+- **快照与回滚**（[snapshots.md](snapshots.md)）：审计流留在内核内存、不进检查点与导出层，`box.clone()` 从空开始（是否开启随克隆启动选项）；回滚不回退审计流，且因绕过 VFS 直接放回 inode，**不逐条记文件事件**（仅记一条含 `changed` 数的 `rollback`），被杀进程照常各记 `exit`（`signal: 9`）。
 
 ### agent 工具调用
 
-agent 工具层（[agent.md](agent.md)）的适配器（Claude、OpenAI、通用工具、MCP）在 box 开着审计时，为每个模型发来的工具调用记两条：
-
-- `tool`：`call`（这个 toolkit 内唯一的编号），`name`，`args`（参数的 JSON，截到 1 KiB）。桌面工具（[agent.md](agent.md)“桌面工具”）同样记：
-  `desktop_look`、`desktop_input`、`desktop_manage`，Claude 的 computer use 工具集的成员记作 `computer.<成员>`（`computer.left_click`），
-  OpenAI 的 `computer_call` 记作 `computer`；`args` 里有模型打的字与坐标，截图的字节不记（结果摘要只有文字）。键鼠本身合成器不另记。
-- `tool-end`：`call`，`ms`，`ok`，`result`（结果摘要，截到 1 KiB），`cmds`（这次调用跑过的命令的 `cmd`，可以据此找到这些命令的进程和文件改动）。
-
-页面上的 `AgentToolkit` 直接写，`source` 为 `'page'`。服务器上的 `RemoteToolkit` 经 `audit.note` 写，`source` 为 `'remote'`。后者是远程一方的自述：页面只能确认它来自哪条连接，不能保证内容属实。命令和文件事件仍由内核记录，不依赖这份自述。
-
-## 经 agent 通道
-
-- **`audit.read`**（分组 `audit`，**默认不允许**）：
-  - 参数 `since`、`limit`（最多 5000）、`waitMs`。
-  - 有事件就立刻返回；没有就最多等 `waitMs`（上限 30 秒），等到新事件或超时。
-  - 每条连接同一时刻只能有一个在等的读，第二个回 `busy`。
-  - 页面没允许时回 `not_allowed`，错误信息说明要在 `allow.tools` 里加上 `'audit'`。
-- **`audit.note`**（不受分组限制）：
-  - 参数 `event`，记为 `source: 'remote'`。
-  - box 没开审计时静默返回 `{seq: 0}`。
-  - 每个 box 按令牌桶限速：每秒 50 条，最多攒 100 条。超了回 `rate_limited`，不排队。
-- **能力在握手时告知。** 握手里的 BoxInfo 带 `audit: true`，表示这个 box 开着审计。`RemoteToolkit.audit` 就是这个值。
-- 客户端接口：`kit.auditRead({ since, limit, waitMs, signal })`、`kit.auditNote(event)`。
-
-页面允许读取时：`serveToolkit(kit, connect, { allow: { tools: [...DEFAULT_TOOL_GROUPS, 'audit'] } })`。
-
-## 快照与回滚
-
-- **审计流不进快照。** 它在内核的内存里，不在文件系统里，所以不属于检查点，也不进导出的层；`box.clone()` 出的 box 审计流从空开始（是否开着随克隆的启动选项）。
-- **检查点**记一条 `checkpoint`，**回滚**记一条 `rollback`，都由内核在 `KernelService.snapshot()`、`restoreSnapshot()` 里经 `Audit.mark()` 写入，不经过 `note()`。agent 的 checkpoint、rollback 工具和远程的 `snapshot.*` 都走这里，另有各自的 `tool`/`tool-end`。
-- **回滚不回退审计流。** 检查点之后记下的事件都还在。
-- **回滚造成的文件变化不逐条记。** 回滚直接把记录放回 inode，不经过 VFS，审计的挂钩看不到；它改了多少由 `rollback` 的 `changed` 说明。被它结束的进程照常各记一条 `exit`（`signal: 9`）。
-
-## 演示页
-
-演示页启动时就打开审计。状态栏的 activity 按钮展开活动面板，显示最近 200 条事件，按类型着色；“export JSON Lines” 下载缓冲里的全部事件（`demo/activity.ts`）。
+- 开审计时，适配层（Claude、OpenAI、通用工具、MCP）经 `Toolkit.recordCall` 记 `tool`/`tool-end`（写审计失败被吞、不影响调用；未开审计不碰 box、零开销；`cmds` 关联内核命令组）。参数与结果摘要按 **1024 字符**（UTF-16 码元，`AUDIT_SUMMARY`）截断；桌面工具同记（含 `type` 明文与坐标，不落截图字节，合成器不另记键鼠；命名与细节见 [agent.md](agent.md)“桌面工具（默认关）”）。
+- **当前实现例外**：[`src/agent/mcp.ts`](../src/agent/mcp.ts) 调 `checkpoint`/`restore_checkpoint` 直接走 `runCheckpointTool` 未包 `recordCall`（内核仍记 `checkpoint`/`rollback`，但无 `tool`/`tool-end`）。
+- **信任区分**：远程 `RemoteToolkit` 写的 `tool`/`tool-end` 标 `source: 'remote'`，仅属远端自述（页面只证实连接来源、不保内容属实）；内核的进程、文件与出网事件不依赖它。
 
 ## 开销
 
-量具在 Node 宿主里跑，git 的两项用 box 里一个 1000 个文件的仓库。三棵树交替各跑 5 轮：关审计、开审计、改动前。
+测试入口：`tests/unit/audit.test.ts`、`tests/integration/audit.test.ts`、`tests/e2e/steps/86-audit.mjs`。
 
-| 量（5 轮的中位数） | 改动前 | 关 | 开 |
-|---|---|---|---|
+**运行时开销**（Node 宿主，git 两项用盒内 1000 文件仓库；改动前、关审计、开审计三棵树交替各跑 5 轮中位数）：
+
+| 项 | 改动前 | 关 | 开 |
+| --- | --: | --: | --: |
 | 系统调用往返（ns） | 3446 | 3606 | 3331 |
 | fork + exit + wait（µs） | 44432 | 43893 | 43815 |
 | git status ×30（ms） | 4248 | 4023 | 4055 |
 | git clone + 构建（ms） | 23584 | 23175 | 23796 |
-| 编辑 3 个文件 + npm test + git diff（ms） | 1569 | 1595 | 1572 |
-| npm ci，1381 个文件（ms） | 2652 | 2433 | 2515 |
+| 编辑 3 文件 + npm test + git diff（ms） | 1569 | 1595 | 1572 |
+| npm ci，1381 文件（ms） | 2652 | 2433 | 2515 |
 
-- **不开审计时看不出开销。** 每个挂钩点只多一次 null 判断，不加 kcall，也不进分发。上表里“关”与“改动前”的差，都小于同一棵树 5 轮之间的起伏。
-- **开着时，挂钩本身花的时间约占 0.2%。** 在 `Audit` 的方法里计时：一次 git clone + 构建约 40 ms（总共约 24 s）。
-  - 一条事件约 15 µs，含按 JSON 记字节；`exec` 约 45 µs。
-  - 上表里 clone + 构建开着慢 2.7%，是因为那 5 轮固定按“关、开”的顺序跑。倒过来先开后关再跑 4 轮，开着的反而快 0.4%。
-- **典型的量**（开着，JSON Lines）：
-  - git status ×30：180 条、24 KB；
-  - git clone + 构建（251 次 exec）：约 720 条、100 KB（Chromium 里 711 条），以 exec、exit 为主，改动的文件多半汇总成 `files`；
-  - 编辑 + 测试：49 条、6.7 KB；
-  - npm ci：15 条、2.4 KB，`node_modules` 只记汇总。
-  - 按默认上限（20000 条、8 MiB），能装下约 27 次 clone + 构建。
-  - 演示页把整套 e2e（238 步，在 Chromium 里）跑完，缓冲里有 10850 条，还没到上限。
-
-## 测试
-
-- **单元**（`tests/unit/audit.test.ts`）：
-  - 按条数和字节挤掉最旧的事件，以及 `dropped` 的计算；
-  - 多次挤掉之后顺序不乱，批量投递；
-  - 保留类型、空类型和超过 8 KiB 的事件被拒绝；
-  - `source` 不能伪造，以及 `mark` 的检查点与回滚。
-- **集成**（`tests/integration/audit.test.ts`）：
-  - 没开审计时的行为；
-  - 一条命令的进程和文件归属，`/tmp` 逐条记录；
-  - `perDir` 和 `summarize`，宿主目录不受 `perDir` 限制；
-  - note 与内核事件分开；
-  - 检查点与回滚各一条，回滚放回的文件不逐条记、结束的进程照记 `exit`，回滚后之前的事件还在，克隆的 box 从空开始；
-  - 订阅与导出；
-  - HTTPS 归到发起的 curl：两个并发的请求各归各的，tlsproxy 不出现；
-  - 工具调用的 `tool`/`tool-end` 与命令编号，远程的工具调用记为 `remote`；
-  - 远程默认不能读但能写 note，放开后能读，长轮询，每条连接只能有一个在等的读，限速，没开审计时静默。
-  - 没有 demo/apps 时，需要 BusyBox、curl 的用例会跳过，其余用自带的工具箱照样运行。
-- **e2e**（`tests/e2e/steps/86-audit.mjs`，Chromium）：在演示页的终端里敲一条命令，它的改动出现在活动面板里；导出的 JSON Lines 带 pid。
+- **关审计无可见开销**（与改动前之差小于同树 5 轮波动）。**开审计时挂钩本身占约 0.2%**（`Audit` 方法内计时：clone + 构建 24 s 共约 40 ms；单条约 15 µs 含 JSON 长度计，`exec` 约 45 µs）。上表 clone + 构建“开”慢 2.7% 系 5 轮固定按“关→开”跑所致，倒序先开后关 4 轮实测开着快 0.4%。
+- **典型事件量**（开着，JSON Lines）：`git status ×30` 180 条 / 24 KB；`git clone + 构建`（251 次 exec）约 720 条 / 100 KB（Chromium 711 条，改动多半汇总成 `files`）；编辑 + 测试 49 条 / 6.7 KB；`npm ci` 15 条 / 2.4 KB（`node_modules` 仅汇总）。默认上限（20000 条 / 8 MiB）约容 27 次 clone + 构建；Chromium 跑完 238 步 e2e 后缓冲含 10850 条未满。
