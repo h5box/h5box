@@ -83,6 +83,23 @@ describe('audit record', () => {
     }
   });
 
+  it('keeps a process init reaped at once in its command: its exit is the command’s, as its exec is', async () => {
+    const { box } = await bootBox();
+    try {
+      // The inner shell's parent ends first: init adopts it and reaps it as it exits.
+      await sh(box, '(/bin/sh -c "sleep 0.05; true" &); sleep 0.3');
+      const all = await events(box);
+      const cmd = all.find((e) => e.type === 'command')!.cmd;
+      const mine = all.filter((e) => e.cmd === cmd);
+      const execed = new Set(mine.filter((e) => e.type === 'exec').map((e) => e.pid));
+      const exited = new Set(mine.filter((e) => e.type === 'exit').map((e) => e.pid));
+      assert.equal(execed.size, 2, JSON.stringify(mine)); // the two shells (BusyBox runs sleep in the shell itself)
+      assert.deepEqual([...execed].filter((pid) => !exited.has(pid)), [], JSON.stringify(mine));
+    } finally {
+      await box.shutdown();
+    }
+  });
+
   it('counts, without listing, changes in summarized directories and past perDir in one directory', async () => {
     const { box } = await bootBox({ audit: { perDir: 4 } });
     try {

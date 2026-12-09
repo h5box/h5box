@@ -336,12 +336,19 @@ export class Limits implements FsQuota {
     this.dropIfEmpty(g);
   }
 
-  /** A zombie was reaped: its slot in its group's task count is free. */
+  /** Zombies reaped, their slot already given back (reap runs once; the guard keeps a second call harmless). */
+  private readonly reapedProcs = new WeakSet<Process>();
+
+  /**
+   * A zombie was reaped: its slot in its group's task count is free. proc.group
+   * stays: what runs after the exit (the command's write-back, the exit's audit
+   * event) still finds the command through it.
+   */
   reaped(proc: Process): void {
     const g = proc.group;
-    if (!g) return;
+    if (!g || this.reapedProcs.has(proc)) return;
+    this.reapedProcs.add(proc);
     g.zombies = Math.max(0, g.zombies - 1);
-    proc.group = null;
   }
 
   /**
