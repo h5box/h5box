@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import picomatch from 'picomatch/posix.js';
-import { Audit, DEFAULT_IGNORE, DEFAULT_SUMMARIZE, KERNEL_TYPES, type AuditOptions } from '../../src/kernel/audit.ts';
+import { Audit, compileAuditPatterns, DEFAULT_IGNORE, DEFAULT_SUMMARIZE, KERNEL_TYPES, type AuditOptions } from '../../src/kernel/audit.ts';
 import type { Kernel } from '../../src/kernel/kernel.ts';
 import { E } from '../../src/shared/errno.ts';
 
@@ -150,5 +150,159 @@ describe('which directories’ changes are ignored, counted or listed', () => {
     const ms = performance.now() - t0;
     // 66-98 ms on the 4-core container; testing every prefix again for each directory took 35 s.
     assert.ok(ms < 700, `${ms.toFixed(0)} ms`);
+  });
+
+  it('compileAuditPatterns matches picomatch({ dot: true }) across literals, wildcards, globstars, classes, braces, extglobs, escapes and negations', () => {
+    assert.equal(compileAuditPatterns([])('/anything'), false);
+    assert.equal(compileAuditPatterns([''])(''), false);
+    assert.equal(compileAuditPatterns(['**'])(''), false);
+
+    const patterns = [
+      '/',
+      '/proc',
+      '/dev',
+      '/a',
+      '/a/',
+      '**/node_modules',
+      '**/.git',
+      '**/__pycache__',
+      '**',
+      '**/**',
+      '**/',
+      '/**',
+      '/*',
+      '/a/*',
+      '/a/**',
+      '/a/**/',
+      '/a/**/b',
+      '/a/**/**/b',
+      '/x/*/b',
+      '**/tmp',
+      '**/node_modules/**',
+      '**/+(build|dist)',
+      '**/*cache*',
+      'a**b',
+      '**foo',
+      'foo**',
+      '/a/b*',
+      '/a/*b',
+      '/a/*b*',
+      '*.txt',
+      '/a/*.txt',
+      '/a/?',
+      '/a/b?c',
+      '/a/[a-c]',
+      '/a/[^a-c]',
+      '/a/[]a]',
+      '/a/[abc',
+      '/a/[[:alpha:]]',
+      '/a/{b,c}/d',
+      '/a/{b}',
+      '/a/{b*,c?}',
+      '/a/?(foo|bar)',
+      '/a/*(foo|bar)',
+      '/a/+(foo|bar)',
+      '/a/@(foo|bar)',
+      '/a/!(foo|bar)',
+      '/a/!(foo|bar).txt',
+      '/a/+(b|c)*',
+      '!/proc',
+      '!!/proc',
+      '!/a/**',
+      '!',
+      '!!',
+      '/a/\\*b',
+      '/a/\\?b',
+      '/a/\\[b\\]',
+      '/a/\\{b,c\\}',
+      '/a/.git',
+      '**/.env*',
+    ];
+    const samples = [
+      '',
+      '/',
+      '//',
+      '//x',
+      '/a',
+      '/a/',
+      '/a/b',
+      '/a/b/',
+      '/a//b',
+      '/a/b/d',
+      '/a/c/d',
+      '/a/d',
+      '/proc',
+      '/proc/1',
+      '/dev',
+      '/tmp',
+      '/x/tmp',
+      '/node_modules',
+      '/p/node_modules',
+      '/p/node_modules/x',
+      'node_modules',
+      './node_modules',
+      '../node_modules',
+      '/a/./node_modules',
+      '/a/../node_modules',
+      '/a/.git',
+      '/a/..git',
+      '/x/b',
+      '/x//b',
+      '/x/./b',
+      '/x/../b',
+      '/x/a/b',
+      '/x/a/c/b',
+      '/x/.a/b',
+      '/cache',
+      '/cache/',
+      '/a/mycache',
+      '/a/mycache/',
+      '/build',
+      '/p/build',
+      '/p/builddist',
+      '/p/build/dist',
+      '/a/foo',
+      '/a/bar',
+      '/a/baz',
+      '/a/foobar',
+      '/a/foo.txt',
+      '/a/baz.txt',
+      '/a/x',
+      '/a/bxc',
+      '/a/1',
+      '/a/]',
+      '/a/[abc',
+      '/a/*b',
+      '/a/?b',
+      '/a/[b]',
+      '/a/{b}',
+      '/a/.env',
+      '/a/.env.local',
+      'foo.txt',
+      'foo.txt/',
+      '/a/foo.txt',
+      '/a/foo.txt/',
+      'afoo',
+      'ab',
+      'axb',
+      'foo',
+      'foox',
+    ];
+    for (const p of patterns) {
+      const ours = compileAuditPatterns([p]);
+      const ref = picomatch([p], { dot: true });
+      for (const s of samples) {
+        assert.equal(ours(s), ref(s), `pattern ${JSON.stringify(p)} on ${JSON.stringify(s)}`);
+      }
+    }
+    // Nested extglob and brace alternation directly.
+    const nested = compileAuditPatterns(['/a/+(foo|*(bar|baz))']);
+    assert.equal(nested('/a/foo'), true);
+    assert.equal(nested('/a/foobarbaz'), true);
+    assert.equal(nested('/a/qux'), false);
+    const braced = compileAuditPatterns(['/a/{b,c}']);
+    assert.equal(braced('/a/b'), true);
+    assert.equal(braced('/a/c'), true);
+    assert.equal(braced('/a/d'), false);
   });
 });

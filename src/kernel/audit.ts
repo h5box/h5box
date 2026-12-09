@@ -23,7 +23,6 @@
 // It is not tamper-proof: the box runs in the user's browser, and this is for
 // the user and the embedder to see what happened, not a security boundary.
 
-import picomatch from 'picomatch/posix.js';
 import { hostNow } from '../shared/channel.ts';
 import { E, KError } from '../shared/errno.ts';
 import { ExtFs } from './fs/extfs.ts';
@@ -41,7 +40,7 @@ export interface AuditOptions {
   capacityBytes?: number;
   /**
    * Directories whose changes are counted, not listed: one `files` event per
-   * command and directory (picomatch patterns of absolute paths). Default
+   * command and directory (POSIX glob patterns of absolute paths). Default
    * DEFAULT_SUMMARIZE; [] lists every change.
    */
   summarize?: string[];
@@ -226,9 +225,8 @@ export class Audit {
     this.k = k;
     this.capacity = Math.max(1, Math.floor(opts.capacity ?? DEFAULT_CAPACITY));
     this.capacityBytes = Math.max(1, Math.floor(opts.capacityBytes ?? DEFAULT_CAPACITY_BYTES));
-    const matcher = (patterns: readonly string[]) => (patterns.length ? picomatch([...patterns], { dot: true }) : () => false);
-    this.ignored = matcher(opts.ignore ?? DEFAULT_IGNORE);
-    this.summarized = matcher(opts.summarize ?? DEFAULT_SUMMARIZE);
+    this.ignored = compileAuditPatterns(opts.ignore ?? DEFAULT_IGNORE);
+    this.summarized = compileAuditPatterns(opts.summarize ?? DEFAULT_SUMMARIZE);
     this.perDir = Math.max(0, Math.floor(opts.perDir ?? DEFAULT_PER_DIR));
     k.exitHooks.push((proc) => this.exit(proc));
     k.net.onRecord((record, sink) => this.record(record, sink ?? null));
@@ -560,4 +558,314 @@ export class Audit {
 
 function join(dir: string, name: string): string {
   return dir === '/' ? `/${name}` : `${dir}/${name}`;
+}
+
+// --- POSIX glob matcher (replaces picomatch in kernel.worker.js; dot: true semantics) -----------
+
+const DOT_SEG_SRC = '(?:^|\\/)\\.{1,2}(?:\\/|$)';
+const DOT_SEG_RE = new RegExp(DOT_SEG_SRC);
+const GLOBSTAR_SRC = `(?:(?!${DOT_SEG_SRC}).)*?`;
+const RE_ESCAPE = /[.*+?^${}()|[\]\\/]/g;
+const GLOB_META = /[*?[\]{}()!@+\\]/;
+const POSIX_CLASSES: Record<string, string> = {
+  alnum: 'a-zA-Z0-9',
+  alpha: 'a-zA-Z',
+  digit: '0-9',
+  lower: 'a-z',
+  space: '\\s',
+  upper: 'A-Z',
+  word: 'a-zA-Z0-9_',
+  xdigit: '0-9a-fA-F',
+};
+
+const escapeRe = (s: string): string => s.replace(RE_ESCAPE, '\\$&');
+
+/** Finds the closing bracket `]` matching `[` at `open`, or -1 if unclosed. */
+function findBracketClose(s: string, open: number): number {
+  let j = open + 1;
+  if (j < s.length && s[j] === '^') j++;
+  if (j < s.length && s[j] === ']') j++;
+  while (j < s.length && s[j] !== ']') {
+    if (s[j] === '\\' && j + 1 < s.length) j += 2;
+    else if (s[j] === '[' && s[j + 1] === ':') {
+      const end = s.indexOf(':]', j + 2);
+      j = end !== -1 ? end + 2 : j + 1;
+    } else j++;
+  }
+  return j < s.length ? j : -1;
+}
+
+/** Finds the matching `closeCh` for `openCh` at `open`, skipping escapes and `[...]`, or -1. */
+function findBalancedClose(s: string, open: number, openCh: string, closeCh: string): number {
+  let depth = 1;
+  for (let i = open + 1; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '[') {
+      const end = findBracketClose(s, i);
+      if (end !== -1) i = end;
+      continue;
+    }
+    if (ch === openCh) depth++;
+    else if (ch === closeCh && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** Splits `s` on top-level `sep`, skipping escapes, `[...]`, `(...)` and `{...}`. */
+function splitTopLevel(s: string, sep: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let parens = 0;
+  let braces = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '[') {
+      const end = findBracketClose(s, i);
+      if (end !== -1) i = end;
+      continue;
+    }
+    if (ch === '(') parens++;
+    else if (ch === ')' && parens > 0) parens--;
+    else if (ch === '{') braces++;
+    else if (ch === '}' && braces > 0) braces--;
+    else if (ch === sep && parens === 0 && braces === 0) {
+      parts.push(s.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(s.slice(start));
+  return parts;
+}
+
+function compileBracketClass(rawBody: string, negated: boolean): string | null {
+  let out = '';
+  for (let i = 0; i < rawBody.length; i++) {
+    if (rawBody[i] === '[' && rawBody[i + 1] === ':') {
+      const end = rawBody.indexOf(':]', i + 2);
+      if (end !== -1) {
+        const cls = POSIX_CLASSES[rawBody.slice(i + 2, end)];
+        if (cls) {
+          out += cls;
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+    if (rawBody[i] === '\\' && i + 1 < rawBody.length) {
+      out += `\\${rawBody[++i]}`;
+    } else if (rawBody[i] === ']') {
+      out += '\\]';
+    } else {
+      out += rawBody[i];
+    }
+  }
+  const expr = negated ? `[^${out}/]` : `[${out}]`;
+  try {
+    new RegExp(expr);
+    return expr;
+  } catch {
+    return null;
+  }
+}
+
+function compileGlobBody(src: string, atSegStart: boolean, topLevel: boolean): { re: string; endsWild: boolean; hasSlash: boolean; hasStar: boolean } {
+  let out = '';
+  let segStart = atSegStart;
+  let endsWild = false;
+  let hasSlash = false;
+  let hasStar = false;
+
+  for (let i = 0; i < src.length; ) {
+    const ch = src[i];
+    if (ch === '\\') {
+      out += i + 1 < src.length ? escapeRe(src[++i]) : '\\\\';
+      i++;
+      segStart = false;
+      endsWild = false;
+      continue;
+    }
+    // Leading `**` at the start of a top-level pattern (standalone `**` or `**/...`).
+    if (topLevel && i === 0 && src.startsWith('**') && (src.length === 2 || src[2] === '/')) {
+      let j = 2;
+      while (src.startsWith('/**', j) && (j + 3 === src.length || src[j + 3] === '/')) j += 3;
+      if (j === src.length) {
+        out += `(?!${DOT_SEG_SRC})${GLOBSTAR_SRC}`;
+        endsWild = true;
+        segStart = false;
+        i = j;
+        continue;
+      }
+      hasSlash = true;
+      out += `(?:^|\\/|${GLOBSTAR_SRC}\\/)`;
+      segStart = true;
+      endsWild = false;
+      i = j + 1;
+      continue;
+    }
+    if (ch === '/') {
+      hasSlash = true;
+      if (topLevel && src.startsWith('/**', i) && (i + 3 === src.length || src[i + 3] === '/')) {
+        let j = i + 3;
+        while (src.startsWith('/**', j) && (j + 3 === src.length || src[j + 3] === '/')) j += 3;
+        if (i === 0) {
+          if (j === src.length) {
+            out += `\\/(?!\\.{1,2}(?:\\/|$))${GLOBSTAR_SRC}`;
+            segStart = false;
+            endsWild = false;
+            i = j;
+          } else {
+            out += `\\/(?:(?!\\.{1,2}(?:\\/|$))${GLOBSTAR_SRC}\\/)?`;
+            segStart = true;
+            endsWild = false;
+            i = j + 1;
+          }
+        } else if (j === src.length) {
+          out += `(?:\\/(?!\\.{1,2}(?:\\/|$))${GLOBSTAR_SRC}|$)`;
+          segStart = false;
+          endsWild = false;
+          i = j;
+        } else {
+          out += `(?:\\/(?!\\.{1,2}(?:\\/|$))${GLOBSTAR_SRC}\\/|\\/)`;
+          segStart = true;
+          endsWild = false;
+          i = j + 1;
+        }
+        continue;
+      }
+      out += '\\/';
+      segStart = true;
+      endsWild = false;
+      i++;
+      continue;
+    }
+    // Extglobs: ?(a|b), *(a|b), +(a|b), @(a|b), !(a|b).
+    if ('?*+@!'.includes(ch) && src[i + 1] === '(') {
+      const close = findBalancedClose(src, i + 1, '(', ')');
+      if (close !== -1) {
+        const alts = splitTopLevel(src.slice(i + 2, close), '|')
+          .map((b) => compileGlobBody(b, false, false).re)
+          .join('|');
+        if (ch === '!') {
+          const atBoundary = close + 1 === src.length || src[close + 1] === '/';
+          out += atBoundary ? `(?:(?!(?:${alts})(?:\\/|$))[^/]*?)` : `(?:(?!(?:${alts}))[^/]*?)`;
+        } else if (ch === '@') {
+          out += `(?:${alts})`;
+        } else {
+          out += `(?:${alts})${ch}`;
+        }
+        segStart = false;
+        endsWild = false;
+        i = close + 1;
+        continue;
+      }
+    }
+    if (ch === '*') {
+      let n = 0;
+      while (src[i] === '*') {
+        i++;
+        n++;
+      }
+      if (n === 1) hasStar = true;
+      out += segStart ? '(?!\\.{1,2}(?:\\/|$))(?=.)[^/]*?' : '[^/]*?';
+      segStart = false;
+      endsWild = n === 1;
+      continue;
+    }
+    if (ch === '?') {
+      out += '[^/]';
+      segStart = false;
+      endsWild = false;
+      i++;
+      continue;
+    }
+    if (ch === '[') {
+      const close = findBracketClose(src, i);
+      if (close !== -1) {
+        const negated = src[i + 1] === '^';
+        const compiled = compileBracketClass(src.slice(i + 1 + (negated ? 1 : 0), close), negated);
+        if (compiled) {
+          out += compiled;
+          segStart = false;
+          endsWild = true;
+          i = close + 1;
+          continue;
+        }
+      }
+      out += '\\[';
+      segStart = false;
+      endsWild = false;
+      i++;
+      continue;
+    }
+    if (ch === '{') {
+      const close = findBalancedClose(src, i, '{', '}');
+      if (close !== -1) {
+        const parts = splitTopLevel(src.slice(i + 1, close), ',');
+        if (parts.length > 1) {
+          out += `(?:${parts.map((p) => compileGlobBody(p, false, false).re).join('|')})`;
+          segStart = false;
+          endsWild = false;
+          i = close + 1;
+          continue;
+        }
+      }
+      out += '\\{';
+      segStart = false;
+      endsWild = false;
+      i++;
+      continue;
+    }
+    out += escapeRe(ch);
+    segStart = false;
+    endsWild = false;
+    i++;
+  }
+  return { re: out, endsWild, hasSlash, hasStar };
+}
+
+function compileOnePattern(pattern: string): (path: string) => boolean {
+  if (!pattern) return () => false;
+  let bangs = 0;
+  while (bangs < pattern.length && pattern[bangs] === '!' && pattern[bangs + 1] !== '(') bangs++;
+  const negated = (bangs & 1) === 1;
+  const raw = bangs ? pattern.slice(bangs) : pattern;
+  if (!raw) return negated ? (s) => s.length > 0 : () => false;
+
+  // Fast path: pure literal path (e.g. DEFAULT_IGNORE: /proc, /dev, /sys, /run).
+  if (!GLOB_META.test(raw)) {
+    return negated ? (s) => s.length > 0 && s !== raw : (s) => s === raw;
+  }
+  // Fast path: `**/<literal-segment>` (e.g. all of DEFAULT_SUMMARIZE).
+  if (raw.startsWith('**/')) {
+    const tail = raw.slice(3);
+    if (tail && tail !== '.' && tail !== '..' && !tail.includes('/') && !GLOB_META.test(tail)) {
+      const slashTail = `/${tail}`;
+      const match = (s: string): boolean => {
+        if (s === tail) return true;
+        if (!s.endsWith(slashTail)) return false;
+        const prefix = s.slice(0, s.length - tail.length);
+        return !prefix.includes('.') || !DOT_SEG_RE.test(prefix);
+      };
+      return negated ? (s) => s.length > 0 && !match(s) : match;
+    }
+  }
+
+  const { re, endsWild, hasSlash, hasStar } = compileGlobBody(raw, true, true);
+  const full = new RegExp(`^(?:${re}${endsWild || (!hasSlash && hasStar) ? '\\/?' : ''})$`);
+  return negated ? (s) => s.length > 0 && !full.test(s) : (s) => s.length > 0 && full.test(s);
+}
+
+/** Compiles a list of POSIX glob patterns (matching dotfiles, like picomatch with `{ dot: true }`). */
+export function compileAuditPatterns(patterns: readonly string[]): (path: string) => boolean {
+  if (!patterns.length) return () => false;
+  const matchers = patterns.map(compileOnePattern);
+  return matchers.length === 1 ? matchers[0] : (path: string) => matchers.some((m) => m(path));
 }

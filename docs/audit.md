@@ -30,7 +30,7 @@
 
 为防 `npm install` 等批量写入挤爆缓冲，设两层汇总：
 
-- **`summarize` 目录与 `/tmp`**：命中 `summarize`（默认 `node_modules`/`.git`/`__pycache__` 等，picomatch 匹配绝对路径，`dot: true`）只计数为 `files`；**`/tmp` 与 `/var/tmp` 刻意不在默认 `summarize` 内**，临时脚本与下载物仍逐条列出。
+- **`summarize` 目录与 `/tmp`**：命中 `summarize`（默认 `node_modules`/`.git`/`__pycache__` 等，内核自带轻量 POSIX glob 匹配绝对路径，兼容 `picomatch` `{ dot: true }` 语义，不引入第三方依赖）只计数为 `files`；**`/tmp` 与 `/var/tmp` 刻意不在默认 `summarize` 内**，临时脚本与下载物仍逐条列出。
 - **`perDir` 与 `files` 的计数粒度及坑**：
   - 其他目录中，每条命令每目录仅逐条列前 `perDir`（默认 16）次改动，其余汇总为 `files`（计数键 `(cmd, dir)`，表满 4096 项整表清空重计）。**交互终端 shell 从开到关算一条命令**，`perDir` 跨整段会话累计；agent 的 shell 会话每条命令各自开组重计。
   - **`files` 汇总事件按 `(pid, cmd, dir)` 聚合**（同命令内多进程改同目录各自出一条），每秒、已 `exec` 进程结束、命令结束或 `read()` 时冲刷。
