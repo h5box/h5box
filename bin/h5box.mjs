@@ -37,6 +37,9 @@ let netAllowPrivate = false;
 let dns;
 let jsExecutables = false;
 let arm64 = false;
+let arm64Jit = true;
+let arm64Cache = true;
+let arm64CacheDir;
 while (argv.length && argv[0].startsWith('--')) {
   const flag = argv.shift();
   if (flag === '--add') adds.push(argv.shift());
@@ -49,14 +52,20 @@ while (argv.length && argv[0].startsWith('--')) {
   else if (flag === '--net-allow-private') netAllowPrivate = true;
   else if (flag === '--dns') dns = argv.shift();
   else if (flag === '--js-executables') jsExecutables = true;
-  else if (flag === '--arm64') arm64 = true;
-  else if (flag === '--arm64-no-jit') arm64 = { jit: false };
+  else if (flag === '--arm64') {
+    arm64 = true;
+    arm64Jit = true;
+  } else if (flag === '--arm64-no-jit') {
+    arm64 = true;
+    arm64Jit = false;
+  } else if (flag === '--no-arm64-cache') arm64Cache = false;
+  else if (flag === '--arm64-cache-dir') arm64CacheDir = argv.shift();
   else if (flag === '--help') {
     console.log(
       'usage: h5box [--rootfs file.h5img] [--add file.wasm]... [--mount hostdir:/path[:ro]]... [--copy hostdir:/path]...\n' +
         '             [--image file.h5img]... [--trace]\n' +
         '             [--net direct [--net-allow-private] | --net fetch | --net ws(s)://host/token/] [--dns host[:port]]\n' +
-        '             [--js-executables] [--arm64 | --arm64-no-jit]\n' +
+        '             [--js-executables] [--arm64 | --arm64-no-jit] [--no-arm64-cache] [--arm64-cache-dir dir]\n' +
         '             [command [args...]]\n' +
         '  --rootfs FILE        boot from an image alone, as the demo does; without a command, a login shell\n' +
         '  --mount DIR:PATH     the host directory DIR at PATH in the box, read and written in place (:ro, read-only);\n' +
@@ -71,8 +80,10 @@ while (argv.length && argv[0].startsWith('--')) {
         '  --js-executables     let JavaScript executables run (the experimental Node.js runtime): they are\n' +
         '                       not sandboxed, their code runs in this Node.js process with all its access\n' +
         '  --arm64              let AArch64 Linux programs (ELF executables) run, the code they run often\n' +
-        '                       translated to WebAssembly (docs/arm64-jit.md)\n' +
-        '  --arm64-no-jit       the same, every instruction interpreted',
+        '                       translated to WebAssembly (docs/arm64-jit.md); persists cache unless --no-arm64-cache\n' +
+        '  --arm64-no-jit       the same, every instruction interpreted\n' +
+        '  --no-arm64-cache     disable on-disk AArch64 translation caching\n' +
+        '  --arm64-cache-dir D  store persisted AArch64 translation cache files in directory D (overrides H5BOX_CACHE_DIR)',
     );
     process.exit(0);
   } else {
@@ -80,6 +91,14 @@ while (argv.length && argv[0].startsWith('--')) {
     process.exit(2);
   }
 }
+
+const arm64Option = !arm64
+  ? false
+  : !arm64Jit
+    ? { jit: false }
+    : arm64Cache
+      ? { cache: arm64CacheDir ? { dir: arm64CacheDir } : true }
+      : { cache: false };
 
 let network;
 if (net === 'direct') network = { direct: true, allowPrivate: netAllowPrivate, dns };
@@ -89,7 +108,7 @@ const kernel = createKernel({
   trace,
   network,
   jsExecutables,
-  arm64,
+  arm64: arm64Option,
   log: (level, message) => (trace || level !== 'debug') && level !== 'info' && console.error(`[${level}] ${message}`),
 });
 const readImage = (file) => {

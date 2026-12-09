@@ -7,22 +7,29 @@
 //   - memory LRU eviction (memoryMaxBytes) and skipping unused ld.so SAB in withInterpreter()
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { cacheRecords } from '../../src/arm64/cache.ts';
 import { MIN_PERSIST_RECORDS } from '../../src/arm64/persist-format.ts';
 import { encodeImage } from '../../src/kernel/fs/image.ts';
 import { Kernel } from '../../src/kernel/kernel.ts';
 import type { Arm64CacheGetResult, Arm64CacheMeta, Arm64CacheStore, Platform } from '../../src/kernel/platform.ts';
 import { KernelService } from '../../src/kernel/service.ts';
-import { createNodePlatform, installFile, installTree, mountImage, run } from '../../src/node/index.ts';
+import { resolveArm64CacheDir } from '../../src/node/arm64-cache.ts';
+import { createKernel, createNodePlatform, installFile, installTree, mountImage, run } from '../../src/node/index.ts';
 import { tinyElf } from '../unit/arm64-machine.ts';
 import { APPS_DIR } from './helpers.ts';
 
+const execFileAsync = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
-const CORE_PATH = join(here, '..', '..', 'src', 'arm64', 'core.wasm');
+const REPO_ROOT = join(here, '..', '..');
+const CORE_PATH = join(REPO_ROOT, 'src', 'arm64', 'core.wasm');
+const CLI_PATH = join(REPO_ROOT, 'bin', 'h5box.mjs');
 const ALPINE = join(APPS_DIR, 'arm64', 'alpine');
 
 /**
@@ -364,6 +371,230 @@ describe('AArch64 translation cache persistence (kernel + in-memory store)', () 
       assert.ok(compiledInWorker.length <= Math.ceil(savedCount * 0.05), `too many worker compiles: ${compiledInWorker.length} of ${savedCount}`);
     } finally {
       await s2.service.shutdown();
+    }
+  });
+});
+
+describe('AArch64 translation cache persistence (Node host file store & CLI)', () => {
+  const bigElf = multiRecordElf(40, 7);
+
+  it('resolveArm64CacheDir honors explicit dir and H5BOX_CACHE_DIR disable values', () => {
+    const prev = process.env.H5BOX_CACHE_DIR;
+    try {
+      assert.equal(resolveArm64CacheDir('/tmp/custom-a64'), '/tmp/custom-a64');
+      process.env.H5BOX_CACHE_DIR = '0';
+      assert.equal(resolveArm64CacheDir(), null);
+      process.env.H5BOX_CACHE_DIR = 'false';
+      assert.equal(resolveArm64CacheDir(), null);
+      process.env.H5BOX_CACHE_DIR = '/tmp/h5box-env-cache';
+      assert.equal(resolveArm64CacheDir(), '/tmp/h5box-env-cache/arm64');
+    } finally {
+      if (prev === undefined) delete process.env.H5BOX_CACHE_DIR;
+      else process.env.H5BOX_CACHE_DIR = prev;
+    }
+  });
+
+  it('writes 0o600 .tcache in 0o700 dir across independent OS processes and handles concurrent writers cleanly', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'h5box-a64-node-'));
+    try {
+      const cacheDir = join(tmp, 'cache');
+      const elfPath = join(tmp, 'prog');
+      writeFileSync(elfPath, bigElf, { mode: 0o755 });
+      const nodeIndexUrl = pathToFileURL(join(REPO_ROOT, 'src', 'node', 'index.ts')).href;
+      const cacheTsUrl = pathToFileURL(join(REPO_ROOT, 'src', 'arm64', 'cache.ts')).href;
+      const childScript = join(tmp, 'child.mjs');
+      writeFileSync(
+        childScript,
+        `import { readFileSync } from 'node:fs';
+import { createKernel, run } from ${JSON.stringify(nodeIndexUrl)};
+import { cacheRecords } from ${JSON.stringify(cacheTsUrl)};
+const [cacheDir, elfPath] = process.argv.slice(2);
+const kernel = createKernel({ arm64: { cache: { dir: cacheDir } } });
+const compiled = [];
+const orig = kernel.onWorkerMessage.bind(kernel);
+kernel.onWorkerMessage = (t, m) => { if (m.type === 'arm64-module') compiled.push(m.record); orig(t, m); };
+kernel.writeFile('/prog', new Uint8Array(readFileSync(elfPath)), 0o755);
+const loaded = await kernel.loader.load(kernel.hostCtx, kernel.hostCred, kernel.vfs.root, '/prog', ['/prog'], null);
+const preRecords = cacheRecords(loaded.image.descriptor.arm64.cache).length;
+const preModules = loaded.image.descriptor.arm64.modules.size;
+const r = await run(kernel, { path: '/prog', argv: ['/prog'], timeoutMs: 20000 });
+const postRecords = cacheRecords(loaded.image.descriptor.arm64.cache).length;
+kernel.stop();
+process.stdout.write(JSON.stringify({ code: r.code, preRecords, preModules, postRecords, workerCompiles: compiled.length }));
+process.exit(0);
+`,
+      );
+
+      // Process 1: cold run + sync flush on kernel.stop().
+      const r1 = JSON.parse(execFileSync(process.execPath, [childScript, cacheDir, elfPath], { encoding: 'utf8' }));
+      assert.equal(r1.code, 7);
+      assert.equal(r1.preRecords, 0);
+      assert.ok(r1.postRecords >= MIN_PERSIST_RECORDS);
+
+      const files = readdirSync(cacheDir);
+      assert.equal(files.length, 1, `expected single .tcache file, got ${files.join(', ')}`);
+      assert.match(files[0], /^[0-9a-f]{64}\.tcache$/);
+      if (process.platform !== 'win32') {
+        assert.equal(statSync(cacheDir).mode & 0o777, 0o700, 'cache directory mode must be 0o700');
+        assert.equal(statSync(join(cacheDir, files[0])).mode & 0o777, 0o600, '.tcache file mode must be 0o600');
+      }
+
+      // Process 2: fresh OS process restores zero-copy into SAB and precompiles all records before exec.
+      const r2 = JSON.parse(execFileSync(process.execPath, [childScript, cacheDir, elfPath], { encoding: 'utf8' }));
+      assert.equal(r2.code, 7);
+      assert.equal(r2.preRecords, r1.postRecords);
+      assert.equal(r2.preModules, r1.postRecords);
+      assert.equal(r2.workerCompiles, 0);
+
+      // Concurrent writers into a fresh directory: two OS processes race to populate the same key.
+      const raceDir = join(tmp, 'race');
+      const [c1, c2] = await Promise.all([
+        execFileAsync(process.execPath, [childScript, raceDir, elfPath], { encoding: 'utf8' }),
+        execFileAsync(process.execPath, [childScript, raceDir, elfPath], { encoding: 'utf8' }),
+      ]);
+      assert.equal(JSON.parse(c1.stdout).code, 7);
+      assert.equal(JSON.parse(c2.stdout).code, 7);
+      const raceFiles = readdirSync(raceDir);
+      assert.equal(raceFiles.length, 1, `concurrent writes left unexpected files: ${raceFiles.join(', ')}`);
+      assert.match(raceFiles[0], /^[0-9a-f]{64}\.tcache$/);
+      const r3 = JSON.parse(execFileSync(process.execPath, [childScript, raceDir, elfPath], { encoding: 'utf8' }));
+      assert.equal(r3.code, 7);
+      assert.equal(r3.preRecords, r1.postRecords);
+      assert.equal(r3.workerCompiles, 0);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('evicts oldest .tcache entries by mtime when exceeding maxBytes and cleans stale .tmp / aged files', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'h5box-a64-lru-'));
+    try {
+      const nowSec = Date.now() / 1000; // wall clock: set synthetic host file mtimes for LRU ordering
+      const oldA = join(tmp, `${'1'.repeat(64)}.tcache`);
+      const oldB = join(tmp, `${'2'.repeat(64)}.tcache`);
+      const freshC = join(tmp, `${'3'.repeat(64)}.tcache`);
+      const agedD = join(tmp, `${'4'.repeat(64)}.tcache`);
+      const staleTmp = join(tmp, `${'5'.repeat(64)}.1234.abcd.tmp`);
+      writeFileSync(oldA, Buffer.alloc(60_000, 1));
+      writeFileSync(oldB, Buffer.alloc(60_000, 2));
+      writeFileSync(freshC, Buffer.alloc(60_000, 3));
+      writeFileSync(agedD, Buffer.alloc(10_000, 4));
+      writeFileSync(staleTmp, Buffer.alloc(1024, 5));
+      utimesSync(oldA, nowSec - 1800, nowSec - 1800);
+      utimesSync(oldB, nowSec - 1200, nowSec - 1200);
+      utimesSync(freshC, nowSec - 60, nowSec - 60);
+      utimesSync(agedD, nowSec - 35 * 86_400, nowSec - 35 * 86_400);
+      utimesSync(staleTmp, nowSec - 600, nowSec - 600);
+
+      const maxBytes = 150_000;
+      const kernel = createKernel({ arm64: { cache: { dir: tmp, maxBytes } } });
+      try {
+        kernel.writeFile('/prog', bigElf, 0o755);
+        assert.equal((await run(kernel, { path: '/prog', argv: ['/prog'], timeoutMs: 20000 })).code, 7);
+      } finally {
+        kernel.stop();
+      }
+
+      const left = readdirSync(tmp);
+      assert.ok(!left.includes(`${'5'.repeat(64)}.1234.abcd.tmp`), 'stale .tmp file removed');
+      assert.ok(!left.includes(`${'4'.repeat(64)}.tcache`), '35-day-old .tcache file removed');
+      assert.ok(!left.includes(`${'1'.repeat(64)}.tcache`), 'oldest .tcache evicted by LRU');
+      assert.ok(!left.includes(`${'2'.repeat(64)}.tcache`), 'second-oldest .tcache evicted to reach 80% target');
+      assert.ok(left.includes(`${'3'.repeat(64)}.tcache`), 'recent .tcache retained');
+      const totalBytes = left.reduce((acc, f) => acc + statSync(join(tmp, f)).size, 0);
+      assert.ok(totalBytes <= Math.floor(maxBytes * 0.8), `expected <= ${Math.floor(maxBytes * 0.8)}, got ${totalBytes}`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('CLI enables caching by default with --arm64 and disables it with --no-arm64-cache or H5BOX_CACHE_DIR=0', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'h5box-a64-cli-'));
+    try {
+      const progDir = join(tmp, 'bin');
+      rmSync(progDir, { recursive: true, force: true });
+      const cacheOn = join(tmp, 'cache-on');
+      const cacheOff = join(tmp, 'cache-off');
+      const cacheEnvOff = join(tmp, 'cache-env-off');
+      const elf = multiRecordElf(40, 0);
+      // Put the test ELF in a host dir copied into the box.
+      const binDir = mkdtempSync(join(tmp, 'prog-'));
+      writeFileSync(join(binDir, 'prog'), elf, { mode: 0o755 });
+
+      // Default with --arm64: persists to --arm64-cache-dir.
+      execFileSync(
+        process.execPath,
+        [CLI_PATH, '--arm64', '--arm64-cache-dir', cacheOn, '--copy', `${binDir}:/work`, '/work/prog'],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      assert.equal(readdirSync(cacheOn).filter((f) => f.endsWith('.tcache')).length, 1, '--arm64 persists by default');
+
+      // --no-arm64-cache: does not create or write cache directory.
+      execFileSync(
+        process.execPath,
+        [CLI_PATH, '--arm64', '--no-arm64-cache', '--arm64-cache-dir', cacheOff, '--copy', `${binDir}:/work`, '/work/prog'],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      assert.equal(existsSync(cacheOff), false, '--no-arm64-cache must not create cache dir');
+
+      // H5BOX_CACHE_DIR=0 disables CLI caching when no --arm64-cache-dir is given.
+      execFileSync(
+        process.execPath,
+        [CLI_PATH, '--arm64', '--copy', `${binDir}:/work`, '/work/prog'],
+        { encoding: 'utf8', env: { ...process.env, H5BOX_CACHE_DIR: '0', XDG_CACHE_HOME: cacheEnvOff }, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      assert.equal(existsSync(cacheEnvOff), false, 'H5BOX_CACHE_DIR=0 must not write to XDG cache');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('isolated OS processes show >= 20% second-session speedup on Alpine bash loop with real disk cache', {
+    skip: existsSync(join(ALPINE, 'bin', 'bash')) ? false : 'demo/apps/arm64/alpine is not fetched',
+  }, () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'h5box-a64-speed-'));
+    try {
+      const cacheDir = join(tmp, 'cache');
+      const nodeIndexUrl = pathToFileURL(join(REPO_ROOT, 'src', 'node', 'index.ts')).href;
+      const runner = join(tmp, 'bench-bash.mjs');
+      writeFileSync(
+        runner,
+        `import { join } from 'node:path';
+import { createKernel, installFile, installTree, run } from ${JSON.stringify(nodeIndexUrl)};
+const [cacheDir, alpineDir] = process.argv.slice(2);
+const kernel = createKernel({ arm64: { cache: { dir: cacheDir } } });
+installTree(kernel, join(alpineDir, 'lib'), '/lib');
+installTree(kernel, join(alpineDir, 'usr', 'lib'), '/usr/lib');
+kernel.mkdirp('/a64/bin');
+installFile(kernel, join(alpineDir, 'bin', 'bash'), '/a64/bin/bash');
+installFile(kernel, join(alpineDir, 'bin', 'busybox'), '/a64/bin/busybox');
+// Warm up core.wasm and a worker in the pool so timing measures bash itself.
+await run(kernel, { path: '/a64/bin/busybox', argv: ['/a64/bin/busybox', 'true'], timeoutMs: 30000 });
+await new Promise((r) => setTimeout(r, 50));
+const t0 = performance.now();
+const r = await run(kernel, { path: '/a64/bin/bash', argv: ['/a64/bin/bash', '-c', 's=0; for ((i=0;i<1000;i++)); do s=$((s+i)); done; echo $s'], timeoutMs: 60000 });
+const ms = performance.now() - t0;
+kernel.stop();
+if (r.code !== 0 || r.stdout !== '499500\\n') throw new Error('bad bash run: ' + r.code + ' ' + r.stdout + ' ' + r.stderr);
+process.stdout.write(JSON.stringify({ ms }));
+process.exit(0);
+`,
+      );
+      const median = (a: number[]): number => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];
+      const coldSamples: number[] = [];
+      const cachedSamples: number[] = [];
+      for (let i = 0; i < 3; i++) {
+        rmSync(cacheDir, { recursive: true, force: true });
+        coldSamples.push(JSON.parse(execFileSync(process.execPath, [runner, cacheDir, ALPINE], { encoding: 'utf8' })).ms);
+        cachedSamples.push(JSON.parse(execFileSync(process.execPath, [runner, cacheDir, ALPINE], { encoding: 'utf8' })).ms);
+      }
+      const coldMed = median(coldSamples);
+      const cachedMed = median(cachedSamples);
+      const pct = ((coldMed - cachedMed) / coldMed) * 100;
+      console.log(`  Alpine bash-loop (isolated Node): cold=${coldMed.toFixed(1)} ms, cached=${cachedMed.toFixed(1)} ms (${pct.toFixed(1)}% faster)`);
+      assert.ok(pct >= 20, `expected >= 20% speedup, got ${pct.toFixed(1)}% (cold=${coldMed.toFixed(1)}ms, cached=${cachedMed.toFixed(1)}ms)`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 });
