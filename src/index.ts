@@ -493,8 +493,8 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
     const layer = { image: snapshot, sha256: null };
     return start({ ...own, rootfs: undefined, snapshot: undefined, fallback: undefined }, [...sources, layer]) as Promise<H5Box>;
   };
-  const arm64Cache = typeof options.arm64 === 'object' && options.arm64 !== null && options.arm64.jit !== false && !!options.arm64.cache;
-  const box = (boxRef = new H5Box(link, portals, cloneOf, !!options.audit, screens, arm64Cache));
+  const a = options.arm64;
+  const box = (boxRef = new H5Box(link, portals, cloneOf, !!options.audit, screens, typeof a === 'object' && a?.jit !== false && !!a?.cache));
   try {
     for (const [i, { image, sha256 }] of images.entries()) await mountImageOver(link, image, sha256, await firsts[i]);
     // --- host commands (begin) ---

@@ -64,8 +64,8 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   // The serial ports' driver, which the kernel's worker loads when a box's serial ports are first asked for.
   serial: { bundles: ['serial.js', 'serial.page.js'], source: /\.serial\.\w|\bserial\.js\b|\/dev\/ttyUSB/ },
   browser: { bundles: ['browser.host.js', 'desktop.browser.js', 'portal.agent.js'], source: /\b(?:browser\.host|desktop\.browser|portal\.agent)\.js\b|\bopenBrowser\b|playwright|display-browser|appwin|pywebview|webview-nodejs/i },
-  // The runtime of AArch64 Linux programs, which a process worker loads when it first runs one (docs/arm64-jit.md).
-  arm64: { bundles: ['arm64.js'], source: /\barm64\b/ },
+  // The runtime and persistent cache of AArch64 Linux programs, loaded on demand (docs/arm64-jit.md).
+  arm64: { bundles: ['arm64.js', 'arm64.cache.js'], source: /\barm64\b/ },
   // The site's front page, the desktop (demo/index.html, demo/desktop.ts): the steps that open it name its script.
   'desktop-page': { bundles: ['computer.js'], source: /\bcomputer\.js\b/ },
 };

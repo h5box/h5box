@@ -154,16 +154,13 @@ export interface RestoreExpect {
   maxImageBytes?: number;
 }
 
-/** Counts owner === 0 records and their packed payload bytes in `cache` without copying. */
-export function scanOwner0Stats(cache: SharedArrayBuffer): Owner0Stats {
+function walkOwner0(cache: SharedArrayBuffer, maxPayload: number, onRecord: (at: number, bytes: number) => void): void {
   const w = new Int32Array(cache);
   const limit = cache.byteLength;
-  let records = 0;
-  let payloadBytes = 0;
+  let total = 0;
   for (let i = 0; i < CACHE_RECORDS; i++) {
     const at = Atomics.load(w, CACHE_LOG + i);
-    if (at === 0) break;
-    if (at < CACHE_BASE_BYTES || (at & 3) !== 0 || at + 4 * RECORD_HEAD > limit) break;
+    if (at === 0 || at < CACHE_BASE_BYTES || (at & 3) !== 0 || at + 4 * RECORD_HEAD > limit) break;
     const r = at >>> 2;
     if (w[r + RECORD_OWNER] !== 0) continue;
     const count = w[r];
@@ -172,9 +169,20 @@ export function scanOwner0Stats(cache: SharedArrayBuffer): Owner0Stats {
     if (count < 1 || count > MAX_REGIONS_PER_RECORD || srcWords < 0 || wasmBytes <= 0) continue;
     const recBytes = 4 * (RECORD_HEAD + RECORD_REGION * count + srcWords + ((wasmBytes + 3) >>> 2));
     if (at + recBytes > limit) continue;
-    records++;
-    payloadBytes += recBytes;
+    if (total + recBytes > maxPayload) break;
+    total += recBytes;
+    onRecord(at, recBytes);
   }
+}
+
+/** Counts owner === 0 records and their packed payload bytes in `cache` without copying. */
+export function scanOwner0Stats(cache: SharedArrayBuffer): Owner0Stats {
+  let records = 0;
+  let payloadBytes = 0;
+  walkOwner0(cache, MAX_PAYLOAD_BYTES, (_at, bytes) => {
+    records++;
+    payloadBytes += bytes;
+  });
   return { records, payloadBytes };
 }
 
@@ -192,37 +200,24 @@ export function packCache(
   cache: SharedArrayBuffer,
   opts: { featureFlags: number; maxImageBytes?: number },
 ): PackedCache | null {
-  const w = new Int32Array(cache);
-  const limit = cache.byteLength;
   const maxPayload = Math.min(opts.maxImageBytes ?? DEFAULT_MAX_IMAGE_BYTES, MAX_PAYLOAD_BYTES);
-  const chosen: { at: number; bytes: number }[] = [];
+  const chosen: [number, number][] = [];
   let payloadBytes = 0;
-  for (let i = 0; i < CACHE_RECORDS; i++) {
-    const at = Atomics.load(w, CACHE_LOG + i);
-    if (at === 0) break;
-    if (at < CACHE_BASE_BYTES || (at & 3) !== 0 || at + 4 * RECORD_HEAD > limit) break;
-    const r = at >>> 2;
-    if (w[r + RECORD_OWNER] !== 0) continue;
-    const count = w[r];
-    const srcWords = w[r + 1];
-    const wasmBytes = w[r + 2];
-    if (count < 1 || count > MAX_REGIONS_PER_RECORD || srcWords < 0 || wasmBytes <= 0) continue;
-    const recBytes = 4 * (RECORD_HEAD + RECORD_REGION * count + srcWords + ((wasmBytes + 3) >>> 2));
-    if (at + recBytes > limit) continue;
-    if (payloadBytes + recBytes > maxPayload) break;
-    chosen.push({ at, bytes: recBytes });
-    payloadBytes += recBytes;
-  }
+  walkOwner0(cache, maxPayload, (at, bytes) => {
+    chosen.push([at, bytes]);
+    payloadBytes += bytes;
+  });
   if (chosen.length === 0) return null;
 
+  const w = new Int32Array(cache);
   const textLo = w[CACHE_TEXT] >>> 0;
   const textHi = w[CACHE_TEXT + 1] >>> 0;
   const out = new Uint8Array(CACHE_HEADER_BYTES + payloadBytes);
   const srcBytes = new Uint8Array(cache);
   let dst = CACHE_HEADER_BYTES;
-  for (const item of chosen) {
-    out.set(srcBytes.subarray(item.at, item.at + item.bytes), dst);
-    dst += item.bytes;
+  for (const [at, bytes] of chosen) {
+    out.set(srcBytes.subarray(at, at + bytes), dst);
+    dst += bytes;
   }
 
   const checksum = crc32(out, CACHE_HEADER_BYTES, payloadBytes);

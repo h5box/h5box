@@ -229,6 +229,8 @@ function boot(msg: BootMessage): void {
       if (!response.ok) throw new Error(`arm64.core.wasm: HTTP ${response.status}`);
       return response.arrayBuffer();
     };
+    // Persistent AArch64 translation cache (IndexedDB), loaded on demand only when arm64.cache is enabled.
+    platform.loadArm64Cache = lazy('arm64.cache.js', 'h5boxArm64Cache');
     // The serial ports' driver (docs/serial.md), when the box's are first asked for; navigator.serial is read only then.
     platform.loadSerial = lazy('serial.js', 'h5boxSerial');
     platform.serial = () => (navigator as unknown as { serial?: SerialHost }).serial;

@@ -65,9 +65,17 @@ const MAX_INTERPRETER_DEPTH = 4;
 /** Default cap on total memory bytes held by cached AArch64 translation SABs in one kernel (128 MiB). */
 const DEFAULT_ARM64_MEMORY_MAX = 128 << 20;
 
-interface Arm64Core {
-  module: WebAssembly.Module;
-  sha256: string | null;
+interface Arm64State {
+  opt: Arm64Option;
+  interp: WeakMap<Inode, CacheEntry>;
+  pairs: WeakMap<ExecImage, { interp: SharedArrayBuffer; image: Promise<ExecImage> }>;
+  lru: Map<SharedArrayBuffer, { inode: WeakRef<Inode>; program: WeakRef<ExecImage> | null }>;
+  maxMem: number;
+  inUse?: () => Set<SharedArrayBuffer>;
+  yieldTurn?: () => Promise<void>;
+  core: Promise<{ module: WebAssembly.Module; sha256: string | null }> | null;
+  mgrP: Promise<Arm64CacheManager | null> | null;
+  mgr: Arm64CacheManager | null;
 }
 
 export class Loader {
@@ -78,19 +86,8 @@ export class Loader {
   private readonly scripts: boolean;
 
   // --- arm64 (begin) ---
-  /** Whether AArch64 Linux executables may run (KernelOptions.arm64). */
-  private readonly arm64: Arm64Option | null;
-  /** Program interpreters (ld.so) loaded for dynamically linked executables (no unused translation SAB). */
-  private readonly interpCache = new WeakMap<Inode, CacheEntry>();
-  /** Each dynamically linked program with the interpreter it was last paired with. */
-  private readonly pairs = new WeakMap<ExecImage, { interp: SharedArrayBuffer; image: Promise<ExecImage> }>();
-  /** Loaded AArch64 translation SABs in LRU order (oldest first), bounded by arm64MemoryMax. */
-  private readonly arm64Lru = new Map<SharedArrayBuffer, { inode: WeakRef<Inode>; program: WeakRef<ExecImage> | null }>();
-  private readonly arm64MemoryMax: number;
-  private readonly inUseArm64: (() => Set<SharedArrayBuffer>) | undefined;
-  private arm64CorePromise: Promise<Arm64Core> | null = null;
-  private arm64ManagerPromise: Promise<Arm64CacheManager | null> | null = null;
-  private arm64Manager: Arm64CacheManager | null = null;
+  /** Per-loader AArch64 state (null when KernelOptions.arm64 is off). */
+  private readonly a64: Arm64State | null;
   // --- arm64 (end) ---
   /** Yields a macrotask while copying large wasm modules during preparation. */
   private readonly yieldTurn: (() => Promise<void>) | undefined;
@@ -104,9 +101,21 @@ export class Loader {
   ) {
     this.vfs = vfs;
     this.scripts = scripts;
-    this.arm64 = arm64 === true ? {} : arm64 ? { ...arm64 } : null;
-    this.arm64MemoryMax = this.arm64?.memoryMaxBytes ?? DEFAULT_ARM64_MEMORY_MAX;
-    this.inUseArm64 = inUseArm64;
+    const opt = arm64 === true ? {} : arm64 ? { ...arm64 } : null;
+    this.a64 = opt
+      ? {
+          opt,
+          interp: new WeakMap(),
+          pairs: new WeakMap(),
+          lru: new Map(),
+          maxMem: opt.memoryMaxBytes ?? DEFAULT_ARM64_MEMORY_MAX,
+          inUse: inUseArm64,
+          yieldTurn,
+          core: null,
+          mgrP: null,
+          mgr: null,
+        }
+      : null;
     this.yieldTurn = yieldTurn;
   }
 
@@ -174,7 +183,7 @@ export class Loader {
         let image = await cached.image;
         // --- arm64 (begin) ---
         if (image.interpreter !== undefined) image = await this.withInterpreter(ctx, cred, ctx.cwd, image, inode, task);
-        else if (image.descriptor.arm64?.cache) this.touchArm64(image.descriptor.arm64.cache);
+        else if (this.a64 && image.descriptor.arm64?.cache) touchArm64(this.a64, image.descriptor.arm64.cache);
         // --- arm64 (end) ---
         return { image: { ...image, path: absolute }, argv };
       }
@@ -206,7 +215,7 @@ export class Loader {
     }
     // --- arm64 (begin) ---
     // Without the option, such a file is what it was before: not an executable of this kernel.
-    const arm64 = this.arm64 !== null && isArm64Elf(head);
+    const arm64 = this.a64 !== null && isArm64Elf(head);
     // --- arm64 (end) ---
     if (!isWasm(head) && !script && !arm64) {
       if (inode instanceof MemFile) inode.sb.trimCache();
@@ -216,14 +225,14 @@ export class Loader {
     let image = await this.image(inode, script ? 'script' : arm64 ? 'arm64' : 'wasm');
     // --- arm64 (begin) ---
     if (image.interpreter !== undefined) image = await this.withInterpreter(ctx, cred, ctx.cwd, image, inode, task);
-    else if (image.descriptor.arm64?.cache) this.touchArm64(image.descriptor.arm64.cache);
+    else if (this.a64 && image.descriptor.arm64?.cache) touchArm64(this.a64, image.descriptor.arm64.cache);
     // --- arm64 (end) ---
     return { image: { ...image, path: absolute }, argv };
   }
 
   /** The image of the file `inode`, made once for each version of the file. */
   private async image(inode: Inode, kind: 'script' | 'arm64' | 'arm64-interp' | 'wasm'): Promise<ExecImage> {
-    const store = kind === 'arm64-interp' ? this.interpCache : this.cache;
+    const store = kind === 'arm64-interp' ? this.a64!.interp : this.cache;
     let entry = store.get(inode);
     if (!hit(inode, entry)) {
       // Files on external storage may answer later; the others at once, so nothing comes between here and the cache.
@@ -243,7 +252,7 @@ export class Loader {
           imagePromise = scriptImage(bytes);
           if (evictable) memFile.drop();
         } else if (kind === 'arm64' || kind === 'arm64-interp') {
-          imagePromise = this.arm64Image(bytes, inode, kind === 'arm64-interp');
+          imagePromise = arm64Image(bytes, this.a64!, this.cache, inode, kind === 'arm64-interp');
           if (evictable) memFile.drop();
         } else {
           // Dropping an unchanged lazy MemFile detaches `bytes`; otherwise shareContents() marks it copy-on-write,
@@ -274,118 +283,6 @@ export class Loader {
   }
 
   // --- arm64 (begin) ---
-  /** Loads and compiles the AArch64 core once per kernel (and hashes it in parallel when cache persistence is on). */
-  private getArm64Core(): Promise<Arm64Core> {
-    if (!this.arm64CorePromise) {
-      const option = this.arm64!;
-      const wantHash = arm64CacheRequested(option);
-      const p: Promise<Arm64Core> = option.loadCore
-        ? option.loadCore().then(async (source) => {
-            const bytes = source instanceof ArrayBuffer ? new Uint8Array(source) : new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
-            const [module, sha256] = await Promise.all([
-              WebAssembly.compile(source),
-              wantHash ? sha256Hex(bytes) : Promise.resolve(null),
-            ]);
-            return { module, sha256 };
-          })
-        : Promise.reject(new Error('this platform does not have it'));
-      // A failed load is not kept: the next program asks again.
-      p.catch(() => {
-        if (this.arm64CorePromise === p) this.arm64CorePromise = null;
-      });
-      this.arm64CorePromise = p;
-    }
-    return this.arm64CorePromise;
-  }
-
-  /** Lazily initializes the persistent translation cache manager when `arm64.cache` is enabled; never fails exec. */
-  private getArm64Manager(): Promise<Arm64CacheManager | null> {
-    if (!arm64CacheRequested(this.arm64) || !this.arm64?.loadCache) return Promise.resolve(null);
-    if (!this.arm64ManagerPromise) {
-      const option = this.arm64;
-      const log: Platform['log'] = option.log ?? (() => {});
-      const yieldMacrotask = this.yieldTurn ?? (() => Promise.resolve());
-      this.arm64ManagerPromise = option
-        .loadCache!()
-        .then((mod) => {
-          const cfg = option.cache;
-          const store = isArm64CacheStore(cfg) ? cfg : mod.openStore(cfg === true ? {} : (cfg as Arm64CacheOption), log);
-          if (!store) return null;
-          const maxImageBytes = !isArm64CacheStore(cfg) && typeof cfg === 'object' ? cfg.maxImageBytes : undefined;
-          const mgr = mod.createManager(store, { maxImageBytes, log, yieldMacrotask });
-          this.arm64Manager = mgr;
-          return mgr;
-        })
-        .catch((err) => {
-          log('warn', `arm64 cache disabled: ${(err as Error)?.message ?? err}`);
-          return null;
-        });
-    }
-    return this.arm64ManagerPromise;
-  }
-
-  private arm64Image(bytes: Uint8Array, inode: Inode, forInterp: boolean): Promise<ExecImage> {
-    let end: number;
-    let text: [number, number];
-    let interp: string | null;
-    try {
-      const elf = parseElf(bytes);
-      end = elf.end;
-      text = elf.text;
-      interp = elf.interp;
-    } catch (err) {
-      return Promise.reject(new KError(E.NOEXEC, `AArch64 executable: ${(err as Error).message}`));
-    }
-    const elf = new SharedArrayBuffer(bytes.byteLength);
-    new Uint8Array(elf).set(bytes);
-    // Keep `bytes` out of the async frame so dropping the MemFile frees it before the core finishes compiling.
-    return this.arm64Build(elf, end, text, interp, inode, forInterp);
-  }
-
-  private async arm64Build(
-    elf: SharedArrayBuffer,
-    end: number,
-    text: [number, number],
-    interp: string | null,
-    inode: Inode,
-    forInterp: boolean,
-  ): Promise<ExecImage> {
-    const option = this.arm64!;
-    const jit = option.jit !== false;
-    const needsCache = jit && interp === null && !forInterp;
-    const [core, manager] = await Promise.all([
-      this.getArm64Core().catch((err: Error) => {
-        throw new KError(E.NOEXEC, `AArch64 executable: the core that runs it (arm64.core.wasm) could not be loaded: ${err.message}`);
-      }),
-      needsCache ? this.getArm64Manager() : Promise.resolve(null),
-    ]);
-    const tr = needsCache ? translations(text) : undefined;
-    if (tr && manager && core.sha256) {
-      await manager.restore(core.sha256, elf, null, text, tr.cache, tr.modules);
-    }
-    if (tr) this.trackArm64(tr.cache, inode, null);
-    const info: WasmInfo = { types: [], imports: [], exports: [], memory: null, globals: [], tableCount: 0, hasStart: false, hasActiveData: false, exceptions: false };
-    return {
-      path: '',
-      descriptor: {
-        module: core.module,
-        abi: 'arm64',
-        globalExports: [],
-        tableExport: null,
-        asyncify: false,
-        memoryImport: { module: '', name: '' },
-        funcImports: [],
-        // What is translated of this file's code is translated once: every process that runs it has this cache (a
-        // dynamically linked program's is made with its interpreter's, buildArm64Pair), and compiled once (keepArm64Module).
-        arm64: { elf, runtime: option.runtime, jit, ...tr },
-      },
-      info,
-      initialPages: Math.ceil(end / WASM_PAGE_SIZE),
-      maxPages: 32768,
-      ...(interp !== null && { interpreter: interp }),
-    };
-  }
-
   /**
    * A dynamically linked AArch64 program with its program interpreter, as Linux's binfmt_elf loads one: the
    * interpreter must be an executable AArch64 file that needs none itself (it is put past the program, and the
@@ -393,6 +290,7 @@ export class Loader {
    * once for each version of the pair.
    */
   private async withInterpreter(ctx: FsContext, cred: Cred, base: Path, program: ExecImage, programInode: Inode, task: Task | null): Promise<ExecImage> {
+    const st = this.a64!;
     const path = program.interpreter!;
     const nodes = this.vfs.walk(ctx, base, path, true, task).path;
     const inode = nodes[nodes.length - 1].inode;
@@ -400,7 +298,7 @@ export class Loader {
     this.vfs.mayAccess(inode, cred, X_OK);
     let interp: ExecImage | undefined;
     if (inode instanceof MemFile) {
-      const cached = this.cache.get(inode) ?? this.interpCache.get(inode);
+      const cached = this.cache.get(inode) ?? st.interp.get(inode);
       if (hit(inode, cached)) interp = await cached.image;
     }
     if (!interp) {
@@ -414,117 +312,44 @@ export class Loader {
     }
     if (interp.interpreter !== undefined) throw new KError(E.NOEXEC, `AArch64 executable: its interpreter ${path} asks for an interpreter itself`);
     const elf = interp.descriptor.arm64!.elf;
-    const known = this.pairs.get(program);
+    const known = st.pairs.get(program);
     if (known?.interp === elf) {
       const image = await known.image;
-      if (image.descriptor.arm64?.cache) this.touchArm64(image.descriptor.arm64.cache);
+      if (image.descriptor.arm64?.cache) touchArm64(st, image.descriptor.arm64.cache);
       return image;
     }
-    const building = this.buildArm64Pair(program, elf, path, programInode);
+    const building = arm64Pair(st, this.cache, program, elf, path, programInode);
     const entry = { interp: elf, image: building };
-    this.pairs.set(program, entry);
+    st.pairs.set(program, entry);
     building.catch(() => {
-      if (this.pairs.get(program) === entry) this.pairs.delete(program);
+      if (st.pairs.get(program) === entry) st.pairs.delete(program);
     });
     return building;
   }
 
-  /** `program` with the interpreter `interp` (the bytes of `path`) put past it, where it starts. */
-  private async buildArm64Pair(program: ExecImage, interp: SharedArrayBuffer, path: string, programInode: Inode): Promise<ExecImage> {
-    const { elf, jit } = program.descriptor.arm64!;
-    let base: number;
-    let text: [number, number];
-    let end: number;
-    try {
-      // Right past the program (Linux puts it at the top of the mmap area; here the mmap area starts past both, which
-      // are the image the memory starts with, and the break, which never moves, stays the program's end).
-      const main = parseElf(new Uint8Array(elf));
-      base = main.end;
-      const placed = parseElf(new Uint8Array(interp), base);
-      // Linux takes one linked at fixed addresses too; every ld.so is position-independent, and one put where it
-      // was linked would lie on the program or under it.
-      if (placed.fixed) throw new Error('linked at fixed addresses (an interpreter is position-independent)');
-      // The code of both, and what lies between: the interpreter of a musl program is its C library too.
-      text = [Math.min(main.text[0], placed.text[0]), Math.max(main.text[1], placed.text[1])];
-      end = placed.end;
-    } catch (err) {
-      throw new KError(E.NOEXEC, `AArch64 executable: its interpreter ${path}: ${(err as Error).message}`);
-    }
-    const tr = jit ? translations(text) : undefined;
-    if (tr && arm64CacheRequested(this.arm64)) {
-      const [core, manager] = await Promise.all([this.getArm64Core(), this.getArm64Manager()]);
-      if (manager && core.sha256) {
-        await manager.restore(core.sha256, elf, interp, text, tr.cache, tr.modules);
-      }
-    }
-    if (tr) this.trackArm64(tr.cache, programInode, program);
-    const arm64 = { ...program.descriptor.arm64!, interp: { elf: interp, base }, ...tr };
-    return { ...program, descriptor: { ...program.descriptor, arm64 }, initialPages: Math.ceil(end / WASM_PAGE_SIZE), interpreter: undefined };
-  }
-
-  private touchArm64(cache: SharedArrayBuffer): void {
-    const entry = this.arm64Lru.get(cache);
-    if (!entry) return;
-    this.arm64Lru.delete(cache);
-    this.arm64Lru.set(cache, entry);
-  }
-
-  private trackArm64(cache: SharedArrayBuffer, inode: Inode, program: ExecImage | null): void {
-    this.arm64Lru.delete(cache);
-    this.arm64Lru.set(cache, { inode: new WeakRef(inode), program: program ? new WeakRef(program) : null });
-    this.trimArm64Memory(cache);
-  }
-
-  /** Evicts least-recently-used idle AArch64 image caches when total SAB bytes exceed arm64MemoryMax. */
-  private trimArm64Memory(keep: SharedArrayBuffer | null): void {
-    let total = 0;
-    for (const [sab, entry] of this.arm64Lru) {
-      if (!entry.inode.deref() || (entry.program && !entry.program.deref())) {
-        this.arm64Lru.delete(sab);
-        this.arm64Manager?.forget(sab);
-        continue;
-      }
-      total += sab.byteLength;
-    }
-    if (total <= this.arm64MemoryMax) return;
-    const busy = this.inUseArm64?.();
-    for (const [sab, entry] of [...this.arm64Lru]) {
-      if (total <= this.arm64MemoryMax) break;
-      if (sab === keep || busy?.has(sab)) continue;
-      this.arm64Lru.delete(sab);
-      total -= sab.byteLength;
-      const prog = entry.program?.deref();
-      if (prog) this.pairs.delete(prog);
-      else {
-        const inode = entry.inode.deref();
-        if (inode) this.cache.delete(inode);
-      }
-      this.arm64Manager?.evict(sab);
-    }
-  }
-
   /** Called when an AArch64 process exits or execs away: schedules debounced persistence and checks memory cap. */
   arm64Exited(cache: SharedArrayBuffer): void {
-    this.arm64Manager?.noteExit(cache);
-    this.trimArm64Memory(null);
+    const st = this.a64;
+    if (!st) return;
+    st.mgr?.noteExit(cache);
+    trimArm64Memory(st, this.cache, null);
   }
 
   /** Flushes dirty persisted AArch64 caches asynchronously (KernelService.shutdown()). */
   async flushArm64Cache(): Promise<void> {
-    if (!this.arm64ManagerPromise) return;
-    const mgr = await this.arm64ManagerPromise.catch(() => null);
-    await mgr?.flush();
+    const p = this.a64?.mgrP;
+    if (p) await (await p.catch(() => null))?.flush();
   }
 
   /** Synchronously flushes bounded dirty AArch64 caches on kernel.stop() (Node CLI fast exit). */
   flushArm64CacheSync(): void {
-    this.arm64Manager?.flushSync();
+    this.a64?.mgr?.flushSync();
   }
 
   /** Current total bytes of tracked AArch64 image translation SABs in memory (for tests/diagnostics). */
   arm64MemoryBytes(): number {
     let total = 0;
-    for (const sab of this.arm64Lru.keys()) total += sab.byteLength;
+    if (this.a64) for (const sab of this.a64.lru.keys()) total += sab.byteLength;
     return total;
   }
   // --- arm64 (end) ---
@@ -703,13 +528,180 @@ export function arm64CacheRequested(arm64: boolean | Arm64Option | null | undefi
 }
 
 function isArm64CacheStore(v: unknown): v is Arm64CacheStore {
-  return (
-    typeof v === 'object' &&
-    v !== null &&
-    typeof (v as Arm64CacheStore).get === 'function' &&
-    typeof (v as Arm64CacheStore).put === 'function' &&
-    typeof (v as Arm64CacheStore).delete === 'function'
-  );
+  return typeof v === 'object' && v !== null && typeof (v as Arm64CacheStore).get === 'function' && typeof (v as Arm64CacheStore).put === 'function' && typeof (v as Arm64CacheStore).delete === 'function';
+}
+
+function getArm64Core(st: Arm64State): Promise<{ module: WebAssembly.Module; sha256: string | null }> {
+  if (!st.core) {
+    const wantHash = arm64CacheRequested(st.opt);
+    const p = st.opt.loadCore
+      ? st.opt.loadCore().then(async (src) => {
+          const bytes = src instanceof ArrayBuffer ? new Uint8Array(src) : new Uint8Array(src.buffer, src.byteOffset, src.byteLength);
+          const [module, sha256] = await Promise.all([WebAssembly.compile(src), wantHash ? sha256Hex(bytes) : Promise.resolve(null)]);
+          return { module, sha256 };
+        })
+      : Promise.reject(new Error('this platform does not have it'));
+    p.catch(() => {
+      if (st.core === p) st.core = null;
+    });
+    st.core = p;
+  }
+  return st.core;
+}
+
+function getArm64Manager(st: Arm64State): Promise<Arm64CacheManager | null> {
+  if (!arm64CacheRequested(st.opt) || !st.opt.loadCache) return Promise.resolve(null);
+  if (!st.mgrP) {
+    const log: Platform['log'] = st.opt.log ?? (() => {});
+    const yieldMacrotask = st.yieldTurn ?? (() => Promise.resolve());
+    st.mgrP = st.opt
+      .loadCache()
+      .then((mod) => {
+        const cfg = st.opt.cache;
+        const store = isArm64CacheStore(cfg) ? cfg : mod.openStore(cfg === true ? {} : (cfg as Arm64CacheOption), log);
+        if (!store) return null;
+        return (st.mgr = mod.createManager(store, {
+          maxImageBytes: !isArm64CacheStore(cfg) && typeof cfg === 'object' ? cfg.maxImageBytes : undefined,
+          log,
+          yieldMacrotask,
+        }));
+      })
+      .catch((err) => {
+        log('warn', `arm64 cache disabled: ${(err as Error)?.message ?? err}`);
+        return null;
+      });
+  }
+  return st.mgrP;
+}
+
+function touchArm64(st: Arm64State, cache: SharedArrayBuffer): void {
+  const e = st.lru.get(cache);
+  if (!e) return;
+  st.lru.delete(cache);
+  st.lru.set(cache, e);
+}
+
+function trimArm64Memory(st: Arm64State, fileCache: WeakMap<Inode, CacheEntry>, keep: SharedArrayBuffer | null): void {
+  let total = 0;
+  for (const [sab, e] of st.lru) {
+    if (!e.inode.deref() || (e.program && !e.program.deref())) {
+      st.lru.delete(sab);
+      st.mgr?.forget(sab);
+      continue;
+    }
+    total += sab.byteLength;
+  }
+  if (total <= st.maxMem) return;
+  const busy = st.inUse?.();
+  for (const [sab, e] of [...st.lru]) {
+    if (total <= st.maxMem) break;
+    if (sab === keep || busy?.has(sab)) continue;
+    st.lru.delete(sab);
+    total -= sab.byteLength;
+    const prog = e.program?.deref();
+    if (prog) st.pairs.delete(prog);
+    else {
+      const inode = e.inode.deref();
+      if (inode) fileCache.delete(inode);
+    }
+    st.mgr?.evict(sab);
+  }
+}
+
+function trackArm64(st: Arm64State, fileCache: WeakMap<Inode, CacheEntry>, cache: SharedArrayBuffer, inode: Inode, program: ExecImage | null): void {
+  st.lru.delete(cache);
+  st.lru.set(cache, { inode: new WeakRef(inode), program: program ? new WeakRef(program) : null });
+  trimArm64Memory(st, fileCache, cache);
+}
+
+function arm64Image(bytes: Uint8Array, st: Arm64State, fileCache: WeakMap<Inode, CacheEntry>, inode: Inode, forInterp: boolean): Promise<ExecImage> {
+  let end: number;
+  let text: [number, number];
+  let interp: string | null;
+  try {
+    const elf = parseElf(bytes);
+    end = elf.end;
+    text = elf.text;
+    interp = elf.interp;
+  } catch (err) {
+    return Promise.reject(new KError(E.NOEXEC, `AArch64 executable: ${(err as Error).message}`));
+  }
+  const elf = new SharedArrayBuffer(bytes.byteLength);
+  new Uint8Array(elf).set(bytes);
+  return arm64Build(elf, end, text, interp, st, fileCache, inode, forInterp);
+}
+
+async function arm64Build(
+  elf: SharedArrayBuffer,
+  end: number,
+  text: [number, number],
+  interp: string | null,
+  st: Arm64State,
+  fileCache: WeakMap<Inode, CacheEntry>,
+  inode: Inode,
+  forInterp: boolean,
+): Promise<ExecImage> {
+  const jit = st.opt.jit !== false;
+  const needsCache = jit && interp === null && !forInterp;
+  const [core, manager] = await Promise.all([
+    getArm64Core(st).catch((err: Error) => {
+      throw new KError(E.NOEXEC, `AArch64 executable: the core that runs it (arm64.core.wasm) could not be loaded: ${err.message}`);
+    }),
+    needsCache ? getArm64Manager(st) : Promise.resolve(null),
+  ]);
+  const tr = needsCache ? translations(text) : undefined;
+  if (tr && manager && core.sha256) await manager.restore(core.sha256, elf, null, text, tr.cache, tr.modules);
+  if (tr) trackArm64(st, fileCache, tr.cache, inode, null);
+  const info: WasmInfo = { types: [], imports: [], exports: [], memory: null, globals: [], tableCount: 0, hasStart: false, hasActiveData: false, exceptions: false };
+  return {
+    path: '',
+    descriptor: {
+      module: core.module,
+      abi: 'arm64',
+      globalExports: [],
+      tableExport: null,
+      asyncify: false,
+      memoryImport: { module: '', name: '' },
+      funcImports: [],
+      arm64: { elf, runtime: st.opt.runtime, jit, ...tr },
+    },
+    info,
+    initialPages: Math.ceil(end / WASM_PAGE_SIZE),
+    maxPages: 32768,
+    ...(interp !== null && { interpreter: interp }),
+  };
+}
+
+async function arm64Pair(
+  st: Arm64State,
+  fileCache: WeakMap<Inode, CacheEntry>,
+  program: ExecImage,
+  interp: SharedArrayBuffer,
+  path: string,
+  programInode: Inode,
+): Promise<ExecImage> {
+  const { elf, jit } = program.descriptor.arm64!;
+  let base: number;
+  let text: [number, number];
+  let end: number;
+  try {
+    const main = parseElf(new Uint8Array(elf));
+    base = main.end;
+    const placed = parseElf(new Uint8Array(interp), base);
+    if (placed.fixed) throw new Error('linked at fixed addresses (an interpreter is position-independent)');
+    text = [Math.min(main.text[0], placed.text[0]), Math.max(main.text[1], placed.text[1])];
+    end = placed.end;
+  } catch (err) {
+    throw new KError(E.NOEXEC, `AArch64 executable: its interpreter ${path}: ${(err as Error).message}`);
+  }
+  const tr = jit ? translations(text) : undefined;
+  if (tr && arm64CacheRequested(st.opt)) {
+    const [core, manager] = await Promise.all([getArm64Core(st), getArm64Manager(st)]);
+    if (manager && core.sha256) await manager.restore(core.sha256, elf, interp, text, tr.cache, tr.modules);
+  }
+  if (tr) trackArm64(st, fileCache, tr.cache, programInode, program);
+  const arm64 = { ...program.descriptor.arm64!, interp: { elf: interp, base }, ...tr };
+  return { ...program, descriptor: { ...program.descriptor, arm64 }, initialPages: Math.ceil(end / WASM_PAGE_SIZE), interpreter: undefined };
 }
 
 /** The modules of each image's cache, by its CACHE_ID, for as long as the image is there. */

@@ -120,6 +120,9 @@ function targets(outdir, entry) {
     // arm64.js: the runtime of AArch64 Linux programs (src/arm64/runtime.ts, docs/arm64-jit.md), which a process worker loads
     // (importScripts) when it first runs one.
     { ...common, entryPoints: { arm64: 'src/arm64/runtime.ts' }, outdir, format: 'iife', globalName: 'h5boxArm64' },
+    // arm64.cache.js: persistent IndexedDB translation cache for AArch64 programs (src/arm64/cache-store.web.ts), which the
+    // kernel's worker loads (importScripts) on demand only when arm64.cache is enabled.
+    { ...common, entryPoints: { 'arm64.cache': 'src/arm64/cache-store.web.ts' }, outdir, format: 'iife', globalName: 'h5boxArm64Cache' },
     // gpu.webgpu.js: a GPU worker's webgpu.h (src/gpu/webgpu.ts, docs/webgpu.md), which it loads (importScripts) when a process first asks.
     { ...common, entryPoints: { 'gpu.webgpu': 'src/gpu/webgpu.ts' }, outdir, format: 'iife', globalName: 'h5boxWebGpu' },
     // gpu.vulkan.js: a GPU worker's Vulkan-on-WebGPU backend (src/gpu/vulkan.ts), loaded on first Vulkan command.

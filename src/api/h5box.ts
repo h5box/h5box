@@ -46,6 +46,7 @@ import { Shares, type PortalShare, type ShareOptions, type ShareState } from '..
 // --- relay (end) ---
 
 const encoder = new TextEncoder();
+const flushOnClose = new WeakSet<H5Box>();
 
 /**
  * Starts the box clone() makes: the images to mount, in order, the snapshot
@@ -563,7 +564,6 @@ export class H5Box {
 
   /** A box in a frame on another origin (BootOptions.frame). */
   private readonly framed: boolean;
-  private readonly flushOnShutdown: boolean;
   /** Directory mounts with a git repository whose index the overlay follows (readGitIndex), their pending re-reads, and those under way. */
   private readonly gitMounts = new Set<string>();
   private readonly gitRereads = new Map<string, ReturnType<typeof setTimeout>>();
@@ -595,7 +595,7 @@ export class H5Box {
     this.link = link;
     this.starter = starter ?? null;
     this.framed = portals !== undefined;
-    this.flushOnShutdown = flushOnShutdown;
+    if (flushOnShutdown) flushOnClose.add(this);
     this.portalHost = portals ?? pagePortals(link);
     this.audit = new BoxAudit(link, audit);
     this.display = new BoxDisplay(link, () => this.env, screens, () => this.portals.base);
@@ -1477,7 +1477,7 @@ export class H5Box {
     this.display.remove();
     this.sound.remove(); // sound
     // The directories this page serves, once the kernel is gone: it writes back what its processes leave open as they end.
-    return this.link.close(this.volumes.size > 0 || this.flushOnShutdown).finally(() => {
+    return this.link.close(this.volumes.size > 0 || flushOnClose.has(this)).finally(() => {
       for (const end of this.served) end();
     });
   }
