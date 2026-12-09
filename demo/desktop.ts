@@ -3,7 +3,7 @@
 // API: boot(), box.enablePortals(), box.mount(), box.display.enable(), apps() and attach(el, { desktop, web }).
 //
 // ?lang=zh|en (default: the browser's language); #reset at the end of the address (or ?reset=1) asks, always, then empties
-// the home folder; ?net=, ?relay=, ?fetch=, &proxy=, &dns= as on the developer view (network.ts).
+// the home folder; ?node=1, ?arm64=1|interp, ?net=, ?relay=, ?fetch=, &proxy=, &dns= as on the developer view (network.ts).
 
 import { boot, indexedDbVolumeStore, type AppInfo, type H5Box, type WindowInfo } from '../src/index.ts';
 import { allowRelayHosts, demoNetwork } from './network.ts';
@@ -413,7 +413,10 @@ async function main(): Promise<void> {
   // serial: a serial device the user connected before (the launcher's "Connect a serial device…") is /dev/ttyUSB0 again.
   // ?node=1: node and npm run (jsExecutables), as on the developer view; off unless asked for: Node.js on a page is not sandboxed.
   const jsExecutables = params.get('node') === '1';
-  const box = await boot({ rootfs: new URL('../desktop.h5img', import.meta.url), network, preload: 'desktop', serial: true, jsExecutables });
+  // ?arm64=1 / ?arm64=interp: AArch64 Linux executables run (translated or interpreted; docs/arm64-jit.md), off by default.
+  const arm64Param = params.get('arm64');
+  const arm64 = arm64Param === '1' ? true : arm64Param === 'interp' ? { jit: false } : undefined;
+  const box = await boot({ rootfs: new URL('../desktop.h5img', import.meta.url), network, preload: 'desktop', serial: true, jsExecutables, arm64 });
   allowRelayHosts(box, relay);
   box.onLog((level, message) => {
     if (level === 'warn' || level === 'error') console.warn(`[kernel] ${message}`);

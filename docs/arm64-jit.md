@@ -16,6 +16,7 @@ const box = await boot({ arm64: { jit: false } });        // 每条都由核心�
 node bin/h5box.mjs --arm64 --add ./busybox sh        # Node 宿主（createKernel({ arm64: true })）；--arm64-no-jit 只解释
 ```
 
+- 演示站（`/dev.html` 与首页桌面 `/`）：地址加 `?arm64=1` 开翻译（`arm64: true`），`?arm64=interp` 只解释（`arm64: { jit: false }`），不带参数默认关（开发者视图里从页面控制台调 `window.boot()` 起的盒子默认沿用同一设置）。演示镜像在 `/opt/arm64/` 放了仓库自带的示例程序（`hello`、`compute`、`threads`，原始 ELF 在 `/opt/arm64/bin/`）和 `README`；未开启时运行它们会打印 `Exec format error` 并提示加 `?arm64=1`。
 - 开着时，带执行权限的 aarch64 ELF（`ET_EXEC` 定址的、`ET_DYN` 位置无关的；静态链接的与动态链接的）就是一个程序：`execve`、`posix_spawn`、
   `box.exec`、终端里都能起，和 Wasm 程序互相 exec、接管道；`ps`、`/proc/<pid>` 里是普通进程，`uname -m` 报 `aarch64`。
 - 关着时（默认），这样的文件和以前一样是 `ENOEXEC`；不加载 `arm64.js`，也不取核心。常驻的代码：进程 Worker 多 558 字节（分派、`mprotect` 与顶层缓存），

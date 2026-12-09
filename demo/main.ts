@@ -67,7 +67,7 @@ const portalsEmptyEl = document.getElementById('portals-empty') as HTMLElement;
 const previewEl = document.getElementById('preview') as HTMLIFrameElement;
 
 /** Commands to try; with BusyBox, its web server and client stand in for the toolbox's. */
-function snippets(busybox: boolean): string[] {
+function snippets(busybox: boolean, arm64: boolean): string[] {
   return [
     'help',
     'ls -l /bin',
@@ -77,6 +77,7 @@ function snippets(busybox: boolean): string[] {
     busybox ? 'wget -qO- localhost:8080' : 'curl http://localhost:8080/',
     '/opt/tests/procs',
     '/opt/tests/threads',
+    ...(arm64 ? ['/opt/arm64/hello'] : []),
   ];
 }
 
@@ -229,6 +230,10 @@ async function main(): Promise<void> {
   // They are not sandboxed: what runs in the box can then act as the origin it runs on,
   // this page's unless the box is in a frame.
   const jsExecutables = params.get('node') === '1';
+  // ?arm64=1 lets AArch64 Linux executables run, translated to WebAssembly (docs/arm64-jit.md);
+  // ?arm64=interp interprets every instruction. Off by default; boxes booted from the console use the same setting.
+  const arm64Param = params.get('arm64');
+  const arm64: BootOptions['arm64'] = arm64Param === '1' ? true : arm64Param === 'interp' ? { jit: false } : undefined;
   // ?rootfs=<path> boots another image of this site (or of the frame's) instead, relative to the page (or frame).
   const site = frame ?? new URL(location.href);
   const param = params.get('rootfs');
@@ -238,7 +243,8 @@ async function main(): Promise<void> {
   // false, or e.g. {"shareHeld":false,"pinned":2} (docs/process-start.md).
   const reuse = params.get('reuse');
   const workerReuse = reuse ? (JSON.parse(reuse) as BootOptions['workerReuse']) : undefined;
-  const bootWith = (o: BootOptions): Promise<H5Box> => boot({ ...o, fallback: undefined, workerReuse: o.workerReuse ?? workerReuse });
+  const bootWith = (o: BootOptions = {}): Promise<H5Box> =>
+    boot({ ...o, fallback: undefined, workerReuse: o.workerReuse ?? workerReuse, arm64: o.arm64 ?? arm64 });
   // A command of the box that this page carries out (docs/host-commands.md): `notify hello` shows "hello" here.
   const commands: HostCommands = {
     notify: { description: "Shows its arguments in the status bar of the demo page.", run: (ctx) => setStatus(ctx.argv.slice(1).join(' '), 'ready') },
@@ -269,13 +275,20 @@ async function main(): Promise<void> {
   }
   const term = await box.createTerminal(xterm);
   // The welcome text; where it would wrap (a phone), its heading only: wrapped columns read worse than none.
-  // Its Languages row names node where the image has the runtime, which this page runs only with ?node=1.
+  // Its Languages row names node where the image has the runtime, which this page runs only with ?node=1;
+  // its ARM64 row names /opt/arm64/hello, which runs only with ?arm64=1 (or ?arm64=interp).
   const plain = (line: string): string => line.replace(/\x1b\[[\d;]*m/g, '');
   const motd = (await box.readFile('/etc/motd', 'utf-8').catch(() => ''))
     .split('\n')
-    .map((line) =>
-      !jsExecutables && /^\s*Languages\s/.test(plain(line)) ? line.replace(/(\s|\x1b\[[\d;]*m)node(?=\s|\x1b|$)/, '$1node (?node=1)') : line,
-    );
+    .map((line) => {
+      if (!jsExecutables && /^\s*Languages\s/.test(plain(line))) {
+        return line.replace(/(\s|\x1b\[[\d;]*m)node(?=\s|\x1b|$)/, '$1node (?node=1)');
+      }
+      if (!arm64 && /^\s*ARM64\s/.test(plain(line))) {
+        return line.replace(/(\/opt\/arm64\/hello)(?=\s|\x1b|$)/, '$1 (?arm64=1)');
+      }
+      return line;
+    });
   const fits = motd.every((line) => plain(line).length <= xterm.cols);
   xterm.write((fits ? motd : [...motd.slice(0, 2), '', '']).join('\r\n'));
   const busybox = await box.exists('/bin/busybox');
@@ -284,6 +297,7 @@ async function main(): Promise<void> {
     net ? 'network through a gateway' : '',
     fetchOn ? `HTTP(S) through fetch()${net ? ' for listed hosts' : ''}${proxy ? ' or the CORS proxy' : ''}` : '',
     jsExecutables ? `Node.js (experimental${frame ? '' : ', not sandboxed'})` : '',
+    arm64 ? (arm64 === true ? 'ARM64' : 'ARM64 (interpreter)') : '',
     kept,
   ];
   setStatus([`ready · booted in ${Math.round(performance.now() - started)} ms`, ...notes.filter(Boolean)].join(' · '), 'ready');
@@ -296,7 +310,7 @@ async function main(): Promise<void> {
       'with the reason. Add &proxy=<a CORS proxy> or use ?net=<a gateway> for those.';
   }
 
-  for (const text of snippets(busybox)) {
+  for (const text of snippets(busybox, !!arm64)) {
     const b = document.createElement('button');
     b.textContent = text;
     b.addEventListener('click', () => {

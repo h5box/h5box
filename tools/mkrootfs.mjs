@@ -409,6 +409,44 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
     }
   }
 
+  // AArch64 example programs (our own static ELF fixtures, docs/arm64-jit.md). The raw ELF binaries
+  // live under /opt/arm64/bin/ and /opt/arm64/<name> runs them through /bin/toolbox env so that when
+  // arm64 is off (ENOEXEC), BusyBox ash does not fall back to parsing the ELF bytes as a shell script
+  // and prints a clear hint pointing to ?arm64=1 instead.
+  const arm64Dir = path.join(root, 'tests/programs/arm64/bin');
+  const arm64Demos = ['hello', 'compute', 'threads'].filter((name) => fs.existsSync(path.join(arm64Dir, name)));
+  if (arm64Demos.length) {
+    const hint = 'ARM64 execution is off. Reload the demo with ?arm64=1 (or ?arm64=interp), or run h5box --arm64. See /opt/arm64/README.';
+    for (const name of arm64Demos) {
+      addHostFile(`/opt/arm64/bin/${name}`, path.join(arm64Dir, name), 0o755);
+      const wrapper = busybox
+        ? `#!/bin/sh\n/bin/toolbox env /opt/arm64/bin/${name} "$@"\nrc=$?\nif [ "$rc" -eq 126 ]; then\n  echo '${hint}' >&2\nfi\nexit "$rc"\n`
+        : `#!/bin/sh\n/bin/toolbox env /opt/arm64/bin/${name} && exit 0\necho '${hint}' > /dev/stderr\nexit 126\n`;
+      addFile(`/opt/arm64/${name}`, wrapper, 0o755);
+    }
+    addFile(
+      '/opt/arm64/README',
+      [
+        'AArch64 Linux example programs (static ELF binaries in /opt/arm64/bin/).',
+        '',
+        'AArch64 execution is off by default. Turn it on before running them:',
+        '  - Demo page: add ?arm64=1 to the URL (JIT translation), or ?arm64=interp (interpreter only)',
+        '  - CLI / API: h5box --arm64, or boot({ arm64: true }) / boot({ arm64: { jit: false } })',
+        '',
+        'Examples:',
+        '  /opt/arm64/hello [args...]   libc start-up, uname -m (aarch64), 64-bit math, file I/O',
+        '  /opt/arm64/compute           integer checks (exits 0; try: time /opt/arm64/compute)',
+        '  /opt/arm64/threads           pthreads, signals, alternate stack, fork',
+        '',
+        'Run your own aarch64 Linux binaries:',
+        '  Drop or pick static executables (or dynamically linked musl binaries along with',
+        '  /lib/ld-musl-aarch64.so.1 and any shared libraries they need) in the Files panel',
+        '  (/mnt/files), copy them to /tmp or /root, chmod +x, and run them directly.',
+        '',
+      ].join('\n'),
+    );
+  }
+
   // Optional third-party programs (see tools/fetch-wali-apps.mjs and tools/toolchain): every one
   // is in /usr/bin, after BusyBox's links of the same name.
   for (const [name, host] of apps) {
@@ -539,8 +577,8 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
   // The welcome text, which the demo's terminal prints: a label, then what to type. The labels are short
   // and what follows them is at most 40 characters, so no line is wider than 56 columns whatever programs
   // the image has (tests/integration/rootfs.test.ts): a terminal that narrow still shows the columns
-  // unbroken; that includes the " (?node=1)" the demo page adds after node when it runs no JavaScript
-  // executables (demo/main.ts). The colours are the terminal's own.
+  // unbroken; that includes the " (?node=1)" and " (?arm64=1)" the demo page adds when those options
+  // are off (demo/main.ts). The colours are the terminal's own.
   const sgr = (code, text) => `\x1b[${code}m${text}\x1b[0m`;
   const here = (names) => names.filter((name) => programs.has(name)).join('  ');
   const rows = [
@@ -549,6 +587,7 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
     ['The shell', busybox ? '' : 'help'],
     ['Web server', busybox ? 'httpd -fvv -p 8080 -h /srv/www &' : 'httpd /srv/www &'],
     ['Kernel tests', '/opt/tests/procs'],
+    ['ARM64', arm64Demos.includes('hello') ? '/opt/arm64/hello' : ''],
     ['Languages', here(['python3', 'node', 'lua'])],
     ['Tools', here(['git', 'curl', 'vim', 'sqlite3', 'ffmpeg', 'jq', 'rg'])],
     ['What differs', 'cat /etc/h5box/agent.md'],

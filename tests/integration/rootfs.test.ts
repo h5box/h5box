@@ -57,14 +57,44 @@ describe('the default system', () => {
       assert.deepEqual(lines.slice(0, 2), ['', '  Welcome to h5box']);
       // Beside the demo's side panel a terminal can be as narrow as this; a wider line would wrap there.
       for (const line of lines) assert.ok(line.length <= 56, `${line.length} columns: ${line}`);
-      // A demo page without JavaScript executables adds " (?node=1)" after node (demo/main.ts).
+      // A demo page without JavaScript executables or ARM64 adds " (?node=1)" / " (?arm64=1)" (demo/main.ts).
       for (const line of lines.filter((l) => /^  Languages .*\bnode\b/.test(l))) {
         assert.ok(line.length + ' (?node=1)'.length <= 56, `${line.length} columns: ${line}`);
+      }
+      for (const line of lines.filter((l) => /^  ARM64 .*\/opt\/arm64\/hello/.test(l))) {
+        assert.ok(line.length + ' (?arm64=1)'.length <= 56, `${line.length} columns: ${line}`);
       }
       // The last paragraph: a short label, then what to type, all starting in one column.
       const rows = lines.slice(lines.lastIndexOf('', lines.length - 3) + 1, -2);
       assert.ok(rows.length >= 4, rows.join('\n'));
       for (const row of rows) assert.match(row, /^  \S.{12} \S/, row);
+    }
+  });
+
+  it('bundled /opt/arm64 examples print a ?arm64=1 hint when off and run when arm64 is enabled', async () => {
+    for (const appsDir of [undefined, ...(hasApp('busybox') ? [APPS_DIR] : [])]) {
+      const img = buildImage({ entries: await rootfsEntries({ appsDir }), level: 0 }).image;
+      for (const arm64 of [false, true, { jit: false }] as const) {
+        const { box, kernel } = bootH5Box({ arm64, log: () => {} });
+        try {
+          await box.mountImage(img);
+          const readme = await box.readFile('/opt/arm64/README', 'utf-8');
+          assert.match(readme, /\?arm64=1/);
+          const r = await run(kernel, { path: '/bin/sh', argv: ['sh', '-c', '/opt/arm64/hello'], env: ENV, timeoutMs: 30000 });
+          if (!arm64) {
+            assert.equal(r.code, 126, r.stderr);
+            assert.match(r.stderr, /Exec format error/);
+            assert.match(r.stderr, /\?arm64=1/);
+          } else {
+            assert.equal(r.code, 0, r.stderr);
+            assert.match(r.stdout, /hello from aarch64: argc=1\n[\s\S]*machine=aarch64\n/);
+            const comp = await run(kernel, { path: '/opt/arm64/compute', argv: ['compute'], env: ENV, timeoutMs: 30000 });
+            assert.equal(comp.code, 0, comp.stderr);
+          }
+        } finally {
+          box.shutdown();
+        }
+      }
     }
   });
 

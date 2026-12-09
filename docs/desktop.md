@@ -1718,7 +1718,7 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
   页面模式下盒里的网页与本页同源，`web.links` 第一次被问时探一次：用 `box.portalUrl(1)`（没人监听，Portal 照样回一页带 DIP 的错误页）
   开一个隐藏 iframe，碰得到它的文档就是没隔开。隔得开（Chromium）才放行桌面的浏览器、网页窗口与应用窗口；隔不开（Firefox、WebKit）
   一律不开，顶上提示条说“请用新版的 Chrome 或 Edge”。探的那一下 Chromium 控制台有一行 502。
-- **地址参数**：`?lang=zh|en`（默认 `navigator.language`）、`#reset`（或 `?reset=1`）、`?node=1`（盒里能跑 `node`、`npm`，同开发者视图；页面模式下的 Node 没有沙箱，所以要点名才开，12-08 起）；网络的 `?net=`、`?relay=`、`?fetch=`、`&proxy=`、`&dns=` 与开发者视图
+- **地址参数**：`?lang=zh|en`（默认 `navigator.language`）、`#reset`（或 `?reset=1`）、`?node=1`（盒里能跑 `node`、`npm`，同开发者视图；页面模式下的 Node 没有沙箱，所以要点名才开，12-08 起）、`?arm64=1`／`?arm64=interp`（开启 AArch64 用户态翻译／只解释，默认关，同开发者视图，镜像 `/opt/arm64/` 带示例程序）；网络的 `?net=`、`?relay=`、`?fetch=`、`&proxy=`、`&dns=` 与开发者视图
   同一份解析（`demo/network.ts`；桌面上没有分享按钮，`relay` 只让盒里的开发服务器认中继的域名）。
 - **部署**：要 COOP `same-origin` 与 COEP `require-corp` 两个响应头（`scripts/serve.mjs` 照发）；`demo/` 整个目录一起上（页面、`dist/`、
   `desktop.h5img`；`portal.sw.js` 在根上，两个页面都注册它），程序包解在 `demo/apps/` 后再构建。
