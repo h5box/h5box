@@ -235,5 +235,63 @@ describe('root filesystem images', () => {
       assert.equal(again.status, 304);
       assert.equal((await fetch(url, { headers: { Range: `bytes=${image.length}-` } })).status, 416);
     });
+
+    it('coalesces same-directory font reads into one HTTP Range without pulling sibling or huge font directories', async () => {
+      const makeNoise = (s: number, n: number) => {
+        const b = new Uint8Array(n);
+        let x = s | 1;
+        for (let i = 0; i < n; i++) {
+          x ^= x << 13;
+          x ^= x >>> 17;
+          x ^= x << 5;
+          b[i] = x & 0xff;
+        }
+        return b;
+      };
+      const famA = ['Bold.ttf', 'BoldItalic.ttf', 'Italic.ttf', 'Regular.ttf'].map((name, i) => ({
+        path: `/usr/share/fonts/office/fam-a/${name}`,
+        data: makeNoise(100 + i, 180 * 1024),
+      }));
+      const famB = ['Bold.ttf', 'Regular.ttf'].map((name, i) => ({
+        path: `/usr/share/fonts/office/fam-b/${name}`,
+        data: makeNoise(200 + i, 180 * 1024),
+      }));
+      const cjkBig = makeNoise(300, 5 * 1024 * 1024);
+      const cjkLicense = 'OFL license text\n';
+      const built = buildImage({
+        entries: [
+          { path: '/a/pad.bin', data: makeNoise(1, HEAD_PROBE + 64 * 1024) },
+          ...famA,
+          ...famB,
+          { path: '/usr/share/fonts/zjk/A-LICENSE', data: cjkLicense },
+          { path: '/usr/share/fonts/zjk/Big.otf', data: cjkBig },
+        ],
+        mtime: 1_700_000_000_000,
+      });
+      writeFileSync(join(dir, 'fonts.h5img'), built.image);
+      log.length = 0;
+      const { box, kernel } = bootH5Box();
+      try {
+        await box.mountImage(urlOf(ranged).replace('rootfs.h5img', 'fonts.h5img'));
+        assert.equal(log.length, 1, 'mounting reads only header/index, never fonts');
+
+        // Reading one file in fam-a coalesces all 4 files in fam-a into a single Range request.
+        for (const f of famA) {
+          assert.equal(Buffer.compare(await box.readFile(f.path), f.data), 0, f.path);
+        }
+        assert.equal(log.length, 2, `all 4 fam-a fonts in 1 Range: ${JSON.stringify(log)}`);
+        assert.ok(log[1].bytes < 1.2 * 1024 * 1024, `only fam-a fetched (${log[1].bytes} B), not fam-b or zjk`);
+        assert.equal(loaded(kernel, famB[0].path), false, 'fam-b stayed lazy');
+        assert.equal(loaded(kernel, '/usr/share/fonts/zjk/Big.otf'), false, 'zjk stayed lazy');
+
+        // Reading 17-byte A-LICENSE in zjk does NOT pull 5 MiB Big.otf (> 4 MiB cap).
+        const beforeLic = log.length;
+        assert.equal(await box.readFile('/usr/share/fonts/zjk/A-LICENSE', 'utf-8'), cjkLicense);
+        assert.equal(log.length, beforeLic + 1);
+        assert.ok(log[beforeLic].bytes <= 300 * 1024, `reading LICENSE did not pull 5 MiB font (${log[beforeLic].bytes} B)`);
+      } finally {
+        box.shutdown();
+      }
+    });
   });
 });

@@ -737,7 +737,14 @@ export async function buildRootfs(outFile, options = {}) {
   // Paths that lead the image's data (buildImage's `first`): those it has; a program left out leaves its entry out.
   const present = (p) => entries.some((e) => e.path === p || e.path.startsWith(`${p}/`));
   const first = (options.first ?? []).map((p) => p.replace(/\/+$/, '')).filter((p) => present(p) || (onWarning(`first: ${p} is not in the image`), false));
-  const imageOpts = { entries, mtime, ...(options.level !== undefined && { level: options.level }), ...(first.length && { first }) };
+  const colocate = (options.colocate ?? []).map((p) => p.replace(/\/+$/, '')).filter(present);
+  const imageOpts = {
+    entries,
+    mtime,
+    ...(options.level !== undefined && { level: options.level }),
+    ...(first.length && { first }),
+    ...(colocate.length && { colocate }),
+  };
   return { ...writeImage(outFile, imageOpts), warnings };
 }
 

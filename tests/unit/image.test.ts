@@ -1256,4 +1256,31 @@ describe('parallel unpack, streaming Range, and deferred cache writes', () => {
     assert.equal(afterTrunc.reader.stats.fetched, 12);
     assert.match(warnings.join('\n'), /chunk 0 in the cache does not match/);
   });
+
+  it('colocates requested directories contiguously after warm without pulling them into warm', () => {
+    const dupA = noise(31, CHUNK * 2 + 100);
+    const dupB = noise(32, CHUNK * 2 + 100);
+    const gap = noise(33, CHUNK * 2);
+    const entries: ImageSpecEntry[] = [
+      { path: '/lead/a.txt', data: 'warm\n' },
+      // Alphabetically before /usr/share/fonts, with a third file separating dupA and dupB.
+      { path: '/usr/lib/py/fonts/A.ttf', data: dupA },
+      { path: '/usr/lib/py/fonts/B-gap.ttf', data: gap },
+      { path: '/usr/lib/py/fonts/C.ttf', data: dupB },
+      { path: '/usr/share/fonts/dejavu/A.ttf', data: dupA },
+      { path: '/usr/share/fonts/dejavu/C.ttf', data: dupB },
+    ];
+    const plain = buildImage({ entries, chunkSize: CHUNK, mtime: 1_000_000, first: ['/lead'] });
+    const coloc = buildImage({ entries, chunkSize: CHUNK, mtime: 1_000_000, first: ['/lead'], colocate: ['/usr/share/fonts', '/no/such'] });
+    assert.equal(indexOf(coloc.image).warm, indexOf(plain.image).warm, 'colocate does not expand warm');
+    assert.equal(coloc.stored, plain.stored, 'deduplication stays identical');
+    const plainTree = flatten(indexOf(plain.image).root);
+    const colocTree = flatten(indexOf(coloc.image).root);
+    const plainA = plainTree.get('/usr/share/fonts/dejavu/A.ttf')!;
+    const plainC = plainTree.get('/usr/share/fonts/dejavu/C.ttf')!;
+    assert.ok(plainC.o! > plainA.o! + plainA.s!, 'without colocate, gap file sits between dejavu fonts');
+    const colocA = colocTree.get('/usr/share/fonts/dejavu/A.ttf')!;
+    const colocC = colocTree.get('/usr/share/fonts/dejavu/C.ttf')!;
+    assert.equal(colocC.o!, colocA.o! + colocA.s!, 'with colocate, dejavu fonts are contiguous');
+  });
 });

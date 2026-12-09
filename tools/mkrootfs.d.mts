@@ -29,6 +29,8 @@ export interface RootfsOptions {
    * what a boot reads, for the first read of the image to bring. A path the image has not is a warning and left out.
    */
   first?: string[];
+  /** Optional paths laid out contiguously after `first` (BuildOptions.colocate), without adding them to `warm`. */
+  colocate?: string[];
   /** Chunk compression level passed to writeImage (default 9; 0 stores chunks uncompressed, for test images). */
   level?: number;
 }

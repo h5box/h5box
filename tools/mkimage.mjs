@@ -100,7 +100,7 @@ const sha256 = (bytes) => crypto.createHash('sha256').update(bytes);
  * { image, id, sha256 (its digest), entries, files, size (file contents), stored (contents after dedup), chunks }.
  * Its chunks are deflated at zlib's `level` (9; 0 stores them as they are: quick, for an image looked into once).
  */
-export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime = 0, level = 9, first = [] } = {}) {
+export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime = 0, level = 9, first = [], colocate = [] } = {}) {
   if (!Number.isSafeInteger(chunkSize) || chunkSize < 4096 || chunkSize > MAX_CHUNK_SIZE) throw new Error(`bad chunk size ${chunkSize}`);
 
   // 1. The tree. A directory maps names to directories or inodes; hard links share an inode.
@@ -199,6 +199,14 @@ export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime
     else place(node);
   }
   const warm = size;
+  // `colocate`: directories/files laid out contiguously right after `warm` (not eagerly warmed on mount),
+  // before tree-order dedup can scatter shared files (e.g. /usr/share/fonts/dejavu vs matplotlib fonts).
+  for (const c of colocate) {
+    const node = lookup(normalize(c));
+    if (!node) continue;
+    if (node.type === 'dir') layOut(node);
+    else place(node);
+  }
   layOut(root);
 
   // 3. Chunks: each deflated on its own, or stored as is when that is not smaller.

@@ -30,6 +30,11 @@ export interface BuildOptions {
    * with its index (the index's `warm` says how much; the kernel asks for what that read cut off at once). Throws on a path the image does not have.
    */
   first?: string[];
+  /**
+   * Optional absolute paths laid out contiguously right after `first` (outside `warm`), so directory files
+   * stay adjacent even when another path earlier in tree order holds identical bytes. Missing paths are ignored.
+   */
+  colocate?: string[];
 }
 
 export interface ImageFigures {

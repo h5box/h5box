@@ -939,7 +939,7 @@ export class ImageReader {
   readonly source: ImageSource;
   /** Chunks fetched from the source, found in the persistent cache, and found there not matching their checksum (then fetched). */
   readonly stats = { fetched: 0, cached: 0, discarded: 0 };
-  private readonly chunkSize: number;
+  readonly chunkSize: number;
   private readonly dataOffset: number;
   /** Chunk i is stored at data[starts[i], starts[i + 1]). */
   private readonly starts: number[];
@@ -1002,6 +1002,26 @@ export class ImageReader {
   private async intact(i: number, stored: Uint8Array): Promise<boolean> {
     const sum = this.sums[i];
     return typeof sum === 'string' ? (await sha256Hex(stored)) === sum : crc32(stored) === sum;
+  }
+
+  /** Warms chunks covering [offset, offset + length) in one coalesced read without assembling an output copy. */
+  prefetch(offset: number, length: number): void {
+    if (length <= 0) return;
+    const first = Math.floor(offset / this.chunkSize);
+    const last = Math.floor((offset + length - 1) / this.chunkSize);
+    const missing = new Map<number, PromiseWithResolvers<Uint8Array>>();
+    for (let i = first; i <= last; i++) {
+      if (this.memory.has(i) || this.pending.has(i)) continue;
+      const waiter = Promise.withResolvers<Uint8Array>();
+      waiter.promise.catch(() => {});
+      this.pending.set(i, waiter.promise);
+      missing.set(i, waiter);
+    }
+    if (missing.size === 0) return;
+    this.activeReads++;
+    void this.load([...missing.keys()], missing, first, last).finally(() => {
+      if (--this.activeReads === 0) this.persistent?.kick();
+    });
   }
 
   /** Bytes [offset, offset + length) of the content stream. */

@@ -198,6 +198,7 @@ async function copyAssets() {
     programs: programs ?? undefined,
     wheels: programs ? there : [],
     first: programs ? DESKTOP_FIRST : undefined,
+    colocate: programs ? ['/usr/share/fonts'] : undefined,
     onWarning: (w) => console.warn(`desktop rootfs: warning: ${w}`),
   });
   console.log(`desktop rootfs: ${d.entries} entries, ${(d.size / 1024).toFixed(0)} KiB in a ${(d.bytes / 1024).toFixed(0)} KiB image, ${programs ? there.length : 0} Python packages, sha256 ${d.sha256}`);

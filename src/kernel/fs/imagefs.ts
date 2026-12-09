@@ -23,6 +23,7 @@ import type { Kernel } from '../kernel.ts';
 import {
   BlobSource,
   BytesSource,
+  HttpSource,
   IMAGE_VERSION,
   openImage,
   openImageUrl,
@@ -59,6 +60,10 @@ export interface ImageInfo {
 
 /** The most of an image's start that mounting asks for ahead (ImageIndex.warm). */
 const MAX_WARM = 4 << 20;
+/** Directory prefix where same-directory sibling files coalesce into one prefetch on first read. */
+const PREFETCH_DIR_PREFIX = '/usr/share/fonts';
+/** Maximum raw bytes of a single same-directory coalesced prefetch group (never pulls huge singletons). */
+const MAX_DIR_PREFETCH_BYTES = 4 << 20;
 
 export interface MountImageOptions {
   /** Keeps the chunks of an image read from a URL across page loads (its header and index are read from the server each time). */
@@ -312,6 +317,10 @@ function populate(kernel: Kernel, root: ImageEntry, reader: ImageReader, below: 
   const count = layEntries(fs, fs.root, root, {
     reader,
     below,
+    // On HTTP images, reading one font in a font family directory coalesces contiguous siblings of that same directory.
+    prefetchDir: !layer && reader.source instanceof HttpSource
+      ? (dirPath) => dirPath === PREFETCH_DIR_PREFIX || dirPath.startsWith(`${PREFETCH_DIR_PREFIX}/`)
+      : undefined,
     // The mount points of /dev and /proc stay.
     keep: (existing) => kernel.vfs.isMountPoint(existing),
     placed: (inode, dir, name, source) => {
@@ -344,6 +353,8 @@ export interface Laying {
   below: ImageReader[] | null;
   /** Nodes and contents laid are the filesystem's own and charged to it (a volume's: volume.ts); else, as an image's, not. */
   own?: boolean;
+  /** Directories whose contiguous same-directory sibling files coalesce into one prefetch when first read. */
+  prefetchDir?(path: string): boolean;
   /** An entry already there that stays as it is, whatever the tree has at its name. */
   keep?(existing: Inode): boolean;
   /** `inode` is `name` in `dir` (the top: itself and ''), its attributes set from the tree; `source`: a file's loader. */
@@ -353,11 +364,15 @@ export interface Laying {
 }
 
 /** A loader of contents in `parts` of images' content streams, one after the other, which imageExtents() knows. */
-export function imageLoader(parts: readonly Extent[]): LazyContent {
+export function imageLoader(parts: readonly Extent[], onLoad?: () => void): LazyContent {
   const loader: LazyContent =
     parts.length === 1
-      ? () => parts[0].reader.read(parts[0].offset, parts[0].size)
+      ? () => {
+          onLoad?.();
+          return parts[0].reader.read(parts[0].offset, parts[0].size);
+        }
       : async () => {
+          onLoad?.();
           const out = new Uint8Array(parts.reduce((sum, p) => sum + p.size, 0));
           let at = 0;
           for (const p of parts) {
@@ -368,6 +383,58 @@ export function imageLoader(parts: readonly Extent[]): LazyContent {
         };
   contentOf.set(loader, parts);
   return loader;
+}
+
+/**
+ * Groups direct regular-file children of one directory whose single-extent chunk ranges in `reader` are contiguous
+ * and bounded by MAX_DIR_PREFETCH_BYTES, returning a one-shot coalesced prefetch trigger for each grouped entry.
+ */
+function dirPrefetchTriggers(entry: ImageEntry, reader: ImageReader): Map<ImageEntry, () => void> | null {
+  const candidates: ImageEntry[] = [];
+  for (const e of entry.c ?? []) {
+    if (e.w || e.m === undefined || (e.m & S_IFMT) !== S_IFREG) continue;
+    if (e.b !== undefined || e.x !== undefined || !(e.s! > 0) || e.s! > MAX_DIR_PREFETCH_BYTES) continue;
+    candidates.push(e);
+  }
+  if (candidates.length < 2) return null;
+  candidates.sort((a, b) => a.o! - b.o!);
+  const chunkSize = reader.chunkSize;
+  const triggers = new Map<ImageEntry, () => void>();
+  const flush = (members: ImageEntry[], start: number, end: number): void => {
+    if (members.length < 2) return;
+    if (Math.floor((end - 1) / chunkSize) <= Math.floor(start / chunkSize)) return;
+    let fired = false;
+    const trigger = (): void => {
+      if (fired) return;
+      fired = true;
+      reader.prefetch(start, end - start);
+    };
+    for (const m of members) triggers.set(m, trigger);
+  };
+  let members: ImageEntry[] = [candidates[0]];
+  let start = candidates[0].o!;
+  let end = start + candidates[0].s!;
+  let lastChunk = Math.floor((end - 1) / chunkSize);
+  for (let k = 1; k < candidates.length; k++) {
+    const e = candidates[k];
+    const eStart = e.o!;
+    const eEnd = eStart + e.s!;
+    const firstChunk = Math.floor(eStart / chunkSize);
+    const nextEnd = Math.max(end, eEnd);
+    if (firstChunk <= lastChunk + 1 && nextEnd - start <= MAX_DIR_PREFETCH_BYTES) {
+      members.push(e);
+      end = nextEnd;
+      lastChunk = Math.floor((end - 1) / chunkSize);
+    } else {
+      flush(members, start, end);
+      members = [e];
+      start = eStart;
+      end = eEnd;
+      lastChunk = Math.floor((end - 1) / chunkSize);
+    }
+  }
+  flush(members, start, end);
+  return triggers.size > 0 ? triggers : null;
 }
 
 /** A file entry's contents (`s` and `o`, `b` or `x`) as extents of `reader`, the image of the entry, and `below`, those it goes over. */
@@ -384,7 +451,7 @@ export function entryExtents(e: ImageEntry, reader: ImageReader, below: ImageRea
  * files are lazy, read from the image when used. Returns the entries visited.
  */
 export function layEntries(fs: MemFs, top: MemDir, root: ImageEntry, laying: Laying): number {
-  const { reader, below, own = false, keep, placed, linked: named } = laying;
+  const { reader, below, own = false, prefetchDir, keep, placed, linked: named } = laying;
   const inodes = new Map<number, Inode>();
   let count = 0;
 
@@ -422,7 +489,8 @@ export function layEntries(fs: MemFs, top: MemDir, root: ImageEntry, laying: Lay
     }
   };
 
-  const fill = (dir: MemDir, entry: ImageEntry): void => {
+  const fill = (dir: MemDir, entry: ImageEntry, dirPath: string): void => {
+    const triggers = prefetchDir && prefetchDir(dirPath) ? dirPrefetchTriggers(entry, reader) : null;
     for (const e of entry.c ?? []) {
       count++;
       const existing = dir.entries.get(e.n);
@@ -452,12 +520,12 @@ export function layEntries(fs: MemFs, top: MemDir, root: ImageEntry, laying: Lay
             place(dir, e.n, (inode = new MemDir(fs, e.m)), true);
             attributes(inode, e, dir, e.n, null);
           }
-          fill(inode as MemDir, e);
+          fill(inode as MemDir, e, dirPath === '/' ? `/${e.n}` : `${dirPath}/${e.n}`);
           continue;
         case S_IFREG: {
           const file = new MemFile(fs, e.m);
           const size = e.s!;
-          if (size > 0) file.setLazy(size, (source = imageLoader(entryExtents(e, reader, below))));
+          if (size > 0) file.setLazy(size, (source = imageLoader(entryExtents(e, reader, below), triggers?.get(e))));
           inode = file;
           break;
         }
@@ -479,7 +547,7 @@ export function layEntries(fs: MemFs, top: MemDir, root: ImageEntry, laying: Lay
   };
 
   if (!root.k) attributes(top, root, top, '', null);
-  fill(top, root);
+  fill(top, root, '/');
   return count;
 }
 
