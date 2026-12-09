@@ -1,19 +1,19 @@
 #!/usr/bin/env node
-// Packs what a page needs to run boxes, as `npm run build` makes it, into a release file that comes out
-// the same, byte for byte, from the same commit and the same dependencies:
+// Packs what a page needs to run boxes, as `npm run build` makes it, into two reproducible release
+// archives that come out the same, byte for byte, from the same commit and the same dependencies:
 //
-//   h5box-dist-<version>.tar.gz   one directory, h5box-dist-<version>/: every file the build wrote to
-//                                 dist/ (h5box.js, agent.js, agent.desktop.js, lite.js, kernel.worker.js,
-//                                 process.worker.js, lite.worker.js, frame.html, frame.js, portal.sw.js,
-//                                 portal.capture.js, display.js, display.bus.js, screen.js, shell.js, desktop.js,
-//                                 desktop.files.js, desktop.tasks.js, desktop.notepad.js, webwin.js,
-//                                 display.worker.js, gpu.worker.js, gpu.webgpu.js, audio.js, audio.worklet.js
-//                                 and their source maps), LICENSE, NOTICE, LICENSES/ (the licence texts
-//                                 NOTICE points to, whole), THIRD-PARTY-LICENSES.txt (the licences of
-//                                 the npm packages bundled in them, read off the source maps) and
-//                                 MANIFEST.json (version, commit, each file's size and sha256)
-//   SHA256SUMS                    the package's sha256 and each of its files' (h5box-dist-<version>/…),
-//                                 as sha256sum writes them
+//   h5box-dist-<version>.tar.gz       one directory, h5box-dist-<version>/: every runtime file the build
+//                                     wrote to dist/ (no .map files; .js files keep their //# sourceMappingURL
+//                                     comments for overlay debugging), LICENSE, NOTICE, LICENSES/ (the licence
+//                                     texts NOTICE points to, whole), THIRD-PARTY-LICENSES.txt (the licences of
+//                                     the npm packages bundled in them, read off dist/*.map before splitting)
+//                                     and MANIFEST.json (version, commit, each file's size and sha256)
+//   SHA256SUMS                        the main package's sha256 and each of its files' (h5box-dist-<version>/…),
+//                                     as sha256sum writes them (passes `sha256sum -c` without the maps archive)
+//   h5box-dist-<version>-maps.tar.gz  companion debug archive with the same top directory h5box-dist-<version>/:
+//                                     all dist/*.map source maps plus MANIFEST.maps.json (overlay-unpack into
+//                                     the main directory for DevTools mapping without clobbering MANIFEST.json)
+//   SHA256SUMS.maps                   the maps archive's sha256 and each of its files' (h5box-dist-<version>/…)
 //
 // Entries in name order, owned by 0:0, dated $SOURCE_DATE_EPOCH (else the commit's time); the gzip
 // stream carries no time or name. docs/architecture.md (构建与发布件) says how to check a package.
@@ -61,7 +61,22 @@ function bundledPackages(dist, files) {
   return packagesIn(maps.map((map) => [map.slice(0, -'.map'.length), JSON.parse(fs.readFileSync(path.join(dist, map), 'utf8')).sources]));
 }
 
-/** Writes the package and SHA256SUMS into `out`; returns their paths and the package's figures. */
+/** Writes one reproducible .tar.gz archive and its SHA256SUMS file into `out`. */
+function writeArchive({ out, top, archiveName, sumsName, files, mtime }) {
+  const names = [...files.keys()].sort();
+  const archive = tar([{ path: top }, ...names.map((p) => ({ path: `${top}/${p}`, data: files.get(p) }))], { mtime });
+  const gz = gzipSync(archive, { level: 9 });
+  gz[9] = 3; // The OS byte of the gzip header: Unix, whichever system packed it.
+  const pkg = path.join(out, archiveName);
+  fs.writeFileSync(pkg, gz);
+  const hash = sha256(gz);
+  const sums = [`${hash}  ${archiveName}`, ...names.map((p) => `${sha256(files.get(p))}  ${top}/${p}`)];
+  const sumsFile = path.join(out, sumsName);
+  fs.writeFileSync(sumsFile, `${sums.join('\n')}\n`);
+  return { package: pkg, sums: sumsFile, files: names.length, bytes: gz.length, sha256: hash };
+}
+
+/** Writes the runtime package, companion maps package and their SHA256SUMS into `out`. */
 export function packDist({ out = path.join(root, 'release'), build = true } = {}) {
   const dist = path.join(root, 'dist');
   if (build) {
@@ -77,26 +92,30 @@ export function packDist({ out = path.join(root, 'release'), build = true } = {}
   const top = `h5box-dist-${version}`;
 
   const built = filesUnder(dist);
-  const files = new Map(built.map((f) => [f, fs.readFileSync(path.join(dist, f))]));
+  const runtimeBuilt = built.filter((f) => !f.endsWith('.map'));
+  const mapBuilt = built.filter((f) => f.endsWith('.map'));
+  if (!mapBuilt.length) throw new Error('dist/ has no source maps: licence scan and companion maps archive require them');
+
+  // Main runtime archive: runtime assets + licences + MANIFEST.json (no .map files).
+  const files = new Map(runtimeBuilt.map((f) => [f, fs.readFileSync(path.join(dist, f))]));
   for (const f of ['LICENSE', 'NOTICE']) files.set(f, fs.readFileSync(path.join(root, f)));
   for (const f of fs.readdirSync(path.join(root, 'LICENSES')).sort()) {
     files.set(`LICENSES/${f}`, fs.readFileSync(path.join(root, 'LICENSES', f)));
   }
+  // Licence gate still scans every dist/*.map before maps are routed to the companion archive.
   files.set('THIRD-PARTY-LICENSES.txt', Buffer.from(thirdPartyLicenses(bundledPackages(dist, built), 'The files of this package bundle the following npm packages (NOTICE says how each is used).')));
   const listed = [...files.keys()].sort().map((p) => ({ path: p, bytes: files.get(p).length, sha256: sha256(files.get(p)) }));
   files.set('MANIFEST.json', Buffer.from(`${JSON.stringify({ name: 'h5box-dist', version, commit: id, files: listed }, null, 2)}\n`));
-  const names = [...files.keys()].sort();
 
-  const archive = tar([{ path: top }, ...names.map((p) => ({ path: `${top}/${p}`, data: files.get(p) }))], { mtime });
-  const gz = gzipSync(archive, { level: 9 });
-  gz[9] = 3; // The OS byte of the gzip header: Unix, whichever system packed it.
+  // Companion maps archive: all .map files + MANIFEST.maps.json under the same top directory for overlay unpacking.
+  const mapFiles = new Map(mapBuilt.map((f) => [f, fs.readFileSync(path.join(dist, f))]));
+  const listedMaps = [...mapFiles.keys()].sort().map((p) => ({ path: p, bytes: mapFiles.get(p).length, sha256: sha256(mapFiles.get(p)) }));
+  mapFiles.set('MANIFEST.maps.json', Buffer.from(`${JSON.stringify({ name: 'h5box-dist-maps', version, commit: id, files: listedMaps }, null, 2)}\n`));
+
   fs.mkdirSync(out, { recursive: true });
-  const pkg = path.join(out, `${top}.tar.gz`);
-  fs.writeFileSync(pkg, gz);
-  const sums = [`${sha256(gz)}  ${top}.tar.gz`, ...names.map((p) => `${sha256(files.get(p))}  ${top}/${p}`)];
-  const sumsFile = path.join(out, 'SHA256SUMS');
-  fs.writeFileSync(sumsFile, `${sums.join('\n')}\n`);
-  return { package: pkg, sums: sumsFile, files: names.length, bytes: gz.length, sha256: sha256(gz), commit: id };
+  const main = writeArchive({ out, top, archiveName: `${top}.tar.gz`, sumsName: 'SHA256SUMS', files, mtime });
+  const maps = writeArchive({ out, top, archiveName: `${top}-maps.tar.gz`, sumsName: 'SHA256SUMS.maps', files: mapFiles, mtime });
+  return { ...main, maps, commit: id };
 }
 
 if (import.meta.main) {
@@ -113,6 +132,8 @@ if (import.meta.main) {
     const shown = (p) => (path.relative(process.cwd(), p).startsWith('..') ? p : path.relative(process.cwd(), p));
     console.log(`${shown(r.package)}: ${r.files} files, ${r.bytes} bytes, sha256 ${r.sha256}`);
     console.log(`${shown(r.sums)}: check with sha256sum -c (after unpacking it, for the files too)`);
+    console.log(`${shown(r.maps.package)}: ${r.maps.files} files, ${r.maps.bytes} bytes, sha256 ${r.maps.sha256}`);
+    console.log(`${shown(r.maps.sums)}: check with sha256sum -c (after unpacking it, for the files too)`);
   } catch (err) {
     console.error(`pack-dist: ${err.message}`);
     process.exit(1);

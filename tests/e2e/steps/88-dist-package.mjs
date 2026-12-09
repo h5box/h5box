@@ -49,15 +49,19 @@ export default async function ({ step, assert, root, page }) {
   const errors = [];
   try {
     let site;
-    await step('dist package: packed from this build, sha256sum -c passes, served on its own', async () => {
+    await step('dist package: packed from this build without .map files, sha256sum -c passes, served on its own', async () => {
       const packed = packDist({ out: tmp, build: false });
+      assert.ok(fs.existsSync(packed.maps.package) && fs.existsSync(packed.maps.sums), 'companion maps archive and sums written');
       execFileSync('tar', ['-xzf', packed.package, '-C', tmp]);
       execFileSync('sha256sum', ['--quiet', '-c', 'SHA256SUMS'], { cwd: tmp });
-      // The site: the package at /h5box/, an image beside it.
+      // The site: only the main runtime package at /h5box/ (no .map files), an image beside it.
       site = path.join(tmp, 'site');
       fs.mkdirSync(site);
       fs.renameSync(path.join(tmp, path.basename(packed.package, '.tar.gz')), path.join(site, 'h5box'));
       fs.symlinkSync(path.join(root, 'demo/rootfs.h5img'), path.join(site, 'rootfs.h5img'));
+      const unpacked = fs.readdirSync(path.join(site, 'h5box'));
+      assert.ok(!unpacked.some((f) => f.endsWith('.map')), 'main package contains no .map files');
+      assert.ok(fs.readFileSync(path.join(site, 'h5box/h5box.js'), 'utf8').includes('//# sourceMappingURL=h5box.js.map'), 'sourceMappingURL kept');
       for (const name of ['h5box.js', 'kernel.worker.js', 'process.worker.js', 'frame.html', 'lite.worker.js', 'agent.js', 'agent.desktop.js', 'LICENSE', 'MANIFEST.json']) {
         assert.ok(fs.existsSync(path.join(site, 'h5box', name)), name);
       }
