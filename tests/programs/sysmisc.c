@@ -449,6 +449,8 @@ static void names_as_user(void) {
 
 // --- scheduling --------------------------------------------------------------------------------
 
+WALI(SYS_sched_setparam) i64 sys_sched_setparam(int pid, const int *param);
+
 static void test_sched(void) {
   int prio = 0;
   CHECK(sys_sched_getscheduler(0) == SCHED_OTHER);
@@ -477,6 +479,20 @@ static void test_sched(void) {
   CHECK(sys_sched_setaffinity(0, sizeof zero, &zero) == -EINVAL);
   CHECK(sys_sched_getaffinity(0, 4, &mask) == -EINVAL);
 
+  // Process 1 (init) has no thread of its own, yet scheduling queries and root updates still reach it.
+  CHECK(sys_sched_getscheduler(1) == SCHED_OTHER);
+  prio = 99;
+  CHECK(sys_sched_getparam(1, &prio) == 0 && prio == 0);
+  ts.sec = 99;
+  ts.nsec = 0;
+  CHECK(sys_sched_rr_get_interval(1, &ts) == 0 && ts.sec == 0 && ts.nsec > 0);
+  mask = 0;
+  CHECK(sys_sched_getaffinity(1, sizeof mask, &mask) == 8 && (mask & 1));
+  prio = 0;
+  CHECK(sys_sched_setscheduler(1, SCHED_BATCH, &prio) == 0 && sys_sched_getscheduler(1) == SCHED_BATCH);
+  CHECK(sys_sched_setparam(1, &prio) == 0);
+  CHECK(sys_sched_setscheduler(1, SCHED_OTHER, &prio) == 0 && sys_sched_getscheduler(1) == SCHED_OTHER);
+
   // Nice values: the raw syscall returns 20 - nice; children inherit them.
   CHECK(sys_getpriority(0, 0) == 20);
   CHECK(sys_setpriority(0, 0, 5) == 0 && sys_getpriority(0, 0) == 15);
@@ -488,6 +504,12 @@ static void test_sched(void) {
     CHECK(sys_setpriority(0, 0, 3) == -EACCES);
     CHECK(sys_setpriority(0, 0, 10) == 0 && sys_getpriority(0, 0) == 10);
     CHECK(sys_setpriority(0, 1, 10) == -EPERM);
+    int p1 = 99;
+    CHECK(sys_sched_getscheduler(1) == SCHED_OTHER);
+    CHECK(sys_sched_getparam(1, &p1) == 0 && p1 == 0);
+    CHECK(sys_sched_setscheduler(1, SCHED_BATCH, &p1) == -EPERM);
+    CHECK(sys_sched_setparam(1, &p1) == -EPERM);
+    CHECK(sys_sched_setaffinity(1, sizeof one, &one) == -EPERM);
     exit(0);
   }
   reap(pid);

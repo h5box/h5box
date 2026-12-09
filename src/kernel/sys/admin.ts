@@ -136,9 +136,9 @@ export function installAdminSyscalls(k: Kernel): void {
 
   // --- scheduling -------------------------------------------------------------------------
 
-  const sched = new WeakMap<Task, SchedState>();
+  const sched = new WeakMap<Task | Process, SchedState>();
   const online = (): bigint => (1n << BigInt(Math.max(1, Math.min(64, k.platform.cpuCount)))) - 1n;
-  const stateOf = (t: Task): SchedState => {
+  const stateOf = (t: Task | Process): SchedState => {
     let s = sched.get(t);
     if (!s) sched.set(t, (s = { policy: A.SCHED_OTHER, resetOnFork: false, affinity: online() }));
     return s;
@@ -151,13 +151,14 @@ export function installAdminSyscalls(k: Kernel): void {
     sched.set(child, { policy: s.resetOnFork ? A.SCHED_OTHER : s.policy, resetOnFork: false, affinity: s.affinity });
   });
 
-  const targetTask = (task: Task, pid: number, modify: boolean, negEsrch = false): Task => {
+  const targetTask = (task: Task, pid: number, modify: boolean, negEsrch = false): Task | Process => {
     if (pid < 0) throw new KError(negEsrch ? E.SRCH : E.INVAL);
-    const t = pid === 0 ? task : k.tasks.get(pid);
+    // Process 1 (init) is synthetic and has no Task; its scheduling state is kept on the Process itself.
+    const t: Task | Process | undefined = pid === 0 ? task : (k.tasks.get(pid) ?? (pid === k.init.pid ? k.init : undefined));
     if (!t) throw new KError(E.SRCH);
     if (modify) {
       const c = task.proc.cred;
-      const o = t.proc.cred;
+      const o = ('proc' in t ? t.proc : t).cred;
       if (c.euid !== 0 && c.euid !== o.uid && c.euid !== o.euid) throw new KError(E.PERM);
     }
     return t;
