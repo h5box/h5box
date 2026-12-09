@@ -156,11 +156,11 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     }
   };
   try {
-    if (browserName === 'firefox' && !(await hasWorkerGl(page))) {
+    const gl = await hasWorkerGl(page);
+    if (!gl && browserName === 'firefox') {
       extraFirefox = await firefoxWithGl();
-      if (!extraFirefox) return skip('office ctl e2e', 'Firefox has no worker WebGL');
-      browser = extraFirefox;
-    } else if (!(await hasWorkerGl(page))) {
+      browser = extraFirefox.browser;
+    } else if (!gl) {
       return skip('office ctl e2e', 'browser has no worker WebGL');
     }
 
