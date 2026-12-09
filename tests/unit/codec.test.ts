@@ -85,11 +85,57 @@ describe('syscall message codec', () => {
     assert.deepEqual({ ...out, data: null }, { ...value, data: null });
   });
 
-  it('decodes byte arrays as views into the buffer (no copy)', () => {
+  it('decodes byte arrays as 8-byte-aligned views into the buffer (no copy)', () => {
     const buf = new Uint8Array(new SharedArrayBuffer(64));
     new Encoder(buf).value(new Uint8Array([9, 8, 7]));
     const view = new Decoder(buf).value() as Uint8Array;
     assert.equal(view.buffer, buf.buffer);
+    assert.equal(view.byteOffset & 7, 0);
+    assert.deepEqual([...view], [9, 8, 7]);
+  });
+
+  it('aligns T_BYTES payloads to 8 bytes across all prefix phases, view offsets and nested payloads', () => {
+    const sab = new SharedArrayBuffer(1024);
+    // K.write-shaped request [fd, bytes] and K.read-shaped reply bytes on a real Channel.
+    const ch = new Channel(new SharedArrayBuffer(4096));
+    const sample = new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80, 90]);
+    new Encoder(ch.data).value([3, sample]);
+    const writeReq = new Decoder(ch.data).value() as [number, Uint8Array];
+    assert.equal(writeReq[0], 3);
+    assert.equal(writeReq[1].byteOffset & 7, 0);
+    assert.deepEqual([...writeReq[1]], [...sample]);
+
+    new Encoder(ch.data).value(sample);
+    const readRep = new Decoder(ch.data).value() as Uint8Array;
+    assert.equal(readRep.byteOffset & 7, 0);
+    assert.deepEqual([...readRep], [...sample]);
+
+    // Every possible view byteOffset mod 8 and every preceding prefix phase mod 8.
+    for (let baseOff = 0; baseOff < 8; baseOff++) {
+      const view = new Uint8Array(sab, baseOff, 512);
+      for (let prefixLen = 0; prefixLen < 8; prefixLen++) {
+        const prefix = 'a'.repeat(prefixLen);
+        const a = new Uint8Array(prefixLen + 1).map((_, i) => (i + baseOff) & 0xff);
+        const b = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x01]);
+        const empty = new Uint8Array(0);
+        const payload = [prefix, a, { b, empty, tail: 42 }];
+        new Encoder(view).value(payload);
+        const out = new Decoder(view).value() as [string, Uint8Array, { b: Uint8Array; empty: Uint8Array; tail: number }];
+        assert.equal(out[0], prefix);
+        assert.equal(out[1].byteOffset & 7, 0, `baseOff=${baseOff} prefixLen=${prefixLen} a`);
+        assert.equal(out[2].b.byteOffset & 7, 0, `baseOff=${baseOff} prefixLen=${prefixLen} b`);
+        assert.equal(out[2].empty.byteOffset & 7, 0, `baseOff=${baseOff} prefixLen=${prefixLen} empty`);
+        assert.deepEqual([...out[1]], [...a]);
+        assert.deepEqual([...out[2].b], [...b]);
+        assert.equal(out[2].empty.byteLength, 0);
+        assert.equal(out[2].tail, 42);
+      }
+    }
+
+    // Overflow accounting includes alignment padding (offset 0: 5 header + 3 pad + 8 data = 16).
+    const exact = new Uint8Array(new SharedArrayBuffer(16));
+    new Encoder(exact).value(new Uint8Array(8));
+    assert.throws(() => new Encoder(new Uint8Array(new SharedArrayBuffer(15))).value(new Uint8Array(8)), CodecOverflow);
   });
 
   it('reports messages that do not fit', () => {

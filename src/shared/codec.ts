@@ -2,7 +2,9 @@
 // through a SharedArrayBuffer channel between a process worker and the kernel.
 //
 // Values are plain data: numbers, bigints, strings, byte arrays, arrays and
-// string-keyed objects. Byte arrays are decoded as *views* into the channel
+// string-keyed objects. Byte arrays are padded to an 8-byte boundary in the
+// backing buffer (so TypedArray.prototype.set across SharedArrayBuffer hits
+// V8's aligned 64-bit copy fast path) and decoded as *views* into the channel
 // buffer (zero-copy); they stay valid only until the channel is reused, so the
 // receiver must copy anything it wants to keep.
 
@@ -105,10 +107,11 @@ export class Encoder {
       this.need(1);
       this.u8[this.pos++] = T_NULL;
     } else if (v instanceof Uint8Array) {
-      this.need(5 + v.byteLength);
+      const pad = -(this.u8.byteOffset + this.pos + 5) & 7;
+      this.need(5 + pad + v.byteLength);
       this.u8[this.pos++] = T_BYTES;
       this.dv.setUint32(this.pos, v.byteLength, true);
-      this.pos += 4;
+      this.pos += 4 + pad;
       this.u8.set(v, this.pos);
       this.pos += v.byteLength;
     } else if (Array.isArray(v)) {
@@ -205,6 +208,7 @@ export class Decoder {
       case T_BYTES: {
         const len = this.dv.getUint32(this.pos, true);
         this.pos += 4;
+        this.pos += -(this.u8.byteOffset + this.pos) & 7;
         const v = this.u8.subarray(this.pos, this.pos + len);
         this.pos += len;
         return v;
