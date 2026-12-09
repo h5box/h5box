@@ -208,7 +208,7 @@ function makeMockGpu(opts?: {
 }
 
 /** Harness that runs a real GpuSession + VulkanSession over a SharedArrayBuffer guest memory. */
-function makeHarness(gpu: GPU | undefined, opts?: { now?: () => number; readbackPoolIdleMs?: number }) {
+function makeHarness(gpu: GPU | undefined, opts?: { now?: () => number; readbackPoolIdleMs?: number; bgCacheMax?: number }) {
   const sab = new SharedArrayBuffer(512 << 10);
   const u8 = new Uint8Array(sab);
   const i32 = new Int32Array(sab);
@@ -242,6 +242,7 @@ function makeHarness(gpu: GPU | undefined, opts?: { now?: () => number; readback
             },
             log: (m) => logs.push(m),
             readbackPoolIdleMs: opts?.readbackPoolIdleMs,
+            bgCacheMax: opts?.bgCacheMax,
           },
           mem,
         );
@@ -796,6 +797,188 @@ describe('gpu-vulkan: VulkanSession protocol, bounds guards & resource cleanup',
 
     h.session.close();
     assert.ok(mock.createdBuffers.every((b) => b.destroyed));
+  });
+
+  it('caches GPUBindGroup with LRU eviction, invalidates on FREE_MEMORY / DESTROY_PIPELINE, and skips aliased scratch', async () => {
+    const mock = makeMockGpu();
+    const h = makeHarness(mock.gpu, { bgCacheMax: 2 });
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.CREATE_DEVICE, [1, 0, 0x30000, VK_ADAPTER_INFO_BYTES]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 10, 1024, 0, 0]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 11, 1024, 0, 0]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 12, 1024, 0, 0]))[0], VK_RESULT.SUCCESS);
+
+    h.u8.set(SPV.VECADD, 0x32000);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.CREATE_SHADER_MODULE, [1, 20, 0x32000, SPV.VECADD.length]))[0], VK_RESULT.SUCCESS);
+    const payload = new Uint8Array(20);
+    new DataView(payload.buffer).setUint32(0, 4, true);
+    payload.set(new TextEncoder().encode('main'), 16);
+    h.u8.set(payload, 0x34000);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.CREATE_COMPUTE_PIPELINE, [1, 30, 20, 3, 0x34000, payload.length]))[0], VK_RESULT.SUCCESS);
+    assert.equal(mock.counts.getCompilationInfo, 0, 'successful pipeline creation must skip upfront getCompilationInfo()');
+
+    const dispatchWith = async (fenceId: number, pipeId: number, mA: number, offA: number, mB: number, offB: number, mC: number, offC: number) => {
+      const s = new Uint32Array([
+        VK_CMD.BIND_PIPELINE, 3, pipeId,
+        VK_CMD.BIND_DESCRIPTOR_SET, 4 + 3 * 7, 0, 3,
+        0, mA, offA, 0, 256, 0, 0,
+        1, mB, offB, 0, 256, 0, 0,
+        2, mC, offC, 0, 256, 0, 0,
+        VK_CMD.DISPATCH, 5, 1, 1, 1,
+      ]);
+      h.u8.set(new Uint8Array(s.buffer), 0x35000);
+      assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, fenceId, 0x35000, s.byteLength]))[0], VK_RESULT.SUCCESS);
+      assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.WAIT_FENCES, [1, 1, 0xffffffff, 0xffffffff, 1, fenceId]))[0], VK_RESULT.SUCCESS);
+    };
+
+    // 1. Repeated dispatch with same bindings hits LRU cache (0 extra createBindGroup)
+    await dispatchWith(70, 30, 10, 0, 10, 256, 11, 0); // key A -> miss
+    await dispatchWith(71, 30, 10, 0, 10, 256, 11, 0); // key A -> hit
+    await dispatchWith(72, 30, 10, 0, 10, 256, 11, 0); // key A -> hit
+    assert.equal(mock.counts.createBindGroup, 1);
+    assert.equal(h.getVk()!.cacheStats().bgCacheHits, 2);
+    assert.equal(h.getVk()!.cacheStats().bgCacheMisses, 1);
+    assert.equal(h.getVk()!.cacheStats().bgCacheSize, 1);
+
+    // 2. LRU eviction with bgCacheMax = 2: insert B, touch A (B becomes LRU), insert C (evicts B), A still hits, B misses
+    await dispatchWith(73, 30, 10, 0, 10, 512, 11, 0); // key B -> miss (cache: [A, B])
+    await dispatchWith(74, 30, 10, 0, 10, 256, 11, 0); // key A -> hit  (cache: [B, A])
+    await dispatchWith(75, 30, 10, 0, 10, 256, 12, 0); // key C -> miss, evicts B (cache: [A, C])
+    assert.equal(h.getVk()!.cacheStats().bgCacheSize, 2);
+    const bgBeforeCheck = mock.counts.createBindGroup;
+    await dispatchWith(76, 30, 10, 0, 10, 256, 11, 0); // key A -> must still hit!
+    assert.equal(mock.counts.createBindGroup, bgBeforeCheck);
+    await dispatchWith(77, 30, 10, 0, 10, 512, 11, 0); // key B -> was evicted, must miss!
+    assert.equal(mock.counts.createBindGroup, bgBeforeCheck + 1);
+
+    // 3. FREE_MEMORY + same memId reallocation must NOT hit stale BindGroup
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.FREE_MEMORY, [1, 11, 1]))[0], VK_RESULT.SUCCESS);
+    assert.equal(h.getVk()!.cacheStats().bgCacheSize, 0, 'FREE_MEMORY must evict all BindGroups referencing mem 11');
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 11, 1024, 0, 0]))[0], VK_RESULT.SUCCESS);
+    const bgBeforeReuse = mock.counts.createBindGroup;
+    await dispatchWith(78, 30, 10, 0, 10, 256, 11, 0);
+    assert.equal(mock.counts.createBindGroup, bgBeforeReuse + 1, 'reallocated memId must recreate BindGroup');
+
+    // 4. DESTROY_PIPELINE + same pipeId recreation must NOT hit stale BindGroup
+    h.writer0.put(VK_OP.DESTROY_PIPELINE, [1, 30]);
+    h.writer0.ring();
+    h.session.serve(h.ring0);
+    assert.equal(h.getVk()!.cacheStats().bgCacheSize, 0, 'DESTROY_PIPELINE must evict BindGroups for that pipeline');
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.CREATE_COMPUTE_PIPELINE, [1, 30, 20, 3, 0x34000, payload.length]))[0], VK_RESULT.SUCCESS);
+    const bgBeforePipeReuse = mock.counts.createBindGroup;
+    await dispatchWith(79, 30, 10, 0, 10, 256, 11, 0);
+    assert.equal(mock.counts.createBindGroup, bgBeforePipeReuse + 1);
+
+    // 5. Aliased binding (read-only-storage + storage on same memId 10) must bypass BindGroup cache
+    const cacheSizeBeforeAlias = h.getVk()!.cacheStats().bgCacheSize;
+    const bgBeforeAlias = mock.counts.createBindGroup;
+    await dispatchWith(80, 30, 10, 0, 10, 256, 10, 512);
+    await dispatchWith(81, 30, 10, 0, 10, 256, 10, 512);
+    assert.equal(mock.counts.createBindGroup, bgBeforeAlias + 2, 'aliased scratch BindGroups must never be cached');
+    assert.equal(h.getVk()!.cacheStats().bgCacheSize, cacheSizeBeforeAlias);
+
+    h.session.close();
+    assert.ok(mock.createdBuffers.every((b) => b.destroyed));
+  });
+
+  it('reuses persistent push-constant buffer & pcBg across submits, grows safely, and logs getCompilationInfo only on failure', async () => {
+    const mock = makeMockGpu();
+    const h = makeHarness(mock.gpu);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.CREATE_DEVICE, [1, 0, 0x30000, VK_ADAPTER_INFO_BYTES]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 10, 1024, 0, 0]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 11, 1024, 0, 0]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 12, 1024, 0, 0]))[0], VK_RESULT.SUCCESS);
+
+    h.u8.set(SPV.PUSH_SPEC, 0x32000);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.CREATE_SHADER_MODULE, [1, 20, 0x32000, SPV.PUSH_SPEC.length]))[0], VK_RESULT.SUCCESS);
+    const spec = packSpec([[0, 4, 32], [1, 4, 3], [2, 4, 0x40000000]]);
+    const payload = new Uint8Array(20 + spec.length);
+    const pdv = new DataView(payload.buffer);
+    pdv.setUint32(0, 4, true);
+    pdv.setUint32(4, spec.length, true);
+    payload.set(new TextEncoder().encode('main'), 16);
+    payload.set(spec, 20);
+    h.u8.set(payload, 0x34000);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.CREATE_COMPUTE_PIPELINE, [1, 31, 20, 3, 0x34000, payload.length]))[0], VK_RESULT.SUCCESS);
+    assert.equal(mock.counts.getCompilationInfo, 0);
+
+    const makePcStream = (slots: number): Uint32Array => {
+      const words: number[] = [
+        VK_CMD.BIND_PIPELINE, 3, 31,
+        VK_CMD.BIND_DESCRIPTOR_SET, 4 + 3 * 7, 0, 3,
+        0, 10, 0, 0, 256, 0, 1,
+        1, 11, 0, 0, 256, 0, 0,
+        2, 12, 0, 0, 256, 0, 0,
+      ];
+      for (let i = 0; i < slots; i++) {
+        words.push(VK_CMD.PUSH_CONSTANTS, 6, 0, 8, i + 1, 0x3f800000);
+        words.push(VK_CMD.DISPATCH, 5, 1, 1, 1);
+      }
+      return new Uint32Array(words);
+    };
+
+    // First submit (1 slot): allocates 4096 B pcBuf + creates 4 BindGroups (group 0, empty spacer groups 1 & 2, pc group 3)
+    const s1 = makePcStream(1);
+    h.u8.set(new Uint8Array(s1.buffer), 0x35000);
+    const bufsBefore = mock.createdBuffers.length;
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 90, 0x35000, s1.byteLength]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.WAIT_FENCES, [1, 1, 0xffffffff, 0xffffffff, 1, 90]))[0], VK_RESULT.SUCCESS);
+    assert.equal(mock.createdBuffers.length - bufsBefore, 1, 'allocates one persistent 4096 B pcBuf');
+    assert.equal(h.getVk()!.cacheStats().pcBufBytes, 4096);
+    assert.equal(mock.counts.createBindGroup, 4);
+
+    // Second submit (2 slots <= 16): reuses pcBuf + cached group 0 + cached pcBg (0 new buffers, 0 new bind groups!)
+    const s2 = makePcStream(2);
+    h.u8.set(new Uint8Array(s2.buffer), 0x35000);
+    const bufsBeforeS2 = mock.createdBuffers.length;
+    const bgBeforeS2 = mock.counts.createBindGroup;
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 91, 0x35000, s2.byteLength]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.WAIT_FENCES, [1, 1, 0xffffffff, 0xffffffff, 1, 91]))[0], VK_RESULT.SUCCESS);
+    assert.equal(mock.createdBuffers.length, bufsBeforeS2, 'second submit must reuse persistent pcBuf');
+    assert.equal(mock.counts.createBindGroup, bgBeforeS2, 'second submit must reuse both cached BindGroup and pcBg');
+
+    // Third submit (20 slots = 5120 B > 4096 B): grows pcBuf to 8192 B, destroys old pcBuf, rebuilds pcBg once
+    const s3 = makePcStream(20);
+    h.u8.set(new Uint8Array(s3.buffer), 0x35000);
+    const oldPcRec = mock.createdBuffers[mock.createdBuffers.length - 1];
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 92, 0x35000, s3.byteLength]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.WAIT_FENCES, [1, 1, 0xffffffff, 0xffffffff, 1, 92]))[0], VK_RESULT.SUCCESS);
+    assert.equal(h.getVk()!.cacheStats().pcBufBytes, 8192);
+    assert.equal(oldPcRec.destroyed, true, 'old pcBuf must be destroyed after growth');
+    assert.equal(mock.counts.createBindGroup, bgBeforeS2 + 1, 'pcBg rebuilt once for new pcBufGen');
+
+    // Fourth submit (1 slot): reuses grown pcBuf & rebuilt pcBg with 0 new bind groups
+    h.u8.set(new Uint8Array(s1.buffer), 0x35000);
+    const bgBeforeS4 = mock.counts.createBindGroup;
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 93, 0x35000, s1.byteLength]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.WAIT_FENCES, [1, 1, 0xffffffff, 0xffffffff, 1, 93]))[0], VK_RESULT.SUCCESS);
+    assert.equal(mock.counts.createBindGroup, bgBeforeS4);
+
+    h.session.close();
+    assert.ok(mock.createdBuffers.every((b) => b.destroyed), 'close() must destroy persistent pcBuf');
+
+    // Failure path: createComputePipelineAsync rejects -> lazily calls getCompilationInfo() and logs WGSL diagnostic
+    const failMock = makeMockGpu({
+      failPipelineAsync: true,
+      compilationErrors: [{ type: 'error', lineNum: 7, linePos: 3, message: 'bad wgsl diagnostic' }],
+    });
+    const hf = makeHarness(failMock.gpu);
+    assert.equal((await hf.callOp(hf.writer0, hf.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hf.callOp(hf.writer0, hf.ring0, VK_OP.CREATE_DEVICE, [1, 0, 0x30000, VK_ADAPTER_INFO_BYTES]))[0], VK_RESULT.SUCCESS);
+    hf.u8.set(SPV.VECADD, 0x32000);
+    assert.equal((await hf.callOp(hf.writer0, hf.ring0, VK_OP.CREATE_SHADER_MODULE, [1, 20, 0x32000, SPV.VECADD.length]))[0], VK_RESULT.SUCCESS);
+    const p2 = new Uint8Array(20);
+    new DataView(p2.buffer).setUint32(0, 4, true);
+    p2.set(new TextEncoder().encode('main'), 16);
+    hf.u8.set(p2, 0x34000);
+    assert.equal(
+      (await hf.callOp(hf.writer0, hf.ring0, VK_OP.CREATE_COMPUTE_PIPELINE, [1, 32, 20, 3, 0x34000, p2.length]))[0],
+      VK_RESULT.ERROR_INVALID_SHADER_NV,
+    );
+    assert.equal(failMock.counts.getCompilationInfo, 1, 'must query getCompilationInfo() lazily on pipeline creation failure');
+    assert.ok(hf.logs.some((l) => l.includes('7:3 bad wgsl diagnostic')), 'must log WGSL compilation error details');
+    hf.session.close();
   });
 });
 

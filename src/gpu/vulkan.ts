@@ -34,6 +34,8 @@ export interface VulkanHost {
   minAddr?: number;
   /** Optional idle timeout (ms) before pooled MAP_READ staging buffers are destroyed (default 10000). */
   readbackPoolIdleMs?: number;
+  /** Optional GPUBindGroup LRU cache entry limit per device (default 512). */
+  bgCacheMax?: number;
 }
 
 /** WebGPU numeric usage / map constants (safe in Node unit tests where browser globals do not exist). */
@@ -47,6 +49,8 @@ const MAP_READ = 0x0001;
 const SHADER_STAGE_COMPUTE = 0x0004;
 
 const PC_SLOT_STRIDE = 256;
+const PC_BUF_INIT_BYTES = 4096;
+const BG_CACHE_MAX = 512;
 
 const READBACK_POOL_MIN_BYTES = 4096;
 const READBACK_POOL_MAX_TOTAL_BYTES = 96 << 20;
@@ -192,11 +196,14 @@ interface VkMemoryState {
 }
 
 interface VkPipelineState {
+  id: number;
   pipeline: GPUComputePipeline;
   meta: ShaderMeta;
   groupLayouts: Map<number, GPUBindGroupLayout>;
   bindingsByGroup: Map<number, ShaderBindingMeta[]>;
   pcLayout: GPUBindGroupLayout | null;
+  pcBg: GPUBindGroup | null;
+  pcBgGen: number;
 }
 
 interface VkFenceState {
@@ -224,6 +231,12 @@ interface InflightReadback {
   aborted: boolean;
 }
 
+interface BgCacheEntry {
+  bg: GPUBindGroup;
+  pipeId: number;
+  memIds: number[];
+}
+
 interface VkDeviceState {
   id: number;
   device: GPUDevice;
@@ -243,6 +256,14 @@ interface VkDeviceState {
   poolTimer: ReturnType<typeof setTimeout> | null;
   rbPoolHits: number;
   rbPoolMisses: number;
+  bgCache: Map<string, BgCacheEntry>;
+  bgByMem: Map<number, Set<string>>;
+  bgByPipe: Map<number, Set<string>>;
+  bgCacheHits: number;
+  bgCacheMisses: number;
+  pcBuf: GPUBuffer | null;
+  pcBufSize: number;
+  pcBufGen: number;
   fillPipe: { pipeline: GPUComputePipeline; bgl: GPUBindGroupLayout } | null;
   byteCopyPipe: { pipeline: GPUComputePipeline; bgl: GPUBindGroupLayout } | null;
 }
@@ -364,20 +385,32 @@ export class VulkanSession {
     rbPoolInFlight: number;
     rbPoolHits: number;
     rbPoolMisses: number;
+    bgCacheSize: number;
+    bgCacheHits: number;
+    bgCacheMisses: number;
+    pcBufBytes: number;
   } {
     let rbPoolIdle = 0;
     let rbPoolBytes = 0;
     let rbPoolInFlight = 0;
     let rbPoolHits = 0;
     let rbPoolMisses = 0;
+    let bgCacheSize = 0;
+    let bgCacheHits = 0;
+    let bgCacheMisses = 0;
+    let pcBufBytes = 0;
     for (const d of this.devices.values()) {
       rbPoolIdle += d.readbackPool.length;
       rbPoolBytes += d.readbackPoolBytes;
       rbPoolInFlight += d.readbackInFlight.size;
       rbPoolHits += d.rbPoolHits;
       rbPoolMisses += d.rbPoolMisses;
+      bgCacheSize += d.bgCache.size;
+      bgCacheHits += d.bgCacheHits;
+      bgCacheMisses += d.bgCacheMisses;
+      pcBufBytes += d.pcBufSize;
     }
-    return { rbPoolIdle, rbPoolBytes, rbPoolInFlight, rbPoolHits, rbPoolMisses };
+    return { rbPoolIdle, rbPoolBytes, rbPoolInFlight, rbPoolHits, rbPoolMisses, bgCacheSize, bgCacheHits, bgCacheMisses, pcBufBytes };
   }
 
   private guestBytes(ptr: number, len: number): Uint8Array | null {
@@ -625,6 +658,14 @@ export class VulkanSession {
             poolTimer: null,
             rbPoolHits: 0,
             rbPoolMisses: 0,
+            bgCache: new Map(),
+            bgByMem: new Map(),
+            bgByPipe: new Map(),
+            bgCacheHits: 0,
+            bgCacheMisses: 0,
+            pcBuf: null,
+            pcBufSize: 0,
+            pcBufGen: 0,
             fillPipe: null,
             byteCopyPipe: null,
           };
@@ -697,6 +738,7 @@ export class VulkanSession {
         const memId = w(1);
         const sync = c.words >= 3 && w(2) !== 0;
         if (dev) {
+          this.invalidateBgByMem(dev, memId);
           for (const rb of dev.inflightReadbacks) {
             if (rb.dstMemId === memId) rb.aborted = true;
           }
@@ -871,7 +913,12 @@ export class VulkanSession {
 
       case VK_OP.DESTROY_PIPELINE: {
         need(2);
-        this.devices.get(w(0))?.pipelines.delete(w(1));
+        const dev = this.devices.get(w(0));
+        const pipeId = w(1);
+        if (dev) {
+          this.invalidateBgByPipe(dev, pipeId);
+          dev.pipelines.delete(pipeId);
+        }
         return false;
       }
 
@@ -1058,11 +1105,23 @@ export class VulkanSession {
         // Ignore.
       }
     }
+    if (dev.pcBuf) {
+      try {
+        dev.pcBuf.destroy();
+      } catch {
+        // Ignore.
+      }
+      dev.pcBuf = null;
+      dev.pcBufSize = 0;
+    }
     dev.memories.clear();
     dev.ephemeral.clear();
     dev.readbackPool.length = 0;
     dev.readbackPoolBytes = 0;
     dev.readbackInFlight.clear();
+    dev.bgCache.clear();
+    dev.bgByMem.clear();
+    dev.bgByPipe.clear();
     dev.pendingWork.clear();
     dev.shaders.clear();
     dev.pipelines.clear();
@@ -1171,6 +1230,114 @@ export class VulkanSession {
     if (keep > 0 && Number.isFinite(oldestRemaining)) {
       this.schedulePoolEvict(dev, oldestRemaining);
     }
+  }
+
+  private removeBgKey(dev: VkDeviceState, key: string): void {
+    const entry = dev.bgCache.get(key);
+    if (!entry) return;
+    dev.bgCache.delete(key);
+    const pipeSet = dev.bgByPipe.get(entry.pipeId);
+    if (pipeSet) {
+      pipeSet.delete(key);
+      if (pipeSet.size === 0) dev.bgByPipe.delete(entry.pipeId);
+    }
+    for (const mid of entry.memIds) {
+      const memSet = dev.bgByMem.get(mid);
+      if (memSet) {
+        memSet.delete(key);
+        if (memSet.size === 0) dev.bgByMem.delete(mid);
+      }
+    }
+  }
+
+  private invalidateBgByMem(dev: VkDeviceState, memId: number): void {
+    const keys = dev.bgByMem.get(memId);
+    if (!keys) return;
+    for (const key of [...keys]) this.removeBgKey(dev, key);
+  }
+
+  private invalidateBgByPipe(dev: VkDeviceState, pipeId: number): void {
+    const keys = dev.bgByPipe.get(pipeId);
+    if (!keys) return;
+    for (const key of [...keys]) this.removeBgKey(dev, key);
+  }
+
+  private getOrCreateBindGroup(
+    dev: VkDeviceState,
+    pipeId: number,
+    key: string,
+    memIds: number[],
+    bgl: GPUBindGroupLayout,
+    entries: GPUBindGroupEntry[],
+  ): GPUBindGroup {
+    const max = this.host.bgCacheMax ?? BG_CACHE_MAX;
+    if (max > 0) {
+      const hit = dev.bgCache.get(key);
+      if (hit) {
+        dev.bgCache.delete(key);
+        dev.bgCache.set(key, hit);
+        dev.bgCacheHits++;
+        return hit.bg;
+      }
+    }
+    const bg = dev.device.createBindGroup({ layout: bgl, entries });
+    dev.bgCacheMisses++;
+    if (max > 0) {
+      while (dev.bgCache.size >= max) {
+        const oldest = dev.bgCache.keys().next().value;
+        if (oldest === undefined) break;
+        this.removeBgKey(dev, oldest);
+      }
+      dev.bgCache.set(key, { bg, pipeId, memIds });
+      let pipeSet = dev.bgByPipe.get(pipeId);
+      if (!pipeSet) {
+        pipeSet = new Set();
+        dev.bgByPipe.set(pipeId, pipeSet);
+      }
+      pipeSet.add(key);
+      for (const mid of memIds) {
+        let memSet = dev.bgByMem.get(mid);
+        if (!memSet) {
+          memSet = new Set();
+          dev.bgByMem.set(mid, memSet);
+        }
+        memSet.add(key);
+      }
+    }
+    return bg;
+  }
+
+  private ensurePcBuffer(dev: VkDeviceState, neededBytes: number): GPUBuffer {
+    const maxSize = dev.limits.maxBufferSize;
+    const req = Math.max(PC_BUF_INIT_BYTES, Math.ceil(neededBytes / PC_SLOT_STRIDE) * PC_SLOT_STRIDE);
+    if (dev.pcBuf && dev.pcBufSize >= req) return dev.pcBuf;
+    let nextSize = Math.max(PC_BUF_INIT_BYTES, dev.pcBufSize || PC_BUF_INIT_BYTES);
+    while (nextSize < req && nextSize < maxSize) nextSize *= 2;
+    if (nextSize > maxSize && req <= maxSize) nextSize = maxSize;
+    if (nextSize < req) nextSize = req;
+    const nextBuf = dev.device.createBuffer({
+      size: nextSize,
+      usage: BUFFER_UNIFORM | BUFFER_COPY_DST,
+    });
+    const oldBuf = dev.pcBuf;
+    dev.pcBuf = nextBuf;
+    dev.pcBufSize = nextSize;
+    dev.pcBufGen++;
+    if (oldBuf) {
+      if (dev.pendingWork.size === 0) {
+        try {
+          oldBuf.destroy();
+        } catch {
+          // Ignore.
+        }
+      } else {
+        this.trackEphemeral(dev, oldBuf);
+        void Promise.all([...dev.pendingWork]).finally(() => {
+          this.releaseEphemeral(dev, [oldBuf]);
+        });
+      }
+    }
+    return nextBuf;
   }
 
   private trackEphemeral(dev: VkDeviceState, buf: GPUBuffer): void {
@@ -1306,15 +1473,6 @@ export class VulkanSession {
     }
 
     const mod = dev.device.createShaderModule({ code: tr.wgsl });
-    if (typeof mod.getCompilationInfo === 'function') {
-      const info = await mod.getCompilationInfo();
-      const errs = info.messages.filter((m) => m.type === 'error');
-      if (errs.length > 0) {
-        this.host.log(`vulkan pipeline ${pipeId} WGSL errors: ${errs.map((e) => `${e.lineNum}:${e.linePos} ${e.message}`).join('; ')}`);
-        return [VK_RESULT.ERROR_INVALID_SHADER_NV];
-      }
-    }
-    if (this.closed || dev.lost) return [VK_RESULT.ERROR_DEVICE_LOST];
 
     // Build explicit GPUBindGroupLayouts matching Naga reflection metadata.
     const bindingsByGroup = new Map<number, ShaderBindingMeta[]>();
@@ -1375,11 +1533,33 @@ export class VulkanSession {
         compute: { module: mod, entryPoint: entryName },
       });
     } catch (err) {
-      this.host.log(`vulkan pipeline ${pipeId} createComputePipelineAsync failed: ${err}`);
+      let detail = String(err);
+      if (typeof mod.getCompilationInfo === 'function') {
+        try {
+          const info = await mod.getCompilationInfo();
+          const errs = info.messages.filter((m) => m.type === 'error');
+          if (errs.length > 0) {
+            detail = errs.map((e) => `${e.lineNum}:${e.linePos} ${e.message}`).join('; ');
+          }
+        } catch {
+          // Ignore secondary diagnostics failure.
+        }
+      }
+      this.host.log(`vulkan pipeline ${pipeId} createComputePipelineAsync failed: ${detail}`);
       return [VK_RESULT.ERROR_INVALID_SHADER_NV];
     }
     if (this.closed || dev.lost) return [VK_RESULT.ERROR_DEVICE_LOST];
-    dev.pipelines.set(pipeId, { pipeline, meta: tr.meta, groupLayouts, bindingsByGroup, pcLayout });
+    if (dev.pipelines.has(pipeId)) this.invalidateBgByPipe(dev, pipeId);
+    dev.pipelines.set(pipeId, {
+      id: pipeId,
+      pipeline,
+      meta: tr.meta,
+      groupLayouts,
+      bindingsByGroup,
+      pcLayout,
+      pcBg: null,
+      pcBgGen: -1,
+    });
     return [VK_RESULT.SUCCESS];
   }
 
@@ -1552,11 +1732,14 @@ export class VulkanSession {
     };
 
     try {
-      // Upload push constant ring buffer for this submit if needed.
+      // Upload push constant ring buffer for this submit if needed (reusing persistent per-device buffer).
       let pcBuf: GPUBuffer | null = null;
-      if (pcSnapshots.length > 0) {
+      if (pcSnapshots.length === 1) {
+        pcBuf = this.ensurePcBuffer(dev, PC_SLOT_STRIDE);
+        dev.device.queue.writeBuffer(pcBuf, 0, pcSnapshots[0]);
+      } else if (pcSnapshots.length > 1) {
         const total = pcSnapshots.length * PC_SLOT_STRIDE;
-        pcBuf = allocTemp(total, BUFFER_UNIFORM | BUFFER_COPY_DST);
+        pcBuf = this.ensurePcBuffer(dev, total);
         const flat = new Uint8Array(total);
         for (let i = 0; i < pcSnapshots.length; i++) flat.set(pcSnapshots[i], i * PC_SLOT_STRIDE);
         dev.device.queue.writeBuffer(pcBuf, 0, flat);
@@ -1594,7 +1777,20 @@ export class VulkanSession {
 
       let boundPipe: VkPipelineState | null = null;
       const boundSets = new Map<number, Map<number, BoundDescriptorEntry>>();
-      const pcBindGroups = new Map<GPUBindGroupLayout, GPUBindGroup>();
+      const bindPcGroup = (cp: GPUComputePassEncoder, pipe: VkPipelineState, cmdPos: number): void => {
+        if (pipe.meta.pcGroup === null || !pipe.pcLayout || !pcBuf) return;
+        let pcBg = pipe.pcBg;
+        if (!pcBg || pipe.pcBgGen !== dev.pcBufGen) {
+          pcBg = dev.device.createBindGroup({
+            layout: pipe.pcLayout,
+            entries: [{ binding: 0, resource: { buffer: pcBuf, offset: 0, size: pipe.meta.pcSize } }],
+          });
+          pipe.pcBg = pcBg;
+          pipe.pcBgGen = dev.pcBufGen;
+        }
+        const slot = dispatchPcSlot.get(cmdPos) ?? 0;
+        cp.setBindGroup(pipe.meta.pcGroup, pcBg, [slot * PC_SLOT_STRIDE]);
+      };
 
       const prepareDispatch = (
         indirectBuf?: { buf: GPUBuffer; offset: number },
@@ -1666,16 +1862,21 @@ export class VulkanSession {
           effIndirect = { buf: scratch, offset: 0 };
         }
 
-        // Build GPUBindGroup per group required by pipeline layout.
+        // Build (or retrieve cached) GPUBindGroup per group required by pipeline layout.
         const groups = new Map<number, GPUBindGroup>();
         for (const [g, bgl] of boundPipe.groupLayouts) {
           if (boundPipe.meta.pcGroup === g) continue;
           const metas = boundPipe.bindingsByGroup.get(g) ?? [];
           const set = boundSets.get(g);
           const entries: GPUBindGroupEntry[] = [];
-          for (const bm of metas) {
+          const memIds: number[] = [];
+          let hasAlias = false;
+          let key = `${boundPipe.id}|${g}|`;
+          for (let i = 0; i < metas.length; i++) {
+            const bm = metas[i];
             const sc = aliasScratch.get(`${g}:${bm.binding}`);
             if (sc) {
+              hasAlias = true;
               entries.push({ binding: bm.binding, resource: { buffer: sc.buf, offset: 0, size: sc.size } });
               continue;
             }
@@ -1691,9 +1892,17 @@ export class VulkanSession {
               this.host.log(`vulkan submit: bad range (${g},${bm.binding}) off=${e.offset} sz=${e.size} aligned=${m.alignedSize}`);
               return { ok: false, rc: VK_RESULT.ERROR_INITIALIZATION_FAILED };
             }
+            if (i > 0) key += ',';
+            key += `${bm.binding}:${e.memId}:${e.offset}:${sz}`;
+            if (!memIds.includes(e.memId)) memIds.push(e.memId);
             entries.push({ binding: bm.binding, resource: { buffer: m.buf, offset: e.offset, size: sz } });
           }
-          groups.set(g, dev.device.createBindGroup({ layout: bgl, entries }));
+          if (hasAlias) {
+            dev.bgCacheMisses++;
+            groups.set(g, dev.device.createBindGroup({ layout: bgl, entries }));
+          } else {
+            groups.set(g, this.getOrCreateBindGroup(dev, boundPipe.id, key, memIds, bgl, entries));
+          }
         }
         return { ok: true, indirect: effIndirect, pcSlot: null, groups };
       };
@@ -1770,18 +1979,7 @@ export class VulkanSession {
             const cp = ensurePass();
             cp.setPipeline(boundPipe.pipeline);
             for (const [g, bg] of prep.groups) cp.setBindGroup(g, bg);
-            if (boundPipe.meta.pcGroup !== null && boundPipe.pcLayout && pcBuf) {
-              let pcBg = pcBindGroups.get(boundPipe.pcLayout);
-              if (!pcBg) {
-                pcBg = dev.device.createBindGroup({
-                  layout: boundPipe.pcLayout,
-                  entries: [{ binding: 0, resource: { buffer: pcBuf, offset: 0, size: boundPipe.meta.pcSize } }],
-                });
-                pcBindGroups.set(boundPipe.pcLayout, pcBg);
-              }
-              const slot = dispatchPcSlot.get(pos) ?? 0;
-              cp.setBindGroup(boundPipe.meta.pcGroup, pcBg, [slot * PC_SLOT_STRIDE]);
-            }
+            bindPcGroup(cp, boundPipe, pos);
             cp.dispatchWorkgroups(gx, gy, gz);
             break;
           }
@@ -1805,18 +2003,7 @@ export class VulkanSession {
             const cp = ensurePass();
             cp.setPipeline(boundPipe.pipeline);
             for (const [g, bg] of prep.groups) cp.setBindGroup(g, bg);
-            if (boundPipe.meta.pcGroup !== null && boundPipe.pcLayout && pcBuf) {
-              let pcBg = pcBindGroups.get(boundPipe.pcLayout);
-              if (!pcBg) {
-                pcBg = dev.device.createBindGroup({
-                  layout: boundPipe.pcLayout,
-                  entries: [{ binding: 0, resource: { buffer: pcBuf, offset: 0, size: boundPipe.meta.pcSize } }],
-                });
-                pcBindGroups.set(boundPipe.pcLayout, pcBg);
-              }
-              const slot = dispatchPcSlot.get(pos) ?? 0;
-              cp.setBindGroup(boundPipe.meta.pcGroup, pcBg, [slot * PC_SLOT_STRIDE]);
-            }
+            bindPcGroup(cp, boundPipe, pos);
             cp.dispatchWorkgroupsIndirect(prep.indirect.buf, prep.indirect.offset);
             break;
           }
