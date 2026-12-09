@@ -484,6 +484,18 @@ describe('syscall behaviour', () => {
     assert.equal(r.stdout, 'sigign ok\n');
   });
 
+  it('signals: siginfo_t for SI_TKILL cancel/setuid handshakes, kill, tgkill, sigqueue, SIGCHLD, signalfd, sigtimedwait', async () => {
+    const cancel = await t.exec(['siginfo', 'cancel'], { timeoutMs: 10000 });
+    assert.equal(cancel.code, 0, cancel.stderr + cancel.stdout);
+    assert.equal(cancel.stdout, 'cancel ok\n');
+    const setuid = await t.exec(['siginfo', 'setuid'], { timeoutMs: 10000 });
+    assert.equal(setuid.code, 0, setuid.stderr + setuid.stdout);
+    assert.equal(setuid.stdout, 'setuid ok\n');
+    const info = await t.exec(['siginfo', 'siginfo'], { timeoutMs: 10000 });
+    assert.equal(info.code, 0, info.stderr + info.stdout);
+    assert.equal(info.stdout, 'siginfo ok\n');
+  });
+
   it('setitimer refuses a timeval Linux refuses (tv_sec < 0, tv_usec outside [0, 999999]) and arms nothing', async () => {
     const r = await t.exec(['itimer', 'einval']);
     assert.equal(r.code, 0, r.stderr + r.stdout);

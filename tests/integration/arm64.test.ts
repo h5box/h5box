@@ -61,7 +61,7 @@ const HELLO =
 function bootArm64(arm64?: boolean | { jit: boolean }): TestKernel {
   const t = boot({ kernel: arm64 === undefined ? {} : { arm64 } });
   t.kernel.mkdirp('/a64');
-  for (const name of ['hello', 'hello-pie', 'threads', 'compute', 'float', 'neon', 'smp']) installFile(t.kernel, join(FIXTURES, name), `/a64/${name}`);
+  for (const name of ['hello', 'hello-pie', 'threads', 'compute', 'float', 'neon', 'smp', 'siginfo']) installFile(t.kernel, join(FIXTURES, name), `/a64/${name}`);
   return t;
 }
 
@@ -108,6 +108,18 @@ for (const [engine, option] of ENGINES) {
     it('signals: a fault handled on the alternate stack, told where the access was, going on past the instruction', async () => {
       const r = await t.exec(['/a64/threads', 'altstack']);
       assert.equal(r.stdout, 'altstack: addr=0x1234 code=1 context=0x1234 on=1 after=0\n');
+    });
+
+    it('signals: siginfo_t for kill, tkill/tgkill (SI_TKILL cancel & setuid handshakes), rt_sigqueueinfo, SIGCHLD, signalfd, sigtimedwait', async () => {
+      const cancel = await t.exec(['/a64/siginfo', 'cancel'], { timeoutMs: 10000 });
+      assert.equal(cancel.code, 0, cancel.stderr + cancel.stdout);
+      assert.equal(cancel.stdout, 'cancel ok\n');
+      const setuid = await t.exec(['/a64/siginfo', 'setuid'], { timeoutMs: 10000 });
+      assert.equal(setuid.code, 0, setuid.stderr + setuid.stdout);
+      assert.equal(setuid.stdout, 'setuid ok\n');
+      const info = await t.exec(['/a64/siginfo', 'siginfo'], { timeoutMs: 10000 });
+      assert.equal(info.code, 0, info.stderr + info.stdout);
+      assert.equal(info.stdout, 'siginfo ok\n');
     });
 
     it('where a program\'s mappings go does not depend on whether something was translated before them', async () => {
@@ -912,6 +924,7 @@ for (const [engine, option] of ENGINES) {
       t.kernel.mkdirp('/a64/gnu');
       installFile(t.kernel, join(ALPINE, 'bin', 'busybox'), '/a64/dyn/busybox');
       installFile(t.kernel, join(ALPINE, 'usr', 'bin', 'openssl'), '/a64/dyn/openssl');
+      installFile(t.kernel, join(FIXTURES, 'glibc-sig'), '/a64/gnu/glibc-sig');
       for (const name of ['ls', 'cat', 'sort', 'md5sum', 'date', 'false']) {
         const bin = join(DEBIAN, 'bin', name);
         installFile(t.kernel, existsSync(bin) ? bin : join(DEBIAN, 'usr', 'bin', name), `/a64/gnu/${name}`);
@@ -925,6 +938,24 @@ for (const [engine, option] of ENGINES) {
     it('glibc: GNU coreutils, with the libraries ld.so finds in /lib and /usr/lib', async () => {
       const r = await sh('ls -l /root/fruits.txt; sort /root/fruits.txt | cat; printf abc | md5sum; date -u -d @86400 +%F; false; echo rc=$?');
       assert.match(r.stdout, /^-rw-r--r-- 1 root root 20 .* \/root\/fruits.txt\napple\nbanana\ncherry\n900150983cd24fb0d6963f7d28e17f72  -\n1970-01-02\nrc=1\n$/, r.stderr);
+    });
+
+    it('glibc: pthread_cancel (deferred and async) cancels and joins a worker thread without deadlocking', async () => {
+      const r = await t.exec(['/a64/gnu/glibc-sig', 'cancel'], { timeoutMs: 10000 });
+      assert.equal(r.code, 0, r.stderr + r.stdout);
+      assert.equal(r.stdout, 'cancel: deferred=1 async=1 cleanup=110 ok=1\n');
+    });
+
+    it('glibc: multithreaded setuid returns and updates uid consistently across all threads', async () => {
+      const r = await t.exec(['/a64/gnu/glibc-sig', 'setuid'], { timeoutMs: 10000 });
+      assert.equal(r.code, 0, r.stderr + r.stdout);
+      assert.equal(r.stdout, 'setuid: rc=0 main=1000:1000 w0=1000:1000 w1=1000:1000 ok=1\n');
+    });
+
+    it('glibc: siginfo_t delivers si_code, si_pid, si_uid, 64-bit si_value, SIGCHLD, SIGSEGV, signalfd, sigtimedwait', async () => {
+      const r = await t.exec(['/a64/gnu/glibc-sig', 'siginfo'], { timeoutMs: 10000 });
+      assert.equal(r.code, 0, r.stderr + r.stdout);
+      assert.equal(r.stdout, 'siginfo: ok\n');
     });
 
     it('musl: openssl hashes and ciphers as a native one, and loads a provider it is asked for (dlopen)', async () => {

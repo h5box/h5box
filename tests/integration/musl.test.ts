@@ -92,4 +92,20 @@ describe('a program linked against wali-musl', () => {
     assert.equal(r.signal, null, t.logs.join('\n'));
     assert.equal(r.stdout, 'SIGUSR1 ignored\n');
   });
+
+  it('delivers siginfo_t (kill, pthread_kill, sigqueue, SIGCHLD) and updates uid consistently across threads', async () => {
+    const r = await t.exec(['musl-siginfo'], { timeoutMs: 10000 });
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.equal(
+      r.stdout,
+      [
+        'kill: n=1 code=0 pid_ok=1 uid=0',
+        'tkill: n=1 code=-6 pid_ok=1 uid=0',
+        'sigqueue: rc=0 n=1 code=-1 pid_ok=1 val=0x13572468',
+        'sigchld: n=1 code=1 pid_ok=1 uid=0 status=29',
+        'mt-setuid: rc=0 main=1000:1000 w0=1000:1000 w1=1000:1000',
+        '',
+      ].join('\n'),
+    );
+  });
 });
