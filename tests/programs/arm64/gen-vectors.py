@@ -103,7 +103,8 @@ COUNT = {'addsub_imm': 60, 'logical_imm': 60, 'bitfield': 80, 'logical_reg': 60,
          'simd_copy': 60, 'simd_modimm': 60, 'simd_shift_imm': 400, 'simd_tbl': 90, 'simd_permute': 120, 'simd_ext': 60,
          'simd_3same': 600, 'simd_2misc': 700, 'simd_across': 150, 'simd_3diff': 300, 'simd_scalar_pair': 100,
          'simd_scalar_2misc': 400, 'simd_scalar_3same': 300, 'simd_scalar_shift': 300, 'simd_indexed': 400,
-         'simd_scalar_indexed': 200, 'simd_scalar_copy': 40, 'simd_scalar_3diff': 100}
+         'simd_scalar_indexed': 200, 'simd_scalar_copy': 40, 'simd_scalar_3diff': 100,
+         'crypto_aes': 80, 'crypto_sha2': 80, 'crypto_sha3': 160}
 
 # The opcode fields of the Advanced SIMD rows (bits hi..lo) and the values allocated there: three of four vectors
 # take one of these, since a random filling is mostly unallocated in some rows.
@@ -243,7 +244,7 @@ def main():
     for name, pattern in table():
         if name in SKIP: continue
         rnd = random.Random(zlib.crc32(name.encode()))
-        uc = v80 if name in FP or 'simd' in name or name.endswith('_fp') else everything
+        uc = v80 if name in FP or 'simd' in name or name.startswith('crypto_') or name.endswith('_fp') else everything
         for _ in range(COUNT.get(name, 30)):
             insn = 0
             for c in pattern:

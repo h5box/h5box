@@ -3,6 +3,7 @@
 // arithmetic, and compiled programs that check themselves, run to the same state wherever the run is stopped.
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { instantiateCore } from '../../src/arm64/core.ts';
@@ -282,6 +283,208 @@ describe('arm64 core: cases by hand', () => {
     for (const mode of ['b', 'h', 'w', 'x'] as const) {
       assert.equal(runCrc(false, mode), 0xcbf43926, `crc32${mode}`);
       assert.equal(runCrc(true, mode), 0xe3069283, `crc32c${mode}`);
+    }
+  });
+
+  it('AES instructions (AESE/AESD/AESMC/AESIMC) pass NIST FIPS 197 Appendix B and C vectors (AES-128/192/256)', () => {
+    const aese = (d: number, n: number) => (0x4e284800 | (n << 5) | d) >>> 0;
+    const aesd = (d: number, n: number) => (0x4e285800 | (n << 5) | d) >>> 0;
+    const aesmc = (d: number, n: number) => (0x4e286800 | (n << 5) | d) >>> 0;
+    const aesimc = (d: number, n: number) => (0x4e287800 | (n << 5) | d) >>> 0;
+    const eorV = (d: number, n: number, m: number) => (0x6e201c00 | (m << 16) | (n << 5) | d) >>> 0;
+    const fromHex = (hex: string): Uint8Array => Uint8Array.from(Buffer.from(hex, 'hex'));
+    const toHex = (b: Uint8Array): string => Buffer.from(b).toString('hex');
+    const setV = (r: number, b: Uint8Array): void => cpu.vb.set(b, r * 16);
+    const getV = (r: number): Uint8Array => cpu.vb.slice(r * 16, r * 16 + 16);
+
+    // AES key schedule using AESE with zero state for SubWord (exercises S-box cleanly via AESE too).
+    const sbox = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) {
+      cpu.vb.fill(0, 0, 32);
+      cpu.vb[0] = i;
+      assert.equal(exec([aese(0, 1)]), EXIT_BUDGET);
+      sbox[i] = cpu.vb[0];
+    }
+    const rcon = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+    const expandKey = (key: Uint8Array): Uint8Array[] => {
+      const nk = key.length / 4;
+      const nr = nk + 6;
+      const w = new Uint8Array((nr + 1) * 16);
+      w.set(key);
+      for (let i = nk; i < (nr + 1) * 4; i++) {
+        let b0 = w[(i - 1) * 4];
+        let b1 = w[(i - 1) * 4 + 1];
+        let b2 = w[(i - 1) * 4 + 2];
+        let b3 = w[(i - 1) * 4 + 3];
+        if (i % nk === 0) {
+          [b0, b1, b2, b3] = [sbox[b1] ^ rcon[i / nk - 1], sbox[b2], sbox[b3], sbox[b0]];
+        } else if (nk > 6 && i % nk === 4) {
+          [b0, b1, b2, b3] = [sbox[b0], sbox[b1], sbox[b2], sbox[b3]];
+        }
+        w[i * 4] = w[(i - nk) * 4] ^ b0;
+        w[i * 4 + 1] = w[(i - nk) * 4 + 1] ^ b1;
+        w[i * 4 + 2] = w[(i - nk) * 4 + 2] ^ b2;
+        w[i * 4 + 3] = w[(i - nk) * 4 + 3] ^ b3;
+      }
+      return Array.from({ length: nr + 1 }, (_, r) => w.slice(r * 16, r * 16 + 16));
+    };
+
+    const vectors: [string, string, string, string][] = [
+      ['FIPS 197 App B (AES-128)', '2b7e151628aed2a6abf7158809cf4f3c', '3243f6a8885a308d313198a2e0370734', '3925841d02dc09fbdc118597196a0b32'],
+      ['FIPS 197 App C.1 (AES-128)', '000102030405060708090a0b0c0d0e0f', '00112233445566778899aabbccddeeff', '69c4e0d86a7b0430d8cdb78070b4c55a'],
+      ['FIPS 197 App C.2 (AES-192)', '000102030405060708090a0b0c0d0e0f1011121314151617', '00112233445566778899aabbccddeeff', 'dda97ca4864cdfe06eaf70a0ec0d7191'],
+      ['FIPS 197 App C.3 (AES-256)', '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f', '00112233445566778899aabbccddeeff', '8ea2b7ca516745bfeafc49904b496089'],
+    ];
+
+    for (const [label, keyHex, ptHex, ctHex] of vectors) {
+      const rks = expandKey(fromHex(keyHex));
+      const nr = rks.length - 1;
+      // Encrypt: v0 = state, v1..v(nr+1) = round keys.
+      cpu.vb.fill(0);
+      setV(0, fromHex(ptHex));
+      rks.forEach((rk, i) => setV(1 + i, rk));
+      const encCode: number[] = [];
+      for (let r = 0; r < nr - 1; r++) encCode.push(aese(0, 1 + r), aesmc(0, 0));
+      encCode.push(aese(0, 1 + nr - 1), eorV(0, 0, 1 + nr));
+      assert.equal(exec(encCode), EXIT_BUDGET, `${label} enc`);
+      assert.equal(toHex(getV(0)), ctHex, `${label} encrypt`);
+
+      // Decrypt (equivalent inverse cipher using AESIMC on middle round keys).
+      cpu.vb.fill(0);
+      setV(0, fromHex(ctHex));
+      rks.forEach((rk, i) => setV(1 + i, rk));
+      const decCode: number[] = [];
+      for (let r = 1; r < nr; r++) decCode.push(aesimc(1 + r, 1 + r));
+      decCode.push(aesd(0, 1 + nr), aesimc(0, 0));
+      for (let r = nr - 1; r >= 2; r--) decCode.push(aesd(0, 1 + r), aesimc(0, 0));
+      decCode.push(aesd(0, 2), eorV(0, 0, 1));
+      assert.equal(exec(decCode), EXIT_BUDGET, `${label} dec`);
+      assert.equal(toHex(getV(0)), ptHex, `${label} decrypt`);
+    }
+  });
+
+  it('SHA-1 and SHA-256 instructions pass NIST FIPS 180-4 vectors and block boundaries', () => {
+    const sha1h = (d: number, n: number) => (0x5e280800 | (n << 5) | d) >>> 0;
+    const sha1su1 = (d: number, n: number) => (0x5e281800 | (n << 5) | d) >>> 0;
+    const sha256su0 = (d: number, n: number) => (0x5e282800 | (n << 5) | d) >>> 0;
+    const sha1c = (d: number, n: number, m: number) => (0x5e000000 | (m << 16) | (n << 5) | d) >>> 0;
+    const sha1p = (d: number, n: number, m: number) => (0x5e001000 | (m << 16) | (n << 5) | d) >>> 0;
+    const sha1m = (d: number, n: number, m: number) => (0x5e002000 | (m << 16) | (n << 5) | d) >>> 0;
+    const sha1su0 = (d: number, n: number, m: number) => (0x5e003000 | (m << 16) | (n << 5) | d) >>> 0;
+    const sha256h = (d: number, n: number, m: number) => (0x5e004000 | (m << 16) | (n << 5) | d) >>> 0;
+    const sha256h2 = (d: number, n: number, m: number) => (0x5e005000 | (m << 16) | (n << 5) | d) >>> 0;
+    const sha256su1 = (d: number, n: number, m: number) => (0x5e006000 | (m << 16) | (n << 5) | d) >>> 0;
+    const movV = (d: number, n: number) => (0x4ea01c00 | (n << 16) | (n << 5) | d) >>> 0;
+    const add4s = (d: number, n: number, m: number) => (0x4ea08400 | (m << 16) | (n << 5) | d) >>> 0;
+
+    // Unallocated opcodes in crypto_sha2 (op=3) and crypto_sha3 (op=7) must raise EXIT_UNDEFINED.
+    assert.equal(exec([0x5e283820]), EXIT_UNDEFINED);
+    assert.equal(exec([0x5e027020]), EXIT_UNDEFINED);
+
+    const setWords = (r: number, w: number[]): void => {
+      for (let i = 0; i < 4; i++) cpu.vd.setUint32(r * 16 + i * 4, w[i] >>> 0, true);
+    };
+    const getWords = (r: number): number[] => [0, 1, 2, 3].map((i) => cpu.vd.getUint32(r * 16 + i * 4, true));
+    const pad64 = (msg: Uint8Array): Uint8Array => {
+      const bitLen = BigInt(msg.length) * 8n;
+      const total = Math.ceil((msg.length + 9) / 64) * 64;
+      const buf = new Uint8Array(total);
+      buf.set(msg);
+      buf[msg.length] = 0x80;
+      new DataView(buf.buffer).setBigUint64(total - 8, bitLen, false);
+      return buf;
+    };
+
+    const sha1ViaCore = (msg: Uint8Array): string => {
+      const padded = pad64(msg);
+      let abcd = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
+      let e = 0xc3d2e1f0;
+      const K = [0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xca62c1d6];
+      const dvIn = new DataView(padded.buffer);
+      // v0=abcd, v1=e, v2=tmp_e, v3=w0, v4=w1, v5=w2, v6=w3, v7=tmp_wk, v8..v11=K0..K3, v12=saved_abcd, v13=saved_e
+      const blockCode: number[] = [movV(12, 0), movV(13, 1)];
+      const wRegs = [3, 4, 5, 6];
+      for (let g = 0; g < 20; g++) {
+        const wr = wRegs[g & 3];
+        const kr = 8 + (g / 5 | 0);
+        if (g >= 4) {
+          // Schedule next 4 words into wr from [g-4..g-1]
+          blockCode.push(sha1su0(wr, wRegs[(g + 1) & 3], wRegs[(g + 2) & 3]), sha1su1(wr, wRegs[(g + 3) & 3]));
+        }
+        blockCode.push(add4s(7, wr, kr));
+        blockCode.push(sha1h(2, 0));
+        const roundOp = g < 5 ? sha1c : g < 10 ? sha1p : g < 15 ? sha1m : sha1p;
+        blockCode.push(roundOp(0, 1, 7), movV(1, 2));
+      }
+      blockCode.push(add4s(0, 0, 12), add4s(1, 1, 13));
+      for (let off = 0; off < padded.length; off += 64) {
+        cpu.vb.fill(0);
+        setWords(0, abcd);
+        setWords(1, [e, 0, 0, 0]);
+        for (let i = 0; i < 4; i++) setWords(3 + i, [0, 1, 2, 3].map((j) => dvIn.getUint32(off + (i * 4 + j) * 4, false)));
+        for (let i = 0; i < 4; i++) setWords(8 + i, [K[i], K[i], K[i], K[i]]);
+        assert.equal(exec(blockCode), EXIT_BUDGET);
+        abcd = getWords(0);
+        e = getWords(1)[0];
+      }
+      return [...abcd, e].map((x) => x.toString(16).padStart(8, '0')).join('');
+    };
+
+    const SHA256_K = [
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    const sha256ViaCore = (msg: Uint8Array): string => {
+      const padded = pad64(msg);
+      let abcd = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a];
+      let efgh = [0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+      const dvIn = new DataView(padded.buffer);
+      // v0=abcd, v1=efgh, v2=tmp_a, v3..v6=w0..w3, v7=wk, v8=saved_abcd, v9=saved_efgh, v16..v31=K[0..15]
+      const blockCode: number[] = [movV(8, 0), movV(9, 1)];
+      const wRegs = [3, 4, 5, 6];
+      for (let g = 0; g < 16; g++) {
+        const wr = wRegs[g & 3];
+        if (g >= 4) {
+          blockCode.push(sha256su0(wr, wRegs[(g + 1) & 3]), sha256su1(wr, wRegs[(g + 2) & 3], wRegs[(g + 3) & 3]));
+        }
+        blockCode.push(add4s(7, wr, 16 + g), movV(2, 0), sha256h(0, 1, 7), sha256h2(1, 2, 7));
+      }
+      blockCode.push(add4s(0, 0, 8), add4s(1, 1, 9));
+      for (let off = 0; off < padded.length; off += 64) {
+        cpu.vb.fill(0);
+        setWords(0, abcd);
+        setWords(1, efgh);
+        for (let i = 0; i < 4; i++) setWords(3 + i, [0, 1, 2, 3].map((j) => dvIn.getUint32(off + (i * 4 + j) * 4, false)));
+        for (let g = 0; g < 16; g++) setWords(16 + g, SHA256_K.slice(g * 4, g * 4 + 4));
+        assert.equal(exec(blockCode), EXIT_BUDGET);
+        abcd = getWords(0);
+        efgh = getWords(1);
+      }
+      return [...abcd, ...efgh].map((x) => x.toString(16).padStart(8, '0')).join('');
+    };
+
+    const inputs: [string, Uint8Array, string?, string?][] = [
+      ['empty', new Uint8Array(0), 'da39a3ee5e6b4b0d3255bfef95601890afd80709', 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'],
+      ['abc', Buffer.from('abc'), 'a9993e364706816aba3e25717850c26c9cd0d89d', 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'],
+      ['448-bit FIPS', Buffer.from('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq'), '84983e441c3bd26ebaae4aa1f95129e5e54670f1', '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1'],
+      ['55 bytes', Buffer.alloc(55, 0x61)],
+      ['56 bytes', Buffer.alloc(56, 0x61)],
+      ['64 bytes', Buffer.alloc(64, 0x61)],
+      ['1024 bytes', Uint8Array.from({ length: 1024 }, (_, i) => (i * 37 + 13) & 0xff)],
+    ];
+    for (const [label, data, want1, want256] of inputs) {
+      const ref1 = createHash('sha1').update(data).digest('hex');
+      const ref256 = createHash('sha256').update(data).digest('hex');
+      if (want1) assert.equal(ref1, want1);
+      if (want256) assert.equal(ref256, want256);
+      assert.equal(sha1ViaCore(data), ref1, `sha1 ${label}`);
+      assert.equal(sha256ViaCore(data), ref256, `sha256 ${label}`);
     }
   });
 });

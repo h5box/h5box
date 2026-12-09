@@ -31,14 +31,14 @@ const FULL = new Set([
   'ldst_simd_multip', 'fp_int', 'fp_fixed', 'fp_dp1', 'fp_cmp', 'fp_imm', 'fp_ccmp', 'fp_dp2', 'fp_csel', 'fp_dp3', 'simd_copy', 'simd_modimm',
   'simd_shift_imm', 'simd_tbl', 'simd_permute', 'simd_ext', 'simd_3same', 'simd_2misc', 'simd_across', 'simd_scalar_pair', 'simd_scalar_2misc',
   'simd_scalar_3same', 'simd_scalar_shift', 'simd_3diff', 'simd_indexed', 'simd_scalar_indexed', 'simd_scalar_copy', 'simd_scalar_3diff',
-  'ldst_simd_single', 'ldst_simd_singlep',
+  'ldst_simd_single', 'ldst_simd_singlep', 'crypto_aes', 'crypto_sha2', 'crypto_sha3',
 ]);
 /** Of those, the rows that are called (all of the row, or the encodings there is no code for), or that lanes.rs emits. */
 const CALLED = new Set([
   'dp2', 'ldstexcl_pair', 'casp', 'ldst_atomic', 'ldst_simd_multi', 'ldst_simd_multip', 'fp_int', 'fp_fixed', 'fp_dp1', 'fp_cmp', 'fp_imm', 'fp_ccmp', 'fp_dp2',
   'fp_csel', 'fp_dp3', 'simd_copy', 'simd_modimm', 'simd_shift_imm', 'simd_tbl', 'simd_permute', 'simd_ext', 'simd_3same', 'simd_2misc', 'simd_across',
   'simd_scalar_pair', 'simd_scalar_2misc', 'simd_scalar_3same', 'simd_scalar_shift', 'simd_3diff', 'simd_indexed', 'simd_scalar_indexed',
-  'simd_scalar_copy', 'simd_scalar_3diff', 'ldst_simd_single', 'ldst_simd_singlep',
+  'simd_scalar_copy', 'simd_scalar_3diff', 'ldst_simd_single', 'ldst_simd_singlep', 'crypto_aes', 'crypto_sha2', 'crypto_sha3',
 ]);
 
 describe(`arm64 translator against ${VECTORS.judge}`, () => {

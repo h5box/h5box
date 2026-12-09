@@ -6,6 +6,7 @@
 #![no_std]
 
 mod cpu;
+mod crypto;
 mod decode;
 mod float;
 mod fp;

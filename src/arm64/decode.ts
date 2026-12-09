@@ -99,6 +99,11 @@ simd_indexed     0Qx01111.xxLMmmmm.xxxxH0.nnnnn.ddddd
 simd_scalar_indexed 01x11111.xxLMmmmm.xxxxH0.nnnnn.ddddd
 simd_scalar_copy 01011110000.iiiii.000001.nnnnn.ddddd
 simd_scalar_3diff 01x11110.xx1.mmmmm.xxxx00.nnnnn.ddddd
+
+# --- Cryptographic extensions (ARMv8.0)
+crypto_aes       01001110.00101000.01xx10.nnnnn.ddddd
+crypto_sha2      01011110.00101000.00xx10.nnnnn.ddddd
+crypto_sha3      01011110.000.mmmmm.0xxx00.nnnnn.ddddd
 `;
 
 export interface Op {

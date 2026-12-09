@@ -8,6 +8,7 @@
 //! cpu.exit saying why. A handler that stops before completing its instruction has changed nothing.
 
 use crate::cpu::*;
+use crate::crypto;
 use crate::decode::{decode, logical_immediate};
 use crate::fp;
 use crate::simd;
@@ -1162,6 +1163,9 @@ unsafe fn execute(cpu: &mut Cpu, op: u8, insn: u32, pc: u64) -> u64 {
         OP_SIMD_3DIFF | OP_SIMD_SCALAR_3DIFF => simd::three_diff(cpu, insn, pc),
         OP_SIMD_INDEXED | OP_SIMD_SCALAR_INDEXED => simd::indexed(cpu, insn, pc),
         OP_SIMD_SCALAR_COPY => simd::scalar_copy(cpu, insn, pc),
+        OP_CRYPTO_AES => crypto::aes(cpu, insn, pc),
+        OP_CRYPTO_SHA2 => crypto::sha2(cpu, insn, pc),
+        OP_CRYPTO_SHA3 => crypto::sha3(cpu, insn, pc),
         // No row of the table.
         _ => undefined(cpu, pc),
     }
@@ -1189,7 +1193,8 @@ pub fn called(op: u8) -> u32 {
     rows!(OP_SYS OP_MSR OP_MRS OP_LDSTEXCL_PAIR OP_CASP OP_LDST_ATOMIC OP_DP2 OP_LDST_SIMD_MULTI OP_LDST_SIMD_MULTIP OP_FP_INT OP_FP_FIXED OP_FP_DP1 OP_FP_CMP
         OP_FP_IMM OP_FP_CCMP OP_FP_DP2 OP_FP_CSEL OP_FP_DP3 OP_SIMD_COPY OP_SIMD_MODIMM OP_SIMD_SHIFT_IMM OP_SIMD_TBL OP_SIMD_PERMUTE OP_SIMD_EXT
         OP_SIMD_3SAME OP_SIMD_2MISC OP_SIMD_ACROSS OP_SIMD_SCALAR_PAIR OP_SIMD_SCALAR_2MISC OP_SIMD_SCALAR_3SAME OP_SIMD_SCALAR_SHIFT
-        OP_SIMD_3DIFF OP_SIMD_SCALAR_3DIFF OP_SIMD_INDEXED OP_SIMD_SCALAR_INDEXED OP_SIMD_SCALAR_COPY OP_LDST_SIMD_SINGLE OP_LDST_SIMD_SINGLEP)
+        OP_SIMD_3DIFF OP_SIMD_SCALAR_3DIFF OP_SIMD_INDEXED OP_SIMD_SCALAR_INDEXED OP_SIMD_SCALAR_COPY OP_LDST_SIMD_SINGLE OP_LDST_SIMD_SINGLEP
+        OP_CRYPTO_AES OP_CRYPTO_SHA2 OP_CRYPTO_SHA3)
 }
 
 /// Interprets from cpu.pc for at most `budget` instructions; returns why it stopped (EXIT_*), with cpu.pc at the
