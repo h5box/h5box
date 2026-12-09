@@ -99,7 +99,7 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
 - **WebKit 缺 `Element.moveBefore` 与指针坐标取整**：
   - WebKit 26.6 没有 `Element.prototype.moveBefore`，frame 模式步骤不能事后 `attach()` 把 iframe 挪进容器（会报 `EOPNOTSUPP`），须先判 `typeof Element.prototype.moveBefore === 'function'`，无则用 `{ frame: { url, parent } }` 直接建在容器内（否则 `99-display-shell-places`、`56-portal-isolation` 一类步骤在 WebKit 必败）。
   - WebKit 会把指针事件 `clientX`/`clientY` 截断为整数，`frame-focus.mjs` 的 `pointerReaches()` 因此放宽到 1 像素以内并来回挪动 2 像素；自写坐标断言勿按小数精确比对。
-- **单路输入、双路读序与 Firefox `MessagePort` 滞后**：一次交互只走一条输入通道（浏览器事件或 `box.display.input()`），混用须在中间等程序处理完的可见状态，不可靠固定延时。用户输入与外壳 `title`/`path` 经屏幕的 `MessagePort` 到合成器，而 `box.display.*` / agent 调用走内核 Worker 的 `postMessage`；Firefox 155 中端口消息常晚于紧随其后的内核往返（实测发消息后紧接第 1 次往返时 298–300/300 未到、第 2 次往返后仍 69–112/300 未到，Chromium 仅 0–1/300）。页面操作后立刻调 `box.display.*` 或 agent 工具（如 `98-agent-desktop`、`99-display-shell-picker`）须先轮询确认合成器已收到（如 `operator()`、`titled`），不可只读一次。
+- **单路输入、双路读序与 Firefox `MessagePort` 滞后**：一次交互只走一条输入通道（浏览器事件或 `box.display.input()`），混用须在中间等程序处理完的可见状态，不可靠固定延时。用户输入与外壳 `title`/`path` 经屏幕的 `MessagePort` 到合成器，而 `box.display.*` / agent 调用走内核 Worker 的 `postMessage`；Firefox 155 中端口消息常晚于紧随其后的内核往返（实测发消息后紧接第 1 次往返时 298–300/300 未到、第 2 次往返后仍 69–112/300 未到，Chromium 仅 0–1/300）。页面操作后立刻调 `box.display.*` 或 agent 工具（如 `98-agent-desktop`、`99-display-shell-picker`）须先轮询确认合成器已收到（如 `operator()`、`titled`），不可只读一次。反向同理：跨站 frame 模式下 `box.display.windows()` 直达内核 Worker，而屏幕文档收到 `ToPage layout` 更新 DOM 是异步的（Chromium 153 点击后 `MessagePort` 投递滞后 ~10–15 ms、晚于 CDP `Runtime.evaluate`），窗口打开或取消最小化后读取/点击外壳按钮（如 `99-display-pywebview`）须轮询等到 DOM 可见且尺寸非零，不可对 `display: none` 节点取 `getBoundingClientRect()` 误当 `(0, 0)` 点击。
 - **Firefox `Atomics.wait` 同步等待须循环判标志**（`55-node-workers`、`tests/integration/sqlite-cases.ts` 引用）：worker 在 `store(flag, 1)` 与 `notify` 之间被耽搁时，等待方看到标志已置位直接取走消息（`not-equal`，Firefox 约 1.5%、Node 0.05%–0.5%），下一次单次 `Atomics.wait` 会被上一轮迟到的 `notify` 提前唤醒而读到 `undefined`；同步等待必须循环到标志置位后再取。
 - **短命进程 Worker 的 CDP 调用**（`59-node-debugger`）：进程 Worker 在自动附着或 CDP 调用发出后、应答前退出时，协议会抛 `No session with given id`（`-32602`，在未 `await` 的回调里会变成未处理拒绝拖垮整片）或永不返回致步骤等满 300 s。写 CDP 步骤须忽略 `-32602`，并在收到 `Target.detachedFromTarget` 时主动拒绝该目标上所有挂起调用。
 - **合成输入法事件**：`99-display-ime`、`99-display-egui` 造组字时须把组字串拼在 textarea 原有内容之后（里面常驻 16 个垫底空格，见 [display.md](display.md)），整框改写等于发 16 次退格；删字序列用 CDP `imeEdit`（`keyCode` 229 + 编辑命令）。
@@ -158,7 +158,6 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
 ### 当前未解决的已知偶发与失败
 
 **Chromium**：
-- `99-display-pywebview` `cross-site frame mode`：等窗口关闭超时（Chromium 153 工作站高发；Chromium 159 可过）。
 - **浏览器进程异常退出**（`Target page, context or browser has been closed`，宿主 dmesg 为 `Chrome_IOThread trap int3`，`chrome-headless-shell` 偏移 `0x6c6bde1`，页面模式也会发生，勿与 `55-frame` 的 `Chrome_ChildIOT` 混淆）：在 `76-localdir`（`npm ci`、`localVolume`）与 `77-volumes` 多次出现，连带拖垮同片后续步骤，原因未明。
 - **`76-localdir` frame 模式 `BlobRegistry::Register` 杀 frame 进程**（已上 `src/shared/handoff.ts` 绕法）：因原发生率低（改前 1/49 与 0/35、改后 0/48 与 0/42）仅与绕法相符、未完全证伪；**若再出现按新问题查，不复跑**。
 - `99-display-browser`：`browser tabs in the title bar (frame)` 等键盘回地址栏超时；`browser app (frame)` 截图偶发 `EOPNOTSUPP: window 1 is the browser`（云端容器）；全屏截图偶发浏览器窗口仍是占位色（满载下页内代理 4 s 未回）；有头 `playwright-cli` 极偶发点击后仍读到 `Count: 0`。

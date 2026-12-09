@@ -188,6 +188,7 @@ function inspectDesktop() {
   const mid = (el) => {
     if (!el) return null;
     const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
     return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left, top: r.top, w: r.width, h: r.height };
   };
   return {
@@ -213,12 +214,14 @@ function inspectDesktop() {
     pickers: [...root.querySelectorAll('.fwin.pick')].map((p) => {
       const name = p.querySelector('.fp-foot input');
       const [accept, cancel] = p.querySelectorAll('.fp-buttons button');
+      const acceptBox = mid(accept);
+      const cancelBox = mid(cancel);
       return {
         window: Number(name?.id.slice('fp-name-'.length) || 0),
         name: name?.value ?? '',
         rows: [...p.querySelectorAll('.fv .icon')].map((b) => ({ name: b.querySelector('span')?.textContent ?? '', ...mid(b) })),
-        accept: accept ? { text: accept.textContent, disabled: accept.disabled, ...mid(accept) } : null,
-        cancel: cancel ? { text: cancel.textContent, ...mid(cancel) } : null,
+        accept: acceptBox ? { text: accept.textContent, disabled: accept.disabled, ...acceptBox } : null,
+        cancel: cancelBox ? { text: cancel.textContent, ...cancelBox } : null,
       };
     }),
     scripts: performance
@@ -400,9 +403,15 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       assert(win.pid > 0, `${label}: expected pid > 0, got ${win.pid}`);
       assert(win.title === 'Counter App', `${label}: expected title "Counter App", got ${win.title}`);
 
-      const openedUi = await screenOf().evaluate(inspectDesktop);
+      const openedUi = await waitUntil(
+        async () => {
+          const s = await screenOf().evaluate(inspectDesktop);
+          return s?.tasks.some((t) => t.text.includes('Counter App') && t.hasIcon) ? s : null;
+        },
+        `${label}: taskbar shows Counter App with icon`,
+        10000,
+      );
       assert(!openedUi.browserChrome, `${label}: app window must have no browser address bar or tabs`);
-      assert(openedUi.tasks.some((t) => t.text.includes('Counter App') && t.hasIcon), `${label}: taskbar shows Counter App with icon`);
 
       // Wait for window.pywebview to finish injecting inside the app iframe.
       const appFrame = await waitUntil(() => findAppFrame(p), `${label}: pywebview iframe`, 30000);
@@ -505,7 +514,13 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       assert((await countPyProcs()) === 1, `${label}: expected exactly 1 python backend process`);
       await p.evaluate((id) => window.box.display.update(id, { state: 'minimized' }), win.id);
       await waitUntil(
-        async () => (await p.evaluate(async (id) => (await window.box.display.windows()).find((x) => x.id === id)?.state, win.id)) === 'minimized',
+        async () => {
+          const state = await p.evaluate(async (id) => (await window.box.display.windows()).find((x) => x.id === id)?.state, win.id);
+          if (state !== 'minimized') return false;
+          const s = await screenOf().evaluate(inspectDesktop);
+          const f = s?.frames.find((x) => x.window === win.id);
+          return !f?.rect;
+        },
         `${label}: minimized`,
         10000,
       );
@@ -522,8 +537,17 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       assert((await countPyProcs()) === 1, `${label}: re-clicking desktop icon must not spawn a second backend process`);
 
       // 7. Close window via title-bar X button -> window disappears and Python backend stops cleanly.
-      const frameUi = (await screenOf().evaluate(inspectDesktop)).frames.find((f) => f.window === win.id);
-      assert(frameUi?.close, `${label}: window close button`);
+      // Wait for the screen document to apply the un-minimized layout (in cross-site frame mode,
+      // ToPage layout arrives asynchronously after box.display.windows() already reports normal).
+      const frameUi = await waitUntil(
+        async () => {
+          const s = await screenOf().evaluate(inspectDesktop);
+          const f = s?.frames.find((x) => x.window === win.id);
+          return f?.close ? f : null;
+        },
+        `${label}: window close button`,
+        10000,
+      );
       await clickAt(p, useFrame, frameUi.close);
       await waitUntil(
         async () => !(await p.evaluate(async (id) => (await window.box.display.windows()).some((x) => x.id === id), win.id)),
@@ -588,7 +612,13 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           // Minimize & re-click icon -> raises existing window without spawning second httpd.
           await p.evaluate((id) => window.box.display.update(id, { state: 'minimized' }), win.id);
           await waitUntil(
-            async () => (await p.evaluate(async (id) => (await window.box.display.windows()).find((x) => x.id === id)?.state, win.id)) === 'minimized',
+            async () => {
+              const state = await p.evaluate(async (id) => (await window.box.display.windows()).find((x) => x.id === id)?.state, win.id);
+              if (state !== 'minimized') return false;
+              const s = await screenOf().evaluate(inspectDesktop);
+              const f = s?.frames.find((x) => x.window === win.id);
+              return !f?.rect;
+            },
             'static-note minimized',
           );
           const countBefore = await countHttpd();
@@ -604,7 +634,14 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           assert((await countHttpd()) === countBefore, 're-clicking Static Note must not spawn duplicate backend');
 
           // Close window -> h5box-webapp stops httpd process group and exits.
-          const frameUi = (await screenOf().evaluate(inspectDesktop)).frames.find((f) => f.window === win.id);
+          const frameUi = await waitUntil(
+            async () => {
+              const s = await screenOf().evaluate(inspectDesktop);
+              const f = s?.frames.find((x) => x.window === win.id);
+              return f?.close ? f : null;
+            },
+            'static-note close button',
+          );
           await clickAt(p, false, frameUi.close);
           await waitUntil(
             async () => !(await p.evaluate(async (id) => (await window.box.display.windows()).some((x) => x.id === id), win.id)),
