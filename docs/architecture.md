@@ -56,15 +56,19 @@
 
 - **自带 C 程序编译器版本**：入库的 `userland/bin` 与 `tests/programs/bin` 由 **clang 20（20.1.2）** 编译（clang 18/19 字节不同），提交新产物前保持同版本。
 - **排查卡住**：`boot({ trace: true })` 打每次系统调用；`box.processes()` 的 `threads` 标出通道状态（`idle` 跑用户代码、`request` 内核未接手、`response` 线程未取走）以分清哪侧卡住。
-- **产物与体积上限**：默认 minify 且 source map 不内嵌源码（`sourcesContent: false`），可读构建加 `--no-minify`；`pack-dist.test.ts` 卡住发布包上限 **2.5 MiB**（12-05 约 2.1 MB）。
+- **产物与体积上限**：默认 minify 且 source map 不内嵌源码（`sourcesContent: false`），可读构建加 `--no-minify`。体积红线分为两层（由 `tests/unit/dist-budget.test.ts`、`tests/integration/pack-dist.test.ts` 与既有单包单测硬卡）：
+  - **首屏常驻预算**（独立 `zlib.gzipSync(-9)`）：无头核心 T0（`h5box.js` + `kernel.worker.js` + `process.worker.js`）**≤ 300 KiB**（单文件 `kernel.worker.js` **≤ 210 KiB**），完整桌面首屏（T0 + `display.js` + `screen.js` + `display.worker.js` + `shell.js` + `desktop.js`）**≤ 400 KiB**；保留单包护栏 `display.js ≤ 47,600 B`（`session-bus.test.ts`）、`desktop.js ≤ 28,450 B`（`shell-files.test.ts`），并以 `esbuild` `metafile` 守卫 T0 不混入按需/第三方重依赖；
+  - **发布包总预算**：移出 `.map` 后的纯运行时主包 `h5box-dist-<版本>.tar.gz` **≤ 2.0 MiB**（预警线 `1.85 MiB`，触线时拆分实验性附件包，不上调总包上限），伴生调试包 `h5box-dist-<版本>-maps.tar.gz` **≤ 2.0 MiB**。
 - **对照与夹具**：与 Linux 对齐的测试先用 `tests/programs/native/` 在真 Linux 上核对；第三方 npm 夹具不入库，经 `node tools/nodejs/fetch-fixtures.mjs` 按 `npm ci --cpu=wasm32 --os=linux` 装进 `node_modules/.cache/h5box-fixtures/`，缺夹具的测试自动跳过。
 
 ### 构建与发布件
 
 - **部署约定**：`npm run build` 写出 `dist/`（入口清单见 `scripts/build.mjs`，部署与缓存建议见 [embedding.md](embedding.md)），整目录放同一路径下，Worker、SW 与按需包均相对 `h5box.js` 寻址（`frame.html` 与 `frame.js` 即 frame 专用源所需的全部）。
-- **发布件**（`npm run pack:dist`，`scripts/pack-dist.mjs`）：清 `dist/` 重建，打成 `release/h5box-dist-<版本>.tar.gz` 与 `SHA256SUMS`，附 `LICENSE`、`NOTICE`、`LICENSES/`、`THIRD-PARTY-LICENSES.txt`、`MANIFEST.json`（工作区有未提交改动时 commit 带 `-dirty`）。
-- **许可门禁**（`scripts/licenses.mjs`）：从 `.map` 的 `sources` 加 `CARRIED`（just-bash 内带的 `re2js`、`ieee754`）反查所有打包进来的 npm 包，任何包缺少许可文件或未在 `NOTICE` 提及即报错中止。
-- **可复现性**：条目排序、属主 0:0、时间取 `$SOURCE_DATE_EPOCH`（或提交时间）、gzip 头零时间且 OS 固定为 Unix；同提交同锁文件同 zlib 版本逐字节一致，跨 Node 版本 zlib 压缩率可能改变 `.tar.gz` 哈希，但包内每个文件 sha256 不变。验证：`sha256sum -c --ignore-missing SHA256SUMS`。
+- **发布件**（`npm run pack:dist`，`scripts/pack-dist.mjs`）：清 `dist/` 重建，分流输出两个同顶层目录（`h5box-dist-<版本>/`）的可复现归档与各自校验文件：
+  - 主运行时包 `release/h5box-dist-<版本>.tar.gz` 与 `SHA256SUMS`：含全部运行时资产（**不含 `.map`**，`.js` 保留末尾 `//# sourceMappingURL` 注释）、`LICENSE`、`NOTICE`、`LICENSES/`、`THIRD-PARTY-LICENSES.txt`、`MANIFEST.json`（工作区有未提交改动时 commit 带 `-dirty`）；
+  - 伴生调试包 `release/h5box-dist-<版本>-maps.tar.gz` 与 `SHA256SUMS.maps`：仅含全部 `dist/*.map` 与 `MANIFEST.maps.json`；线上需要 DevTools 还原行列号时直接叠解到主包同一目录即可自动映射且不覆盖 `MANIFEST.json`。
+- **许可门禁**（`scripts/licenses.mjs`）：拆包前照常从 `dist/*.map` 的 `sources` 加 `CARRIED`（just-bash 内带的 `re2js`、`ieee754`）反查所有打包进来的 npm 包，任何包缺少许可文件或未在 `NOTICE` 提及即报错中止。
+- **可复现性**：条目排序、属主 0:0、时间取 `$SOURCE_DATE_EPOCH`（或提交时间）、gzip 头零时间且 OS 固定为 Unix；同提交同锁文件同 zlib 版本逐字节一致，跨 Node 版本 zlib 压缩率可能改变 `.tar.gz` 哈希，但包内每个文件 sha256 不变。验证：仅下主包时 `tar -xzf h5box-dist-<版本>.tar.gz && sha256sum -c SHA256SUMS`（无需 `--ignore-missing`）；叠解伴生包后另运行 `sha256sum -c SHA256SUMS.maps`。
 
 ## 参考与说明
 

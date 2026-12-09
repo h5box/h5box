@@ -62,8 +62,9 @@
 - **只做小而准的修**：一个根因一处改动，不动结构，不加模块、依赖、对外的接口与选项。要新的子系统、改接口、跨几层才修得了的，
   写进报告（现象、根因、要改哪里、估计多大），不做；拿不准算不算大改的，也不做、写进报告。可以改 `src/` 下 TypeScript 一侧
   （内核、运行时、`src/nodejs`、替身表；上面“不许做”里内核那条对兼容道不适用），`tools/release/`、`.github/` 照旧不改。
-- **体积**：每个修复的提交，报告里记 `npm run build && node scripts/pack-dist.mjs` 打印的字节数改前、改后（12-05 起 map 不内嵌源码，
-  包约 2.1 MB，`pack-dist.test.ts` 的上限 2.5 MiB；分支开得早的，跟上 main 之后再量）；同样的效果挑短的写法，不为省字节改写无关的代码。
+- **体积**：每个修复的提交，报告里记 `npm run build && node scripts/pack-dist.mjs` 打印的字节数改前、改后（v0.11 起 `.js.map` 拆入伴生包 `h5box-dist-<v>-maps.tar.gz`，
+  主运行时包 `h5box-dist-<v>.tar.gz` 上限 **2.0 MiB**、伴生包 **2.0 MiB**，首屏常驻预算 T0 **≤ 300 KiB**（`kernel.worker.js ≤ 210 KiB`）、完整桌面首屏 **≤ 400 KiB**，
+  另保留 `display.js`/`desktop.js` 单包护栏，见 `tests/unit/dist-budget.test.ts` 与 `tests/integration/pack-dist.test.ts`）；同样的效果挑短的写法，不为省字节改写无关的代码。
 - **性能**：热路径（读写、`poll`、futex、管道、套接字、进程起停，流、crypto、zlib 的绑定）不许变慢。动到它们的，在机器空闲时
   （`with-lock.mjs --list` 是空的）改前、改后两棵树轮流各跑 5 次盒里同一条命令，报告里记中位数；慢了的不交。超时的、比原生慢 5 倍以上的
   单列一类，量出倍数；找得到热点又能小改的就做，否则写进报告。超时与计时类的失败，机器空闲时单跑复核再归类。

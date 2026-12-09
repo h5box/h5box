@@ -55,7 +55,7 @@
 ### 体积快照（`gzip -9`，12-04 测得，核心包见 [status.md](status.md)“性能与下载体积”）
 
 - 按需脚本（不用时 0 B）：`browser.host.js` 17,616 B（raw 53,437 B，抽离 `portal/tab.ts`、`portal/const.ts` 避免重复打入 `portal/client.ts`）；`portal.agent.js` 11,624 B（raw 33,385 B）；`desktop.browser.js` 4,097 B（标签页进标题栏后，此前 3,662 B）；`webwin.js` 4,220 B（raw 9,929 B）；`display.png.js` 1,274 B（raw 2,429 B，由 `display.js` 拆出）；`userland/bin/toolbox.wasm` 105,413 B raw / 34,674 B gz（`sha256: 54f111ee…c783409`）。
-- 当前单测/集成体积守卫上限：`display.js <= 47,600 B`（`tests/unit/session-bus.test.ts`）、`desktop.js <= 28,450 B`（`tests/unit/shell-files.test.ts`）、发布包 `h5box-dist-*.tar.gz < 2.5 MiB`（`tests/integration/pack-dist.test.ts`，源码映射已不内嵌源码）。
+- 当前单测/集成体积守卫上限：首屏常驻预算无头核心 T0 `<= 300 KiB`（`kernel.worker.js <= 210 KiB`）、完整桌面首屏 `<= 400 KiB`（`tests/unit/dist-budget.test.ts` 与 `tests/integration/pack-dist.test.ts`），单包护栏 `display.js <= 47,600 B`（`tests/unit/session-bus.test.ts`）、`desktop.js <= 28,450 B`（`tests/unit/shell-files.test.ts`），移出 `.map` 后的发布主包 `h5box-dist-*.tar.gz <= 2.0 MiB` 与伴生调试包 `h5box-dist-*-maps.tar.gz <= 2.0 MiB`（`tests/integration/pack-dist.test.ts`）。
 
 ### 页面死循环与同源渲染进程回收（完整 Chromium 159，`probe-loop.mjs` / `probe-tabs.mjs`）
 
