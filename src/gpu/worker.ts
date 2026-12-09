@@ -11,6 +11,7 @@ import { stats } from './gles.ts';
 import { GPU_API_WEBGPU, type FromGpu, type GpuStart, type ToGpu } from './protocol.ts';
 import { isRingError, RingError, RingReader } from './ring.ts';
 import { CANVAS_WAIT_MS, GpuSession, WasmMemory, type Ring } from './session.ts';
+import type { VulkanSession } from './vulkan.ts';
 import type { WebGpuSession } from './webgpu.ts';
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -71,7 +72,7 @@ function loop(ring: Ring): void {
     counts.bytes += (ring.reader.read - read) >>> 0;
     if (!served) {
       // Only canvas waits (EGL or WebGPU surface present) have a CANVAS_WAIT_MS fallback timeout;
-      // async pipeline waits wake directly via WebGpuHost.resume() when compilation settles.
+      // async WebGPU pipeline waits and async Vulkan commands wake directly via resume().
       if (ring.waiting && (ring.waiting.kind === 'egl' || ring.waiting.wait.kind === 'surface')) {
         setTimeout(resume, CANVAS_WAIT_MS + 10);
       }
@@ -156,6 +157,32 @@ function webgpu(): WebGpuSession {
   );
 }
 
+/** The session's Vulkan-on-WebGPU backend (gpu.vulkan.js + gpu.naga.wasm), loaded on first Vulkan command. */
+function vulkan(): VulkanSession {
+  try {
+    importScripts(new URL('gpu.vulkan.js', scriptUrl).href);
+  } catch (err) {
+    throw new RingError(`Vulkan's part of the GPU worker (gpu.vulkan.js) could not be loaded: ${err}`);
+  }
+  const { VulkanSession: Session } = (self as unknown as { h5boxVulkan: typeof import('./vulkan.ts') }).h5boxVulkan;
+  return new Session(
+    {
+      gpu: gpu(),
+      loadNaga: async () => {
+        const res = await fetch(new URL('gpu.naga.wasm', scriptUrl).href);
+        if (!res.ok) throw new Error(`gpu.naga.wasm HTTP ${res.status}`);
+        return res.arrayBuffer();
+      },
+      resume: (base) => {
+        const ring = session?.rings.get(base);
+        if (ring && !ring.reader.lost) soon(() => loop(ring));
+      },
+      log: (message) => console.warn(`[h5box gpu] ${message}`),
+    },
+    memory!,
+  );
+}
+
 function start(wasm: WebAssembly.Memory, native: boolean, api: number): void {
   if (!(wasm?.buffer instanceof SharedArrayBuffer)) return finish({ type: 'unsupported', reason: 'the process memory is not shared' });
   // What the process connected for, checked (a process that later uses the other API has it unchecked).
@@ -185,6 +212,7 @@ function start(wasm: WebAssembly.Memory, native: boolean, api: number): void {
       log: (message) => console.warn(`[h5box gpu] ${message}`),
       now: () => performance.now(),
       webgpu,
+      vulkan,
     },
     memory,
   );

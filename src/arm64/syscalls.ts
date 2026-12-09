@@ -224,7 +224,10 @@ const SIZED: Record<string, [number, number][]> = {
   sched_setaffinity: [[2, 1]], sched_getaffinity: [[2, 1]], epoll_pwait: [[1, 2]], epoll_pwait2: [[1, 2]],
 };
 
-/** The terminal and socket requests of ioctl that take an address, besides those whose number says so (_IOC_DIR). */
+/** /dev/gpu command-ring registration ioctl whose argument is a guest ring base address (src/gpu/protocol.ts). */
+const GPU_IOC_RING = 0x4802;
+
+/** The terminal, socket and device requests of ioctl that take an address, besides those whose number says so (_IOC_DIR). */
 const IOCTL_POINTERS = new Set([
   A.TCGETS, A.TCSETS, A.TCSETSW, A.TCSETSF, A.TIOCGPGRP, A.TIOCSPGRP, A.TIOCOUTQ, A.TIOCGWINSZ, A.TIOCSWINSZ, A.FIONREAD,
   A.FIONBIO, A.TIOCGSID, A.TIOCMGET, A.TIOCMBIS, A.TIOCMBIC, A.TIOCMSET, A.TIOCGSERIAL, A.TIOCSSERIAL, A.TIOCGRS485,

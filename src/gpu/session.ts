@@ -10,6 +10,8 @@
 import { CONTEXT_ALPHA, CONTEXT_ANTIALIAS, CONTEXT_DEPTH, CONTEXT_PRESERVE, CONTEXT_STENCIL, COMMANDS, DATA_POINTER, OPS, SURFACE_PBUFFER, SURFACE_WINDOW } from './commands.ts';
 import { GlesContext, isGl, type FrontBuffer, type ProcessMemory } from './gles.ts';
 import { isRingError, RingError, type Command, type RingReader } from './ring.ts';
+import type { VulkanSession } from './vulkan.ts';
+import { isVulkan } from './vulkan-ops.ts';
 import type { WebGpuSession, WebGpuWait } from './webgpu.ts';
 import { isWebGpu, SURFACE_KEY } from './webgpu-ops.ts';
 
@@ -52,6 +54,8 @@ export interface SessionHost {
   now(): number;
   /** The session's WebGPU, made (and its script loaded) the first time; RingError if it cannot be (none: no WebGPU). */
   webgpu?(): WebGpuSession;
+  /** The session's Vulkan-on-WebGPU backend, made (and gpu.vulkan.js loaded) on first Vulkan command. */
+  vulkan?(): VulkanSession;
 }
 
 interface Context {
@@ -101,6 +105,7 @@ export interface Ring {
   draw: Surface | null;
   waiting: RingWait | null;
   webgpu: boolean;
+  vulkan: boolean;
 }
 
 export class GpuSession {
@@ -117,6 +122,8 @@ export class GpuSession {
   yields = 0;
   /** webgpu.h's, once a command of it came. */
   private wgpu: WebGpuSession | null = null;
+  /** Vulkan-on-WebGPU's, once a Vulkan command came. */
+  private vk: VulkanSession | null = null;
 
   constructor(host: SessionHost, mem: ProcessMemory) {
     this.host = host;
@@ -126,17 +133,18 @@ export class GpuSession {
   /** A thread's ring, to be read; null if the ring there is read already (a ring where a closed one was is another). */
   addRing(reader: RingReader): Ring | null {
     if (this.rings.has(reader.base)) return null;
-    const ring: Ring = { reader, context: null, draw: null, waiting: null, webgpu: false };
+    const ring: Ring = { reader, context: null, draw: null, waiting: null, webgpu: false, vulkan: false };
     this.rings.set(reader.base, ring);
     return ring;
   }
 
-  /** Carries out what ring `ring` has, up to a frame swapped, `deadline`, or a command that waits (a window's canvas): false then. */
+  /** Carries out what ring `ring` has, up to a frame swapped, `deadline`, or a command that waits (a window's canvas or async Vulkan): false then. */
   serve(ring: Ring, deadline = Infinity): boolean {
     const r = ring.reader;
     try {
       for (;;) {
         if (r.lost) return true;
+        if (ring.vulkan && this.vk?.isPending(r.base)) return false;
         // Most commands are GL's, for the current context: it carries them out up to the next of the worker's own.
         const gles = ring.context?.gles;
         const c = gles ? gles.serve(r, this.mem, deadline) : r.next();
@@ -146,7 +154,13 @@ export class GpuSession {
         }
         if (this.mustWait(ring, c)) return false;
         r.advance(c);
-        const presented = this.run(ring, c);
+        let presented = false;
+        if (isVulkan(c.op)) {
+          ring.vulkan = true;
+          if (this.vulkan().run(r, c)) return false;
+        } else {
+          presented = this.run(ring, c);
+        }
         // A frame swapped: the browser shows it once the worker's task ends, so the next one waits for another.
         if (!this.rings.has(r.base) || c.op === OPS.h5Swap || presented || r.lost) return true;
         if (deadline !== Infinity && this.host.now() >= deadline) {
@@ -168,6 +182,7 @@ export class GpuSession {
     if (ring.context?.ring === ring) ring.context.ring = null;
     ring.reader.lose();
     if (ring.webgpu) this.wgpu?.lose();
+    if (ring.vulkan) this.vk?.dropRing(ring.reader.base);
     this.host.ringError(ring.reader.base, why);
   }
 
@@ -182,6 +197,13 @@ export class GpuSession {
       w.canvas(key, canvas);
     }
     return w;
+  }
+
+  /** Vulkan-on-WebGPU's part of the session, loaded on demand on first Vulkan command. */
+  private vulkan(): VulkanSession {
+    if (this.vk) return this.vk;
+    if (!this.host.vulkan) throw new RingError('a Vulkan command where the worker has no Vulkan');
+    return (this.vk = this.host.vulkan());
   }
 
   /** The display says which canvas window `id` has (null: none, there is no page). */
@@ -246,6 +268,7 @@ export class GpuSession {
   /** Lets go of everything: contexts lost, rings no more read. */
   close(): void {
     this.wgpu?.close();
+    this.vk?.close();
     for (const c of this.contexts.values()) c.gles?.destroy();
     for (const s of this.surfaces.values()) {
       s.front = null;

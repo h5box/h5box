@@ -1,0 +1,1693 @@
+// GPU worker side of h5box's Vulkan-on-WebGPU backend (dist/gpu.vulkan.js, docs/tasks/arm64-vulkan-protocol.md).
+// Loaded on demand by src/gpu/worker.ts the first time a process sends a Vulkan ring command (op in 0x2000..0x20ff).
+// Translates SPIR-V -> WGSL via dist/gpu.naga.wasm (loaded lazily on handshake) and executes on WebGPU GPUDevice.
+//
+// Security invariant: nothing read from the guest command ring or guest linear memory is trusted. Framing errors throw
+// RingError (which drops only that ring); OOB pointers, invalid handles, malformed SPIR-V, or unsupported capabilities
+// return explicit VkResult errors without crashing the worker or affecting other rings/processes.
+
+import type { ProcessMemory } from './gles.ts';
+import { RingError, type Command, type RingReader } from './ring.ts';
+import {
+  VK_ADAPTER_INFO_BYTES,
+  VK_CMD,
+  VK_FEAT,
+  VK_GUEST_MIN_ADDR,
+  VK_OP,
+  VK_RESULT,
+  VK_TRANSFER_CHUNK_BYTES,
+  VULKAN_PROTO_VERSION,
+} from './vulkan-ops.ts';
+
+/** What VulkanSession needs of its GPU worker host (or a unit-test harness). */
+export interface VulkanHost {
+  /** Browser navigator.gpu (undefined when WebGPU is unavailable). */
+  gpu: GPU | undefined;
+  /** Loads gpu.naga.wasm bytes on demand. */
+  loadNaga(): Promise<ArrayBuffer>;
+  /** Schedules ring `base` to resume draining after an async Vulkan command completes. */
+  resume(ringBase: number): void;
+  log(message: string): void;
+  /** Minimum valid guest pointer address (default VK_GUEST_MIN_ADDR = 0x10000). */
+  minAddr?: number;
+}
+
+/** WebGPU numeric usage / map constants (safe in Node unit tests where browser globals do not exist). */
+const BUFFER_MAP_READ = 0x0001;
+const BUFFER_COPY_SRC = 0x0004;
+const BUFFER_COPY_DST = 0x0008;
+const BUFFER_UNIFORM = 0x0040;
+const BUFFER_STORAGE = 0x0080;
+const BUFFER_INDIRECT = 0x0100;
+const MAP_READ = 0x0001;
+const SHADER_STAGE_COMPUTE = 0x0004;
+
+const PC_SLOT_STRIDE = 256;
+
+const td = new TextDecoder();
+const te = new TextEncoder();
+
+interface NagaExports {
+  memory: WebAssembly.Memory;
+  naga_alloc(size: number): number;
+  naga_free(ptr: number, size: number): void;
+  naga_out_ptr(): number;
+  naga_out_len(): number;
+  naga_meta_ptr(): number;
+  naga_meta_len(): number;
+  spv_validate(spvPtr: number, spvLen: number, flags: number): number;
+  spv_to_wgsl(
+    spvPtr: number,
+    spvLen: number,
+    entryPtr: number,
+    entryLen: number,
+    specPtr: number,
+    specLen: number,
+    flags: number,
+    pcGroup: number,
+    maxWgX: number,
+    maxWgInv: number,
+    maxBindGroups: number,
+  ): number;
+}
+
+export interface ShaderBindingMeta {
+  group: number;
+  binding: number;
+  kind: 'storage' | 'read-only-storage' | 'uniform';
+}
+
+export interface ShaderMeta {
+  wg: [number, number, number];
+  virtWg: [number, number, number];
+  pcGroup: number | null;
+  pcSize: number;
+  usesSubgroups: boolean;
+  usesF16: boolean;
+  bindings: ShaderBindingMeta[];
+}
+
+/** Wrapper around instantiated gpu.naga.wasm. */
+export class NagaTranslator {
+  private readonly ex: NagaExports;
+
+  private constructor(ex: NagaExports) {
+    this.ex = ex;
+  }
+
+  static async create(wasmBytes: ArrayBuffer | Uint8Array): Promise<NagaTranslator> {
+    const src = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
+    const { instance } = await WebAssembly.instantiate(src as BufferSource, {});
+    return new NagaTranslator(instance.exports as unknown as NagaExports);
+  }
+
+  private mem(): Uint8Array {
+    return new Uint8Array(this.ex.memory.buffer);
+  }
+
+  private readOut(): string {
+    const ptr = this.ex.naga_out_ptr() >>> 0;
+    const len = this.ex.naga_out_len() >>> 0;
+    return len ? td.decode(this.mem().subarray(ptr, ptr + len)) : '';
+  }
+
+  private readMeta(): string {
+    const ptr = this.ex.naga_meta_ptr() >>> 0;
+    const len = this.ex.naga_meta_len() >>> 0;
+    return len ? td.decode(this.mem().subarray(ptr, ptr + len)) : '';
+  }
+
+  validate(spv: Uint8Array, flags: number): { ok: true } | { ok: false; error: string } {
+    const spvPtr = this.ex.naga_alloc(spv.length) >>> 0;
+    if (!spvPtr && spv.length > 0) return { ok: false, error: 'naga_alloc failed' };
+    try {
+      this.mem().set(spv, spvPtr);
+      const rc = this.ex.spv_validate(spvPtr, spv.length, flags >>> 0);
+      if (rc !== 0) return { ok: false, error: this.readOut() || `spv_validate failed (${rc})` };
+      return { ok: true };
+    } finally {
+      this.ex.naga_free(spvPtr, spv.length);
+    }
+  }
+
+  toWgsl(
+    spv: Uint8Array,
+    entry: string,
+    spec: Uint8Array,
+    flags: number,
+    pcGroup: number,
+    maxWgX: number,
+    maxWgInv: number,
+    maxBindGroups: number,
+  ): { ok: true; wgsl: string; meta: ShaderMeta } | { ok: false; error: string } {
+    const entryBytes = te.encode(entry);
+    const spvPtr = this.ex.naga_alloc(spv.length) >>> 0;
+    const entryPtr = this.ex.naga_alloc(entryBytes.length) >>> 0;
+    const specPtr = spec.length > 0 ? (this.ex.naga_alloc(spec.length) >>> 0) : 0;
+    try {
+      if (spv.length > 0) this.mem().set(spv, spvPtr);
+      if (entryBytes.length > 0) this.mem().set(entryBytes, entryPtr);
+      if (spec.length > 0) this.mem().set(spec, specPtr);
+      const rc = this.ex.spv_to_wgsl(
+        spvPtr,
+        spv.length,
+        entryPtr,
+        entryBytes.length,
+        specPtr,
+        spec.length,
+        flags >>> 0,
+        pcGroup >>> 0,
+        maxWgX >>> 0,
+        maxWgInv >>> 0,
+        maxBindGroups >>> 0,
+      );
+      if (rc !== 0) return { ok: false, error: this.readOut() || `spv_to_wgsl failed (${rc})` };
+      const wgsl = this.readOut();
+      const meta = JSON.parse(this.readMeta()) as ShaderMeta;
+      return { ok: true, wgsl, meta };
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    } finally {
+      this.ex.naga_free(spvPtr, spv.length);
+      this.ex.naga_free(entryPtr, entryBytes.length);
+      if (spec.length > 0) this.ex.naga_free(specPtr, spec.length);
+    }
+  }
+}
+
+interface VkMemoryState {
+  buf: GPUBuffer;
+  size: number;
+  alignedSize: number;
+  memType: number;
+}
+
+interface VkPipelineState {
+  pipeline: GPUComputePipeline;
+  meta: ShaderMeta;
+  groupLayouts: Map<number, GPUBindGroupLayout>;
+  bindingsByGroup: Map<number, ShaderBindingMeta[]>;
+  pcLayout: GPUBindGroupLayout | null;
+}
+
+interface VkFenceState {
+  signaled: boolean;
+  promise: Promise<void> | null;
+}
+
+interface BoundDescriptorEntry {
+  binding: number;
+  memId: number;
+  offset: number;
+  size: number;
+  isUniform: boolean;
+}
+
+interface VkDeviceState {
+  id: number;
+  device: GPUDevice;
+  lost: boolean;
+  featuresMask: number;
+  limits: GPUSupportedLimits;
+  memories: Map<number, VkMemoryState>;
+  shaders: Map<number, Uint8Array>;
+  pipelines: Map<number, VkPipelineState>;
+  fences: Map<number, VkFenceState>;
+  ephemeral: Set<GPUBuffer>;
+  lastWork: Promise<void>;
+  fillPipe: { pipeline: GPUComputePipeline; bgl: GPUBindGroupLayout } | null;
+  byteCopyPipe: { pipeline: GPUComputePipeline; bgl: GPUBindGroupLayout } | null;
+}
+
+const u64 = (lo: number, hi: number): number => (hi >>> 0) * 0x100000000 + (lo >>> 0);
+
+function writeU64(dv: DataView, off: number, val: number): void {
+  const safe = Math.max(0, Math.floor(val));
+  dv.setUint32(off, safe >>> 0, true);
+  dv.setUint32(off + 4, Math.floor(safe / 0x100000000) >>> 0, true);
+}
+
+function writeCString(dst: Uint8Array, off: number, cap: number, str: string): void {
+  dst.fill(0, off, off + cap);
+  if (cap <= 1) return;
+  const enc = te.encode(str);
+  const n = Math.min(enc.length, cap - 1);
+  dst.set(enc.subarray(0, n), off);
+}
+
+const FILL_WGSL = `
+struct FillParams { wordOff: u32, wordCount: u32, val: u32, stride: u32 }
+@group(0) @binding(0) var<uniform> p: FillParams;
+@group(0) @binding(1) var<storage, read_write> dst: array<u32>;
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  var i = gid.x;
+  while (i < p.wordCount) {
+    dst[p.wordOff + i] = p.val;
+    i = i + p.stride;
+  }
+}
+`;
+
+const BYTE_COPY_WGSL = `
+struct CopyParams { srcOff: u32, dstOff: u32, byteCount: u32, stride: u32 }
+@group(0) @binding(0) var<uniform> p: CopyParams;
+@group(0) @binding(1) var<storage, read_write> src: array<u32>;
+@group(0) @binding(2) var<storage, read_write> dst: array<atomic<u32>>;
+fn writeByte(off: u32, b: u32) {
+  let w = off >> 2u;
+  let sh = (off & 3u) * 8u;
+  let clr = ~(0xffu << sh);
+  let ins = (b & 0xffu) << sh;
+  loop {
+    let old = atomicLoad(&dst[w]);
+    let res = atomicCompareExchangeWeak(&dst[w], old, (old & clr) | ins);
+    if (res.exchanged) { break; }
+  }
+}
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  var i = gid.x;
+  while (i < p.byteCount) {
+    let so = p.srcOff + i;
+    let b = (src[so >> 2u] >> ((so & 3u) * 8u)) & 0xffu;
+    writeByte(p.dstOff + i, b);
+    i = i + p.stride;
+  }
+}
+`;
+
+/** One process's Vulkan-on-WebGPU session inside the GPU worker. */
+export class VulkanSession {
+  private readonly host: VulkanHost;
+  private readonly mem: ProcessMemory;
+  private readonly minAddr: number;
+  private naga: NagaTranslator | null = null;
+  private nagaLoading: Promise<NagaTranslator> | null = null;
+  private adapter: GPUAdapter | null = null;
+  private readonly devices = new Map<number, VkDeviceState>();
+  /** Rings currently awaiting an async Vulkan completion (prevents overlapping reads on the same ring). */
+  private readonly pendingRings = new Set<number>();
+  /** Rings dropped by dropRing() so settled promises never answer a lost ring. */
+  private readonly droppedRings = new Set<number>();
+  private closed = false;
+
+  constructor(host: VulkanHost, mem: ProcessMemory) {
+    this.host = host;
+    this.mem = mem;
+    this.minAddr = host.minAddr ?? VK_GUEST_MIN_ADDR;
+  }
+
+  /** Whether ring `base` has an async Vulkan operation in flight. */
+  isPending(ringBase: number): boolean {
+    return this.pendingRings.has(ringBase);
+  }
+
+  /** Marks ring `base` dropped so any in-flight async reply on it is discarded. */
+  dropRing(ringBase: number): void {
+    this.pendingRings.delete(ringBase);
+    this.droppedRings.add(ringBase);
+  }
+
+  /** Releases every WebGPU device, buffer, and staging resource immediately (e.g. on process exit / SIGKILL). */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.pendingRings.clear();
+    for (const id of [...this.devices.keys()]) this.destroyDevice(id);
+    this.adapter = null;
+  }
+
+  /** Diagnostic counts for unit/integration/E2E leak verification. */
+  stats(): { devices: number; buffers: number; ephemeral: number; pendingRings: number } {
+    let buffers = 0;
+    let ephemeral = 0;
+    for (const d of this.devices.values()) {
+      buffers += d.memories.size;
+      ephemeral += d.ephemeral.size;
+    }
+    return { devices: this.devices.size, buffers, ephemeral, pendingRings: this.pendingRings.size };
+  }
+
+  private guestBytes(ptr: number, len: number): Uint8Array | null {
+    const p = ptr >>> 0;
+    const n = len >>> 0;
+    if (n === 0) return new Uint8Array(0);
+    if (p < this.minAddr) return null;
+    return this.mem.bytes(p, n);
+  }
+
+  private ensureNaga(): Promise<NagaTranslator> {
+    if (this.naga) return Promise.resolve(this.naga);
+    if (!this.nagaLoading) {
+      this.nagaLoading = this.host.loadNaga().then(async (buf) => {
+        const tr = await NagaTranslator.create(buf);
+        this.naga = tr;
+        return tr;
+      });
+      this.nagaLoading.catch(() => {
+        this.nagaLoading = null;
+      });
+    }
+    return this.nagaLoading;
+  }
+
+  private detectWgslFeatures(): number {
+    let mask = 0;
+    const wgslFeats = (this.host.gpu as (GPU & { wgslLanguageFeatures?: ReadonlySet<string> }) | undefined)?.wgslLanguageFeatures;
+    if (wgslFeats?.has('uniform_buffer_standard_layout')) mask |= VK_FEAT.UNIFORM_STD_LAYOUT;
+    return mask;
+  }
+
+  private writeAdapterInfo(
+    out: Uint8Array,
+    adapter: GPUAdapter,
+    limits: GPUSupportedLimits,
+    featuresMask: number,
+  ): void {
+    const dv = new DataView(out.buffer, out.byteOffset, out.byteLength);
+    out.fill(0, 0, VK_ADAPTER_INFO_BYTES);
+    const info = (adapter as GPUAdapter & {
+      info?: {
+        vendor?: string;
+        architecture?: string;
+        device?: string;
+        description?: string;
+        subgroupMinSize?: number;
+        subgroupMaxSize?: number;
+        isFallbackAdapter?: boolean;
+      };
+    }).info;
+    const isFallback = !!(info?.isFallbackAdapter || (adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter);
+    const mask = featuresMask | (isFallback ? VK_FEAT.FALLBACK_ADAPTER : 0);
+    const sgMin = info?.subgroupMinSize && info.subgroupMinSize > 0 ? info.subgroupMinSize : 4;
+    const sgMax = info?.subgroupMaxSize && info.subgroupMaxSize >= sgMin ? info.subgroupMaxSize : sgMin;
+
+    dv.setUint32(0, VK_ADAPTER_INFO_BYTES, true);
+    dv.setUint32(4, mask >>> 0, true);
+    dv.setUint32(8, sgMin >>> 0, true);
+    dv.setUint32(12, sgMax >>> 0, true);
+    writeU64(dv, 16, limits.maxBufferSize);
+    writeU64(dv, 24, limits.maxStorageBufferBindingSize);
+    writeU64(dv, 32, limits.maxUniformBufferBindingSize);
+    dv.setUint32(40, limits.maxBindGroups >>> 0, true);
+    dv.setUint32(44, limits.maxStorageBuffersPerShaderStage >>> 0, true);
+    dv.setUint32(48, limits.maxUniformBuffersPerShaderStage >>> 0, true);
+    dv.setUint32(52, limits.maxDynamicStorageBuffersPerPipelineLayout >>> 0, true);
+    dv.setUint32(56, limits.maxDynamicUniformBuffersPerPipelineLayout >>> 0, true);
+    dv.setUint32(60, limits.minStorageBufferOffsetAlignment >>> 0, true);
+    dv.setUint32(64, limits.minUniformBufferOffsetAlignment >>> 0, true);
+    dv.setUint32(68, limits.maxComputeWorkgroupStorageSize >>> 0, true);
+    dv.setUint32(72, limits.maxComputeInvocationsPerWorkgroup >>> 0, true);
+    dv.setUint32(76, limits.maxComputeWorkgroupSizeX >>> 0, true);
+    dv.setUint32(80, limits.maxComputeWorkgroupSizeY >>> 0, true);
+    dv.setUint32(84, limits.maxComputeWorkgroupSizeZ >>> 0, true);
+    dv.setUint32(88, limits.maxComputeWorkgroupsPerDimension >>> 0, true);
+    dv.setUint32(92, 0, true);
+
+    const vendor = (info?.vendor || 'webgpu').trim();
+    const detail = (info?.description || info?.device || info?.architecture || '').trim();
+    const label = detail ? `h5box (WebGPU: ${vendor} ${detail})` : `h5box (WebGPU: ${vendor})`;
+    writeCString(out, 96, 64, label);
+    writeCString(out, 160, 32, vendor);
+  }
+
+  /** Launches an async operation on ring `r`, pausing only that ring until it answers. */
+  private runAsync(r: RingReader, fn: () => Promise<number[]>): boolean {
+    const base = r.base;
+    this.droppedRings.delete(base);
+    this.pendingRings.add(base);
+    void fn()
+      .catch((err) => {
+        this.host.log(`vulkan async error: ${err instanceof Error ? err.message : String(err)}`);
+        return [VK_RESULT.ERROR_DEVICE_LOST];
+      })
+      .then((reply) => {
+        if (this.closed || this.droppedRings.has(base)) return;
+        this.pendingRings.delete(base);
+        r.answer(reply);
+        this.host.resume(base);
+      });
+    return true;
+  }
+
+  /**
+   * Executes one Vulkan command `c` on ring `r`.
+   * Returns `true` if the command launched an async promise and paused `r` until completion, `false` if handled synchronously.
+   */
+  run(r: RingReader, c: Command): boolean {
+    const w = (i: number): number => r.i32[c.at + i] >>> 0;
+    const need = (n: number): void => {
+      if (c.words < n) throw new RingError(`vulkan op 0x${c.op.toString(16)} needs ${n} words, got ${c.words}`);
+    };
+
+    switch (c.op) {
+      case VK_OP.HANDSHAKE: {
+        need(1);
+        const clientVer = w(0);
+        if (clientVer !== VULKAN_PROTO_VERSION) {
+          r.answer([VK_RESULT.ERROR_INCOMPATIBLE_DRIVER, VULKAN_PROTO_VERSION, 0]);
+          return false;
+        }
+        return this.runAsync(r, async () => {
+          try {
+            await this.ensureNaga();
+            return [VK_RESULT.SUCCESS, VULKAN_PROTO_VERSION, this.detectWgslFeatures()];
+          } catch (err) {
+            this.host.log(`vulkan handshake: failed to load gpu.naga.wasm: ${err}`);
+            return [VK_RESULT.ERROR_INITIALIZATION_FAILED, VULKAN_PROTO_VERSION, 0];
+          }
+        });
+      }
+
+      case VK_OP.ENUMERATE_ADAPTER: {
+        need(2);
+        const outPtr = w(0);
+        const outCap = w(1);
+        if (outCap < VK_ADAPTER_INFO_BYTES) {
+          r.answer([VK_RESULT.ERROR_OUT_OF_HOST_MEMORY, 0, 0]);
+          return false;
+        }
+        if (!this.guestBytes(outPtr, VK_ADAPTER_INFO_BYTES)) {
+          r.answer([VK_RESULT.ERROR_OUT_OF_HOST_MEMORY, 0, 0]);
+          return false;
+        }
+        return this.runAsync(r, async () => {
+          if (!this.host.gpu) return [VK_RESULT.SUCCESS, 0, 0];
+          let adapter = this.adapter;
+          if (!adapter) {
+            adapter = (await this.host.gpu.requestAdapter({ powerPreference: 'high-performance' })) ?? (await this.host.gpu.requestAdapter());
+            if (!adapter) return [VK_RESULT.SUCCESS, 0, 0];
+            this.adapter = adapter;
+          }
+          let feats = this.detectWgslFeatures();
+          if (adapter.features.has('subgroups')) feats |= VK_FEAT.SUBGROUPS;
+          if (adapter.features.has('shader-f16')) feats |= VK_FEAT.SHADER_F16;
+          if (adapter.features.has('timestamp-query')) feats |= VK_FEAT.TIMESTAMP_QUERY;
+          const out = this.guestBytes(outPtr, VK_ADAPTER_INFO_BYTES);
+          if (!out) return [VK_RESULT.ERROR_OUT_OF_HOST_MEMORY, 0, 0];
+          this.writeAdapterInfo(out, adapter, adapter.limits, feats);
+          return [VK_RESULT.SUCCESS, 1, VK_ADAPTER_INFO_BYTES];
+        });
+      }
+
+      case VK_OP.CREATE_DEVICE: {
+        need(4);
+        const devId = w(0);
+        const reqFeats = w(1);
+        const outPtr = w(2);
+        const outCap = w(3);
+        if (!devId || this.devices.has(devId)) {
+          r.answer([VK_RESULT.ERROR_INITIALIZATION_FAILED, 0]);
+          return false;
+        }
+        if (outCap > 0 && (outCap < VK_ADAPTER_INFO_BYTES || !this.guestBytes(outPtr, VK_ADAPTER_INFO_BYTES))) {
+          r.answer([VK_RESULT.ERROR_OUT_OF_HOST_MEMORY, 0]);
+          return false;
+        }
+        return this.runAsync(r, async () => {
+          if (!this.host.gpu) return [VK_RESULT.ERROR_INCOMPATIBLE_DRIVER, 0];
+          let adapter = this.adapter;
+          if (!adapter) {
+            adapter = (await this.host.gpu.requestAdapter({ powerPreference: 'high-performance' })) ?? (await this.host.gpu.requestAdapter());
+            if (!adapter) return [VK_RESULT.ERROR_INCOMPATIBLE_DRIVER, 0];
+            this.adapter = adapter;
+          }
+          const requiredFeatures: GPUFeatureName[] = [];
+          let enabledMask = this.detectWgslFeatures();
+          if (adapter.features.has('subgroups') && (reqFeats === 0 || (reqFeats & VK_FEAT.SUBGROUPS))) {
+            requiredFeatures.push('subgroups' as GPUFeatureName);
+            enabledMask |= VK_FEAT.SUBGROUPS;
+          }
+          if (adapter.features.has('shader-f16') && (reqFeats & VK_FEAT.SHADER_F16)) {
+            requiredFeatures.push('shader-f16' as GPUFeatureName);
+            enabledMask |= VK_FEAT.SHADER_F16;
+          }
+          const lim = adapter.limits;
+          const requiredLimits: Record<string, number> = {
+            maxBufferSize: lim.maxBufferSize,
+            maxStorageBufferBindingSize: lim.maxStorageBufferBindingSize,
+            maxUniformBufferBindingSize: lim.maxUniformBufferBindingSize,
+            maxBindGroups: lim.maxBindGroups,
+            maxStorageBuffersPerShaderStage: lim.maxStorageBuffersPerShaderStage,
+            maxUniformBuffersPerShaderStage: lim.maxUniformBuffersPerShaderStage,
+            maxComputeWorkgroupStorageSize: lim.maxComputeWorkgroupStorageSize,
+            maxComputeInvocationsPerWorkgroup: lim.maxComputeInvocationsPerWorkgroup,
+            maxComputeWorkgroupSizeX: lim.maxComputeWorkgroupSizeX,
+            maxComputeWorkgroupSizeY: lim.maxComputeWorkgroupSizeY,
+            maxComputeWorkgroupSizeZ: lim.maxComputeWorkgroupSizeZ,
+            maxComputeWorkgroupsPerDimension: lim.maxComputeWorkgroupsPerDimension,
+          };
+          let device: GPUDevice;
+          try {
+            device = await adapter.requestDevice({ requiredFeatures, requiredLimits });
+          } catch {
+            // Fallback with default limits if any requested limit was rejected by a mock or older browser.
+            try {
+              device = await adapter.requestDevice({ requiredFeatures });
+            } catch (err) {
+              this.host.log(`vulkan requestDevice failed: ${err}`);
+              return [VK_RESULT.ERROR_INITIALIZATION_FAILED, 0];
+            }
+          }
+          if (this.closed) {
+            device.destroy();
+            return [VK_RESULT.ERROR_DEVICE_LOST, 0];
+          }
+          const state: VkDeviceState = {
+            id: devId,
+            device,
+            lost: false,
+            featuresMask: enabledMask,
+            limits: device.limits,
+            memories: new Map(),
+            shaders: new Map(),
+            pipelines: new Map(),
+            fences: new Map(),
+            ephemeral: new Set(),
+            lastWork: Promise.resolve(),
+            fillPipe: null,
+            byteCopyPipe: null,
+          };
+          device.addEventListener?.('uncapturederror', (ev: Event) => {
+            const err = (ev as Event & { error?: { message?: string } }).error;
+            this.host.log(`vulkan WebGPU uncaptured error (dev ${devId}): ${err?.message ?? ev}`);
+          });
+          void device.lost?.then((info) => {
+            state.lost = true;
+            if (!this.closed && info?.reason !== 'destroyed') {
+              this.host.log(`vulkan WebGPU device ${devId} lost: ${info?.message ?? info?.reason}`);
+            }
+          });
+          this.devices.set(devId, state);
+          if (outCap >= VK_ADAPTER_INFO_BYTES) {
+            const out = this.guestBytes(outPtr, VK_ADAPTER_INFO_BYTES);
+            if (!out) return [VK_RESULT.ERROR_OUT_OF_HOST_MEMORY, 0];
+            this.writeAdapterInfo(out, adapter, device.limits, enabledMask);
+            return [VK_RESULT.SUCCESS, VK_ADAPTER_INFO_BYTES];
+          }
+          return [VK_RESULT.SUCCESS, 0];
+        });
+      }
+
+      case VK_OP.DESTROY_DEVICE: {
+        need(1);
+        const devId = w(0);
+        this.destroyDevice(devId);
+        r.answer([VK_RESULT.SUCCESS]);
+        return false;
+      }
+
+      case VK_OP.ALLOC_MEMORY: {
+        need(5);
+        const devId = w(0);
+        const memId = w(1);
+        const size = u64(w(2), w(3));
+        const memType = w(4);
+        const dev = this.devices.get(devId);
+        if (!dev || dev.lost) {
+          r.answer([VK_RESULT.ERROR_DEVICE_LOST]);
+          return false;
+        }
+        if (!memId || dev.memories.has(memId) || size <= 0) {
+          r.answer([VK_RESULT.ERROR_OUT_OF_DEVICE_MEMORY]);
+          return false;
+        }
+        const alignedSize = Math.ceil(size / 4) * 4;
+        if (alignedSize > dev.limits.maxBufferSize) {
+          r.answer([VK_RESULT.ERROR_OUT_OF_DEVICE_MEMORY]);
+          return false;
+        }
+        try {
+          const buf = dev.device.createBuffer({
+            size: alignedSize,
+            usage: BUFFER_STORAGE | BUFFER_UNIFORM | BUFFER_COPY_SRC | BUFFER_COPY_DST | BUFFER_INDIRECT,
+          });
+          dev.memories.set(memId, { buf, size, alignedSize, memType });
+          r.answer([VK_RESULT.SUCCESS]);
+        } catch (err) {
+          this.host.log(`vulkan allocMemory(${size}) failed: ${err}`);
+          r.answer([VK_RESULT.ERROR_OUT_OF_DEVICE_MEMORY]);
+        }
+        return false;
+      }
+
+      case VK_OP.FREE_MEMORY: {
+        need(2);
+        const dev = this.devices.get(w(0));
+        const memId = w(1);
+        const m = dev?.memories.get(memId);
+        if (dev && m) {
+          m.buf.destroy();
+          dev.memories.delete(memId);
+        }
+        return false;
+      }
+
+      case VK_OP.BUFFER_UPLOAD: {
+        need(6);
+        const devId = w(0);
+        const memId = w(1);
+        const dstOff = u64(w(2), w(3));
+        const srcPtr = w(4);
+        const byteLen = w(5);
+        const dev = this.devices.get(devId);
+        if (!dev || dev.lost) {
+          r.answer([VK_RESULT.ERROR_DEVICE_LOST]);
+          return false;
+        }
+        const mem = dev.memories.get(memId);
+        if (!mem || dstOff + byteLen > mem.alignedSize) {
+          r.answer([VK_RESULT.ERROR_OUT_OF_DEVICE_MEMORY]);
+          return false;
+        }
+        if (byteLen === 0) {
+          r.answer([VK_RESULT.SUCCESS]);
+          return false;
+        }
+        const src = this.guestBytes(srcPtr, byteLen);
+        if (!src) {
+          r.answer([VK_RESULT.ERROR_OUT_OF_HOST_MEMORY]);
+          return false;
+        }
+        // Fast path: 4-byte aligned offset and length -> direct zero-copy writeBuffer in <= 16 MiB chunks.
+        if (dstOff % 4 === 0 && byteLen % 4 === 0) {
+          try {
+            for (let done = 0; done < byteLen; ) {
+              const chunk = Math.min(byteLen - done, VK_TRANSFER_CHUNK_BYTES);
+              dev.device.queue.writeBuffer(mem.buf, dstOff + done, src as unknown as BufferSource, done, chunk);
+              done += chunk;
+            }
+            r.answer([VK_RESULT.SUCCESS]);
+          } catch (err) {
+            this.host.log(`vulkan bufferUpload failed: ${err}`);
+            r.answer([VK_RESULT.ERROR_DEVICE_LOST]);
+          }
+          return false;
+        }
+        // Unaligned path: read-modify-write boundary 4-byte words safely without clobbering adjacent bytes.
+        const copy = new Uint8Array(byteLen);
+        copy.set(src);
+        return this.runAsync(r, () => this.uploadUnaligned(dev, mem, dstOff, copy));
+      }
+
+      case VK_OP.BUFFER_READBACK: {
+        need(6);
+        const devId = w(0);
+        const memId = w(1);
+        const srcOff = u64(w(2), w(3));
+        const dstPtr = w(4);
+        const byteLen = w(5);
+        const dev = this.devices.get(devId);
+        if (!dev || dev.lost) {
+          r.answer([VK_RESULT.ERROR_DEVICE_LOST]);
+          return false;
+        }
+        const mem = dev.memories.get(memId);
+        if (!mem || srcOff + byteLen > mem.alignedSize) {
+          r.answer([VK_RESULT.ERROR_OUT_OF_DEVICE_MEMORY]);
+          return false;
+        }
+        if (byteLen === 0) {
+          r.answer([VK_RESULT.SUCCESS]);
+          return false;
+        }
+        if (!this.guestBytes(dstPtr, byteLen)) {
+          r.answer([VK_RESULT.ERROR_OUT_OF_HOST_MEMORY]);
+          return false;
+        }
+        return this.runAsync(r, () => this.readbackBuffer(dev, mem, srcOff, dstPtr, byteLen));
+      }
+
+      case VK_OP.CREATE_SHADER_MODULE: {
+        need(4);
+        const devId = w(0);
+        const modId = w(1);
+        const spvPtr = w(2);
+        const spvBytes = w(3);
+        const dev = this.devices.get(devId);
+        if (!dev || dev.lost) {
+          r.answer([VK_RESULT.ERROR_DEVICE_LOST]);
+          return false;
+        }
+        if (!modId || spvBytes < 20 || (spvBytes & 3) !== 0) {
+          r.answer([VK_RESULT.ERROR_INVALID_SHADER_NV]);
+          return false;
+        }
+        const src = this.guestBytes(spvPtr, spvBytes);
+        if (!src) {
+          r.answer([VK_RESULT.ERROR_OUT_OF_HOST_MEMORY]);
+          return false;
+        }
+        const spvCopy = new Uint8Array(spvBytes);
+        spvCopy.set(src);
+        if (this.naga) {
+          const v = this.naga.validate(spvCopy, dev.featuresMask);
+          if (!v.ok) {
+            this.host.log(`vulkan shader module ${modId} rejected: ${v.error}`);
+            r.answer([VK_RESULT.ERROR_INVALID_SHADER_NV]);
+            return false;
+          }
+          dev.shaders.set(modId, spvCopy);
+          r.answer([VK_RESULT.SUCCESS]);
+          return false;
+        }
+        return this.runAsync(r, async () => {
+          const naga = await this.ensureNaga();
+          if (this.closed || !this.devices.has(devId)) return [VK_RESULT.ERROR_DEVICE_LOST];
+          const v = naga.validate(spvCopy, dev.featuresMask);
+          if (!v.ok) {
+            this.host.log(`vulkan shader module ${modId} rejected: ${v.error}`);
+            return [VK_RESULT.ERROR_INVALID_SHADER_NV];
+          }
+          dev.shaders.set(modId, spvCopy);
+          return [VK_RESULT.SUCCESS];
+        });
+      }
+
+      case VK_OP.DESTROY_SHADER_MODULE: {
+        need(2);
+        this.devices.get(w(0))?.shaders.delete(w(1));
+        return false;
+      }
+
+      case VK_OP.CREATE_COMPUTE_PIPELINE: {
+        need(6);
+        const devId = w(0);
+        const pipeId = w(1);
+        const modId = w(2);
+        const pcGroupHint = w(3);
+        const payloadPtr = w(4);
+        const payloadBytes = w(5);
+        const dev = this.devices.get(devId);
+        if (!dev || dev.lost) {
+          r.answer([VK_RESULT.ERROR_DEVICE_LOST]);
+          return false;
+        }
+        const spv = dev.shaders.get(modId);
+        if (!pipeId || !spv) {
+          r.answer([VK_RESULT.ERROR_INVALID_SHADER_NV]);
+          return false;
+        }
+        if (payloadBytes < 16) {
+          r.answer([VK_RESULT.ERROR_INITIALIZATION_FAILED]);
+          return false;
+        }
+        const payloadView = this.guestBytes(payloadPtr, payloadBytes);
+        if (!payloadView) {
+          r.answer([VK_RESULT.ERROR_OUT_OF_HOST_MEMORY]);
+          return false;
+        }
+        const payloadCopy = new Uint8Array(payloadBytes);
+        payloadCopy.set(payloadView);
+        return this.runAsync(r, () => this.createComputePipeline(dev, pipeId, spv, pcGroupHint, payloadCopy));
+      }
+
+      case VK_OP.DESTROY_PIPELINE: {
+        need(2);
+        this.devices.get(w(0))?.pipelines.delete(w(1));
+        return false;
+      }
+
+      case VK_OP.QUEUE_SUBMIT: {
+        need(4);
+        const devId = w(0);
+        const fenceId = w(1);
+        const streamPtr = w(2);
+        const streamBytes = w(3);
+        const dev = this.devices.get(devId);
+        if (!dev || dev.lost) {
+          r.answer([VK_RESULT.ERROR_DEVICE_LOST]);
+          return false;
+        }
+        const streamView = this.guestBytes(streamPtr, streamBytes);
+        if (!streamView) {
+          r.answer([VK_RESULT.ERROR_OUT_OF_HOST_MEMORY]);
+          return false;
+        }
+        const rc = this.executeSubmit(dev, fenceId, streamView);
+        r.answer([rc]);
+        return false;
+      }
+
+      case VK_OP.WAIT_FENCES: {
+        need(5);
+        const devId = w(0);
+        const waitAll = w(1) !== 0;
+        const timeoutNs = u64(w(2), w(3));
+        const count = w(4);
+        need(5 + count);
+        const dev = this.devices.get(devId);
+        if (!dev || dev.lost) {
+          r.answer([VK_RESULT.ERROR_DEVICE_LOST]);
+          return false;
+        }
+        if (count === 0) {
+          r.answer([VK_RESULT.SUCCESS]);
+          return false;
+        }
+        const fenceIds: number[] = [];
+        for (let i = 0; i < count; i++) fenceIds.push(w(5 + i));
+        const checkReady = (): boolean => {
+          if (waitAll) {
+            return fenceIds.every((id) => {
+              const f = dev.fences.get(id);
+              return !f || f.signaled;
+            });
+          }
+          return fenceIds.some((id) => {
+            const f = dev.fences.get(id);
+            return !f || f.signaled;
+          });
+        };
+        if (checkReady()) {
+          r.answer([VK_RESULT.SUCCESS]);
+          return false;
+        }
+        if (timeoutNs === 0) {
+          r.answer([VK_RESULT.TIMEOUT]);
+          return false;
+        }
+        const pending: Promise<void>[] = [];
+        for (const id of fenceIds) {
+          const f = dev.fences.get(id);
+          if (f && !f.signaled && f.promise) pending.push(f.promise);
+        }
+        if (pending.length === 0) {
+          r.answer([VK_RESULT.SUCCESS]);
+          return false;
+        }
+        const work = waitAll ? Promise.all(pending).then(() => VK_RESULT.SUCCESS) : Promise.race(pending).then(() => VK_RESULT.SUCCESS);
+        // UINT64_MAX (or > 10^15 ns ~ 11 days) treated as infinite wait.
+        if (timeoutNs >= 1e15) {
+          return this.runAsync(r, async () => {
+            const res = await work;
+            return [dev.lost ? VK_RESULT.ERROR_DEVICE_LOST : res];
+          });
+        }
+        const ms = Math.max(1, Math.ceil(timeoutNs / 1e6));
+        return this.runAsync(r, async () => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const timeoutP = new Promise<number>((resolve) => {
+            timer = setTimeout(() => resolve(VK_RESULT.TIMEOUT), ms);
+          });
+          const res = await Promise.race([work, timeoutP]);
+          if (timer !== undefined) clearTimeout(timer);
+          return [dev.lost ? VK_RESULT.ERROR_DEVICE_LOST : res];
+        });
+      }
+
+      case VK_OP.GET_FENCE_STATUS: {
+        need(2);
+        const dev = this.devices.get(w(0));
+        if (!dev || dev.lost) {
+          r.answer([VK_RESULT.ERROR_DEVICE_LOST]);
+          return false;
+        }
+        const f = dev.fences.get(w(1));
+        r.answer([!f || f.signaled ? VK_RESULT.SUCCESS : VK_RESULT.NOT_READY]);
+        return false;
+      }
+
+      case VK_OP.RESET_FENCES: {
+        need(2);
+        const dev = this.devices.get(w(0));
+        const count = w(1);
+        need(2 + count);
+        if (dev) {
+          for (let i = 0; i < count; i++) {
+            const id = w(2 + i);
+            dev.fences.set(id, { signaled: false, promise: null });
+          }
+        }
+        return false;
+      }
+
+      case VK_OP.DESTROY_FENCE: {
+        need(2);
+        this.devices.get(w(0))?.fences.delete(w(1));
+        return false;
+      }
+
+      case VK_OP.QUEUE_WAIT_IDLE:
+      case VK_OP.DEVICE_WAIT_IDLE: {
+        need(1);
+        const devId = w(0);
+        const dev = this.devices.get(devId);
+        if (!dev || dev.lost) {
+          r.answer([VK_RESULT.ERROR_DEVICE_LOST]);
+          return false;
+        }
+        return this.runAsync(r, async () => {
+          await dev.lastWork;
+          await dev.device.queue.onSubmittedWorkDone().catch(() => {});
+          return [dev.lost ? VK_RESULT.ERROR_DEVICE_LOST : VK_RESULT.SUCCESS];
+        });
+      }
+
+      default:
+        throw new RingError(`unknown vulkan op 0x${c.op.toString(16)}`);
+    }
+  }
+
+  private destroyDevice(devId: number): void {
+    const dev = this.devices.get(devId);
+    if (!dev) return;
+    dev.lost = true;
+    for (const m of dev.memories.values()) {
+      try {
+        m.buf.destroy();
+      } catch {
+        // Ignore already-destroyed buffers during shutdown.
+      }
+    }
+    for (const b of dev.ephemeral) {
+      try {
+        b.destroy();
+      } catch {
+        // Ignore.
+      }
+    }
+    dev.memories.clear();
+    dev.ephemeral.clear();
+    dev.shaders.clear();
+    dev.pipelines.clear();
+    dev.fences.clear();
+    try {
+      dev.device.destroy();
+    } catch {
+      // Ignore.
+    }
+    this.devices.delete(devId);
+  }
+
+  private trackEphemeral(dev: VkDeviceState, buf: GPUBuffer): void {
+    dev.ephemeral.add(buf);
+  }
+
+  private releaseEphemeral(dev: VkDeviceState, bufs: GPUBuffer[]): void {
+    for (const b of bufs) {
+      dev.ephemeral.delete(b);
+      try {
+        b.destroy();
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+
+  private async uploadUnaligned(dev: VkDeviceState, mem: VkMemoryState, dstOff: number, data: Uint8Array): Promise<number[]> {
+    const alignedOff = dstOff & ~3;
+    const alignedEnd = Math.ceil((dstOff + data.length) / 4) * 4;
+    const windowLen = alignedEnd - alignedOff;
+    const staging = dev.device.createBuffer({ size: windowLen, usage: BUFFER_MAP_READ | BUFFER_COPY_DST });
+    this.trackEphemeral(dev, staging);
+    try {
+      const enc = dev.device.createCommandEncoder();
+      enc.copyBufferToBuffer(mem.buf, alignedOff, staging, 0, windowLen);
+      dev.device.queue.submit([enc.finish()]);
+      await staging.mapAsync(MAP_READ, 0, windowLen);
+      if (this.closed || dev.lost) return [VK_RESULT.ERROR_DEVICE_LOST];
+      const merged = new Uint8Array(windowLen);
+      merged.set(new Uint8Array(staging.getMappedRange(0, windowLen)));
+      staging.unmap();
+      merged.set(data, dstOff - alignedOff);
+      for (let done = 0; done < windowLen; ) {
+        const chunk = Math.min(windowLen - done, VK_TRANSFER_CHUNK_BYTES);
+        dev.device.queue.writeBuffer(mem.buf, alignedOff + done, merged, done, chunk);
+        done += chunk;
+      }
+      return [VK_RESULT.SUCCESS];
+    } catch (err) {
+      this.host.log(`vulkan uploadUnaligned failed: ${err}`);
+      return [VK_RESULT.ERROR_DEVICE_LOST];
+    } finally {
+      this.releaseEphemeral(dev, [staging]);
+    }
+  }
+
+  private async readbackBuffer(
+    dev: VkDeviceState,
+    mem: VkMemoryState,
+    srcOff: number,
+    dstPtr: number,
+    byteLen: number,
+  ): Promise<number[]> {
+    let copied = 0;
+    while (copied < byteLen) {
+      if (this.closed || dev.lost) return [VK_RESULT.ERROR_DEVICE_LOST];
+      const curSrc = srcOff + copied;
+      const chunk = Math.min(byteLen - copied, VK_TRANSFER_CHUNK_BYTES);
+      const alignedOff = curSrc & ~3;
+      const headPad = curSrc - alignedOff;
+      const alignedLen = Math.ceil((headPad + chunk) / 4) * 4;
+      const staging = dev.device.createBuffer({ size: alignedLen, usage: BUFFER_MAP_READ | BUFFER_COPY_DST });
+      this.trackEphemeral(dev, staging);
+      try {
+        const enc = dev.device.createCommandEncoder();
+        enc.copyBufferToBuffer(mem.buf, alignedOff, staging, 0, alignedLen);
+        dev.device.queue.submit([enc.finish()]);
+        await staging.mapAsync(MAP_READ, 0, alignedLen);
+        if (this.closed || dev.lost) return [VK_RESULT.ERROR_DEVICE_LOST];
+        const mapped = new Uint8Array(staging.getMappedRange(0, alignedLen));
+        const dst = this.guestBytes(dstPtr + copied, chunk);
+        if (!dst) {
+          staging.unmap();
+          return [VK_RESULT.ERROR_OUT_OF_HOST_MEMORY];
+        }
+        dst.set(mapped.subarray(headPad, headPad + chunk));
+        staging.unmap();
+      } catch (err) {
+        this.host.log(`vulkan bufferReadback failed: ${err}`);
+        return [VK_RESULT.ERROR_DEVICE_LOST];
+      } finally {
+        this.releaseEphemeral(dev, [staging]);
+      }
+      copied += chunk;
+    }
+    return [VK_RESULT.SUCCESS];
+  }
+
+  private async createComputePipeline(
+    dev: VkDeviceState,
+    pipeId: number,
+    spv: Uint8Array,
+    pcGroupHint: number,
+    payload: Uint8Array,
+  ): Promise<number[]> {
+    const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+    const entryLen = dv.getUint32(0, true);
+    const specBytes = dv.getUint32(4, true);
+    const entryPadded = (entryLen + 3) & ~3;
+    if (16 + entryPadded + specBytes > payload.byteLength) {
+      return [VK_RESULT.ERROR_INITIALIZATION_FAILED];
+    }
+    const entryName = entryLen > 0 ? td.decode(payload.subarray(16, 16 + entryLen)) : 'main';
+    const specSlice = payload.subarray(16 + entryPadded, 16 + entryPadded + specBytes);
+
+    const naga = await this.ensureNaga();
+    if (this.closed || dev.lost) return [VK_RESULT.ERROR_DEVICE_LOST];
+
+    const tr = naga.toWgsl(
+      spv,
+      entryName,
+      specSlice,
+      dev.featuresMask,
+      pcGroupHint,
+      dev.limits.maxComputeWorkgroupSizeX,
+      dev.limits.maxComputeInvocationsPerWorkgroup,
+      dev.limits.maxBindGroups,
+    );
+    if (!tr.ok) {
+      this.host.log(`vulkan pipeline ${pipeId} SPIR-V -> WGSL failed: ${tr.error}`);
+      return [VK_RESULT.ERROR_INVALID_SHADER_NV];
+    }
+
+    const mod = dev.device.createShaderModule({ code: tr.wgsl });
+    if (typeof mod.getCompilationInfo === 'function') {
+      const info = await mod.getCompilationInfo();
+      const errs = info.messages.filter((m) => m.type === 'error');
+      if (errs.length > 0) {
+        this.host.log(`vulkan pipeline ${pipeId} WGSL errors: ${errs.map((e) => `${e.lineNum}:${e.linePos} ${e.message}`).join('; ')}`);
+        return [VK_RESULT.ERROR_INVALID_SHADER_NV];
+      }
+    }
+    if (this.closed || dev.lost) return [VK_RESULT.ERROR_DEVICE_LOST];
+
+    // Build explicit GPUBindGroupLayouts matching Naga reflection metadata.
+    const bindingsByGroup = new Map<number, ShaderBindingMeta[]>();
+    let maxGroup = -1;
+    for (const b of tr.meta.bindings) {
+      if (b.group > maxGroup) maxGroup = b.group;
+      let list = bindingsByGroup.get(b.group);
+      if (!list) {
+        list = [];
+        bindingsByGroup.set(b.group, list);
+      }
+      list.push(b);
+    }
+
+    const groupLayouts = new Map<number, GPUBindGroupLayout>();
+    let pcLayout: GPUBindGroupLayout | null = null;
+    const layoutArray: GPUBindGroupLayout[] = [];
+    for (let g = 0; g <= maxGroup; g++) {
+      if (tr.meta.pcGroup === g) {
+        const bgl = dev.device.createBindGroupLayout({
+          entries: [
+            {
+              binding: 0,
+              visibility: SHADER_STAGE_COMPUTE,
+              buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: tr.meta.pcSize },
+            },
+          ],
+        });
+        pcLayout = bgl;
+        groupLayouts.set(g, bgl);
+        layoutArray.push(bgl);
+        continue;
+      }
+      const list = bindingsByGroup.get(g) ?? [];
+      const bgl = dev.device.createBindGroupLayout({
+        entries: list.map((b) => ({
+          binding: b.binding,
+          visibility: SHADER_STAGE_COMPUTE,
+          buffer: {
+            type:
+              b.kind === 'uniform'
+                ? 'uniform'
+                : b.kind === 'read-only-storage'
+                  ? 'read-only-storage'
+                  : 'storage',
+          },
+        })),
+      });
+      groupLayouts.set(g, bgl);
+      layoutArray.push(bgl);
+    }
+
+    const pipeLayout = dev.device.createPipelineLayout({ bindGroupLayouts: layoutArray });
+    let pipeline: GPUComputePipeline;
+    try {
+      pipeline = await dev.device.createComputePipelineAsync({
+        layout: pipeLayout,
+        compute: { module: mod, entryPoint: entryName },
+      });
+    } catch (err) {
+      this.host.log(`vulkan pipeline ${pipeId} createComputePipelineAsync failed: ${err}`);
+      return [VK_RESULT.ERROR_INVALID_SHADER_NV];
+    }
+    if (this.closed || dev.lost) return [VK_RESULT.ERROR_DEVICE_LOST];
+    dev.pipelines.set(pipeId, { pipeline, meta: tr.meta, groupLayouts, bindingsByGroup, pcLayout });
+    return [VK_RESULT.SUCCESS];
+  }
+
+  private getFillPipeline(dev: VkDeviceState): { pipeline: GPUComputePipeline; bgl: GPUBindGroupLayout } {
+    if (dev.fillPipe) return dev.fillPipe;
+    const bgl = dev.device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: SHADER_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: SHADER_STAGE_COMPUTE, buffer: { type: 'storage' } },
+      ],
+    });
+    const mod = dev.device.createShaderModule({ code: FILL_WGSL });
+    const pipeline = dev.device.createComputePipeline({
+      layout: dev.device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+      compute: { module: mod, entryPoint: 'main' },
+    });
+    dev.fillPipe = { pipeline, bgl };
+    return dev.fillPipe;
+  }
+
+  private getByteCopyPipeline(dev: VkDeviceState): { pipeline: GPUComputePipeline; bgl: GPUBindGroupLayout } {
+    if (dev.byteCopyPipe) return dev.byteCopyPipe;
+    const bgl = dev.device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: SHADER_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: SHADER_STAGE_COMPUTE, buffer: { type: 'storage' } },
+        { binding: 2, visibility: SHADER_STAGE_COMPUTE, buffer: { type: 'storage' } },
+      ],
+    });
+    const mod = dev.device.createShaderModule({ code: BYTE_COPY_WGSL });
+    const pipeline = dev.device.createComputePipeline({
+      layout: dev.device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+      compute: { module: mod, entryPoint: 'main' },
+    });
+    dev.byteCopyPipe = { pipeline, bgl };
+    return dev.byteCopyPipe;
+  }
+
+  /** Decodes and executes a VK_OP.QUEUE_SUBMIT command stream synchronously onto device.queue. */
+  private executeSubmit(dev: VkDeviceState, fenceId: number, streamBytes: Uint8Array): number {
+    if ((streamBytes.byteLength & 3) !== 0) return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+    const totalWords = streamBytes.byteLength >>> 2;
+    const dv = new DataView(streamBytes.buffer, streamBytes.byteOffset, streamBytes.byteLength);
+    const word = (i: number): number => dv.getUint32(i << 2, true);
+
+    // Pre-scan stream to validate framing and collect push-constant slots + inline update data so all
+    // queue.writeBuffer calls happen BEFORE the command encoder executes (preserving exact Vulkan command order).
+    const pcShadow = new Uint8Array(PC_SLOT_STRIDE);
+    const pcSnapshots: Uint8Array[] = [];
+    const dispatchPcSlot = new Map<number, number>(); // command word offset -> pc slot index
+    const updateChunks: Uint8Array[] = [];
+    const updateOffsets = new Map<number, { offset: number; size: number }>();
+    let totalUpdateBytes = 0;
+    let curPipeForScan: VkPipelineState | null = null;
+    let pcDirty = true;
+    let lastPcSlot = -1;
+
+    for (let pos = 0; pos < totalWords; ) {
+      if (pos + 2 > totalWords) return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+      const op = word(pos);
+      const wc = word(pos + 1);
+      if (wc < 2 || pos + wc > totalWords) return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+      switch (op) {
+        case VK_CMD.BIND_PIPELINE:
+          if (wc < 3) return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+          curPipeForScan = dev.pipelines.get(word(pos + 2)) ?? null;
+          break;
+        case VK_CMD.PUSH_CONSTANTS: {
+          if (wc < 4) return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+          const off = word(pos + 2);
+          const sz = word(pos + 3);
+          const dataWords = Math.ceil(sz / 4);
+          if (wc < 4 + dataWords || off + sz > PC_SLOT_STRIDE) return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+          pcShadow.set(streamBytes.subarray((pos + 4) << 2, ((pos + 4) << 2) + sz), off);
+          pcDirty = true;
+          break;
+        }
+        case VK_CMD.DISPATCH:
+        case VK_CMD.DISPATCH_INDIRECT:
+          if (curPipeForScan && curPipeForScan.meta.pcGroup !== null) {
+            if (pcDirty || lastPcSlot < 0) {
+              const snap = new Uint8Array(PC_SLOT_STRIDE);
+              snap.set(pcShadow);
+              lastPcSlot = pcSnapshots.length;
+              pcSnapshots.push(snap);
+              pcDirty = false;
+            }
+            dispatchPcSlot.set(pos, lastPcSlot);
+          }
+          break;
+        case VK_CMD.UPDATE_BUFFER: {
+          if (wc < 6) return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+          const sz = word(pos + 5);
+          const dataWords = Math.ceil(sz / 4);
+          if (wc < 6 + dataWords || (sz & 3) !== 0) return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+          const copy = new Uint8Array(sz);
+          copy.set(streamBytes.subarray((pos + 6) << 2, ((pos + 6) << 2) + sz));
+          updateOffsets.set(pos, { offset: totalUpdateBytes, size: sz });
+          updateChunks.push(copy);
+          totalUpdateBytes += sz;
+          break;
+        }
+        default:
+          break;
+      }
+      pos += wc;
+    }
+
+    const tempBufs: GPUBuffer[] = [];
+    const allocTemp = (size: number, usage: number): GPUBuffer => {
+      const b = dev.device.createBuffer({ size: Math.max(4, Math.ceil(size / 4) * 4), usage });
+      this.trackEphemeral(dev, b);
+      tempBufs.push(b);
+      return b;
+    };
+
+    try {
+      // Upload push constant ring buffer for this submit if needed.
+      let pcBuf: GPUBuffer | null = null;
+      if (pcSnapshots.length > 0) {
+        const total = pcSnapshots.length * PC_SLOT_STRIDE;
+        pcBuf = allocTemp(total, BUFFER_UNIFORM | BUFFER_COPY_DST);
+        const flat = new Uint8Array(total);
+        for (let i = 0; i < pcSnapshots.length; i++) flat.set(pcSnapshots[i], i * PC_SLOT_STRIDE);
+        dev.device.queue.writeBuffer(pcBuf, 0, flat);
+      }
+
+      // Upload inline vkCmdUpdateBuffer staging data if needed.
+      let updateBuf: GPUBuffer | null = null;
+      if (totalUpdateBytes > 0) {
+        updateBuf = allocTemp(totalUpdateBytes, BUFFER_COPY_SRC | BUFFER_COPY_DST);
+        const flat = new Uint8Array(totalUpdateBytes);
+        let off = 0;
+        for (const c of updateChunks) {
+          flat.set(c, off);
+          off += c.length;
+        }
+        dev.device.queue.writeBuffer(updateBuf, 0, flat);
+      }
+
+      const encoder = dev.device.createCommandEncoder();
+      let pass: GPUComputePassEncoder | null = null;
+      const endPass = (): void => {
+        if (pass) {
+          pass.end();
+          pass = null;
+        }
+      };
+      const ensurePass = (): GPUComputePassEncoder => {
+        if (!pass) pass = encoder.beginComputePass();
+        return pass;
+      };
+
+      let boundPipe: VkPipelineState | null = null;
+      const boundSets = new Map<number, Map<number, BoundDescriptorEntry>>();
+      const pcBindGroups = new Map<GPUBindGroupLayout, GPUBindGroup>();
+
+      const prepareDispatch = (
+        indirectBuf?: { buf: GPUBuffer; offset: number },
+      ): { ok: true; indirect?: { buf: GPUBuffer; offset: number }; pcSlot: number | null; groups: Map<number, GPUBindGroup> } | { ok: false; rc: number } => {
+        if (!boundPipe) {
+          this.host.log('vulkan submit: dispatch without bound pipeline');
+          return { ok: false, rc: VK_RESULT.ERROR_INITIALIZATION_FAILED };
+        }
+        // Identify all GPUBuffers bound as STORAGE in this dispatch (for aliasing guard).
+        const storageBuffers = new Set<GPUBuffer>();
+        for (const [g, metas] of boundPipe.bindingsByGroup) {
+          if (boundPipe.meta.pcGroup === g) continue;
+          const set = boundSets.get(g);
+          for (const bm of metas) {
+            if (bm.kind === 'storage') {
+              const e = set?.get(bm.binding);
+              const m = e ? dev.memories.get(e.memId) : undefined;
+              if (m) storageBuffers.add(m.buf);
+            }
+          }
+        }
+
+        // Copy any uniform, read-only-storage, or indirect subrange aliasing a bound read-write storage GPUBuffer into a scratch buffer.
+        const aliasScratch = new Map<string, { buf: GPUBuffer; size: number }>();
+        const scratchBySlice = new Map<string, { buf: GPUBuffer; size: number }>();
+        for (const [g, metas] of boundPipe.bindingsByGroup) {
+          if (boundPipe.meta.pcGroup === g) continue;
+          const set = boundSets.get(g);
+          for (const bm of metas) {
+            if (bm.kind !== 'uniform' && bm.kind !== 'read-only-storage') continue;
+            const e = set?.get(bm.binding);
+            const m = e ? dev.memories.get(e.memId) : undefined;
+            if (!e || !m) {
+              this.host.log(`vulkan submit: missing binding (${g},${bm.binding}) kind=${bm.kind} hasSet=${!!set} hasE=${!!e} memId=${e?.memId}`);
+              return { ok: false, rc: VK_RESULT.ERROR_INITIALIZATION_FAILED };
+            }
+            if (storageBuffers.has(m.buf)) {
+              const avail = Math.max(0, m.alignedSize - e.offset);
+              const maxBind =
+                bm.kind === 'uniform'
+                  ? dev.limits.maxUniformBufferBindingSize
+                  : dev.limits.maxStorageBufferBindingSize;
+              const rawSz = e.size > 0 ? Math.min(Math.ceil(e.size / 4) * 4, avail) : avail;
+              const copySz = Math.min(rawSz, maxBind);
+              if (e.offset > m.alignedSize || copySz === 0) {
+                this.host.log(`vulkan submit: bad aliased range (${g},${bm.binding}) off=${e.offset} sz=${e.size} aligned=${m.alignedSize}`);
+                return { ok: false, rc: VK_RESULT.ERROR_INITIALIZATION_FAILED };
+              }
+              const sliceKey = `${bm.kind}:${e.memId}:${e.offset}:${copySz}`;
+              let sc = scratchBySlice.get(sliceKey);
+              if (!sc) {
+                endPass();
+                const usage = (bm.kind === 'uniform' ? BUFFER_UNIFORM : BUFFER_STORAGE) | BUFFER_COPY_DST;
+                const scratch = allocTemp(copySz, usage);
+                encoder.copyBufferToBuffer(m.buf, e.offset, scratch, 0, copySz);
+                sc = { buf: scratch, size: copySz };
+                scratchBySlice.set(sliceKey, sc);
+              }
+              aliasScratch.set(`${g}:${bm.binding}`, sc);
+            }
+          }
+        }
+
+        let effIndirect = indirectBuf;
+        if (indirectBuf && storageBuffers.has(indirectBuf.buf)) {
+          endPass();
+          const scratch = allocTemp(12, BUFFER_INDIRECT | BUFFER_COPY_DST);
+          encoder.copyBufferToBuffer(indirectBuf.buf, indirectBuf.offset, scratch, 0, 12);
+          effIndirect = { buf: scratch, offset: 0 };
+        }
+
+        // Build GPUBindGroup per group required by pipeline layout.
+        const groups = new Map<number, GPUBindGroup>();
+        for (const [g, bgl] of boundPipe.groupLayouts) {
+          if (boundPipe.meta.pcGroup === g) continue;
+          const metas = boundPipe.bindingsByGroup.get(g) ?? [];
+          const set = boundSets.get(g);
+          const entries: GPUBindGroupEntry[] = [];
+          for (const bm of metas) {
+            const sc = aliasScratch.get(`${g}:${bm.binding}`);
+            if (sc) {
+              entries.push({ binding: bm.binding, resource: { buffer: sc.buf, offset: 0, size: sc.size } });
+              continue;
+            }
+            const e = set?.get(bm.binding);
+            const m = e ? dev.memories.get(e.memId) : undefined;
+            if (!e || !m) {
+              this.host.log(`vulkan submit: missing binding (${g},${bm.binding}) kind=${bm.kind} hasSet=${!!set} hasE=${!!e} memId=${e?.memId}`);
+              return { ok: false, rc: VK_RESULT.ERROR_INITIALIZATION_FAILED };
+            }
+            const avail = Math.max(0, m.alignedSize - e.offset);
+            const sz = e.size > 0 ? Math.min(Math.ceil(e.size / 4) * 4, avail) : avail;
+            if (e.offset > m.alignedSize || sz === 0) {
+              this.host.log(`vulkan submit: bad range (${g},${bm.binding}) off=${e.offset} sz=${e.size} aligned=${m.alignedSize}`);
+              return { ok: false, rc: VK_RESULT.ERROR_INITIALIZATION_FAILED };
+            }
+            entries.push({ binding: bm.binding, resource: { buffer: m.buf, offset: e.offset, size: sz } });
+          }
+          groups.set(g, dev.device.createBindGroup({ layout: bgl, entries }));
+        }
+        return { ok: true, indirect: effIndirect, pcSlot: null, groups };
+      };
+
+      for (let pos = 0; pos < totalWords; ) {
+        const op = word(pos);
+        const wc = word(pos + 1);
+        switch (op) {
+          case VK_CMD.BIND_PIPELINE: {
+            const p = dev.pipelines.get(word(pos + 2));
+            if (!p) {
+              this.releaseEphemeral(dev, tempBufs);
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
+            boundPipe = p;
+            break;
+          }
+          case VK_CMD.BIND_DESCRIPTOR_SET: {
+            if (wc < 4) {
+              this.releaseEphemeral(dev, tempBufs);
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
+            const setIndex = word(pos + 2);
+            const entryCount = word(pos + 3);
+            if (wc < 4 + entryCount * 7) {
+              this.releaseEphemeral(dev, tempBufs);
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
+            const map = new Map<number, BoundDescriptorEntry>();
+            for (let i = 0; i < entryCount; i++) {
+              const b = pos + 4 + i * 7;
+              map.set(word(b), {
+                binding: word(b),
+                memId: word(b + 1),
+                offset: u64(word(b + 2), word(b + 3)),
+                size: u64(word(b + 4), word(b + 5)),
+                isUniform: word(b + 6) !== 0,
+              });
+            }
+            boundSets.set(setIndex, map);
+            break;
+          }
+          case VK_CMD.PUSH_CONSTANTS:
+            // Already snapshotted in pre-scan.
+            break;
+          case VK_CMD.DISPATCH: {
+            if (wc < 5) {
+              this.releaseEphemeral(dev, tempBufs);
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
+            const gx = word(pos + 2);
+            const gy = word(pos + 3);
+            const gz = word(pos + 4);
+            if (gx === 0 || gy === 0 || gz === 0) break;
+            const prep = prepareDispatch();
+            if (!prep.ok || !boundPipe) {
+              this.releaseEphemeral(dev, tempBufs);
+              return prep.ok ? VK_RESULT.ERROR_INITIALIZATION_FAILED : prep.rc;
+            }
+            const cp = ensurePass();
+            cp.setPipeline(boundPipe.pipeline);
+            for (const [g, bg] of prep.groups) cp.setBindGroup(g, bg);
+            if (boundPipe.meta.pcGroup !== null && boundPipe.pcLayout && pcBuf) {
+              let pcBg = pcBindGroups.get(boundPipe.pcLayout);
+              if (!pcBg) {
+                pcBg = dev.device.createBindGroup({
+                  layout: boundPipe.pcLayout,
+                  entries: [{ binding: 0, resource: { buffer: pcBuf, offset: 0, size: boundPipe.meta.pcSize } }],
+                });
+                pcBindGroups.set(boundPipe.pcLayout, pcBg);
+              }
+              const slot = dispatchPcSlot.get(pos) ?? 0;
+              cp.setBindGroup(boundPipe.meta.pcGroup, pcBg, [slot * PC_SLOT_STRIDE]);
+            }
+            cp.dispatchWorkgroups(gx, gy, gz);
+            break;
+          }
+          case VK_CMD.DISPATCH_INDIRECT: {
+            if (wc < 5) {
+              this.releaseEphemeral(dev, tempBufs);
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
+            const mem = dev.memories.get(word(pos + 2));
+            const off = u64(word(pos + 3), word(pos + 4));
+            if (!mem || off + 12 > mem.alignedSize || (off & 3) !== 0) {
+              this.releaseEphemeral(dev, tempBufs);
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
+            const prep = prepareDispatch({ buf: mem.buf, offset: off });
+            if (!prep.ok || !boundPipe || !prep.indirect) {
+              this.releaseEphemeral(dev, tempBufs);
+              return prep.ok ? VK_RESULT.ERROR_INITIALIZATION_FAILED : prep.rc;
+            }
+            const cp = ensurePass();
+            cp.setPipeline(boundPipe.pipeline);
+            for (const [g, bg] of prep.groups) cp.setBindGroup(g, bg);
+            if (boundPipe.meta.pcGroup !== null && boundPipe.pcLayout && pcBuf) {
+              let pcBg = pcBindGroups.get(boundPipe.pcLayout);
+              if (!pcBg) {
+                pcBg = dev.device.createBindGroup({
+                  layout: boundPipe.pcLayout,
+                  entries: [{ binding: 0, resource: { buffer: pcBuf, offset: 0, size: boundPipe.meta.pcSize } }],
+                });
+                pcBindGroups.set(boundPipe.pcLayout, pcBg);
+              }
+              const slot = dispatchPcSlot.get(pos) ?? 0;
+              cp.setBindGroup(boundPipe.meta.pcGroup, pcBg, [slot * PC_SLOT_STRIDE]);
+            }
+            cp.dispatchWorkgroupsIndirect(prep.indirect.buf, prep.indirect.offset);
+            break;
+          }
+          case VK_CMD.COPY_BUFFER: {
+            if (wc < 10) {
+              this.releaseEphemeral(dev, tempBufs);
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
+            const srcMem = dev.memories.get(word(pos + 2));
+            const dstMem = dev.memories.get(word(pos + 3));
+            const srcOff = u64(word(pos + 4), word(pos + 5));
+            const dstOff = u64(word(pos + 6), word(pos + 7));
+            const size = u64(word(pos + 8), word(pos + 9));
+            if (!srcMem || !dstMem || srcOff + size > srcMem.alignedSize || dstOff + size > dstMem.alignedSize) {
+              this.releaseEphemeral(dev, tempBufs);
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
+            if (size === 0) break;
+            if (srcOff % 4 === 0 && dstOff % 4 === 0 && size % 4 === 0) {
+              endPass();
+              encoder.copyBufferToBuffer(srcMem.buf, srcOff, dstMem.buf, dstOff, size);
+            } else {
+              // Unaligned byte copy via built-in compute shader; slice storage bindings to stay within maxStorageBufferBindingSize.
+              const pipe = this.getByteCopyPipeline(dev);
+              const align = Math.max(4, dev.limits.minStorageBufferOffsetAlignment || 256);
+              const srcBase = Math.floor(srcOff / align) * align;
+              const srcEnd = Math.min(srcMem.alignedSize, Math.ceil((srcOff + size) / 4) * 4);
+              const dstBase = Math.floor(dstOff / align) * align;
+              const dstEnd = Math.min(dstMem.alignedSize, Math.ceil((dstOff + size) / 4) * 4);
+              const groups = Math.min(Math.ceil(size / 64), dev.limits.maxComputeWorkgroupsPerDimension);
+              const ubo = allocTemp(16, BUFFER_UNIFORM | BUFFER_COPY_DST);
+              dev.device.queue.writeBuffer(
+                ubo,
+                0,
+                new Uint32Array([(srcOff - srcBase) >>> 0, (dstOff - dstBase) >>> 0, size >>> 0, (groups * 64) >>> 0]),
+              );
+              const bg = dev.device.createBindGroup({
+                layout: pipe.bgl,
+                entries: [
+                  { binding: 0, resource: { buffer: ubo } },
+                  { binding: 1, resource: { buffer: srcMem.buf, offset: srcBase, size: srcEnd - srcBase } },
+                  { binding: 2, resource: { buffer: dstMem.buf, offset: dstBase, size: dstEnd - dstBase } },
+                ],
+              });
+              const cp = ensurePass();
+              cp.setPipeline(pipe.pipeline);
+              cp.setBindGroup(0, bg);
+              cp.dispatchWorkgroups(groups, 1, 1);
+            }
+            break;
+          }
+          case VK_CMD.FILL_BUFFER: {
+            if (wc < 8) {
+              this.releaseEphemeral(dev, tempBufs);
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
+            const dstMem = dev.memories.get(word(pos + 2));
+            const dstOff = u64(word(pos + 3), word(pos + 4));
+            const rawSize = u64(word(pos + 5), word(pos + 6));
+            const fillVal = word(pos + 7);
+            if (!dstMem || dstOff > dstMem.alignedSize || (dstOff & 3) !== 0) {
+              this.releaseEphemeral(dev, tempBufs);
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
+            const size = rawSize >= 0xffffffffffff ? (dstMem.alignedSize - dstOff) & ~3 : rawSize;
+            if (size === 0) break;
+            if (dstOff + size > dstMem.alignedSize || (size & 3) !== 0) {
+              this.releaseEphemeral(dev, tempBufs);
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
+            if (fillVal === 0) {
+              endPass();
+              encoder.clearBuffer(dstMem.buf, dstOff, size);
+            } else {
+              const pipe = this.getFillPipeline(dev);
+              const align = Math.max(4, dev.limits.minStorageBufferOffsetAlignment || 256);
+              const dstBase = Math.floor(dstOff / align) * align;
+              const dstEnd = Math.min(dstMem.alignedSize, dstOff + size);
+              const wordCount = size >>> 2;
+              const groups = Math.min(Math.ceil(wordCount / 64), dev.limits.maxComputeWorkgroupsPerDimension);
+              const ubo = allocTemp(16, BUFFER_UNIFORM | BUFFER_COPY_DST);
+              dev.device.queue.writeBuffer(
+                ubo,
+                0,
+                new Uint32Array([((dstOff - dstBase) >>> 2) >>> 0, wordCount >>> 0, fillVal >>> 0, (groups * 64) >>> 0]),
+              );
+              const bg = dev.device.createBindGroup({
+                layout: pipe.bgl,
+                entries: [
+                  { binding: 0, resource: { buffer: ubo } },
+                  { binding: 1, resource: { buffer: dstMem.buf, offset: dstBase, size: dstEnd - dstBase } },
+                ],
+              });
+              const cp = ensurePass();
+              cp.setPipeline(pipe.pipeline);
+              cp.setBindGroup(0, bg);
+              cp.dispatchWorkgroups(groups, 1, 1);
+            }
+            break;
+          }
+          case VK_CMD.UPDATE_BUFFER: {
+            const dstMem = dev.memories.get(word(pos + 2));
+            const dstOff = u64(word(pos + 3), word(pos + 4));
+            const info = updateOffsets.get(pos);
+            if (!dstMem || !info || !updateBuf || dstOff + info.size > dstMem.alignedSize || (dstOff & 3) !== 0) {
+              this.releaseEphemeral(dev, tempBufs);
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
+            if (info.size > 0) {
+              endPass();
+              encoder.copyBufferToBuffer(updateBuf, info.offset, dstMem.buf, dstOff, info.size);
+            }
+            break;
+          }
+          case VK_CMD.PIPELINE_BARRIER:
+            // WebGPU guarantees storage-to-storage synchronization within a compute pass and automatically tracks
+            // transfer barriers when pass ends/starts; no extra pass break is needed.
+            break;
+          default:
+            this.releaseEphemeral(dev, tempBufs);
+            return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+        }
+        pos += wc;
+      }
+
+      endPass();
+      dev.device.queue.submit([encoder.finish()]);
+
+      const doneP = dev.device.queue
+        .onSubmittedWorkDone()
+        .catch(() => {})
+        .finally(() => {
+          this.releaseEphemeral(dev, tempBufs);
+        });
+      dev.lastWork = doneP;
+      if (fenceId !== 0) {
+        const fence: VkFenceState = { signaled: false, promise: null };
+        fence.promise = doneP.then(() => {
+          fence.signaled = true;
+        });
+        dev.fences.set(fenceId, fence);
+      }
+      return VK_RESULT.SUCCESS;
+    } catch (err) {
+      this.releaseEphemeral(dev, tempBufs);
+      this.host.log(`vulkan queueSubmit failed: ${err}`);
+      return VK_RESULT.ERROR_DEVICE_LOST;
+    }
+  }
+}
