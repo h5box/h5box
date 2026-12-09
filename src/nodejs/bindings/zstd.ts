@@ -59,7 +59,7 @@ export function createZstdClasses(rt: Runtime) {
     }
 
     /** Init: the context in the library and its dictionary; what went wrong, or null. */
-    protected start(size: number, dictionary: Uint8Array | null, rejectGarbage: boolean): Failure | null {
+    protected start(_size: number, dictionary: Uint8Array | null, _rejectGarbage: boolean): Failure | null {
       const { lib } = this.held;
       const s = this.replace(() => lib.x.zs_new(this instanceof Compress ? 1 : 0));
       if (!s) return ['Could not initialize zstd instance', -1, 'ERR_ZLIB_INITIALIZATION_FAILED'];

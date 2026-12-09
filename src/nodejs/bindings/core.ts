@@ -550,7 +550,7 @@ export function createUtilBinding(rt: Runtime): Binding {
       const entry = proxyDetails.get(v as object)!;
       return fullProxy ? [entry[0], entry[1]] : entry[0];
     },
-    previewEntries: (v: unknown, isIterator?: boolean) => (isIterator ? [[], false] : []),
+    previewEntries: (_v: unknown, isIterator?: boolean) => (isIterator ? [[], false] : []),
     getExternalValue: () => 0n,
     getCallerLocation,
     // Whether the first frame outside Node's own code is in a node_modules directory (deprecations skip those).
@@ -693,7 +693,7 @@ export function createUtilBinding(rt: Runtime): Binding {
         this.ref = new WeakRef(target);
       }
       get(): object | undefined {
-        return this.ref.deref();
+        return this.strong ?? this.ref.deref();
       }
       incRef(): void {
         this.strong = this.ref.deref() ?? null;

@@ -27,7 +27,7 @@ import { currentFrame, withFrame } from '../asynccontext.ts';
 import type { AnyObject, Binding } from '../runtime.ts';
 import { UV_EOF } from '../uv.ts';
 import { bytes, encodeString, encodingNumber } from './buffer.ts';
-import { PROVIDER, concat } from './core.ts';
+import { PROVIDER } from './core.ts';
 import { haveNative } from '../lib.ts';
 import { type Lib, native, setCallbacks } from './native.ts';
 import { WriteWrap, type StreamContext } from './stream.ts';
@@ -315,7 +315,7 @@ export function createHttp2Bindings(streams: StreamContext): { http2: Binding; s
       h2cb_not_sent: on((s, type, id, error) => s.onFrameNotSent(type, id, error)),
       h2cb_goaway_sent: on((s) => s.onGoawaySent()),
       h2cb_close: on((s, id, code) => s.onStreamClose(id, code >>> 0)),
-      h2cb_data: on((s, flags, id, data, len) => s.onDataChunk(id, data >>> 0, len)),
+      h2cb_data: on((s, _flags, id, data, len) => s.onDataChunk(id, data >>> 0, len)),
       h2cb_invalid_frame: on((s, error) => s.onInvalidFrame(error)),
       h2cb_error: on((s, error) => s.onError(error)),
       h2cb_read: on((s, id, length, flags) => s.onRead(id, length, flags >>> 0)),

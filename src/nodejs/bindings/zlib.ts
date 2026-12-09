@@ -14,7 +14,6 @@ import { createZstdClasses } from './zstd.ts';
 
 const NONE = 0;
 const DEFLATE = 1;
-const INFLATE = 2;
 const GZIP = 3;
 const GUNZIP = 4;
 const DEFLATERAW = 5;

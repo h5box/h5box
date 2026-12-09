@@ -36,7 +36,6 @@ const ERROR = 1;
 const ABORT = 4;
 const BUSY = 5;
 const LOCKED = 6;
-const NOMEM = 7;
 const ROW = 100;
 const DONE = 101;
 const DENY = 1;
