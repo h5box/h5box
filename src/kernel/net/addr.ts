@@ -19,8 +19,9 @@ export const FETCH_ADDRESS = '10.0.2.4';
 /** Extracts the dotted IPv4 string from an IPv4-mapped IPv6 address (::ffff:a.b.c.d), or null. */
 export function mappedIpv4(addr: string | undefined): string | null {
   if (!addr) return null;
-  const m = /^0:0:0:0:0:ffff:([0-9a-f]+):([0-9a-f]+)$/.exec(addr);
+  const m = /^(?:(?:0+:){5}|::)ffff:(?:([0-9a-f]{1,4}):([0-9a-f]{1,4})|(\d+\.\d+\.\d+\.\d+))$/i.exec(addr);
   if (!m) return null;
+  if (m[3]) return m[3];
   const hi = parseInt(m[1], 16);
   const lo = parseInt(m[2], 16);
   return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
@@ -43,7 +44,7 @@ export function isLocalAddress(a: { family: number; addr?: string }): boolean {
 
 /** "Any address" of either family, or none given. */
 export function isAnyAddress(addr: string | undefined): boolean {
-  return !addr || addr === '0.0.0.0' || addr === '0:0:0:0:0:0:0:0';
+  return !addr || addr === '0.0.0.0' || addr === '0:0:0:0:0:0:0:0' || addr === '::';
 }
 
 /** The address of the box that a connection to `dest` (isLocalAddress) arrives at: "any address" is the loopback. */

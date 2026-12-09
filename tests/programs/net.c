@@ -1,5 +1,19 @@
-// Sockets: TCP over the box's loopback, UNIX socket pairs, poll, shutdown.
+// Sockets: TCP over the box's loopback, UNIX socket pairs, poll, shutdown, IPv6 UDP connect/disconnect.
 #include "wali.h"
+
+#define AF_UNSPEC 0
+#define AF_INET6 10
+#define IPPROTO_IPV6 41
+#define IPV6_V6ONLY 26
+#define EAFNOSUPPORT 97
+
+struct ksockaddr_in6 {
+  u16 family;
+  u16 port;
+  u32 flowinfo;
+  u8 addr[16];
+  u32 scope_id;
+};
 
 static void fill_addr(struct ksockaddr_in *a, int port) {
   memset(a, 0, sizeof *a);
@@ -7,6 +21,132 @@ static void fill_addr(struct ksockaddr_in *a, int port) {
   a->port = htons((u16)port);
   a->addr[0] = 127;
   a->addr[3] = 1;
+}
+
+static void fill_addr6(struct ksockaddr_in6 *a, int port, const u8 ip[16]) {
+  memset(a, 0, sizeof *a);
+  a->family = AF_INET6;
+  a->port = htons((u16)port);
+  memcpy(a->addr, ip, 16);
+}
+
+static void test_udp6(void) {
+  static const u8 v6_any[16] = {0};
+  static const u8 v6_lo[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+  static const u8 v6_v4lo[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1};
+  static const u8 v6_v4box[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 10, 0, 2, 15};
+
+  struct ksockaddr_in6 dst6_lo, dst6_v4lo, got6, peer6;
+  struct ksockaddr_in dst4_lo, dst4_ext, got4;
+  struct ksockaddr_in unspec;
+  memset(&unspec, 0, sizeof unspec);
+  unspec.family = AF_UNSPEC;
+  fill_addr6(&dst6_lo, 80, v6_lo);
+  fill_addr6(&dst6_v4lo, 80, v6_v4lo);
+  fill_addr(&dst4_lo, 80);
+  fill_addr(&dst4_ext, 80);
+  dst4_ext.addr[0] = 1, dst4_ext.addr[1] = 1, dst4_ext.addr[2] = 1, dst4_ext.addr[3] = 1;
+
+  // glibc getaddrinfo() address sorting sequence:
+  // AF_INET6 UDP -> connect(::1) -> connect(AF_UNSPEC) -> connect(AF_INET 127.0.0.1).
+  int fd = (int)sys_socket(AF_INET6, SOCK_DGRAM, 0);
+  CHECK(fd >= 0);
+  CHECK(sys_connect(fd, &dst6_lo, sizeof dst6_lo) == 0);
+  usize len = sizeof got6;
+  CHECK(sys_getsockname(fd, &got6, &len) == 0 && got6.family == AF_INET6 && !memcmp(got6.addr, v6_lo, 16) && got6.port != 0);
+  len = sizeof peer6;
+  CHECK(sys_getpeername(fd, &peer6, &len) == 0 && peer6.family == AF_INET6 && !memcmp(peer6.addr, v6_lo, 16) && peer6.port == htons(80));
+  CHECK(sys_connect(fd, &unspec, sizeof unspec) == 0);
+  len = sizeof got6;
+  CHECK(sys_getsockname(fd, &got6, &len) == 0 && got6.family == AF_INET6 && !memcmp(got6.addr, v6_any, 16) && got6.port == 0);
+  len = sizeof peer6;
+  CHECK(sys_getpeername(fd, &peer6, &len) == -ENOTCONN);
+  CHECK(sys_connect(fd, &dst4_lo, sizeof dst4_lo) == 0);
+  len = sizeof got6;
+  CHECK(sys_getsockname(fd, &got6, &len) == 0 && got6.family == AF_INET6 && !memcmp(got6.addr, v6_v4lo, 16) && got6.port != 0);
+  len = sizeof peer6;
+  CHECK(sys_getpeername(fd, &peer6, &len) == 0 && peer6.family == AF_INET6 && !memcmp(peer6.addr, v6_v4lo, 16) && peer6.port == htons(80));
+  CHECK(sys_connect(fd, &unspec, sizeof unspec) == 0);
+  len = sizeof got6;
+  CHECK(sys_getsockname(fd, &got6, &len) == 0 && got6.family == AF_INET6 && !memcmp(got6.addr, v6_any, 16) && got6.port == 0);
+  sys_close(fd);
+
+  // Unbound AF_INET6 UDP connecting directly to AF_INET (loopback and external) and talking to an AF_INET server.
+  int srv4 = (int)sys_socket(AF_INET, SOCK_DGRAM, 0);
+  CHECK(srv4 >= 0);
+  struct ksockaddr_in srv4_addr;
+  fill_addr(&srv4_addr, 17788);
+  CHECK(sys_bind(srv4, &srv4_addr, sizeof srv4_addr) == 0);
+  fd = (int)sys_socket(AF_INET6, SOCK_DGRAM, 0);
+  CHECK(fd >= 0);
+  CHECK(sys_connect(fd, &srv4_addr, sizeof srv4_addr) == 0);
+  len = sizeof got6;
+  CHECK(sys_getsockname(fd, &got6, &len) == 0 && got6.family == AF_INET6 && !memcmp(got6.addr, v6_v4lo, 16) && got6.port != 0);
+  CHECK(sys_write(fd, "v6->v4", 6) == 6);
+  char msg[16];
+  struct ksockaddr_in from4;
+  usize flen = sizeof from4;
+  CHECK(sys_recvfrom(srv4, msg, sizeof msg, 0, &from4, &flen) == 6 && !memcmp(msg, "v6->v4", 6));
+  CHECK(from4.family == AF_INET && from4.addr[0] == 127 && from4.addr[3] == 1 && from4.port == got6.port);
+  CHECK(sys_sendto(srv4, "v4->v6", 6, 0, &from4, flen) == 6);
+  CHECK(sys_read(fd, msg, sizeof msg) == 6 && !memcmp(msg, "v4->v6", 6));
+  sys_close(fd);
+  sys_close(srv4);
+
+  fd = (int)sys_socket(AF_INET6, SOCK_DGRAM, 0);
+  CHECK(sys_connect(fd, &dst4_ext, sizeof dst4_ext) == 0);
+  len = sizeof got6;
+  CHECK(sys_getsockname(fd, &got6, &len) == 0 && got6.family == AF_INET6 && !memcmp(got6.addr, v6_v4box, 16) && got6.port != 0);
+  sys_close(fd);
+
+  // Explicitly bound to :: with non-zero port keeps the port on AF_UNSPEC while resetting the address to ::.
+  fd = (int)sys_socket(AF_INET6, SOCK_DGRAM, 0);
+  struct ksockaddr_in6 b6;
+  fill_addr6(&b6, 17789, v6_any);
+  CHECK(sys_bind(fd, &b6, sizeof b6) == 0);
+  CHECK(sys_connect(fd, &dst6_lo, sizeof dst6_lo) == 0);
+  len = sizeof got6;
+  CHECK(sys_getsockname(fd, &got6, &len) == 0 && !memcmp(got6.addr, v6_lo, 16) && got6.port == htons(17789));
+  CHECK(sys_connect(fd, &unspec, sizeof unspec) == 0);
+  len = sizeof got6;
+  CHECK(sys_getsockname(fd, &got6, &len) == 0 && !memcmp(got6.addr, v6_any, 16) && got6.port == htons(17789));
+  CHECK(sys_connect(fd, &dst4_lo, sizeof dst4_lo) == 0);
+  len = sizeof got6;
+  CHECK(sys_getsockname(fd, &got6, &len) == 0 && !memcmp(got6.addr, v6_v4lo, 16) && got6.port == htons(17789));
+  sys_close(fd);
+
+  // Explicitly bound to ::1 keeps ::1 on AF_UNSPEC and rejects IPv4 destinations.
+  fd = (int)sys_socket(AF_INET6, SOCK_DGRAM, 0);
+  fill_addr6(&b6, 17790, v6_lo);
+  CHECK(sys_bind(fd, &b6, sizeof b6) == 0);
+  CHECK(sys_connect(fd, &dst6_lo, sizeof dst6_lo) == 0);
+  CHECK(sys_connect(fd, &unspec, sizeof unspec) == 0);
+  len = sizeof got6;
+  CHECK(sys_getsockname(fd, &got6, &len) == 0 && !memcmp(got6.addr, v6_lo, 16) && got6.port == htons(17790));
+  CHECK(sys_connect(fd, &dst4_lo, sizeof dst4_lo) == -EAFNOSUPPORT);
+  CHECK(sys_connect(fd, &dst6_v4lo, sizeof dst6_v4lo) == -ENETUNREACH);
+  sys_close(fd);
+
+  // IPV6_V6ONLY refuses both AF_INET (EAFNOSUPPORT) and IPv4-mapped AF_INET6 (ENETUNREACH).
+  fd = (int)sys_socket(AF_INET6, SOCK_DGRAM, 0);
+  int one = 1;
+  CHECK(sys_setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one) == 0);
+  CHECK(sys_connect(fd, &dst4_lo, sizeof dst4_lo) == -EAFNOSUPPORT);
+  CHECK(sys_connect(fd, &dst6_v4lo, sizeof dst6_v4lo) == -ENETUNREACH);
+  sys_close(fd);
+
+  // AF_INET UDP: AF_UNSPEC resets unbound address and port; connecting to AF_INET6 fails with EAFNOSUPPORT.
+  fd = (int)sys_socket(AF_INET, SOCK_DGRAM, 0);
+  CHECK(sys_connect(fd, &dst4_lo, sizeof dst4_lo) == 0);
+  len = sizeof got4;
+  CHECK(sys_getsockname(fd, &got4, &len) == 0 && got4.addr[0] == 127 && got4.addr[3] == 1 && got4.port != 0);
+  CHECK(sys_connect(fd, &unspec, sizeof unspec) == 0);
+  len = sizeof got4;
+  CHECK(sys_getsockname(fd, &got4, &len) == 0 && got4.addr[0] == 0 && got4.addr[3] == 0 && got4.port == 0);
+  CHECK(sys_connect(fd, &dst6_lo, sizeof dst6_lo) == -EAFNOSUPPORT);
+  sys_close(fd);
+
+  print("udp6 ok\n");
 }
 
 int app_main(int argc, char **argv) {
@@ -211,6 +351,8 @@ int app_main(int argc, char **argv) {
   srv = (int)sys_socket(AF_INET, SOCK_STREAM, 0);
   CHECK(sys_bind(srv, &addr, sizeof addr) == 0);
   sys_close(srv);
+
+  test_udp6();
 
   print("net ok\n");
   return 0;

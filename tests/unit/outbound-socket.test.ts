@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { NetBackend, NetConnection, NetSink } from '../../src/kernel/net/backend.ts';
 import { FetchBackend } from '../../src/kernel/net/fetch.ts';
+import { mappedIpv4 } from '../../src/kernel/net/addr.ts';
 import { NetStack, Socket, type NetHost } from '../../src/kernel/net/socket.ts';
 import { WispBackend } from '../../src/kernel/net/wisp.ts';
 import type { Task } from '../../src/kernel/task.ts';
@@ -261,5 +262,39 @@ describe('the order in which backends report an orderly close', () => {
     assert.equal(await recv(s), '');
     await checkCloseWait(s);
     s.unref();
+  });
+});
+
+describe('mappedIpv4 and dual-stack IPv6 UDP connect/disconnect', () => {
+  it('mappedIpv4 extracts dotted IPv4 from expanded, compressed and dotted IPv4-mapped IPv6 forms', () => {
+    assert.equal(mappedIpv4('0:0:0:0:0:ffff:7f00:1'), '127.0.0.1');
+    assert.equal(mappedIpv4('0000:0000:0000:0000:0000:FFFF:7F00:0001'), '127.0.0.1');
+    assert.equal(mappedIpv4('::ffff:7f00:1'), '127.0.0.1');
+    assert.equal(mappedIpv4('::ffff:127.0.0.1'), '127.0.0.1');
+    assert.equal(mappedIpv4('0:0:0:0:0:ffff:10.0.2.15'), '10.0.2.15');
+    assert.equal(mappedIpv4('127.0.0.1'), null);
+    assert.equal(mappedIpv4('0:0:0:0:0:0:0:1'), null);
+    assert.equal(mappedIpv4(undefined), null);
+  });
+
+  it('AF_INET6 UDP socket resets local address on AF_UNSPEC and maps AF_INET targets to ::ffff:a.b.c.d', async () => {
+    const net = new NetStack(host);
+    const s = new Socket(net, A.AF_INET6, A.SOCK_DGRAM, A.IPPROTO_UDP, 0).ref();
+    try {
+      await s.connect(thread, { family: A.AF_INET6, addr: '0:0:0:0:0:0:0:1', port: 80 });
+      assert.equal(s.localName().addr, '0:0:0:0:0:0:0:1');
+      assert.ok((s.localName().port ?? 0) > 0);
+      await s.connect(thread, { family: A.AF_UNSPEC });
+      assert.equal(s.localName().addr, '0:0:0:0:0:0:0:0');
+      assert.equal(s.localName().port, 0);
+      await s.connect(thread, { family: A.AF_INET, addr: '127.0.0.1', port: 80 });
+      assert.deepEqual(
+        { family: s.localName().family, addr: s.localName().addr, hasPort: (s.localName().port ?? 0) > 0 },
+        { family: A.AF_INET6, addr: '0:0:0:0:0:ffff:7f00:1', hasPort: true },
+      );
+      assert.deepEqual(s.peerName(), { family: A.AF_INET6, addr: '0:0:0:0:0:ffff:7f00:1', port: 80 });
+    } finally {
+      s.unref();
+    }
   });
 });

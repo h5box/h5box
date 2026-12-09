@@ -12,7 +12,7 @@ describe('networking', () => {
   it('sockets: socketpair, TCP loopback, poll, flow control, EPIPE', async () => {
     const r = await t.exec(['net']);
     assert.equal(r.code, 0, r.stderr + r.stdout);
-    assert.equal(r.stdout, 'socketpair ok\ntcp ok\nbulk ok\nnames ok\nnet ok\n');
+    assert.equal(r.stdout, 'socketpair ok\ntcp ok\nbulk ok\nnames ok\nudp6 ok\nnet ok\n');
   });
 
   it('an HTTP server and client talk inside the box', async () => {
