@@ -69,6 +69,10 @@
 #define H5VK_CMD_FILL_BUFFER         7u
 #define H5VK_CMD_UPDATE_BUFFER       8u
 #define H5VK_CMD_PIPELINE_BARRIER    9u
+#define H5VK_CMD_READBACK            10u
+
+/* Maximum fused readback bytes per submit (64 MiB; matches VK_MAX_FUSED_READBACK_BYTES). */
+#define H5VK_MAX_FUSED_READBACK_BYTES (64u << 20)
 
 /* Feature bits matching VK_FEAT in src/gpu/vulkan-ops.ts. */
 #define H5VK_FEAT_SUBGROUPS          (1u << 0)

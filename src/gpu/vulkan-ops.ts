@@ -44,6 +44,7 @@ export const VK_CMD = {
   FILL_BUFFER: 7,
   UPDATE_BUFFER: 8,
   PIPELINE_BARRIER: 9,
+  READBACK: 10,
 } as const;
 
 /** Vulkan VkResult codes returned across the ring. */
@@ -76,6 +77,9 @@ export const VK_ADAPTER_INFO_BYTES = 192;
 
 /** Maximum chunk size for single buffer upload / readback staging transfer (16 MiB). */
 export const VK_TRANSFER_CHUNK_BYTES = 16 << 20;
+
+/** Maximum single/total fused readback size kept in the MAP_READ staging pool (64 MiB). */
+export const VK_MAX_FUSED_READBACK_BYTES = 64 << 20;
 
 /** Minimum valid guest address for AArch64 processes (matches src/arm64/syscalls.ts LOW). */
 export const VK_GUEST_MIN_ADDR = 0x10000;

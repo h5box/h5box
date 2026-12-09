@@ -13,6 +13,7 @@ import {
   VK_CMD,
   VK_FEAT,
   VK_GUEST_MIN_ADDR,
+  VK_MAX_FUSED_READBACK_BYTES,
   VK_OP,
   VK_RESULT,
   VK_TRANSFER_CHUNK_BYTES,
@@ -30,6 +31,8 @@ export interface VulkanHost {
   log(message: string): void;
   /** Minimum valid guest pointer address (default VK_GUEST_MIN_ADDR = 0x10000). */
   minAddr?: number;
+  /** Optional idle timeout (ms) before pooled MAP_READ staging buffers are destroyed (default 10000). */
+  readbackPoolIdleMs?: number;
 }
 
 /** WebGPU numeric usage / map constants (safe in Node unit tests where browser globals do not exist). */
@@ -43,6 +46,11 @@ const MAP_READ = 0x0001;
 const SHADER_STAGE_COMPUTE = 0x0004;
 
 const PC_SLOT_STRIDE = 256;
+
+const READBACK_POOL_MIN_BYTES = 4096;
+const READBACK_POOL_MAX_TOTAL_BYTES = 96 << 20;
+const READBACK_POOL_MAX_COUNT = 8;
+const READBACK_POOL_IDLE_MS = 10_000;
 
 const td = new TextDecoder();
 const te = new TextEncoder();
@@ -203,6 +211,18 @@ interface BoundDescriptorEntry {
   isUniform: boolean;
 }
 
+interface PooledReadbackBuf {
+  buf: GPUBuffer;
+  size: number;
+  pooled: boolean;
+  lastUsedMs: number;
+}
+
+interface InflightReadback {
+  dstMemId: number;
+  aborted: boolean;
+}
+
 interface VkDeviceState {
   id: number;
   device: GPUDevice;
@@ -214,7 +234,14 @@ interface VkDeviceState {
   pipelines: Map<number, VkPipelineState>;
   fences: Map<number, VkFenceState>;
   ephemeral: Set<GPUBuffer>;
-  lastWork: Promise<void>;
+  pendingWork: Set<Promise<void>>;
+  readbackPool: PooledReadbackBuf[];
+  readbackPoolBytes: number;
+  readbackInFlight: Set<PooledReadbackBuf>;
+  inflightReadbacks: Set<InflightReadback>;
+  poolTimer: ReturnType<typeof setTimeout> | null;
+  rbPoolHits: number;
+  rbPoolMisses: number;
   fillPipe: { pipeline: GPUComputePipeline; bgl: GPUBindGroupLayout } | null;
   byteCopyPipe: { pipeline: GPUComputePipeline; bgl: GPUBindGroupLayout } | null;
 }
@@ -324,9 +351,32 @@ export class VulkanSession {
     let ephemeral = 0;
     for (const d of this.devices.values()) {
       buffers += d.memories.size;
-      ephemeral += d.ephemeral.size;
+      ephemeral += d.ephemeral.size + d.readbackInFlight.size;
     }
     return { devices: this.devices.size, buffers, ephemeral, pendingRings: this.pendingRings.size };
+  }
+
+  /** Pool/cache diagnostics for unit tests (does not change stats() shape). */
+  cacheStats(): {
+    rbPoolIdle: number;
+    rbPoolBytes: number;
+    rbPoolInFlight: number;
+    rbPoolHits: number;
+    rbPoolMisses: number;
+  } {
+    let rbPoolIdle = 0;
+    let rbPoolBytes = 0;
+    let rbPoolInFlight = 0;
+    let rbPoolHits = 0;
+    let rbPoolMisses = 0;
+    for (const d of this.devices.values()) {
+      rbPoolIdle += d.readbackPool.length;
+      rbPoolBytes += d.readbackPoolBytes;
+      rbPoolInFlight += d.readbackInFlight.size;
+      rbPoolHits += d.rbPoolHits;
+      rbPoolMisses += d.rbPoolMisses;
+    }
+    return { rbPoolIdle, rbPoolBytes, rbPoolInFlight, rbPoolHits, rbPoolMisses };
   }
 
   private guestBytes(ptr: number, len: number): Uint8Array | null {
@@ -566,7 +616,14 @@ export class VulkanSession {
             pipelines: new Map(),
             fences: new Map(),
             ephemeral: new Set(),
-            lastWork: Promise.resolve(),
+            pendingWork: new Set(),
+            readbackPool: [],
+            readbackPoolBytes: 0,
+            readbackInFlight: new Set(),
+            inflightReadbacks: new Set(),
+            poolTimer: null,
+            rbPoolHits: 0,
+            rbPoolMisses: 0,
             fillPipe: null,
             byteCopyPipe: null,
           };
@@ -637,11 +694,18 @@ export class VulkanSession {
         need(2);
         const dev = this.devices.get(w(0));
         const memId = w(1);
-        const m = dev?.memories.get(memId);
-        if (dev && m) {
-          m.buf.destroy();
-          dev.memories.delete(memId);
+        const sync = c.words >= 3 && w(2) !== 0;
+        if (dev) {
+          for (const rb of dev.inflightReadbacks) {
+            if (rb.dstMemId === memId) rb.aborted = true;
+          }
+          const m = dev.memories.get(memId);
+          if (m) {
+            m.buf.destroy();
+            dev.memories.delete(memId);
+          }
         }
+        if (sync) r.answer([VK_RESULT.SUCCESS]);
         return false;
       }
 
@@ -829,7 +893,7 @@ export class VulkanSession {
         // Snapshot the command stream out of SharedArrayBuffer before two-pass parsing (prevents guest TOCTOU).
         const streamCopy = new Uint8Array(streamBytes);
         streamCopy.set(streamView);
-        const rc = this.executeSubmit(dev, fenceId, streamCopy);
+        const rc = this.executeSubmit(dev, fenceId, streamCopy, r);
         r.answer([rc]);
         return false;
       }
@@ -943,8 +1007,9 @@ export class VulkanSession {
           return false;
         }
         return this.runAsync(r, async () => {
-          await dev.lastWork;
+          if (dev.pendingWork.size > 0) await Promise.all([...dev.pendingWork]);
           await dev.device.queue.onSubmittedWorkDone().catch(() => {});
+          if (dev.pendingWork.size > 0) await Promise.all([...dev.pendingWork]);
           return [dev.lost ? VK_RESULT.ERROR_DEVICE_LOST : VK_RESULT.SUCCESS];
         });
       }
@@ -958,6 +1023,12 @@ export class VulkanSession {
     const dev = this.devices.get(devId);
     if (!dev) return;
     dev.lost = true;
+    if (dev.poolTimer !== null) {
+      clearTimeout(dev.poolTimer);
+      dev.poolTimer = null;
+    }
+    for (const rb of dev.inflightReadbacks) rb.aborted = true;
+    dev.inflightReadbacks.clear();
     for (const m of dev.memories.values()) {
       try {
         m.buf.destroy();
@@ -972,8 +1043,26 @@ export class VulkanSession {
         // Ignore.
       }
     }
+    for (const e of dev.readbackPool) {
+      try {
+        e.buf.destroy();
+      } catch {
+        // Ignore.
+      }
+    }
+    for (const e of dev.readbackInFlight) {
+      try {
+        e.buf.destroy();
+      } catch {
+        // Ignore.
+      }
+    }
     dev.memories.clear();
     dev.ephemeral.clear();
+    dev.readbackPool.length = 0;
+    dev.readbackPoolBytes = 0;
+    dev.readbackInFlight.clear();
+    dev.pendingWork.clear();
     dev.shaders.clear();
     dev.pipelines.clear();
     dev.fences.clear();
@@ -983,6 +1072,104 @@ export class VulkanSession {
       // Ignore.
     }
     this.devices.delete(devId);
+  }
+
+  private acquireReadbackBuf(dev: VkDeviceState, neededBytes: number): PooledReadbackBuf {
+    const maxFit = Math.max(neededBytes * 2, 65536);
+    let bestIdx = -1;
+    let bestSize = Infinity;
+    for (let i = 0; i < dev.readbackPool.length; i++) {
+      const e = dev.readbackPool[i];
+      if (e.size >= neededBytes && e.size <= maxFit && e.size < bestSize) {
+        bestIdx = i;
+        bestSize = e.size;
+      }
+    }
+    if (bestIdx >= 0) {
+      const [entry] = dev.readbackPool.splice(bestIdx, 1);
+      dev.readbackPoolBytes -= entry.size;
+      dev.readbackInFlight.add(entry);
+      dev.rbPoolHits++;
+      return entry;
+    }
+    const maxSingle = Math.min(dev.limits.maxBufferSize, VK_MAX_FUSED_READBACK_BYTES);
+    const pooled = neededBytes <= maxSingle;
+    let allocSize = neededBytes;
+    if (pooled) {
+      let pow2 = READBACK_POOL_MIN_BYTES;
+      while (pow2 < neededBytes && pow2 < maxSingle) pow2 *= 2;
+      allocSize = Math.min(Math.max(pow2, neededBytes), maxSingle);
+    }
+    const buf = dev.device.createBuffer({ size: allocSize, usage: BUFFER_MAP_READ | BUFFER_COPY_DST });
+    const entry: PooledReadbackBuf = { buf, size: allocSize, pooled, lastUsedMs: performance.now() };
+    dev.readbackInFlight.add(entry);
+    dev.rbPoolMisses++;
+    return entry;
+  }
+
+  private releaseReadbackBuf(dev: VkDeviceState, entry: PooledReadbackBuf, forceDestroy: boolean): void {
+    dev.readbackInFlight.delete(entry);
+    if (forceDestroy || this.closed || dev.lost || !entry.pooled) {
+      try {
+        entry.buf.destroy();
+      } catch {
+        // Ignore.
+      }
+      return;
+    }
+    entry.lastUsedMs = performance.now();
+    dev.readbackPool.push(entry);
+    dev.readbackPoolBytes += entry.size;
+    while (dev.readbackPool.length > READBACK_POOL_MAX_COUNT || dev.readbackPoolBytes > READBACK_POOL_MAX_TOTAL_BYTES) {
+      const old = dev.readbackPool.shift()!;
+      dev.readbackPoolBytes -= old.size;
+      try {
+        old.buf.destroy();
+      } catch {
+        // Ignore.
+      }
+    }
+    this.schedulePoolEvict(dev);
+  }
+
+  private schedulePoolEvict(dev: VkDeviceState, delayMs?: number): void {
+    if (dev.poolTimer !== null || this.closed || dev.lost || dev.readbackPool.length === 0) return;
+    const ttl = this.host.readbackPoolIdleMs ?? READBACK_POOL_IDLE_MS;
+    const wait = Math.max(1, delayMs ?? ttl);
+    const t = setTimeout(() => this.evictIdlePool(dev), wait);
+    (t as { unref?: () => void }).unref?.();
+    dev.poolTimer = t;
+  }
+
+  private evictIdlePool(dev: VkDeviceState): void {
+    dev.poolTimer = null;
+    if (this.closed || dev.lost || dev.readbackPool.length === 0) return;
+    const now = performance.now();
+    const ttl = this.host.readbackPoolIdleMs ?? READBACK_POOL_IDLE_MS;
+    let oldestRemaining = Infinity;
+    let keep = 0;
+    let totalBytes = 0;
+    for (let i = 0; i < dev.readbackPool.length; i++) {
+      const e = dev.readbackPool[i];
+      const age = now - e.lastUsedMs;
+      if (age >= ttl) {
+        try {
+          e.buf.destroy();
+        } catch {
+          // Ignore.
+        }
+      } else {
+        dev.readbackPool[keep++] = e;
+        totalBytes += e.size;
+        const rem = ttl - age;
+        if (rem < oldestRemaining) oldestRemaining = rem;
+      }
+    }
+    dev.readbackPool.length = keep;
+    dev.readbackPoolBytes = totalBytes;
+    if (keep > 0 && Number.isFinite(oldestRemaining)) {
+      this.schedulePoolEvict(dev, oldestRemaining);
+    }
   }
 
   private trackEphemeral(dev: VkDeviceState, buf: GPUBuffer): void {
@@ -1037,35 +1224,45 @@ export class VulkanSession {
     dstPtr: number,
     byteLen: number,
   ): Promise<number[]> {
+    const maxChunk = Math.min(dev.limits.maxBufferSize, VK_MAX_FUSED_READBACK_BYTES);
     let copied = 0;
     while (copied < byteLen) {
       if (this.closed || dev.lost) return [VK_RESULT.ERROR_DEVICE_LOST];
       const curSrc = srcOff + copied;
-      const chunk = Math.min(byteLen - copied, VK_TRANSFER_CHUNK_BYTES);
-      const alignedOff = curSrc & ~3;
+      const chunk = Math.min(byteLen - copied, maxChunk);
+      const alignedOff = Math.floor(curSrc / 4) * 4;
       const headPad = curSrc - alignedOff;
       const alignedLen = Math.ceil((headPad + chunk) / 4) * 4;
-      const staging = dev.device.createBuffer({ size: alignedLen, usage: BUFFER_MAP_READ | BUFFER_COPY_DST });
-      this.trackEphemeral(dev, staging);
+      const entry = this.acquireReadbackBuf(dev, alignedLen);
+      let unmapOk = false;
       try {
         const enc = dev.device.createCommandEncoder();
-        enc.copyBufferToBuffer(mem.buf, alignedOff, staging, 0, alignedLen);
+        enc.copyBufferToBuffer(mem.buf, alignedOff, entry.buf, 0, alignedLen);
         dev.device.queue.submit([enc.finish()]);
-        await staging.mapAsync(MAP_READ, 0, alignedLen);
-        if (this.closed || dev.lost) return [VK_RESULT.ERROR_DEVICE_LOST];
-        const mapped = new Uint8Array(staging.getMappedRange(0, alignedLen));
+        await entry.buf.mapAsync(MAP_READ, 0, alignedLen);
+        if (this.closed || dev.lost) {
+          try {
+            entry.buf.unmap();
+          } catch {
+            // Ignore.
+          }
+          return [VK_RESULT.ERROR_DEVICE_LOST];
+        }
+        const mapped = new Uint8Array(entry.buf.getMappedRange(0, alignedLen));
         const dst = this.guestBytes(dstPtr + copied, chunk);
         if (!dst) {
-          staging.unmap();
+          entry.buf.unmap();
+          unmapOk = true;
           return [VK_RESULT.ERROR_OUT_OF_HOST_MEMORY];
         }
         dst.set(mapped.subarray(headPad, headPad + chunk));
-        staging.unmap();
+        entry.buf.unmap();
+        unmapOk = true;
       } catch (err) {
         this.host.log(`vulkan bufferReadback failed: ${err}`);
         return [VK_RESULT.ERROR_DEVICE_LOST];
       } finally {
-        this.releaseEphemeral(dev, [staging]);
+        this.releaseReadbackBuf(dev, entry, !unmapOk);
       }
       copied += chunk;
     }
@@ -1221,7 +1418,7 @@ export class VulkanSession {
   }
 
   /** Decodes and executes a VK_OP.QUEUE_SUBMIT command stream synchronously onto device.queue. */
-  private executeSubmit(dev: VkDeviceState, fenceId: number, streamBytes: Uint8Array): number {
+  private executeSubmit(dev: VkDeviceState, fenceId: number, streamBytes: Uint8Array, submitRing: RingReader): number {
     if ((streamBytes.byteLength & 3) !== 0) return VK_RESULT.ERROR_INITIALIZATION_FAILED;
     const totalWords = streamBytes.byteLength >>> 2;
     const dv = new DataView(streamBytes.buffer, streamBytes.byteOffset, streamBytes.byteLength);
@@ -1284,6 +1481,21 @@ export class VulkanSession {
           totalUpdateBytes += sz;
           break;
         }
+        case VK_CMD.READBACK: {
+          if (wc < 9) return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+          const srcMem = dev.memories.get(word(pos + 2));
+          const dstMem = dev.memories.get(word(pos + 3));
+          const srcOff = u64(word(pos + 4), word(pos + 5));
+          const dstPtr = word(pos + 6);
+          const byteLen = word(pos + 7);
+          if (!srcMem || !dstMem || srcOff + byteLen > srcMem.alignedSize) {
+            return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+          }
+          if (byteLen > 0 && !this.guestBytes(dstPtr, byteLen)) {
+            return VK_RESULT.ERROR_OUT_OF_HOST_MEMORY;
+          }
+          break;
+        }
         default:
           break;
       }
@@ -1291,6 +1503,24 @@ export class VulkanSession {
     }
 
     const tempBufs: GPUBuffer[] = [];
+    const fusedReadbacks: {
+      entry: PooledReadbackBuf;
+      guard: InflightReadback;
+      dstMemId: number;
+      dstMem: VkMemoryState;
+      dstGuestPtr: number;
+      byteLen: number;
+      headPad: number;
+      alignedLen: number;
+    }[] = [];
+    const cleanupFailed = (): void => {
+      this.releaseEphemeral(dev, tempBufs);
+      for (const rb of fusedReadbacks) {
+        dev.inflightReadbacks.delete(rb.guard);
+        this.releaseReadbackBuf(dev, rb.entry, false);
+      }
+      fusedReadbacks.length = 0;
+    };
     const allocTemp = (size: number, usage: number): GPUBuffer => {
       const b = dev.device.createBuffer({ size: Math.max(4, Math.ceil(size / 4) * 4), usage });
       this.trackEphemeral(dev, b);
@@ -1441,26 +1671,27 @@ export class VulkanSession {
         return { ok: true, indirect: effIndirect, pcSlot: null, groups };
       };
 
+      let hasCmdAfterReadback = false;
       for (let pos = 0; pos < totalWords; ) {
         if (pos + 2 > totalWords) {
-          this.releaseEphemeral(dev, tempBufs);
+          cleanupFailed();
           return VK_RESULT.ERROR_INITIALIZATION_FAILED;
         }
         const op = word(pos);
         const wc = word(pos + 1);
         if (wc < 2 || pos + wc > totalWords) {
-          this.releaseEphemeral(dev, tempBufs);
+          cleanupFailed();
           return VK_RESULT.ERROR_INITIALIZATION_FAILED;
         }
         switch (op) {
           case VK_CMD.BIND_PIPELINE: {
             if (wc < 3) {
-              this.releaseEphemeral(dev, tempBufs);
+              cleanupFailed();
               return VK_RESULT.ERROR_INITIALIZATION_FAILED;
             }
             const p = dev.pipelines.get(word(pos + 2));
             if (!p) {
-              this.releaseEphemeral(dev, tempBufs);
+              cleanupFailed();
               return VK_RESULT.ERROR_INITIALIZATION_FAILED;
             }
             boundPipe = p;
@@ -1468,13 +1699,13 @@ export class VulkanSession {
           }
           case VK_CMD.BIND_DESCRIPTOR_SET: {
             if (wc < 4) {
-              this.releaseEphemeral(dev, tempBufs);
+              cleanupFailed();
               return VK_RESULT.ERROR_INITIALIZATION_FAILED;
             }
             const setIndex = word(pos + 2);
             const entryCount = word(pos + 3);
             if (wc < 4 + entryCount * 7) {
-              this.releaseEphemeral(dev, tempBufs);
+              cleanupFailed();
               return VK_RESULT.ERROR_INITIALIZATION_FAILED;
             }
             const map = new Map<number, BoundDescriptorEntry>();
@@ -1496,16 +1727,17 @@ export class VulkanSession {
             break;
           case VK_CMD.DISPATCH: {
             if (wc < 5) {
-              this.releaseEphemeral(dev, tempBufs);
+              cleanupFailed();
               return VK_RESULT.ERROR_INITIALIZATION_FAILED;
             }
             const gx = word(pos + 2);
             const gy = word(pos + 3);
             const gz = word(pos + 4);
             if (gx === 0 || gy === 0 || gz === 0) break;
+            if (fusedReadbacks.length > 0) hasCmdAfterReadback = true;
             const prep = prepareDispatch();
             if (!prep.ok || !boundPipe) {
-              this.releaseEphemeral(dev, tempBufs);
+              cleanupFailed();
               return prep.ok ? VK_RESULT.ERROR_INITIALIZATION_FAILED : prep.rc;
             }
             const cp = ensurePass();
@@ -1528,18 +1760,19 @@ export class VulkanSession {
           }
           case VK_CMD.DISPATCH_INDIRECT: {
             if (wc < 5) {
-              this.releaseEphemeral(dev, tempBufs);
+              cleanupFailed();
               return VK_RESULT.ERROR_INITIALIZATION_FAILED;
             }
             const mem = dev.memories.get(word(pos + 2));
             const off = u64(word(pos + 3), word(pos + 4));
             if (!mem || off + 12 > mem.alignedSize || (off & 3) !== 0) {
-              this.releaseEphemeral(dev, tempBufs);
+              cleanupFailed();
               return VK_RESULT.ERROR_INITIALIZATION_FAILED;
             }
+            if (fusedReadbacks.length > 0) hasCmdAfterReadback = true;
             const prep = prepareDispatch({ buf: mem.buf, offset: off });
             if (!prep.ok || !boundPipe || !prep.indirect) {
-              this.releaseEphemeral(dev, tempBufs);
+              cleanupFailed();
               return prep.ok ? VK_RESULT.ERROR_INITIALIZATION_FAILED : prep.rc;
             }
             const cp = ensurePass();
@@ -1562,7 +1795,7 @@ export class VulkanSession {
           }
           case VK_CMD.COPY_BUFFER: {
             if (wc < 10) {
-              this.releaseEphemeral(dev, tempBufs);
+              cleanupFailed();
               return VK_RESULT.ERROR_INITIALIZATION_FAILED;
             }
             const srcMem = dev.memories.get(word(pos + 2));
@@ -1571,10 +1804,11 @@ export class VulkanSession {
             const dstOff = u64(word(pos + 6), word(pos + 7));
             const size = u64(word(pos + 8), word(pos + 9));
             if (!srcMem || !dstMem || srcOff + size > srcMem.alignedSize || dstOff + size > dstMem.alignedSize) {
-              this.releaseEphemeral(dev, tempBufs);
+              cleanupFailed();
               return VK_RESULT.ERROR_INITIALIZATION_FAILED;
             }
             if (size === 0) break;
+            if (fusedReadbacks.length > 0) hasCmdAfterReadback = true;
             if (srcOff % 4 === 0 && dstOff % 4 === 0 && size % 4 === 0) {
               endPass();
               encoder.copyBufferToBuffer(srcMem.buf, srcOff, dstMem.buf, dstOff, size);
@@ -1610,7 +1844,7 @@ export class VulkanSession {
           }
           case VK_CMD.FILL_BUFFER: {
             if (wc < 8) {
-              this.releaseEphemeral(dev, tempBufs);
+              cleanupFailed();
               return VK_RESULT.ERROR_INITIALIZATION_FAILED;
             }
             const dstMem = dev.memories.get(word(pos + 2));
@@ -1618,15 +1852,16 @@ export class VulkanSession {
             const rawSize = u64(word(pos + 5), word(pos + 6));
             const fillVal = word(pos + 7);
             if (!dstMem || dstOff > dstMem.alignedSize || (dstOff & 3) !== 0) {
-              this.releaseEphemeral(dev, tempBufs);
+              cleanupFailed();
               return VK_RESULT.ERROR_INITIALIZATION_FAILED;
             }
             const size = rawSize >= 0xffffffffffff ? (dstMem.alignedSize - dstOff) & ~3 : rawSize;
             if (size === 0) break;
             if (dstOff + size > dstMem.alignedSize || (size & 3) !== 0) {
-              this.releaseEphemeral(dev, tempBufs);
+              cleanupFailed();
               return VK_RESULT.ERROR_INITIALIZATION_FAILED;
             }
+            if (fusedReadbacks.length > 0) hasCmdAfterReadback = true;
             if (fillVal === 0) {
               endPass();
               encoder.clearBuffer(dstMem.buf, dstOff, size);
@@ -1659,20 +1894,53 @@ export class VulkanSession {
           }
           case VK_CMD.UPDATE_BUFFER: {
             if (wc < 6) {
-              this.releaseEphemeral(dev, tempBufs);
+              cleanupFailed();
               return VK_RESULT.ERROR_INITIALIZATION_FAILED;
             }
             const dstMem = dev.memories.get(word(pos + 2));
             const dstOff = u64(word(pos + 3), word(pos + 4));
             const info = updateOffsets.get(pos);
             if (!dstMem || !info || !updateBuf || dstOff + info.size > dstMem.alignedSize || (dstOff & 3) !== 0) {
-              this.releaseEphemeral(dev, tempBufs);
+              cleanupFailed();
               return VK_RESULT.ERROR_INITIALIZATION_FAILED;
             }
             if (info.size > 0) {
+              if (fusedReadbacks.length > 0) hasCmdAfterReadback = true;
               endPass();
               encoder.copyBufferToBuffer(updateBuf, info.offset, dstMem.buf, dstOff, info.size);
             }
+            break;
+          }
+          case VK_CMD.READBACK: {
+            if (wc < 9) {
+              cleanupFailed();
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
+            const srcMemId = word(pos + 2);
+            const dstMemId = word(pos + 3);
+            const srcOff = u64(word(pos + 4), word(pos + 5));
+            const dstGuestPtr = word(pos + 6);
+            const byteLen = word(pos + 7);
+            const srcMem = dev.memories.get(srcMemId);
+            const dstMem = dev.memories.get(dstMemId);
+            if (!srcMem || !dstMem || srcOff + byteLen > srcMem.alignedSize) {
+              cleanupFailed();
+              return VK_RESULT.ERROR_INITIALIZATION_FAILED;
+            }
+            if (byteLen === 0) break;
+            if (!this.guestBytes(dstGuestPtr, byteLen)) {
+              cleanupFailed();
+              return VK_RESULT.ERROR_OUT_OF_HOST_MEMORY;
+            }
+            endPass();
+            const alignedOff = Math.floor(srcOff / 4) * 4;
+            const headPad = srcOff - alignedOff;
+            const alignedLen = Math.ceil((headPad + byteLen) / 4) * 4;
+            const entry = this.acquireReadbackBuf(dev, alignedLen);
+            encoder.copyBufferToBuffer(srcMem.buf, alignedOff, entry.buf, 0, alignedLen);
+            const guard: InflightReadback = { dstMemId, aborted: false };
+            dev.inflightReadbacks.add(guard);
+            fusedReadbacks.push({ entry, guard, dstMemId, dstMem, dstGuestPtr, byteLen, headPad, alignedLen });
             break;
           }
           case VK_CMD.PIPELINE_BARRIER:
@@ -1680,7 +1948,7 @@ export class VulkanSession {
             // transfer barriers when pass ends/starts; no extra pass break is needed.
             break;
           default:
-            this.releaseEphemeral(dev, tempBufs);
+            cleanupFailed();
             return VK_RESULT.ERROR_INITIALIZATION_FAILED;
         }
         pos += wc;
@@ -1689,23 +1957,73 @@ export class VulkanSession {
       endPass();
       dev.device.queue.submit([encoder.finish()]);
 
-      const doneP = dev.device.queue
-        .onSubmittedWorkDone()
-        .catch(() => {})
-        .finally(() => {
+      const submitRingBase = submitRing.base;
+      let doneP: Promise<void>;
+      if (fusedReadbacks.length > 0) {
+        const rbPromises = fusedReadbacks.map((rb) =>
+          rb.entry.buf.mapAsync(MAP_READ, 0, rb.alignedLen).then(
+            () => {
+              dev.inflightReadbacks.delete(rb.guard);
+              const alive =
+                !this.closed &&
+                !dev.lost &&
+                !rb.guard.aborted &&
+                !this.droppedRings.has(submitRingBase) &&
+                !submitRing.lost &&
+                dev.memories.get(rb.dstMemId) === rb.dstMem;
+              let unmapOk = false;
+              try {
+                if (alive) {
+                  const mapped = new Uint8Array(rb.entry.buf.getMappedRange(0, rb.alignedLen));
+                  const dst = this.guestBytes(rb.dstGuestPtr, rb.byteLen);
+                  if (dst) dst.set(mapped.subarray(rb.headPad, rb.headPad + rb.byteLen));
+                }
+                rb.entry.buf.unmap();
+                unmapOk = true;
+              } catch (err) {
+                this.host.log(`vulkan fused readback copy failed: ${err}`);
+              }
+              this.releaseReadbackBuf(dev, rb.entry, !unmapOk);
+            },
+            (err) => {
+              dev.inflightReadbacks.delete(rb.guard);
+              if (!this.closed && !dev.lost) {
+                this.host.log(`vulkan fused readback mapAsync failed: ${err}`);
+              }
+              this.releaseReadbackBuf(dev, rb.entry, true);
+            },
+          ),
+        );
+        const rbAllP = Promise.all(rbPromises).then(() => {});
+        doneP = (
+          hasCmdAfterReadback
+            ? Promise.all([dev.device.queue.onSubmittedWorkDone().catch(() => {}), rbAllP]).then(() => {})
+            : rbAllP
+        ).finally(() => {
           this.releaseEphemeral(dev, tempBufs);
         });
-      dev.lastWork = doneP;
+      } else {
+        doneP = dev.device.queue
+          .onSubmittedWorkDone()
+          .catch(() => {})
+          .finally(() => {
+            this.releaseEphemeral(dev, tempBufs);
+          });
+      }
+      const trackedP = doneP.finally(() => {
+        dev.pendingWork.delete(trackedP);
+      });
+      dev.pendingWork.add(trackedP);
       if (fenceId !== 0) {
         const fence: VkFenceState = { signaled: false, promise: null };
-        fence.promise = doneP.then(() => {
+        fence.promise = trackedP.then(() => {
           fence.signaled = true;
         });
         dev.fences.set(fenceId, fence);
       }
       return VK_RESULT.SUCCESS;
     } catch (err) {
-      this.releaseEphemeral(dev, tempBufs);
+      cleanupFailed();
       this.host.log(`vulkan queueSubmit failed: ${err}`);
       return VK_RESULT.ERROR_DEVICE_LOST;
     }

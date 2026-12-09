@@ -58,10 +58,24 @@ function packSpec(entries: [number, number, number, number?][]): Uint8Array {
 }
 
 /** Minimal mock WebGPU implementation backed by real JS Uint8Array buffers for Node unit testing. */
-function makeMockGpu(opts?: { onCreateCommandEncoder?: () => void; onRequestAdapter?: () => Promise<void> }) {
+function makeMockGpu(opts?: {
+  onCreateCommandEncoder?: () => void;
+  onRequestAdapter?: () => Promise<void>;
+  onMapAsync?: (buf: { size: number; usage: number }) => Promise<void>;
+  failPipelineAsync?: boolean;
+  compilationErrors?: { type: string; lineNum: number; linePos: number; message: string }[];
+}) {
   const createdBuffers: { data: Uint8Array; destroyed: boolean; size: number; usage: number }[] = [];
   const createdDevices: { destroyed: boolean }[] = [];
   const dispatches: { gx: number; gy: number; gz: number; indirect?: boolean; bgCount: number }[] = [];
+  const writeBufferCalls: { dstSize: number; dstOff: number; byteLen: number }[] = [];
+  const counts = {
+    submits: 0,
+    onSubmittedWorkDone: 0,
+    createBindGroup: 0,
+    getCompilationInfo: 0,
+    createCommandEncoder: 0,
+  };
 
   const limits = {
     maxBufferSize: 1024 * 1024 * 1024,
@@ -89,7 +103,9 @@ function makeMockGpu(opts?: { onCreateCommandEncoder?: () => void; onRequestAdap
       size: desc.size,
       usage: desc.usage,
       _rec: rec,
-      mapAsync: async () => {},
+      mapAsync: async () => {
+        if (opts?.onMapAsync) await opts.onMapAsync(rec);
+      },
       getMappedRange: (off = 0, len = desc.size - off) => rec.data.buffer.slice(off, off + len),
       unmap: () => {},
       destroy: () => {
@@ -112,14 +128,24 @@ function makeMockGpu(opts?: { onCreateCommandEncoder?: () => void; onRequestAdap
         createBuffer: makeBuffer,
         createShaderModule: (d: { code: string }) => ({
           code: d.code,
-          getCompilationInfo: async () => ({ messages: [] }),
+          getCompilationInfo: async () => {
+            counts.getCompilationInfo++;
+            return { messages: opts?.compilationErrors ?? [] };
+          },
         }),
         createBindGroupLayout: (d: unknown) => ({ d }),
         createPipelineLayout: (d: unknown) => ({ d }),
-        createBindGroup: (d: unknown) => ({ d }),
+        createBindGroup: (d: unknown) => {
+          counts.createBindGroup++;
+          return { d };
+        },
         createComputePipeline: (d: unknown) => ({ d }),
-        createComputePipelineAsync: async (d: unknown) => ({ d }),
+        createComputePipelineAsync: async (d: unknown) => {
+          if (opts?.failPipelineAsync) throw new Error('mock pipeline compilation failed');
+          return { d };
+        },
         createCommandEncoder: () => {
+          counts.createCommandEncoder++;
           opts?.onCreateCommandEncoder?.();
           const ops: (() => void)[] = [];
           return {
@@ -152,12 +178,16 @@ function makeMockGpu(opts?: { onCreateCommandEncoder?: () => void; onRequestAdap
           writeBuffer: (dst: ReturnType<typeof makeBuffer>, doff: number, src: ArrayBufferView | ArrayBuffer, srcOff = 0, sz?: number) => {
             const bytes = src instanceof ArrayBuffer ? new Uint8Array(src) : new Uint8Array(src.buffer, src.byteOffset, src.byteLength);
             const slice = sz !== undefined ? bytes.subarray(srcOff, srcOff + sz) : bytes.subarray(srcOff);
+            writeBufferCalls.push({ dstSize: dst.size, dstOff: doff, byteLen: slice.byteLength });
             dst._rec.data.set(slice, doff);
           },
           submit: (cmds: { ops: (() => void)[] }[]) => {
+            counts.submits++;
             for (const c of cmds) for (const fn of c.ops) fn();
           },
-          onSubmittedWorkDone: async () => {},
+          onSubmittedWorkDone: async () => {
+            counts.onSubmittedWorkDone++;
+          },
         },
         destroy: () => {
           devRec.destroyed = true;
@@ -174,11 +204,11 @@ function makeMockGpu(opts?: { onCreateCommandEncoder?: () => void; onRequestAdap
     wgslLanguageFeatures: new Set(['uniform_buffer_standard_layout']),
   } as unknown as GPU;
 
-  return { gpu, createdBuffers, createdDevices, dispatches };
+  return { gpu, createdBuffers, createdDevices, dispatches, writeBufferCalls, counts };
 }
 
 /** Harness that runs a real GpuSession + VulkanSession over a SharedArrayBuffer guest memory. */
-function makeHarness(gpu: GPU | undefined, opts?: { now?: () => number }) {
+function makeHarness(gpu: GPU | undefined, opts?: { now?: () => number; readbackPoolIdleMs?: number }) {
   const sab = new SharedArrayBuffer(512 << 10);
   const u8 = new Uint8Array(sab);
   const i32 = new Int32Array(sab);
@@ -211,6 +241,7 @@ function makeHarness(gpu: GPU | undefined, opts?: { now?: () => number }) {
               if (ring && !ring.reader.lost) session.serve(ring);
             },
             log: (m) => logs.push(m),
+            readbackPoolIdleMs: opts?.readbackPoolIdleMs,
           },
           mem,
         );
@@ -560,6 +591,135 @@ describe('gpu-vulkan: VulkanSession protocol, bounds guards & resource cleanup',
     assert.equal(h2.i32[hdr + RESULT], 0x55aa1234, 'must not overwrite RESULT on a lost ring');
     assert.equal(h2.resumed.length, resumedBefore, 'must not schedule resume() for a lost ring');
     h2.session.close();
+  });
+
+  it('fuses VK_CMD.READBACK into a single submit and reuses pooled MAP_READ buffers without collision', async () => {
+    const mock = makeMockGpu();
+    const h = makeHarness(mock.gpu, { readbackPoolIdleMs: 30 });
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.CREATE_DEVICE, [1, 0, 0x30000, VK_ADAPTER_INFO_BYTES]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 10, 1024, 0, 0]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 11, 1024, 0, 1]))[0], VK_RESULT.SUCCESS);
+
+    // Seed mem 10 with known bytes [0..63]
+    for (let i = 0; i < 64; i++) h.u8[0x31000 + i] = (i * 3 + 7) & 0xff;
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.BUFFER_UPLOAD, [1, 10, 0, 0, 0x31000, 64]))[0], VK_RESULT.SUCCESS);
+
+    // 1. Fused aligned + unaligned readback in a single QUEUE_SUBMIT (no extra onSubmittedWorkDone wait)
+    const submitsBefore = mock.counts.submits;
+    const workDoneBefore = mock.counts.onSubmittedWorkDone;
+    const stream1 = new Uint32Array([VK_CMD.READBACK, 9, 10, 11, 3, 0, 0x32000, 13, 0]);
+    h.u8.set(new Uint8Array(stream1.buffer), 0x35000);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 40, 0x35000, stream1.byteLength]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.WAIT_FENCES, [1, 1, 0xffffffff, 0xffffffff, 1, 40]))[0], VK_RESULT.SUCCESS);
+    assert.equal(mock.counts.submits - submitsBefore, 1, 'fused readback must execute in 1 submit');
+    assert.equal(mock.counts.onSubmittedWorkDone - workDoneBefore, 0, 'tail READBACK must rely directly on mapAsync without redundant onSubmittedWorkDone');
+    assert.deepEqual(Array.from(h.u8.subarray(0x32000, 0x3200d)), Array.from(h.u8.subarray(0x31003, 0x31010)));
+
+    let cs = h.getVk()!.cacheStats();
+    assert.equal(cs.rbPoolMisses, 1);
+    assert.equal(cs.rbPoolHits, 0);
+    assert.equal(cs.rbPoolIdle, 1);
+    assert.equal(h.getVk()!.stats().ephemeral, 0);
+
+    // 2. Subsequent fused readbacks and legacy BUFFER_READBACK reuse the pooled MAP_READ buffer
+    const stream2 = new Uint32Array([VK_CMD.READBACK, 9, 10, 11, 0, 0, 0x32100, 64, 0]);
+    h.u8.set(new Uint8Array(stream2.buffer), 0x35000);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 41, 0x35000, stream2.byteLength]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.WAIT_FENCES, [1, 1, 0xffffffff, 0xffffffff, 1, 41]))[0], VK_RESULT.SUCCESS);
+    assert.deepEqual(Array.from(h.u8.subarray(0x32100, 0x32140)), Array.from(h.u8.subarray(0x31000, 0x31040)));
+
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.BUFFER_READBACK, [1, 10, 16, 0, 0x32200, 16]))[0], VK_RESULT.SUCCESS);
+    assert.deepEqual(Array.from(h.u8.subarray(0x32200, 0x32210)), Array.from(h.u8.subarray(0x31010, 0x31020)));
+
+    cs = h.getVk()!.cacheStats();
+    assert.equal(cs.rbPoolMisses, 1, 'must reuse pooled MAP_READ buffer with 0 new allocations');
+    assert.equal(cs.rbPoolHits, 2);
+    assert.equal(cs.rbPoolIdle, 1);
+
+    // 3. Idle eviction destroys the pooled buffer after readbackPoolIdleMs
+    await new Promise((r) => setTimeout(r, 70));
+    cs = h.getVk()!.cacheStats();
+    assert.equal(cs.rbPoolIdle, 0, 'idle MAP_READ buffer must be evicted after timeout');
+    assert.equal(cs.rbPoolBytes, 0);
+
+    // 4. Rejects invalid guest pointer in VK_CMD.READBACK cleanly without losing ring
+    const badStream = new Uint32Array([VK_CMD.READBACK, 9, 10, 11, 0, 0, 0x100, 16, 0]);
+    h.u8.set(new Uint8Array(badStream.buffer), 0x35000);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 42, 0x35000, badStream.byteLength]))[0], VK_RESULT.ERROR_OUT_OF_HOST_MEMORY);
+    assert.equal(Atomics.load(h.i32, (h.writer0.base >>> 2) + STATE), STATE_OK);
+
+    h.session.close();
+    assert.ok(mock.createdBuffers.every((b) => b.destroyed));
+  });
+
+  it('isolates concurrent multi-fence fused readbacks and aborts safely on FREE_MEMORY / loseRing / close()', async () => {
+    const mapResolvers: (() => void)[] = [];
+    const mock = makeMockGpu({
+      onMapAsync: () =>
+        new Promise<void>((resolve) => {
+          mapResolvers.push(resolve);
+        }),
+    });
+    const h = makeHarness(mock.gpu);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.CREATE_DEVICE, [1, 0, 0x30000, VK_ADAPTER_INFO_BYTES]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 10, 512, 0, 0]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 11, 512, 0, 1]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.ALLOC_MEMORY, [1, 12, 512, 0, 1]))[0], VK_RESULT.SUCCESS);
+
+    h.u8.fill(0x11, 0x31000, 0x31020);
+    h.u8.fill(0x22, 0x31020, 0x31040);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.BUFFER_UPLOAD, [1, 10, 0, 0, 0x31000, 64]))[0], VK_RESULT.SUCCESS);
+
+    // Interleaved dual fences: both in-flight simultaneously must lease distinct staging slots
+    const sA = new Uint32Array([VK_CMD.READBACK, 9, 10, 11, 0, 0, 0x32000, 32, 0]);
+    const sB = new Uint32Array([VK_CMD.READBACK, 9, 10, 11, 32, 0, 0x32100, 32, 0]);
+    h.u8.set(new Uint8Array(sA.buffer), 0x35000);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 50, 0x35000, sA.byteLength]))[0], VK_RESULT.SUCCESS);
+    h.u8.set(new Uint8Array(sB.buffer), 0x35100);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 51, 0x35100, sB.byteLength]))[0], VK_RESULT.SUCCESS);
+
+    assert.equal(mapResolvers.length, 2);
+    assert.equal(h.getVk()!.cacheStats().rbPoolInFlight, 2);
+    assert.equal(h.getVk()!.stats().ephemeral, 2);
+
+    // Complete second submit first, then first submit -> neither overwrites the other
+    mapResolvers.pop()!();
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.WAIT_FENCES, [1, 1, 0xffffffff, 0xffffffff, 1, 51]))[0], VK_RESULT.SUCCESS);
+    assert.deepEqual(Array.from(h.u8.subarray(0x32100, 0x32120)), new Array(32).fill(0x22));
+    mapResolvers.pop()!();
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.WAIT_FENCES, [1, 1, 0xffffffff, 0xffffffff, 1, 50]))[0], VK_RESULT.SUCCESS);
+    assert.deepEqual(Array.from(h.u8.subarray(0x32000, 0x32020)), new Array(32).fill(0x11));
+    assert.equal(h.getVk()!.stats().ephemeral, 0);
+    assert.equal(h.getVk()!.cacheStats().rbPoolIdle, 2);
+
+    // Abort Case A: synchronous FREE_MEMORY(sync=1) while fused readback is in flight must prevent SAB write
+    h.u8.fill(0xcc, 0x32200, 0x32220);
+    const sFree = new Uint32Array([VK_CMD.READBACK, 9, 10, 11, 0, 0, 0x32200, 32, 0]);
+    h.u8.set(new Uint8Array(sFree.buffer), 0x35000);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 52, 0x35000, sFree.byteLength]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.FREE_MEMORY, [1, 11, 1]))[0], VK_RESULT.SUCCESS);
+    mapResolvers.pop()!();
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.WAIT_FENCES, [1, 1, 0xffffffff, 0xffffffff, 1, 52]))[0], VK_RESULT.SUCCESS);
+    assert.deepEqual(Array.from(h.u8.subarray(0x32200, 0x32220)), new Array(32).fill(0xcc), 'must not write to freed memory shadow');
+    assert.equal(h.getVk()!.stats().ephemeral, 0);
+
+    // Abort Case B: loseRing() while fused readback is in flight must prevent SAB write
+    h.u8.fill(0xdd, 0x32300, 0x32320);
+    const sLose = new Uint32Array([VK_CMD.READBACK, 9, 10, 12, 0, 0, 0x32300, 32, 0]);
+    h.u8.set(new Uint8Array(sLose.buffer), 0x35000);
+    assert.equal((await h.callOp(h.writer0, h.ring0, VK_OP.QUEUE_SUBMIT, [1, 53, 0x35000, sLose.byteLength]))[0], VK_RESULT.SUCCESS);
+    loseRing(h.sab, h.writer0.base);
+    mapResolvers.pop()!();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(Array.from(h.u8.subarray(0x32300, 0x32320)), new Array(32).fill(0xdd), 'must not write after loseRing');
+    assert.equal(h.getVk()!.stats().ephemeral, 0);
+
+    // Abort Case C: close() destroys all pooled & in-flight buffers
+    h.session.close();
+    assert.deepEqual(h.getVk()!.stats(), { devices: 0, buffers: 0, ephemeral: 0, pendingRings: 0 });
+    assert.ok(mock.createdBuffers.every((b) => b.destroyed));
   });
 });
 
