@@ -8,10 +8,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createArm64Syscalls, SCRATCH_BYTES, type Arm64SyscallHost } from '../../src/arm64/syscalls.ts';
+import { createArm64Syscalls, type Arm64SyscallHost } from '../../src/arm64/syscalls.ts';
 import type { ProcessMemory } from '../../src/gpu/gles.ts';
 import { GPU_IOC_RING } from '../../src/gpu/protocol.ts';
-import { HEADER_BYTES, loseRing, RESULT, RingReader, RingWriter, STATE, STATE_LOST, STATE_OK } from '../../src/gpu/ring.ts';
+import { loseRing, RESULT, RingReader, RingWriter, STATE, STATE_LOST, STATE_OK } from '../../src/gpu/ring.ts';
 import { GpuSession } from '../../src/gpu/session.ts';
 import { NagaTranslator, VulkanSession } from '../../src/gpu/vulkan.ts';
 import {
