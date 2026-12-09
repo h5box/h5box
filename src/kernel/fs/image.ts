@@ -653,7 +653,16 @@ export interface ReaderOptions {
   memoryBudget?: number;
   /** Hears of chunks in the cache that did not match the image and were read again (a reader's first). */
   warn?: (message: string) => void;
+  /** Yields a macrotask between decode/copy slices so large reads do not starve the kernel thread (display, syscalls). */
+  yieldTurn?: () => Promise<void>;
 }
+
+/** Chunks verified and inflated together before checking the slice budget. */
+const DECODE_BATCH = 2;
+/** Chunks asked of the persistent Cache API together before checking and decoding them. */
+const CACHE_BATCH = 32;
+/** Target work slice on the reader's thread (ms) before yielding a macrotask. */
+const DECODE_SLICE_MS = 6;
 
 /**
  * Reads file contents out of an image. Chunks are fetched only when needed;
@@ -675,6 +684,7 @@ export class ImageReader {
   private readonly sums: (string | number)[];
   private readonly persistent: ChunkCache | null;
   private readonly warn: ((message: string) => void) | undefined;
+  private readonly yieldTurn: (() => Promise<void>) | undefined;
   private readonly budget: number;
   /** Decompressed chunks, least recently used first. */
   private readonly memory = new Map<number, Uint8Array>();
@@ -708,6 +718,7 @@ export class ImageReader {
         ? new ChunkCache(options.cache, new URL(`${CACHE_PATH}${this.id}/`, options.cacheBase).href)
         : null;
     this.warn = options.warn;
+    this.yieldTurn = options.yieldTurn;
   }
 
   /** Whether `stored` is chunk i as the index has it. */
@@ -742,12 +753,18 @@ export class ImageReader {
     }
     if (missing.size > 0) void this.load([...missing.keys()], missing);
     const chunks = await Promise.all(parts);
-    chunks.forEach((chunk, k) => {
+    let sliceStart = performance.now();
+    for (let k = 0; k < chunks.length; k++) {
+      if (k > 0 && (k & 7) === 0 && this.yieldTurn && performance.now() - sliceStart >= DECODE_SLICE_MS) {
+        await this.yieldTurn();
+        sliceStart = performance.now();
+      }
+      const chunk = chunks[k];
       const start = (first + k) * this.chunkSize;
       const from = Math.max(offset, start);
       const to = Math.min(offset + length, start + chunk.length);
       out.set(chunk.subarray(from - start, to - start), from - offset);
-    });
+    }
     return out;
   }
 
@@ -763,24 +780,33 @@ export class ImageReader {
       let remote = chunks;
       if (this.persistent) {
         const cache = this.persistent;
-        const found = await Promise.all(chunks.map((i) => cache.get(i)));
         remote = [];
-        await Promise.all(
-          chunks.map(async (i, k) => {
+        for (let off = 0; off < chunks.length; off += CACHE_BATCH) {
+          const slice = chunks.slice(off, off + CACHE_BATCH);
+          const found = await Promise.all(slice.map((i) => cache.get(i)));
+          const sliceStart = await this.forEachBatch(slice.length, (k) => {
+            const i = slice[k];
             const stored = found[k];
-            if (stored && (await this.intact(i, stored))) {
-              settle(i, await this.decode(i, stored));
-              this.stats.cached++;
-              return;
+            if (!stored) {
+              remote.push(i);
+              return null;
             }
-            if (stored) {
+            return (async () => {
+              if (await this.intact(i, stored)) {
+                settle(i, await this.decode(i, stored));
+                this.stats.cached++;
+                return;
+              }
               // Damaged, or changed by someone who can write the cache: gone, and read from the source.
               cache.drop(i);
               if (this.stats.discarded++ === 0) this.warn?.(`image ${this.id}: chunk ${i} in the cache does not match the image; read again`);
-            }
-            remote.push(i);
-          }),
-        );
+              remote.push(i);
+            })();
+          });
+          if (off + CACHE_BATCH < chunks.length && this.yieldTurn && performance.now() - sliceStart >= DECODE_SLICE_MS) {
+            await this.yieldTurn();
+          }
+        }
         remote.sort((a, b) => a - b);
       }
       // Runs of adjacent chunks, one request each.
@@ -800,6 +826,25 @@ export class ImageReader {
     }
   }
 
+  /** Runs `task(0..count-1)` in bounded concurrent batches, yielding a macrotask between time slices. */
+  private async forEachBatch(count: number, task: (k: number) => Promise<void> | null): Promise<number> {
+    let sliceStart = performance.now();
+    for (let at = 0; at < count; at += DECODE_BATCH) {
+      if (at > 0 && this.yieldTurn && performance.now() - sliceStart >= DECODE_SLICE_MS) {
+        await this.yieldTurn();
+        sliceStart = performance.now();
+      }
+      const end = Math.min(at + DECODE_BATCH, count);
+      const batch: Promise<void>[] = [];
+      for (let k = at; k < end; k++) {
+        const p = task(k);
+        if (p) batch.push(p);
+      }
+      if (batch.length > 0) await Promise.all(batch);
+    }
+    return sliceStart;
+  }
+
   private async fetchRun(run: number[], settle: (i: number, data: Uint8Array) => void): Promise<void> {
     const start = this.starts[run[0]];
     const end = this.starts[run[run.length - 1] + 1];
@@ -817,13 +862,15 @@ export class ImageReader {
         bytes = joined;
       }
     }
-    const decoded = await Promise.all(
-      run.map(async (i) => {
+    const decoded = new Array<Uint8Array>(run.length);
+    await this.forEachBatch(run.length, (k) =>
+      (async () => {
+        const i = run[k];
         const stored = bytes.subarray(this.starts[i] - start, this.starts[i + 1] - start);
         if (!(await this.intact(i, stored))) throw new KError(E.IO, `image chunk ${i} is corrupt`);
         this.persistent?.put(i, stored);
-        return this.decode(i, stored);
-      }),
+        decoded[k] = await this.decode(i, stored);
+      })(),
     );
     this.stats.fetched += run.length;
     run.forEach((i, k) => settle(i, decoded[k]));

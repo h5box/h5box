@@ -506,11 +506,18 @@ export interface PreparedModule {
   tableExport: string | null;
 }
 
-/**
- * Normalises a module for execution: memory becomes a shared import, and the
- * table and mutable globals become reachable from the runtime.
- */
-export function prepareModule(input: Uint8Array): PreparedModule {
+/** Bytes copied per chunk before checking the slice budget in concatAsync(). */
+const COPY_SLICE_BYTES = 4 << 20;
+const COPY_SLICE_MS = 6;
+
+interface PreparedParts {
+  parts: Uint8Array[];
+  info: WasmInfo;
+  globalExports: PreparedModule['globalExports'];
+  tableExport: string | null;
+}
+
+function prepareModuleParts(input: Uint8Array): PreparedParts {
   const { info, sections } = parseWasmSections(input);
   if (!info.memory) throw new WasmFormatError('module has no linear memory');
 
@@ -590,7 +597,6 @@ export function prepareModule(input: Uint8Array): PreparedModule {
   if (!importDone) parts.push(section(2, [...leb(1), ...memoryImport]));
   if (!exportDone) parts.push(section(7, concat([Uint8Array.from(leb(extraExports.length)), ...extraExports])));
 
-  const bytes = concat(parts);
   if (!mem.imported) info.imports.push({ module: MEMORY_IMPORT_MODULE, name: MEMORY_IMPORT_NAME, kind: 'memory' });
   info.memory = {
     initial: mem.initial,
@@ -601,6 +607,47 @@ export function prepareModule(input: Uint8Array): PreparedModule {
     importName: mem.imported ? mem.importName : MEMORY_IMPORT_NAME,
   };
   for (const e of addedExports) info.exports.push(e);
+  return { parts, info, globalExports, tableExport };
+}
+
+async function concatAsync(parts: Uint8Array[], yieldTurn: () => Promise<void>): Promise<Uint8Array> {
+  let total = 0;
+  for (const p of parts) total += p.length;
+  const out = new Uint8Array(total);
+  let at = 0;
+  let sliceStart = performance.now();
+  for (const p of parts) {
+    for (let pos = 0; pos < p.length; ) {
+      const len = Math.min(COPY_SLICE_BYTES, p.length - pos);
+      out.set(p.subarray(pos, pos + len), at);
+      at += len;
+      pos += len;
+      if (at < total && performance.now() - sliceStart >= COPY_SLICE_MS) {
+        await yieldTurn();
+        sliceStart = performance.now();
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Normalises a module for execution: memory becomes a shared import, and the
+ * table and mutable globals become reachable from the runtime.
+ */
+export function prepareModule(input: Uint8Array): PreparedModule {
+  const { parts, info, globalExports, tableExport } = prepareModuleParts(input);
+  return { bytes: concat(parts), info, globalExports, tableExport };
+}
+
+/**
+ * Same as prepareModule(), but copies large section payloads in bounded slices,
+ * yielding via `yieldTurn` between slices so the kernel thread stays responsive.
+ * Caller must ensure `input` is not mutated while this promise is pending.
+ */
+export async function prepareModuleAsync(input: Uint8Array, yieldTurn: () => Promise<void>): Promise<PreparedModule> {
+  const { parts, info, globalExports, tableExport } = prepareModuleParts(input);
+  const bytes = await concatAsync(parts, yieldTurn);
   return { bytes, info, globalExports, tableExport };
 }
 

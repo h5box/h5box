@@ -859,3 +859,729 @@ describe('webgpu: the kernel\'s sessions by API (/dev/gpu)', () => {
   });
 });
 
+describe('webgpu: transparent async pipeline compilation', () => {
+  it('upgrades sync createRenderPipeline/createComputePipeline to async, pauses uses until ready, and routes errors through nested error scopes', async () => {
+    const buffer = new SharedArrayBuffer(1 << 20);
+    const u8 = new Uint8Array(buffer);
+    const mem = { bytes: (p: number, n: number) => (p >= 0 && n >= 0 && p + n <= u8.length ? u8.subarray(p, p + n) : null), buffer: () => buffer };
+    const calls: string[] = [];
+    const deferred: { resolve: (v: unknown) => void; reject: (e: unknown) => void }[] = [];
+    const device = {
+      name: 'device',
+      queue: { name: 'queue' },
+      lost: new Promise(() => {}),
+      onuncapturederror: null as ((ev: unknown) => void) | null,
+      features: new Set<string>(),
+      limits: { maxBindGroups: 4 },
+      createShaderModule: () => ({ name: 'mod' }),
+      createCommandEncoder: () => ({
+        beginRenderPass: () => ({ setPipeline: (p: unknown) => calls.push(`setPipeline(${(p as { name?: string })?.name ?? p})`), end: () => calls.push('end') }),
+      }),
+      createRenderPipeline: () => {
+        calls.push('sync.render');
+        return { name: 'syncRender' };
+      },
+      createComputePipeline: () => {
+        calls.push('sync.compute');
+        return { name: 'syncCompute' };
+      },
+      createRenderPipelineAsync: () => {
+        calls.push('async.render');
+        return new Promise((resolve, reject) => deferred.push({ resolve, reject }));
+      },
+      createComputePipelineAsync: () => {
+        calls.push('async.compute');
+        return new Promise((resolve, reject) => deferred.push({ resolve, reject }));
+      },
+      pushErrorScope: (f: string) => calls.push(`pushScope(${f})`),
+      popErrorScope: async () => {
+        calls.push('popScope');
+        return null;
+      },
+      destroy: () => {},
+    };
+    const gpu = {
+      requestAdapter: async () => ({
+        info: { vendor: '', architecture: '', device: '', description: '' },
+        features: new Set<string>(),
+        limits: { maxBindGroups: 4 },
+        requestDevice: async () => device,
+      }),
+      getPreferredCanvasFormat: () => 'bgra8unorm',
+      wgslLanguageFeatures: new Set<string>(),
+    } as unknown as GPU;
+
+    let resumes = 0;
+    let wgpuSession!: WebGpuSession;
+    const session = new GpuSession(
+      {
+        canvas: () => ({}) as OffscreenCanvas,
+        captured: () => {},
+        ringError: (_b, msg) => {
+          throw new Error(`unexpected ringError: ${msg}`);
+        },
+        log: () => {},
+        now: () => performance.now(),
+        webgpu: () =>
+          (wgpuSession = new WebGpuSession(
+            { gpu, canvas: () => ({}) as OffscreenCanvas, captured: () => {}, log: () => {}, now: () => performance.now(), resume: () => resumes++ },
+            mem,
+          )),
+      },
+      mem,
+    );
+    const w = new RingWriter(buffer, 1024, 16384);
+    const ring = session.addRing(new RingReader(buffer, 1024))!;
+    const call = (key: string, self: number, ids: number[], args: unknown[] = [], future?: number) => {
+      const [, , , kinds, , callback] = METHODS.find(([, o, m]) => `${o}.${m}` === key)!;
+      const head = [self, ...ids, ...(callback ? [future!] : [])];
+      const stream: number[] = [];
+      kinds.forEach((k, i) => put(stream, k, args[i]));
+      if (isDirect(kinds)) w.put(op(key), [...head, ...stream]);
+      else w.put(op(key), [...head, DATA_INLINE, stream.length * 4], new Uint8Array(new Uint32Array(stream).buffer));
+    };
+
+    w.put(OWN.instance, [1, WEBGPU_VERSION, 65536]);
+    call('instance.request_adapter', 1, [2], [undefined], 3);
+    assert.equal(session.serve(ring), true);
+    await tick();
+    call('adapter.request_device', 2, [4, 5, 6], [undefined], 7);
+    assert.equal(session.serve(ring), true);
+    await tick();
+
+    // 1. Outside error scope: create_render_pipeline (id=10), create_compute_pipeline (id=11), and released-while-pending (id=12).
+    call('device.create_render_pipeline', 4, [10], [{}]);
+    call('device.create_compute_pipeline', 4, [11], [{}]);
+    call('device.create_render_pipeline', 4, [12], [{}]);
+    w.put(OWN.release, [12]);
+    call('device.create_command_encoder', 4, [20], [undefined]);
+    call('command_encoder.begin_render_pass', 20, [21], [{ color_attachments: [] }]);
+    call('render_pass_encoder.set_pipeline', 21, [], [10]);
+    call('render_pass_encoder.end', 21, []);
+
+    // serve() runs through begin_render_pass, then pauses before set_pipeline(10) because id 10 is pending.
+    assert.equal(session.serve(ring), false);
+    assert.deepEqual(calls, ['async.render', 'async.compute', 'async.render']);
+    assert.deepEqual(session.ready(), []);
+
+    // Resolve id 10, reject id 11 (uncaptured error), resolve released id 12.
+    deferred[0].resolve({ name: 'rp10', getBindGroupLayout: () => ({ name: 'bgl' }) });
+    deferred[1].reject(Object.assign(new Error('bad compute'), { reason: 'validation' }));
+    deferred[2].resolve({ name: 'rp12' });
+    await tick();
+
+    assert.ok(resumes >= 1, 'host.resume called when pipelines settle');
+    const readyRings = session.ready();
+    assert.deepEqual(readyRings, [ring]);
+    assert.equal(session.serve(ring), true);
+    assert.ok(calls.includes('setPipeline(rp10)'), calls.join(','));
+    assert.ok(calls.includes('end'));
+    assert.equal((wgpuSession as unknown as { objects: Map<number, unknown> }).objects.has(12), false, 'released pending pipeline was discarded');
+
+    // Verify rejected id 11 emitted an uncaptured validation error event.
+    const er = new RingReader(buffer, 65536);
+    const evs: { op: number; words: number[] }[] = [];
+    for (let c = er.next(); c; c = er.next()) {
+      evs.push({ op: c.op, words: Array.from(er.i32.subarray(c.at, c.at + c.words)) });
+      er.advance(c);
+    }
+    er.done();
+    assert.ok(evs.some((e) => e.op === EVENT.error && e.words[0] === 4 && e.words[1] === value('error_type', 'validation')));
+
+    // 2. Inside error scope: still compiles asynchronously, routes matching GPUPipelineError into popErrorScope,
+    //    and holds popErrorScope until the pending pipeline settles (no uncaptured error).
+    call('device.push_error_scope', 4, [], ['internal']);
+    call('device.push_error_scope', 4, [], ['validation']);
+    call('device.create_render_pipeline', 4, [13], [{}]);
+    call('device.create_compute_pipeline', 4, [14], [{}]);
+    call('device.pop_error_scope', 4, [], [], 30);
+    call('device.pop_error_scope', 4, [], [], 31);
+    assert.equal(session.serve(ring), true);
+    assert.equal(calls.filter((c) => c === 'sync.render').length, 0, 'stays async inside error scope');
+    assert.equal(calls.filter((c) => c === 'async.render').length, 3);
+    assert.equal(calls.filter((c) => c === 'async.compute').length, 2);
+    // Reject id 13 with validation (captured by inner scope 30), id 14 with internal (captured by outer scope 31).
+    deferred[3].reject(Object.assign(new Error('bad shader'), { reason: 'validation' }));
+    deferred[4].reject(Object.assign(new Error('driver oops'), { reason: 'internal' }));
+    await tick();
+
+    const er2 = new RingReader(buffer, 65536);
+    const evs2: { op: number; words: number[] }[] = [];
+    for (let c = er2.next(); c; c = er2.next()) {
+      evs2.push({ op: c.op, words: Array.from(er2.i32.subarray(c.at, c.at + c.words)) });
+      er2.advance(c);
+    }
+    er2.done();
+    const f30 = evs2.find((e) => e.op === EVENT.future && e.words[0] === 30);
+    const f31 = evs2.find((e) => e.op === EVENT.future && e.words[0] === 31);
+    assert.ok(f30, 'inner popErrorScope settled');
+    assert.ok(f31, 'outer popErrorScope settled');
+    assert.equal(f30.words[1], value('pop_error_scope_status', 'success'));
+    assert.equal(f30.words[2], value('error_type', 'validation'));
+    assert.match(text(f30.words, 4), /bad shader/);
+    assert.equal(f31.words[1], value('pop_error_scope_status', 'success'));
+    assert.equal(f31.words[2], value('error_type', 'internal'));
+    assert.match(text(f31.words, 4), /driver oops/);
+    assert.equal(evs2.filter((e) => e.op === EVENT.error).length, 0, 'captured errors must not also fire uncaptured');
+    session.close();
+  });
+
+  /** Harness for transparent async pipeline compilation edge-case tests. */
+  function asyncHarness(opts: { withSyncPlaceholders?: boolean; onDestroy?: () => void; syncResume?: boolean } = {}) {
+    const buffer = new SharedArrayBuffer(1 << 20);
+    const u8 = new Uint8Array(buffer);
+    const mem = { bytes: (p: number, n: number) => (p >= 0 && n >= 0 && p + n <= u8.length ? u8.subarray(p, p + n) : null), buffer: () => buffer };
+    const logs: string[] = [];
+    const ringErrors: string[] = [];
+    const deferred: { kind: 'render' | 'compute'; resolve: (v: unknown) => void; reject: (e: unknown) => void }[] = [];
+    let lostResolve!: (info: { reason: string; message: string }) => void;
+    let nativePopResult: unknown = null;
+    let syncRenderPlaceholderCalls = 0;
+    let syncComputePlaceholderCalls = 0;
+    let destroyCalls = 0;
+    let nativeScopeDepth = 0;
+    let resumes = 0;
+
+    const device: Record<string, unknown> = {
+      name: 'device',
+      queue: { name: 'queue' },
+      lost: new Promise((r) => (lostResolve = r)),
+      onuncapturederror: null as ((ev: unknown) => void) | null,
+      features: new Set<string>(),
+      limits: { maxBindGroups: 4 },
+      createBuffer: () => ({ kind: 'buffer' }),
+      createCommandEncoder: () => ({
+        beginRenderPass: () => ({
+          setPipeline: (p: unknown) => {
+            if (!p) throw new TypeError("Failed to execute 'setPipeline': parameter 1 is not of type 'GPURenderPipeline'");
+          },
+          end: () => {},
+        }),
+        beginComputePass: () => ({
+          setPipeline: (p: unknown) => {
+            if (!p) throw new TypeError("Failed to execute 'setPipeline': parameter 1 is not of type 'GPUComputePipeline'");
+          },
+          end: () => {},
+        }),
+      }),
+      createRenderPipelineAsync: () => new Promise((resolve, reject) => deferred.push({ kind: 'render', resolve, reject })),
+      createComputePipelineAsync: () => new Promise((resolve, reject) => deferred.push({ kind: 'compute', resolve, reject })),
+      pushErrorScope: () => {
+        nativeScopeDepth++;
+      },
+      popErrorScope: async () => {
+        nativeScopeDepth--;
+        return nativePopResult;
+      },
+      destroy: () => {
+        destroyCalls++;
+        nativePopResult = null;
+        opts.onDestroy?.();
+        lostResolve({ reason: 'destroyed', message: 'destroyed' });
+      },
+    };
+    if (opts.withSyncPlaceholders !== false) {
+      device.createShaderModule = () => ({ kind: 'shader' });
+      device.createRenderPipeline = () => {
+        syncRenderPlaceholderCalls++;
+        return { kind: 'invalid-render', label: '', getBindGroupLayout: () => ({ kind: 'invalid-bgl' }) };
+      };
+      device.createComputePipeline = () => {
+        syncComputePlaceholderCalls++;
+        return { kind: 'invalid-compute', label: '', getBindGroupLayout: () => ({ kind: 'invalid-bgl' }) };
+      };
+    }
+
+    const gpu = {
+      requestAdapter: async () => ({
+        info: { vendor: '', architecture: '', device: '', description: '' },
+        features: new Set<string>(),
+        limits: { maxBindGroups: 4 },
+        requestDevice: async () => device,
+      }),
+      getPreferredCanvasFormat: () => 'bgra8unorm',
+      wgslLanguageFeatures: new Set<string>(),
+    } as unknown as GPU;
+
+    let wgpu!: WebGpuSession;
+    let session!: GpuSession;
+    session = new GpuSession(
+      {
+        canvas: () => ({}) as OffscreenCanvas,
+        captured: () => {},
+        ringError: (_b, msg) => void ringErrors.push(msg),
+        log: (m) => void logs.push(m),
+        now: () => performance.now(),
+        webgpu: () =>
+          (wgpu = new WebGpuSession(
+            {
+              gpu,
+              canvas: () => ({}) as OffscreenCanvas,
+              captured: () => {},
+              log: (m) => void logs.push(m),
+              now: () => performance.now(),
+              resume: () => {
+                resumes++;
+                if (opts.syncResume) for (const r of session.ready()) session.serve(r);
+              },
+            },
+            mem,
+          )),
+      },
+      mem,
+    );
+    const w = new RingWriter(buffer, 1024, 65536);
+    const ring = session.addRing(new RingReader(buffer, 1024))!;
+    const call = (key: string, self: number, ids: number[], args: unknown[] = [], future?: number) => {
+      const [, , , kinds, , callback] = METHODS.find(([, o, m]) => `${o}.${m}` === key)!;
+      const head = [self, ...ids, ...(callback ? [future!] : [])];
+      const stream: number[] = [];
+      kinds.forEach((k, i) => put(stream, k, args[i]));
+      if (isDirect(kinds)) w.put(op(key), [...head, ...stream]);
+      else w.put(op(key), [...head, DATA_INLINE, stream.length * 4], new Uint8Array(new Uint32Array(stream).buffer));
+    };
+    const drainEvents = () => {
+      const er = new RingReader(buffer, 65536);
+      const evs: { op: number; words: number[] }[] = [];
+      for (let c = er.next(); c; c = er.next()) {
+        evs.push({ op: c.op, words: Array.from(er.i32.subarray(c.at, c.at + c.words)) });
+        er.advance(c);
+      }
+      er.done();
+      return evs;
+    };
+    const init = async () => {
+      w.put(OWN.instance, [1, WEBGPU_VERSION, 65536]);
+      call('instance.request_adapter', 1, [2], [undefined], 3);
+      session.serve(ring);
+      await tick();
+      call('adapter.request_device', 2, [4, 5, 6], [undefined], 7);
+      session.serve(ring);
+      await tick();
+      drainEvents();
+    };
+    return {
+      session,
+      ring,
+      w,
+      call,
+      drainEvents,
+      init,
+      deferred,
+      logs,
+      ringErrors,
+      device,
+      lost: (reason: string, message: string) => lostResolve({ reason, message }),
+      setNativePop: (v: unknown) => (nativePopResult = v),
+      getWgpu: () => wgpu,
+      getSyncRenderPlaceholders: () => syncRenderPlaceholderCalls,
+      getSyncComputePlaceholders: () => syncComputePlaceholderCalls,
+      getDestroyCalls: () => destroyCalls,
+      getNativeScopeDepth: () => nativeScopeDepth,
+      getResumes: () => resumes,
+    };
+  }
+
+  it('must-fix 1: OWN.release before reject still routes errors into ErrorScope, and reusing a released id neither fails nor leaks', async () => {
+    const h = asyncHarness();
+    await h.init();
+    // 1a. Repro 1: release before async pipeline rejects must still report validation error to popErrorScope.
+    h.call('device.push_error_scope', 4, [], ['validation']);
+    h.call('device.create_render_pipeline', 4, [10], [{}]);
+    h.w.put(OWN.release, [10]);
+    h.call('device.pop_error_scope', 4, [], [], 30);
+    assert.equal(h.session.serve(h.ring), true);
+    h.deferred[0].reject(Object.assign(new Error('bad pipeline'), { reason: 'validation' }));
+    await tick();
+    const f30 = h.drainEvents().find((e) => e.op === EVENT.future && e.words[0] === 30);
+    assert.ok(f30, 'popErrorScope settled');
+    assert.equal(f30.words[2], value('error_type', 'validation'), 'release before reject must not swallow scope error');
+    const objs = (h.getWgpu() as unknown as { objects: Map<number, unknown> }).objects;
+    assert.equal(objs.has(10), false, 'released failed pipeline must not populate objects');
+
+    // 1b. Reusing released id 10 for a new pipeline before old pipeline settles must not throw RingError.
+    h.call('device.create_render_pipeline', 4, [10], [{}]);
+    h.w.put(OWN.release, [10]);
+    h.call('device.create_render_pipeline', 4, [10], [{}]);
+    assert.equal(h.session.serve(h.ring), true);
+    assert.deepEqual(h.ringErrors, []);
+    h.deferred[1].resolve({ name: 'old10' });
+    h.deferred[2].resolve({ name: 'new10' });
+    await tick();
+    assert.equal((objs.get(10) as { name?: string })?.name, 'new10');
+
+    // 1c. Reusing released id 11 for a buffer and releasing it must delete the buffer (no leak).
+    h.call('device.create_render_pipeline', 4, [11], [{}]);
+    h.w.put(OWN.release, [11]);
+    h.call('device.create_buffer', 4, [11], [{ size: 16, usage: 1 }]);
+    h.w.put(OWN.release, [11]);
+    assert.equal(h.session.serve(h.ring), true);
+    assert.deepEqual(h.ringErrors, []);
+    assert.equal(objs.has(11), false, 'buffer reusing released pending pipeline id must be deleted on release');
+    h.deferred[3].resolve({ name: 'stale11' });
+    await tick();
+    assert.equal(objs.has(11), false, 'stale released pipeline settling must not repopulate objects');
+    h.session.close();
+  });
+
+  it('must-fix 2: failed async pipeline stores a cached invalid placeholder so subsequent uses stay in ErrorScope without uncaptured errors', async () => {
+    const h = asyncHarness({ withSyncPlaceholders: true });
+    await h.init();
+    h.call('device.push_error_scope', 4, [], ['validation']);
+    h.call('device.create_render_pipeline', 4, [10], [{}]);
+    h.call('render_pipeline.get_bind_group_layout', 10, [11], [0]);
+    h.call('render_pipeline.set_label', 10, [], ['bad']);
+    h.call('device.create_command_encoder', 4, [20], [undefined]);
+    h.call('command_encoder.begin_render_pass', 20, [21], [{ color_attachments: [] }]);
+    h.call('render_pass_encoder.set_pipeline', 21, [], [10]);
+    h.call('render_pass_encoder.end', 21, []);
+    assert.equal(h.session.serve(h.ring), false);
+    h.deferred[0].reject(Object.assign(new Error('bad shader'), { reason: 'validation' }));
+    await tick();
+    assert.deepEqual(h.session.ready(), [h.ring]);
+    assert.equal(h.session.serve(h.ring), true);
+
+    const evs = h.drainEvents();
+    assert.equal(evs.filter((e) => e.op === EVENT.error).length, 0, 'invalid placeholder must not trigger uncapturederror');
+    assert.deepEqual(h.logs, [], 'invalid placeholder must not log host warnings');
+    const objs = (h.getWgpu() as unknown as { objects: Map<number, unknown> }).objects;
+    assert.notEqual(objs.get(10), null, 'failed render pipeline id must hold an invalid placeholder, not null');
+    assert.notEqual(objs.get(11), null, 'getBindGroupLayout on failed pipeline must return a BGL object');
+    assert.equal(h.getSyncRenderPlaceholders(), 1, 'invalid render placeholder built once');
+    assert.equal(h.getNativeScopeDepth(), 1, 'dummy scope popped cleanly without disturbing user scope');
+
+    // Second failed render pipeline reuses the cached placeholder; failed compute pipeline caches its own.
+    h.call('device.create_render_pipeline', 4, [12], [{}]);
+    h.call('device.create_compute_pipeline', 4, [13], [{}]);
+    h.call('compute_pipeline.get_bind_group_layout', 13, [14], [0]);
+    h.call('command_encoder.begin_compute_pass', 20, [22], [undefined]);
+    h.call('compute_pass_encoder.set_pipeline', 22, [], [13]);
+    h.call('compute_pass_encoder.end', 22, []);
+    assert.equal(h.session.serve(h.ring), false);
+    h.deferred[1].reject(Object.assign(new Error('bad shader 2'), { reason: 'validation' }));
+    h.deferred[2].reject(Object.assign(new Error('bad compute'), { reason: 'validation' }));
+    await tick();
+    assert.deepEqual(h.session.ready(), [h.ring]);
+    assert.equal(h.session.serve(h.ring), true);
+    assert.equal(h.getSyncRenderPlaceholders(), 1, 'second failed render pipeline reuses cached placeholder');
+    assert.equal(h.getSyncComputePlaceholders(), 1, 'invalid compute placeholder built once');
+    assert.equal(objs.get(12), objs.get(10));
+    assert.notEqual(objs.get(13), null);
+    assert.notEqual(objs.get(14), null);
+    assert.equal(h.drainEvents().filter((e) => e.op === EVENT.error).length, 0);
+    assert.deepEqual(h.logs, []);
+    h.session.close();
+  });
+
+  it('must-fix 3: destroyed or lost device makes popErrorScope return no-error and suppresses late uncaptured errors, while pop-before-destroy keeps its error', async () => {
+    // 3a. Repro 3: push -> create(bad, rejects) -> destroy -> popErrorScope => no-error.
+    {
+      const h = asyncHarness();
+      await h.init();
+      h.call('device.push_error_scope', 4, [], ['validation']);
+      h.call('device.create_render_pipeline', 4, [10], [{}]);
+      h.session.serve(h.ring);
+      h.deferred[0].reject(Object.assign(new Error('bad shader'), { reason: 'validation' }));
+      await tick();
+      h.call('device.destroy', 4, []);
+      h.call('device.pop_error_scope', 4, [], [], 31);
+      h.session.serve(h.ring);
+      await tick();
+      const f31 = h.drainEvents().find((e) => e.op === EVENT.future && e.words[0] === 31);
+      assert.ok(f31);
+      assert.equal(f31.words[2], value('error_type', 'no-error'), 'popErrorScope after device.destroy must return no-error');
+      h.session.close();
+    }
+
+    // 3b. Rejecting async pipeline on an already destroyed device must not emit uncaptured error.
+    {
+      const h = asyncHarness();
+      await h.init();
+      h.call('device.destroy', 4, []);
+      h.call('device.create_render_pipeline', 4, [10], [{}]);
+      h.session.serve(h.ring);
+      h.deferred[0].reject(Object.assign(new Error('late reject'), { reason: 'validation' }));
+      await tick();
+      const evs = h.drainEvents();
+      assert.equal(evs.filter((e) => e.op === EVENT.error).length, 0, 'destroyed device must not emit uncaptured error');
+      h.session.close();
+    }
+
+    // 3c. Unexpected device.lost before popErrorScope resolves -> no-error and no uncaptured error.
+    {
+      const h = asyncHarness();
+      await h.init();
+      h.call('device.push_error_scope', 4, [], ['validation']);
+      h.call('device.create_render_pipeline', 4, [10], [{}]);
+      h.session.serve(h.ring);
+      h.lost('unknown', 'gpu crashed');
+      await tick();
+      h.deferred[0].reject(Object.assign(new Error('bad'), { reason: 'validation' }));
+      h.call('device.pop_error_scope', 4, [], [], 32);
+      h.session.serve(h.ring);
+      await tick();
+      const evs = h.drainEvents();
+      const f32 = evs.find((e) => e.op === EVENT.future && e.words[0] === 32);
+      assert.ok(f32);
+      assert.equal(f32.words[2], value('error_type', 'no-error'));
+      assert.equal(evs.filter((e) => e.op === EVENT.error).length, 0);
+      h.session.close();
+    }
+
+    // 3d. Suggestion 1 (Chromium 153 Probe A): push -> create(bad) -> popErrorScope -> destroy immediately
+    //     waits for in-flight pipeline before destroying, preserving the captured validation error.
+    {
+      const h = asyncHarness();
+      await h.init();
+      h.call('device.push_error_scope', 4, [], ['validation']);
+      h.call('device.create_render_pipeline', 4, [10], [{}]);
+      h.call('device.pop_error_scope', 4, [], [], 33);
+      h.call('device.destroy', 4, []);
+      assert.equal(h.session.serve(h.ring), false, 'device.destroy pauses until device in-flight pipelines settle');
+      assert.equal(h.getDestroyCalls(), 0);
+      h.deferred[0].reject(Object.assign(new Error('bad shader'), { reason: 'validation' }));
+      await tick();
+      const f33 = h.drainEvents().find((e) => e.op === EVENT.future && e.words[0] === 33);
+      assert.ok(f33, 'popErrorScope resolved before destroy ran');
+      assert.equal(f33.words[2], value('error_type', 'validation'));
+      assert.deepEqual(h.session.ready(), [h.ring]);
+      assert.equal(h.session.serve(h.ring), true);
+      assert.equal(h.getDestroyCalls(), 1);
+      h.session.close();
+    }
+
+    // 3e. Recheck Edge 1: push -> create(bad, already settled) -> popErrorScope -> device.destroy() in same batch
+    //     must preserve the captured validation error instead of erasing it via a second lostDevices check.
+    {
+      const h = asyncHarness();
+      await h.init();
+      h.call('device.push_error_scope', 4, [], ['validation']);
+      h.call('device.create_render_pipeline', 4, [10], [{}]);
+      assert.equal(h.session.serve(h.ring), true);
+      h.deferred[0].reject(Object.assign(new Error('bad shader settled'), { reason: 'validation' }));
+      await tick();
+      h.call('device.pop_error_scope', 4, [], [], 34);
+      h.call('device.destroy', 4, []);
+      assert.equal(h.session.serve(h.ring), true);
+      assert.equal(h.getDestroyCalls(), 1);
+      await tick();
+      const evs = h.drainEvents();
+      const f34 = evs.find((e) => e.op === EVENT.future && e.words[0] === 34);
+      assert.ok(f34, 'popErrorScope settled');
+      assert.equal(f34.words[2], value('error_type', 'validation'), 'popErrorScope before device.destroy must keep settled pipeline error');
+      assert.match(text(f34.words, 4), /bad shader settled/);
+      assert.equal(evs.filter((e) => e.op === EVENT.error).length, 0);
+      h.session.close();
+    }
+
+    // 3f. Recheck Edge 3: push -> create(bad, pending) -> popErrorScope -> destroy with synchronous host.resume
+    //     still preserves the captured validation error even when destroy runs before wait.then() microtask.
+    {
+      const h = asyncHarness({ syncResume: true });
+      await h.init();
+      h.call('device.push_error_scope', 4, [], ['validation']);
+      h.call('device.create_render_pipeline', 4, [10], [{}]);
+      h.call('device.pop_error_scope', 4, [], [], 35);
+      h.call('device.destroy', 4, []);
+      assert.equal(h.session.serve(h.ring), false);
+      assert.equal(h.getDestroyCalls(), 0);
+      h.deferred[0].reject(Object.assign(new Error('bad shader sync-resume'), { reason: 'validation' }));
+      await tick();
+      assert.equal(h.getDestroyCalls(), 1);
+      const evs = h.drainEvents();
+      const f35 = evs.find((e) => e.op === EVENT.future && e.words[0] === 35);
+      assert.ok(f35, 'popErrorScope settled');
+      assert.equal(f35.words[2], value('error_type', 'validation'), 'sync resume running destroy must not erase scope error');
+      assert.match(text(f35.words, 4), /bad shader sync-resume/);
+      assert.equal(evs.filter((e) => e.op === EVENT.error).length, 0);
+      h.session.close();
+    }
+
+    // 3g. Device lost AFTER popErrorScope while pipeline is still pending (before reject) returns no-error.
+    {
+      const h = asyncHarness();
+      await h.init();
+      h.call('device.push_error_scope', 4, [], ['validation']);
+      h.call('device.create_render_pipeline', 4, [10], [{}]);
+      h.call('device.pop_error_scope', 4, [], [], 36);
+      assert.equal(h.session.serve(h.ring), true);
+      h.lost('unknown', 'gpu crashed mid-compile');
+      await tick();
+      h.deferred[0].reject(Object.assign(new Error('bad after lost'), { reason: 'validation' }));
+      await tick();
+      const evs = h.drainEvents();
+      const f36 = evs.find((e) => e.op === EVENT.future && e.words[0] === 36);
+      assert.ok(f36, 'popErrorScope settled');
+      assert.equal(f36.words[2], value('error_type', 'no-error'), 'pipeline rejecting after device.lost must not populate waiting scope');
+      assert.equal(evs.filter((e) => e.op === EVENT.error).length, 0);
+      h.session.close();
+    }
+  });
+
+  it('must-fix 4: duplicate id while a pipeline is pending throws RingError synchronously without unhandled rejection', async () => {
+    let unhandled: unknown = null;
+    const onUnhandled = (err: unknown) => {
+      unhandled = err;
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      // 4a. Repro 4: sync->async create_render_pipeline(10) followed by create_buffer(10).
+      {
+        const h = asyncHarness();
+        await h.init();
+        h.call('device.create_render_pipeline', 4, [10], [{}]);
+        h.call('device.create_buffer', 4, [10], [{ size: 16, usage: 1 }]);
+        h.session.serve(h.ring);
+        assert.equal(h.ringErrors.length, 1, 'duplicate id must drop ring synchronously');
+        assert.match(h.ringErrors[0], /object 10 made twice/);
+        assert.equal(h.ring.reader.lost, true);
+        h.deferred[0].resolve({ name: 'p10' });
+        await tick();
+        assert.equal(unhandled, null, `unexpected unhandledRejection: ${unhandled}`);
+        h.session.close();
+      }
+      // 4b. Explicit create_render_pipeline_async(15) followed by create_buffer(15).
+      {
+        const h = asyncHarness();
+        await h.init();
+        h.call('device.create_render_pipeline_async', 4, [15], [{}], 40);
+        h.call('device.create_buffer', 4, [15], [{ size: 16, usage: 1 }]);
+        h.session.serve(h.ring);
+        assert.equal(h.ringErrors.length, 1, 'duplicate id with createPipelineAsync must drop ring synchronously');
+        assert.match(h.ringErrors[0], /object 15 made twice/);
+        h.deferred[0].resolve({ name: 'pa15' });
+        await tick();
+        assert.equal(unhandled, null, `unexpected unhandledRejection: ${unhandled}`);
+        h.session.close();
+      }
+      // 4c. Sync fallback path (no host.resume): duplicate id drops ring before calling native createRenderPipeline.
+      {
+        const g = fakeGpu();
+        const h = harness(g.gpu);
+        h.instance();
+        h.call('instance.request_adapter', 1, [2], [undefined], 3);
+        h.run();
+        await tick();
+        h.call('adapter.request_device', 2, [4, 5, 6], [undefined], 7);
+        h.run();
+        await tick();
+        h.call('device.create_buffer', 4, [10], [{ size: 16, usage: 1 }]);
+        h.run();
+        h.call('device.create_render_pipeline', 4, [10], [{}]);
+        assert.throws(() => h.run(), (err) => err instanceof RingError && /object 10 made twice/.test(err.message));
+        assert.equal(g.calls.filter((c) => c.startsWith('device.createRenderPipeline(')).length, 0, 'duplicate id must throw before native createRenderPipeline');
+      }
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('must-fix 5: 32-bit ids with bit 30/31 do not collide in mustWait/ready and distinguish surface vs pipeline waits', async () => {
+    const h = asyncHarness();
+    await h.init();
+    // 5a. Repro 5: pipeline id 0x40000001 (bit 30) and 0xc0000002 (bits 30+31).
+    for (const badId of [0x40000001, 0xc0000002]) {
+      const encId = badId + 100;
+      const passId = badId + 101;
+      h.call('device.create_render_pipeline', 4, [badId], [{}]);
+      h.call('device.create_command_encoder', 4, [encId], [undefined]);
+      h.call('command_encoder.begin_render_pass', encId, [passId], [{ color_attachments: [] }]);
+      h.call('render_pass_encoder.set_pipeline', passId, [], [badId]);
+      h.call('render_pass_encoder.end', passId, []);
+      assert.equal(h.session.serve(h.ring), false);
+      assert.equal(h.session.ready().length, 0, `ring must stay paused while pipeline 0x${badId.toString(16)} is pending`);
+      const w = h.ring.waiting as unknown as { kind?: string; wait?: { kind?: string; id?: number } };
+      assert.equal(w?.kind, 'webgpu');
+      assert.equal(w?.wait?.kind, 'pipeline');
+      assert.equal(w?.wait?.id, badId);
+      h.deferred[h.deferred.length - 1].resolve({ name: `p_${badId}` });
+      await tick();
+      assert.deepEqual(h.session.ready(), [h.ring]);
+      assert.equal(h.session.serve(h.ring), true);
+    }
+    // 5b. Surface with bit 30 set (0x40000005) must stay a surface wait, not misclassified as pipeline wait.
+    const surfId = 0x40000005;
+    h.call('instance.create_surface', 1, [surfId], [{ label: 'hi-bit' }]);
+    h.w.put(op('surface.present'), [surfId]);
+    assert.equal(h.session.serve(h.ring), false);
+    assert.equal(h.session.ready().length, 0, 'surface wait with bit 30 must not wake prematurely');
+    const sw = h.ring.waiting as unknown as { kind?: string; wait?: { kind?: string; id?: number } };
+    assert.equal(sw?.kind, 'webgpu');
+    assert.equal(sw?.wait?.kind, 'surface');
+    assert.equal(sw?.wait?.id, surfId);
+    h.session.close();
+  });
+
+  it('must-fix 6: caps concurrent in-flight pipelines and errorScope depth, attaches O(1) matching scopes, and keeps first-error creation order', async () => {
+    // 6a. Concurrency cap (64) applies even when pipelines are released immediately after creation.
+    {
+      const h = asyncHarness();
+      await h.init();
+      for (let i = 0; i < 70; i++) {
+        h.call('device.create_render_pipeline', 4, [100 + i], [{}]);
+        h.w.put(OWN.release, [100 + i]);
+      }
+      assert.equal(h.session.serve(h.ring), false, 'ring pauses once in-flight pipelines reach cap');
+      assert.equal(h.deferred.length, 64, 'at most 64 concurrent async pipeline compilations in flight');
+      assert.equal(h.session.ready().length, 0);
+      for (let i = 0; i < 6; i++) h.deferred[i].resolve({ name: `p${i}` });
+      await tick();
+      assert.deepEqual(h.session.ready(), [h.ring]);
+      assert.equal(h.session.serve(h.ring), true, 'remaining 6 pipelines start once slots free up');
+      assert.equal(h.deferred.length, 70);
+      h.session.close();
+    }
+
+    // 6b. Nested scopes: O(1) attachment (at most innermost validation + innermost internal) and creation-order first error.
+    {
+      const h = asyncHarness();
+      await h.init();
+      for (let i = 0; i < 20; i++) {
+        h.call('device.push_error_scope', 4, [], ['out-of-memory']);
+        h.call('device.push_error_scope', 4, [], ['validation']);
+        h.call('device.push_error_scope', 4, [], ['internal']);
+      }
+      h.call('device.create_render_pipeline', 4, [10], [{}]);
+      h.call('device.create_render_pipeline', 4, [11], [{}]);
+      assert.equal(h.session.serve(h.ring), true);
+      const map = (h.getWgpu() as unknown as { errorScopes: WeakMap<object, { stack?: { pending: Set<unknown> }[]; length?: number }> }).errorScopes;
+      const entry = map.get(h.device);
+      const stack = Array.isArray(entry) ? entry : entry?.stack ?? [];
+      assert.equal(stack.length, 60);
+      const nonEmpty = stack.filter((s) => s.pending.size > 0);
+      assert.equal(nonEmpty.length, 2, 'only innermost validation and innermost internal scopes track pending pipelines');
+      assert.equal(nonEmpty[0].pending.size, 2);
+      assert.equal(nonEmpty[1].pending.size, 2);
+
+      // Creation-order first error: reject second pipeline (11) BEFORE first pipeline (10).
+      h.call('device.pop_error_scope', 4, [], [], 40); // internal
+      h.call('device.pop_error_scope', 4, [], [], 41); // validation
+      assert.equal(h.session.serve(h.ring), true);
+      h.deferred[1].reject(Object.assign(new Error('second error'), { reason: 'validation' }));
+      h.deferred[0].reject(Object.assign(new Error('first error'), { reason: 'validation' }));
+      await tick();
+      const f41 = h.drainEvents().find((e) => e.op === EVENT.future && e.words[0] === 41);
+      assert.ok(f41);
+      assert.equal(f41.words[2], value('error_type', 'validation'));
+      assert.match(text(f41.words, 4), /first error/, 'earlier-created pipeline error must win over faster-rejecting later pipeline');
+      h.session.close();
+    }
+
+    // 6c. ErrorScope depth cap (1024) drops bad ring cleanly on the 1025th push.
+    {
+      const h = asyncHarness();
+      await h.init();
+      for (let i = 0; i < 1024; i++) h.call('device.push_error_scope', 4, [], ['validation']);
+      assert.equal(h.session.serve(h.ring), true);
+      assert.deepEqual(h.ringErrors, []);
+      h.call('device.push_error_scope', 4, [], ['validation']);
+      assert.equal(h.session.serve(h.ring), true);
+      assert.equal(h.ringErrors.length, 1);
+      assert.match(h.ringErrors[0], /error scopes/i);
+      assert.equal(h.ring.reader.lost, true);
+      h.session.close();
+    }
+  });
+});
+
+

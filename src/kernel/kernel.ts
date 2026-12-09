@@ -461,7 +461,12 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     }
     this.vfs = new Vfs(this.rootfs);
     this.hostCtx = this.vfs.rootContext();
-    this.loader = new Loader(this.vfs, !!opts.jsExecutables, opts.arm64 ? { ...(opts.arm64 === true ? {} : opts.arm64), loadCore: this.platform.loadArm64Core && (() => this.platform.loadArm64Core!()) } : false);
+    this.loader = new Loader(
+      this.vfs,
+      !!opts.jsExecutables,
+      opts.arm64 ? { ...(opts.arm64 === true ? {} : opts.arm64), loadCore: this.platform.loadArm64Core && (() => this.platform.loadArm64Core!()) } : false,
+      () => this.platform.yieldMacrotask(),
+    );
     this.net = new NetStack(this, opts.network ?? null, opts.dns ?? null);
     opts.network?.attach?.(backendKernel(this));
 

@@ -30,6 +30,35 @@ export interface WebGpuHost {
   captured(id: number, width: number, height: number, rgba: Uint8Array | null): void;
   log(message: string): void;
   now(): number;
+  /** Wakes rings waiting for an asynchronous pipeline compilation to settle (worker.ts resume()). */
+  resume?(): void;
+}
+
+/** What a WebGPU command is paused waiting for (session.ts RingWait). */
+export type WebGpuWait =
+  | { kind: 'surface'; id: number }
+  | { kind: 'pipeline'; id: number }
+  | { kind: 'pipeline-limit' }
+  | { kind: 'device-pipelines'; device: GPUDevice };
+
+/** Max concurrent async pipeline compilations in flight per session (bounds Dawn thread-pool / GPU-process load). */
+const MAX_PENDING_PIPELINES = 64;
+/** Max nested pushErrorScope depth per device (bounds memory on untrusted rings). */
+const MAX_ERROR_SCOPES = 1024;
+
+interface ErrorScope {
+  filter: GPUErrorFilter;
+  /** Earliest-created async pipeline error inside this scope whose type matched `filter`. */
+  error: { type: string; message: string; seq: number } | null;
+  /** In-flight async pipeline compilations that can deliver an error to this scope (removed on settle). */
+  pending: Set<Promise<void>>;
+  /** Previous innermost scope on this device with the same filter. */
+  prev: ErrorScope | undefined;
+}
+
+interface DeviceScopes {
+  stack: ErrorScope[];
+  top: Partial<Record<GPUErrorFilter, ErrorScope>>;
 }
 
 /** The process's memory as the executor reads it: views of its buffer now (it may have grown). */
@@ -228,6 +257,22 @@ export class WebGpuSession {
   /** The device each object belongs to (where its errors go), and the ids of the devices. */
   private readonly owner = new WeakMap<object, GPUDevice>();
   private readonly deviceIds = new Map<GPUDevice, number>();
+  /** Active pushErrorScope stack per device with O(1) innermost-by-filter lookup. */
+  private readonly errorScopes = new WeakMap<GPUDevice, DeviceScopes>();
+  /** Devices destroyed via device.destroy() or whose device.lost settled. */
+  private readonly lostDevices = new WeakSet<GPUDevice>();
+  /** Cached native invalid pipeline placeholders per device (created lazily on first async pipeline failure). */
+  private readonly invalidPipelines = new WeakMap<GPUDevice, { shader?: GPUShaderModule; Render?: GPURenderPipeline; Compute?: GPUComputePipeline }>();
+  /** Pipelines created via create*PipelineAsync transparently for sync create*Pipeline calls, until settled or released. */
+  private readonly pendingPipelines = new Map<number, { released: boolean }>();
+  /** Explicit create*PipelineAsync calls currently in flight, until settled or released. */
+  private readonly pendingAsync = new Map<number, { released: boolean }>();
+  /** Total in-flight async pipeline compilations (including released ones) for backpressure capping. */
+  private inFlightPipelines = 0;
+  /** In-flight transparent async pipeline count per device (so device.destroy waits for them to settle). */
+  private readonly devicePending = new WeakMap<GPUDevice, number>();
+  /** Monotonic creation sequence for first-error ordering among concurrent async pipelines. */
+  private pipelineSeq = 0;
   private readonly surfaces = new Map<number, Surface>();
   /** Canvases the display gave before their surfaces came. */
   private readonly early = new Map<number, OffscreenCanvas | null>();
@@ -406,22 +451,52 @@ export class WebGpuSession {
 
   // --- commands --------------------------------------------------------------------------------------------------
 
-  /** Whether command `c` must wait (a present before the display said which canvas its surface has): its surface's key. */
-  mustWait(r: RingReader, c: Command): number | null {
-    if (c.op !== PRESENT) return null;
-    const s = this.surfaces.get(r.i32[c.at] >>> 0);
-    if (!s || s.page !== undefined) return null;
-    if (!s.since) s.since = this.host.now();
-    if (this.host.now() - s.since < SURFACE_WAIT_MS) return (s.id | SURFACE_KEY) >>> 0;
-    this.host.log(`WebGPU: the display said nothing of surface ${s.id}'s canvas in ${SURFACE_WAIT_MS} ms: drawn into the worker's own`);
-    s.page = null;
-    return null;
+  /** Whether command `c` must wait (surface canvas, pending pipeline, concurrency cap, or device destroy): what it waits for. */
+  mustWait(r: RingReader, c: Command): WebGpuWait | null {
+    if (c.op === PRESENT) {
+      const s = this.surfaces.get(r.i32[c.at] >>> 0);
+      if (!s || s.page !== undefined) return null;
+      if (!s.since) s.since = this.host.now();
+      if (this.host.now() - s.since < SURFACE_WAIT_MS) return { kind: 'surface', id: s.id };
+      this.host.log(`WebGPU: the display said nothing of surface ${s.id}'s canvas in ${SURFACE_WAIT_MS} ms: drawn into the worker's own`);
+      s.page = null;
+      return null;
+    }
+    if (this.inFlightPipelines === 0) return null;
+    if (this.host.resume && this.inFlightPipelines >= MAX_PENDING_PIPELINES && CREATE_PIPELINE.has(c.op)) {
+      return { kind: 'pipeline-limit' };
+    }
+    if (c.op === DEVICE_DESTROY && c.words >= 1) {
+      const d = this.objects.get(r.i32[c.at] >>> 0) as GPUDevice | undefined;
+      if (d && (this.devicePending.get(d) ?? 0) > 0) return { kind: 'device-pipelines', device: d };
+      return null;
+    }
+    if (this.pendingPipelines.size === 0) return null;
+    let id = 0;
+    if (SET_PIPELINE.has(c.op) && c.words >= 2) id = r.i32[c.at + 1] >>> 0;
+    else if (PIPELINE_SELF.has(c.op) && c.words >= 1) id = r.i32[c.at] >>> 0;
+    return id && this.pendingPipelines.has(id) ? { kind: 'pipeline', id } : null;
   }
 
-  /** Whether the display has said which canvas surface `key` has (or it waited long enough). */
+  /** Whether wait `wait` (surface canvas or async pipeline condition) is ready to resume. */
+  waitReady(wait: WebGpuWait): boolean {
+    switch (wait.kind) {
+      case 'pipeline':
+        return !this.pendingPipelines.has(wait.id);
+      case 'pipeline-limit':
+        return this.inFlightPipelines < MAX_PENDING_PIPELINES;
+      case 'device-pipelines':
+        return (this.devicePending.get(wait.device) ?? 0) === 0;
+      case 'surface': {
+        const s = this.surfaces.get(wait.id);
+        return !s || s.page !== undefined || this.host.now() - s.since >= SURFACE_WAIT_MS;
+      }
+    }
+  }
+
+  /** Whether surface `key` has its canvas from the display (or waited long enough). */
   canvasKnown(key: number): boolean {
-    const s = this.surfaces.get(key & ~SURFACE_KEY);
-    return !s || s.page !== undefined || this.host.now() - s.since >= SURFACE_WAIT_MS;
+    return this.waitReady({ kind: 'surface', id: (key & ~SURFACE_KEY) >>> 0 });
   }
 
   /** Carries out command `c` (advanced past); true if it presented a frame (the worker lets the browser show it). */
@@ -488,20 +563,25 @@ export class WebGpuSession {
         (target as { label: string }).label = args[0] as string;
         return;
       }
+      if (m.returns && this.idInUse(made[0])) throw new RingError(`object ${made[0]} made twice`);
       const t = target as Record<string, (...a: unknown[]) => unknown>;
       const v = t[m.js](...given(args));
       if (m.returns) this.made(made[0], v, target);
     } catch (err) {
       if (isRingError(err)) throw err;
       // What WebGPU throws (a type it does not take): an error of the device's, as its validation errors are.
-      if (m.returns && !this.objects.has(made[0])) this.objects.set(made[0], null);
+      if (m.returns && !this.idInUse(made[0])) this.objects.set(made[0], null);
       this.uncaptured(this.deviceOf(target), 'validation', `${m.key}: ${(err as Error)?.message ?? err}`);
     }
   }
 
+  private idInUse(id: number): boolean {
+    return this.objects.has(id) || this.pendingPipelines.has(id) || this.pendingAsync.has(id);
+  }
+
   /** `id` is `v`, made by (or with) `parent`: its errors go to the same device. */
   private made(id: number, v: unknown, parent: unknown): void {
-    if (this.objects.has(id)) throw new RingError(`object ${id} made twice`);
+    if (this.idInUse(id)) throw new RingError(`object ${id} made twice`);
     this.objects.set(id, v);
     const d = this.deviceOf(parent);
     if (d && v && typeof v === 'object') this.owner.set(v, d);
@@ -513,6 +593,19 @@ export class WebGpuSession {
   }
 
   private release(id: number): void {
+    const pending = this.pendingPipelines.get(id);
+    if (pending) {
+      pending.released = true;
+      this.pendingPipelines.delete(id);
+      if (!this.closed) this.host.resume?.();
+      return;
+    }
+    const pendingAsync = this.pendingAsync.get(id);
+    if (pendingAsync) {
+      pendingAsync.released = true;
+      this.pendingAsync.delete(id);
+      return;
+    }
     const o = this.objects.get(id);
     this.objects.delete(id);
     const s = this.surfaces.get(id);
@@ -539,6 +632,7 @@ export class WebGpuSession {
       this.events = new RingWriter(buffer, base, EVENT_RING_BYTES);
     }
     // The instance is the library's: here only a name, what its methods are called on.
+    if (this.pendingPipelines.has(id) || this.pendingAsync.has(id)) throw new RingError(`object ${id} made twice`);
     this.objects.set(id, { instance: id });
     // Word 2 carries a bitmask of the browser's WGSL language features (enum values 1..31).
     let wgslMask = 0;
@@ -614,6 +708,7 @@ export class WebGpuSession {
         // [surface, the texture's id]
         const s = this.surfaces.get(w.u32());
         const id = w.u32();
+        if (this.pendingPipelines.has(id) || this.pendingAsync.has(id)) throw new RingError(`object ${id} made twice`);
         const t = s ? this.frameTexture(s) : null;
         this.objects.set(id, t);
         if (t && s?.config) this.owner.set(t, s.config.device);
@@ -677,6 +772,7 @@ export class WebGpuSession {
   // --- the methods the worker carries out by hand ---------------------------------------------------------------
 
   requestAdapter(instance: unknown, [id]: number[], future: number, [options]: unknown[]): void {
+    if (this.pendingPipelines.has(id) || this.pendingAsync.has(id)) throw new RingError(`object ${id} made twice`);
     const o = (options ?? {}) as GPURequestAdapterOptions & { backendType?: string; featureLevel?: string; xrCompatible?: boolean };
     const unavailable = value('request_adapter_status', 'unavailable');
     if (o.backendType && o.backendType !== 'webgpu') return this.done(future, unavailable, `the backend ${o.backendType} is not here: only the browser's WebGPU`);
@@ -684,8 +780,9 @@ export class WebGpuSession {
     if (!gpu) return this.done(future, unavailable, 'this browser has no WebGPU in a worker');
     gpu.requestAdapter({ featureLevel: o.featureLevel, powerPreference: o.powerPreference, forceFallbackAdapter: o.forceFallbackAdapter, xrCompatible: o.xrCompatible } as GPURequestAdapterOptions).then(
       (adapter) => {
+        if (this.closed) return;
         if (!adapter) return this.done(future, unavailable, 'the browser gave no WebGPU adapter (WebGPU is turned off here, or the GPU is blocked)');
-        this.objects.set(id, adapter);
+        if (!this.pendingPipelines.has(id) && !this.pendingAsync.has(id)) this.objects.set(id, adapter);
         this.done(future, value('request_adapter_status', 'success'), '', this.described(adapter.info, adapter.features, adapter.limits, gpu));
       },
       (err) => this.done(future, value('request_adapter_status', 'error'), String(err?.message ?? err)),
@@ -693,6 +790,8 @@ export class WebGpuSession {
   }
 
   requestDevice(adapter: unknown, [id, queueId, lost]: number[], future: number, [descriptor]: unknown[]): void {
+    if (this.pendingPipelines.has(id) || this.pendingAsync.has(id)) throw new RingError(`object ${id} made twice`);
+    if (this.pendingPipelines.has(queueId) || this.pendingAsync.has(queueId)) throw new RingError(`object ${queueId} made twice`);
     const a = adapter as GPUAdapter;
     const d = (descriptor ?? {}) as GPUDeviceDescriptor & { requiredLimits?: Record<string, number> };
     // Limits the browser does not know are left out (it would reject them), with a word in the log.
@@ -706,15 +805,20 @@ export class WebGpuSession {
     }
     a.requestDevice(d).then(
       (device) => {
-        this.objects.set(id, device);
+        if (this.closed) {
+          device.destroy();
+          return;
+        }
+        if (!this.pendingPipelines.has(id) && !this.pendingAsync.has(id)) this.objects.set(id, device);
         this.deviceIds.set(device, id);
-        this.objects.set(queueId, device.queue);
+        if (!this.pendingPipelines.has(queueId) && !this.pendingAsync.has(queueId)) this.objects.set(queueId, device.queue);
         this.owner.set(device.queue, device);
         device.onuncapturederror = (ev) => {
           ev.preventDefault();
           this.uncaptured(device, errorType(ev.error), ev.error.message);
         };
         device.lost.then((info) => {
+          this.lostDevices.add(device);
           if (this.closed) return;
           this.done(lost, value('device_lost_reason', info.reason === 'destroyed' ? 'destroyed' : 'unknown'), info.message);
         });
@@ -727,11 +831,134 @@ export class WebGpuSession {
     );
   }
 
+  destroyDevice(device: unknown): void {
+    const d = device as GPUDevice;
+    this.lostDevices.add(d);
+    d.destroy();
+  }
+
+  pushErrorScope(device: unknown, _made: number[], _future: number, [filter]: unknown[]): void {
+    const d = device as GPUDevice;
+    const f = filter as GPUErrorFilter;
+    let ds = this.errorScopes.get(d);
+    if (ds && ds.stack.length >= MAX_ERROR_SCOPES) throw new RingError(`too many nested error scopes (limit ${MAX_ERROR_SCOPES})`);
+    d.pushErrorScope(f);
+    if (!ds) this.errorScopes.set(d, (ds = { stack: [], top: {} }));
+    const scope: ErrorScope = { filter: f, error: null, pending: new Set(), prev: ds.top[f] };
+    ds.stack.push(scope);
+    ds.top[f] = scope;
+  }
+
   popErrorScope(device: unknown, _made: number[], future: number): void {
-    (device as GPUDevice).popErrorScope().then(
-      (err) => this.done(future, value('pop_error_scope_status', 'success'), err?.message ?? '', [], [value('error_type', err ? errorType(err) : 'no-error')]),
+    const d = device as GPUDevice;
+    const lostAtPop = this.lostDevices.has(d);
+    const ds = this.errorScopes.get(d);
+    const scope = ds?.stack.pop();
+    if (scope) ds!.top[scope.filter] = scope.prev;
+    const native = d.popErrorScope();
+    const wait = scope && scope.pending.size ? Promise.all([native, ...scope.pending]).then(([err]) => err) : native;
+    wait.then(
+      (err) => {
+        const reported = lostAtPop ? null : err ? { type: errorType(err), message: err.message } : scope?.error ?? null;
+        this.done(future, value('pop_error_scope_status', 'success'), reported?.message ?? '', [], [value('error_type', reported ? reported.type : 'no-error')]);
+      },
       (err) => this.done(future, value('pop_error_scope_status', 'error'), String(err?.message ?? err)),
     );
+  }
+
+  /** Lazily builds and caches one native invalid GPURenderPipeline / GPUComputePipeline per device so failed async pipelines propagate WebGPU invalidity identically to sync calls. */
+  private invalidPipeline(kind: 'Render' | 'Compute', d: GPUDevice): unknown {
+    let slot = this.invalidPipelines.get(d);
+    if (!slot) this.invalidPipelines.set(d, (slot = {}));
+    if (slot[kind]) return slot[kind];
+    const make = kind === 'Render' ? d.createRenderPipeline : d.createComputePipeline;
+    if (typeof d.createShaderModule === 'function' && typeof make === 'function') {
+      let pushed = false;
+      try {
+        if (typeof d.pushErrorScope === 'function') {
+          d.pushErrorScope('validation');
+          pushed = true;
+        }
+        const module = (slot.shader ??= d.createShaderModule({ code: '' }));
+        const bad =
+          kind === 'Render'
+            ? d.createRenderPipeline({ layout: 'auto', vertex: { module, entryPoint: '' } })
+            : d.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: '' } });
+        slot[kind] = bad;
+        return bad;
+      } catch {
+        // Fall through to inert placeholder for partial test mocks.
+      } finally {
+        if (pushed) void d.popErrorScope?.().catch(() => {});
+      }
+    }
+    const fallback = { label: '', getBindGroupLayout: () => ({ label: '' }) };
+    slot[kind] = fallback as unknown as GPURenderPipeline & GPUComputePipeline;
+    return fallback;
+  }
+
+  /**
+   * Carries out synchronous device.createRenderPipeline / createComputePipeline via create*PipelineAsync when the
+   * host can resume paused rings: offloads shader compilation off Chromium's CrGpuMain thread (avoiding multi-second
+   * Viz stalls on heavy apps), pausing the ring only if a subsequent command uses the pipeline before it settles.
+   * Errors from pipelines started inside active pushErrorScope() calls are routed to the innermost matching scope
+   * and awaited before popErrorScope() answers, preserving WebGPU error-scope semantics.
+   */
+  createPipeline(kind: 'Render' | 'Compute', device: unknown, [id]: number[], _future: number, [descriptor]: unknown[]): void {
+    const d = device as GPUDevice;
+    if (this.idInUse(id)) throw new RingError(`object ${id} made twice`);
+    const sync = (): void => {
+      const p = kind === 'Render' ? d.createRenderPipeline(descriptor as GPURenderPipelineDescriptor) : d.createComputePipeline(descriptor as GPUComputePipelineDescriptor);
+      this.made(id, p, d);
+    };
+    if (!this.host.resume) return sync();
+    const fn = kind === 'Render' ? d.createRenderPipelineAsync : d.createComputePipelineAsync;
+    if (typeof fn !== 'function') return sync();
+    const ds = this.errorScopes.get(d);
+    const valScope = ds?.top.validation;
+    const intScope = ds?.top.internal;
+    const seq = ++this.pipelineSeq;
+    const made = (fn as (desc: unknown) => Promise<GPURenderPipeline | GPUComputePipeline>).call(d, descriptor);
+    const entry = { released: false };
+    this.pendingPipelines.set(id, entry);
+    this.inFlightPipelines++;
+    this.devicePending.set(d, (this.devicePending.get(d) ?? 0) + 1);
+    const clearPending = (): void => {
+      if (this.pendingPipelines.get(id) === entry) this.pendingPipelines.delete(id);
+    };
+    const done: Promise<void> = made
+      .then(
+        (p) => {
+          clearPending();
+          if (!this.closed && !entry.released) this.made(id, p, d);
+        },
+        (err: GPUPipelineError | Error) => {
+          clearPending();
+          if (this.closed) return;
+          if (!entry.released) this.made(id, this.invalidPipeline(kind, d), d);
+          if (this.lostDevices.has(d)) return;
+          const type = (err as GPUPipelineError)?.reason === 'internal' ? 'internal' : 'validation';
+          const msg = `device.create_${kind.toLowerCase()}_pipeline: ${String(err?.message ?? err)}`;
+          const targetScope = type === 'internal' ? intScope : valScope;
+          if (targetScope) {
+            if (!targetScope.error || seq < targetScope.error.seq) targetScope.error = { type, message: msg, seq };
+            return;
+          }
+          this.uncaptured(d, type, msg);
+        },
+      )
+      .finally(() => {
+        clearPending();
+        this.inFlightPipelines--;
+        const left = (this.devicePending.get(d) ?? 1) - 1;
+        if (left > 0) this.devicePending.set(d, left);
+        else this.devicePending.delete(d);
+        valScope?.pending.delete(done);
+        intScope?.pending.delete(done);
+        if (!this.closed) this.host.resume?.();
+      });
+    valScope?.pending.add(done);
+    intScope?.pending.add(done);
   }
 
   onSubmittedWorkDone(queue: unknown, _made: number[], future: number): void {
@@ -743,18 +970,38 @@ export class WebGpuSession {
 
   createPipelineAsync(kind: 'Render' | 'Compute', device: unknown, [id]: number[], future: number, [descriptor]: unknown[]): void {
     const d = device as GPUDevice;
+    if (this.idInUse(id)) throw new RingError(`object ${id} made twice`);
     const made = kind === 'Render' ? d.createRenderPipelineAsync(descriptor as GPURenderPipelineDescriptor) : d.createComputePipelineAsync(descriptor as GPUComputePipelineDescriptor);
-    made.then(
-      (p) => {
-        this.made(id, p, d);
-        this.done(future, value('create_pipeline_async_status', 'success'), '');
-      },
-      (err: GPUPipelineError | Error) => {
-        this.objects.set(id, null);
-        const status = (err as GPUPipelineError).reason === 'internal' ? 'internal-error' : 'validation-error';
-        this.done(future, value('create_pipeline_async_status', status), String(err?.message ?? err));
-      },
-    );
+    const entry = { released: false };
+    this.pendingAsync.set(id, entry);
+    const tracked = !!this.host.resume;
+    if (tracked) this.inFlightPipelines++;
+    const clearPending = (): void => {
+      if (this.pendingAsync.get(id) === entry) this.pendingAsync.delete(id);
+    };
+    made
+      .then(
+        (p) => {
+          clearPending();
+          if (this.closed) return;
+          if (!entry.released) this.made(id, p, d);
+          this.done(future, value('create_pipeline_async_status', 'success'), '');
+        },
+        (err: GPUPipelineError | Error) => {
+          clearPending();
+          if (this.closed) return;
+          if (!entry.released) this.objects.set(id, null);
+          const status = (err as GPUPipelineError).reason === 'internal' ? 'internal-error' : 'validation-error';
+          this.done(future, value('create_pipeline_async_status', status), String(err?.message ?? err));
+        },
+      )
+      .finally(() => {
+        clearPending();
+        if (tracked) {
+          this.inFlightPipelines--;
+          if (!this.closed) this.host.resume?.();
+        }
+      });
   }
 
   getCompilationInfo(module: unknown, _made: number[], future: number): void {
@@ -774,6 +1021,7 @@ export class WebGpuSession {
   }
 
   createSurface(_instance: unknown, [id]: number[]): void {
+    if (this.idInUse(id)) throw new RingError(`object ${id} made twice`);
     const s: Surface = { id, page: undefined, canvas: null, context: null, config: null, texture: null, presented: null, spare: null, captures: [], since: 0 };
     const key = (id | SURFACE_KEY) >>> 0;
     if (this.early.has(key)) {
@@ -1043,6 +1291,8 @@ export class WebGpuSession {
     for (const d of this.deviceIds.keys()) d.destroy();
     this.surfaces.clear();
     this.objects.clear();
+    this.pendingPipelines.clear();
+    this.pendingAsync.clear();
     this.deviceIds.clear();
   }
 
@@ -1147,7 +1397,11 @@ const WRITE_BUFFER = methodOp('queue.write_buffer');
 const WRITE_TEXTURE = methodOp('queue.write_texture');
 const GET_CURRENT_TEXTURE = methodOp('surface.get_current_texture');
 const PRESENT = methodOp('surface.present');
+const DEVICE_DESTROY = methodOp('device.destroy');
+const CREATE_PIPELINE = new Set(['device.create_render_pipeline', 'device.create_compute_pipeline', 'device.create_render_pipeline_async', 'device.create_compute_pipeline_async'].map(methodOp));
 const SET_IMMEDIATES = new Set(['render_pass_encoder', 'compute_pass_encoder', 'render_bundle_encoder'].map((o) => methodOp(`${o}.set_immediates`)));
+const SET_PIPELINE = new Set(['render_pass_encoder', 'compute_pass_encoder', 'render_bundle_encoder'].map((o) => methodOp(`${o}.set_pipeline`)));
+const PIPELINE_SELF = new Set(['render_pipeline.get_bind_group_layout', 'compute_pipeline.get_bind_group_layout', 'render_pipeline.set_label', 'compute_pipeline.set_label'].map(methodOp));
 
 type Own = (this: WebGpuSession, target: unknown, made: number[], future: number, args: unknown[]) => void;
 /** The methods the worker carries out by hand (after the generic decoding of their arguments). */
@@ -1155,7 +1409,15 @@ const OWN_JS: Record<string, Own> = {
   'instance.request_adapter': WebGpuSession.prototype.requestAdapter,
   'instance.create_surface': WebGpuSession.prototype.createSurface,
   'adapter.request_device': WebGpuSession.prototype.requestDevice,
+  'device.destroy': WebGpuSession.prototype.destroyDevice,
+  'device.push_error_scope': WebGpuSession.prototype.pushErrorScope,
   'device.pop_error_scope': WebGpuSession.prototype.popErrorScope,
+  'device.create_render_pipeline': function (t, m, f, a) {
+    this.createPipeline('Render', t, m, f, a);
+  },
+  'device.create_compute_pipeline': function (t, m, f, a) {
+    this.createPipeline('Compute', t, m, f, a);
+  },
   'device.create_render_pipeline_async': function (t, m, f, a) {
     this.createPipelineAsync('Render', t, m, f, a);
   },

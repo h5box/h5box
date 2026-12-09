@@ -68,8 +68,11 @@ function loop(ring: Ring): void {
     counts.commands += ring.reader.commands - commands;
     counts.bytes += (ring.reader.read - read) >>> 0;
     if (!served) {
-      // It waits for a window's canvas: the display's message, or the time it waits at most, serves it again.
-      setTimeout(resume, CANVAS_WAIT_MS + 10);
+      // Only canvas waits (EGL or WebGPU surface present) have a CANVAS_WAIT_MS fallback timeout;
+      // async pipeline waits wake directly via WebGpuHost.resume() when compilation settles.
+      if (ring.waiting && (ring.waiting.kind === 'egl' || ring.waiting.wait.kind === 'surface')) {
+        setTimeout(resume, CANVAS_WAIT_MS + 10);
+      }
       return;
     }
     if (s.rings.get(ring.reader.base) !== ring || ring.reader.lost) return;
@@ -99,7 +102,7 @@ function loop(ring: Ring): void {
   }
 }
 
-/** Rings that waited for a canvas go on. */
+/** Rings whose wait condition (canvas or async pipeline) is ready go on. */
 function resume(): void {
   for (const ring of session?.ready() ?? []) soon(() => loop(ring));
 }
@@ -145,6 +148,7 @@ function webgpu(): WebGpuSession {
       },
       log: (message) => console.warn(`[h5box gpu] ${message}`),
       now: () => performance.now(),
+      resume,
     },
     memory!,
   );

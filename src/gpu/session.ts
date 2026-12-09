@@ -10,7 +10,7 @@
 import { CONTEXT_ALPHA, CONTEXT_ANTIALIAS, CONTEXT_DEPTH, CONTEXT_PRESERVE, CONTEXT_STENCIL, COMMANDS, DATA_POINTER, OPS, SURFACE_PBUFFER, SURFACE_WINDOW } from './commands.ts';
 import { GL_INVALID_OPERATION, GlesContext, isGl, type FrontBuffer, type ProcessMemory } from './gles.ts';
 import { isRingError, RingError, type Command, type RingReader } from './ring.ts';
-import type { WebGpuSession } from './webgpu.ts';
+import type { WebGpuSession, WebGpuWait } from './webgpu.ts';
 import { isWebGpu, SURFACE_KEY } from './webgpu-ops.ts';
 
 /** EGL's errors that h5MakeCurrent answers (0: none). */
@@ -86,15 +86,20 @@ interface Surface {
   captures: CaptureReq[];
 }
 
+/** Why a ring is paused: an EGL window surface canvas wait, or a WebGPU wait (surface canvas or async pipeline). */
+export type RingWait =
+  | { kind: 'egl'; surface: number; since: number }
+  | { kind: 'webgpu'; wait: WebGpuWait; since: number };
+
 /**
- * A thread's ring: what is current on it, the window it waits for the canvas of (since when), and whether it carried
+ * A thread's ring: what is current on it, what it is paused waiting for (since when), and whether it carried
  * webgpu.h's commands (given up, the futures put after the bad command are never answered: WebGpuSession.lose()).
  */
 export interface Ring {
   reader: RingReader;
   context: Context | null;
   draw: Surface | null;
-  waiting: { surface: number; since: number } | null;
+  waiting: RingWait | null;
   webgpu: boolean;
 }
 
@@ -193,14 +198,13 @@ export class GpuSession {
     if (canvas && home) s.bitmap = canvas.getContext('bitmaprenderer');
   }
 
-  /** Rings that wait for a canvas the display has said, or waited too long: to be served again. */
+  /** Rings whose wait condition (canvas from the display, timeout, or async pipeline) is satisfied: to be served again. */
   ready(): Ring[] {
     const now = this.host.now();
     return [...this.rings.values()].filter((r) => {
       if (!r.waiting) return false;
-      if (r.waiting.surface & SURFACE_KEY) {
-        // A WebGPU surface's present: it decides how long it waits (webgpu.ts).
-        if (!this.wgpu?.canvasKnown(r.waiting.surface)) return false;
+      if (r.waiting.kind === 'webgpu') {
+        if (!this.wgpu?.waitReady(r.waiting.wait)) return false;
         r.waiting = null;
         return true;
       }
@@ -258,12 +262,12 @@ export class GpuSession {
     s.front = null;
   }
 
-  /** h5MakeCurrent of a context first made current with a window the display has said nothing of yet: wait. */
+  /** Whether command `c` must pause the ring (waiting for a window canvas or an async WebGPU pipeline condition). */
   private mustWait(ring: Ring, c: Command): boolean {
     if (isWebGpu(c.op)) {
-      const key = this.webgpu().mustWait(ring.reader, c);
-      if (key === null) return false;
-      ring.waiting ??= { surface: key, since: this.host.now() };
+      const wait = this.webgpu().mustWait(ring.reader, c);
+      if (wait === null) return false;
+      ring.waiting = { kind: 'webgpu', wait, since: this.host.now() };
       return true;
     }
     if (c.op !== OPS.h5MakeCurrent) return false;
@@ -271,7 +275,7 @@ export class GpuSession {
     const ctx = this.contexts.get(i32[c.at]);
     const draw = this.surfaces.get(i32[c.at + 1]);
     if (!ctx || ctx.gles || !draw || draw.kind !== SURFACE_WINDOW || draw.page !== undefined) return false;
-    ring.waiting ??= { surface: draw.id, since: this.host.now() };
+    ring.waiting ??= { kind: 'egl', surface: draw.id, since: this.host.now() };
     return true;
   }
 

@@ -10,7 +10,7 @@
 import { O_RDONLY, X_OK } from '../shared/abi.ts';
 import { utf8Decode } from '../shared/codec.ts';
 import { E, KError } from '../shared/errno.ts';
-import { WASI_MODULES, WASI_THREADS_MODULE, isWasm, prepareModule, type PreparedModule, type WasmInfo } from '../wasm/module.ts';
+import { WASI_MODULES, WASI_THREADS_MODULE, isWasm, prepareModule, prepareModuleAsync, type PreparedModule, type WasmInfo } from '../wasm/module.ts';
 // --- signal poll (begin) ---
 import { SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../wasm/module.ts';
 // --- signal poll (end) ---
@@ -73,11 +73,14 @@ export class Loader {
   /** Whether AArch64 Linux executables may run (KernelOptions.arm64). */
   private readonly arm64: Arm64Option | null;
   // --- arm64 (end) ---
+  /** Yields a macrotask while copying large wasm modules during preparation. */
+  private readonly yieldTurn: (() => Promise<void>) | undefined;
 
-  constructor(vfs: Vfs, scripts = false, arm64: Arm64Option | boolean = false) {
+  constructor(vfs: Vfs, scripts = false, arm64: Arm64Option | boolean = false, yieldTurn?: () => Promise<void>) {
     this.vfs = vfs;
     this.scripts = scripts;
     this.arm64 = arm64 === true ? {} : arm64 ? { ...arm64 } : null;
+    this.yieldTurn = yieldTurn;
   }
 
   async load(
@@ -201,19 +204,39 @@ export class Loader {
       const bytes = read instanceof Promise ? await read : read;
       // Another concurrent load may have compiled and cached the same inode while read awaited.
       entry = this.cache.get(inode);
+      const memFile = inode instanceof MemFile ? inode : null;
+      const evictable = memFile !== null && memFile.sb.cacheLimit !== Infinity;
       if (!hit(inode, entry)) {
-        const imagePromise = kind === 'script' ? scriptImage(bytes) : kind === 'arm64' ? arm64Image(bytes, this.arm64!) : compileImage(bytes);
-        // Once prepared/decoded/copied, the executable's memfs bytes are no longer needed to run it: release them
-        // unless image caching is unbounded (imageCacheBytes: Infinity).
-        if (inode instanceof MemFile && inode.sb.cacheLimit !== Infinity) inode.drop();
+        let imagePromise: Promise<ExecImage>;
+        if (kind === 'script') {
+          imagePromise = scriptImage(bytes);
+          if (evictable) memFile.drop();
+        } else if (kind === 'arm64') {
+          imagePromise = arm64Image(bytes, this.arm64!);
+          if (evictable) memFile.drop();
+        } else {
+          // Dropping an unchanged lazy MemFile detaches `bytes`; otherwise shareContents() marks it copy-on-write,
+          // so prepareModuleAsync() can safely yield while copying large binaries without racing with writes.
+          const dropped = evictable && memFile.drop();
+          let input = bytes;
+          let sliceYield: (() => Promise<void>) | undefined;
+          if (this.yieldTurn && bytes.byteLength >= PREPARE_SLICE_BYTES && memFile) {
+            if (dropped) sliceYield = this.yieldTurn;
+            else if (memFile.isLoaded) {
+              input = memFile.shareContents();
+              sliceYield = this.yieldTurn;
+            }
+          }
+          imagePromise = compileImage(input, sliceYield);
+        }
         const made: CacheEntry = { mtime: inode.mtime, size: inode.size, modCount: inode.modCount, image: imagePromise };
         entry = made;
         this.cache.set(inode, made);
         made.image.catch(() => {
           if (this.cache.get(inode) === made) this.cache.delete(inode);
         });
-      } else if (inode instanceof MemFile && inode.sb.cacheLimit !== Infinity) {
-        inode.drop();
+      } else if (evictable) {
+        memFile.drop();
       }
     }
     return entry.image;
@@ -263,7 +286,16 @@ export class Loader {
   }
 }
 
-function compileImage(bytes: Uint8Array): Promise<ExecImage> {
+/** Modules at least this large slice their section copy across macrotasks when `yieldTurn` is available. */
+const PREPARE_SLICE_BYTES = 8 << 20;
+
+function compileImage(bytes: Uint8Array, yieldTurn?: () => Promise<void>): Promise<ExecImage> {
+  if (yieldTurn && bytes.byteLength >= PREPARE_SLICE_BYTES) {
+    // Keep `bytes` out of compilePrepared()'s async frame so it can be freed before WebAssembly.compile finishes.
+    return prepareModuleAsync(bytes, yieldTurn).then(compilePrepared, (err) => {
+      throw new KError(E.NOEXEC, String((err as Error).message ?? err));
+    });
+  }
   let prepared: PreparedModule;
   try {
     prepared = prepareModule(bytes);

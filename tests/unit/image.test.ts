@@ -945,4 +945,36 @@ describe('the header and index of an image pinned by a digest, kept in the cache
       await server.close();
     }
   });
+
+  it('yields macrotasks during large multi-chunk reads from source and persistent cache', async () => {
+    const payload = prose(3, CHUNK * 400);
+    const expected = bytesOf(payload);
+    const built = buildImage({ entries: [{ path: '/big.txt', data: payload }], chunkSize: CHUNK, mtime: 1_000_000 });
+    const cache = memoryCache();
+    let yields = 0;
+    const yieldTurn = (): Promise<void> => {
+      yields++;
+      return new Promise((resolve) => setImmediate(resolve));
+    };
+
+    const server = await imageServer();
+    server.serve(built.image);
+    try {
+      const cold = await openImageUrl(server.url, { cache, yieldTurn });
+      const entry = flatten(cold.root).get('/big.txt')!;
+      const gotCold = await cold.reader.read(entry.o!, entry.s!);
+      assert.deepEqual(gotCold, expected);
+      assert.ok(yields > 0, `expected yieldTurn during cold multi-chunk decode, got ${yields}`);
+
+      await settled();
+      const yieldsBeforeWarm = yields;
+      const warm = await openImageUrl(server.url, { cache, yieldTurn });
+      const gotWarm = await warm.reader.read(entry.o!, entry.s!);
+      assert.deepEqual(gotWarm, expected);
+      assert.equal(warm.reader.stats.fetched, 0, 'all chunks from cache');
+      assert.ok(yields > yieldsBeforeWarm, `expected yieldTurn during cached multi-chunk decode, got ${yields - yieldsBeforeWarm}`);
+    } finally {
+      await server.close();
+    }
+  });
 });

@@ -202,7 +202,11 @@ function attributesOf(inode: Inode): { mode: number; mtime: number; size: number
  */
 export async function mountImage(kernel: Kernel, image: ImageSource, options: MountImageOptions = {}): Promise<ImageInfo> {
   const started = performance.now();
-  const open: OpenOptions = { sha256: options.sha256, warn: (message) => kernel.platform.log('warn', message) };
+  const open: OpenOptions = {
+    sha256: options.sha256,
+    warn: (message) => kernel.platform.log('warn', message),
+    yieldTurn: () => kernel.platform.yieldMacrotask(),
+  };
   let opened: OpenedImage;
   if (typeof image === 'string') opened = await openImageUrl(image, { ...open, cache: options.cache, signal: kernel.stopped, first: options.first });
   else if (image instanceof Uint8Array) opened = await openImage(new BytesSource(image), open);

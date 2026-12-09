@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { isWasm, parseWasm, prepareModule, WasmFormatError } from '../../src/wasm/module.ts';
+import { isWasm, parseWasm, prepareModule, prepareModuleAsync, WasmFormatError } from '../../src/wasm/module.ts';
 // --- signal poll (begin) ---
 import { SIGNAL_POLL_IMPORT, SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../../src/wasm/module.ts';
 // --- signal poll (end) ---
@@ -90,6 +90,60 @@ describe('wasm module preparation', () => {
   it('rejects things that are not modules', () => {
     assert.equal(isWasm(new TextEncoder().encode('#!/bin/sh\n')), false);
     assert.throws(() => parseWasm(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])), WasmFormatError);
+  });
+
+  it('prepareModuleAsync matches prepareModule byte-for-byte and yields across multi-slice payloads', async () => {
+    const original = load('procs.wasm');
+    const sync = prepareModule(original);
+    const asyncSmall = await prepareModuleAsync(original, () => new Promise((resolve) => setImmediate(resolve)));
+    assert.deepEqual(asyncSmall.bytes, sync.bytes);
+    assert.deepEqual(asyncSmall.info, sync.info);
+    assert.deepEqual(asyncSmall.globalExports, sync.globalExports);
+    assert.equal(asyncSmall.tableExport, sync.tableExport);
+
+    // Append a >4 MiB custom section so concatAsync splits copying across slices and invokes yieldTurn.
+    const padLen = (5 << 20) + 13;
+    const name = Buffer.from('pad');
+    const secLen = 1 + name.length + padLen;
+    const leb: number[] = [];
+    for (let v = secLen; ; ) {
+      let b = v & 0x7f;
+      v >>>= 7;
+      if (v) b |= 0x80;
+      leb.push(b);
+      if (!v) break;
+    }
+    const big = new Uint8Array(original.length + 1 + leb.length + secLen);
+    big.set(original, 0);
+    let at = original.length;
+    big[at++] = 0x00; // custom section id
+    big.set(leb, at);
+    at += leb.length;
+    big[at++] = name.length;
+    big.set(name, at);
+    at += name.length;
+    // Mark slice boundaries so any off-by-one copy bug is caught.
+    big[at] = 0x11;
+    big[at + (4 << 20) - 1] = 0x22;
+    big[at + (4 << 20)] = 0x33;
+    big[big.length - 1] = 0x44;
+
+    const syncBig = prepareModule(big);
+    let yields = 0;
+    const origNow = performance.now.bind(performance);
+    let fakeNow = 0;
+    performance.now = () => (fakeNow += 10);
+    try {
+      const asyncBig = await prepareModuleAsync(big, () => {
+        yields++;
+        return new Promise((resolve) => setImmediate(resolve));
+      });
+      assert.ok(yields > 0, `expected prepareModuleAsync to yield on >4 MiB module, got ${yields}`);
+      assert.deepEqual(asyncBig.bytes, syncBig.bytes);
+      assert.deepEqual(asyncBig.info, syncBig.info);
+    } finally {
+      performance.now = origNow;
+    }
   });
 });
 
