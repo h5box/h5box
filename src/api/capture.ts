@@ -242,6 +242,9 @@ function loaded(frame: HTMLIFrameElement, undo: (() => void)[]): Promise<void> {
     undo.push(() => removeEventListener('securitypolicyviolation', onRefused, true));
     frame.onload = () => resolve();
     (document.body ?? document.documentElement).append(frame);
+    // Lay out the iframe before its navigation commits: otherwise a fast load into a warm isolated process (DIP)
+    // can reach load and fragment scrolling before this page's next frame syncs the viewport, leaving it 0 x 0.
+    void frame.clientWidth;
   });
 }
 

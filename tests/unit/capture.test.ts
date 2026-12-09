@@ -434,7 +434,7 @@ describe('capturePortal(): an iframe of this page, its document faked', () => {
    * is in the document, and is laid out `laidOut(the width and height of its style)`.
    */
   function page(win: unknown, laidOut: { size: (asked: [number, number]) => [number, number] }) {
-    const frames: { attributes: Record<string, string>; style: { cssText: string }; src: string; inPage: boolean }[] = [];
+    const frames: { attributes: Record<string, string>; style: { cssText: string }; src: string; inPage: boolean; loaded: boolean; layoutBeforeLoad: boolean }[] = [];
     const sceneRestore = restore;
     restore = () => (sceneRestore(), delete (globalThis as { document?: unknown }).document);
     (globalThis as { document?: unknown }).document = {
@@ -446,11 +446,14 @@ describe('capturePortal(): an iframe of this page, its document faked', () => {
           style: { cssText: '' },
           src: '',
           inPage: false,
+          loaded: false,
+          layoutBeforeLoad: false,
           contentWindow: win,
           onload: null as (() => void) | null,
           setAttribute: (k: string, v: string) => void (frame.attributes[k] = v),
           remove: () => void (frame.inPage = false),
           get clientWidth() {
+            if (frame.inPage && !frame.loaded) frame.layoutBeforeLoad = true;
             return laidOut.size([asked('width', frame), asked('height', frame)])[0];
           },
           get clientHeight() {
@@ -460,7 +463,15 @@ describe('capturePortal(): an iframe of this page, its document faked', () => {
         frames.push(frame);
         return frame;
       },
-      body: { append: (frame: { inPage: boolean; onload: (() => void) | null }) => ((frame.inPage = true), setImmediate(() => frame.onload?.())) },
+      body: {
+        append: (frame: { inPage: boolean; loaded: boolean; onload: (() => void) | null }) => {
+          frame.inPage = true;
+          setImmediate(() => {
+            frame.loaded = true;
+            frame.onload?.();
+          });
+        },
+      },
     };
     return frames;
   }
@@ -511,6 +522,7 @@ describe('capturePortal(): an iframe of this page, its document faked', () => {
     assert.ok(styles.every((style) => style.endsWith(' !important')), frame.style.cssText);
     const want = ['position:fixed', 'left:0', 'top:0', 'width:300px', 'height:200px', 'min-width:0', 'min-height:0', 'max-width:none', 'max-height:none', 'border:0', 'margin:0', 'padding:0', 'display:block', 'visibility:visible', 'opacity:0', 'pointer-events:none'];
     assert.deepEqual(styles.map((style) => style.replace(' !important', '')).sort(), want.sort());
+    assert.equal(frame.layoutBeforeLoad, true);
     assert.deepEqual([frame.inPage, s.requests.map((r) => r.port), s.listeners.size], [false, [8080], 0]);
     // A pixel apart (rounding, in a zoomed page) is the size asked for; a page that does not display the iframe is not.
     laidOut.size = ([w, h]) => [w - 1, h + 1];
