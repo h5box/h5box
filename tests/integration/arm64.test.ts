@@ -891,3 +891,56 @@ describe('AArch64 dynamically linked programs: what is translated is translated 
     assert.equal(cacheRecords(shared).length, first.length);
   });
 });
+
+for (const [libc, dir, libCheck] of [
+  ['musl', join(APPS_DIR, 'arm64-gles', 'runtime-musl'), join('usr', 'lib', 'libEGL.so.1')],
+  ['glibc', join(APPS_DIR, 'arm64-gles', 'runtime-glibc'), join('usr', 'lib', 'aarch64-linux-gnu', 'libEGL.so.1')],
+] as const) {
+  const ready = existsSync(join(dir, libCheck));
+  describe(`AArch64 EGL/GLES without GPU (${libc}): eglInitialize fails cleanly without hanging`, { skip: ready ? false : `${dir} is not staged (tools/toolchain/build-gles-arm64.sh)` }, () => {
+    let t: TestKernel;
+    before(() => {
+      t = boot({ kernel: { arm64: true } });
+      installTree(t.kernel, dir, '/');
+    });
+    after(() => t.stop());
+
+    it('gles2-demo --pbuffer returns EGL_NOT_INITIALIZED (0x3001) and exits 3', async () => {
+      const r = await t.exec(['/usr/bin/gles2-demo', '--pbuffer'], { timeoutMs: 15000 });
+      assert.equal(r.signal, null);
+      assert.equal(r.code, 3, r.stderr);
+      assert.equal(r.stdout, 'no-gpu 0x3001\n');
+      assert.match(r.stderr, /libEGL: no GPU here/);
+    });
+
+    it('gles3-check returns EGL_NOT_INITIALIZED (0x3001) and exits 3', async () => {
+      const r = await t.exec(['/usr/bin/gles3-check'], { timeoutMs: 15000 });
+      assert.equal(r.signal, null);
+      assert.equal(r.code, 3, r.stderr);
+      assert.equal(r.stdout, 'no-gpu 0x3001\n');
+      assert.match(r.stderr, /libEGL: no GPU here/);
+    });
+
+    if (existsSync(join(dir, 'usr', 'bin', 'eglinfo'))) {
+      it('unmodified distro eglinfo queries client extensions and handles eglInitialize failure cleanly', async () => {
+        const r = await t.exec(['/usr/bin/eglinfo'], { timeoutMs: 15000 });
+        assert.equal(r.signal, null);
+        assert.match(r.stdout, /EGL client extensions string:/);
+        assert.match(r.stdout, /EGL_KHR_platform_wayland/);
+        assert.match(r.stdout, /eglInitialize failed/);
+        assert.match(r.stderr, /libEGL: no GPU here/);
+      });
+    }
+
+    if (existsSync(join(dir, 'usr', 'bin', 'dlopen-egl-check'))) {
+      it('dlopen("libEGL.so.1") + eglGetProcAddress resolves egl* and gl* and reports EGL_NOT_INITIALIZED cleanly', async () => {
+        const r = await t.exec(['/usr/bin/dlopen-egl-check'], { timeoutMs: 15000 });
+        assert.equal(r.signal, null);
+        assert.equal(r.code, 3, r.stderr);
+        assert.equal(r.stdout, 'dlopen-no-gpu 0x3001\n');
+        assert.match(r.stderr, /libEGL: no GPU here/);
+      });
+    }
+  });
+}
+
