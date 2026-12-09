@@ -57,6 +57,7 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   // name or its step), and its WebGPU.
   gpu: { bundles: ['gpu.worker.js'], source: /gpu|gles|opengl|\begl\b|webgl|es2gears|raylib|imgui|egui|sdl3-gl|wordcraft|gridcraft|deckcraft|pdfcraft|modeling|cadcraft|photocraft/i },
   webgpu: { bundles: ['gpu.webgpu.js'], source: /webgpu|wgpu|cadcraft|photocraft/i },
+  vulkan: { bundles: ['gpu.vulkan.js'], source: /\bvulkan\b/i },
   // The display's session bus, which the kernel's worker loads when a program first connects to it.
   bus: { bundles: ['display.bus.js'], source: /\bdisplay\.bus\.js\b|DBUS_SESSION_BUS_ADDRESS|session-bus-cases|cadcraft|photocraft/ },
   audio: { bundles: ['audio.js', 'audio.worklet.js'], source: /\.audio\.\w|\baudio\.js\b|\/dev\/dsp\b/ },
@@ -143,6 +144,7 @@ export const RULES: Rule[] = [
     select: [{ steps: 'all' }],
   },
   { id: 'arm64-core-build', match: /^src\/arm64\/core\.wasm$/, why: 'scripts/build.mjs copies it next to arm64.js (the Node lanes read it where it is)', select: [{ uses: 'arm64' }] },
+  { id: 'gpu-naga-build', match: /^src\/gpu\/naga\.wasm$/, why: 'scripts/build.mjs copies it next to gpu.vulkan.js (the Node tests read it where it is)', select: [{ uses: 'vulkan' }] },
   { id: 'frame-page', match: /^src\/frame\/frame\.html$/, why: 'scripts/build.mjs copies it next to frame.js', select: [{ uses: 'frame' }] },
   {
     id: 'node-runtime',
