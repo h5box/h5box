@@ -11,7 +11,7 @@
 // as user time in their own code, as system time while a call waits to be
 // taken up (the kernel is busy elsewhere) or its answer to be taken. A thread
 // asleep in the kernel or on its own is not charged, nor is one whose worker
-// is still starting (until it reports the image instantiated). The samples are
+// is still starting (until its worker begins instantiating the image). The samples are
 // of wall time: a running thread is charged whether or not the host gave it a core.
 //
 // Each tick also enforces RLIMIT_CPU, as Linux does: SIGXCPU at the soft

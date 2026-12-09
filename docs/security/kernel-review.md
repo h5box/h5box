@@ -270,7 +270,7 @@ root 进程随后报 `my memory was written by someone else: "PWWNED!!"`（前�
 **修法**：符号链接目标到 `PATH_MAX` 回 `ENAMETOOLONG`，展开后的路径同样限长，`O_CREAT` 的各层共用一份 40 次的预算，展开用分量栈；改写器按全局号建导出的索引，
 并在改写前限制各段的项数（或挪出内核线程）；epoll 照 Linux 维护就绪链表、限制嵌套的路径数。
 
-处理：长符号链接一路已修（tests/integration/syscalls.test.ts 的“K11, K15”一条：目标 4096 字节起 `ENAMETOOLONG`，`O_CREAT` 的各层共用 40 次；展开后的路径不另限长，Linux 也不限，r7b 那种 Linux 收的 4 KB × 38 层一次约 46 毫秒，原来 1.5 秒）；特制的 wasm 与嵌套 epoll 没修，以后做。
+处理：三条路均已修。长符号链接一路（tests/integration/syscalls.test.ts 的“K11, K15”一条：目标 4096 字节起 `ENAMETOOLONG`，`O_CREAT` 的各层共用 40 次；展开后的路径不另限长，Linux 也不限，r7b 那种 Linux 收的 4 KB × 38 层一次约 46 毫秒，原来 1.5 秒）；特制 wasm 一路（tests/unit/security-sec-misc.test.ts 的 K11 wasm 三条：改写器按全局号建导出索引消除 O(G×E) 线性查找、复用解析结果不重扫、按 V8 自身上限限制各段项数及改写后总导出数并拒重复已知段，仓库与默认程序包全部 149 个 `.wasm`/`.so` 照常通过）；嵌套 epoll 一路（tests/unit/security-sec-misc.test.ts 的 K11 epoll 四条：改用就绪链表 `ready`，`collect()` 与 `poll()` 只检查就绪项，维护子树高度与祖先深度 O(1) 判环/深度，照 Linux `fs/eventpoll.c` 对嵌套叶文件的 1–4 跳反向路径施以 `[500, 100, 50, 10]` 上限回 `EINVAL`，补齐 timerfd/socket/pipe/signalfd/pidfd 的边缘唤醒）。
 
 ### K12 子表面嵌套过深：合成器此后对所有图形程序失灵（中，复现）
 
@@ -298,6 +298,8 @@ root 进程随后报 `my memory was written by someone else: "PWWNED!!"`（前�
 跑到 3 秒的超时，宿主 CPU 用了 6.1 秒。`rlimit.test.ts` 对 `RLIMIT_CPU` 同样。
 
 **修法**：从发出 StartMessage 起算，或由运行时在实例化之前就报“在跑”。
+
+处理：已修（tests/integration/security-sec-misc.test.ts 的 K13 三条：主线程、spawn 出的线程、fork 出的子进程在 start 函数里自旋都计入 CPU，受命令 `cpuMs` 与 `RLIMIT_CPU` 约束；Worker 在 `rt.load()` 实例化之前就报 `started` 并带 `tid` 防复用串号，`exec` 发消息前同步置 `task.started`，Worker 本身的启动时间仍不计）。
 
 ### K14 异步 mmap 在进程死后完成，写进下一个进程的内存（中，复现）
 
@@ -366,6 +368,8 @@ root 进程报 `my memory at 0x171000 changed under me: "ATTACKER-CONTROLLED-BYT
 Chromium 活着的 WebGL 上下文约 16 个，再多嵌入页自己的上下文会丢。另：`src/api/display.ts:62` 的 `worker.onerror` 把出错的 GPU Worker 从登记里删掉，box 失败时 `remove()` 就不结束它（代码）。
 
 **修法**：`serve()` 里也看时间预算与待处理的控制消息；会话一直算到 Worker 报 `closed`。
+
+处理：已修（tests/unit/security-sec-misc.test.ts 的 K18 三条：`Gpu` 另计 `live` 集合，涵盖已释放但尚未报 `closed` 的 Worker，`connect()` 满 8 个时若仅有正在关闭的 Worker 短等至多 100 ms、超时或全为活跃会话回 `EBUSY`，不再超 8 个；`RingReader.lost` 察觉内核 `loseRing()` 后立刻停读环，`GlesContext.serve()` 与 `GpuSession.serve()` 按 `TURN_MS` 时间预算让出事件循环使 `close` 控制消息及时处理；`pageScreens` 的 `worker.onerror` 不再把出错 Worker 从集合里删掉，只在收到 `'closed'` 时删，box 失败时 `remove()` 照常终止它；真浏览器下的 `worker.ts` 事件循环与真实 WebGL 上下文未在本轮单跑浏览器验证，留待合批门槛覆盖）。
 
 ### K19 跨用户读 `/proc/<pid>/environ`、经 fd 链接拿到别人的打开文件（低，复现）
 

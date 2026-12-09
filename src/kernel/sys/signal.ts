@@ -170,6 +170,7 @@ export function installSignalSyscalls(k: Kernel): void {
       const file = task.proc.fds.get(fd);
       if (!(file instanceof SignalFile)) throw new KError(E.INVAL);
       file.mask = m;
+      file.pollQueues()[0].wake();
       return fd;
     }
     const file = new SignalFile(task.proc, m, A.O_RDONLY | (flags & A.SFD_NONBLOCK), recalc);

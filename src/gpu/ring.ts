@@ -176,6 +176,11 @@ export class RingReader {
     return this.h + BELL;
   }
 
+  /** Whether the kernel (or worker) has marked this ring lost. */
+  get lost(): boolean {
+    return Atomics.load(this.i32, this.h + STATE) !== STATE_OK;
+  }
+
   /** The reader goes: the writer's waits end (it reads STATE). */
   lose(): void {
     loseRing(this.i32.buffer, this.base);

@@ -55,6 +55,7 @@ export class Pipe {
     this.peekInto(next.subarray(0, this.len));
     this.buf = next;
     this.head = 0;
+    this.writeWait.wake();
   }
 
   /** Lets go of the bytes and the buffer, for good (no one reads it any more). */

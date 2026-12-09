@@ -28,6 +28,9 @@ const MAX_RINGS = 256;
  */
 const MAX_SESSIONS = 8;
 
+/** How long connect() waits for a closing worker to report 'closed' before returning EBUSY (K18). */
+const CLOSE_WAIT_MS = 100;
+
 /** A process's GPU worker, as the kernel talks to it. */
 export class GpuSession {
   readonly id: number;
@@ -37,6 +40,8 @@ export class GpuSession {
   private readonly rings: number[] = [];
   /** Lets the memory go back to the pool (Mm.hold), once the worker is done with it. */
   private unhold: (() => void) | null;
+  /** Called once the worker itself has finished ('closed' or 'unsupported'). */
+  private onDone: (() => void) | null;
   readonly started: Promise<void>;
   /** It started (the worker has WebGL); or it said there is none here (`unsupported`). */
   ready = false;
@@ -52,12 +57,21 @@ export class GpuSession {
    */
   readonly canvases = new Map<number, OffscreenCanvas>();
 
-  constructor(id: number, proc: Process, port: MessagePort, native: boolean, api: number, log: (message: string) => void) {
+  constructor(
+    id: number,
+    proc: Process,
+    port: MessagePort,
+    native: boolean,
+    api: number,
+    log: (message: string) => void,
+    onDone: (() => void) | null = null,
+  ) {
     this.id = id;
     this.proc = proc;
     this.memory = proc.memory!;
     this.port = port;
     this.log = log;
+    this.onDone = onDone;
     this.unhold = proc.mm!.hold();
     this.started = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new KError(E.NODEV, `gpu: the GPU worker did not start within ${START_MS / 1000} s`)), START_MS);
@@ -69,19 +83,34 @@ export class GpuSession {
           resolve();
         } else if (m.type === 'unsupported') {
           clearTimeout(timer);
-          // It kept nothing of the process's.
+          // It kept nothing of the process's and closes itself right after posting this.
           this.unsupported = true;
+          this.closed = true;
           this.unhold?.();
           this.unhold = null;
+          this.port.close();
+          this.finish();
           // Once a box and API: later processes are told at once (Gpu.unsupported).
           log(`gpu: ${m.reason}`);
           reject(new KError(E.NODEV, `gpu: ${m.reason}`));
-        } else this.heard(m);
+        } else {
+          if (m.type === 'closed') {
+            clearTimeout(timer);
+            reject(new KError(E.NODEV, 'gpu: the GPU worker closed before starting'));
+          }
+          this.heard(m);
+        }
       };
     });
     // Not started: closed (a worker that never answered may still have the memory: it stays held).
     this.started.catch(() => this.close());
     this.post({ type: 'start', memory: this.memory, native, api });
+  }
+
+  private finish(): void {
+    const done = this.onDone;
+    this.onDone = null;
+    done?.();
   }
 
   private post(m: ToGpu, transfer: Transferable[] = []): void {
@@ -99,6 +128,7 @@ export class GpuSession {
       this.unhold?.();
       this.unhold = null;
       this.port.close();
+      this.finish();
     }
   }
 
@@ -177,6 +207,9 @@ export class Gpu {
   private readonly k: Kernel;
   private readonly request: (port: MessagePort) => void;
   private readonly sessions = new Map<Process, GpuSession>();
+  /** Every GPU worker still alive (active or closing until it reports 'closed'; K18). */
+  private readonly live = new Set<GpuSession>();
+  private readonly slotWaiters: (() => void)[] = [];
   private next = 1;
   /** By API (GPU_API_*), once a worker said there is none of it here: later processes are told at once. */
   private readonly unsupported = new Map<number, KError>();
@@ -186,23 +219,70 @@ export class Gpu {
     this.request = request;
   }
 
+  private done(s: GpuSession): void {
+    if (!this.live.delete(s)) return;
+    if (this.slotWaiters.length === 0) return;
+    for (const wake of this.slotWaiters.splice(0)) wake();
+  }
+
+  private waitSlot(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const wake = (): void => {
+        clearTimeout(timer);
+        const i = this.slotWaiters.indexOf(wake);
+        if (i >= 0) this.slotWaiters.splice(i, 1);
+        resolve();
+      };
+      const timer = setTimeout(wake, ms);
+      this.slotWaiters.push(wake);
+    });
+  }
+
   /** `proc`'s session for `api`, started if it has none (the worker then checks it has `api`). */
   async connect(proc: Process, api = GPU_API_GLES): Promise<GpuSession> {
     const no = this.unsupported.get(api);
     if (no) throw no;
-    if (!proc.memory || !(proc.memory.buffer instanceof SharedArrayBuffer) || !proc.mm) throw new KError(E.NODEV, 'gpu: the process has no shared memory');
+    const startMem = proc.memory;
+    if (!startMem || !(startMem.buffer instanceof SharedArrayBuffer) || !proc.mm) throw new KError(E.NODEV, 'gpu: the process has no shared memory');
     let s = this.sessions.get(proc);
     if (!s) {
-      if (this.sessions.size >= MAX_SESSIONS) throw new KError(E.BUSY, `gpu: the box has ${MAX_SESSIONS} GPU workers already`);
-      const ch = new MessageChannel();
-      s = new GpuSession(this.next++, proc, ch.port1, this.k.platform.nativeWaitAsync?.() ?? true, api, (m) => this.k.platform.log('warn', m));
-      this.sessions.set(proc, s);
-      this.request(ch.port2);
-      const started = s;
-      s.started.catch((err: KError) => {
-        if (this.sessions.get(proc) === started) this.sessions.delete(proc);
-        if (started.unsupported) this.unsupported.set(api, err);
-      });
+      // Wait briefly if all MAX_SESSIONS slots are full only because released workers are still closing.
+      const deadline = performance.now() + CLOSE_WAIT_MS;
+      while (this.live.size >= MAX_SESSIONS) {
+        const left = deadline - performance.now();
+        if (this.sessions.size >= MAX_SESSIONS || left <= 0) {
+          throw new KError(E.BUSY, `gpu: the box has ${MAX_SESSIONS} GPU workers already`);
+        }
+        await this.waitSlot(left);
+        const again = this.unsupported.get(api);
+        if (again) throw again;
+        if (proc.memory !== startMem || !proc.mm || (proc.state !== undefined && proc.state !== 'running')) {
+          throw new KError(E.NODEV, 'gpu: the process ended while waiting for a GPU worker');
+        }
+        s = this.sessions.get(proc);
+        if (s) break;
+      }
+      if (!s) {
+        const ch = new MessageChannel();
+        const created = new GpuSession(
+          this.next++,
+          proc,
+          ch.port1,
+          this.k.platform.nativeWaitAsync?.() ?? true,
+          api,
+          (m) => this.k.platform.log('warn', m),
+          () => this.done(created),
+        );
+        s = created;
+        this.sessions.set(proc, s);
+        this.live.add(s);
+        this.request(ch.port2);
+        const started = s;
+        s.started.catch((err: KError) => {
+          if (this.sessions.get(proc) === started) this.sessions.delete(proc);
+          if (started.unsupported) this.unsupported.set(api, err);
+        });
+      }
     }
     await s.started;
     return s;

@@ -85,17 +85,40 @@ export class WasmFormatError extends Error {
   }
 }
 
+const textDecoder = new TextDecoder();
+const textEncoder = new TextEncoder();
+
+// V8's own WebAssembly module limits (v8/src/wasm/wasm-limits.h): reject oversize
+// sections before decoding or rewriting on the kernel thread.
+const MAX_TYPES = 1_000_000;
+const MAX_PARAMS = 1_000;
+const MAX_RESULTS = 1_000;
+const MAX_IMPORTS = 100_000;
+const MAX_FUNCTIONS = 1_000_000;
+const MAX_TABLES = 100_000;
+const MAX_GLOBALS = 1_000_000;
+const MAX_EXPORTS = 100_000;
+const MAX_ELEMENTS = 100_000;
+const MAX_DATA_SEGMENTS = 100_000;
+const MAX_TAGS = 1_000_000;
+
+function checkLimit(kind: string, n: number, max: number): void {
+  if (n > max) throw new WasmFormatError(`${kind} count ${n} exceeds limit ${max}`);
+}
+
 class Reader {
   readonly buf: Uint8Array;
+  readonly end: number;
   pos: number;
 
-  constructor(buf: Uint8Array, pos = 0) {
+  constructor(buf: Uint8Array, pos = 0, end = buf.length) {
     this.buf = buf;
     this.pos = pos;
+    this.end = end;
   }
 
   byte(): number {
-    if (this.pos >= this.buf.length) throw new WasmFormatError('unexpected end of module');
+    if (this.pos >= this.end) throw new WasmFormatError('unexpected end of module');
     return this.buf[this.pos++];
   }
 
@@ -107,7 +130,7 @@ class Reader {
       result += (b & 0x7f) * 2 ** shift;
       if (!(b & 0x80)) break;
       shift += 7;
-      if (shift > 63) throw new WasmFormatError('LEB128 too long');
+      if (shift > 28) throw new WasmFormatError('LEB128 too long');
     }
     return result;
   }
@@ -121,7 +144,8 @@ class Reader {
     const len = this.u32();
     const start = this.pos;
     this.pos += len;
-    if (this.pos > this.buf.length) throw new WasmFormatError('name out of bounds');
+    if (this.pos > this.end) throw new WasmFormatError('name out of bounds');
+    if (len > 64) return textDecoder.decode(this.buf.slice(start, this.pos));
     let s = '';
     let ascii = true;
     for (let i = start; i < this.pos; i++) {
@@ -132,7 +156,7 @@ class Reader {
       }
       s += String.fromCharCode(c);
     }
-    return ascii ? s : new TextDecoder().decode(this.buf.slice(start, this.pos));
+    return ascii ? s : textDecoder.decode(this.buf.slice(start, this.pos));
   }
 
   limits(): { flags: number; initial: number; maximum: number | null } {
@@ -223,6 +247,10 @@ export function isWasm(bytes: Uint8Array): boolean {
 const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export function parseWasm(buf: Uint8Array): WasmInfo {
+  return parseWasmSections(buf).info;
+}
+
+function parseWasmSections(buf: Uint8Array): { info: WasmInfo; sections: Section[] } {
   const info: WasmInfo = {
     types: [],
     imports: [],
@@ -234,12 +262,19 @@ export function parseWasm(buf: Uint8Array): WasmInfo {
     hasActiveData: false,
     exceptions: false,
   };
+  const sections = readSections(buf);
+  const seen = new Set<number>();
   let importedGlobals = 0;
-  for (const s of readSections(buf)) {
-    const r = new Reader(buf, s.start);
+  for (const s of sections) {
+    if (s.id !== 0) {
+      if (seen.has(s.id)) throw new WasmFormatError(`duplicate section ${s.id}`);
+      seen.add(s.id);
+    }
+    const r = new Reader(buf, s.start, s.end);
     switch (s.id) {
       case 1: {
         const n = r.u32();
+        checkLimit('types', n, MAX_TYPES);
         for (let i = 0; i < n; i++) {
           const form = r.byte();
           if (form !== 0x60) {
@@ -247,16 +282,21 @@ export function parseWasm(buf: Uint8Array): WasmInfo {
             info.types.length = 0;
             break;
           }
+          const np = r.u32();
+          checkLimit('params', np, MAX_PARAMS);
           const params: number[] = [];
+          for (let k = np; k > 0; k--) params.push(r.valtype());
+          const nr = r.u32();
+          checkLimit('results', nr, MAX_RESULTS);
           const results: number[] = [];
-          for (let k = r.u32(); k > 0; k--) params.push(r.valtype());
-          for (let k = r.u32(); k > 0; k--) results.push(r.valtype());
+          for (let k = nr; k > 0; k--) results.push(r.valtype());
           info.types.push({ params, results });
         }
         break;
       }
       case 2: {
         const n = r.u32();
+        checkLimit('imports', n, MAX_IMPORTS);
         for (let i = 0; i < n; i++) {
           const module = r.name();
           const name = r.name();
@@ -292,9 +332,15 @@ export function parseWasm(buf: Uint8Array): WasmInfo {
         }
         break;
       }
-      case 4:
-        info.tableCount += r.u32();
+      case 3:
+        checkLimit('functions', r.u32(), MAX_FUNCTIONS);
         break;
+      case 4: {
+        const n = r.u32();
+        checkLimit('tables', info.tableCount + n, MAX_TABLES);
+        info.tableCount += n;
+        break;
+      }
       case 5: {
         const n = r.u32();
         if (n > 1 || (n > 0 && info.memory)) throw new WasmFormatError('more than one memory');
@@ -306,6 +352,7 @@ export function parseWasm(buf: Uint8Array): WasmInfo {
       }
       case 6: {
         const n = r.u32();
+        checkLimit('globals', importedGlobals + n, MAX_GLOBALS);
         for (let i = 0; i < n; i++) {
           const valtype = r.valtype();
           const mutable = r.byte() === 1;
@@ -316,6 +363,7 @@ export function parseWasm(buf: Uint8Array): WasmInfo {
       }
       case 7: {
         const n = r.u32();
+        checkLimit('exports', n, MAX_EXPORTS);
         for (let i = 0; i < n; i++) {
           const name = r.name();
           const kind = r.byte();
@@ -327,23 +375,33 @@ export function parseWasm(buf: Uint8Array): WasmInfo {
       case 8:
         info.hasStart = true;
         break;
+      case 9:
+        checkLimit('element segments', r.u32(), MAX_ELEMENTS);
+        break;
+      case 10:
+        checkLimit('functions', r.u32(), MAX_FUNCTIONS);
+        break;
+      case 12:
+        checkLimit('data segments', r.u32(), MAX_DATA_SEGMENTS);
+        break;
       case 13:
+        checkLimit('tags', r.u32(), MAX_TAGS);
         info.exceptions = true;
         break;
       case 11: {
         const n = r.u32();
-        // Only the first segment's flag is inspected cheaply; parse all for accuracy.
+        checkLimit('data segments', n, MAX_DATA_SEGMENTS);
         for (let i = 0; i < n; i++) {
           const flag = r.u32();
           if (flag === 1) {
             // passive
           } else {
             info.hasActiveData = true;
-            if (flag === 2) r.u32();
-            r.constExpr();
+            break;
           }
           const len = r.u32();
           r.pos += len;
+          if (r.pos > s.end) throw new WasmFormatError('data segment out of bounds');
         }
         break;
       }
@@ -351,7 +409,7 @@ export function parseWasm(buf: Uint8Array): WasmInfo {
         break;
     }
   }
-  return info;
+  return { info, sections };
 }
 
 // --- rewriting ---------------------------------------------------------------
@@ -368,8 +426,20 @@ function leb(n: number): number[] {
 }
 
 function nameBytes(s: string): number[] {
-  const enc = new TextEncoder().encode(s);
+  const enc = textEncoder.encode(s);
   return [...leb(enc.length), ...enc];
+}
+
+function exportEntry(name: string, kind: number, index: number): Uint8Array {
+  const enc = textEncoder.encode(name);
+  const len = leb(enc.length);
+  const idx = leb(index);
+  const out = new Uint8Array(len.length + enc.length + 1 + idx.length);
+  out.set(len, 0);
+  out.set(enc, len.length);
+  out[len.length + enc.length] = kind;
+  out.set(idx, len.length + enc.length + 1);
+  return out;
 }
 
 function section(id: number, payload: Uint8Array | number[]): Uint8Array {
@@ -441,36 +511,47 @@ export interface PreparedModule {
  * table and mutable globals become reachable from the runtime.
  */
 export function prepareModule(input: Uint8Array): PreparedModule {
-  const info = parseWasm(input);
-  const sections = readSections(input);
+  const { info, sections } = parseWasmSections(input);
   if (!info.memory) throw new WasmFormatError('module has no linear memory');
 
   const mem = info.memory;
+  if (!mem.imported) checkLimit('imports', info.imports.length + 1, MAX_IMPORTS);
   const maxPages = Math.min(mem.maximum ?? DEFAULT_MAX_PAGES, 65536);
   const limitBytes = [0x03, ...leb(mem.initial), ...leb(maxPages)]; // has-max | shared
   const memoryImport = [...nameBytes(MEMORY_IMPORT_MODULE), ...nameBytes(MEMORY_IMPORT_NAME), 0x02, ...limitBytes];
 
-  // New exports.
-  const have = new Set(info.exports.map((e) => e.name));
-  const extraExports: number[][] = [];
+  // Index existing exports once so global lookup is O(1) instead of O(globals × exports).
+  const have = new Set<string>();
+  const exportedGlobals = new Map<number, string>();
   let tableExport: string | null = null;
-  const existingTable = info.exports.find((e) => e.kind === 'table' && e.index === 0);
-  if (existingTable) tableExport = existingTable.name;
-  else if (info.tableCount > 0) {
+  for (const e of info.exports) {
+    have.add(e.name);
+    if (e.kind === 'table' && e.index === 0 && tableExport === null) tableExport = e.name;
+    else if (e.kind === 'global' && !exportedGlobals.has(e.index)) exportedGlobals.set(e.index, e.name);
+  }
+  const extraExports: Uint8Array[] = [];
+  const addedExports: WasmExport[] = [];
+  if (tableExport === null && info.tableCount > 0) {
     tableExport = TABLE_EXPORT;
-    if (!have.has(tableExport)) extraExports.push([...nameBytes(tableExport), 0x01, 0x00]);
+    if (!have.has(tableExport)) {
+      checkLimit('exports', info.exports.length + extraExports.length + 1, MAX_EXPORTS);
+      extraExports.push(exportEntry(tableExport, 0x01, 0));
+      addedExports.push({ name: tableExport, kind: 'table', index: 0 });
+    }
   }
   const globalExports: PreparedModule['globalExports'] = [];
   for (const g of info.globals) {
     if (!g.mutable || g.imported) continue;
-    const existing = info.exports.find((e) => e.kind === 'global' && e.index === g.index);
-    if (existing) {
-      globalExports.push({ index: g.index, name: existing.name, valtype: g.valtype });
+    const existing = exportedGlobals.get(g.index);
+    if (existing !== undefined) {
+      globalExports.push({ index: g.index, name: existing, valtype: g.valtype });
       continue;
     }
+    checkLimit('exports', info.exports.length + extraExports.length + 1, MAX_EXPORTS);
     const name = GLOBAL_EXPORT_PREFIX + g.index;
     globalExports.push({ index: g.index, name, valtype: g.valtype });
-    extraExports.push([...nameBytes(name), 0x03, ...leb(g.index)]);
+    extraExports.push(exportEntry(name, 0x03, g.index));
+    addedExports.push({ name, kind: 'global', index: g.index });
   }
 
   const parts: Uint8Array[] = [input.subarray(0, 8)];
@@ -488,7 +569,7 @@ export function prepareModule(input: Uint8Array): PreparedModule {
       importDone = true;
     }
     if (!exportDone && afterExport.has(s.id)) {
-      parts.push(section(7, [...leb(extraExports.length), ...extraExports.flat()]));
+      parts.push(section(7, concat([Uint8Array.from(leb(extraExports.length)), ...extraExports])));
       exportDone = true;
     }
     if (s.id === 2) {
@@ -497,21 +578,30 @@ export function prepareModule(input: Uint8Array): PreparedModule {
       // The memory definition moved to the import section.
       continue;
     } else if (s.id === 7) {
-      const r = new Reader(input, s.start);
+      const r = new Reader(input, s.start, s.end);
       const n = r.u32();
       const body = input.subarray(r.pos, s.end);
       const head = leb(n + extraExports.length);
-      parts.push(section(7, concat([Uint8Array.from(head), body, Uint8Array.from(extraExports.flat())])));
+      parts.push(section(7, concat([Uint8Array.from(head), body, ...extraExports])));
     } else {
       parts.push(input.subarray(s.headerStart, s.end));
     }
   }
   if (!importDone) parts.push(section(2, [...leb(1), ...memoryImport]));
-  if (!exportDone) parts.push(section(7, [...leb(extraExports.length), ...extraExports.flat()]));
+  if (!exportDone) parts.push(section(7, concat([Uint8Array.from(leb(extraExports.length)), ...extraExports])));
 
   const bytes = concat(parts);
-  const outInfo = parseWasm(bytes);
-  return { bytes, info: outInfo, globalExports, tableExport };
+  if (!mem.imported) info.imports.push({ module: MEMORY_IMPORT_MODULE, name: MEMORY_IMPORT_NAME, kind: 'memory' });
+  info.memory = {
+    initial: mem.initial,
+    maximum: maxPages,
+    shared: true,
+    imported: true,
+    importModule: mem.imported ? mem.importModule : MEMORY_IMPORT_MODULE,
+    importName: mem.imported ? mem.importName : MEMORY_IMPORT_NAME,
+  };
+  for (const e of addedExports) info.exports.push(e);
+  return { bytes, info, globalExports, tableExport };
 }
 
 function rewriteImports(
@@ -521,7 +611,7 @@ function rewriteImports(
   memoryImport: number[],
   limitBytes: number[],
 ): Uint8Array {
-  const r = new Reader(input, s.start);
+  const r = new Reader(input, s.start, s.end);
   const n = r.u32();
   if (!mem.imported) {
     // Append the memory import; memory index 0 keeps its meaning.

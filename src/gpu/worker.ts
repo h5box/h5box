@@ -56,13 +56,14 @@ const TURN_MS = 8;
 function loop(ring: Ring): void {
   const s = session;
   const started = performance.now();
+  const deadline = started + TURN_MS;
   for (;;) {
-    if (!s || s.rings.get(ring.reader.base) !== ring) return;
+    if (!s || s.rings.get(ring.reader.base) !== ring || ring.reader.lost) return;
     const bell = ring.reader.bell();
     const { swaps, yields } = s;
     const { commands, read } = ring.reader;
     const t0 = performance.now();
-    const served = s.serve(ring);
+    const served = s.serve(ring, deadline);
     counts.busy += performance.now() - t0;
     counts.commands += ring.reader.commands - commands;
     counts.bytes += (ring.reader.read - read) >>> 0;
@@ -71,17 +72,20 @@ function loop(ring: Ring): void {
       setTimeout(resume, CANVAS_WAIT_MS + 10);
       return;
     }
-    if (s.rings.get(ring.reader.base) !== ring) return;
+    if (s.rings.get(ring.reader.base) !== ring || ring.reader.lost) return;
     counts.swaps = s.swaps;
     counts.snapshots = stats.snapshots;
     // A frame swapped, a fence or query that is ready only after the browser's turn, or a long turn: the browser goes first.
-    if (s.swaps !== swaps || s.yields !== yields || performance.now() - started > TURN_MS) {
+    if (s.swaps !== swaps || s.yields !== yields || performance.now() >= deadline) {
       counts.turns++;
       return soon(() => loop(ring));
     }
     let more = false;
     const s0 = performance.now();
-    for (const end = s0 + SPIN_MS; !more && performance.now() < end; ) more = ring.reader.bell() !== bell || ring.reader.pending() > 0;
+    for (const end = s0 + SPIN_MS; !more && performance.now() < end; ) {
+      if (ring.reader.lost) return;
+      more = ring.reader.bell() !== bell || ring.reader.pending() > 0;
+    }
     counts.spin += performance.now() - s0;
     if (more) continue;
     const w = waitAsync!(ring.reader.i32, ring.reader.bellIndex, bell);

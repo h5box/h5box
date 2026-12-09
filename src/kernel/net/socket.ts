@@ -509,6 +509,7 @@ export class Socket extends File implements ScmHolder {
         // Dissolves the association (and, as Linux, the source address it chose).
         this.remote = null;
         this.dgramPeer = null;
+        this.changeWait.wake();
         if (this.sourceFromConnect && this.local) this.local = { ...this.local, addr: '0.0.0.0' };
         this.sourceFromConnect = false;
         return;
@@ -527,6 +528,7 @@ export class Socket extends File implements ScmHolder {
         const target = this.unixTarget(task, addr);
         this.dgramPeer = target;
         this.remote = target.local ?? { family: A.AF_UNIX, path: '' };
+        this.changeWait.wake();
         return;
       }
       // Other datagram sockets just remember their default destination (and get a local address).

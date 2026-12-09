@@ -121,6 +121,10 @@ export class TimerFile extends File {
     if (this.armed) {
       const delay = flags & TFD_TIMER_ABSTIME ? valueMs - this.clockMs() : valueMs;
       this.deadline = performance.now() + delay;
+      if (delay <= 0) {
+        this.update();
+        if (this.ticks > 0) this.wait.wake();
+      }
     }
     this.schedule();
     return old;

@@ -1044,7 +1044,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
         this.workers.ready(task.worker!, msg.held, msg.received);
         break;
       case 'started':
-        task.started = true;
+        if (msg.tid === undefined || msg.tid === task.tid) task.started = true;
         break;
       case 'instantiated': {
         task.started = true;
@@ -1350,6 +1350,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       this.onLoad?.(proc, false);
     });
     handed();
+    task.started = true;
     task.worker!.postMessage(this.startMessage(task, 'exec', null));
     return { exec: true };
   }
@@ -1723,6 +1724,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /** Removes a zombie from the process table. */
   reap(proc: Process): void {
     proc.state = 'dead';
+    proc.exitWait.wake();
     this.procs.delete(proc.pid);
     if (proc.parent && proc.parent !== this.init) this.acct.reaped(proc.parent, proc);
     if (proc.parent) proc.parent.children.delete(proc);

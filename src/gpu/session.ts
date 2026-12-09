@@ -126,14 +126,15 @@ export class GpuSession {
     return ring;
   }
 
-  /** Carries out what ring `ring` has, up to a frame swapped, or a command that waits (a window's canvas): false then. */
-  serve(ring: Ring): boolean {
+  /** Carries out what ring `ring` has, up to a frame swapped, `deadline`, or a command that waits (a window's canvas): false then. */
+  serve(ring: Ring, deadline = Infinity): boolean {
     const r = ring.reader;
     try {
       for (;;) {
+        if (r.lost) return true;
         // Most commands are GL's, for the current context: it carries them out up to the next of the worker's own.
         const gles = ring.context?.gles;
-        const c = gles ? gles.serve(r, this.mem) : r.next();
+        const c = gles ? gles.serve(r, this.mem, deadline) : r.next();
         if (!c) {
           if (gles?.waiting) this.yields++;
           return true;
@@ -142,14 +143,18 @@ export class GpuSession {
         r.advance(c);
         const presented = this.run(ring, c);
         // A frame swapped: the browser shows it once the worker's task ends, so the next one waits for another.
-        if (!this.rings.has(r.base) || c.op === OPS.h5Swap || presented) return true;
+        if (!this.rings.has(r.base) || c.op === OPS.h5Swap || presented || r.lost) return true;
+        if (deadline !== Infinity && this.host.now() >= deadline) {
+          this.yields++;
+          return true;
+        }
       }
     } catch (err) {
       if (!isRingError(err)) throw err;
       this.dropRing(ring, err.message);
       return true;
     } finally {
-      if (this.rings.has(r.base)) r.done();
+      if (this.rings.has(r.base) && !r.lost) r.done();
     }
   }
 
@@ -403,7 +408,7 @@ export class GpuSession {
         this.host.log('EGL: no WebGL 2 context could be made (too many contexts, or lost)');
         return EGL_BAD_ALLOC;
       }
-      ctx.gles = new GlesContext(gl, (m) => this.host.log(m));
+      ctx.gles = new GlesContext(gl, (m) => this.host.log(m), () => this.host.now());
       ctx.canvas = canvas;
     }
     if (ring.context && ring.context !== ctx && ring.context.ring === ring) ring.context.ring = null;

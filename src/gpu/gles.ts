@@ -528,10 +528,12 @@ export class GlesContext {
    * is one call of dispatch(); one that WebGL throws on (an argument of the wrong kind) is GL_INVALID_VALUE, and the
    * loop goes on.
    */
-  serve(r: RingReader, mem: ProcessMemory): Command | null {
+  serve(r: RingReader, mem: ProcessMemory, deadline = Infinity): Command | null {
     const gl = this.gl;
     const { i32, f32 } = r;
     this.waiting = false;
+    if (r.lost) return null;
+    let steps = 0;
     for (;;) {
       let c: Command | null = null;
       try {
@@ -542,6 +544,13 @@ export class GlesContext {
             r.advance(c);
             if (c.words < n) this.fail(GL_INVALID_OPERATION, `a command of op ${op} and ${c.words} words`);
             else dispatch(this, gl, op, i32, f32, c.at);
+            if ((++steps & 15) === 0) {
+              if (r.lost) return null;
+              if (deadline !== Infinity && this.now() >= deadline) {
+                this.waiting = true;
+                return null;
+              }
+            }
           } else if (isGl(op) && COMMANDS[op]) {
             // One that waits for the browser and cannot be carried out yet: it stays, read again after its turn.
             if (WAITS[op] && c.words >= 3 && !this.ready(op, i32, c.at)) {
@@ -551,13 +560,22 @@ export class GlesContext {
             r.advance(c);
             this.run(c, r, mem);
             // It answered "not yet" (a fence not signalled, a result not available): the browser goes on before another.
-            if (this.waiting) return null;
+            if (this.waiting || r.lost) return null;
+            if (deadline !== Infinity && this.now() >= deadline) {
+              this.waiting = true;
+              return null;
+            }
           } else return c;
         }
         return null;
       } catch (err) {
         if (isRingError(err)) throw err;
         this.fail(GL_INVALID_VALUE, `${COMMANDS[c!.op]!.name}: ${(err as Error)?.message ?? err}`);
+        if (r.lost) return null;
+        if (deadline !== Infinity && this.now() >= deadline) {
+          this.waiting = true;
+          return null;
+        }
       }
     }
   }

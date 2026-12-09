@@ -91,7 +91,7 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
   const startScript = (msg: StartMessage, source: string): void => {
     try {
       // exec: the previous image's memory is free from now on.
-      port.post({ type: msg.type === 'exec' ? 'instantiated' : 'started' });
+      port.post(msg.type === 'exec' ? { type: 'instantiated' } : { type: 'started', tid: msg.tid });
       const { pid, tid, argv, env, bootTime } = msg;
       script = {
         channel: channel!,
@@ -153,11 +153,13 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
     // --- arm64 (end) ---
     const rt = runtime!;
     try {
+      // Report before instantiation: a module's start function runs user code inside new WebAssembly.Instance().
+      if (msg.type !== 'exec') port.post({ type: 'started', tid: msg.tid });
       rt.load(msg);
       // exec: the previous image is gone for good, so the kernel may reuse
       // its memory. fork: our memory is initialised; wait for the kernel to
       // copy the parent's image over before touching anything.
-      port.post({ type: msg.type === 'exec' || msg.type === 'fork' ? 'instantiated' : 'started' });
+      if (msg.type === 'exec' || msg.type === 'fork') port.post({ type: 'instantiated' });
       if (msg.type === 'fork') {
         await new Promise<void>((resolve) => (go = resolve));
         rt.resumeAsForkChild(msg.forkState as never);

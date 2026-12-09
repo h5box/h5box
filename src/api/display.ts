@@ -80,8 +80,10 @@ export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | '
   link.onGpu = (port) => {
     const worker = new Worker(new URL('gpu.worker.js', base), { name: 'h5box-gpu' });
     gpus.add(worker);
-    // It says when it is done (its process went), or it could not start (the kernel then gives the process ENODEV).
-    worker.onmessage = worker.onerror = () => gpus.delete(worker);
+    // It posts 'closed' once it has finished and is closing itself; on error it may still be alive, so keep it for remove() to terminate (K18).
+    worker.onmessage = (ev) => {
+      if (ev.data === 'closed') gpus.delete(worker);
+    };
     worker.postMessage({ type: 'gpu-port', port } satisfies GpuStart, [port]);
   };
   return {

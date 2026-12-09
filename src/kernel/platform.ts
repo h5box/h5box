@@ -209,8 +209,8 @@ export type WorkerToKernel =
    */
   | { type: 'ready'; held: [number, number][]; received: number }
   | { type: 'instantiated' }
-  /** A new process or thread (not an exec or a fork) is about to run its image: its CPU time counts from now (acct.ts). */
-  | { type: 'started' }
+  /** A process or thread is about to instantiate and run its image: its CPU time counts from now (acct.ts). */
+  | { type: 'started'; tid?: number }
   | { type: 'trap'; message: string; stack?: string }
   | { type: 'log'; message: string }
   // --- dynamic loading (begin) ---

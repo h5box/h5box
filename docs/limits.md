@@ -34,7 +34,7 @@ box 用来执行别人写的命令（例如 AI agent 写的），这些命令可
 - 每次采样的误差不超过一个节拍；断断续续跑的线程按比例统计，平均是对的。节拍迟到（内核在做一件长的事，或页面在后台、浏览器把 Worker 的定时器拉长到 1 秒左右）时按实际间隔记，单次最多记 2 秒（页面被冻结时线程也停了，不该记）。
 - 记的是墙钟：线程在跑就记，不管宿主给没给它一个核。线程数多于核数时会多算（Linux 只记真正在 CPU 上的时间）。
 - 内核忙着处理别的进程时，排队等它的调用记作系统时间；Linux 里这段等待不算 CPU。所以负载高时系统时间偏多。
-- 线程的 Worker 启动、实例化映像之前不计（Worker 报告 `started`/`instantiated` 之后才计），所以小命令的时间与 Linux 同量级：`limits rusage` 里自旋 300 ms，box 报 310–316 ms，Linux 292–294 ms。
+- 线程的 Worker 启动就绪之前不计（Worker 开始实例化映像时报告 `started`，之后即计，含 start 函数），所以小命令的时间与 Linux 同量级：`limits rusage` 里自旋 300 ms，box 报 310–316 ms，Linux 292–294 ms。
 - `getrusage(RUSAGE_SELF/THREAD)`、`clock_gettime(CLOCK_PROCESS_CPUTIME_ID/CLOCK_THREAD_CPUTIME_ID)` 读的时候，调用者此刻显然在跑，所以把距上一节拍的时间加到它的用户时间里，读数单调不减。CPU 时钟因此要进一次内核（Linux 的这两个时钟也不在 vDSO 里）。
 
 所有地方用同一套数：`getrusage`（含 `RUSAGE_CHILDREN`）、`times()`、`wait4`/`waitid` 的 `rusage`、CPU 时钟、`/proc/<pid>/stat` 的 utime/stime/cutime/cstime、`/proc/stat` 的 cpu 行、`box.usage()`。子进程的时间在父进程 `wait` 回收它时并入父进程的 children 时间（同 Linux）。
