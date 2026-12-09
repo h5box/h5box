@@ -395,3 +395,33 @@ describe('arm64 engine: a translation is used only where the code is what it was
     }
   });
 });
+
+describe('arm64 engine: what the translator left in the arena is checked before it becomes a record', () => {
+  // The arena is the process's memory: one of its threads can write the header between the translation and the copy.
+  for (const [what, word, value] of [
+    ['regions', 1, -1],
+    ['regions past the most', 1, 17],
+    ['instruction words', 3, 1 << 30],
+  ] as const) {
+    it(`forged ${what}: the thread interprets, and nothing goes to the image's cache`, () => {
+      const reference = boot('compute');
+      interpreter(instantiateCore(CORE, reference.memory, reference.block), reference.cpu, reference.block)(100_000_000);
+      const m = boot('compute');
+      const cache = createCache(m.image.text[0], m.image.text[1]);
+      const real = instantiateCore(CORE, m.memory, m.block);
+      const core = {
+        ...real,
+        core_translate: (...args: Parameters<typeof real.core_translate>): number => {
+          const length = real.core_translate(...args);
+          if (length > 0) new Int32Array(m.memory.buffer, m.arena, 4)[word] = value;
+          return length;
+        },
+      };
+      const engine = createEngine(m.cpu, { memory: m.memory, state: m.block, core, jit: true, arena: () => m.arena, threshold: 1, cache });
+      assert.equal(toExit(engine), EXIT_SVC);
+      assert.equal(digest(m), digest(reference));
+      assert.equal(engine.stats.regions, 0);
+      assert.deepEqual(cacheRecords(cache), []);
+    });
+  }
+});

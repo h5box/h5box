@@ -357,6 +357,11 @@ export function createEngine(cpu: Cpu, options: EngineOptions): Engine {
       // The record of this translation (cache.ts), put together from what the core left in the arena.
       const told = new Int32Array(memory.buffer, arena, 4 + RECORD_REGION * 16);
       const [offset, count, source, words] = told;
+      // The arena is the process's memory: another of its threads may have written what the core left there. Out of
+      // bounds, the record would be written over its own head (its owner), so the thread interprets from here on.
+      if (!(count >= 0 && count <= 16 && words >= 0 && source >= 0 && offset >= 0 && source + 4 * words <= ARENA_BYTES && offset + length <= ARENA_BYTES)) {
+        throw new RangeError('arm64: the arena was written over during a translation');
+      }
       const record = new Int32Array(RECORD_HEAD + RECORD_REGION * count + words + ((length + 3) >> 2));
       record.set([count, words, length, threaded() ? tag : 0]);
       record.set(told.subarray(4, 4 + RECORD_REGION * count), RECORD_HEAD);
