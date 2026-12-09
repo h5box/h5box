@@ -87,6 +87,8 @@ typedef struct MockState {
 
     /* Controls & observability */
     int hold_fused_readbacks; /* when 1, QUEUE_SUBMIT keeps fences with READBACK pending until explicitly completed */
+    int hold_all_fences;      /* when 1, QUEUE_SUBMIT keeps every fence pending until explicitly completed */
+    int fail_wait_idle;       /* when 1, QUEUE_WAIT_IDLE returns VK_ERROR_DEVICE_LOST */
     int32_t force_fence_error;
     int wait_idle_calls;
     int free_sync_calls;
@@ -344,7 +346,7 @@ int h5vk_ring_call(uint32_t op, const uint32_t *args, uint32_t nargs, uint32_t o
                 f->signaled = 0;
                 f->error = 0;
                 f->destroyed = 0;
-                if (!g_mock.hold_fused_readbacks || !has_rb) {
+                if (!g_mock.hold_all_fences && (!g_mock.hold_fused_readbacks || !has_rb)) {
                     mock_complete_fence(fence_id);
                 }
             } else if (!g_mock.hold_fused_readbacks) {
@@ -404,6 +406,10 @@ int h5vk_ring_call(uint32_t op, const uint32_t *args, uint32_t nargs, uint32_t o
         case H5VK_OP_QUEUE_WAIT_IDLE:
         case H5VK_OP_DEVICE_WAIT_IDLE:
             g_mock.wait_idle_calls++;
+            if (g_mock.fail_wait_idle) {
+                out_res[0] = (uint32_t)VK_ERROR_DEVICE_LOST;
+                return 1;
+            }
             mock_complete_all();
             out_res[0] = (uint32_t)VK_SUCCESS;
             return 1;
@@ -999,6 +1005,204 @@ static void test_p0_1_pipelined_timeline_semaphore(void) {
     printf("PASS icd_p0_1_pipelined_timeline_semaphore\n");
 }
 
+/* ---------- Test 9 (B73 P1-1): ICD device-level in-flight fused readback bytes/count cap falls back cleanly ---------- */
+static void test_p1_1_icd_inflight_rb_cap_fallback(void) {
+    /* Part A: Bytes cap (128 MiB): two 33 MiB fused readbacks (allocEst = 64 MiB each = 128 MiB),
+       3rd 16 B mapped write must automatically fall back to fallback_rbs instead of exceeding Worker's 128 MiB limit. */
+    TestEnv e = env_init();
+    g_mock.hold_fused_readbacks = 1;
+    const uint64_t sz33 = 33ull << 20;
+    VkBuffer b1, b2, b3, b4;
+    VkDeviceMemory m1, m2, m3, m4;
+    mk_buf(&e, sz33, 1, &b1, &m1);
+    mk_buf(&e, sz33, 1, &b2, &m2);
+    mk_buf(&e, 256, 1, &b3, &m3);
+    mk_buf(&e, 256, 1, &b4, &m4);
+    uint32_t *p1 = NULL, *p2 = NULL, *p3 = NULL, *p4 = NULL;
+    TCHECK(h5_vkMapMemory(e.dev, m1, 0, VK_WHOLE_SIZE, 0, (void **)&p1) == VK_SUCCESS, "map m1");
+    TCHECK(h5_vkMapMemory(e.dev, m2, 0, VK_WHOLE_SIZE, 0, (void **)&p2) == VK_SUCCESS, "map m2");
+    TCHECK(h5_vkMapMemory(e.dev, m3, 0, VK_WHOLE_SIZE, 0, (void **)&p3) == VK_SUCCESS, "map m3");
+    TCHECK(h5_vkMapMemory(e.dev, m4, 0, VK_WHOLE_SIZE, 0, (void **)&p4) == VK_SUCCESS, "map m4");
+    p3[0] = 0u;
+    p4[0] = 0u;
+
+    VkCommandBuffer cb1 = mk_cb(&e);
+    h5_vkCmdFillBuffer(cb1, b1, 0, sz33, 0x11111111u);
+    h5_vkEndCommandBuffer(cb1);
+    VkCommandBuffer cb2 = mk_cb(&e);
+    h5_vkCmdFillBuffer(cb2, b2, 0, sz33, 0x22222222u);
+    h5_vkEndCommandBuffer(cb2);
+    VkCommandBuffer cb3 = mk_cb(&e);
+    h5_vkCmdFillBuffer(cb3, b3, 0, 16, 0x33333333u);
+    h5_vkEndCommandBuffer(cb3);
+
+    VkFence f1 = mk_fence(&e), f2 = mk_fence(&e), f3 = mk_fence(&e), f4 = mk_fence(&e);
+    VkSubmitInfo si1 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb1 };
+    VkSubmitInfo si2 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb2 };
+    VkSubmitInfo si3 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb3 };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si1, f1) == VK_SUCCESS, "submit 33MiB #1");
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si2, f2) == VK_SUCCESS, "submit 33MiB #2");
+    H5Device *hdev = (H5Device *)e.dev;
+    TCHECK(g_mock.fused_rb_cmds == 2, "first two 33 MiB submits should fuse");
+    TCHECK(hdev->inflight_rb_count == 2 && hdev->inflight_rb_bytes == (128ull << 20),
+           "P1-1: ICD must track 2 in-flight fused readbacks totaling 128 MiB allocEst");
+
+    /* 3rd submit (16 B) would exceed 128 MiB -> must fall back (0 new fused READBACK) and still flush exact data on wait */
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si3, f3) == VK_SUCCESS, "P1-1: 3rd tiny submit must succeed via fallback");
+    TCHECK(g_mock.fused_rb_cmds == 2, "P1-1: 3rd submit must fall back instead of emitting fused READBACK over 128 MiB cap");
+    TCHECK(h5_vkWaitForFences(e.dev, 1, &f3, VK_TRUE, UINT64_MAX) == VK_SUCCESS, "wait f3");
+    TCHECK(p3[0] == 0x33333333u, "P1-1: fallback submit must flush exact GPU output into shadow");
+
+    /* Wait on f1 + f2 -> releases device budget so 4th submit resumes fused fast path */
+    VkFence f12[2] = { f1, f2 };
+    TCHECK(h5_vkWaitForFences(e.dev, 2, f12, VK_TRUE, UINT64_MAX) == VK_SUCCESS, "wait f1,f2");
+    TCHECK(hdev->inflight_rb_count == 0 && hdev->inflight_rb_bytes == 0, "P1-1: budget must return to 0 after f1+f2 complete");
+
+    VkCommandBuffer cb4 = mk_cb(&e);
+    h5_vkCmdFillBuffer(cb4, b4, 0, 16, 0x44444444u);
+    h5_vkEndCommandBuffer(cb4);
+    VkSubmitInfo si4 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb4 };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si4, f4) == VK_SUCCESS, "submit #4 after drain");
+    TCHECK(g_mock.fused_rb_cmds == 3, "P1-1: fused path must resume once in-flight budget frees up");
+    TCHECK(h5_vkWaitForFences(e.dev, 1, &f4, VK_TRUE, UINT64_MAX) == VK_SUCCESS, "wait f4");
+    TCHECK(p4[0] == 0x44444444u, "submit #4 fused result");
+
+    h5_vkDestroyFence(e.dev, f1, NULL); h5_vkDestroyFence(e.dev, f2, NULL);
+    h5_vkDestroyFence(e.dev, f3, NULL); h5_vkDestroyFence(e.dev, f4, NULL);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb1); h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb2);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb3); h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb4);
+    h5_vkUnmapMemory(e.dev, m1); h5_vkUnmapMemory(e.dev, m2);
+    h5_vkUnmapMemory(e.dev, m3); h5_vkUnmapMemory(e.dev, m4);
+    h5_vkDestroyBuffer(e.dev, b1, NULL); h5_vkFreeMemory(e.dev, m1, NULL);
+    h5_vkDestroyBuffer(e.dev, b2, NULL); h5_vkFreeMemory(e.dev, m2, NULL);
+    h5_vkDestroyBuffer(e.dev, b3, NULL); h5_vkFreeMemory(e.dev, m3, NULL);
+    h5_vkDestroyBuffer(e.dev, b4, NULL); h5_vkFreeMemory(e.dev, m4, NULL);
+    env_destroy(&e);
+
+    /* Part B: Count cap (64 blocks): 64 tiny fused readbacks held pending -> 65th falls back cleanly without OOM */
+    e = env_init();
+    g_mock.hold_fused_readbacks = 1;
+    VkBuffer bC, bExtra; VkDeviceMemory mC, mExtra;
+    mk_buf(&e, 4096, 1, &bC, &mC);
+    mk_buf(&e, 256, 1, &bExtra, &mExtra);
+    uint32_t *pC = NULL, *pExtra = NULL;
+    TCHECK(h5_vkMapMemory(e.dev, mC, 0, VK_WHOLE_SIZE, 0, (void **)&pC) == VK_SUCCESS, "map mC");
+    TCHECK(h5_vkMapMemory(e.dev, mExtra, 0, VK_WHOLE_SIZE, 0, (void **)&pExtra) == VK_SUCCESS, "map mExtra");
+    pExtra[0] = 0u;
+
+    VkFence fences64[H5VK_MAX_INFLIGHT_READBACK_COUNT];
+    VkCommandBuffer cbTiny = mk_cb(&e);
+    h5_vkCmdFillBuffer(cbTiny, bC, 0, 16, 0xAAAA0001u);
+    h5_vkEndCommandBuffer(cbTiny);
+    VkSubmitInfo siTiny = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cbTiny };
+    for (uint32_t i = 0; i < H5VK_MAX_INFLIGHT_READBACK_COUNT; i++) {
+        fences64[i] = mk_fence(&e);
+        TCHECK(h5_vkQueueSubmit(e.queue, 1, &siTiny, fences64[i]) == VK_SUCCESS, "submit within 64-block cap");
+    }
+    TCHECK(g_mock.fused_rb_cmds == (int)H5VK_MAX_INFLIGHT_READBACK_COUNT, "all 64 submits should fuse");
+
+    VkCommandBuffer cb65 = mk_cb(&e);
+    h5_vkCmdFillBuffer(cb65, bExtra, 0, 16, 0xBBBB0065u);
+    h5_vkEndCommandBuffer(cb65);
+    VkFence f65 = mk_fence(&e);
+    VkSubmitInfo si65 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb65 };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si65, f65) == VK_SUCCESS, "P1-1: 65th submit must succeed via fallback");
+    TCHECK(g_mock.fused_rb_cmds == (int)H5VK_MAX_INFLIGHT_READBACK_COUNT, "P1-1: 65th submit must not emit fused READBACK");
+    TCHECK(h5_vkWaitForFences(e.dev, 1, &f65, VK_TRUE, UINT64_MAX) == VK_SUCCESS, "wait f65");
+    TCHECK(pExtra[0] == 0xBBBB0065u, "P1-1: 65th fallback submit must flush shadow");
+
+    TCHECK(h5_vkWaitForFences(e.dev, H5VK_MAX_INFLIGHT_READBACK_COUNT, fences64, VK_TRUE, UINT64_MAX) == VK_SUCCESS, "wait 64");
+    TCHECK(((H5Device *)e.dev)->inflight_rb_count == 0, "inflight_rb_count back to 0");
+    for (uint32_t i = 0; i < H5VK_MAX_INFLIGHT_READBACK_COUNT; i++) h5_vkDestroyFence(e.dev, fences64[i], NULL);
+    h5_vkDestroyFence(e.dev, f65, NULL);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cbTiny);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb65);
+    h5_vkUnmapMemory(e.dev, mC); h5_vkUnmapMemory(e.dev, mExtra);
+    h5_vkDestroyBuffer(e.dev, bC, NULL); h5_vkFreeMemory(e.dev, mC, NULL);
+    h5_vkDestroyBuffer(e.dev, bExtra, NULL); h5_vkFreeMemory(e.dev, mExtra, NULL);
+    env_destroy(&e);
+    printf("PASS icd_p1_1_inflight_rb_cap_fallback\n");
+}
+
+/* ---------- Test 10 (B73 P1-2): vkWaitForFences(waitAll=VK_FALSE) with pending_count > 224 marks idx >= 224 & flushes ---------- */
+static void test_p1_2_wait_fences_over_224_waitall_false(void) {
+    TestEnv e = env_init();
+    g_mock.hold_all_fences = 1;
+
+    VkBuffer bOut; VkDeviceMemory mOut;
+    mk_buf(&e, 256, 1, &bOut, &mOut);
+    uint32_t *pOut = NULL;
+    TCHECK(h5_vkMapMemory(e.dev, mOut, 0, VK_WHOLE_SIZE, 0, (void **)&pOut) == VK_SUCCESS, "map mOut");
+    pOut[0] = 0u;
+
+    const uint32_t N = 225u;
+    VkFence fences[225];
+    for (uint32_t i = 0; i < N - 1u; i++) {
+        fences[i] = mk_fence(&e);
+        TCHECK(h5_vkQueueSubmit(e.queue, 0, NULL, fences[i]) == VK_SUCCESS, "submit empty held fence");
+    }
+    /* Fence 224 has a real GPU write (forces fallback or fused -> use unmapped-until-wait? Keep mapped & flush via complete_submits). */
+    VkCommandBuffer cb224 = mk_cb(&e);
+    h5_vkCmdFillBuffer(cb224, bOut, 0, 16, 0x22402240u);
+    h5_vkEndCommandBuffer(cb224);
+    fences[224] = mk_fence(&e);
+    /* Force fallback_rbs by temporarily saturating or simply unmapping? Wait: unmapped write goes to fallback_rbs,
+       and if we map after submit (Wait: map drains!). Instead fill bOut via un-fused by using dev->inflight_rb_count?
+       Even simpler: fused readback on fence 224 puts mOut in inflight_fused; completing fence 224 must clear inflight_fused_count! */
+    VkSubmitInfo si224 = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb224 };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si224, fences[224]) == VK_SUCCESS, "submit fence 224");
+    H5DeviceMemory *hmOut = (H5DeviceMemory *)(uintptr_t)mOut;
+    TCHECK(hmOut->inflight_fused_count == 1, "fence 224 tracked in inflight_fused");
+
+    /* Complete ONLY fence index 224 (beyond the 224-bit reply mask!) */
+    mock_complete_fence(((H5Fence *)(uintptr_t)fences[224])->id);
+    TCHECK(h5_vkWaitForFences(e.dev, N, fences, VK_FALSE, UINT64_MAX) == VK_SUCCESS, "waitAll=VK_FALSE for 225 fences");
+    TCHECK(((H5Fence *)(uintptr_t)fences[224])->signaled == 1, "P1-2: fence[224]->signaled must be set to 1");
+    TCHECK(hmOut->inflight_fused_count == 0, "P1-2: complete_submits must run for fence[224]");
+    TCHECK(pOut[0] == 0x22402240u, "P1-2: fence[224] readback data visible");
+    TCHECK(((H5Fence *)(uintptr_t)fences[0])->signaled == 0 && h5_vkGetFenceStatus(e.dev, fences[0]) == VK_NOT_READY,
+           "P1-2: fence[0] must remain NOT_READY");
+
+    /* Clean up remaining 224 held fences */
+    TCHECK(h5_vkWaitForFences(e.dev, N, fences, VK_TRUE, UINT64_MAX) == VK_SUCCESS, "wait all 225");
+    for (uint32_t i = 0; i < N; i++) h5_vkDestroyFence(e.dev, fences[i], NULL);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb224);
+    h5_vkUnmapMemory(e.dev, mOut);
+    h5_vkDestroyBuffer(e.dev, bOut, NULL); h5_vkFreeMemory(e.dev, mOut, NULL);
+    env_destroy(&e);
+    printf("PASS icd_p1_2_wait_fences_over_224_waitall_false\n");
+}
+
+/* ---------- Test 11 (B73 Minor): h5_vkUnmapMemory must not upload stale shadow if QueueWaitIdle fails ---------- */
+static void test_minor_unmap_wait_idle_failure(void) {
+    TestEnv e = env_init();
+    g_mock.hold_fused_readbacks = 1;
+    VkBuffer bM; VkDeviceMemory mM;
+    mk_buf(&e, 256, 1, &bM, &mM);
+    uint32_t *pM = NULL;
+    TCHECK(h5_vkMapMemory(e.dev, mM, 0, VK_WHOLE_SIZE, 0, (void **)&pM) == VK_SUCCESS, "map");
+    pM[0] = 0xDEADBEEFu;
+
+    VkCommandBuffer cb = mk_cb(&e);
+    h5_vkCmdFillBuffer(cb, bM, 0, 128, 0xCAFEBABEu);
+    h5_vkEndCommandBuffer(cb);
+    VkFence f = mk_fence(&e);
+    VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb };
+    TCHECK(h5_vkQueueSubmit(e.queue, 1, &si, f) == VK_SUCCESS, "submit");
+
+    g_mock.upload_cnt = 0;
+    g_mock.fail_wait_idle = 1;
+    h5_vkUnmapMemory(e.dev, mM);
+    TCHECK(g_mock.upload_cnt == 0, "Minor: unmap must not upload stale shadow when QueueWaitIdle fails");
+
+    g_mock.fail_wait_idle = 0;
+    h5_vkDestroyFence(e.dev, f, NULL);
+    h5_vkFreeCommandBuffers(e.dev, e.pool, 1, &cb);
+    h5_vkDestroyBuffer(e.dev, bM, NULL); h5_vkFreeMemory(e.dev, mM, NULL);
+    env_destroy(&e);
+    printf("PASS icd_minor_unmap_wait_idle_failure\n");
+}
+
 int main(void) {
     test_p0_1_inflight_appended_rb();
     test_p0_2_ooo_waitall_false_and_free_sync();
@@ -1008,6 +1212,9 @@ int main(void) {
     test_p1_5_and_p1_6_partial_ranges();
     test_unfenced_submit_fallback();
     test_p0_1_pipelined_timeline_semaphore();
+    test_p1_1_icd_inflight_rb_cap_fallback();
+    test_p1_2_wait_fences_over_224_waitall_false();
+    test_minor_unmap_wait_idle_failure();
     printf("ALL_ICD_UNIT_TESTS_PASSED\n");
     return 0;
 }

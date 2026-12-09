@@ -72,11 +72,14 @@
 #define H5VK_CMD_READBACK            10u
 #define H5VK_CMD_DIRECT_UPLOAD       11u
 
-/* Per-submit budget constants (must match src/gpu/vulkan-ops.ts). */
-#define H5VK_MAX_FUSED_READBACK_BYTES (64u << 20)
-#define H5VK_MAX_FUSED_READBACK_COUNT 64u
-#define H5VK_MAX_DIRECT_UPLOAD_BYTES  (256u << 20)
-#define H5VK_MAX_DIRECT_UPLOAD_COUNT  256u
+/* Per-submit & device in-flight budget constants (must match src/gpu/vulkan-ops.ts & src/gpu/vulkan.ts). */
+#define H5VK_MAX_FUSED_READBACK_BYTES    (64u << 20)
+#define H5VK_MAX_FUSED_READBACK_COUNT    64u
+#define H5VK_MAX_INFLIGHT_READBACK_BYTES (128u << 20)
+#define H5VK_MAX_INFLIGHT_READBACK_COUNT 64u
+#define H5VK_READBACK_POOL_MIN_BYTES     4096u
+#define H5VK_MAX_DIRECT_UPLOAD_BYTES     (256u << 20)
+#define H5VK_MAX_DIRECT_UPLOAD_COUNT     256u
 
 /* Feature bits matching VK_FEAT in src/gpu/vulkan-ops.ts. */
 #define H5VK_FEAT_SUBGROUPS          (1u << 0)

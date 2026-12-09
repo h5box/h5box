@@ -117,6 +117,12 @@ typedef struct H5InflightFused {
     uint64_t submit_seq;
 } H5InflightFused;
 
+typedef struct H5InflightRbSubmit {
+    uint64_t submit_seq;
+    uint32_t count;
+    uint64_t alloc_bytes;
+} H5InflightRbSubmit;
+
 typedef struct H5MemInterval {
     uint64_t lo;
     uint64_t hi;
@@ -149,6 +155,13 @@ struct H5Device {
     H5InflightFused *inflight_fused;
     size_t inflight_fused_len;
     size_t inflight_fused_cap;
+    H5InflightRbSubmit *inflight_rb_submits;
+    size_t inflight_rb_submits_len;
+    size_t inflight_rb_submits_cap;
+    uint32_t inflight_rb_count;
+    uint64_t inflight_rb_bytes;
+    uint32_t inflight_rb_oom_count;
+    uint64_t inflight_rb_oom_bytes;
     int lost;
 };
 
@@ -397,6 +410,21 @@ static int range_in_map(const H5DeviceMemory *m, uint64_t off, uint64_t sz) {
         ? (m->map_off + m->map_size)
         : m->aligned_size;
     return off >= m->map_off && (off + sz) <= map_end;
+}
+
+static uint64_t rb_max_single(const H5Device *dev) {
+    uint64_t lim = (dev && dev->info.maxBufferSize > 0ull)
+        ? dev->info.maxBufferSize
+        : (uint64_t)H5VK_MAX_FUSED_READBACK_BYTES;
+    return lim < (uint64_t)H5VK_MAX_FUSED_READBACK_BYTES ? lim : (uint64_t)H5VK_MAX_FUSED_READBACK_BYTES;
+}
+
+static uint64_t rb_alloc_est(uint64_t aligned_len, uint64_t max_single) {
+    uint64_t est = (uint64_t)H5VK_READBACK_POOL_MIN_BYTES;
+    while (est < aligned_len && est < max_single) est <<= 1;
+    if (est < aligned_len) est = aligned_len;
+    if (est > max_single) est = max_single;
+    return est;
 }
 
 static int mem_has_inflight_fused_locked(const H5Device *dev, const H5DeviceMemory *m) {
@@ -668,6 +696,26 @@ static VkResult complete_submits(H5Device *dev, uint64_t seq, int all_up_to) {
         }
     }
     dev->inflight_fused_len = fkeep;
+
+    size_t rkeep = 0;
+    uint32_t rb_cnt = 0;
+    uint64_t rb_bytes = 0;
+    for (size_t i = 0; i < dev->inflight_rb_submits_len; i++) {
+        H5InflightRbSubmit item = dev->inflight_rb_submits[i];
+        int done = all_up_to ? (item.submit_seq <= seq) : (item.submit_seq == seq);
+        if (!done) {
+            dev->inflight_rb_submits[rkeep++] = item;
+            rb_cnt += item.count;
+            rb_bytes += item.alloc_bytes;
+        }
+    }
+    dev->inflight_rb_submits_len = rkeep;
+    if (all_up_to && seq >= dev->submit_seq) {
+        dev->inflight_rb_oom_count = 0u;
+        dev->inflight_rb_oom_bytes = 0ull;
+    }
+    dev->inflight_rb_count = rb_cnt + dev->inflight_rb_oom_count;
+    dev->inflight_rb_bytes = rb_bytes + dev->inflight_rb_oom_bytes;
 
     if (dev->readbacks_len == 0) {
         pthread_mutex_unlock(&dev->mu);
@@ -1354,6 +1402,7 @@ static VKAPI_ATTR void VKAPI_CALL h5_vkDestroyDevice(VkDevice device, const VkAl
     h5vk_ring_call(H5VK_OP_DESTROY_DEVICE, args, 1, res);
     free(dev->readbacks);
     free(dev->inflight_fused);
+    free(dev->inflight_rb_submits);
     pthread_mutex_destroy(&dev->mu);
     free(dev);
 }
@@ -1512,10 +1561,11 @@ static VKAPI_ATTR void VKAPI_CALL h5_vkUnmapMemory(VkDevice device, VkDeviceMemo
     pthread_mutex_lock(&dev->mu);
     int need_wait = mem_has_inflight_fused_locked(dev, mem) || mem->has_gpu_dirty;
     pthread_mutex_unlock(&dev->mu);
+    VkResult wait_rc = VK_SUCCESS;
     if (need_wait) {
         /* Drain pending GPU writes into shadow first so uploading mapped range preserves both GPU and disjoint CPU writes. */
-        (void)h5_vkQueueWaitIdle((VkQueue)&dev->queue);
-        if (mem->has_gpu_dirty) {
+        wait_rc = h5_vkQueueWaitIdle((VkQueue)&dev->queue);
+        if (wait_rc == VK_SUCCESS && mem->has_gpu_dirty) {
             if (readback_mem_range(dev, mem, mem->gpu_dirty_lo, mem->gpu_dirty_hi - mem->gpu_dirty_lo) == VK_SUCCESS) {
                 mem->has_gpu_dirty = 0;
                 mem->gpu_dirty_lo = 0;
@@ -1523,7 +1573,7 @@ static VKAPI_ATTR void VKAPI_CALL h5_vkUnmapMemory(VkDevice device, VkDeviceMemo
             }
         }
     }
-    if (!mem->has_gpu_dirty && mem->map_size > 0) {
+    if (wait_rc == VK_SUCCESS && !mem->has_gpu_dirty && mem->map_size > 0) {
         if (upload_mem_range(dev, mem, mem->map_off, mem->map_size) == VK_SUCCESS) {
             clear_gpu_buf_stale_range(mem, mem->map_off, mem->map_size);
         }
@@ -2571,6 +2621,7 @@ typedef struct H5FlatCopy {
     uint32_t dst_ptr;
     uint32_t src_ptr;
     uint64_t aligned_rb_len;
+    uint64_t alloc_rb_bytes;
 } H5FlatCopy;
 
 typedef struct H5FlatTouch {
@@ -2657,7 +2708,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
             cbs[cbi] = cb;
             cb_copy_base[cbi] = fci;
             for (size_t i = 0; i < cb->copies_len; i++) {
-                flat_copies[fci + i] = (H5FlatCopy){ cbi, i, gword + cb->copies[i].word_pos, cb->copies[i], H5_COPY_NORMAL, 0u, 0u, 0ull };
+                flat_copies[fci + i] = (H5FlatCopy){ cbi, i, gword + cb->copies[i].word_pos, cb->copies[i], H5_COPY_NORMAL, 0u, 0u, 0ull, 0ull };
             }
             for (size_t i = 0; i < cb->reads_len; i++) {
                 H5MemRangeRef ref = cb->reads[i];
@@ -2737,11 +2788,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
     }
 
     /* 1. Direct tail readback elision: replace CopyBuffer(src -> mapped HOST_VISIBLE dst) with H5VK_CMD_READBACK. */
-    uint64_t fused_budget = (uint64_t)H5VK_MAX_FUSED_READBACK_BYTES;
-    uint32_t fused_count = 0;
+    uint64_t max_single_rb = rb_max_single(dev);
+    uint64_t fused_budget = max_single_rb;
+    uint64_t fused_alloc_bytes = 0ull;
+    uint32_t fused_count = 0u;
+    pthread_mutex_lock(&dev->mu);
+    uint32_t dev_inflight_rb_cnt = dev->inflight_rb_count;
+    uint64_t dev_inflight_rb_bytes = dev->inflight_rb_bytes;
+    pthread_mutex_unlock(&dev->mu);
     for (size_t k = 0; can_fuse_rb && k < total_copies; k++) {
         if (flat_copies[k].mode != H5_COPY_NORMAL) continue;
-        if (fused_count >= H5VK_MAX_FUSED_READBACK_COUNT) break;
+        if (fused_count >= H5VK_MAX_FUSED_READBACK_COUNT ||
+            dev_inflight_rb_cnt + fused_count >= H5VK_MAX_INFLIGHT_READBACK_COUNT) break;
         H5CopyRec *r = &flat_copies[k].rec;
         if (!r->dst || r->dst->mem_type != 1 || r->dst->freed || !r->dst->shadow) continue;
         if (!r->src || r->src == r->dst || r->src->freed) continue;
@@ -2751,6 +2809,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
         if (!range_in_map(r->dst, r->dst_off, r->size)) continue;
         uint64_t aligned_len = align_up64((r->src_off & 3ull) + r->size, 4ull);
         if (aligned_len > fused_budget) continue;
+        uint64_t alloc_est = rb_alloc_est(aligned_len, max_single_rb);
+        if (dev_inflight_rb_bytes + fused_alloc_bytes > (uint64_t)H5VK_MAX_INFLIGHT_READBACK_BYTES ||
+            alloc_est > (uint64_t)H5VK_MAX_INFLIGHT_READBACK_BYTES - (dev_inflight_rb_bytes + fused_alloc_bytes)) continue;
         if (r->dst->has_gpu_dirty) continue;
         uint32_t dptr = h5vk_guest_ptr(r->dst->shadow + r->dst_off);
         if (!dptr) continue;
@@ -2784,6 +2845,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
         flat_copies[k].mode = H5_COPY_DIRECT_RB;
         flat_copies[k].dst_ptr = dptr;
         flat_copies[k].aligned_rb_len = aligned_len;
+        flat_copies[k].alloc_rb_bytes = alloc_est;
         for (size_t w = 0; w < total_writes; w++) {
             if (flat_writes[w].flat_copy_idx == (int)k) {
                 flat_writes[w].handled = 1;
@@ -2791,6 +2853,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
             }
         }
         fused_budget -= aligned_len;
+        fused_alloc_bytes += alloc_est;
         fused_count++;
     }
 
@@ -2811,6 +2874,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
             flat_copies[k].dst_ptr = 0u;
             fused_budget += flat_copies[k].aligned_rb_len;
             flat_copies[k].aligned_rb_len = 0ull;
+            fused_alloc_bytes -= flat_copies[k].alloc_rb_bytes;
+            flat_copies[k].alloc_rb_bytes = 0ull;
             if (fused_count > 0u) fused_count--;
             for (size_t w = 0; w < total_writes; w++) {
                 if (flat_writes[w].flat_copy_idx == (int)k) flat_writes[w].handled = 0;
@@ -2885,6 +2950,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
     }
 
     /* 3. Coalesce remaining mapped HOST_VISIBLE writes into trailing fused H5VK_CMD_READBACK commands (within budget). */
+    pthread_mutex_lock(&dev->mu);
+    dev_inflight_rb_cnt = dev->inflight_rb_count;
+    dev_inflight_rb_bytes = dev->inflight_rb_bytes;
+    pthread_mutex_unlock(&dev->mu);
     size_t gen_len = 0, appended_len = 0, fallback_len = 0;
     for (size_t w = 0; w < total_writes; w++) {
         if (flat_writes[w].handled) continue;
@@ -2906,13 +2975,19 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
         uint64_t lo = gen_ranges[i].lo;
         uint64_t sz = gen_ranges[i].hi - lo;
         uint64_t aligned_len = align_up64((lo & 3ull) + sz, 4ull);
-        uint32_t dptr = (fused_count < H5VK_MAX_FUSED_READBACK_COUNT && sz > 0 && sz <= 0xffffffffull &&
+        uint64_t alloc_est = (aligned_len <= fused_budget) ? rb_alloc_est(aligned_len, max_single_rb) : 0ull;
+        int fits_dev = (dev_inflight_rb_cnt + fused_count < H5VK_MAX_INFLIGHT_READBACK_COUNT) &&
+                       (dev_inflight_rb_bytes + fused_alloc_bytes <= (uint64_t)H5VK_MAX_INFLIGHT_READBACK_BYTES) &&
+                       (alloc_est <= (uint64_t)H5VK_MAX_INFLIGHT_READBACK_BYTES - (dev_inflight_rb_bytes + fused_alloc_bytes));
+        uint32_t dptr = (fused_count < H5VK_MAX_FUSED_READBACK_COUNT && fits_dev &&
+                         sz > 0 && sz <= 0xffffffffull &&
                          aligned_len <= fused_budget && mem->shadow)
             ? h5vk_guest_ptr(mem->shadow + lo)
             : 0u;
         if (dptr) {
             appended_rbs[appended_len++] = (H5AppendedRb){ mem, lo, sz, dptr };
             fused_budget -= aligned_len;
+            fused_alloc_bytes += alloc_est;
             fused_count++;
         } else {
             fallback_rbs[fallback_len++] = gen_ranges[i];
@@ -3049,6 +3124,24 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkQueueSubmit(
     }
     for (size_t i = 0; i < appended_len; i++) {
         add_inflight_fused_locked(dev, appended_rbs[i].mem, seq);
+    }
+    if (fused_count > 0u) {
+        if (dev->inflight_rb_submits_len == dev->inflight_rb_submits_cap) {
+            size_t nc = dev->inflight_rb_submits_cap ? dev->inflight_rb_submits_cap * 2 : 16;
+            H5InflightRbSubmit *na = (H5InflightRbSubmit *)realloc(dev->inflight_rb_submits, nc * sizeof(*na));
+            if (na) {
+                dev->inflight_rb_submits = na;
+                dev->inflight_rb_submits_cap = nc;
+            }
+        }
+        if (dev->inflight_rb_submits_len < dev->inflight_rb_submits_cap) {
+            dev->inflight_rb_submits[dev->inflight_rb_submits_len++] = (H5InflightRbSubmit){ seq, fused_count, fused_alloc_bytes };
+        } else {
+            dev->inflight_rb_oom_count += fused_count;
+            dev->inflight_rb_oom_bytes += fused_alloc_bytes;
+        }
+        dev->inflight_rb_count += fused_count;
+        dev->inflight_rb_bytes += fused_alloc_bytes;
     }
     pthread_mutex_unlock(&dev->mu);
 
@@ -3264,7 +3357,23 @@ static VKAPI_ATTR VkResult VKAPI_CALL h5_vkWaitForFences(
     if (rc == VK_SUCCESS) {
         VkResult flush_rc = VK_SUCCESS;
         for (uint32_t i = 0; i < pending_count; i++) {
-            int ready = waitAll ? 1 : (i < 224u && ((res[1u + (i >> 5)] & (1u << (i & 31u))) != 0u));
+            int ready = 0;
+            if (waitAll) {
+                ready = 1;
+            } else if (i < 224u) {
+                ready = ((res[1u + (i >> 5)] & (1u << (i & 31u))) != 0u);
+            } else {
+                /* Reply bitmask covers indices 0..223; poll status explicitly for fences beyond index 223. */
+                uint32_t sargs[2] = { dev->id, pending_fences[i]->id };
+                uint32_t sres[8] = { 0 };
+                if (!h5vk_ring_call(H5VK_OP_GET_FENCE_STATUS, sargs, 2, sres)) {
+                    if (flush_rc == VK_SUCCESS) flush_rc = VK_ERROR_DEVICE_LOST;
+                } else {
+                    VkResult src = (VkResult)(int32_t)sres[0];
+                    if (src == VK_SUCCESS) ready = 1;
+                    else if (src != VK_NOT_READY && flush_rc == VK_SUCCESS) flush_rc = src;
+                }
+            }
             if (ready) {
                 pending_fences[i]->signaled = 1;
                 VkResult rrc = complete_submits(dev, pending_fences[i]->submit_seq, 0);

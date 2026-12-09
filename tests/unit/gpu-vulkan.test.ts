@@ -22,6 +22,7 @@ import {
   VK_GUEST_MIN_ADDR,
   VK_MAX_DEVICES,
   VK_MAX_DIRECT_UPLOAD_COUNT,
+  VK_MAX_FUSED_READBACK_BYTES,
   VK_MAX_FUSED_READBACK_COUNT,
   VK_MAX_INFLIGHT_READBACK_COUNT,
   VK_MAX_SUBMIT_STREAM_BYTES,
@@ -1396,17 +1397,32 @@ describe('gpu-vulkan: VulkanSession protocol, bounds guards & resource cleanup',
     assert.equal(h12.getVk()!.cacheStats().rbPoolBytes, 0);
     h12.session.close();
 
-    // 5. P1-7 #2: unaligned BUFFER_READBACK at maxBufferSize boundary must keep alignedLen <= maxBufferSize
-    const mockBound = makeMockGpu({ maxBufferSize: 8192 });
-    const hB = makeHarness(mockBound.gpu);
+    // 5. P1-7 #2: unaligned BUFFER_READBACK when mem.alignedSize > maxChunk (64 MiB) must keep chunk <= maxChunk - headPad
+    //    so alignedLen never exceeds VK_MAX_FUSED_READBACK_BYTES (64 MiB) and staging stays pooled.
+    const bigMemSize = VK_MAX_FUSED_READBACK_BYTES + 4096;
+    const mockBound = makeMockGpu({ maxBufferSize: 128 << 20 });
+    const hB = makeHarness(mockBound.gpu, { sabBytes: VK_MAX_FUSED_READBACK_BYTES + (2 << 20) });
     assert.equal((await hB.callOp(hB.writer0, hB.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
     assert.equal((await hB.callOp(hB.writer0, hB.ring0, VK_OP.CREATE_DEVICE, [1, 0, 0x30000, VK_ADAPTER_INFO_BYTES]))[0], VK_RESULT.SUCCESS);
-    assert.equal((await hB.callOp(hB.writer0, hB.ring0, VK_OP.ALLOC_MEMORY, [1, 10, 8192, 0, 1]))[0], VK_RESULT.SUCCESS);
-    for (let i = 0; i < 8192; i++) hB.u8[0x31000 + i] = (i * 13 + 5) & 0xff;
-    assert.equal((await hB.callOp(hB.writer0, hB.ring0, VK_OP.BUFFER_UPLOAD, [1, 10, 0, 0, 0x31000, 8192]))[0], VK_RESULT.SUCCESS);
-    assert.equal((await hB.callOp(hB.writer0, hB.ring0, VK_OP.BUFFER_READBACK, [1, 10, 3, 0, 0x34000, 8189]))[0], VK_RESULT.SUCCESS);
-    assert.deepEqual(Array.from(hB.u8.subarray(0x34000, 0x34000 + 8189)), Array.from(hB.u8.subarray(0x31003, 0x31003 + 8189)));
-    assert.ok(mockBound.createdBuffers.every((b) => b.size <= 8192));
+    assert.equal((await hB.callOp(hB.writer0, hB.ring0, VK_OP.ALLOC_MEMORY, [1, 10, bigMemSize, 0, 1]))[0], VK_RESULT.SUCCESS);
+    const srcBuf = mockBound.createdBuffers[0].data;
+    const dstOff = 0x100000;
+    const probes = [0, 1, 2, 3, 15, VK_MAX_FUSED_READBACK_BYTES - 8, VK_MAX_FUSED_READBACK_BYTES - 4, VK_MAX_FUSED_READBACK_BYTES - 3, VK_MAX_FUSED_READBACK_BYTES - 2, VK_MAX_FUSED_READBACK_BYTES - 1];
+    for (let i = 0; i < probes.length; i++) srcBuf[3 + probes[i]] = (0xa1 + i * 17) & 0xff;
+    assert.equal(
+      (await hB.callOp(hB.writer0, hB.ring0, VK_OP.BUFFER_READBACK, [1, 10, 3, 0, dstOff, VK_MAX_FUSED_READBACK_BYTES]))[0],
+      VK_RESULT.SUCCESS,
+    );
+    for (let i = 0; i < probes.length; i++) {
+      assert.equal(hB.u8[dstOff + probes[i]], (0xa1 + i * 17) & 0xff, `unaligned 64 MiB readback mismatch at probe ${probes[i]}`);
+    }
+    const rbStagingBufs = mockBound.createdBuffers.filter((b) => (b.usage & 1) !== 0);
+    assert.ok(rbStagingBufs.length >= 2, '64 MiB unaligned readback at off=3 must split into 2 chunks');
+    assert.ok(
+      rbStagingBufs.every((b) => b.size <= VK_MAX_FUSED_READBACK_BYTES),
+      'alignedLen of every chunk must stay <= VK_MAX_FUSED_READBACK_BYTES (64 MiB)',
+    );
+    assert.ok(hB.getVk()!.cacheStats().rbPoolIdle >= 1, 'bounded staging chunks must remain eligible for readbackPool');
     hB.session.close();
 
     // 6. P1-10: pcBuf growth while dev.pendingWork.size > 0 defers destroying old pcBuf until pending work settles
@@ -1483,6 +1499,104 @@ describe('gpu-vulkan: VulkanSession protocol, bounds guards & resource cleanup',
     assert.equal(evictedCount, 1, 'oldest pooled MAP_READ buffer must be destroyed upon 9th distinct size insertion');
     hPool.session.close();
     assert.ok(mockPool.createdBuffers.every((b) => b.destroyed));
+  });
+
+  it('B73 P1-3: device.lost resolves stalled mapAsync / onSubmittedWorkDone and wakes WAIT_FENCES / QUEUE_WAIT_IDLE without hanging', async () => {
+    const withGuard = <T>(p: Promise<T>, label: string): Promise<T> =>
+      Promise.race([
+        p,
+        new Promise<never>((_, rej) => {
+          const t = setTimeout(() => rej(new Error(`${label}: HUNG (> 500 ms)`)), 500);
+          (t as { unref?: () => void }).unref?.();
+        }),
+      ]);
+
+    // Case A: infinite WAIT_FENCES on stalled mapAsync wakes with ERROR_DEVICE_LOST when device.lost fires
+    const mockA = makeMockGpu({
+      onMapAsync: () => new Promise<void>(() => {}), // never settles
+    });
+    const hA = makeHarness(mockA.gpu);
+    assert.equal((await hA.callOp(hA.writer0, hA.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hA.callOp(hA.writer0, hA.ring0, VK_OP.CREATE_DEVICE, [1, 0, 0x30000, VK_ADAPTER_INFO_BYTES]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hA.callOp(hA.writer0, hA.ring0, VK_OP.ALLOC_MEMORY, [1, 10, 512, 0, 0]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hA.callOp(hA.writer0, hA.ring0, VK_OP.ALLOC_MEMORY, [1, 11, 512, 0, 1]))[0], VK_RESULT.SUCCESS);
+    const rb = new Uint32Array([VK_CMD.READBACK, 9, 10, 11, 0, 0, 0x32000, 32, 0]);
+    hA.u8.set(new Uint8Array(rb.buffer), 0x35000);
+    assert.equal((await hA.callOp(hA.writer0, hA.ring0, VK_OP.QUEUE_SUBMIT, [1, 1201, 0x35000, rb.byteLength]))[0], VK_RESULT.SUCCESS);
+
+    const waitInfP = hA.callOp(hA.writer0, hA.ring0, VK_OP.WAIT_FENCES, [1, 1, 0xffffffff, 0xffffffff, 1, 1201]);
+    await new Promise((r) => setTimeout(r, 15));
+    mockA.createdDevices[0].lose('unknown', 'simulated TDR with stalled mapAsync');
+    const resInf = await withGuard(waitInfP, 'infinite WAIT_FENCES on device.lost');
+    assert.equal(resInf[0], VK_RESULT.ERROR_DEVICE_LOST);
+    hA.session.close();
+
+    // Case B: QUEUE_WAIT_IDLE on stalled mapAsync + stalled onSubmittedWorkDone wakes with ERROR_DEVICE_LOST on device.lost
+    const mockB = makeMockGpu({
+      onMapAsync: () => new Promise<void>(() => {}),
+      onSubmittedWorkDone: () => new Promise<void>(() => {}),
+    });
+    const hB = makeHarness(mockB.gpu);
+    assert.equal((await hB.callOp(hB.writer0, hB.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hB.callOp(hB.writer0, hB.ring0, VK_OP.CREATE_DEVICE, [1, 0, 0x30000, VK_ADAPTER_INFO_BYTES]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hB.callOp(hB.writer0, hB.ring0, VK_OP.ALLOC_MEMORY, [1, 10, 512, 0, 0]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hB.callOp(hB.writer0, hB.ring0, VK_OP.ALLOC_MEMORY, [1, 11, 512, 0, 1]))[0], VK_RESULT.SUCCESS);
+    hB.u8.set(new Uint8Array(rb.buffer), 0x35000);
+    assert.equal((await hB.callOp(hB.writer0, hB.ring0, VK_OP.QUEUE_SUBMIT, [1, 1202, 0x35000, rb.byteLength]))[0], VK_RESULT.SUCCESS);
+
+    const idleP = hB.callOp(hB.writer0, hB.ring0, VK_OP.QUEUE_WAIT_IDLE, [1]);
+    await new Promise((r) => setTimeout(r, 15));
+    mockB.createdDevices[0].lose('unknown', 'simulated TDR during QueueWaitIdle');
+    const resIdle = await withGuard(idleP, 'QUEUE_WAIT_IDLE on device.lost');
+    assert.equal(resIdle[0], VK_RESULT.ERROR_DEVICE_LOST);
+    hB.session.close();
+
+    // Case C: finite 60s WAIT_FENCES wakes immediately on device.lost (canceling timer) and on session.close()
+    const mockC = makeMockGpu({
+      onMapAsync: () => new Promise<void>(() => {}),
+    });
+    const hC = makeHarness(mockC.gpu);
+    assert.equal((await hC.callOp(hC.writer0, hC.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hC.callOp(hC.writer0, hC.ring0, VK_OP.CREATE_DEVICE, [1, 0, 0x30000, VK_ADAPTER_INFO_BYTES]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hC.callOp(hC.writer0, hC.ring0, VK_OP.ALLOC_MEMORY, [1, 10, 512, 0, 0]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hC.callOp(hC.writer0, hC.ring0, VK_OP.ALLOC_MEMORY, [1, 11, 512, 0, 1]))[0], VK_RESULT.SUCCESS);
+    hC.u8.set(new Uint8Array(rb.buffer), 0x35000);
+    assert.equal((await hC.callOp(hC.writer0, hC.ring0, VK_OP.QUEUE_SUBMIT, [1, 1203, 0x35000, rb.byteLength]))[0], VK_RESULT.SUCCESS);
+
+    // 60 seconds in ns: lo = 60e9 % 2^32, hi = floor(60e9 / 2^32)
+    const ns60s = 60_000_000_000;
+    const waitFinP = hC.callOp(hC.writer0, hC.ring0, VK_OP.WAIT_FENCES, [
+      1,
+      1,
+      ns60s >>> 0,
+      Math.floor(ns60s / 0x100000000) >>> 0,
+      1,
+      1203,
+    ]);
+    await new Promise((r) => setTimeout(r, 15));
+    mockC.createdDevices[0].lose('unknown', 'lost during 60s WAIT_FENCES');
+    const resFin = await withGuard(waitFinP, 'finite 60s WAIT_FENCES on device.lost');
+    assert.equal(resFin[0], VK_RESULT.ERROR_DEVICE_LOST);
+    hC.session.close();
+
+    // Case D: second device with active 60s WAIT_FENCES cleaned up immediately by session.close() (no lingering ref'd timer)
+    const mockD = makeMockGpu({
+      onMapAsync: () => new Promise<void>(() => {}),
+    });
+    const hD = makeHarness(mockD.gpu);
+    assert.equal((await hD.callOp(hD.writer0, hD.ring0, VK_OP.HANDSHAKE, [VULKAN_PROTO_VERSION]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hD.callOp(hD.writer0, hD.ring0, VK_OP.CREATE_DEVICE, [1, 0, 0x30000, VK_ADAPTER_INFO_BYTES]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hD.callOp(hD.writer0, hD.ring0, VK_OP.ALLOC_MEMORY, [1, 10, 512, 0, 0]))[0], VK_RESULT.SUCCESS);
+    assert.equal((await hD.callOp(hD.writer0, hD.ring0, VK_OP.ALLOC_MEMORY, [1, 11, 512, 0, 1]))[0], VK_RESULT.SUCCESS);
+    hD.u8.set(new Uint8Array(rb.buffer), 0x35000);
+    assert.equal((await hD.callOp(hD.writer0, hD.ring0, VK_OP.QUEUE_SUBMIT, [1, 1204, 0x35000, rb.byteLength]))[0], VK_RESULT.SUCCESS);
+    // Start 60s WAIT_FENCES directly without waiting for ring reply, then close session
+    hD.writer0.put(VK_OP.WAIT_FENCES, [1, 1, ns60s >>> 0, Math.floor(ns60s / 0x100000000) >>> 0, 1, 1204]);
+    hD.writer0.ring();
+    hD.session.serve(hD.ring0);
+    assert.equal(hD.getVk()!.stats().pendingRings, 1);
+    hD.session.close();
+    assert.deepEqual(hD.getVk()!.stats(), { devices: 0, buffers: 0, ephemeral: 0, pendingRings: 0 });
   });
 });
 

@@ -38,6 +38,6 @@ NODE24=/path/to/node24/bin/node WASMTIME=/path/to/wasmtime H5BOX_JIT=$PWD node b
 
 ```bash
 npm run build                                    # 生成 demo/dist/gpu.vulkan.js 与 demo/dist/vulkan-bench.js
-node bench/vulkan.mjs --port 8080                # 核对产物并起服；打开 http://localhost:8080/vulkan-bench.html
-node bench/vulkan.mjs --compare results/<新>.json # 与基线 results/20261209-1356-vulkan.json 生成对比表
+node bench/vulkan.mjs --port 8280                # 核对产物并起服（默认 8280，双栈监听）；打开 http://localhost:8280/vulkan-bench.html
+node bench/vulkan.mjs --compare results/<新>.json # 与基线 results/20261209-1356-vulkan.json 生成对比表（校验适配器并忽略失败行比值）
 ```

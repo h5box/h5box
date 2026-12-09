@@ -6,7 +6,7 @@
 //    将 demo/vulkan-bench.html 导出的 JSON 与基线对照，输出 Markdown 对比表。
 //
 // Usage:
-//   node bench/vulkan.mjs [--port 8080] [--host 127.0.0.1]
+//   node bench/vulkan.mjs [--port 8280] [--host <bind-addr>]
 //   node bench/vulkan.mjs --check
 //   node bench/vulkan.mjs --compare bench/results/<new>.json [--base bench/results/20261209-1356-vulkan.json]
 
@@ -70,9 +70,25 @@ function fmtDelta(after, before) {
   return `${d >= 0 ? '+' : ''}${d.toFixed(3)}`;
 }
 
+function adapterInfo(doc) {
+  const a = doc?.gpu?.defaultAdapter;
+  if (a && a.available) {
+    const vendor = String(a.vendor ?? '').trim().toLowerCase();
+    const arch = String(a.architecture ?? '').trim().toLowerCase();
+    const fb = Boolean(a.isFallbackAdapter);
+    const label = `${vendor || 'unknown'} / ${arch || 'unknown'}${fb ? ' (fallback)' : ' (hardware)'}`;
+    return { key: `${vendor}|${arch}|${fb ? 'fb' : 'hw'}`, label };
+  }
+  const devRow = (doc?.results ?? []).find((r) => r.path === 'webgpu' && r.device);
+  const dev = String(devRow?.device ?? 'unknown').trim();
+  return { key: dev.toLowerCase(), label: dev };
+}
+
 function compareResults(newPath, basePath) {
   const cur = JSON.parse(fs.readFileSync(path.resolve(newPath), 'utf8'));
   const base = JSON.parse(fs.readFileSync(path.resolve(basePath), 'utf8'));
+  const curAdp = adapterInfo(cur);
+  const baseAdp = adapterInfo(base);
   const byKey = (doc, pathId) => {
     const m = new Map();
     for (const r of doc.results ?? []) {
@@ -88,10 +104,17 @@ function compareResults(newPath, basePath) {
   const keys = [...new Set([...curA.keys(), ...curC.keys()])];
   const labelN = (op, n) => (op === 'vecadd' && n >= 1_000_000 ? `${n / 1_000_000}M` : String(n));
   console.log(`# Vulkan 传输优化对照（新: ${path.basename(newPath)} vs 基线: ${path.basename(basePath)}）\n`);
+  console.log(`- 新结果适配器：\`${curAdp.label}\``);
+  console.log(`- 基线适配器：\`${baseAdp.label}\`\n`);
+  if (curAdp.key !== baseAdp.key) {
+    const msg = `新旧结果的 WebGPU 适配器不一致（新: ${curAdp.label} vs 基线: ${baseAdp.label}），跨硬件/软件后端的绝对耗时不可直接比较！`;
+    console.error(`警告：${msg}`);
+    console.log(`> **警告**：${msg}\n`);
+  }
   console.log(
-    '| 用例 | upload a (旧→新, Δ ms) | upload a/c (新) | dispatch a (旧→新) | readback a (旧→新, Δ ms) | readback a/c (新) | total a (旧→新, Δ ms) | total a/c (旧→新) | ok |',
+    '| 用例 | setup a (旧→新, Δ ms) | upload a (旧→新, Δ ms) | upload a/c (新) | dispatch a (旧→新) | readback a (旧→新, Δ ms) | readback a/c (新) | total a (旧→新, Δ ms) | total a/c (旧→新) | ok |',
   );
-  console.log('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |');
+  console.log('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |');
   for (const key of keys) {
     const [op, nStr] = key.split(':');
     const n = Number(nStr);
@@ -99,9 +122,19 @@ function compareResults(newPath, basePath) {
     const c = curC.get(key);
     const ba = baseA.get(key);
     const bc = baseC.get(key);
-    const ratio = (x, y) => (x && y && y > 0 ? `${(x / y).toFixed(3)}×` : '—');
+    const okRow = (r) => Boolean(r && r.ok === true);
+    const okRatio = (x, y) =>
+      okRow(x) && okRow(y) && typeof x.total_ms === 'number' && typeof y.total_ms === 'number' && y.total_ms > 0
+        ? `${(x.total_ms / y.total_ms).toFixed(3)}×`
+        : '—';
+    const okDelta = (afterRow, beforeRow, field) =>
+      okRow(afterRow) && okRow(beforeRow) ? fmtDelta(afterRow[field], beforeRow[field]) : '—';
+    const okCell = okRow(a) ? '✓' : a?.error ? `✗ (${a.error})` : '✗';
+    const ratioCol = okRow(a) && okRow(c)
+      ? `${okRatio(ba, bc)} → ${okRatio(a, c)}`
+      : `${okRatio(ba, bc)} → —`;
     console.log(
-      `| \`${op} ${labelN(op, n)}\` | ${fmt(ba?.upload_ms)} → ${fmt(a?.upload_ms)} (${fmtDelta(a?.upload_ms, ba?.upload_ms)}) | ${fmt(a?.upload_ms)} / ${fmt(c?.upload_ms)} | ${fmt(ba?.dispatch_ms)} → ${fmt(a?.dispatch_ms)} | ${fmt(ba?.readback_ms)} → ${fmt(a?.readback_ms)} (${fmtDelta(a?.readback_ms, ba?.readback_ms)}) | ${fmt(a?.readback_ms)} / ${fmt(c?.readback_ms)} | ${fmt(ba?.total_ms)} → ${fmt(a?.total_ms)} (${fmtDelta(a?.total_ms, ba?.total_ms)}) | ${ratio(ba?.total_ms, bc?.total_ms)} → ${ratio(a?.total_ms, c?.total_ms)} | ${a?.ok ? '✓' : '✗'} |`,
+      `| \`${op} ${labelN(op, n)}\` | ${fmt(ba?.setup_ms)} → ${fmt(a?.setup_ms)} (${okDelta(a, ba, 'setup_ms')}) | ${fmt(ba?.upload_ms)} → ${fmt(a?.upload_ms)} (${okDelta(a, ba, 'upload_ms')}) | ${okRow(a) && okRow(c) ? `${fmt(a.upload_ms)} / ${fmt(c.upload_ms)}` : '—'} | ${fmt(ba?.dispatch_ms)} → ${fmt(a?.dispatch_ms)} | ${fmt(ba?.readback_ms)} → ${fmt(a?.readback_ms)} (${okDelta(a, ba, 'readback_ms')}) | ${okRow(a) && okRow(c) ? `${fmt(a.readback_ms)} / ${fmt(c.readback_ms)}` : '—'} | ${fmt(ba?.total_ms)} → ${fmt(a?.total_ms)} (${okDelta(a, ba, 'total_ms')}) | ${ratioCol} | ${okCell} |`,
     );
   }
 }
@@ -111,32 +144,49 @@ if (import.meta.main) {
   const flag = (name) => argv.includes(name);
   const opt = (name, fallback) => {
     const i = argv.indexOf(name);
-    return i >= 0 ? argv[i + 1] : fallback;
+    if (i < 0) return fallback;
+    const val = argv[i + 1];
+    if (val === undefined || val.startsWith('-')) {
+      console.error(`参数 ${name} 缺少取值`);
+      process.exit(1);
+    }
+    return val;
   };
   if (flag('--help') || flag('-h')) {
     console.log('Usage:');
-    console.log('  node bench/vulkan.mjs [--port 8080] [--host 127.0.0.1]');
+    console.log('  node bench/vulkan.mjs [--port 8280] [--host <bind-addr>]');
     console.log('  node bench/vulkan.mjs --check');
     console.log('  node bench/vulkan.mjs --compare <new.json> [--base bench/results/20261209-1356-vulkan.json]');
     process.exit(0);
   }
   const cmp = opt('--compare', null);
-  if (cmp) {
+  if (cmp !== null) {
     compareResults(cmp, opt('--base', defaultBase));
     process.exit(0);
   }
-  checkAssets();
-  if (flag('--check')) process.exit(0);
+  if (flag('--check')) {
+    checkAssets();
+    process.exit(0);
+  }
 
-  const port = Number(opt('--port', process.env.PORT ?? 8080));
-  const host = opt('--host', '127.0.0.1');
+  const portRaw = opt('--port', process.env.PORT ?? '8280');
+  const port = Number(portRaw);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    console.error(`无效端口：${portRaw}（须为 1..65535 整数）`);
+    process.exit(1);
+  }
+  const host = opt('--host', null);
+  checkAssets();
   const rootDir = path.join(repo, 'demo');
-  createServer(rootDir).listen(port, host, () => {
+  const server = createServer(rootDir);
+  const onListening = () => {
     console.log(`\nVulkan 基准页（COOP/COEP 已启用）：`);
-    console.log(`  http://localhost:${port}/vulkan-bench.html`);
+    console.log(`  http://localhost:${port}/vulkan-bench.html${host ? `  (bound to ${host})` : '  (dual-stack IPv4/IPv6)'}`);
     console.log(`\n复测步骤：`);
     console.log(`  1. 在 Windows Chrome（含独显 WebGPU）打开上述地址，确认顶部适配器非 fallback 且 crossOriginIsolated = true`);
-    console.log(`  2. 依次运行 matmul 128/256/512/1024 与 vecadd 1M/4M（每格 5 轮），点击"复制 JSON"存为 bench/results/<时间>-vulkan.json`);
+    console.log(`  2. 依次选择 matmul 128/256/512/1024 与 vecadd 1M/4M（每格 5 轮），点击"全部跑"（或分别运行 a/c），完成后点击"复制结果 (JSON)"存为 bench/results/<时间>-vulkan.json`);
     console.log(`  3. 运行对照：node bench/vulkan.mjs --compare bench/results/<时间>-vulkan.json`);
-  });
+  };
+  if (host) server.listen(port, host, onListening);
+  else server.listen(port, onListening);
 }

@@ -725,8 +725,9 @@ static void test_transfer_hazards(VkCtx *c) {
     vkFreeCommandBuffers(c->dev, c->cmd_pool, 1, &cb1);
     vkFreeCommandBuffers(c->dev, c->cmd_pool, 1, &cb2);
 
-    /* 3. P0-2: waitAll=VK_FALSE with mixed fused readback + DIRECT_UPLOAD + freeing in-flight memory */
+    /* 3. P0-2: waitAll=VK_FALSE with mixed fused readback + DIRECT_UPLOAD + fence status check + freeing in-flight memory */
     VK_CHECK(vkResetFences(c->dev, 2, pair));
+    for (uint32_t i = 0; i < 256; i++) pM[i] = 0x66660000u + i;
     VkBuffer bTmp; VkDeviceMemory mTmp;
     create_buf_mem(c, 4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT, c->host_mem_type, &bTmp, &mTmp);
     void *pTmp = NULL;
@@ -742,10 +743,24 @@ static void test_transfer_hazards(VkCtx *c) {
     VK_CHECK(vkQueueSubmit(c->queue, 1, &si1, f1));
     VK_CHECK(vkQueueSubmit(c->queue, 1, &si2, f2));
     VK_CHECK(vkWaitForFences(c->dev, 2, pair, VK_FALSE, UINT64_MAX));
+    VkResult st1 = vkGetFenceStatus(c->dev, f1);
+    VkResult st2 = vkGetFenceStatus(c->dev, f2);
+    CHECK((st1 == VK_SUCCESS || st1 == VK_NOT_READY) && (st2 == VK_SUCCESS || st2 == VK_NOT_READY),
+          "P0-2 E2E: fence status after waitAll=VK_FALSE must be SUCCESS or NOT_READY");
+    CHECK(st1 == VK_SUCCESS || st2 == VK_SUCCESS,
+          "P0-2 E2E: at least one fence must be signaled after waitAll=VK_FALSE returned VK_SUCCESS");
     /* Free mTmp even if f1 is still in flight (must sync=1 cleanly without UAF) */
     vkDestroyBuffer(c->dev, bTmp, NULL);
     vkFreeMemory(c->dev, mTmp, NULL);
     VK_CHECK(vkWaitForFences(c->dev, 2, pair, VK_TRUE, UINT64_MAX));
+    CHECK(vkGetFenceStatus(c->dev, f1) == VK_SUCCESS && vkGetFenceStatus(c->dev, f2) == VK_SUCCESS,
+          "P0-2 E2E: both fences must be signaled after waitAll=VK_TRUE");
+    VkCommandBuffer cbVerifyB = begin_cmd(c);
+    vkCmdCopyBuffer(cbVerifyB, bDevB, bOut, 1, &cp1024);
+    end_submit_wait(c, cbVerifyB);
+    for (uint32_t i = 0; i < 256; i++) {
+        CHECK(pOut[i] == 0x66660000u + i, "P0-2 E2E: Submit 2 DIRECT_UPLOAD data mismatch");
+    }
     vkFreeCommandBuffers(c->dev, c->cmd_pool, 1, &cb1);
     vkFreeCommandBuffers(c->dev, c->cmd_pool, 1, &cb2);
 
@@ -783,18 +798,105 @@ static void test_transfer_hazards(VkCtx *c) {
         CHECK(pOut[i] == 0x33330000u + i, "B30 E2E: post-action CopyBuffer was erroneously hoisted ahead of FillBuffer");
     }
 
-    /* Prefix DIRECT_UPLOAD from bM -> bDevA, then unmap bM, then GPU reads bM directly (lazy stale sync) */
-    for (uint32_t i = 0; i < 256; i++) pM[i] = 0x55550000u + i;
-    VkCommandBuffer cbDu = begin_cmd(c);
-    vkCmdCopyBuffer(cbDu, bM, bDevA, 1, &cp1024);
-    end_submit_wait(c, cbDu);
+    /* 5b. True lazy stale sync (sync_stale_gpu_buf): partial map [0..256), prefix DIRECT_UPLOAD [0..256) + unmapped-overlapping
+           FillBuffer [128..384) -> fallback_rbs sets has_gpu_dirty=[128..384) while mark_direct_upload_stale marks [0..128) stale.
+           Immediately submitting cbLazy reading [0..512) without unmapping or waiting skips normal mapped upload (overlaps gpu_dirty),
+           so [0..128) reaches bOut ONLY if mark_direct_upload_stale + sync_stale_gpu_buf ran! */
     vkUnmapMemory(c->dev, mM);
+    VkCommandBuffer cbInitM = begin_cmd(c);
+    vkCmdFillBuffer(cbInitM, bM, 0, 1024, 0x11111111u);
+    end_submit_wait(c, cbInitM);
+    VK_CHECK(vkMapMemory(c->dev, mM, 0, 256, 0, (void **)&pM));
+    for (uint32_t i = 0; i < 64; i++) pM[i] = 0x55550000u + i;
+    VK_CHECK(vkResetFences(c->dev, 2, pair));
+    VkCommandBuffer cbDu = begin_cmd(c);
+    VkBufferCopy cp256 = { 0, 0, 256 };
+    vkCmdCopyBuffer(cbDu, bM, bDevA, 1, &cp256);         /* prefix DIRECT_UPLOAD [0..256) -> mM->buf still 0x11111111 */
+    vkCmdFillBuffer(cbDu, bM, 128, 256, 0x88888888u);    /* [128..384) exceeds map_size=256 -> fallback_rbs & gpu_dirty */
+    VK_CHECK(vkEndCommandBuffer(cbDu));
+    si1.pCommandBuffers = &cbDu;
+    VK_CHECK(vkQueueSubmit(c->queue, 1, &si1, f1));
+
     VkCommandBuffer cbLazy = begin_cmd(c);
-    vkCmdCopyBuffer(cbLazy, bM, bOut, 1, &cp1024);
-    end_submit_wait(c, cbLazy);
-    for (uint32_t i = 0; i < 256; i++) {
-        CHECK(pOut[i] == 0x55550000u + i, "B30 E2E: lazy stale sync mismatch after DIRECT_UPLOAD + unmap");
+    VkBufferCopy cp512 = { 0, 0, 512 };
+    vkCmdCopyBuffer(cbLazy, bM, bOut, 1, &cp512);        /* immediately reads bM while has_gpu_dirty overlaps [0..256) */
+    VK_CHECK(vkEndCommandBuffer(cbLazy));
+    si2.pCommandBuffers = &cbLazy;
+    VK_CHECK(vkQueueSubmit(c->queue, 1, &si2, f2));
+    VK_CHECK(vkWaitForFences(c->dev, 2, pair, VK_TRUE, UINT64_MAX));
+    for (uint32_t i = 0; i < 32; i++) {
+        CHECK(pOut[i] == 0x55550000u + i, "B73 P1-4 E2E: lazy stale sync [0..128) missing (got stale 0x11111111)");
     }
+    for (uint32_t i = 32; i < 96; i++) {
+        CHECK(pOut[i] == 0x88888888u, "B73 P1-4 E2E: GPU FillBuffer [128..384) corrupted");
+    }
+    for (uint32_t i = 96; i < 128; i++) {
+        CHECK(pOut[i] == 0x11111111u, "B73 P1-4 E2E: unmapped [384..512) corrupted");
+    }
+    vkFreeCommandBuffers(c->dev, c->cmd_pool, 1, &cbDu);
+    vkFreeCommandBuffers(c->dev, c->cmd_pool, 1, &cbLazy);
+    vkUnmapMemory(c->dev, mM);
+
+    /* 5c. B73 P0-1 E2E: pipelined multi-submit timeline semaphore (Submit 1 fused rb -> tsem=1, Submit 2 DIRECT_UPLOAD -> tsem=2) */
+    VK_CHECK(vkMapMemory(c->dev, mM, 0, VK_WHOLE_SIZE, 0, (void **)&pM));
+    for (uint32_t i = 0; i < 256; i++) pM[i] = 0xDEADBEEFu;
+    VkBuffer bUp; VkDeviceMemory mUp;
+    create_buf_mem(c, 1024, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, c->host_mem_type, &bUp, &mUp);
+    uint32_t *pUp = NULL;
+    VK_CHECK(vkMapMemory(c->dev, mUp, 0, VK_WHOLE_SIZE, 0, (void **)&pUp));
+    for (uint32_t i = 0; i < 256; i++) pUp[i] = 0xABCD0000u + i;
+    VkSemaphoreTypeCreateInfo stci = {
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+        .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
+        .initialValue = 0,
+    };
+    VkSemaphoreCreateInfo sci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &stci };
+    VkSemaphore tsem = VK_NULL_HANDLE;
+    VK_CHECK(vkCreateSemaphore(c->dev, &sci, NULL, &tsem));
+    uint64_t tv1 = 1, tv2 = 2;
+    VkTimelineSemaphoreSubmitInfo tsi1 = {
+        .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+        .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &tv1,
+    };
+    VkTimelineSemaphoreSubmitInfo tsi2 = {
+        .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+        .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &tv2,
+    };
+    cb1 = begin_cmd(c);
+    vkCmdFillBuffer(cb1, bM, 0, 1024, 0xCAFEBABEu);
+    VK_CHECK(vkEndCommandBuffer(cb1));
+    cb2 = begin_cmd(c);
+    vkCmdCopyBuffer(cb2, bUp, bDevB, 1, &cp1024);
+    VK_CHECK(vkEndCommandBuffer(cb2));
+    VkSubmitInfo tsi_s1 = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &tsi1,
+        .commandBufferCount = 1, .pCommandBuffers = &cb1,
+        .signalSemaphoreCount = 1, .pSignalSemaphores = &tsem,
+    };
+    VkSubmitInfo tsi_s2 = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &tsi2,
+        .commandBufferCount = 1, .pCommandBuffers = &cb2,
+        .signalSemaphoreCount = 1, .pSignalSemaphores = &tsem,
+    };
+    VK_CHECK(vkQueueSubmit(c->queue, 1, &tsi_s1, VK_NULL_HANDLE));
+    VK_CHECK(vkQueueSubmit(c->queue, 1, &tsi_s2, VK_NULL_HANDLE));
+    VkSemaphoreWaitInfo swi = {
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+        .semaphoreCount = 1, .pSemaphores = &tsem, .pValues = &tv2,
+    };
+    VK_CHECK(vkWaitSemaphores(c->dev, &swi, UINT64_MAX));
+    uint64_t tcur = 0;
+    VK_CHECK(vkGetSemaphoreCounterValue(c->dev, tsem, &tcur));
+    CHECK(tcur == 2, "B73 P0-1 E2E: pipelined timeline semaphore counter must reach 2");
+    for (uint32_t i = 0; i < 256; i++) {
+        CHECK(pM[i] == 0xCAFEBABEu, "B73 P0-1 E2E: Submit 1 fused readback must complete before timeline wait(2) returns");
+    }
+    vkDestroySemaphore(c->dev, tsem, NULL);
+    vkFreeCommandBuffers(c->dev, c->cmd_pool, 1, &cb1);
+    vkFreeCommandBuffers(c->dev, c->cmd_pool, 1, &cb2);
+    vkUnmapMemory(c->dev, mUp);
+    vkDestroyBuffer(c->dev, bUp, NULL); vkFreeMemory(c->dev, mUp, NULL);
+    vkUnmapMemory(c->dev, mM);
 
     /* 10 consecutive persistent-map DIRECT_UPLOAD + vecadd + fused readback iterations reusing fence & CB */
     const uint32_t N = 256;
@@ -879,7 +981,7 @@ static void test_transfer_hazards(VkCtx *c) {
     vkDestroyBuffer(c->dev, bDevA, NULL); vkFreeMemory(c->dev, mDevA, NULL);
     vkDestroyBuffer(c->dev, bDevB, NULL); vkFreeMemory(c->dev, mDevB, NULL);
     vkDestroyBuffer(c->dev, bOut, NULL); vkFreeMemory(c->dev, mOut, NULL);
-    printf("PASS transfer_hazards (P0-1 + P0-2 + P1-1 + postActionCopy + lazyStale + 10xPersistent)\n");
+    printf("PASS transfer_hazards (P0-1 + P0-2 + P1-1 + postActionCopy + lazyStale + pipelinedTimeline + 10xPersistent)\n");
 }
 
 int main(int argc, char **argv) {

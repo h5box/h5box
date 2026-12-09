@@ -44,7 +44,7 @@ export interface VulkanHost {
   minAddr?: number;
   /** Optional idle timeout (ms) before pooled MAP_READ staging buffers are destroyed (default 10000). */
   readbackPoolIdleMs?: number;
-  /** Optional GPUBindGroup LRU cache entry limit per device (default 512). */
+  /** Optional GPUBindGroup LRU cache entry limit per device (default 2048). */
   bgCacheMax?: number;
 }
 
@@ -270,6 +270,7 @@ interface VkDeviceState {
   readbackInFlight: Set<PooledReadbackBuf>;
   readbackInFlightBytes: number;
   inflightReadbacks: Set<InflightReadback>;
+  lostWaiters: Set<() => void>;
   pendingIdleError: number;
   poolTimer: ReturnType<typeof setTimeout> | null;
   rbPoolHits: number;
@@ -685,6 +686,7 @@ export class VulkanSession {
             readbackInFlight: new Set(),
             readbackInFlightBytes: 0,
             inflightReadbacks: new Set(),
+            lostWaiters: new Set(),
             pendingIdleError: 0,
             poolTimer: null,
             rbPoolHits: 0,
@@ -710,7 +712,13 @@ export class VulkanSession {
               clearTimeout(state.poolTimer);
               state.poolTimer = null;
             }
-            for (const rb of state.inflightReadbacks) rb.aborted = true;
+            for (const rb of state.inflightReadbacks) {
+              rb.aborted = true;
+              rb.resolveDone();
+            }
+            state.inflightReadbacks.clear();
+            for (const wake of [...state.lostWaiters]) wake();
+            state.lostWaiters.clear();
             for (const e of state.readbackPool) {
               try {
                 e.buf.destroy();
@@ -1084,18 +1092,12 @@ export class VulkanSession {
         };
         // UINT64_MAX (or > 10^15 ns ~ 11 days) treated as infinite wait.
         if (timeoutNs >= 1e15) {
-          return this.runAsync(r, async () => finalizeWait(await work));
+          return this.runAsync(r, async () => finalizeWait(await this.raceLost(dev, work, VK_RESULT.ERROR_DEVICE_LOST)));
         }
         const ms = Math.max(1, Math.ceil(timeoutNs / 1e6));
-        return this.runAsync(r, async () => {
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const timeoutP = new Promise<number>((resolve) => {
-            timer = setTimeout(() => resolve(VK_RESULT.TIMEOUT), ms);
-          });
-          const res = await Promise.race([work, timeoutP]);
-          if (timer !== undefined) clearTimeout(timer);
-          return finalizeWait(res);
-        });
+        return this.runAsync(r, async () =>
+          finalizeWait(await this.raceLost(dev, work, VK_RESULT.ERROR_DEVICE_LOST, ms, VK_RESULT.TIMEOUT)),
+        );
       }
 
       case VK_OP.GET_FENCE_STATUS: {
@@ -1144,15 +1146,19 @@ export class VulkanSession {
           return false;
         }
         return this.runAsync(r, async () => {
-          if (dev.pendingWork.size > 0) await Promise.all([...dev.pendingWork]);
-          let idleErr = 0;
-          await dev.device.queue.onSubmittedWorkDone().catch((err) => {
-            if (!this.closed && !dev.lost) {
-              this.host.log(`vulkan queueWaitIdle failed: ${err}`);
-              idleErr = VK_RESULT.ERROR_DEVICE_LOST;
-            }
-          });
-          if (dev.pendingWork.size > 0) await Promise.all([...dev.pendingWork]);
+          const waitIdle = async (): Promise<number> => {
+            if (dev.pendingWork.size > 0) await Promise.all([...dev.pendingWork]);
+            let idleErr = 0;
+            await dev.device.queue.onSubmittedWorkDone().catch((err) => {
+              if (!this.closed && !dev.lost) {
+                this.host.log(`vulkan queueWaitIdle failed: ${err}`);
+                idleErr = VK_RESULT.ERROR_DEVICE_LOST;
+              }
+            });
+            if (dev.pendingWork.size > 0) await Promise.all([...dev.pendingWork]);
+            return idleErr;
+          };
+          const idleErr = await this.raceLost(dev, waitIdle(), VK_RESULT.ERROR_DEVICE_LOST);
           if (dev.lost) return [VK_RESULT.ERROR_DEVICE_LOST];
           if (dev.pendingIdleError !== 0) {
             const err = dev.pendingIdleError;
@@ -1168,6 +1174,28 @@ export class VulkanSession {
     }
   }
 
+  private raceLost<T>(dev: VkDeviceState, work: Promise<T>, onLost: T, timeoutMs?: number, onTimeout?: T): Promise<T> {
+    if (dev.lost || this.closed) return Promise.resolve(onLost);
+    return new Promise<T>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = (val: T): void => {
+        if (settled) return;
+        settled = true;
+        dev.lostWaiters.delete(wakeLost);
+        if (timer !== undefined) clearTimeout(timer);
+        resolve(val);
+      };
+      const wakeLost = (): void => done(onLost);
+      dev.lostWaiters.add(wakeLost);
+      if (timeoutMs !== undefined) {
+        timer = setTimeout(() => done(onTimeout as T), timeoutMs);
+        (timer as { unref?: () => void }).unref?.();
+      }
+      work.then(done, () => done(onLost));
+    });
+  }
+
   private destroyDevice(devId: number): void {
     const dev = this.devices.get(devId);
     if (!dev) return;
@@ -1181,6 +1209,8 @@ export class VulkanSession {
       rb.resolveDone();
     }
     dev.inflightReadbacks.clear();
+    for (const wake of [...dev.lostWaiters]) wake();
+    dev.lostWaiters.clear();
     dev.pendingIdleError = 0;
     for (const m of dev.memories.values()) {
       try {
@@ -1241,12 +1271,20 @@ export class VulkanSession {
   }
 
   private acquireReadbackBuf(dev: VkDeviceState, neededBytes: number): PooledReadbackBuf {
-    const maxFit = Math.max(neededBytes * 2, 65536);
+    const maxSingle = Math.min(dev.limits.maxBufferSize, VK_MAX_FUSED_READBACK_BYTES);
+    const pooled = neededBytes <= maxSingle;
+    let allocSize = neededBytes;
+    if (pooled) {
+      let pow2 = READBACK_POOL_MIN_BYTES;
+      while (pow2 < neededBytes && pow2 < maxSingle) pow2 *= 2;
+      allocSize = Math.min(Math.max(pow2, neededBytes), maxSingle);
+    }
+    // Cap pooled reuse at allocSize so dev.readbackInFlightBytes never exceeds the pre-scan / ICD allocEst budget.
     let bestIdx = -1;
     let bestSize = Infinity;
     for (let i = 0; i < dev.readbackPool.length; i++) {
       const e = dev.readbackPool[i];
-      if (e.size >= neededBytes && e.size <= maxFit && e.size < bestSize) {
+      if (e.size >= neededBytes && e.size <= allocSize && e.size < bestSize) {
         bestIdx = i;
         bestSize = e.size;
       }
@@ -1258,14 +1296,6 @@ export class VulkanSession {
       dev.readbackInFlightBytes += entry.size;
       dev.rbPoolHits++;
       return entry;
-    }
-    const maxSingle = Math.min(dev.limits.maxBufferSize, VK_MAX_FUSED_READBACK_BYTES);
-    const pooled = neededBytes <= maxSingle;
-    let allocSize = neededBytes;
-    if (pooled) {
-      let pow2 = READBACK_POOL_MIN_BYTES;
-      while (pow2 < neededBytes && pow2 < maxSingle) pow2 *= 2;
-      allocSize = Math.min(Math.max(pow2, neededBytes), maxSingle);
     }
     const buf = dev.device.createBuffer({ size: allocSize, usage: BUFFER_MAP_READ | BUFFER_COPY_DST });
     const entry: PooledReadbackBuf = { buf, size: allocSize, pooled, lastUsedMs: performance.now() };
@@ -1519,7 +1549,22 @@ export class VulkanSession {
         const enc = dev.device.createCommandEncoder();
         enc.copyBufferToBuffer(mem.buf, alignedOff, entry.buf, 0, alignedLen);
         dev.device.queue.submit([enc.finish()]);
-        await entry.buf.mapAsync(MAP_READ, 0, alignedLen);
+        let mapErr: unknown;
+        const mappedOk = await this.raceLost(
+          dev,
+          entry.buf.mapAsync(MAP_READ, 0, alignedLen).then(
+            () => true,
+            (err) => {
+              mapErr = err;
+              return false;
+            },
+          ),
+          false,
+        );
+        if (!mappedOk) {
+          if (mapErr !== undefined) throw mapErr;
+          return [VK_RESULT.ERROR_DEVICE_LOST];
+        }
         if (this.closed || dev.lost) {
           try {
             entry.buf.unmap();
