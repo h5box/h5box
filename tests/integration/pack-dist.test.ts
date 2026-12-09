@@ -10,10 +10,17 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { copyTree } from '../../scripts/tree.ts';
 
 const EPOCH = 1_700_000_000;
+const DIST_MAIN_BUDGET = 2 * 2 ** 20;
+const DIST_MAPS_BUDGET = 2 * 2 ** 20;
+const T0_GZ_BUDGET = 300 * 1024;
+const KERNEL_GZ_BUDGET = 210 * 1024;
+const DESKTOP_FIRST_SCREEN_GZ_BUDGET = 400 * 1024;
+const T0_FILES = ['h5box.js', 'kernel.worker.js', 'process.worker.js'] as const;
+const DESKTOP_FIRST_SCREEN_FILES = [...T0_FILES, 'display.js', 'screen.js', 'display.worker.js', 'shell.js', 'desktop.js'] as const;
 
 describe('the dist package (scripts/pack-dist.mjs)', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'h5box-pack-'));
@@ -40,27 +47,41 @@ describe('the dist package (scripts/pack-dist.mjs)', () => {
     const { version } = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
     const top = `h5box-dist-${version}`;
     const gz = readFileSync(join(a, `${top}.tar.gz`));
-    assert.ok(gz.equals(readFileSync(join(b, `${top}.tar.gz`))), 'the same bytes from both builds');
+    const mapsGz = readFileSync(join(a, `${top}-maps.tar.gz`));
+    assert.ok(gz.equals(readFileSync(join(b, `${top}.tar.gz`))), 'the same main bytes from both builds');
+    assert.ok(mapsGz.equals(readFileSync(join(b, `${top}-maps.tar.gz`))), 'the same maps bytes from both builds');
     assert.equal(readFileSync(join(a, 'SHA256SUMS'), 'utf8'), readFileSync(join(b, 'SHA256SUMS'), 'utf8'));
+    assert.equal(readFileSync(join(a, 'SHA256SUMS.maps'), 'utf8'), readFileSync(join(b, 'SHA256SUMS.maps'), 'utf8'));
     // gzip: no time in its header, Unix as the system.
     assert.deepEqual([...gz.subarray(4, 8), gz[9]], [0, 0, 0, 0, 3]);
+    assert.deepEqual([...mapsGz.subarray(4, 8), mapsGz[9]], [0, 0, 0, 0, 3]);
 
+    // Unpack ONLY the main runtime archive first: sha256sum -c SHA256SUMS passes without -maps.tar.gz.
     execFileSync('tar', ['-xzf', join(a, `${top}.tar.gz`), '-C', a]);
-    if (!spawnSync('sha256sum', ['--version']).error) execFileSync('sha256sum', ['--quiet', '-c', 'SHA256SUMS'], { cwd: a });
+    const hasSha256sum = !spawnSync('sha256sum', ['--version']).error;
+    if (hasSha256sum) execFileSync('sha256sum', ['--quiet', '-c', 'SHA256SUMS'], { cwd: a });
     const sums = readFileSync(join(a, 'SHA256SUMS'), 'utf8').trimEnd().split('\n');
     assert.match(sums[0], new RegExp(`^${createHash('sha256').update(gz).digest('hex')}  ${top}\\.tar\\.gz$`));
 
-    // What it holds: every file of the build, the licences and the manifest.
+    // What the main archive holds: runtime files (no .map), the licences and MANIFEST.json.
     const dir = join(a, top);
     const under = (d: string, at = ''): string[] =>
       readdirSync(join(d, at), { withFileTypes: true })
         .flatMap((e) => (e.isDirectory() ? under(d, `${at}${e.name}/`) : [`${at}${e.name}`]))
         .sort();
     const built = under(join(repo, 'dist'));
+    const runtimeBuilt = built.filter((f) => !f.endsWith('.map'));
+    const mapBuilt = built.filter((f) => f.endsWith('.map'));
+    assert.ok(mapBuilt.length > 0, 'dist/ built source maps');
     for (const f of ['h5box.js', 'agent.js', 'agent.desktop.js', 'lite.js', 'kernel.worker.js', 'process.worker.js', 'lite.worker.js', 'frame.js', 'portal.sw.js', 'portal.capture.js']) {
-      assert.ok(built.includes(f) && built.includes(`${f}.map`), f);
+      assert.ok(runtimeBuilt.includes(f) && mapBuilt.includes(`${f}.map`), f);
     }
-    assert.ok(built.includes('frame.html'));
+    assert.ok(runtimeBuilt.includes('frame.html'));
+    // Every .js in the main runtime archive retains //# sourceMappingURL so overlay-unpacking -maps works zero-config.
+    for (const f of runtimeBuilt.filter((n) => n.endsWith('.js'))) {
+      const code = readFileSync(join(dir, f), 'utf8');
+      assert.ok(code.includes(`//# sourceMappingURL=${f}.map`), `${f} retains sourceMappingURL`);
+    }
     // The agent's desktop tools are a file of their own, which agent.js loads from next to it when they are first used.
     const agent = readFileSync(join(repo, 'dist/agent.js'), 'utf8');
     assert.ok(agent.includes('import("./agent.desktop.js")') && !agent.includes('took over the desktop'), 'agent.js leaves the desktop tools to agent.desktop.js');
@@ -68,10 +89,12 @@ describe('the dist package (scripts/pack-dist.mjs)', () => {
     // The licence texts NOTICE points to go along whole, among them those of code that is in the built files.
     const texts = readdirSync(join(repo, 'LICENSES')).map((f) => `LICENSES/${f}`);
     for (const f of ['LICENSES/wayland-protocols.txt', 'LICENSES/xkeyboard-config-COPYING.txt']) assert.ok(texts.includes(f), f);
-    const names = [...built, 'LICENSE', 'NOTICE', 'THIRD-PARTY-LICENSES.txt', 'MANIFEST.json', ...texts].sort();
-    assert.deepEqual(readdirSync(dir).sort(), [...new Set(names.map((n) => n.split('/')[0]))].sort());
+    const names = [...runtimeBuilt, 'LICENSE', 'NOTICE', 'THIRD-PARTY-LICENSES.txt', 'MANIFEST.json', ...texts].sort();
+    assert.ok(!names.some((n) => n.endsWith('.map')), 'main archive has no .map files');
+    assert.deepEqual(under(dir), names);
     assert.deepEqual(sums.slice(1).map((l) => l.slice(66)), names.map((n) => `${top}/${n}`));
     const manifest = JSON.parse(readFileSync(join(dir, 'MANIFEST.json'), 'utf8'));
+    assert.equal(manifest.name, 'h5box-dist');
     assert.equal(manifest.version, version);
     assert.equal(manifest.commit, git('rev-parse', 'HEAD'));
     assert.deepEqual(
@@ -81,25 +104,75 @@ describe('the dist package (scripts/pack-dist.mjs)', () => {
     for (const f of manifest.files) {
       const data = readFileSync(join(dir, f.path));
       assert.deepEqual([f.bytes, f.sha256], [data.length, createHash('sha256').update(data).digest('hex')], f.path);
-      if (built.includes(f.path)) assert.ok(readFileSync(join(repo, 'dist', f.path)).equals(data), f.path);
+      if (runtimeBuilt.includes(f.path)) assert.ok(readFileSync(join(repo, 'dist', f.path)).equals(data), f.path);
     }
+    // Licence scan still ran against all dist/*.map; kernel.worker.js no longer bundles picomatch.
     const licences = readFileSync(join(dir, 'THIRD-PARTY-LICENSES.txt'), 'utf8');
-    for (const [name, file] of [['just-bash', 'lite.worker.js'], ['re2js', 'lite.worker.js'], ['ieee754', 'lite.worker.js'], ['picomatch', 'agent.js, kernel.worker.js'], ['ignore', 'agent.js'], ['@zumer/snapdom', 'portal.capture.js']]) {
+    for (const [name, file] of [['just-bash', 'lite.worker.js'], ['re2js', 'lite.worker.js'], ['ieee754', 'lite.worker.js'], ['picomatch', 'agent.js'], ['ignore', 'agent.js'], ['@zumer/snapdom', 'portal.capture.js']]) {
       assert.match(licences, new RegExp(`\\n${name} \\S+ \\([^)]+\\), in ${file}\\n`), name);
     }
 
-    // The archive: one directory, entries in name order, owned by 0:0, all of $SOURCE_DATE_EPOCH.
-    const archive = gunzipSync(gz);
-    const field = (h: Buffer, at: number, len: number) => h.subarray(at, at + len).toString('latin1').replace(/\0.*$/s, '');
-    const entries: string[] = [];
-    for (let at = 0; archive[at] !== 0; ) {
-      const h = archive.subarray(at, at + 512);
-      const size = parseInt(field(h, 124, 12), 8);
-      entries.push(field(h, 0, 100));
-      assert.deepEqual([field(h, 108, 8), field(h, 116, 8), parseInt(field(h, 136, 12), 8), field(h, 265, 32)], ['0000000', '0000000', EPOCH, ''], String(entries.at(-1)));
-      at += 512 + Math.ceil(size / 512) * 512;
+    // Companion maps archive: unpack standalone in b, check SHA256SUMS.maps and MANIFEST.maps.json.
+    execFileSync('tar', ['-xzf', join(b, `${top}-maps.tar.gz`), '-C', b]);
+    if (hasSha256sum) execFileSync('sha256sum', ['--quiet', '-c', 'SHA256SUMS.maps'], { cwd: b });
+    const mapSums = readFileSync(join(b, 'SHA256SUMS.maps'), 'utf8').trimEnd().split('\n');
+    assert.match(mapSums[0], new RegExp(`^${createHash('sha256').update(mapsGz).digest('hex')}  ${top}-maps\\.tar\\.gz$`));
+    const mapNames = [...mapBuilt, 'MANIFEST.maps.json'].sort();
+    const mapDir = join(b, top);
+    assert.deepEqual(under(mapDir), mapNames);
+    assert.deepEqual(mapSums.slice(1).map((l) => l.slice(66)), mapNames.map((n) => `${top}/${n}`));
+    const mapManifest = JSON.parse(readFileSync(join(mapDir, 'MANIFEST.maps.json'), 'utf8'));
+    assert.equal(mapManifest.name, 'h5box-dist-maps');
+    assert.equal(mapManifest.version, version);
+    assert.equal(mapManifest.commit, git('rev-parse', 'HEAD'));
+    assert.deepEqual(
+      mapManifest.files.map((f: { path: string }) => f.path),
+      mapBuilt,
+    );
+    for (const f of mapManifest.files) {
+      const data = readFileSync(join(mapDir, f.path));
+      assert.deepEqual([f.bytes, f.sha256], [data.length, createHash('sha256').update(data).digest('hex')], f.path);
+      assert.ok(readFileSync(join(repo, 'dist', f.path)).equals(data), f.path);
     }
-    assert.deepEqual(entries, [`${top}/`, ...names.map((n) => `${top}/${n}`)]);
-    assert.ok(statSync(join(a, `${top}.tar.gz`)).size < 2.5 * 2 ** 20);
+
+    // Overlay-unpack -maps.tar.gz onto the main directory in a: zero collisions, both SHA256SUMS files pass.
+    execFileSync('tar', ['-xzf', join(a, `${top}-maps.tar.gz`), '-C', a]);
+    if (hasSha256sum) {
+      execFileSync('sha256sum', ['--quiet', '-c', 'SHA256SUMS'], { cwd: a });
+      execFileSync('sha256sum', ['--quiet', '-c', 'SHA256SUMS.maps'], { cwd: a });
+    }
+    assert.deepEqual(under(dir), [...names, ...mapNames].sort());
+
+    // Both archives: one directory, entries in name order, owned by 0:0, all of $SOURCE_DATE_EPOCH.
+    const checkTar = (archiveGz: Buffer, expected: string[]) => {
+      const archive = gunzipSync(archiveGz);
+      const field = (h: Buffer, at: number, len: number) => h.subarray(at, at + len).toString('latin1').replace(/\0.*$/s, '');
+      const entries: string[] = [];
+      for (let at = 0; archive[at] !== 0; ) {
+        const h = archive.subarray(at, at + 512);
+        const size = parseInt(field(h, 124, 12), 8);
+        entries.push(field(h, 0, 100));
+        assert.deepEqual([field(h, 108, 8), field(h, 116, 8), parseInt(field(h, 136, 12), 8), field(h, 265, 32)], ['0000000', '0000000', EPOCH, ''], String(entries.at(-1)));
+        at += 512 + Math.ceil(size / 512) * 512;
+      }
+      assert.deepEqual(entries, [`${top}/`, ...expected.map((n) => `${top}/${n}`)]);
+    };
+    checkTar(gz, names);
+    checkTar(mapsGz, mapNames);
+
+    // Tiered size budgets:
+    // 1. First-screen gz9 budgets (T0 headless core <= 300 KiB, kernel.worker.js <= 210 KiB, full desktop <= 400 KiB).
+    const gz9 = (f: string) => gzipSync(readFileSync(join(dir, f)), { level: 9 }).byteLength;
+    const kernelGz = gz9('kernel.worker.js');
+    assert.ok(kernelGz <= KERNEL_GZ_BUDGET, `kernel.worker.js: ${kernelGz} B gz9 > ${KERNEL_GZ_BUDGET} B`);
+    const t0Gz = T0_FILES.reduce((sum, f) => sum + gz9(f), 0);
+    assert.ok(t0Gz <= T0_GZ_BUDGET, `T0 first-screen: ${t0Gz} B gz9 > ${T0_GZ_BUDGET} B`);
+    const desktopGz = DESKTOP_FIRST_SCREEN_FILES.reduce((sum, f) => sum + gz9(f), 0);
+    assert.ok(desktopGz <= DESKTOP_FIRST_SCREEN_GZ_BUDGET, `desktop first-screen: ${desktopGz} B gz9 > ${DESKTOP_FIRST_SCREEN_GZ_BUDGET} B`);
+    // 2. Runtime dist archive <= 2.0 MiB (without .map) and companion maps archive <= 2.0 MiB.
+    const mainSize = statSync(join(a, `${top}.tar.gz`)).size;
+    const mapsSize = statSync(join(a, `${top}-maps.tar.gz`)).size;
+    assert.ok(mainSize <= DIST_MAIN_BUDGET, `main dist archive: ${mainSize} B > ${DIST_MAIN_BUDGET} B`);
+    assert.ok(mapsSize <= DIST_MAPS_BUDGET, `companion maps archive: ${mapsSize} B > ${DIST_MAPS_BUDGET} B`);
   });
 });
