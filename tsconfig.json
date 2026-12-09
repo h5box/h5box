@@ -12,6 +12,8 @@
     "erasableSyntaxOnly": true,
     "skipLibCheck": true,
     "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "noImplicitOverride": false,
     "isolatedModules": true
   },
