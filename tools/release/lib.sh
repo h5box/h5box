@@ -173,7 +173,11 @@ rustlocks() {
     case $path in upstream/*) f=$3/$path ;; *) f=$(tc "$1" "$commit")/$path ;; esac
     if [ -n "$patch" ] && [ "$patch" != - ]; then
       # check.sh: a source archive that an omit line moved is in archive/.
-      [ -e "$f" ] || [ -z "${A:-}" ] || f=$A/${f#"$3/"}
+      [ -e "$f" ] || [ -z "${A:-}" ] || [ ! -e "$A/${f#"$3/"}" ] || f=$A/${f#"$3/"}
+      if [ ! -e "$f" ] && [ -n "${A:-}" ]; then
+        printf '%s\t%s\n' "$name" "$f"
+        continue
+      fi
       mkdir -p "$TMPD/lock-$name"
       patchlock "$f" "$(tc "$1" "$commit")/$patch" "$TMPD/lock-$name/Cargo.lock"
       f=$TMPD/lock-$name/Cargo.lock
@@ -187,7 +191,11 @@ rustlocks() {
 patchlock() {
   rm -rf "$TMPD/patchlock" && mkdir "$TMPD/patchlock"
   case $1 in */Cargo.lock) cp "$1" "$TMPD/patchlock/Cargo.lock" ;; *) tar -xOf "$1" "$(top "$1")/Cargo.lock" > "$TMPD/patchlock/Cargo.lock" ;; esac
-  awk '/^diff --git / { on = ($3 == "a/Cargo.lock") } on' "$2" > "$TMPD/patchlock/lock.patch"
+  awk '
+    /^diff --git / { git = 1; on = ($3 == "a/Cargo.lock") }
+    !git && /^--- a\// { p = $2; sub(/\t.*/, "", p); on = (p == "a/Cargo.lock") }
+    on
+  ' "$2" > "$TMPD/patchlock/lock.patch"
   [ -s "$TMPD/patchlock/lock.patch" ] || { echo "$2 does not change Cargo.lock" >&2; return 1; }
   patch --batch --forward --fuzz=0 --quiet -d "$TMPD/patchlock" -p1 < "$TMPD/patchlock/lock.patch"
   mv "$TMPD/patchlock/Cargo.lock" "$3"
@@ -206,6 +214,12 @@ rustdeps() {
     NF {
       split($0, fields, / +/); name = fields[1]; version = substr(fields[2], 2); key = name SUBSEP version
       offset = index($0, "  "); license = substr($0, offset + 2)
+      # A workspace patch (e.g. cadcraft-renderer.patch) can add the h5box path crate h5box-wgpu
+      # without patching the upstream Cargo.lock. Accept only that exact local crate here.
+      if (!(key in source) && name == "h5box-wgpu" && version == "0.1.0" && license == "Apache-2.0 OR MIT") {
+        printf "%s\t%s\t%s\t-\t-\n", name, version, license
+        next
+      }
       # A local workspace crate can leave the licence field empty. Its source archive
       # supplies the project licence. Registry and Git dependencies must name theirs.
       if (!(key in source) || ambiguous[key] || !offset || (license == "" && source[key] != "-")) {

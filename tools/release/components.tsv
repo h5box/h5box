@@ -159,8 +159,6 @@ pin	f28f030	build-gles.sh	demos_sha256 EGL/egl.h EGL/eglext.h EGL/eglplatform.h 
 pin	f28f030	rust/Dockerfile	RUST_SRC_SHA256
 pin	5f9bdc8	build-node-native.sh	mbedtls_sha256 brotli_sha256 zstd_sha256 nghttp2_sha256 sqlite_sha256
 pin	8ad6f03	rust/build-wl-clipboard.sh	sha256
-pin	05a16fb	build-dbus.sh	dbus_sha256
-pin	560dd10	build-dbus.sh	dbus_sha256
 pin	98f684d	build-sqlite3.sh	sqlite_sha256 linenoise_c_sha256 linenoise_h_sha256 linenoise_license_sha256
 pin	98f684d	build-make.sh	sha256
 pin	98f684d	build-infozip.sh	zip_sha256 zip_debian_sha256
@@ -174,12 +172,28 @@ pin	98f684d	rust/build-fd.sh	sha256
 pin	98f684d	rust/build-wl-clipboard.sh	sha256
 pin	98f684d	Dockerfile	LLVM_SRC_SHA256 LINUX_SHA256
 pin	98f684d	rust/Dockerfile	RUST_SRC_SHA256
-pin	8a28436	build-dbus.sh	dbus_sha256
-pin	8a28436	build-wayland.sh	wayland_sha256 protocols_sha256 xkbcommon_sha256 sdl3_sha256
-pin	8a28436	build-gles.sh	demos_sha256 EGL/egl.h EGL/eglext.h EGL/eglplatform.h KHR/khrplatform.h GLES2/gl2.h GLES2/gl2ext.h GLES2/gl2platform.h GLES3/gl3.h GLES3/gl3platform.h
-pin	389b60b	build-dbus.sh	dbus_sha256
-pin	389b60b	build-wayland.sh	wayland_sha256 protocols_sha256 xkbcommon_sha256 sdl3_sha256
-pin	389b60b	build-gles.sh	demos_sha256 EGL/egl.h EGL/eglext.h EGL/eglplatform.h KHR/khrplatform.h GLES2/gl2.h GLES2/gl2ext.h GLES2/gl2platform.h GLES3/gl3.h GLES3/gl3platform.h
+pin	2e11a19	build-dbus.sh	dbus_sha256
+pin	2e11a19	build-wayland.sh	wayland_sha256 protocols_sha256 xkbcommon_sha256 sdl3_sha256
+pin	2e11a19	build-gles.sh	demos_sha256 EGL/egl.h EGL/eglext.h EGL/eglplatform.h KHR/khrplatform.h GLES2/gl2.h GLES2/gl2ext.h GLES2/gl2platform.h GLES3/gl3.h GLES3/gl3platform.h
+pin	4b9c9a5	build-dbus.sh	dbus_sha256
+pin	4b9c9a5	build-wayland.sh	wayland_sha256 protocols_sha256 xkbcommon_sha256 sdl3_sha256
+pin	4b9c9a5	build-gles.sh	demos_sha256 EGL/egl.h EGL/eglext.h EGL/eglplatform.h KHR/khrplatform.h GLES2/gl2.h GLES2/gl2ext.h GLES2/gl2platform.h GLES3/gl3.h GLES3/gl3platform.h
+pin	4b9c9a5	Dockerfile	WEBGPU_H_SHA256 WEBGPU_HEADERS_LICENSE_SHA256
+pin	34bfb82	build-dbus.sh	dbus_sha256
+pin	34bfb82	build-wayland.sh	wayland_sha256 protocols_sha256 xkbcommon_sha256 sdl3_sha256
+pin	34bfb82	build-gles.sh	demos_sha256 EGL/egl.h EGL/eglext.h EGL/eglplatform.h KHR/khrplatform.h GLES2/gl2.h GLES2/gl2ext.h GLES2/gl2platform.h GLES3/gl3.h GLES3/gl3platform.h
+pin	34bfb82	Dockerfile	WEBGPU_H_SHA256 WEBGPU_HEADERS_LICENSE_SHA256
+pin	b0d2d57	build-dbus.sh	dbus_sha256
+pin	b0d2d57	build-wayland.sh	wayland_sha256 protocols_sha256 xkbcommon_sha256 sdl3_sha256
+pin	b0d2d57	build-gles.sh	demos_sha256 EGL/egl.h EGL/eglext.h EGL/eglplatform.h KHR/khrplatform.h GLES2/gl2.h GLES2/gl2ext.h GLES2/gl2platform.h GLES3/gl3.h GLES3/gl3platform.h
+pin	b0d2d57	Dockerfile	WEBGPU_H_SHA256 WEBGPU_HEADERS_LICENSE_SHA256
+pin	a2943be	build-dbus.sh	dbus_sha256
+pin	a2943be	build-wayland.sh	wayland_sha256 protocols_sha256 xkbcommon_sha256 sdl3_sha256
+pin	a2943be	build-gles.sh	demos_sha256 EGL/egl.h EGL/eglext.h EGL/eglplatform.h KHR/khrplatform.h GLES2/gl2.h GLES2/gl2ext.h GLES2/gl2platform.h GLES3/gl3.h GLES3/gl3platform.h
+pin	6317302	build-dbus.sh	dbus_sha256
+pin	6317302	build-wayland.sh	wayland_sha256 protocols_sha256 xkbcommon_sha256 sdl3_sha256
+pin	6317302	build-gles.sh	demos_sha256 EGL/egl.h EGL/eglext.h EGL/eglplatform.h KHR/khrplatform.h GLES2/gl2.h GLES2/gl2ext.h GLES2/gl2platform.h GLES3/gl3.h GLES3/gl3platform.h
+pin	6317302	font-libs.sh	freetype_sha256 expat_sha256 fontconfig_sha256
 
 up	wayland	wayland-1.24.0.tar.xz	COPYING
 up	wayland-protocols	wayland-protocols-1.45.tar.xz	COPYING
@@ -219,7 +233,7 @@ git-src	vectorcraft	vectorcraft-6b3a6b8788ebcb420d69449199cbdf323888d27e.tar.gz	
 git-src	winprint	winprint-64e7afd4d1483512385012c340ecaaaf0f3beb7f.tar.gz	https://github.com/storytold/winprint.rs	64e7afd4d1483512385012c340ecaaaf0f3beb7f	582322da06e9827ee4b94c9d1f3d1f26c0e645208bf877c8f71efdac084014b7	LICENSE.md crates/gdi/LICENSE-APACHE crates/gdi/LICENSE-MIT
 git-src	harfbuzz-subset	harfbuzz-subset-f32ed1e548eaa8852bff47e49a90629a013a2faa.tar.gz	https://github.com/storytold/harfbuzz	f32ed1e548eaa8852bff47e49a90629a013a2faa	6308725848a030f1492da3b8985a7a1166784e2e8e8a20007af138c5f1df1f25	COPYING src/ms-use/COPYING rust/harfbuzz-subset-sys/README.md
 git-src	gridcraft	gridcraft-296a4bf9a64a738c255877b546548a8594264092.tar.gz	https://github.com/storytold/gridcraft	296a4bf9a64a738c255877b546548a8594264092	cda8f885eb743d9b49c1e3aff9e7e75ca9e89e3f28051a139de7f8eceeda38c9	LICENSE-APACHE LICENSE-MIT NOTICE ATTRIBUTION.md
-git-src	craft-libs-8fa4db64	craft-libs-8fa4db64a9bb943520259ea95331a303ba788f21.tar.gz	https://github.com/storytold/craft-libs	8fa4db64a9bb943520259ea95331a303ba788f21	accc5b3f86a2e93b24e84d44b761fa5b0cb81afd165ee58ff61d181fe9f3840c	LICENSE-APACHE LICENSE-MIT NOTICE crates/image-codecs/NOTICE crates/platform/LICENSE-APACHE crates/platform/LICENSE-MIT crates/platform/NOTICE crates/ui-contract/icons/*/LICENSE crates/text/assets/spell/LICENSE-SCOWL.txt licenses/pdf-backend/*/LICENSE* licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt vendor/linesweeper/LICENSE*
+git-src	craft-libs-8fa4db64	craft-libs-8fa4db64a9bb943520259ea95331a303ba788f21.tar.gz	https://github.com/storytold/craft-libs	8fa4db64a9bb943520259ea95331a303ba788f21	accc5b3f86a2e93b24e84d44b761fa5b0cb81afd165ee58ff61d181fe9f3840c	LICENSE-APACHE LICENSE-MIT NOTICE ATTRIBUTION.md crates/image-codecs/NOTICE crates/platform/LICENSE-APACHE crates/platform/LICENSE-MIT crates/platform/NOTICE crates/ui-contract/fonts/inter/OFL.txt crates/ui-contract/icons/ATTRIBUTION.md crates/ui-contract/icons/*/LICENSE crates/text/assets/spell/LICENSE-SCOWL.txt licenses/dwg/acadrust-MPL-2.0.txt licenses/dwg/acadrust-THIRD_PARTY_NOTICES.md licenses/pdf-backend/*/LICENSE* licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt licenses/pdf-writer/LICENSE* vendor/krilla/icc/LICENSE vendor/linesweeper/LICENSE*
 git-src	storytold-egui-b9770908	storytold-egui-b9770908e0f304896f9658d239a7b29cf8af1564.tar.gz	https://github.com/storytold/egui	b9770908e0f304896f9658d239a7b29cf8af1564	b23009ef8262bb27ad21c7c867e93c211de26fe33d5bba53ace109ef2a3f6d0a	LICENSE-APACHE LICENSE-MIT crates/epaint_default_fonts/fonts/Hack-Regular.txt crates/epaint_default_fonts/fonts/OFL.txt crates/epaint_default_fonts/fonts/UFL.txt crates/epaint_default_fonts/fonts/egui-icons.txt crates/epaint_default_fonts/fonts/emoji-icon-font-mit-license.txt
 git-src	deckcraft	deckcraft-078493b2ad78c0cb0839fcd243919fdcc0859dea.tar.gz	https://github.com/storytold/slidecraft	078493b2ad78c0cb0839fcd243919fdcc0859dea	ce0fe1762130da125bab8af0ef966cb3b356d69aa1ec2807c18db8d2270ed90b	LICENSE-APACHE LICENSE-MIT NOTICE ATTRIBUTION.md licenses/pdf-writer/LICENSE-ICC.txt
 git-src	craft-i18n-bfed1eb8	craft-i18n-bfed1eb8df6f6fa9afe6e1c6b4683e110fd9560d.tar.gz	https://github.com/storytold/craft-i18n	bfed1eb8df6f6fa9afe6e1c6b4683e110fd9560d	5f89fe7672ae8c17b165bbd8692144875aa088fa8f354148074b1203f408aa2f	LICENSE-APACHE LICENSE-MIT
@@ -230,6 +244,13 @@ git-src	pdfcraft	pdfcraft-1955e5635f37405e001a086eb00f06762d3296a7.tar.gz	https:
 git-src	craft-i18n-866aff71	craft-i18n-866aff71dd63d8369eb100b9c432b5af1400c22a.tar.gz	https://github.com/storytold/craft-i18n	866aff71dd63d8369eb100b9c432b5af1400c22a	a3b6455fcf158af6eaf8b78ff98ef4b5285ba4b9857d35daa05a1fdc65002ef0	LICENSE-APACHE LICENSE-MIT
 git-src	craft-libs-9888a585	craft-libs-9888a585552d872ec94734daf064f96a0a25c41e.tar.gz	https://github.com/storytold/craft-libs	9888a585552d872ec94734daf064f96a0a25c41e	b61ac71c860268cd1d0fd14254221c305e179165313460d19dfa2f9f8622fca5	LICENSE-APACHE LICENSE-MIT NOTICE ATTRIBUTION.md crates/image-codecs/NOTICE crates/platform/LICENSE-APACHE crates/platform/LICENSE-MIT crates/platform/NOTICE crates/ui-contract/fonts/inter/OFL.txt crates/ui-contract/icons/ATTRIBUTION.md crates/ui-contract/icons/*/LICENSE crates/text/assets/spell/LICENSE-SCOWL.txt licenses/pdf-backend/*/LICENSE* licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt licenses/pdf-writer/LICENSE* licenses/prc-rs/LICENSE.txt vendor/krilla/icc/LICENSE vendor/linesweeper/LICENSE*
 git-src	craft-libs-8945bdb0	craft-libs-8945bdb09b36245a1d442438ce8876377ef430d0.tar.gz	https://github.com/storytold/craft-libs	8945bdb09b36245a1d442438ce8876377ef430d0	e7760dcb24c9539ffb904413315e89550a51b93d8311c02488e4a0cf7c5ed9c0	LICENSE-APACHE LICENSE-MIT NOTICE ATTRIBUTION.md crates/image-codecs/NOTICE crates/platform/LICENSE-APACHE crates/platform/LICENSE-MIT crates/platform/NOTICE crates/ui-contract/fonts/inter/OFL.txt crates/ui-contract/icons/ATTRIBUTION.md crates/ui-contract/icons/*/LICENSE crates/text/assets/spell/LICENSE-SCOWL.txt licenses/pdf-backend/*/LICENSE* licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt licenses/pdf-writer/LICENSE* licenses/prc-rs/LICENSE.txt vendor/krilla/icc/LICENSE vendor/linesweeper/LICENSE*
+git-src	modeling	solidcraft-7e2995b7b28dc8bde00ff9159c191839a95634f6.tar.gz	https://github.com/tangency-labs/solidcraft	7e2995b7b28dc8bde00ff9159c191839a95634f6	PENDING-SHA256-NOT-ON-WORKSTATION	LICENSE-APACHE LICENSE-MIT NOTICE ATTRIBUTION.md crates/look/fonts/ibm-plex-sans/OFL.txt crates/sketch/assets/fonts/liberation-sans/OFL.txt crates/sketch/assets/fonts/drawing-symbols/OFL.txt vendor/egui/LICENSE-APACHE vendor/egui/LICENSE-MIT vendor/egui/crates/epaint_default_fonts/fonts/Hack-Regular.txt vendor/egui/crates/epaint_default_fonts/fonts/emoji-icon-font-mit-license.txt
+git-src	cadcraft	cadcraft-8c0f7658a3cadea9c9b303bd1cc80b5108328bc6.tar.gz	https://github.com/storytold/cadcraft	8c0f7658a3cadea9c9b303bd1cc80b5108328bc6	PENDING-SHA256-NOT-ON-WORKSTATION	LICENSE-APACHE LICENSE-MIT NOTICE ATTRIBUTION.md
+git-src	photocraft	photocraft-45066c48292e92229ada3459a83453439514c83d.tar.gz	https://github.com/storytold/photocraft	45066c48292e92229ada3459a83453439514c83d	PENDING-SHA256-NOT-ON-WORKSTATION	LICENSE-APACHE LICENSE-MIT NOTICE ATTRIBUTION.md assets/fonts/OFL-Inter.txt assets/fonts/OFL-JetBrainsMono.txt assets/icons/LICENSE-lucide.txt assets/icons/LICENSE-noun-magnetic-lasso.txt assets/icons/LICENSE-symmetry-axes.txt assets/dict/LICENSE-SCOWL.txt crates/algo/data/LICENSE-libfacedetection.txt crates/ui-egui/src/LICENSE-solarized.txt
+git-src	craft-i18n-e02939ef	craft-i18n-e02939ef009218e81c44e8ec001fbb7603461de4.tar.gz	https://github.com/storytold/craft-i18n	e02939ef009218e81c44e8ec001fbb7603461de4	PENDING-SHA256-NOT-ON-WORKSTATION	LICENSE-APACHE LICENSE-MIT
+git-src	craft-libs-6e03f65b	craft-libs-6e03f65bf45181db77ba6229716e6624db9eb25b.tar.gz	https://github.com/storytold/craft-libs	6e03f65bf45181db77ba6229716e6624db9eb25b	2201d6146b788e84ef355db6d1eee271a85fb4c57b6f9204170e868aa88db0cc	LICENSE-APACHE LICENSE-MIT NOTICE ATTRIBUTION.md crates/platform/LICENSE-APACHE crates/platform/LICENSE-MIT crates/platform/NOTICE licenses/pdf-backend/*/LICENSE* licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt licenses/pdf-writer/LICENSE* vendor/krilla/icc/LICENSE vendor/linesweeper/LICENSE*
+git-src	craft-libs-b8f7d93b	craft-libs-b8f7d93b00dfb8f172938f3d2d796ae62dcfe123.tar.gz	https://github.com/storytold/craft-libs	b8f7d93b00dfb8f172938f3d2d796ae62dcfe123	247c219e3b51933d2939ffcc291fc6e1e3bb8ddca689461c1a23473bef9363f3	LICENSE-APACHE LICENSE-MIT NOTICE ATTRIBUTION.md crates/platform/LICENSE-APACHE crates/platform/LICENSE-MIT crates/platform/NOTICE licenses/pdf-backend/*/LICENSE* licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt licenses/pdf-writer/LICENSE* vendor/krilla/icc/LICENSE
+git-src	storytold-egui-6d518fc7	storytold-egui-6d518fc799681571963842f95b55a6b68431b15a.tar.gz	https://github.com/storytold/egui	6d518fc799681571963842f95b55a6b68431b15a	b5d2a30e406dbc27eb6c7f724a7cf13b6427b8ca55dfc3620730600ec14ce463	LICENSE-APACHE LICENSE-MIT crates/epaint_default_fonts/fonts/Hack-Regular.txt crates/epaint_default_fonts/fonts/OFL.txt crates/epaint_default_fonts/fonts/UFL.txt crates/epaint_default_fonts/fonts/egui-icons.txt crates/epaint_default_fonts/fonts/emoji-icon-font-mit-license.txt
 
 cargo	wgpu-rs-triangle	063ca2e	rust/wgpu-rs-triangle/Cargo.lock
 cargo	wgpu-rs-triangle-webgpu	063ca2e	rust/wgpu-rs-triangle/Cargo.lock
@@ -241,10 +262,13 @@ cargo	egui-webgpu-demo	063ca2e	rust/egui-demo/Cargo.lock
 cargo	egui-webgpu-gl-demo	063ca2e	rust/egui-demo/Cargo.lock
 cargo	wl-copy	8ad6f03	rust/wl-clipboard/Cargo.lock
 cargo	wl-paste	98f684d	rust/wl-clipboard/Cargo.lock
-cargo	wordcraft	05a16fb	upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz
-cargo	gridcraft	560dd10	upstream/gridcraft/gridcraft-296a4bf9a64a738c255877b546548a8594264092.tar.gz	rust/patches/gridcraft-craft-dialogs-dep.patch
-cargo	deckcraft	389b60b	upstream/deckcraft/deckcraft-078493b2ad78c0cb0839fcd243919fdcc0859dea.tar.gz
-cargo	pdfcraft	8a28436	upstream/pdfcraft/pdfcraft-1955e5635f37405e001a086eb00f06762d3296a7.tar.gz	rust/patches/pdfcraft-winprint-dedup.patch
+cargo	wordcraft	6317302	upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz
+cargo	gridcraft	a2943be	upstream/gridcraft/gridcraft-296a4bf9a64a738c255877b546548a8594264092.tar.gz	rust/patches/gridcraft-craft-dialogs-dep.patch
+cargo	deckcraft	6317302	upstream/deckcraft/deckcraft-078493b2ad78c0cb0839fcd243919fdcc0859dea.tar.gz
+cargo	pdfcraft	2e11a19	upstream/pdfcraft/pdfcraft-1955e5635f37405e001a086eb00f06762d3296a7.tar.gz	rust/patches/pdfcraft-winprint-dedup.patch
+cargo	modeling	4b9c9a5	upstream/modeling/solidcraft-7e2995b7b28dc8bde00ff9159c191839a95634f6.tar.gz	rust/patches/modeling-h5box-wgpu-dep.patch
+cargo	cadcraft	34bfb82	upstream/cadcraft/cadcraft-8c0f7658a3cadea9c9b303bd1cc80b5108328bc6.tar.gz
+cargo	photocraft	b0d2d57	upstream/photocraft/photocraft-45066c48292e92229ada3459a83453439514c83d.tar.gz	rust/patches/photocraft-h5box-wgpu-dep.patch
 
 crate-licence	profiling	1.0.18	LICENSE-APACHE	https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE	10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551
 crate-licence	profiling	1.0.18	LICENSE-MIT	https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT	c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333

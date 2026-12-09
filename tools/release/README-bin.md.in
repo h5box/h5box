@@ -1,6 +1,6 @@
 # h5box @VERSION@ 程序包
 
-h5box 演示页与测试用的预编译程序：BusyBox、bash、GNU 用户态（coreutils、grep、sed、find、awk、tar、make……）、git、curl、Python 3.14（与预编的 Python 包：numpy、pandas、matplotlib、Pillow、lxml、pydantic 等）、sqlite3、FFmpeg、ripgrep、fd、jq、vim、lua、OpenSSH 客户端，实验性的 Node.js 运行时，以及在 h5box 的显示里开窗口的图形界面程序（终端 foot、SDL3、LVGL、OpenGL ES、raylib、Dear ImGui、eframe 与 WebGPU 的示例）和它们的字体、桌面条目与图标。它们是编译成 WebAssembly（WALI）的 Linux 程序，只能在 h5box 里运行。
+h5box 演示页与测试用的预编译程序：BusyBox、bash、GNU 用户态（coreutils、grep、sed、find、awk、tar、make……）、git、curl、Python 3.14（与预编的 Python 包：numpy、pandas、matplotlib、Pillow、lxml、pydantic 等）、sqlite3、FFmpeg、ripgrep、fd、jq、vim、lua、OpenSSH 客户端，实验性的 Node.js 运行时，以及在 h5box 的显示里开窗口的图形界面程序（终端 foot、SDL3、LVGL、OpenGL ES、raylib、Dear ImGui、eframe 与 WebGPU 的示例，以及 WordCraft、GridCraft、DeckCraft、PdfCraft、三维建模 modeling、CAD cadcraft 与图像编辑 photocraft 七款桌面与命令行合一程序）和它们的字体、桌面条目与图标。它们是编译成 WebAssembly（WALI）的 Linux 程序，只能在 h5box 里运行。
 
 ## 安装
 
@@ -18,14 +18,14 @@ npm run build
 
 ## 内容
 
-- `apps/` 有 @NFILES@ 个文件。`wheels/` 含 @NWHEELS@ 个 Python 包的 wheel 及 `SHA256SUMS`，可用 `tools/mkrootfs.mjs --wheels` 按清单安装。图形程序取自 h5box @VERSION@ 回归使用的程序包。终端 foot、各图形示例、`wl-copy`、`wl-paste`、WordCraft（文档）、GridCraft（表格）、DeckCraft（演示）与 PdfCraft（PDF）按名字安装（四款办公程序各合为一个程序，镜像自动建 `wordcraft-cli`、`gridcraft-cli`、`deckcraft-cli`、`pdfcraft-cli` 符号链接）。`node tools/mkrootfs.mjs box.h5img --apps demo/apps --programs busybox,wordcraft` 同时带上配置、符号链接与两个可选字体层。`node.jsexe`、`node-amaro.js` 与 `npm.tar.gz` 取自 @NODE_COMMIT@ 的回归构建；`node-amaro.js` 只在盒里的 node 直接跑 `.ts` 时才读，不跑 `.ts` 的可以不放。
+- `apps/` 有 @NFILES@ 个文件。`wheels/` 含 @NWHEELS@ 个 Python 包的 wheel 及 `SHA256SUMS`，可用 `tools/mkrootfs.mjs --wheels` 按清单安装。图形程序取自 h5box @VERSION@ 回归使用的程序包。终端 foot、各图形示例、`wl-copy`、`wl-paste`、WordCraft（文档）、GridCraft（表格）、DeckCraft（演示）、PdfCraft（PDF）、三维建模（`modeling`）、CAD（`cadcraft`）与图像编辑（`photocraft`）按名字安装（七款程序各合为一个程序，镜像自动建对应 `*-cli` 符号链接，并在含 POSIX shell 时自动装入统一的 `/usr/bin/ctl` 助手与 `/usr/share/doc/h5box/office-ctl.md`）。`node tools/mkrootfs.mjs box.h5img --apps demo/apps --programs busybox,wordcraft` 同时带上配置、符号链接与两个可选字体层。`node.jsexe`、`node-amaro.js` 与 `npm.tar.gz` 取自 @NODE_COMMIT@ 的回归构建；`node-amaro.js` 只在盒里的 node 直接跑 `.ts` 时才读，不跑 `.ts` 的可以不放。
 - `THIRD-PARTY.md`：每个文件由哪些组件构成、许可、对应源码、构建时的仓库提交。
 - `LICENSES/<组件>/`：各组件源码树里的许可文件原样。
 - `SHA256SUMS`：本附件里每个文件的 sha256。
 
 ## 源码
 
-对应源码附件是 `h5box-apps-@VERSION@-source.tar`：各组件的上游源码包（原样）、h5box 的补丁、构建时的 `tools/toolchain/` 与重编的方法。这一版是内部版本，源码附件没有随 release 上传，保存在出附件的机器上；公开发布时放在同一个 release。GPL、LGPL 等许可给你的权利照常有效。
+对应源码附件 `h5box-apps-@VERSION@-source.tar` 随本程序包放在同一个 GitHub release：含各组件的上游源码包（原样）、h5box 的补丁、构建时的 `tools/toolchain/` 与重编的方法。GPL、LGPL、MPL 等许可给你的权利照常有效。
 
 ## 反馈
 

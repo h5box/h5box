@@ -23,10 +23,9 @@
 #     only with a licence of permissive identifiers (lib.sh: spdx); every source file of the previous release
 #     ($RELEASE_PREV) and of this one's inputs is in one of the two; and no file that THIRD-PARTY.md's 文件 says an
 #     omitted component goes into has a copyleft licence or component, as far as the two tables tell.
-#   - wordcraft.wasm, gridcraft.wasm, deckcraft.wasm and pdfcraft.wasm embed h5box's window icons and no upstream
-#     app icon (check-upstream-icons.py);
-#   - the desktop entries and icons in apps/ (foot's, WordCraft's, GridCraft's, DeckCraft's and PdfCraft's among
-#     them) are desktop.mjs's.
+#   - wordcraft.wasm, gridcraft.wasm, deckcraft.wasm, pdfcraft.wasm, cadcraft.wasm and photocraft.wasm embed
+#     h5box's window icons and no upstream app icon (check-upstream-icons.py);
+#   - the desktop entries and icons in apps/ (foot's and all seven desktop+CLI apps' among them) are desktop.mjs's.
 # It prints FAIL and what for each problem it finds, and fails when there is one. Needs unzip, python3 and node besides tar.
 set -eu
 [ $# -eq 1 ] || { echo "usage: check.sh <version>" >&2; exit 2; }
@@ -38,7 +37,7 @@ BIN=h5box-apps-$V
 SRC=h5box-apps-$V-source
 tab=$(printf '\t')
 PREV=$(cd "${RELEASE_PREV:?the previous release's stage/}" && pwd)
-P=${RELEASE_PREV_VERSION:-0.8.0}
+P=${RELEASE_PREV_VERSION:-0.9.0}
 cd "$R"
 sha256sum -c SHA256SUMS
 rm -rf "$T" && mkdir "$T"
@@ -164,65 +163,43 @@ members "$S/$font_source" | grep -E '^fonts/(carlito|caladea|liberation-(sans|se
   tar -xOf "$B/apps/fonts-office.tar.gz" "usr/share/fonts/office/${f#fonts/}" > "$TMPD/font"
   licence "$S/$font_source" "$f" | cmp -s - "$TMPD/font" || fail "fonts-office.tar.gz: ${f#fonts/} differs from craft-fonts"
 done
-wordcraft_commit=$(rows cargo | awk -F '\t' '$1 == "wordcraft" {print $2}')
-wordcraft_tc=$(tc "$S/h5box" "$wordcraft_commit")
-cmp -s "$wordcraft_tc/desktop/wordcraft.desktop" "$B/apps/wordcraft.desktop" ||
-  fail "apps/wordcraft.desktop is not $wordcraft_commit's"
-cmp -s "$wordcraft_tc/desktop/wordcraft.svg" "$B/apps/wordcraft.svg" ||
-  fail "apps/wordcraft.svg is not $wordcraft_commit's"
-tar -xOf "$B/apps/fonts-office.tar.gz" etc/fonts/conf.d/65-office-fonts.conf |
-  cmp -s - "$wordcraft_tc/fonts/65-office-fonts.conf" || fail "fonts-office.tar.gz: aliases are not $wordcraft_commit's"
-for p in "$wordcraft_tc"/rust/patches/*; do
-  case ${p##*/} in *.patch) cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $wordcraft_commit's" ;; esac
+# Desktop entries, h5box SVG icons, office font aliases and patches of all seven desktop+CLI apps.
+for app in wordcraft gridcraft deckcraft pdfcraft modeling cadcraft photocraft; do
+  app_commit=$(rows cargo | awk -F '\t' -v a="$app" '$1 == a {print $2}')
+  app_tc=$(tc "$S/h5box" "$app_commit")
+  cmp -s "$app_tc/desktop/$app.desktop" "$B/apps/$app.desktop" ||
+    fail "apps/$app.desktop is not $app_commit's"
+  cmp -s "$app_tc/desktop/$app.svg" "$B/apps/$app.svg" ||
+    fail "apps/$app.svg is not $app_commit's"
+  if [ "$app" = wordcraft ]; then
+    tar -xOf "$B/apps/fonts-office.tar.gz" etc/fonts/conf.d/65-office-fonts.conf |
+      cmp -s - "$app_tc/fonts/65-office-fonts.conf" || fail "fonts-office.tar.gz: aliases are not $app_commit's"
+  fi
+  for p in "$app_tc"/rust/patches/*; do
+    case ${p##*/} in *.patch) cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $app_commit's" ;; esac
+  done
 done
-# GridCraft's the same way: its desktop entry, h5box SVG icon and patches.
-gridcraft_commit=$(rows cargo | awk -F '\t' '$1 == "gridcraft" {print $2}')
-gridcraft_tc=$(tc "$S/h5box" "$gridcraft_commit")
-cmp -s "$gridcraft_tc/desktop/gridcraft.desktop" "$B/apps/gridcraft.desktop" ||
-  fail "apps/gridcraft.desktop is not $gridcraft_commit's"
-cmp -s "$gridcraft_tc/desktop/gridcraft.svg" "$B/apps/gridcraft.svg" ||
-  fail "apps/gridcraft.svg is not $gridcraft_commit's"
-for p in "$gridcraft_tc"/rust/patches/*; do
-  case ${p##*/} in *.patch) cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $gridcraft_commit's" ;; esac
-done
-# DeckCraft's and PdfCraft's the same way: desktop entries, h5box SVG icons and patches.
-deckcraft_commit=$(rows cargo | awk -F '\t' '$1 == "deckcraft" {print $2}')
-deckcraft_tc=$(tc "$S/h5box" "$deckcraft_commit")
-cmp -s "$deckcraft_tc/desktop/deckcraft.desktop" "$B/apps/deckcraft.desktop" ||
-  fail "apps/deckcraft.desktop is not $deckcraft_commit's"
-cmp -s "$deckcraft_tc/desktop/deckcraft.svg" "$B/apps/deckcraft.svg" ||
-  fail "apps/deckcraft.svg is not $deckcraft_commit's"
-for p in "$deckcraft_tc"/rust/patches/*; do
-  case ${p##*/} in *.patch) cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $deckcraft_commit's" ;; esac
-done
-pdfcraft_commit=$(rows cargo | awk -F '\t' '$1 == "pdfcraft" {print $2}')
-pdfcraft_tc=$(tc "$S/h5box" "$pdfcraft_commit")
-cmp -s "$pdfcraft_tc/desktop/pdfcraft.desktop" "$B/apps/pdfcraft.desktop" ||
-  fail "apps/pdfcraft.desktop is not $pdfcraft_commit's"
-cmp -s "$pdfcraft_tc/desktop/pdfcraft.svg" "$B/apps/pdfcraft.svg" ||
-  fail "apps/pdfcraft.svg is not $pdfcraft_commit's"
-for p in "$pdfcraft_tc"/rust/patches/*; do
-  case ${p##*/} in *.patch) cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $pdfcraft_commit's" ;; esac
-done
-# components.tsv names no licence of the upstream app icons: all four office programs embed h5box's window icon, none of those.
-for app in wordcraft gridcraft deckcraft pdfcraft; do
-  a=$(at "$(rows git-src | awk -F '\t' -v c="$app" '$1 == c {print "upstream/" $1 "/" $2}')")
+# components.tsv names no licence of the upstream app icons: all six apps below embed h5box's window icon, none of those
+# (modeling has no *-256.png; its upstream icons are removed by CRAFT_REMOVE_FILES and checked by modeling-icons.test.ts).
+for app in wordcraft gridcraft deckcraft pdfcraft cadcraft photocraft; do
+  app_commit=$(rows cargo | awk -F '\t' -v a="$app" '$1 == a {print $2}')
+  app_tc=$(tc "$S/h5box" "$app_commit")
+  p=$(rows git-src | awk -F '\t' -v c="$app" '$1 == c {print "upstream/" $1 "/" $2}')
+  a=$(at "$p")
+  if [ ! -f "$a" ]; then
+    fail "apps/$app.wasm: cannot check upstream icons ($p is not there)"
+    continue
+  fi
   mkdir -p "$TMPD/$app-icons"
   tar -xf "$a" -C "$TMPD/$app-icons" --strip-components=3 "$(top "$a")/assets/app-icon"
-  case $app in
-    wordcraft) t=$wordcraft_tc ;;
-    gridcraft) t=$gridcraft_tc ;;
-    deckcraft) t=$deckcraft_tc ;;
-    pdfcraft) t=$pdfcraft_tc ;;
-  esac
-  python3 "$here/check-upstream-icons.py" "$B/apps/$app.wasm" "$TMPD/$app-icons" --expect "$t/desktop/$app-256.png" >/dev/null ||
+  python3 "$here/check-upstream-icons.py" "$B/apps/$app.wasm" "$TMPD/$app-icons" --expect "$app_tc/desktop/$app-256.png" >/dev/null ||
     fail "apps/$app.wasm: holds an upstream app icon or not $app-256.png (check-upstream-icons.py)"
 done
 # The desktop entries and icons are what tools/toolchain/desktop.mjs puts next to the programs apps/ has, byte for byte.
 mkdir "$TMPD/desktop"
 for w in "$B"/apps/*.wasm; do : > "$TMPD/desktop/${w##*/}"; done
 node "$here/../toolchain/desktop.mjs" "$TMPD/desktop" > /dev/null
-for f in foot.desktop foot.svg foot.png wordcraft.desktop wordcraft.svg gridcraft.desktop gridcraft.svg deckcraft.desktop deckcraft.svg pdfcraft.desktop pdfcraft.svg; do
+for f in foot.desktop foot.svg foot.png wordcraft.desktop wordcraft.svg gridcraft.desktop gridcraft.svg deckcraft.desktop deckcraft.svg pdfcraft.desktop pdfcraft.svg modeling.desktop modeling.svg cadcraft.desktop cadcraft.svg photocraft.desktop photocraft.svg; do
   [ -f "$TMPD/desktop/$f" ] || fail "desktop.mjs puts no $f (is its program in apps/?)"
 done
 for f in "$TMPD"/desktop/*; do
@@ -234,7 +211,8 @@ done
 rustlocks "$S/h5box" "$TMPD/sources.tsv" "$S" > "$TMPD/rustlocks"
 : > "$TMPD/git-crates.tsv"
 while IFS="$tab" read -r r lockfile; do
-  [ -e "$lockfile" ] || lockfile=$A/${lockfile#"$S/"}
+  case $lockfile in "$S"/*) [ -e "$lockfile" ] || [ ! -e "$A/${lockfile#"$S/"}" ] || lockfile=$A/${lockfile#"$S/"} ;; esac
+  [ -f "$lockfile" ] || { fail "Cargo.lock source for $r (${lockfile#"$S/"}) is not there"; continue; }
   [ -f "$S/rust/$r.crates.txt" ] || { fail "rust/$r.crates.txt is not there"; continue; }
   lock "$lockfile" > "$TMPD/lock"
   rustdeps "$S/rust/$r.crates.txt" "$TMPD/lock" > "$TMPD/deps" || { fail "rust/$r.crates.txt disagrees with Cargo.lock"; continue; }

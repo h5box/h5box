@@ -14,12 +14,12 @@
 # files and the wheels' rows filled in. It writes work/apps.sha256 and work/source.sha256; check.sh checks the
 # attachments. Light: links, small copies, sha256sum.
 #
-# As it is, it stages the release after 0.8.0 on 0.8.0 (its stage/, and the archive/ next to it), with the package
-# apps-sc3g-deck-pdf.tgz: wordcraft.wasm and gridcraft.wasm rebuilt as unified desktop+CLI binaries with Unix-socket
-# control (standalone wordcraft-cli.wasm and gridcraft-cli.wasm removed), 11 programs (sqlite3, make, zip, sed,
-# patch, tput, xz, pgrep, rg, fd, wl-paste) rebuilt on sc3 without SYS_fork/Asyncify (9 using wali.SYS_h5box_spawn),
-# gridcraft.wasm rebuilt with box-drawn window frames and gridcraft.desktop updated, DeckCraft (deckcraft.wasm,
-# desktop entry and icon, with its rework) and PdfCraft (pdfcraft.wasm, desktop entry and icon) added; node.jsexe
+# As it is, it stages the release after 0.9.0 on 0.9.0 (its stage/, and the archive/ next to it), with the package
+# apps-sc3r-office.tgz: 3D Modeling (modeling.wasm, desktop entry and icon, based on SolidCraft 0.57.0), CAD
+# (cadcraft.wasm, desktop entry and icon, based on CADCraft 0.21.0) and Image Editor (photocraft.wasm, desktop entry
+# and icon, based on PhotoCraft 0.23.1) added (all three WebGPU-first with GLES fallback via h5box-wgpu);
+# wordcraft.wasm, gridcraft.wasm, deckcraft.wasm and pdfcraft.wasm rebuilt on sc3 with Wayland DnD (winit), WPS
+# DISPIMG cell images (gridcraft) and ctl command discovery / Start-screen exit (wordcraft, deckcraft); node.jsexe
 # and node-amaro.js the regression's. The version number is the argument.
 set -eu
 [ $# -eq 1 ] || { echo "usage: stage.sh <version>" >&2; exit 2; }
@@ -33,7 +33,7 @@ R=$(cd "$RELEASE_OUT" && pwd)
 PREV=$(cd "$RELEASE_PREV" && pwd)
 IN=$(cd "$RELEASE_INPUTS" && pwd)
 APPS=$(cd "$(dirname "$RELEASE_APPS")" && pwd)/$(basename "$RELEASE_APPS")
-P=${RELEASE_PREV_VERSION:-0.8.0}
+P=${RELEASE_PREV_VERSION:-0.9.0}
 OLD_BIN=$PREV/h5box-apps-$P
 OLD_SRC=$PREV/h5box-apps-$P-source
 OLD_ARC=$(cd "$PREV/.." && pwd)/archive
@@ -44,20 +44,18 @@ H=$IN/h5box-src
 # The tree node.jsexe was built from (the whole repository, h5box-src/h5box-<commit>.tar.gz), and its sha256: those of
 # the release regression's of this tree, whose package is RELEASE_APPS. Set again when a later commit changes what
 # tools/nodejs/build.mjs reads (src/nodejs, the lock file, the build script) and the regression is run on that one.
-# 517c89a is the release's tree (the version's commit): its lock file carries the version, so node.jsexe was built
-# anew for its regression, and came out the same file as 389b60b's (NODE_INPUTS has not changed since 1d13b10, in
-# the WASI batch, 22 commits before 642632f).
-NODE_COMMIT=517c89a
-NODE_SHA256=fdb06f9f794a126eb50e2ac0151e9da92b6b0e604d3ca313cbc558b248e369f5
+# 7a08097 is the latest full-regression tree with apps-sc3r-office.tgz (NODE_INPUTS last changed in 43e78df6); refresh
+# NODE_COMMIT (and NODE_SHA256 if changed) on release day after running the version-bump full regression.
+NODE_COMMIT=7a08097
+NODE_SHA256=4e016735c411c2450d28185280a22888f290530ed8bfacef051d777c8a1f9c83
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
-PATCHES_COMMIT=389b60b
+PATCHES_COMMIT=6317302
 # What the previous release's source attachment has that this release makes anew or that nothing in this package was
-# built from any more: 0.8.0's trees of node.jsexe, WordCraft and GridCraft (366d3dc, 85545e2, d005a88; NODE_COMMIT,
-# WORDCRAFT_COMMIT, GRIDCRAFT_COMMIT, DECKCRAFT_COMMIT and PDFCRAFT_COMMIT add this release's), the crate lists of the
-# removed standalone CLI programs (wordcraft-cli, gridcraft-cli), and the replaced desktop crate lists (from the unified
-# builds, without the leading blank line). A name it lacks is no error. (h5box-6aa95a0.tar.gz stays when NODE_COMMIT
+# built from any more: 0.9.0's whole-tree archives of node.jsexe and the four rebuilt office programs (517c89a,
+# 05a16fb, 560dd10, 389b60b, 8a28436; NODE_COMMIT and the seven app commits add this release's). The four existing
+# office crates.txt files did not change. A name it lacks is no error. (h5box-6aa95a0.tar.gz stays when NODE_COMMIT
 # moves on: prepare-wasm.)
-DROPPED='./h5box/h5box-366d3dc.tar.gz ./h5box/h5box-85545e2.tar.gz ./h5box/h5box-d005a88.tar.gz ./rust/wordcraft-cli.crates.txt ./rust/gridcraft-cli.crates.txt ./rust/wordcraft.crates.txt ./rust/gridcraft.crates.txt'
+DROPPED='./h5box/h5box-517c89a.tar.gz ./h5box/h5box-05a16fb.tar.gz ./h5box/h5box-560dd10.tar.gz ./h5box/h5box-389b60b.tar.gz ./h5box/h5box-8a28436.tar.gz'
 tab=$(printf '\t')
 mkdir -p "$W"
 cd "$W"
@@ -68,6 +66,9 @@ WORDCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "wordcraft" {print $2}')
 GRIDCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "gridcraft" {print $2}')
 DECKCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "deckcraft" {print $2}')
 PDFCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "pdfcraft" {print $2}')
+MODELING_COMMIT=$(rows cargo | awk -F '\t' '$1 == "modeling" {print $2}')
+CADCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "cadcraft" {print $2}')
+PHOTOCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "photocraft" {print $2}')
 
 # --- binary: apps/ ---------------------------------------------------------------------------------
 tar -xzf "$APPS" -C tmp/apps
@@ -174,11 +175,11 @@ rows part | while IFS="$tab" read -r comp file h dir u f; do
     [ -e "$to" ] || { mkdir -p "$(dirname "$to")" && licence "$IN/dl/$file" "$m" > "$to"; }
   done
 done
-# The toolchains of the commits that built what is new, and the trees of node.jsexe and the four office programs.
+# The toolchains of the commits that built what is new, and the trees of node.jsexe and the seven desktop+CLI apps.
 for c in $(commits) "$PATCHES_COMMIT"; do
   [ -e "$SRC/h5box/toolchain-$c.tar.gz" ] || ln "$H/toolchain-$c.tar.gz" "$SRC/h5box/"
 done
-for c in "$NODE_COMMIT" "$WORDCRAFT_COMMIT" "$GRIDCRAFT_COMMIT" "$DECKCRAFT_COMMIT" "$PDFCRAFT_COMMIT"; do
+for c in "$NODE_COMMIT" "$WORDCRAFT_COMMIT" "$GRIDCRAFT_COMMIT" "$DECKCRAFT_COMMIT" "$PDFCRAFT_COMMIT" "$MODELING_COMMIT" "$CADCRAFT_COMMIT" "$PHOTOCRAFT_COMMIT"; do
   [ -e "$SRC/h5box/h5box-$c.tar.gz" ] || ln "$H/h5box-$c.tar.gz" "$SRC/h5box/"
 done
 mkdir "$SRC/patches"
@@ -336,9 +337,9 @@ while IFS="$tab" read -r comp file h u n l r; do
   printf '| %s | %s | %s | <%s> | %s | %s | `LICENSES/%s/` |\n' "$n" "$(verof "$file")" "$l" "$u" "$where" "${p:-—}" "$comp"
 done < new.tsv > WHEEL_COMPONENTS.md
 rust=$({ awk -F '\t' '$4 == "rust" { print $1 }' wheels.tsv; rows cargo | cut -f1; } | awk '{ printf "%s%s", sep, $1; sep = "、" }')
-[ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 各 crate 各自许可（宽松许可为主，deckcraft 另含 MPL-2.0 的 symphonia 族 16 个 crate，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | rust/crates/*.crate（各自链接的见 `rust/<名字>.crates.txt`）；只进宽松许可程序的不附：<https://static.crates.io/crates/>，名字、版本与 sha256 见 `rust/crates/crates.tsv` | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md
+[ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 各 crate 各自许可（宽松许可为主，deckcraft 另含 MPL-2.0 的 symphonia 族 16 个 crate，modeling 另含 MPL-2.0+ 的 smartstring 1.0.1 与 CC0-1.0 的 tiny-keccak 2.0.2，cadcraft 另含 MPL-2.0 的 acadrust 0.6.6，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | rust/crates/*.crate（各自链接的见 `rust/<名字>.crates.txt`）；只进宽松许可程序的不附：<https://static.crates.io/crates/>，名字、版本与 sha256 见 `rust/crates/crates.tsv` | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md
 for d in THIRD-PARTY README-bin README-src; do
-  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" -e "s/@PATCHES_COMMIT@/$PATCHES_COMMIT/g" -e "s/@WORDCRAFT_COMMIT@/$WORDCRAFT_COMMIT/g" -e "s/@GRIDCRAFT_COMMIT@/$GRIDCRAFT_COMMIT/g" -e "s/@DECKCRAFT_COMMIT@/$DECKCRAFT_COMMIT/g" -e "s/@PDFCRAFT_COMMIT@/$PDFCRAFT_COMMIT/g" "$here/$d.md.in" |
+  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" -e "s/@PATCHES_COMMIT@/$PATCHES_COMMIT/g" -e "s/@WORDCRAFT_COMMIT@/$WORDCRAFT_COMMIT/g" -e "s/@GRIDCRAFT_COMMIT@/$GRIDCRAFT_COMMIT/g" -e "s/@DECKCRAFT_COMMIT@/$DECKCRAFT_COMMIT/g" -e "s/@PDFCRAFT_COMMIT@/$PDFCRAFT_COMMIT/g" -e "s/@MODELING_COMMIT@/$MODELING_COMMIT/g" -e "s/@CADCRAFT_COMMIT@/$CADCRAFT_COMMIT/g" -e "s/@PHOTOCRAFT_COMMIT@/$PHOTOCRAFT_COMMIT/g" "$here/$d.md.in" |
     awk '/^@[A-Z_]+@$/ { f = substr($0, 2, length($0) - 2) ".md"; while ((getline l < f) > 0) print l; close(f); next } { print }' > "$d.md"
   ! grep -n '@[A-Z_]*@' "$d.md" || { echo "$d.md: placeholder left" >&2; exit 1; }
 done
