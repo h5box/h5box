@@ -749,7 +749,15 @@ export class ExtFs extends SuperBlock {
         return this.tell(touched);
       });
     p.catch(() => {});
-    storageWork = p;
+    if (storageWork) {
+      const prev = storageWork;
+      storageWork = Promise.allSettled([prev, p]).then((res) => {
+        for (const r of res) if (r.status === 'rejected') throw r.reason;
+      });
+      storageWork.catch(() => {});
+    } else {
+      storageWork = p;
+    }
     return p;
   }
 

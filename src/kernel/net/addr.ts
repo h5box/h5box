@@ -35,7 +35,7 @@ export function isLocalAddress(a: { family: number; addr?: string }): boolean {
   }
   if (a.family === AF_INET6) {
     const addr = a.addr ?? '';
-    if (addr === '0:0:0:0:0:0:0:1' || addr === '0:0:0:0:0:0:0:0') return true;
+    if (addr === '0:0:0:0:0:0:0:1' || addr === '0:0:0:0:0:0:0:0' || addr === '::1' || addr === '::') return true;
     const v4 = mappedIpv4(addr);
     return v4 !== null && isLocalAddress({ family: AF_INET, addr: v4 });
   }

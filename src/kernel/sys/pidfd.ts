@@ -26,27 +26,38 @@ export function installPidfdSyscalls(k: Kernel): void {
     }
   };
 
-  // `code` is the si_code of the siginfo_t the caller passed, or null for none (then the signal comes from kill()).
+  // `queue` holds the siginfo_t fields the caller passed, or null for none (then the signal comes from kill()).
   // A signal that is not from the caller's own process may not claim to come from user space with a queued value.
-  h[K.pidfd_send_signal] = (task, fd: number, sig: number, flags: number, code: number | null, value?: bigint) => {
+  h[K.pidfd_send_signal] = (
+    task,
+    fd: number,
+    sig: number,
+    flags: number,
+    queue: { code: number; errno?: number; pid?: number; uid?: number; value?: bigint } | number | null,
+    value?: bigint,
+  ) => {
     const target = pidfdProcess(task.proc.fds.get(fd));
     if (!target) throw new KError(E.BADF);
     if (flags & ~(A.PIDFD_SIGNAL_THREAD | A.PIDFD_SIGNAL_THREAD_GROUP | A.PIDFD_SIGNAL_PROCESS_GROUP)) throw new KError(E.INVAL);
     if (flags & (flags - 1)) throw new KError(E.INVAL);
     if (sig < 0 || sig >= A.NSIG) throw new KError(E.INVAL);
     if (target.state === 'dead') throw new KError(E.SRCH);
+    const q = typeof queue === 'number' ? { code: queue, value } : queue;
+    const code = q === null ? null : q.code | 0;
     // Linux: (the target is not the caller's own process, or it is the whole group) and (si_code >= 0 or SI_TKILL).
     const wholeGroup = (flags & A.PIDFD_SIGNAL_PROCESS_GROUP) !== 0;
     if (code !== null && (target !== task.proc || wholeGroup) && (code >= 0 || code === SI_TKILL)) throw new KError(E.PERM);
+    const fallback = q === null;
     const info: SigInfo =
-      code === null
+      q === null
         ? { signo: sig, code: SI_USER, pid: task.proc.pid, uid: task.proc.cred.uid }
         : {
             signo: sig,
-            code: code | 0,
-            pid: task.proc.pid,
-            uid: task.proc.cred.uid,
-            value: value !== undefined ? BigInt.asUintN(64, value) : 0n,
+            errno: q.errno ? q.errno | 0 : 0,
+            code: code!,
+            pid: q.pid !== undefined ? q.pid | 0 : 0,
+            uid: q.uid !== undefined ? q.uid >>> 0 : 0,
+            value: q.value !== undefined ? BigInt.asUintN(64, q.value) : 0n,
           };
     if (wholeGroup) {
       // The descriptor's pid is the id of the group: it works for a process that leads one.
@@ -56,7 +67,7 @@ export function installPidfdSyscalls(k: Kernel): void {
       for (const p of group) {
         if (!mayKill(task, p)) continue;
         allowed++;
-        if (sig !== 0) k.sendSignal(p, sig, undefined, info);
+        if (sig !== 0 && !k.sendSignal(p, sig, undefined, info, fallback) && !fallback) throw new KError(E.AGAIN);
       }
       if (group.length > 0 && allowed === 0) throw new KError(E.PERM);
     } else {
@@ -64,9 +75,9 @@ export function installPidfdSyscalls(k: Kernel): void {
       if (flags & A.PIDFD_SIGNAL_THREAD) {
         const leader = target.threads.get(target.pid);
         if (!leader) throw new KError(E.SRCH);
-        if (sig !== 0) k.sendSignalToTask(leader, sig, info);
+        if (sig !== 0 && !k.sendSignalToTask(leader, sig, info, fallback) && !fallback) throw new KError(E.AGAIN);
       } else if (sig !== 0) {
-        k.sendSignal(target, sig, undefined, info);
+        if (!k.sendSignal(target, sig, undefined, info, fallback) && !fallback) throw new KError(E.AGAIN);
       }
     }
     // Signalling ourselves with a fatal signal means there is nobody to answer.

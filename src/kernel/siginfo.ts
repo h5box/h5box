@@ -53,9 +53,11 @@ export function userSigInfo(task: Task, sig: number, code = SI_USER): SigInfo {
 
 /**
  * Queues `info` for `sig` on `holder` and sets its bit in `holder.sigpending`.
- * Returns false only when a real-time signal exceeds MAX_QUEUED_SIGNALS.
+ * Returns false only when a real-time signal exceeds MAX_QUEUED_SIGNALS (unless
+ * `fallback` is set and `sig` is not yet pending, in which case one entry is
+ * retained so non-rt_sigqueueinfo sends such as kill/tgkill are not silently dropped).
  */
-export function enqueueSig(holder: SigHolder, sig: number, info: SigInfo): boolean {
+export function enqueueSig(holder: SigHolder, sig: number, info: SigInfo, fallback = false): boolean {
   const bit = 1n << BigInt(sig - 1);
   if (sig < SIGRTMIN) {
     if (holder.sigpending & bit) {
@@ -73,7 +75,14 @@ export function enqueueSig(holder: SigHolder, sig: number, info: SigInfo): boole
   if (!holder.sigqueue) holder.sigqueue = new Map();
   let total = 0;
   for (const list of holder.sigqueue.values()) total += list.length;
-  if (total >= MAX_QUEUED_SIGNALS) return false;
+  if (total >= MAX_QUEUED_SIGNALS) {
+    if (fallback && !(holder.sigpending & bit)) {
+      holder.sigqueue.set(sig, [info]);
+      holder.sigpending |= bit;
+      return true;
+    }
+    return false;
+  }
   let list = holder.sigqueue.get(sig);
   if (!list) {
     list = [];

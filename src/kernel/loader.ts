@@ -100,7 +100,11 @@ export class Loader {
     return this.loadInode(ctx, cred, inode, absolute, scriptArg, argv, task, depth);
   }
 
-  /** Loads an executable directly from an open file descriptor (execveat(AT_EMPTY_PATH)). */
+  /**
+   * Loads an executable directly from an open file descriptor (execveat(AT_EMPTY_PATH)).
+   * For non-O_CLOEXEC path-backed scripts, passes file.path (memfd uses /dev/fd/<dirfd>);
+   * O_CLOEXEC #! scripts fail with ENOENT as on Linux (BINPRM_FLAGS_PATH_INACCESSIBLE).
+   */
   async loadFile(
     ctx: FsContext,
     cred: Cred,
@@ -108,12 +112,13 @@ export class Loader {
     dirfd: number,
     argv: string[],
     task: Task | null,
+    cloexec = false,
   ): Promise<LoadedExecutable> {
     const inode = file.inode;
     if (!inode) throw new KError(E.ACCES);
     if (inode.isSymlink) throw new KError(E.LOOP);
     const absolute = file.path ? pathToString(file.path) : `/dev/fd/${dirfd}`;
-    return this.loadInode(ctx, cred, inode, absolute, absolute, argv, task, 0);
+    return this.loadInode(ctx, cred, inode, absolute, absolute, argv, task, 0, cloexec);
   }
 
   private async loadInode(
@@ -125,6 +130,7 @@ export class Loader {
     argv: string[],
     task: Task | null,
     depth: number,
+    cloexec = false,
   ): Promise<LoadedExecutable> {
     if (inode.isDir) throw new KError(E.ACCES);
     if (!inode.isRegular) throw new KError(E.ACCES);
@@ -146,6 +152,7 @@ export class Loader {
     const head = await inode.readAsync(0, 256);
 
     if (head.length >= 2 && head[0] === 0x23 && head[1] === 0x21) {
+      if (cloexec) throw new KError(E.NOENT);
       // "#!interpreter [optional-arg]"
       let end = head.indexOf(10);
       if (end < 0) end = head.length;

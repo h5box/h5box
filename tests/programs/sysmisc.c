@@ -488,6 +488,11 @@ static void test_sched(void) {
   CHECK(sys_sched_rr_get_interval(1, &ts) == 0 && ts.sec == 0 && ts.nsec > 0);
   mask = 0;
   CHECK(sys_sched_getaffinity(1, sizeof mask, &mask) == 8 && (mask & 1));
+  u64 orig1 = mask;
+  CHECK(sys_sched_setaffinity(1, sizeof one, &one) == 0);
+  mask = 0;
+  CHECK(sys_sched_getaffinity(1, sizeof mask, &mask) == 8 && mask == 1);
+  CHECK(sys_sched_setaffinity(1, sizeof orig1, &orig1) == 0);
   prio = 0;
   CHECK(sys_sched_setscheduler(1, SCHED_BATCH, &prio) == 0 && sys_sched_getscheduler(1) == SCHED_BATCH);
   CHECK(sys_sched_setparam(1, &prio) == 0);

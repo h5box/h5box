@@ -17,7 +17,8 @@ import { WC } from '../../src/shared/webcodecs.ts';
 const NR = {
   sigaltstack: 132, read: 63, readv: 65, pselect6: 72, clock_gettime: 113, munmap: 215, mremap: 216,
   execve: 221, mmap: 222, swapon: 224, swapoff: 225, mprotect: 226, set_tid_address: 96, wait4: 260,
-  clock_adjtime: 266, rt_sigaction: 134, rt_sigqueueinfo: 138, ioctl: 29, fcntl: 25, prctl: 167, futex: 98,
+  clock_adjtime: 266, kill: 129, tkill: 130, tgkill: 131, rt_sigaction: 134, rt_sigtimedwait: 137,
+  rt_sigqueueinfo: 138, rt_tgsigqueueinfo: 240, ioctl: 29, fcntl: 25, prctl: 167, futex: 98,
   msgctl: 187, semctl: 191, shmctl: 195, sendmsg: 211, recvmsg: 212, get_mempolicy: 236, execveat: 281,
   pidfd_open: 434, close_range: 436,
 };
@@ -537,7 +538,11 @@ describe('AArch64 system calls: addresses the guest cannot have', () => {
       invoke(NR.get_mempolicy, [0x20000n, bad, 64n, 0n, 4n]);
       invoke(NR.get_mempolicy, [0x20000n, 0n, 0n, bad, 2n]);
       invoke(NR.rt_sigqueueinfo, [2n, 10n, bad]);
-      checkIntact(`get_mempolicy/rt_sigqueueinfo (${bad.toString(16)})`);
+      invoke(NR.rt_tgsigqueueinfo, [2n, 3n, 10n, bad]);
+      invoke(NR.rt_sigtimedwait, [bad, 0x20000n, 0n, 8n]);
+      invoke(NR.rt_sigtimedwait, [0x20000n, bad, 0n, 8n]);
+      invoke(NR.rt_sigtimedwait, [0x20000n, 0n, bad, 8n]);
+      checkIntact(`get_mempolicy/rt_sig* (${bad.toString(16)})`);
     }
   });
 
@@ -584,17 +589,6 @@ describe('AArch64 system calls: addresses the guest cannot have', () => {
     assert.equal(call(NR.get_mempolicy, BigInt(modePtr), 0n, 0n, 0n, 2n /* MPOL_F_ADDR with NULL */), -E.FAULT);
     assert.equal(call(NR.get_mempolicy, BigInt(modePtr), 0n, 0n, 0x8000n, 2n), -E.FAULT);
 
-    // rt_sigqueueinfo: reads si_code at uinfo + 8 and forwards to K.kill; rejects bad uinfo.
-    const siPtr = 0x20200;
-    mem.zero(siPtr, 128);
-    mem.setI32(siPtr + 8, -1); // SI_QUEUE
-    kcalls.length = 0;
-    call(NR.rt_sigqueueinfo, 42n, 10n, BigInt(siPtr));
-    assert.deepEqual(kcalls[0], [K.kill, 42, 10, -1]);
-    assert.equal(call(NR.rt_sigqueueinfo, 42n, 10n, 0n), -E.FAULT);
-    assert.equal(call(NR.rt_sigqueueinfo, 42n, 10n, 0x8000n), -E.FAULT);
-    assert.equal(call(NR.rt_sigqueueinfo, 42n, 10n, 0x7ffc0n), -E.FAULT); // 128-byte siginfo runs past 512 KiB
-
     // execveat: validates pathname, argv, envp and nested pointers; forwards dirfd (signed 32-bit) and flags to K.execve.
     const pathPtr = 0x20300;
     const argStr = 0x20320;
@@ -618,5 +612,142 @@ describe('AArch64 system calls: addresses the guest cannot have', () => {
     assert.deepEqual(calls[0].slice(0, 3), ['SYS_pidfd_open', 123, A.O_NONBLOCK]);
     assert.equal(call(NR.pidfd_open, 0xffffffffn, 0n), 0);
     assert.deepEqual(calls[1].slice(0, 3), ['SYS_pidfd_open', -1, 0]);
+  });
+
+  it('get_mempolicy rejects nodemask != NULL with maxnode == 0 and avoids partial writes before EFAULT', () => {
+    const { mem, call } = setup();
+    const modePtr = 0x20000;
+    const maskPtr = 0x20010;
+    assert.equal(call(NR.get_mempolicy, BigInt(modePtr), BigInt(maskPtr), 0n, 0n, 0n), -E.INVAL);
+    assert.equal(call(NR.get_mempolicy, 0n, BigInt(maskPtr), 0n, 0n, 4n /* MPOL_F_MEMS_ALLOWED */), -E.INVAL);
+    // Out-of-bounds modePtr must fail with EFAULT before modifying nodemask (no partial write).
+    mem.setU64(maskPtr, 0xdeadbeefcafebaben);
+    assert.equal(call(NR.get_mempolicy, 0x7fffdn, BigInt(maskPtr), 64n, 0n, 0n), -E.FAULT);
+    assert.equal(mem.u64(maskPtr), 0xdeadbeefcafebaben);
+    // Out-of-bounds maskPtr must fail with EFAULT before modifying modePtr.
+    mem.setI32(modePtr, 1234);
+    assert.equal(call(NR.get_mempolicy, BigInt(modePtr), 0x7fffcn, 64n, 0n, 0n), -E.FAULT);
+    assert.equal(mem.i32at(modePtr), 1234);
+  });
+
+  it('rt_sigqueueinfo and rt_tgsigqueueinfo forward full siginfo fields and enforce 128-byte bounds', () => {
+    const { mem, kcalls, call } = setup();
+    const siPtr = 0x20200;
+    mem.zero(siPtr, 128);
+    mem.setI32(siPtr + 4, 7); // si_errno
+    mem.setI32(siPtr + 8, -1); // SI_QUEUE
+    mem.setI32(siPtr + 16, 12345); // si_pid
+    mem.setU32(siPtr + 20, 999); // si_uid
+    mem.setU64(siPtr + 24, 0x1122334455667788n); // si_value
+
+    kcalls.length = 0;
+    call(NR.rt_sigqueueinfo, 42n, 10n, BigInt(siPtr));
+    assert.deepEqual(kcalls[0], [
+      K.kill,
+      42,
+      10,
+      { errno: 7, code: -1, pid: 12345, uid: 999, value: 0x1122334455667788n },
+    ]);
+    assert.equal(call(NR.rt_sigqueueinfo, 42n, 10n, 0n), -E.FAULT);
+    assert.equal(call(NR.rt_sigqueueinfo, 42n, 10n, 0x8000n), -E.FAULT);
+    assert.equal(call(NR.rt_sigqueueinfo, 42n, 10n, 0x7ffc0n), -E.FAULT); // 128-byte siginfo runs past 512 KiB
+
+    kcalls.length = 0;
+    call(NR.rt_tgsigqueueinfo, 42n, 43n, 10n, BigInt(siPtr));
+    assert.deepEqual(kcalls[0], [
+      K.tkill,
+      43,
+      10,
+      42,
+      { errno: 7, code: -1, pid: 12345, uid: 999, value: 0x1122334455667788n },
+    ]);
+    assert.equal(call(NR.rt_tgsigqueueinfo, 42n, 43n, 10n, 0n), -E.FAULT);
+    assert.equal(call(NR.rt_tgsigqueueinfo, 42n, 43n, 10n, 0x8000n), -E.FAULT);
+    assert.equal(call(NR.rt_tgsigqueueinfo, 42n, 43n, 10n, 0x7ffc0n), -E.FAULT);
+  });
+
+  it('kill, tkill, and tgkill sign-extend 32-bit negative pid_t and sig arguments', () => {
+    const { calls, call } = setup();
+    calls.length = 0;
+    assert.equal(call(NR.kill, 0xffffffffn, BigInt(A.SIG.USR1)), 0);
+    assert.deepEqual(calls[0].slice(0, 3), ['SYS_kill', -1, A.SIG.USR1]);
+    assert.equal(call(NR.tkill, 0xffffffffn, BigInt(A.SIG.USR1)), 0);
+    assert.deepEqual(calls[1].slice(0, 3), ['SYS_tkill', -1, A.SIG.USR1]);
+    assert.equal(call(NR.tgkill, 0xffffffffn, 0xfffffffen, BigInt(A.SIG.USR1)), 0);
+    assert.deepEqual(calls[2].slice(0, 4), ['SYS_tgkill', -1, -2, A.SIG.USR1]);
+    assert.equal(call(NR.tgkill, 42n, 43n, 0xffffffffn), 0);
+    assert.deepEqual(calls[3].slice(0, 4), ['SYS_tgkill', 42, 43, -1]);
+  });
+
+  it('rt_sigtimedwait validates set/ts/info bounds and refreshes linear memory views after blocking', () => {
+    const memory = new WebAssembly.Memory({ initial: 8, maximum: 16 });
+    const mem = new Mem(memory);
+    let reply: unknown = { signo: A.SIG.USR1, errno: 3, code: -1, pid: 77, uid: 1000, value: 0x55aan };
+    let growDuringWait = false;
+    const host = {
+      mem,
+      scratch: 0x40000,
+      sys: {
+        call: (nr: number) => {
+          if (nr === K.sigtimedwait && growDuringWait) memory.grow(1);
+          return reply;
+        },
+      },
+      altStack: () => ({ sp: 0, flags: 2, size: 0 }),
+      execUnwind: () => 0,
+      log: () => {},
+      codeChanged: () => {},
+      codeMapped: () => {},
+    } as unknown as Arm64SyscallHost;
+    const sys = createArm64Syscalls(host, {});
+    const call = (nr: number, ...args: bigint[]) => sys(nr, [...args, 0n, 0n, 0n, 0n, 0n, 0n].slice(0, 6).map(reg));
+
+    const setPtr = 0x20000;
+    const infoPtr = 0x20100;
+    const tsPtr = 0x20200;
+    mem.setU64(setPtr, 1n << BigInt(A.SIG.USR1 - 1));
+    mem.setI64(tsPtr, 0n);
+    mem.setI64(tsPtr + 8, 1000n);
+
+    // Invalid sigsetsize and bad timespec.
+    assert.equal(call(NR.rt_sigtimedwait, BigInt(setPtr), 0n, 0n, 4n), -E.INVAL);
+    mem.setI64(tsPtr + 8, 1_000_000_000n);
+    assert.equal(call(NR.rt_sigtimedwait, BigInt(setPtr), 0n, BigInt(tsPtr), 8n), -E.INVAL);
+    mem.setI64(tsPtr, -1n);
+    mem.setI64(tsPtr + 8, 0n);
+    assert.equal(call(NR.rt_sigtimedwait, BigInt(setPtr), 0n, BigInt(tsPtr), 8n), -E.INVAL);
+
+    // Upper-bound checks for set (8B), ts (16B), info (128B) near end of 512 KiB.
+    assert.equal(call(NR.rt_sigtimedwait, 0x7fffcn, 0n, 0n, 8n), -E.FAULT);
+    assert.equal(call(NR.rt_sigtimedwait, BigInt(setPtr), 0n, 0x7fff8n, 8n), -E.FAULT);
+    assert.equal(call(NR.rt_sigtimedwait, BigInt(setPtr), 0x7ffc0n, 0n, 8n), -E.FAULT);
+
+    // info == NULL succeeds; timeout (-EAGAIN) passes through.
+    assert.equal(call(NR.rt_sigtimedwait, BigInt(setPtr), 0n, 0n, 8n), A.SIG.USR1);
+    reply = -E.AGAIN;
+    assert.equal(call(NR.rt_sigtimedwait, BigInt(setPtr), BigInt(infoPtr), 0n, 8n), -E.AGAIN);
+
+    // Memory grown while blocked in K.sigtimedwait: view must be refreshed before writing siginfo_t.
+    reply = { signo: A.SIG.USR1, errno: 3, code: -1, pid: 77, uid: 1000, value: 0x55aan };
+    growDuringWait = true;
+    assert.equal(call(NR.rt_sigtimedwait, BigInt(setPtr), BigInt(infoPtr), 0n, 8n), A.SIG.USR1);
+    assert.equal(mem.i32at(infoPtr), A.SIG.USR1);
+    assert.equal(mem.i32at(infoPtr + 4), 3);
+    assert.equal(mem.i32at(infoPtr + 8), -1);
+    assert.equal(mem.i32at(infoPtr + 16), 77);
+    assert.equal(mem.u32(infoPtr + 20), 1000);
+    assert.equal(mem.u64(infoPtr + 24), 0x55aan);
+
+    // Cross-thread growth before call (without prior mem.refresh): inBounds refreshes views for high addresses.
+    growDuringWait = false;
+    memory.grow(1); // now 10 pages = 640 KiB, mem.size is still 576 KiB until refreshed
+    const highInfo = 0x90000;
+    const highView = new DataView(memory.buffer);
+    highView.setInt32(highInfo + 8, -1, true);
+    highView.setInt32(highInfo + 16, 88, true);
+    highView.setUint32(highInfo + 20, 500, true);
+    highView.setBigUint64(highInfo + 24, 0x99n, true);
+    assert.equal(call(NR.rt_sigqueueinfo, 2n, BigInt(A.SIG.USR1), BigInt(highInfo)), reply);
+    assert.equal(call(NR.rt_tgsigqueueinfo, 2n, 3n, BigInt(A.SIG.USR1), BigInt(highInfo)), reply);
   });
 });

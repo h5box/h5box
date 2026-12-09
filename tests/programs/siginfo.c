@@ -213,7 +213,7 @@ static void test_siginfo(void) {
   CHECK(sys_tgkill(0, tid, SIGUSR1) == -EINVAL);
   CHECK(sys_tkill(0, SIGUSR1) == -EINVAL);
 
-  // rt_sigqueueinfo & rt_tgsigqueueinfo
+  // rt_sigqueueinfo & rt_tgsigqueueinfo: preserve caller si_pid/si_uid/si_errno verbatim (as Linux).
   struct ksiginfo q;
   memset(&q, 0, sizeof q);
   q.si_signo = SIGUSR1;
@@ -221,12 +221,22 @@ static void test_siginfo(void) {
   q.si_val = 0x12345678;
   rec_n = 0;
   CHECK(sys_rt_sigqueueinfo(pid, SIGUSR1, &q) == 0);
-  CHECK(rec_n == 1 && rec[0].si_code == SI_QUEUE && rec[0].si_pid == pid && rec[0].si_val == 0x12345678);
+  CHECK(rec_n == 1 && rec[0].si_code == SI_QUEUE && rec[0].si_pid == 0 && rec[0].si_uid == 0 && rec[0].si_val == 0x12345678);
 
+  q.si_errno = 7;
+  q.si_pid = 12345;
+  q.si_uid = 999;
+  rec_n = 0;
+  CHECK(sys_rt_sigqueueinfo(pid, SIGUSR1, &q) == 0);
+  CHECK(rec_n == 1 && rec[0].si_code == SI_QUEUE && rec[0].si_errno == 7 && rec[0].si_pid == 12345 && rec[0].si_uid == 999 && rec[0].si_val == 0x12345678);
+
+  q.si_errno = 0;
+  q.si_pid = pid;
+  q.si_uid = uid;
   q.si_val = 0x2468ace0;
   rec_n = 0;
   CHECK(sys_rt_tgsigqueueinfo(pid, tid, SIGUSR1, &q) == 0);
-  CHECK(rec_n == 1 && rec[0].si_code == SI_QUEUE && rec[0].si_pid == pid && rec[0].si_val == 0x2468ace0);
+  CHECK(rec_n == 1 && rec[0].si_code == SI_QUEUE && rec[0].si_pid == pid && rec[0].si_uid == uid && rec[0].si_val == 0x2468ace0);
 
   // RT FIFO queueing
   u64 rtmask = SIGMASK(SIGRT_TEST), old = 0;
@@ -235,6 +245,8 @@ static void test_siginfo(void) {
   for (int i = 0; i < 3; i++) {
     q.si_signo = SIGRT_TEST;
     q.si_code = SI_QUEUE;
+    q.si_pid = pid;
+    q.si_uid = uid;
     q.si_val = 200 + i;
     CHECK(sys_rt_sigqueueinfo(pid, SIGRT_TEST, &q) == 0);
   }
@@ -257,7 +269,7 @@ static void test_siginfo(void) {
   for (int i = 0; i < 200 && rec_n == 0; i++) sleep_ms(5);
   CHECK(rec_n == 1 && rec[0].si_signo == SIGALRM && rec[0].si_code == SI_KERNEL && rec[0].si_pid == 0);
 
-  // SIGCHLD: CLD_EXITED + spoofing check
+  // SIGCHLD: CLD_EXITED, CLD_STOPPED, CLD_CONTINUED, CLD_KILLED + spoofing check
   rec_n = 0;
   int c = (int)sys_fork();
   CHECK(c >= 0);
@@ -273,10 +285,31 @@ static void test_siginfo(void) {
   CHECK(sys_wait4(c, &st, 0, NULL) == c);
   CHECK(rec_n >= 1 && rec[0].si_signo == SIGCHLD && rec[0].si_code == CLD_EXITED && rec[0].si_pid == c && rec[0].si_val == 42);
 
+  int c2 = (int)sys_fork();
+  CHECK(c2 >= 0);
+  if (c2 == 0) {
+    for (;;) sleep_ms(500);
+  }
+  rec_n = 0;
+  CHECK(sys_kill(c2, SIGSTOP) == 0);
+  for (int i = 0; i < 200 && rec_n == 0; i++) sleep_ms(5);
+  CHECK(rec_n >= 1 && rec[0].si_signo == SIGCHLD && rec[0].si_code == CLD_STOPPED && rec[0].si_pid == c2 && rec[0].si_val == SIGSTOP);
+  rec_n = 0;
+  CHECK(sys_kill(c2, SIGCONT) == 0);
+  for (int i = 0; i < 200 && rec_n == 0; i++) sleep_ms(5);
+  CHECK(rec_n >= 1 && rec[0].si_signo == SIGCHLD && rec[0].si_code == CLD_CONTINUED && rec[0].si_pid == c2 && rec[0].si_val == SIGCONT);
+  rec_n = 0;
+  CHECK(sys_kill(c2, SIGTERM) == 0);
+  for (int i = 0; i < 200 && rec_n == 0; i++) sleep_ms(5);
+  CHECK(sys_wait4(c2, &st, 0, NULL) == c2);
+  CHECK(rec_n >= 1 && rec[0].si_signo == SIGCHLD && rec[0].si_code == CLD_KILLED && rec[0].si_pid == c2 && rec[0].si_val == SIGTERM);
+
   // signalfd & sigtimedwait carry siginfo
   CHECK(sys_rt_sigprocmask(SIG_BLOCK, &rtmask, &old, 8) == 0);
   q.si_signo = SIGRT_TEST;
   q.si_code = SI_QUEUE;
+  q.si_pid = pid;
+  q.si_uid = uid;
   q.si_val = 777;
   CHECK(sys_rt_sigqueueinfo(pid, SIGRT_TEST, &q) == 0);
   q.si_val = 888;

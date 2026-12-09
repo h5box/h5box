@@ -54,6 +54,7 @@
 
 #define EPERM 1
 #define ESRCH 3
+#define EAGAIN 11
 #define EINVAL 22
 
 #define FUTEX_WAIT 0
@@ -315,11 +316,13 @@ static void test_siginfo(void) {
   if (sc2(NR_tkill, tid, SIGUSR1) != 0) fail(32);
   if (rec_n != 1 || rec[0].si_code != SI_TKILL || rec[0].si_pid != pid || rec[0].si_uid != uid) fail(33);
 
-  // tgkill validation
+  // tgkill / tkill validation (including 32-bit negative pid_t sign truncation)
   if (sc3(NR_tgkill, pid + 9999, tid, SIGUSR1) != -ESRCH) fail(34);
   if (sc3(NR_tgkill, 0, tid, SIGUSR1) != -EINVAL) fail(35);
+  if (sc3(NR_tgkill, (long)(uint32_t)-1, tid, SIGUSR1) != -EINVAL) fail(51);
+  if (sc2(NR_tkill, (long)(uint32_t)-1, SIGUSR1) != -EINVAL) fail(52);
 
-  // rt_sigqueueinfo with 64-bit value + rt_tgsigqueueinfo
+  // rt_sigqueueinfo with 64-bit value + rt_tgsigqueueinfo: preserve caller si_pid/si_uid/si_errno verbatim
   struct ksiginfo q;
   zero_bytes(&q, sizeof q);
   q.si_signo = SIGUSR1;
@@ -327,22 +330,36 @@ static void test_siginfo(void) {
   q.si_val = 0x1122334455667788ULL;
   rec_n = 0;
   if (sc3(NR_rt_sigqueueinfo, pid, SIGUSR1, (long)&q) != 0) fail(36);
-  if (rec_n != 1 || rec[0].si_code != SI_QUEUE || rec[0].si_pid != pid || rec[0].si_val != 0x1122334455667788ULL) fail(37);
+  if (rec_n != 1 || rec[0].si_code != SI_QUEUE || rec[0].si_pid != 0 || rec[0].si_uid != 0 || rec[0].si_val != 0x1122334455667788ULL) fail(37);
 
+  q.si_errno = 7;
+  q.si_pid = 12345;
+  q.si_uid = 999;
+  rec_n = 0;
+  if (sc3(NR_rt_sigqueueinfo, pid, SIGUSR1, (long)&q) != 0) fail(53);
+  if (rec_n != 1 || rec[0].si_code != SI_QUEUE || rec[0].si_errno != 7 || rec[0].si_pid != 12345 || rec[0].si_uid != 999 || rec[0].si_val != 0x1122334455667788ULL) fail(54);
+
+  q.si_errno = 0;
+  q.si_pid = pid;
+  q.si_uid = uid;
   q.si_val = 0xfeedfacecafebeefULL;
   rec_n = 0;
   if (sc4(NR_rt_tgsigqueueinfo, pid, tid, SIGUSR1, (long)&q) != 0) fail(38);
-  if (rec_n != 1 || rec[0].si_code != SI_QUEUE || rec[0].si_pid != pid || rec[0].si_val != 0xfeedfacecafebeefULL) fail(39);
+  if (rec_n != 1 || rec[0].si_code != SI_QUEUE || rec[0].si_pid != pid || rec[0].si_uid != uid || rec[0].si_val != 0xfeedfacecafebeefULL) fail(39);
 
-  // RT FIFO queue + signalfd + rt_sigtimedwait
+  // RT FIFO queue + signalfd + rt_sigtimedwait (including info=NULL, bad size, and EAGAIN timeout)
   uint64_t mask = 1ULL << (SIGRT_TEST - 1), old = 0;
   if (sc4(NR_rt_sigprocmask, SIG_BLOCK, (long)&mask, (long)&old, 8) != 0) fail(40);
   q.si_signo = SIGRT_TEST;
   q.si_code = SI_QUEUE;
+  q.si_pid = pid;
+  q.si_uid = uid;
   q.si_val = 101;
   if (sc3(NR_rt_sigqueueinfo, pid, SIGRT_TEST, (long)&q) != 0) fail(41);
   q.si_val = 102;
   if (sc3(NR_rt_sigqueueinfo, pid, SIGRT_TEST, (long)&q) != 0) fail(42);
+  q.si_val = 103;
+  if (sc3(NR_rt_sigqueueinfo, pid, SIGRT_TEST, (long)&q) != 0) fail(55);
   int sfd = (int)sc4(NR_signalfd4, -1, (long)&mask, 8, 0);
   if (sfd < 0) fail(43);
   struct ksfd_siginfo sfi;
@@ -354,9 +371,13 @@ static void test_siginfo(void) {
   struct ktimespec tmo = { 1, 0 };
   if (sc4(NR_rt_sigtimedwait, (long)&mask, (long)&tw, (long)&tmo, 8) != SIGRT_TEST) fail(46);
   if (tw.si_code != SI_QUEUE || tw.si_pid != pid || tw.si_val != 102) fail(47);
+  if (sc4(NR_rt_sigtimedwait, (long)&mask, 0, (long)&tmo, 8) != SIGRT_TEST) fail(56);
+  struct ktimespec zero_tmo = { 0, 0 };
+  if (sc4(NR_rt_sigtimedwait, (long)&mask, 0, (long)&zero_tmo, 8) != -EAGAIN) fail(57);
+  if (sc4(NR_rt_sigtimedwait, (long)&mask, 0, (long)&zero_tmo, 4) != -EINVAL) fail(58);
   sc4(NR_rt_sigprocmask, SIG_SETMASK, (long)&old, 0, 8);
 
-  // SIGCHLD: stop, continue, exit (via clone fork)
+  // SIGCHLD: exit, stop, continue, killed (via clone fork)
   rec_n = 0;
   long child = sc4(NR_clone, SIGCHLD, 0, 0, 0);
   if (child < 0) fail(48);
@@ -364,13 +385,33 @@ static void test_siginfo(void) {
     sleep_ms(30);
     sc1(NR_exit_group, 37);
   }
-  // Spoofing SI_TKILL to another process must return EPERM.
+  // Spoofing SI_TKILL to another process must return EPERM (even for missing pid).
   q.si_signo = SIGUSR1;
   q.si_code = SI_TKILL;
   if (sc3(NR_rt_sigqueueinfo, child, SIGUSR1, (long)&q) != -EPERM) fail(49);
+  if (sc3(NR_rt_sigqueueinfo, 999999, SIGUSR1, (long)&q) != -EPERM) fail(59);
   while (rec_n < 1) sleep_ms(2);
   sc4(NR_wait4, child, 0, 0, 0);
   if (rec[0].si_signo != SIGCHLD || rec[0].si_code != CLD_EXITED || rec[0].si_pid != child || (int32_t)rec[0].si_val != 37) fail(50);
+
+  long child2 = sc4(NR_clone, SIGCHLD, 0, 0, 0);
+  if (child2 < 0) fail(60);
+  if (child2 == 0) {
+    for (;;) sleep_ms(500);
+  }
+  rec_n = 0;
+  if (sc2(NR_kill, child2, SIGSTOP) != 0) fail(61);
+  while (rec_n < 1) sleep_ms(2);
+  if (rec[0].si_signo != SIGCHLD || rec[0].si_code != CLD_STOPPED || rec[0].si_pid != child2 || (int32_t)rec[0].si_val != SIGSTOP) fail(62);
+  rec_n = 0;
+  if (sc2(NR_kill, child2, SIGCONT) != 0) fail(63);
+  while (rec_n < 1) sleep_ms(2);
+  if (rec[0].si_signo != SIGCHLD || rec[0].si_code != CLD_CONTINUED || rec[0].si_pid != child2 || (int32_t)rec[0].si_val != SIGCONT) fail(64);
+  rec_n = 0;
+  if (sc2(NR_kill, child2, SIGTERM) != 0) fail(65);
+  while (rec_n < 1) sleep_ms(2);
+  sc4(NR_wait4, child2, 0, 0, 0);
+  if (rec[0].si_signo != SIGCHLD || rec[0].si_code != CLD_KILLED || rec[0].si_pid != child2 || (int32_t)rec[0].si_val != SIGTERM) fail(66);
 
   puts_str("siginfo ok\n");
 }

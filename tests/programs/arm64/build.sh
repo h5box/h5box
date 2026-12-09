@@ -16,6 +16,8 @@ $CC -static -pie -fPIE -pthread -o bin/smp smp.c
 # what a native build of it computes (any C compiler for a 64-bit host).
 BARE="-static -no-pie -nostdlib -ffreestanding -fno-builtin -mcpu=generic-neon-fp_armv8"
 $CC $BARE -o bin/compute compute.c
+$CC $BARE -o bin/siginfo siginfo.c
+# bin/glibc-sig is dynamically linked against Debian Bookworm arm64 libc.so.6 (see glibc-sig.c).
 ${HOSTCC:-cc} -DNATIVE -O1 -o /tmp/h5box-flow flow.c && /tmp/h5box-flow > flow.expected.h && rm /tmp/h5box-flow
 $CC $BARE -o bin/flow flow.c
 # The same with scalar floating point, which the translator calls the interpreter's handlers for. Nothing is

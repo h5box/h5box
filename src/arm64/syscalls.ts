@@ -548,6 +548,9 @@ export function createArm64Syscalls(host: Arm64SyscallHost, wali: Record<string,
     rt_sigtimedwait: (a) => {
       const [set, info, ts, size] = a;
       if (size !== 8) return -E.INVAL;
+      if (!inBounds(set, 8)) return -E.FAULT;
+      if (ts !== 0 && !inBounds(ts, 16)) return -E.FAULT;
+      if (info !== 0 && !inBounds(info, SIGINFO_BYTES)) return -E.FAULT;
       let timeoutMs = -1;
       if (ts !== 0) {
         const sec = Number(mem.i64(ts));
@@ -558,26 +561,43 @@ export function createArm64Syscalls(host: Arm64SyscallHost, wali: Record<string,
       const r = call(K.sigtimedwait, mem.u64(set), timeoutMs);
       if (typeof r === 'number') {
         if (r < 0) return r;
-        if (info !== 0) writeArm64SigInfo(mem, info, { signo: r });
+        if (info !== 0) {
+          mem.memory.grow(0);
+          mem.refresh();
+          writeArm64SigInfo(mem, info, { signo: r });
+        }
         return r;
       }
       const s = r as unknown as SigInfoPayload;
-      if (info !== 0) writeArm64SigInfo(mem, info, s);
+      if (info !== 0) {
+        mem.memory.grow(0);
+        mem.refresh();
+        writeArm64SigInfo(mem, info, s);
+      }
       return s.signo;
     },
+    kill: (a) => wali.SYS_kill(a[0] | 0, a[1] | 0),
+    tkill: (a) => wali.SYS_tkill(a[0] | 0, a[1] | 0),
+    tgkill: (a) => wali.SYS_tgkill(a[0] | 0, a[1] | 0, a[2] | 0),
     rt_sigqueueinfo: (a) => {
       const [pid, sig, info] = a;
+      if (!inBounds(info, SIGINFO_BYTES)) return -E.FAULT;
       return call(K.kill, pid | 0, sig | 0, {
         errno: mem.i32at(info + SI_ERRNO),
         code: mem.i32at(info + SI_CODE),
+        pid: mem.i32at(info + SI_PID),
+        uid: mem.u32(info + SI_UID),
         value: mem.u64(info + SI_VALUE),
       }) as number;
     },
     rt_tgsigqueueinfo: (a) => {
       const [tgid, tid, sig, info] = a;
+      if (!inBounds(info, SIGINFO_BYTES)) return -E.FAULT;
       return call(K.tkill, tid | 0, sig | 0, tgid | 0, {
         errno: mem.i32at(info + SI_ERRNO),
         code: mem.i32at(info + SI_CODE),
+        pid: mem.i32at(info + SI_PID),
+        uid: mem.u32(info + SI_UID),
         value: mem.u64(info + SI_VALUE),
       }) as number;
     },
@@ -604,18 +624,20 @@ export function createArm64Syscalls(host: Arm64SyscallHost, wali: Record<string,
       if ((flags & MPOL_F_MEMS_ALLOWED) !== 0 && (flags & (MPOL_F_NODE | MPOL_F_ADDR)) !== 0) return -E.INVAL;
       if ((flags & MPOL_F_ADDR) === 0 && addr !== 0) return -E.INVAL;
       if ((flags & MPOL_F_NODE) !== 0 && (flags & MPOL_F_ADDR) === 0) return -E.INVAL;
-      if ((flags & MPOL_F_ADDR) !== 0 && !inBounds(addr, 1)) return -E.FAULT;
-      if (maskPtr !== 0 && maxnode !== 0) {
+      let maskBytes = 0;
+      if (maskPtr !== 0) {
         if (!u32(maxnode) || maxnode < 2) return -E.INVAL;
-        const bytes = Math.ceil((maxnode - 1) / 64) * 8;
-        if (bytes > A.PAGE_SIZE) return -E.INVAL;
-        if (!inBounds(maskPtr, bytes)) return -E.FAULT;
-        mem.zero(maskPtr, bytes);
-        if ((flags & MPOL_F_MEMS_ALLOWED) !== 0) mem.setU64(maskPtr, 1n);
+        maskBytes = Math.ceil((maxnode - 1) / 64) * 8;
+        if (maskBytes > A.PAGE_SIZE) return -E.INVAL;
       }
-      if (modePtr !== 0 && (flags & MPOL_F_MEMS_ALLOWED) === 0) {
-        if (!inBounds(modePtr, 4)) return -E.FAULT;
-        mem.setI32(modePtr, 0);
+      if ((flags & MPOL_F_ADDR) !== 0 && !inBounds(addr, 1)) return -E.FAULT;
+      const writeMode = modePtr !== 0 && (flags & MPOL_F_MEMS_ALLOWED) === 0;
+      if (writeMode && !inBounds(modePtr, 4)) return -E.FAULT;
+      if (maskPtr !== 0 && !inBounds(maskPtr, maskBytes)) return -E.FAULT;
+      if (writeMode) mem.setI32(modePtr, 0);
+      if (maskPtr !== 0) {
+        mem.zero(maskPtr, maskBytes);
+        if ((flags & MPOL_F_MEMS_ALLOWED) !== 0) mem.setU64(maskPtr, 1n);
       }
       return 0;
     },

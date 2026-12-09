@@ -59,7 +59,6 @@ static void *uid_worker(void *arg) {
 
 int main(void) {
   pid_t me = getpid();
-  uid_t myuid = getuid();
   struct sigaction sa;
   memset(&sa, 0, sizeof sa);
   sa.sa_sigaction = on_sig;

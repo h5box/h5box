@@ -82,29 +82,36 @@ export function installProcessSyscalls(k: Kernel): void {
     }
   };
 
-  h[K.kill] = (task, pid: number, sig: number, queue?: { code: number; errno?: number; value?: bigint }) => {
-    if (sig < 0 || sig >= A.NSIG) throw new KError(E.INVAL);
+  h[K.kill] = (
+    task,
+    pid: number,
+    sig: number,
+    queue?: { code: number; errno?: number; pid?: number; uid?: number; value?: bigint },
+  ) => {
     const self = task.proc;
     if (queue) {
+      const code = queue.code | 0;
+      // Linux do_rt_sigqueueinfo: reject spoofed si_code (kernel/user/tkill) to another task before valid_signal/find.
+      if (pid !== task.tid && (code >= 0 || code === SI_TKILL)) throw new KError(E.PERM);
+      if (sig < 0 || sig >= A.NSIG) throw new KError(E.INVAL);
       if (pid <= 0) throw new KError(E.SRCH);
       const target = k.findProcess(pid);
       if (!mayKill(task, target)) throw new KError(E.PERM);
-      const code = queue.code | 0;
-      if (target !== self && (code >= 0 || code === SI_TKILL)) throw new KError(E.PERM);
       if (sig !== 0) {
         const info: SigInfo = {
           signo: sig,
           errno: queue.errno ? queue.errno | 0 : 0,
           code,
-          pid: self.pid,
-          uid: self.cred.uid,
+          pid: queue.pid !== undefined ? queue.pid | 0 : 0,
+          uid: queue.uid !== undefined ? queue.uid >>> 0 : 0,
           value: queue.value !== undefined ? BigInt.asUintN(64, queue.value) : 0n,
         };
-        if (!k.sendSignal(target, sig, undefined, info)) throw new KError(E.AGAIN);
+        if (!k.sendSignal(target, sig, undefined, info, false)) throw new KError(E.AGAIN);
       }
       if (self.state !== 'running') return NO_REPLY;
       return 0;
     }
+    if (sig < 0 || sig >= A.NSIG) throw new KError(E.INVAL);
     let targets: Process[];
     if (pid > 0) targets = [k.findProcess(pid)];
     else if (pid === -1) targets = [...k.procs.values()].filter((p) => p !== self && p !== k.init && p.state === 'running');
@@ -131,16 +138,18 @@ export function installProcessSyscalls(k: Kernel): void {
     tid: number,
     sig: number,
     tgid?: number,
-    extra?: { code: number; errno?: number; value?: bigint; addr?: bigint; fault?: boolean },
+    extra?: { code: number; errno?: number; pid?: number; uid?: number; value?: bigint; addr?: bigint; fault?: boolean },
   ) => {
-    if (sig < 0 || sig >= A.NSIG) throw new KError(E.INVAL);
     if (tid <= 0 || (tgid !== undefined && tgid <= 0)) throw new KError(E.INVAL);
-    const target = k.tasks.get(tid);
-    if (!target || (tgid !== undefined && target.proc.pid !== tgid)) throw new KError(E.SRCH);
-    if (!extra?.fault && !mayKill(task, target.proc)) throw new KError(E.PERM);
-    if (extra && !extra.fault && target.proc !== task.proc && ((extra.code | 0) >= 0 || (extra.code | 0) === SI_TKILL)) {
+    // Linux do_rt_tgsigqueueinfo: reject spoofed si_code to any other thread (even within the same process) before lookup.
+    if (extra && !extra.fault && tid !== task.tid && ((extra.code | 0) >= 0 || (extra.code | 0) === SI_TKILL)) {
       throw new KError(E.PERM);
     }
+    if (sig < 0 || sig >= A.NSIG) throw new KError(E.INVAL);
+    const target = k.tasks.get(tid);
+    if (!target || (tgid !== undefined && target.proc.pid !== tgid)) throw new KError(E.SRCH);
+    if (extra?.fault && target !== task) throw new KError(E.PERM);
+    if (!extra?.fault && !mayKill(task, target.proc)) throw new KError(E.PERM);
     if (sig !== 0) {
       const info: SigInfo = extra?.fault
         ? { signo: sig, code: extra.code | 0, addr: extra.addr }
@@ -149,12 +158,13 @@ export function installProcessSyscalls(k: Kernel): void {
               signo: sig,
               errno: extra.errno ? extra.errno | 0 : 0,
               code: extra.code | 0,
-              pid: task.proc.pid,
-              uid: task.proc.cred.uid,
+              pid: extra.pid !== undefined ? extra.pid | 0 : 0,
+              uid: extra.uid !== undefined ? extra.uid >>> 0 : 0,
               value: extra.value !== undefined ? BigInt.asUintN(64, extra.value) : 0n,
             }
           : { signo: sig, code: SI_TKILL, pid: task.proc.pid, uid: task.proc.cred.uid };
-      if (!k.sendSignalToTask(target, sig, info) && extra && !extra.fault) throw new KError(E.AGAIN);
+      const queued = Boolean(extra && !extra.fault);
+      if (!k.sendSignalToTask(target, sig, info, !queued) && queued) throw new KError(E.AGAIN);
     }
     if (task.proc.state !== 'running' || task.exited) return NO_REPLY;
     return 0;

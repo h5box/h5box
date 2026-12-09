@@ -478,17 +478,21 @@ export class ProcFs extends SuperBlock {
       }
       const who = task?.thread ?? proc.mainTask;
       // SigQ: the signals pending for the process's real user (all its processes and threads), as Linux counts them,
-      // out of RLIMIT_SIGPENDING; signals do not queue in the box, so each pending one (a bit of a set) counts once.
-      const bits = (v: bigint): number => {
+      // out of RLIMIT_SIGPENDING; queued real-time entries are counted individually, falling back to 1 per pending bit.
+      const pendingCount = (h: { sigpending: bigint; sigqueue: Map<number, unknown[]> | null }): number => {
         let n = 0;
-        for (; v; v &= v - 1n) n++;
+        for (let sig = 1, m = h.sigpending; m !== 0n; sig++, m >>= 1n) {
+          if (!(m & 1n)) continue;
+          const q = h.sigqueue?.get(sig);
+          n += q && q.length > 0 ? q.length : 1;
+        }
         return n;
       };
       let queued = 0;
       for (const p of k.procs.values()) {
         if (p.state !== 'running' || p.cred.uid !== c.uid) continue;
-        queued += bits(p.sigpending);
-        for (const t of p.threads.values()) queued += bits(t.sigpending);
+        queued += pendingCount(p);
+        for (const t of p.threads.values()) queued += pendingCount(t);
       }
       return (
         `Name:\t${proc.comm}\n` +

@@ -146,8 +146,14 @@ export function installFsSyscalls(k: Kernel): void {
     const first = fd >>> 0;
     const end = last >>> 0;
     const fl = (flags ?? 0) >>> 0;
+    // CLOSE_RANGE_UNSHARE is accepted for compatibility; h5box shares FdTable per process,
+    // so unsharing across threads in a multithreaded process is a no-op.
     if (first > end || (fl & ~(CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC)) !== 0) throw new KError(E.INVAL);
-    return settle(() => task.proc.fds.closeRange(first, end, (fl & CLOSE_RANGE_CLOEXEC) !== 0));
+    // Linux close_range(2) ignores individual fd close errors and only reports EINVAL for bad arguments.
+    takeStorageWork();
+    task.proc.fds.closeRange(first, end, (fl & CLOSE_RANGE_CLOEXEC) !== 0);
+    const work = takeStorageWork();
+    return work ? work.then(() => 0, () => 0) : 0;
   };
 
   h[K.read] = (task, fd: number, len: number) => {

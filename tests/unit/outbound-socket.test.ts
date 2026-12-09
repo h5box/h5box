@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { NetBackend, NetConnection, NetSink } from '../../src/kernel/net/backend.ts';
 import { FetchBackend } from '../../src/kernel/net/fetch.ts';
-import { mappedIpv4 } from '../../src/kernel/net/addr.ts';
+import { isLocalAddress, mappedIpv4 } from '../../src/kernel/net/addr.ts';
 import { NetStack, Socket, type NetHost } from '../../src/kernel/net/socket.ts';
 import { WispBackend } from '../../src/kernel/net/wisp.ts';
 import type { Task } from '../../src/kernel/task.ts';
@@ -275,11 +275,15 @@ describe('mappedIpv4 and dual-stack IPv6 UDP connect/disconnect', () => {
     assert.equal(mappedIpv4('127.0.0.1'), null);
     assert.equal(mappedIpv4('0:0:0:0:0:0:0:1'), null);
     assert.equal(mappedIpv4(undefined), null);
+    assert.equal(isLocalAddress({ family: A.AF_INET6, addr: '::' }), true);
+    assert.equal(isLocalAddress({ family: A.AF_INET6, addr: '::1' }), true);
   });
 
   it('AF_INET6 UDP socket resets local address on AF_UNSPEC and maps AF_INET targets to ::ffff:a.b.c.d', async () => {
     const net = new NetStack(host);
     const s = new Socket(net, A.AF_INET6, A.SOCK_DGRAM, A.IPPROTO_UDP, 0).ref();
+    const s2 = new Socket(net, A.AF_INET6, A.SOCK_DGRAM, A.IPPROTO_UDP, 0).ref();
+    const s3 = new Socket(net, A.AF_INET6, A.SOCK_DGRAM, A.IPPROTO_UDP, 0).ref();
     try {
       await s.connect(thread, { family: A.AF_INET6, addr: '0:0:0:0:0:0:0:1', port: 80 });
       assert.equal(s.localName().addr, '0:0:0:0:0:0:0:1');
@@ -293,8 +297,39 @@ describe('mappedIpv4 and dual-stack IPv6 UDP connect/disconnect', () => {
         { family: A.AF_INET6, addr: '0:0:0:0:0:ffff:7f00:1', hasPort: true },
       );
       assert.deepEqual(s.peerName(), { family: A.AF_INET6, addr: '0:0:0:0:0:ffff:7f00:1', port: 80 });
+
+      // bind(::, 0) + AF_UNSPEC releases ephemeral port (can be rebound) and resets address to ::.
+      s2.bind(thread, { family: A.AF_INET6, addr: '0:0:0:0:0:0:0:0', port: 0 });
+      const ephemPort = s2.localName().port!;
+      assert.ok(ephemPort > 0);
+      await s2.connect(thread, { family: A.AF_UNSPEC });
+      assert.equal(s2.localName().addr, '0:0:0:0:0:0:0:0');
+      assert.equal(s2.localName().port, 0);
+      s3.bind(thread, { family: A.AF_INET6, addr: '0:0:0:0:0:0:0:0', port: ephemPort });
+      assert.equal(s3.localName().port, ephemPort);
+
+      // bind(::1, 0) + AF_UNSPEC keeps ::1 (addrLocked) and clears ephemeral port.
+      s2.bind(thread, { family: A.AF_INET6, addr: '0:0:0:0:0:0:0:1', port: 0 });
+      assert.ok((s2.localName().port ?? 0) > 0);
+      await s2.connect(thread, { family: A.AF_UNSPEC });
+      assert.equal(s2.localName().addr, '0:0:0:0:0:0:0:1');
+      assert.equal(s2.localName().port, 0);
+
+      // bind(::ffff:127.0.0.1, 0) then connect(::1) fails with EAFNOSUPPORT.
+      const s4 = new Socket(net, A.AF_INET6, A.SOCK_DGRAM, A.IPPROTO_UDP, 0).ref();
+      try {
+        s4.bind(thread, { family: A.AF_INET6, addr: '0:0:0:0:0:ffff:7f00:1', port: 0 });
+        await assert.rejects(
+          () => s4.connect(thread, { family: A.AF_INET6, addr: '0:0:0:0:0:0:0:1', port: 80 }),
+          (err: unknown) => err instanceof KError && err.errno === E.AFNOSUPPORT,
+        );
+      } finally {
+        s4.unref();
+      }
     } finally {
       s.unref();
+      s2.unref();
+      s3.unref();
     }
   });
 });

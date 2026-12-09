@@ -1365,11 +1365,13 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /** exec() once told it loads: `handed` once the new image is the worker's to start (onLoad then follows its instantiation). */
   private async execLoaded(task: Task, path: string, argv: string[], env: string[], handed: () => void, dirfd = A.AT_FDCWD, flags = 0): Promise<KValue> {
     const proc = task.proc;
+    if (path === '' && (flags & A.AT_EMPTY_PATH) === 0) throw new KError(E.NOENT);
     if (flags & ~(A.AT_EMPTY_PATH | A.AT_SYMLINK_NOFOLLOW)) throw new KError(E.INVAL);
     let loaded: LoadedExecutable;
-    if (path === '' && (flags & A.AT_EMPTY_PATH) !== 0) {
+    if (path === '') {
       if (dirfd === A.AT_FDCWD) throw new KError(E.ACCES);
-      loaded = await this.loader.loadFile(proc.fs, proc.cred, proc.fds.get(dirfd), dirfd, argv, task);
+      const entry = proc.fds.entry(dirfd);
+      loaded = await this.loader.loadFile(proc.fs, proc.cred, entry.file, dirfd, argv, task, entry.cloexec);
     } else {
       const base = this.baseFor(task, dirfd, path);
       loaded = await this.loader.load(proc.fs, proc.cred, base, path, argv, task, 0, (flags & A.AT_SYMLINK_NOFOLLOW) !== 0);
@@ -1757,6 +1759,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     proc.env = [];
     proc.image = null;
     proc.wasiShared = null;
+    proc.sigqueue = null;
     this.finishVfork(proc);
     proc.stopWait.wake();
 
@@ -1898,7 +1901,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   }
 
   /** Sends `sig` to a process (or to one specific thread of it). Returns false if an RT signal queue is full. */
-  sendSignal(proc: Process, sig: number, target?: Task, info?: SigInfo): boolean {
+  sendSignal(proc: Process, sig: number, target?: Task, info?: SigInfo, fallback = true): boolean {
     if (proc.state !== 'running' || sig <= 0 || sig >= A.NSIG) return true;
     // init ignores every signal.
     if (proc === this.init) return true;
@@ -1939,18 +1942,18 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     }
     const entry: SigInfo = info ?? { signo: sig, code: SI_KERNEL, pid: 0, uid: 0 };
     if (target) {
-      if (!enqueueSig(target, sig, entry)) return false;
+      if (!enqueueSig(target, sig, entry, fallback)) return false;
       this.recalcSignals(target);
     } else {
-      if (!enqueueSig(proc, sig, entry)) return false;
+      if (!enqueueSig(proc, sig, entry, fallback)) return false;
       for (const t of proc.threads.values()) this.recalcSignals(t);
     }
     proc.sigWait.wake();
     return true;
   }
 
-  sendSignalToTask(task: Task, sig: number, info?: SigInfo): boolean {
-    return this.sendSignal(task.proc, sig, task, info);
+  sendSignalToTask(task: Task, sig: number, info?: SigInfo, fallback = true): boolean {
+    return this.sendSignal(task.proc, sig, task, info, fallback);
   }
 
   signalProcessGroup(pgid: number, sig: number, info?: SigInfo): void {
