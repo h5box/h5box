@@ -1,7 +1,7 @@
 // Whether the frame page is same-site with the embedder's page: then the
 // portals' documents get a Document-Isolation-Policy (client.ts servePortals),
 // and the frame says once that a frame of another site is the deployment to
-// use (docs/browser.md, 第 0 段审过后定的).
+// use (docs/browser.md, 安全与 DIP 隔离).
 //
 // Sites are scheme and registrable domain (the port does not count). Most
 // pairs of addresses tell by their names; two hosts that end alike (a.x.y and

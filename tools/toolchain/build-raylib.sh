@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds raylib-demo (tools/toolchain/raylib/raylib-demo.c, docs/gui.md 二期): raylib 6.2 on its GLFW platform with
+# Builds raylib-demo (tools/toolchain/raylib/raylib-demo.c, docs/gui.md OpenGL ES → WebGL 2 桥与命令环): raylib 6.2 on its GLFW platform with
 # GLFW's Wayland backend, OpenGL ES 3.0 through h5box's EGL and GLES. Runs inside the toolchain image, g5 or later,
 # after build-wayland.sh and build-gles.sh with the same $WAYLAND_SRC (their root has libwayland-client, -cursor,
 # -egl, libxkbcommon, libEGL and libGLESv2, and wayland-scanner).

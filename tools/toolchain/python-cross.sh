@@ -1,7 +1,7 @@
 #!/bin/sh
 # The box's CPython as the build machine sees it: the "target interpreter"
 # that cross-compiles extension modules for it with setuptools, meson-python
-# or (later) maturin (docs/dynamic-loading.md, 第 7 条; docs/toolchain.md,
+# or (later) maturin (docs/dynamic-loading.md, 调用跳板、ABI 陷阱与构建坑; docs/toolchain.md,
 # "Python 的 C 扩展"). In the toolchain image, after build-python.sh:
 #
 #   tools/toolchain/python-cross.sh <dir> out/python/python3-dev.tar.gz src/python-3.14.10-build/bin/python3.14

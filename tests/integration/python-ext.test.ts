@@ -1,4 +1,4 @@
-// Python's C extension modules (docs/dynamic-loading.md, 第 7 条): the
+// Python's C extension modules (docs/dynamic-loading.md, 调用跳板、ABI 陷阱与构建坑): the
 // interpreter of demo/apps (tools/toolchain/build-python.sh, with dynamic
 // loading) imports the modules of tests/programs/bin/py (sources and how
 // they are built: tests/programs/py), prepared both ways, in a box booted

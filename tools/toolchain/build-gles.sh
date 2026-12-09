@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds h5box's libEGL and libGLESv2 (tools/toolchain/gles, docs/gui.md 二期), static, and programs on them. Runs
+# Builds h5box's libEGL and libGLESv2 (tools/toolchain/gles, docs/gui.md OpenGL ES → WebGL 2 桥与命令环), static, and programs on them. Runs
 # inside the toolchain image, g5 or later, after build-wayland.sh with the same $WAYLAND_SRC: it links that script's
 # libwayland-client, -egl, -cursor and libxkbcommon, runs its wayland-scanner, and installs the two libraries into its
 # root (wayland-root: headers, egl.pc, glesv2.pc), for whatever is built there next.

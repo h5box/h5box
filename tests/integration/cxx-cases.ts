@@ -1,4 +1,4 @@
-// C++ exceptions in a box (docs/dynamic-loading.md, 第 5 步), cases that Node
+// C++ exceptions in a box (docs/dynamic-loading.md, C++ 异常), cases that Node
 // (cxx.test.ts) and the browsers (tests/e2e/steps/79-cxx.mjs) both run, and the
 // engine behaviour the runtime relies on (src/shared/unwind.ts).
 

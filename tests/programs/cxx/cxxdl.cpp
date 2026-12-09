@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-// C++ exceptions across shared libraries (docs/dynamic-loading.md, 第 5 步):
+// C++ exceptions across shared libraries (docs/dynamic-loading.md, C++ 异常):
 // a program built with wali-c++ -fwasm-exceptions -rdynamic that loads
 // libcxa.so and libcxb.so (which needs libcxa.so) from DIR. Each library has
 // its own libc++ and its own copy of every type_info. Prints "ok"/"FAIL"

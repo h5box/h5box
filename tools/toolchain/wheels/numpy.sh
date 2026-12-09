@@ -3,7 +3,7 @@
 # `features` module, which PyPI's meson does not have). Linear algebra uses the
 # bundled lapack_lite; no SIMD (the box has none to dispatch to). Its C++ is built
 # without exceptions (numpy-noexcept.patch says what that changes and
-# docs/dynamic-loading.md, 第 4 步, lists each place); numpy-long-wider-than-intp.patch
+# docs/dynamic-loading.md, CPython 与预编译 wheel, lists each place); numpy-long-wider-than-intp.patch
 # makes a Python int too wide for intp an error (a unary ufunc on one: the int64 loop)
 # where its low 32 bits were taken. A recipe for
 # tools/toolchain/wheels/build.sh, which says what each part is.

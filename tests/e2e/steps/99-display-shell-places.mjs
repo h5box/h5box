@@ -1,4 +1,4 @@
-// The places of the storage the embedder mounted (docs/desktop.md 位置), on the desktop, in This PC and at a file
+// The places of the storage the embedder mounted (docs/desktop.md 此电脑与属性), on the desktop, in This PC and at a file
 // window's side, in the page and in a frame on another origin: two of one name (volumes at /a/data and /b/data; one
 // mounted in another of its name) each shown by its path; DesktopOptions.places names one and leaves another out (its
 // folder still opens); options that are not names or false are EINVAL.

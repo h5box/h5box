@@ -125,7 +125,7 @@ export function padded(module: Uint8Array, bytes: number): Uint8Array {
   return out;
 }
 
-/** The table of docs/dynamic-loading.md, 第 11 条: every file is refused with a message, the process goes on. */
+/** Checks from docs/dynamic-loading.md, 安全边界与校验上限: every file is refused with a message, the process goes on. */
 export function badFiles(basic: Uint8Array): BadFile[] {
   const garbled = basic.slice();
   for (let i = Math.floor(garbled.length * 0.6); i < garbled.length * 0.6 + 64; i += 3) garbled[i] ^= 0x5a;

@@ -1,4 +1,4 @@
-// The command ring (docs/gui.md, 二期): where a thread of a process that uses OpenGL ES puts its calls for its GPU
+// The command ring (docs/gui.md, OpenGL ES → WebGL 2 桥与命令环): where a thread of a process that uses OpenGL ES puts its calls for its GPU
 // worker, in the process's own linear memory. The process's GL and EGL library (tools/toolchain/gles) writes
 // commands and rings the bell; the GPU worker (worker.ts) reads them in order and answers the ones the process
 // waits for. Nothing here is trusted: the worker reads only within the ring it was given and ends it at the first

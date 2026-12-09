@@ -1,6 +1,6 @@
 # Matplotlib: plots drawn by the Agg rasterizer and written as PNG, JPEG (through Pillow), SVG, PDF
 # and PS. Seven extension modules, C++ with pybind11, built with meson-python: pybind11 needs C++
-# exceptions (wali-c++ -fwasm-exceptions, docs/dynamic-loading.md, 第 5 步). ft2font has FreeType,
+# exceptions (wali-c++ -fwasm-exceptions, docs/dynamic-loading.md, C++ 异常). ft2font has FreeType,
 # HarfBuzz, libraqm and SheenBidi linked in (text, its shaping and bidirectional layout), _qhull
 # Qhull (Delaunay triangulation): matplotlib's own meson subprojects (subprojects/*.wrap: the
 # versions and patches of its wheels on PyPI), from the releases below put in meson's package cache,

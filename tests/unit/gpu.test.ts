@@ -1,4 +1,4 @@
-// The GPU worker's parts that need no WebGL (src/gpu, docs/gui.md 二期): the command ring (encoding, batches, the
+// The GPU worker's parts that need no WebGL (src/gpu, docs/gui.md OpenGL ES → WebGL 2 桥与命令环): the command ring (encoding, batches, the
 // wrap and a full ring, the bell, answers, a ring given up), the C library's generated half of the command list,
 // the GLES commands on a WebGL of the test's (GL's errors, names, locations, data inline and by pointer, pointers
 // outside the memory), EGL's state in the worker (contexts, surfaces, the canvas a window waits for, frames), and

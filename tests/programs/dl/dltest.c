@@ -916,8 +916,8 @@ static int again(const char *lib, int n) {
 // and called (lib_set_data(1000 + i)) until dlopen() fails at the registry's
 // limit, with a message, and the process goes on. Then a thread that waited
 // all along, a thread started now and a forked child call each of them. Last,
-// each is closed: dlclose() unloads nothing (docs/dynamic-loading.md, 第 6
-// 条), so they stay usable, one opened again is the same, and closing them
+// each is closed: dlclose() unloads nothing (docs/dynamic-loading.md, 登记表与 C / 运行时边界),
+// so they stay usable, one opened again is the same, and closing them
 // makes no room for another.
 static int lots_n;
 static int (*lots_get[1024])(void);

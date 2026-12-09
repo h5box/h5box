@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-// C++ exceptions in a box (docs/dynamic-loading.md, 第 5 步): a static program
+// C++ exceptions in a box (docs/dynamic-loading.md, C++ 异常): a static program
 // built with wali-c++ -fwasm-exceptions and prepared with Asyncify (it forks
 // and calls setjmp). Each subcommand prints "ok <what>" or "FAIL <what>"
 // lines, and "destructor: <name>" whenever a Noisy object goes; the exit

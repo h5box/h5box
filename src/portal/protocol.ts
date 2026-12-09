@@ -83,7 +83,7 @@ const ISOLATE_PARAM = 'isolate';
 /**
  * The Document-Isolation-Policy of the portals' responses where the worker isolates them: a document of a box then
  * runs in a process of its own in Chromium (a loop in it leaves the embedder's page alone), where it would share the
- * embedder's page's (no frame) or a frame's that is same-site with it (docs/browser.md, 第 0 段：页面死循环).
+ * embedder's page's (no frame) or a frame's that is same-site with it (docs/browser.md, 页面死循环与同源渲染进程回收).
  * Browsers without DIP ignore it.
  */
 export const PORTAL_ISOLATION = 'isolate-and-credentialless';

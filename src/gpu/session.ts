@@ -1,4 +1,4 @@
-// One process's GPU in its GPU worker (docs/gui.md 3.3): its EGL contexts and surfaces as the worker has them,
+// One process's GPU in its GPU worker (docs/gui.md GPU Worker、命令环与隔离约束): its EGL contexts and surfaces as the worker has them,
 // and the rings of its threads, read in turn. A context is a WebGL 2 context, made when it is first made current,
 // on the canvas of the surface it is made current with: a window's canvas from the page, so that its frames go
 // straight to the page (or a canvas of the worker's own where no page shows the display, a pbuffer, none for

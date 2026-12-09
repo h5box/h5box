@@ -364,7 +364,7 @@ export class ProcessRuntime implements WaliHost {
     }
     // --- signal poll (end) ---
     // --- dynamic loading (begin) ---
-    // A call trampoline (CPython's, docs/dynamic-loading.md 第 7 条) calls a library's function from here:
+    // A call trampoline (CPython's, docs/dynamic-loading.md 调用跳板、ABI 陷阱与构建坑) calls a library's function from here:
     // a missing argument is 0 and an extra one is dropped, where call_indirect would trap on the type.
     if (imports.h5box && 'call_side' in imports.h5box) {
       imports.h5box.call_side = (f: number, a: number, b: number, c: number): unknown => {

@@ -1,5 +1,5 @@
 /*
- * gles3-check: OpenGL ES 3.0 as h5box's library and GPU worker give it on WebGL 2 (docs/gui.md 二期), checked on a
+ * gles3-check: OpenGL ES 3.0 as h5box's library and GPU worker give it on WebGL 2 (docs/gui.md OpenGL ES → WebGL 2 桥与命令环), checked on a
  * real WebGL in a pbuffer (EGL's surfaceless path, no window): samplers, 3D and array textures, pixel buffers,
  * mapped buffers, fences, occlusion queries, transform feedback, uniform blocks, integer attributes, non-square
  * matrices, the 64-bit and indexed queries, internal formats, what the library answers itself (glGet, glGetError),

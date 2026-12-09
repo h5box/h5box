@@ -1,4 +1,4 @@
-// GLES/EGL command-ring swap backpressure (tools/toolchain/gles/ring.c, egl.c; docs/gui.md 3.3):
+// GLES/EGL command-ring swap backpressure (tools/toolchain/gles/ring.c, egl.c; docs/gui.md 默认帧缓冲、浏览器出帧怪癖与 EGL 约定):
 // runs the committed WALI test binary gles-ring (tools/toolchain/gles/ring-test.c) in the real h5box
 // kernel with real pthreads and SYS_futex, covering 2^32 wraparound, >2 GiB out-of-window positions,
 // thread exit / ring replacement, multi-surface alternating swaps, interval 1 vs 0 backpressure,

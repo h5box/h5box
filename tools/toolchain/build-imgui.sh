@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds imgui-demo (docs/gui.md 二期): Dear ImGui 1.93.0's own example window for SDL3 and OpenGL 3
+# Builds imgui-demo (docs/gui.md OpenGL ES → WebGL 2 桥与命令环): Dear ImGui 1.93.0's own example window for SDL3 and OpenGL 3
 # (examples/example_sdl3_opengl3/main.cpp, as it is) with OpenGL ES 3.0 (IMGUI_IMPL_OPENGL_ES3: GLSL "#version 300 es",
 # GLES3/gl3.h, no loader), on the SDL3 with OpenGL ES that build-gles.sh builds and links; and imgui-wgpu-demo
 # (docs/webgpu.md): its example for SDL3 and WebGPU (examples/example_sdl3_wgpu/main.cpp, as it is) on h5box's

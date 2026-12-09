@@ -53,7 +53,7 @@ function needsGrant(k: Kernel, path: string): boolean {
 const HOME = '/root';
 
 /**
- * The mounts `list` as the shell shows them (docs/desktop.md 位置): those the embedder named in `given`
+ * The mounts `list` as the shell shows them (docs/desktop.md 此电脑与属性): those the embedder named in `given`
  * (DesktopOptions.places, by mount point: a name, or false), by that name or not at all; the home directory's volume
  * otherwise named by the shell (''); two or more of one name each by its path (but those the embedder named, as named).
  * `given` is the page's (outside the box), checked here too: what is neither a non-empty string nor false is not used.
@@ -232,7 +232,7 @@ class KernelFiles implements BoxFiles {
   /**
    * What the embedder mounted of external storage (and volumes): each at its mount point, by the point's last name; each
    * once, where it was first mounted (a bind mount a program of the box makes of one, or of a directory in one, is
-   * none: docs/desktop.md 位置). Not the drops' mounts (the display's own, DROP_DIR), nor what is mounted on / or on
+   * none: docs/desktop.md 此电脑与属性). Not the drops' mounts (the display's own, DROP_DIR), nor what is mounted on / or on
    * ~/Desktop itself (the desktop).
    * Named as the embedder's `given` says (placeNames()).
    */

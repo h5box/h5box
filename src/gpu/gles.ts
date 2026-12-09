@@ -1,4 +1,4 @@
-// OpenGL ES on WebGL, in the GPU worker (docs/gui.md 第 3 节): carries out the GL commands of a ring (commands.ts)
+// OpenGL ES on WebGL, in the GPU worker (docs/gui.md OpenGL ES → WebGL 2 桥与命令环): carries out the GL commands of a ring (commands.ts)
 // on a context's WebGL 2 context. The names of objects are the process's (its library makes them up); here they
 // map to WebGL's objects, made when first bound. Uniform locations are numbers the process got here, per program.
 // What WebGL does not have is made up for where it can be (client vertex arrays, glGet of what WebGL lacks, the

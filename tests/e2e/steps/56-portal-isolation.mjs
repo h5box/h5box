@@ -1,5 +1,5 @@
 // Portal Document-Isolation-Policy across deployments (src/portal/sw.ts, src/api/h5box.ts, src/frame/frame.ts,
-// src/frame/site.ts; docs/browser.md 第 0 段审过后定的):
+// src/frame/site.ts; docs/browser.md 安全与 DIP 隔离):
 //
 // - Page mode (no frame): portal responses carry Document-Isolation-Policy: isolate-and-credentialless. In Chromium
 //   the box's page runs in its own process, cannot reach the embedder's DOM (and vice versa), and a `while (true) {}`

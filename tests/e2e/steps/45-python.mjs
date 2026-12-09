@@ -58,7 +58,7 @@ export default async function ({ page, step, assert, has, capture, type, expectO
     }
   });
 
-  // C extension modules (docs/dynamic-loading.md, 第 7 条): trampoline + Asyncify fork representative checks; full suite runs in python-ext.test.ts.
+  // C extension modules (docs/dynamic-loading.md, 调用跳板、ABI 陷阱与构建坑): trampoline + Asyncify fork representative checks; full suite runs in python-ext.test.ts.
   if (fs.readFileSync(path.join(root, 'demo/apps/python3.wasm')).includes('call_side')) {
     await step('python: C extension modules: the call trampoline and fork in a callback with Asyncify', async () => {
       const bin = path.join(root, 'tests/programs/bin/py');

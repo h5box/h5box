@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // h5ext: the extension module of tests/integration/python-ext-cases.ts
-// (docs/dynamic-loading.md, 第 7 条), built with tools/toolchain/python-cross.sh
+// (docs/dynamic-loading.md, 调用跳板、ABI 陷阱与构建坑), built with tools/toolchain/python-cross.sh
 // (build.sh). It is written as real extension modules are, including what a
 // WebAssembly call_indirect refuses: functions whose type differs from the
 // pointer type CPython calls them through, one for each call site of the

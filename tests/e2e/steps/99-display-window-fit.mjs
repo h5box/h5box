@@ -1,4 +1,4 @@
-// Where a new window goes on the desktop (docs/display.md 窗口管理, docs/desktop.md 新窗口的摆放), with a real program
+// Where a new window goes on the desktop (docs/display.md 窗口管理, docs/desktop.md 外壳的桌面模式), with a real program
 // that asks for a window as large as the output (WordCraft, its desktop entry from the program package): it starts
 // maximized, its frame within the screen less the taskbar and its close button where a click finds it; a terminal (foot)
 // opened after it cascades within the work area; restored, WordCraft is smaller than the work area and wholly in it, and

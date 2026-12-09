@@ -1,5 +1,5 @@
 /*
- * libEGL (docs/gui.md 3.3): EGL 1.5 for OpenGL ES 2.0 and 3.0 contexts (WebGL 2 in the process's GPU worker), on
+ * libEGL (docs/gui.md 默认帧缓冲、浏览器出帧怪癖与 EGL 约定): EGL 1.5 for OpenGL ES 2.0 and 3.0 contexts (WebGL 2 in the process's GPU worker), on
  * Wayland (wl_egl_window, which libwayland-egl makes), surfaceless (EGL_MESA_platform_surfaceless) and with
  * pbuffers. A window surface's frames are shown from the worker's canvas: the display hears of the surface
  * through h5box's own protocol (h5box-gpu-v1.xml) and gets a buffer that stands for the canvas, which

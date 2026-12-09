@@ -463,7 +463,7 @@ export class DynamicLinker {
     return bytes.length;
   }
 
-  /** Drops a reference; nothing is unloaded (docs/dynamic-loading.md, 第 6 条). */
+  /** Drops a reference; nothing is unloaded (docs/dynamic-loading.md, 登记表与 C / 运行时边界). */
   dlclose(index: number): number {
     if (!this.reg || index <= 0 || index >= this.committed()) {
       this.err = 'invalid library handle';
@@ -1100,7 +1100,7 @@ export class DynamicLinker {
   }
 }
 
-/** Checks and compiles a library's content (the bad-file table of docs/dynamic-loading.md, 第 11 条). */
+/** Checks and compiles a library's content (docs/dynamic-loading.md, 安全边界与校验上限). */
 function compile(id: number, path: string, bytes: Uint8Array): Compiled {
   let dylink: Dylink;
   try {

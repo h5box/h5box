@@ -1,4 +1,4 @@
-// What goes between the kernel and a process's GPU worker (docs/gui.md, 二期), over the port the page gave the
+// What goes between the kernel and a process's GPU worker (docs/gui.md, OpenGL ES → WebGL 2 桥与命令环), over the port the page gave the
 // worker when the kernel asked it for one (kernel/gpu.ts). The worker gets the process's memory once, and the rings
 // of its threads as they come (ring.ts: the commands themselves go through those, not here); the display hands it
 // the canvases of the surfaces the process draws with EGL, and asks it for their pictures.

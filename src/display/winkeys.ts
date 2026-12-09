@@ -1,4 +1,4 @@
-// The desktop's keys for windows and its "show desktop" (docs/desktop.md 显示桌面与窗口的按键), in desktop.files.js: the
+// The desktop's keys for windows and its "show desktop" (docs/desktop.md 贴边与显示桌面), in desktop.files.js: the
 // desktop (desktop.ts) only looks, as a key goes down, whether Meta is held, and hands the key here once this script is
 // there (before: the keys do nothing of the desktop's). Meta+D, and the taskbar's narrow button at its end, minimize
 // every window shown and give the desktop the keyboard, and bring them back as they were if nothing was opened or raised

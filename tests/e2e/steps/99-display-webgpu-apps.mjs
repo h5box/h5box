@@ -1,4 +1,4 @@
-// webgpu.h beyond the triangle (docs/webgpu.md, 三期第 2 步), on an image of the step's own (mkrootfs names the
+// webgpu.h beyond the triangle (docs/webgpu.md, 怎样做的), on an image of the step's own (mkrootfs names the
 // programs; no other image has them): wgpu-compute, compute on one thread (a scan dispatched directly and indirectly,
 // read back; a shader's validation error in its scope, and the asynchronous pipeline made of it failing) and across
 // three (one makes the objects, another uses them at once, a third that puts no command waits for the futures; new

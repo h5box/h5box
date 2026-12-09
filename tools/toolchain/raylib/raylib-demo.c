@@ -1,5 +1,5 @@
 /*
- * raylib-demo: a raylib window in h5box's display (docs/gui.md 二期), on raylib's GLFW platform (Wayland, OpenGL ES
+ * raylib-demo: a raylib window in h5box's display (docs/gui.md OpenGL ES → WebGL 2 桥与命令环), on raylib's GLFW platform (Wayland, OpenGL ES
  * 3.0 through h5box's EGL and GLES). A ball the arrow keys move and a click puts where it was clicked (in its next
  * colour); Space changes the background. L disables the cursor (raylib's DisableCursor(): GLFW locks the pointer,
  * zwp_pointer_constraints_v1, and reads relative motion, zwp_relative_pointer_v1), which then moves the ball, or

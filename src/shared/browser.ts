@@ -228,7 +228,7 @@ export function classifyBrowserUrl(raw: string): BrowserUrl {
 }
 
 /**
- * Relaxes a Content-Security-Policy header ONLY for automation-session tabs (docs/browser.md 第 0 段审过后定的 #3):
+ * Relaxes a Content-Security-Policy header ONLY for automation-session tabs (docs/browser.md 安全与 DIP 隔离):
  * adds `'unsafe-eval'` and the page-agent script's SRI hash (`'sha256-...'`) to `script-src` (or `default-src` if
  * `script-src` is absent; plus the hash to `script-src-elem` if present). Every other directive is left untouched.
  * Multiple comma-separated policies are relaxed individually.

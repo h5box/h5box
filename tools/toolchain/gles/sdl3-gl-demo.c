@@ -1,5 +1,5 @@
 /*
- * sdl3-gl-demo: SDL3's renderers side by side (docs/gui.md 二期): the same frames drawn by the OpenGL ES 2 renderer
+ * sdl3-gl-demo: SDL3's renderers side by side (docs/gui.md OpenGL ES → WebGL 2 桥与命令环): the same frames drawn by the OpenGL ES 2 renderer
  * (h5box's EGL and GLES, the GPU worker) or by the software renderer (SDL's wl_shm framebuffer).
  *
  *   sdl3-gl-demo [--renderer opengles2|software] [--frames N] [--size WxH] [--sprites N]

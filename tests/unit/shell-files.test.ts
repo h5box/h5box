@@ -821,7 +821,7 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
     for (const word of [opWords('en').deleteNote, opWords('en').copying, opWords('en').trash.emptyFailed, pickerWords('en').replace, pickerWords('zh').readOnly, 'Sort by', 'Date modified']) assert.ok(!code.includes(word), word);
     // Nor the question before something goes (window.ts ask()), what a drag draws and says, the details' cells, a download's word, the trash's restore.
     for (const word of ['alertdialog', '.f-dialog', '.f-ghost', '.fv .icon i {', windowWords('en').moveTo, windowWords('en').noFolderDownload, opWords('en').trash.unknownLeft]) assert.ok(!code.includes(word), word);
-    // Nor the keys for windows past a look at Meta: show desktop's account, Meta+arrows (winkeys.ts, docs/desktop.md 显示桌面与窗口的按键).
+    // Nor the keys for windows past a look at Meta: show desktop's account, Meta+arrows (winkeys.ts, docs/desktop.md 贴边与显示桌面).
     assert.ok(!('src/display/winkeys.ts' in inputs), 'winkeys');
     assert.ok(!code.includes('tiled-left'), 'tiled-left');
     // Nor the trash's entries to its tasks, which only the engine calls (engine.ts putAll(), restoreAll(), purgeAll()): what each leaves in the code.

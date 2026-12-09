@@ -1,5 +1,5 @@
 /*
- * gles2-demo: a window drawn with OpenGL ES 2.0 through h5box's EGL and GLES (docs/gui.md 二期): a triangle that
+ * gles2-demo: a window drawn with OpenGL ES 2.0 through h5box's EGL and GLES (docs/gui.md OpenGL ES → WebGL 2 桥与命令环): a triangle that
  * turns, textured with a checkerboard, over a background whose colour a key press changes. For the display's tests
  * and for measuring:
  *

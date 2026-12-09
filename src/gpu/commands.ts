@@ -218,7 +218,7 @@ export const GLES: CommandSpec[] = [
   cmd(215, 'glUniform2ui', 'Luu', 'GLint location, GLuint v0, GLuint v1'),
   cmd(216, 'glUniform3ui', 'Luuu', 'GLint location, GLuint v0, GLuint v1, GLuint v2'),
   cmd(217, 'glUniform4ui', 'Luuuu', 'GLint location, GLuint v0, GLuint v1, GLuint v2, GLuint v3'),
-  // The rest of OpenGL ES 3.0, as far as WebGL 2 goes (docs/gui.md 3.1 has what it does not). Samplers:
+  // The rest of OpenGL ES 3.0, as far as WebGL 2 goes (docs/gui.md 与 WebGL 2 的差异及本地查询 has what it does not). Samplers:
   cmd(218, 'glBindSampler', 'uM', 'GLuint unit, GLuint sampler'),
   withData(219, 'glDeleteSamplers', ''),
   cmd(220, 'glSamplerParameteri', 'Mui', 'GLuint sampler, GLenum pname, GLint param'),
@@ -290,7 +290,7 @@ export const GLES: CommandSpec[] = [
 ];
 
 /**
- * The pnames whose glGet the library answers itself (docs/gui.md 二期第 2 步): values that are whole numbers (enums,
+ * The pnames whose glGet the library answers itself (docs/gui.md 与 WebGL 2 的差异及本地查询): values that are whole numbers (enums,
  * names, booleans, sizes), how many each has, and whether it is one of the context's limits (they never change).
  * One h5Snapshot gives them all: the limits are kept, the rest until a command that may change state is put in
  * (any but a query). A program asks for many in a row (Dear ImGui each frame), and each would be a round trip.

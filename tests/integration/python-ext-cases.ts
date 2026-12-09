@@ -1,4 +1,4 @@
-// Python's C extension modules (docs/dynamic-loading.md, 第 7 条) as BusyBox
+// Python's C extension modules (docs/dynamic-loading.md, 调用跳板、ABI 陷阱与构建坑) as BusyBox
 // shell scripts with the exact output each prints, as python-cases.ts has
 // them for the rest of Python. Node runs them (python-ext.test.ts) and the
 // browsers run the representative group (tests/e2e/steps/45-python.mjs). The

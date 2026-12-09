@@ -1,7 +1,7 @@
 # kiwisolver: the Cassowary constraint solver (matplotlib lays out with it): C++ on cppy's
 # headers, built with setuptools. The solver reports conflicts with C++ exceptions, which its
 # bindings turn into Python exceptions: built with wali-c++ -fwasm-exceptions
-# (docs/dynamic-loading.md, 第 5 步). A recipe for tools/toolchain/wheels/build.sh, which
+# (docs/dynamic-loading.md, C++ 异常). A recipe for tools/toolchain/wheels/build.sh, which
 # says what each part is. BSD-3-Clause (LICENSE); cppy (build only, its headers): BSD-3-Clause.
 version=1.5.1
 sources="

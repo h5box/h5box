@@ -1,5 +1,5 @@
 /*
- * Tests for h5box's GLES/EGL swap backpressure in ring.c and egl.c (docs/gui.md 3.3):
+ * Tests for h5box's GLES/EGL swap backpressure in ring.c and egl.c (docs/gui.md 默认帧缓冲、浏览器出帧怪癖与 EGL 约定):
  *   - window:       h5_wait_tail inside/outside (tail, next] across 2^32 wraparound and >2 GiB gaps
  *   - ring-change:  thread exit + new thread (new ring id, eglMakeCurrent clearing has_prev_swap)
  *   - multi-surface: alternating swaps on two window surfaces, interval 1 backpressure vs interval 0,

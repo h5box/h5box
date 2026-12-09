@@ -1,5 +1,5 @@
 // A document program of the box (WordCraft, GridCraft: 99-display-wordcraft.mjs, 99-display-gridcraft.mjs) asks for its Open,
-// Save and Save As through the portal, and the desktop's own file chooser answers (docs/portal-chooser.md 第 7 节第 3 步,
+// Save and Save As through the portal, and the desktop's own file chooser answers (docs/toolchain-rust.md 选择框经 portal,
 // docs/desktop.md 选择框). One scenario for both programs, over the desktop shell in the page (Chinese):
 //   Open: the chooser is the program's window's (modal, over it, with the keyboard); the file it gives is the one the
 //   program opens (what is typed and saved goes into that file); Escape and the Cancel button leave things as they were;

@@ -1,4 +1,4 @@
-// C++ exceptions in the browser (docs/dynamic-loading.md, 第 5 步): first what
+// C++ exceptions in the browser (docs/dynamic-loading.md, C++ 异常): first what
 // the runtime relies on, that this engine lets the error of a trap through
 // WebAssembly's catch_all handlers (in the page and in a worker, where
 // processes run); then the cases of tests/integration/cxx-cases.ts. The

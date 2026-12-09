@@ -312,7 +312,7 @@ export function registerBrowserTab(
  * `isolate`: the worker gives the portals' documents a Document-Isolation-Policy (PORTAL_ISOLATION), which puts them
  * in a process of their own in Chromium. The caller says, by where it runs: the page that owns the box (no frame), or
  * a frame that is same-site with the embedder's page; not a frame of another site, whose documents are apart from the
- * embedder's page already and would share the frame's process with it (docs/browser.md, 第 0 段：页面死循环).
+ * embedder's page already and would share the frame's process with it (docs/browser.md, 页面死循环与同源渲染进程回收).
  */
 export async function servePortals(
   link: FrameKernel,

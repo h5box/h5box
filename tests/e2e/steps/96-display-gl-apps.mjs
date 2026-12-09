@@ -1,4 +1,4 @@
-// Real programs on OpenGL ES (docs/gui.md 二期第 2 步): raylib-demo (raylib 6.2 on GLFW's Wayland backend) and imgui-demo
+// Real programs on OpenGL ES (docs/gui.md 默认帧缓冲、浏览器出帧怪癖与 EGL 约定): raylib-demo (raylib 6.2 on GLFW's Wayland backend) and imgui-demo
 // (Dear ImGui's own SDL3 + OpenGL 3 example, on OpenGL ES 3.0), on an image of the step's own (mkrootfs names them; no
 // other image has them), written next to the demo's while the step runs. On a page and in a frame on another origin:
 // their windows' frames on the page and in box.display.screenshot() with the colours they draw, a click and a key take

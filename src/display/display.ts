@@ -1,7 +1,7 @@
 // The display: a Wayland compositor with no screen (docs/display.md). Clients in the box connect to a socket in
 // $XDG_RUNTIME_DIR, make windows (xdg_toplevel) out of surfaces whose buffers they share (wl_shm), and commit
 // frames; the embedder lists the windows, takes pictures of the output or of one window, and sends pointer and
-// keyboard input, which goes the way a page's input will go (docs/gui.md, 一期的分步).
+// keyboard input, which goes the way a page's input will go (docs/display.md).
 //
 // Headless, nothing is drawn until a picture is asked for: a committed buffer stays the client's, read where the
 // client keeps it (DisplayHost.read) when a picture is taken, and released once the surface shows another. Frame
@@ -71,7 +71,7 @@ export interface DisplayInfo {
   env: Record<string, string>;
   /**
    * The desktop's LANG while attached to a page with a language (posixLocale of its lang): what launch() gives programs
-   * (docs/desktop.md 环境). Not in `env`, which box.exec() gets; absent otherwise.
+   * (docs/desktop.md 登记与启动). Not in `env`, which box.exec() gets; absent otherwise.
    */
   lang?: string;
 }

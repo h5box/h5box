@@ -1,4 +1,4 @@
-// C++ exceptions (docs/dynamic-loading.md, 第 5 步): the programs of
+// C++ exceptions (docs/dynamic-loading.md, C++ 异常): the programs of
 // tests/programs/bin/cxx (sources and how they are built: tests/programs/cxx/)
 // in a box under Node; the browsers run the same cases (tests/e2e/steps/79-cxx.mjs).
 // Neither the programs nor the libraries are in the root filesystem images:

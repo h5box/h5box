@@ -331,7 +331,7 @@ PY
 # first import there (an image's files all have the same time, so a timestamp
 # .pyc would not do). Not the test suites' (a tests/ directory): they compile when
 # they run. pip in a box compiles every module again as it installs (its default).
-# The c step does it unless PYC=no (docs/dynamic-loading.md, 第 4 步, has the numbers).
+# The c step does it unless PYC=no (docs/dynamic-loading.md, CPython 与预编译 wheel, has the numbers).
 add_pyc() {
   "$buildpy" -E - "$1" <<'PY'
 import base64, hashlib, io, os, posixpath, py_compile, re, sys, tempfile, zipfile

@@ -1,5 +1,5 @@
 /*
- * h5box's libEGL and libGLESv2 (docs/gui.md 二期): what their parts share. A thread's GL and EGL calls become
+ * h5box's libEGL and libGLESv2 (docs/gui.md OpenGL ES → WebGL 2 桥与命令环): what their parts share. A thread's GL and EGL calls become
  * commands in its ring, in the process's own memory (ring.c, src/gpu/ring.ts), which the process's GPU worker
  * carries out on WebGL (src/gpu). Most calls only put their command there; those that answer ring the bell and
  * wait for the worker.

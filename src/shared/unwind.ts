@@ -10,7 +10,7 @@
 // process that is gone. The error object of a trap is the exception: V8,
 // SpiderMonkey and JavaScriptCore let no catch_all catch it, also when
 // JavaScript has caught it and throws it again, every time, as the same
-// object (docs/dynamic-loading.md, 第 5 步; tests/unit/unwind.test.ts and the
+// object (docs/dynamic-loading.md, C++ 异常; tests/unit/unwind.test.ts and the
 // browser step 79-cxx check that the engines still do). So the runtime makes
 // one such error per worker, throws it, and keeps here what it is for.
 

@@ -1,4 +1,4 @@
-// The GPU worker (dist/gpu.worker.js, docs/gui.md 二期): one for each process that uses OpenGL ES, started by the
+// The GPU worker (dist/gpu.worker.js, docs/gui.md OpenGL ES → WebGL 2 桥与命令环): one for each process that uses OpenGL ES, started by the
 // page (or the frame's document) when the kernel asks it for one (kernel/gpu.ts), with a port to the kernel. It
 // gets the process's memory and its threads' rings (ring.ts), and carries out their commands on WebGL 2 contexts
 // (session.ts, gles.ts); the display gives it the page's canvases of the windows the process draws with EGL. It

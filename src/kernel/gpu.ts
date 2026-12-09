@@ -1,4 +1,4 @@
-// /dev/gpu: a process's way to its GPU worker (docs/gui.md 二期, src/gpu). The worker is the page's (or the frame
+// /dev/gpu: a process's way to its GPU worker (docs/gui.md OpenGL ES → WebGL 2 桥与命令环, src/gpu). The worker is the page's (or the frame
 // document's): the kernel asks for one through the platform (Platform.requestGpu), with a port it keeps, and
 // hands it the process's memory and, as its threads give them, their rings. Which process a worker serves is
 // fixed when it starts: a child that inherits the descriptor (fork) gets one of its own when it asks; exec and

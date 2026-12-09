@@ -56,7 +56,7 @@ export const ASYNCIFY_IMPORTS = [
   'wali._setjmp',
   'wali.sigsetjmp',
   // --- dynamic loading (begin) ---
-  // A call trampoline's way into a library (CPython's, docs/dynamic-loading.md 第 7 条): the runtime calls the
+  // A call trampoline's way into a library (CPython's, docs/dynamic-loading.md 调用跳板、ABI 陷阱与构建坑): the runtime calls the
   // library's function from JavaScript, and one prepared with --side-asyncify may unwind through it (fork() in a
   // callback). Calling it again on the rewind calls the function again, which rewinds.
   'h5box.call_side',

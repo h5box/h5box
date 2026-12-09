@@ -1,4 +1,4 @@
-// OpenGL ES on a page (docs/gui.md 二期, src/gpu): programs that draw with h5box's EGL and GLES, each with a GPU worker
+// OpenGL ES on a page (docs/gui.md OpenGL ES → WebGL 2 桥与命令环, src/gpu): programs that draw with h5box's EGL and GLES, each with a GPU worker
 // that the page (or the frame's document) starts, on an image of the step's own (mkrootfs names gles2-demo, es2gears
 // and sdl3-gl-demo, which no other image has), written next to the demo's while the step runs. gles2-demo's turning
 // triangle: its frames on the page (the background's colour in the page's picture and in box.display.screenshot(),

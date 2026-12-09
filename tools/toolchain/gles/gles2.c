@@ -1,12 +1,12 @@
 /*
- * libGLESv2 (docs/gui.md 第 3 节): OpenGL ES 2.0 and 3.0, as commands for the process's GPU worker, which carries
+ * libGLESv2 (docs/gui.md OpenGL ES → WebGL 2 桥与命令环): OpenGL ES 2.0 and 3.0, as commands for the process's GPU worker, which carries
  * them out on WebGL 2 (src/gpu/gles.ts). The functions that only put their command in the ring come from
  * commands.h; here are those that keep state (bindings, pixel storage, client vertex arrays, names, mapped
  * buffers), carry data (inline when short, else by pointer: the worker reads the process's memory and the call
  * waits; or at an offset in a bound pixel buffer), or answer. Object names are made here (glGen*, glCreate*,
  * glFenceSync); the worker makes WebGL's objects for them.
  *
- * What WebGL 2 does not have ends in a GL error (docs/gui.md 3.1): program binaries (there are no formats),
+ * What WebGL 2 does not have ends in a GL error (docs/gui.md 与 WebGL 2 的差异及本地查询): program binaries (there are no formats),
  * glShaderBinary; glMapBufferRange is a copy in the process's memory that goes back by glBufferSubData. OpenGL
  * ES 3.1 and later are not here (calls to them do not link; eglGetProcAddress gives NULL).
  *
@@ -871,7 +871,7 @@ GL_APICALL void GL_APIENTRY glInvalidateSubFramebuffer(GLenum target, GLsizei nu
 
 /* --- queries ---------------------------------------------------------------------------------------------- */
 
-/* What the library answers itself (docs/gui.md 二期第 2 步): glGetError when no command was put in since GL last
+/* What the library answers itself (docs/gui.md 与 WebGL 2 的差异及本地查询): glGetError when no command was put in since GL last
  * said it had none; and glGet of SNAPSHOT's pnames from one h5Snapshot: the limits for good, the rest until a command
  * that may change state (any but a query) is put in. Each answer is the worker's own, as it gave it then. */
 
