@@ -156,6 +156,38 @@ describe('display: who operates the seat (arbiter)', () => {
     }
   });
 
+  it("handoff 'pause': resume() clears stale lastAgent so who stays null and moving away does not ghost re-pause", () => {
+    const { a, at } = clocked();
+    a.attach({ quietMs: 2000, idleMs: 5000, handoff: 'pause' });
+
+    // Agent acts at t=1000, user clicks to pause at t=1500, resumed at t=2000 (well within idleMs).
+    at(1000);
+    a.agent([{ type: 'pointer', x: 50, y: 50 }]);
+    at(1500);
+    a.user([{ type: 'button', pressed: true }, { type: 'button', pressed: false }]);
+    assert.equal(a.state().paused, true);
+    at(2000);
+    a.resume();
+    assert.deepEqual(a.state(), { who: null, pointer: null, holding: false, wait: 0 });
+    assert.equal(a.refusal(), null);
+
+    // Moving mouse >= 10 px away from the resume button or receiving a trailing keyup must not ghost re-pause.
+    at(2100);
+    assert.deepEqual(a.user([{ type: 'pointer', x: 10, y: 10 }, { type: 'pointer', x: 25, y: 10 }]), []);
+    assert.equal(a.state().paused, undefined);
+    at(2150);
+    assert.deepEqual(a.user([{ type: 'key', key: 'KeyR', pressed: false }]), []);
+    assert.equal(a.state().paused, undefined);
+
+    // An in-flight ctl write still keeps who === 'agent' after resume().
+    at(5000);
+    a.ctlStart();
+    a.pause('user');
+    a.resume();
+    assert.equal(a.state().who, 'agent');
+    assert.equal(a.ctlEnd(), false);
+  });
+
   it("handoff 'pause': < 8 px pure pointer/relative jitter does not pause, release agentHeld, or trigger EBUSY; >= 8 px pauses and leave() resets origin", () => {
     const { a, at } = clocked();
     a.attach({ quietMs: 2000, idleMs: 5000, handoff: 'pause' });
