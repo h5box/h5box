@@ -10,7 +10,7 @@
 
 import type { BrowserHostApi } from '../browser/host.ts';
 import type { AppIcon, AppInfo } from './apps.ts';
-import { FOLDER, NO_ICON } from './files/icons.ts';
+import { FOLDER, NO_ICON, svg } from './files/icons.ts';
 import { onDesk, type Item, type Listing } from './files/model.ts';
 import { createFileShell, FILES_STYLE } from './files/shell.ts';
 import { cellsOf, keyOf, SPOTS, SPOTS_MAX, spotsOf, type Spots } from './files/spots.ts';
@@ -128,8 +128,8 @@ export interface Desktop {
   left(): number;
   /** The language the desktop settled on (options.lang, else navigator.language, else 'en'): ScreenInit.lang. */
   lang(): string;
-  /** The display is attached with this desktop: its calls for a desktop's files and places are answered from now on. */
-  attached(): void;
+  /** The display is attached with this desktop: starts reading its files and places, resolving once the initial desktop is drawn. */
+  attached(): Promise<void>;
   /** The windows changed (the screen's layout). */
   layout(windows: ScreenWindow[]): void;
   /** The display is about to be taken off the page: what its windows still had to send goes first. */
@@ -169,12 +169,10 @@ const PRELOAD_MS = 2000;
 /** The least time between two notices of the same limit (docs/desktop.md 任务管理器). */
 const LIMIT_NOTICE_MS = 60_000;
 /** The task manager's picture: a window with a line of what is used. */
-const TASKS_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2.5" fill="#2f6fd6"/><rect x="4" y="7" width="16" height="12" rx="1" fill="#eaf2ff"/><path d="M5 15h3l2-5 3 7 2-4h4" fill="none" stroke="#2f6fd6" stroke-width="1.6" stroke-linejoin="round"/></svg>')}`;
-
-const NOTEPAD_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="4" y="2.5" width="16" height="19" rx="2" fill="#f4f6fa"/><rect x="4" y="2.5" width="16" height="4" rx="2" fill="#3b8fe0"/><path d="M7.5 10h9M7.5 13h9M7.5 16h6" stroke="#8a94a6" stroke-width="1.4" stroke-linecap="round"/><path d="M15.5 20.5l5-5 1.6 1.6-5 5h-1.6z" fill="#f2b233"/></svg>')}`;
-
+const TASKS_ICON = svg('<rect x="2" y="3" width="20" height="18" rx="2.5" fill="#2f6fd6"/><rect x="4" y="7" width="16" height="12" rx="1" fill="#eaf2ff"/><path d="M5 15h3l2-5 3 7 2-4h4" fill="none" stroke="#2f6fd6" stroke-width="1.6" stroke-linejoin="round"/>', '0 0 24 24');
+const NOTEPAD_ICON = svg('<rect x="4" y="2.5" width="16" height="19" rx="2" fill="#f4f6fa"/><rect x="4" y="2.5" width="16" height="4" rx="2" fill="#3b8fe0"/><path d="M7.5 10h9M7.5 13h9M7.5 16h6" stroke="#8a94a6" stroke-width="1.4" stroke-linecap="round"/><path d="M15.5 20.5l5-5 1.6 1.6-5 5h-1.6z" fill="#f2b233"/>', '0 0 24 24');
 /** The browser's picture: a ring of three colours around a blue centre. */
-const BROWSER_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><path d="M24 24 5.8 13.5A21 21 0 0 1 42.2 13.5z" fill="#38bdf8"/><path d="M24 24 42.2 13.5A21 21 0 0 1 24 45z" fill="#34d399"/><path d="M24 24V45A21 21 0 0 1 5.8 13.5z" fill="#6366f1"/><circle cx="24" cy="24" r="10.6" fill="#fff"/><circle cx="24" cy="24" r="8.2" fill="#2f7cf0"/></svg>')}`;
+const BROWSER_ICON = svg('<path d="M24 24 5.8 13.5A21 21 0 0 1 42.2 13.5z" fill="#38bdf8"/><path d="M24 24 42.2 13.5A21 21 0 0 1 24 45z" fill="#34d399"/><path d="M24 24V45A21 21 0 0 1 5.8 13.5z" fill="#6366f1"/><circle cx="24" cy="24" r="10.6" fill="#fff"/><circle cx="24" cy="24" r="8.2" fill="#2f7cf0"/>');
 
 /** A window the desktop draws itself in the element the screen made for it (a file window, the task manager, a notepad, the browser). */
 interface OwnWindow {
@@ -297,8 +295,8 @@ export function createDesktop(h: DesktopHost): Desktop {
     if (!id || !byId.get(id)?.icon) return Promise.resolve(null);
     const size = Math.min(1024, Math.ceil(css * (devicePixelRatio || 1)));
     const key = `${id} ${size}`;
-    let url = icons.get(key);
-    if (!url) icons.set(key, (url = (h.call('icon', id, { size }) as Promise<AppIcon | null>).then((i) => (i ? dataUrl(i) : null), () => null)));
+    let url = icons.get(key) ?? icons.get(id);
+    if (!url) icons.set(key, (url = (h.call('icon', id, { size }) as Promise<AppIcon | null>).then((i) => (i ? (i.width === null && icons.set(id, url!), dataUrl(i)) : null), () => null)));
     return url;
   };
   const img = (id: string | undefined, css: number): HTMLImageElement => {
@@ -405,6 +403,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     const rest = apps.filter((a) => a.desktop && !have.has(a.id)).map((a): Item => ({ path: a.id, name: a.name, dir: false, app: a }));
     const mounts = fs.places().filter((p) => p.kind === 'mount' && p.path !== HOME).map((p): Item => ({ path: p.path, name: p.name, dir: true, place: p }));
     deskView.show(fs.sort([...fs.system(), browserIcon, ...mounts, ...listed, ...rest]));
+    if (ready && timings.listed && listing && listing.state !== 'loading') (ready(), (ready = undefined));
   };
   const browserName = /^zh\b/i.test(lang) ? '浏览器' : 'Browser';
   const browserIcon: Item = {
@@ -577,6 +576,7 @@ export function createDesktop(h: DesktopHost): Desktop {
   const timings: { listed?: number; drawn?: number } = {};
   (h.host as { h5boxDesktop?: typeof timings }).h5boxDesktop = timings;
   let asked = 0;
+  let ready: (() => void) | undefined;
   const refresh = (): void => {
     const n = ++asked;
     (h.call('apps', { lang }) as Promise<AppInfo[]>).then(
@@ -596,7 +596,7 @@ export function createDesktop(h: DesktopHost): Desktop {
           .then(() => Promise.all([...desk.querySelectorAll('img')].map((i) => i.decode().catch(() => {}))))
           .then(() => requestAnimationFrame(() => (timings.drawn ??= performance.timeOrigin + performance.now())));
       },
-      () => {},
+      () => (ready?.(), (ready = undefined)),
     );
   };
   refresh();
@@ -799,6 +799,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     left: () => Math.round(20 + (parseFloat(getComputedStyle(desk).getPropertyValue('--h5box-icon-size')) || DESK_ICON) + 42),
     lang: () => lang,
     attached() {
+      const p = new Promise<void>((r) => (ready = r));
       // Where the icons are, before they are shown (a second at most: else as if nowhere, until it comes, if nothing was put meanwhile).
       const got = (s: Spots): void => {
         if (spots?.size || (spots && !s.size)) return;
@@ -812,6 +813,7 @@ export function createDesktop(h: DesktopHost): Desktop {
         drawDesk();
       });
       fs.placesChanged();
+      return p;
     },
     layout(list) {
       windows = list;
@@ -876,6 +878,7 @@ export function createDesktop(h: DesktopHost): Desktop {
       for (const n of notices.values()) clearTimeout(n);
       unidle(preload);
       clearTimeout(unread);
+      ready?.();
       offDesk();
       offPlaces();
       for (const id of wins.keys()) drop(id);

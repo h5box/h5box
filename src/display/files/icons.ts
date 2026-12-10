@@ -4,7 +4,7 @@
 
 import type { FileKind } from './open.ts';
 
-const svg = (body: string): string => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">${body}</svg>`)}`;
+export const svg = (body: string, vb = '0 0 48 48'): string => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb}">${body}</svg>`)}`;
 /** A sheet of paper with its corner folded, and `mark` on it. */
 const page = (mark = ''): string =>
   svg(`<path d="M12 4h17l9 9v27a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4z" fill="#f4f6fa"/><path d="M29 4v6a3 3 0 0 0 3 3h6z" fill="#c3cad6"/>${mark}`);

@@ -444,9 +444,11 @@ async function main(): Promise<void> {
 
   step(2);
   await box.display.enable();
-  const apps = (await box.display.apps({ lang })).filter((a) => !a.noDisplay && !a.desktop);
   step(3);
-  if (fresh) await welcome(box, apps);
+  if (fresh) {
+    const apps = (await box.display.apps({ lang })).filter((a) => !a.noDisplay && !a.desktop);
+    await welcome(box, apps);
+  }
 
   await portals;
   // The box's pages (the desktop's browser, its programs' windows) open only where this browser keeps them apart from this page.
@@ -457,15 +459,21 @@ async function main(): Promise<void> {
     return yes;
   };
   await box.display.attach(el('screen'), { desktop: { lang }, web: { links } });
-  // The desktop lists the applications as it is attached, then draws: once this list is back, so is the desktop's.
-  await box.display.apps({ lang });
-  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  // attach() resolves once the desktop has listed applications, spots and ~/Desktop and drawn them; wait one frame for paint.
+  await new Promise((r) => requestAnimationFrame(r));
   el('bar').style.width = '100%';
   state('ready');
   splash.classList.add('gone');
-  const gone = (): void => void (splash.classList.contains('gone') && splash.remove());
-  splash.addEventListener('transitionend', gone, { once: true });
-  setTimeout(gone, 1000);
+  const gone = (): void => {
+    if (!splash.classList.contains('gone')) return;
+    splash.removeEventListener('transitionend', onFadeEnd);
+    splash.remove();
+  };
+  const onFadeEnd = (ev: TransitionEvent): void => {
+    if (ev.target === splash && ev.propertyName === 'opacity') gone();
+  };
+  splash.addEventListener('transitionend', onFadeEnd);
+  setTimeout(gone, 400);
   watch(box, kept);
 }
 

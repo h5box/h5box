@@ -559,6 +559,30 @@ describe('the registry', () => {
     }
   });
 
+  it('first watch reuses an in-flight or just-completed scan instead of rescanning unconditionally', async () => {
+    const t = clock();
+    try {
+      const f = new Files();
+      f.put('/usr/share/applications/a.desktop', entry({ Name: 'A', Exec: 'x' }));
+      const { apps, changed } = registry(f);
+      // Unwatched list right before watch (as desktop's initial refresh() before attach).
+      assert.deepEqual((await apps.list()).map((a) => a.id), ['a.desktop']);
+      const readsAfterList = f.reads;
+      apps.watch('page', true);
+      await t.pass(0);
+      assert.equal(f.reads, readsAfterList, 'reuses the fresh scan without an immediate second gather');
+      assert.equal(f.watches.filter((w) => w.on).length, 1);
+      // A file written before the watch attached is still picked up by the settled reread.
+      f.put('/usr/share/applications/b.desktop', entry({ Name: 'B', Exec: 'x' }));
+      await t.pass(150);
+      assert.equal(changed(), 1);
+      assert.deepEqual((await apps.list()).map((a) => a.id), ['a.desktop', 'b.desktop']);
+      apps.watch('page', false);
+    } finally {
+      t.restore();
+    }
+  });
+
   it('reads again once changes have been quiet for 100 ms, or a second after the first while they go on', async () => {
     const t = clock();
     try {
