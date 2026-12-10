@@ -2,6 +2,7 @@
 
 # h5box
 
+[![在线体验: h5box.dev](https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-h5box.dev-ff6a00)](https://h5box.dev/)
 [![Release](https://img.shields.io/github/v/release/h5box/h5box?label=release)](https://github.com/h5box/h5box/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Browsers: Chromium · Firefox](https://img.shields.io/badge/browsers-Chromium%20%7C%20Firefox-brightgreen)](#浏览器支持与限制)
@@ -11,7 +12,8 @@
 [English](README.md) · [快速开始](#快速开始) · [截图画廊](#截图画廊) · [能力一览](#能力一览) · [架构](#架构) · [性能](#性能) · [文档目录](docs/README.md)
 
 **h5box 是跑在浏览器标签页里的 Linux 兼容内核与人机共享桌面。**<br>
-不用服务器，打开网页就是一台 AI 和人一起用的电脑。
+不用服务器，打开网页就是一台 AI 和人一起用的电脑。<br>
+**[▶ 在线体验](https://h5box.dev/)**：打开就是浏览器桌面，另有 [开发者视图](https://h5box.dev/dev.html)。
 
 <img src="docs/deckcraft-box-desktop-zh.png" alt="h5box 浏览器桌面：桌面图标、任务栏与在标签页中运行的办公演示程序" width="780">
 

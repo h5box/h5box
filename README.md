@@ -2,6 +2,7 @@
 
 # h5box
 
+[![Live demo: h5box.dev](https://img.shields.io/badge/live%20demo-h5box.dev-ff6a00)](https://h5box.dev/)
 [![Release](https://img.shields.io/github/v/release/h5box/h5box?label=release)](https://github.com/h5box/h5box/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Browsers: Chromium · Firefox](https://img.shields.io/badge/browsers-Chromium%20%7C%20Firefox-brightgreen)](#browsers-and-limits)
@@ -11,7 +12,8 @@
 [中文说明](README.zh.md) · [Quick start](#quick-start) · [Gallery](#gallery) · [Capabilities](#capabilities) · [Architecture](#architecture) · [Performance](#performance) · [Docs](docs/README.md)
 
 **h5box is a Linux-compatible kernel and a desktop shared by people and AI, running in a browser tab.**<br>
-No server required — open a web page and you have a computer where AI and people work side by side.
+No server required — open a web page and you have a computer where AI and people work side by side.<br>
+**[▶ Try it live](https://h5box.dev/)**: the browser desktop, plus a [developer view](https://h5box.dev/dev.html).
 
 <img src="docs/deckcraft-box-desktop-zh.png" alt="h5box browser desktop with icons, taskbar, and Presentations running in a tab (shown in Chinese UI; supports ?lang=en)" width="780">
 
