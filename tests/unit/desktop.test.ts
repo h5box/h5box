@@ -583,6 +583,46 @@ describe('the registry', () => {
     }
   });
 
+  it('recovers cleanly when an initial scan rejects before or during first watch()', async () => {
+    const t = clock();
+    try {
+      const f = new Files();
+      f.put('/usr/share/applications/a.desktop', entry({ Name: 'A', Exec: 'x' }));
+      let failOnce = true;
+      const origList = f.list.bind(f);
+      f.list = async (dir) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('transient scan failure');
+        }
+        return origList(dir);
+      };
+      const { apps } = registry(f);
+      await assert.rejects(apps.list(), /transient scan failure/);
+      // First watch after a failed scan must start a fresh scan and register directory watches.
+      apps.watch('page', true);
+      await t.pass(0);
+      assert.equal(f.watches.filter((w) => w.on).length, 1);
+      assert.deepEqual((await apps.list()).map((a) => a.id), ['a.desktop']);
+      apps.watch('page', false);
+
+      // In-flight scan reused by watch() that rejects must not leave fresh stuck or emit unhandledRejection.
+      let rejectPending!: (err: Error) => void;
+      f.list = () => new Promise((_, rej) => (rejectPending = rej));
+      const pending = apps.list();
+      apps.watch('page', true);
+      await t.pass(0);
+      rejectPending(new Error('mid-flight failure'));
+      await assert.rejects(pending, /mid-flight failure/);
+      await t.pass(0);
+      f.list = origList;
+      assert.deepEqual((await apps.list()).map((a) => a.id), ['a.desktop']);
+      apps.watch('page', false);
+    } finally {
+      t.restore();
+    }
+  });
+
   it('reads again once changes have been quiet for 100 ms, or a second after the first while they go on', async () => {
     const t = clock();
     try {

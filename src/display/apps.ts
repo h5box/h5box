@@ -237,8 +237,6 @@ export class Apps {
   /** The latest scan (what app_id lookups use: one begun before another ended is not); the read begun last, current while watched. */
   private last: Scan | null = null;
   private fresh: Promise<Scan> | null = null;
-  private scanning = false;
-  private scannedAt = 0;
   /** Who watches (the embedder, the page); the host's watch while anyone does; a read again due. */
   private readonly watchers = new Set<string>();
   private unwatch: (() => void) | null = null;
@@ -273,41 +271,15 @@ export class Apps {
     const had = this.watchers.size > 0;
     if (on) this.watchers.add(who);
     else this.watchers.delete(who);
-    if (!had && this.watchers.size) {
-      // Reuse an in-flight or just-completed scan (e.g. desktop's initial apps() right before attach)
-      // instead of kicking off a duplicate full gather() on first watch registration; `grew` still
-      // schedules a settled reread so anything written before files.watch() attached is not missed.
-      if (this.fresh && (this.scanning || performance.now() - this.scannedAt < SETTLE_MS)) {
-        this.bindScan(this.fresh, false, this.last?.sig);
-      } else {
-        this.reread(false);
-      }
-    } else if (had && !this.watchers.size) {
+    if (!had && this.watchers.size) this.reread(false);
+    else if (had && !this.watchers.size) {
       this.unwatch?.();
       this.unwatch = null;
       this.watched = [];
       this.fresh = null;
-      this.scanning = false;
-      if (this.settling) clearTimeout(this.settling);
+      clearTimeout(this.settling ?? undefined);
       this.settling = null;
     }
-  }
-
-  /** Attaches the host's directory watch once `scan` settles and notifies on changes (`settle`). */
-  private bindScan(scan: Promise<Scan>, settle: boolean, before: string | undefined): void {
-    void scan.then((s) => {
-      if (!this.watchers.size || this.fresh !== scan) return;
-      // Nothing new: a change told again at once (a directory whose storage is never read tells one each time it is watched) waits longer.
-      this.quiet = settle && s.sig === before ? Math.min(this.quiet * 2, MAX_QUIET_MS) : SETTLE_MS;
-      this.readAt = performance.now();
-      this.unwatch?.();
-      this.unwatch = this.files.watch(s.dirs, () => this.reread(true));
-      // What changed in a directory watched only from now on (an entry written in a new applications directory after it was read) went unseen.
-      const grew = s.dirs.some((d) => !this.watched.includes(d));
-      this.watched = s.dirs;
-      if (settle && s.sig !== before) this.events.changed();
-      if (grew) this.reread(true);
-    });
   }
 
   /**
@@ -317,7 +289,23 @@ export class Apps {
   private reread(settle: boolean): void {
     const go = (): void => {
       this.settling = null;
-      this.bindScan(this.scan(), settle, this.last?.sig);
+      const before = this.last?.sig;
+      // Reuse an in-flight or just-completed scan on first watch (e.g. desktop's initial apps() before attach).
+      const scan = !settle && this.fresh && performance.now() - this.readAt < SETTLE_MS ? this.fresh : this.scan();
+      void scan.then(
+        (s) => {
+          if (!this.watchers.size || this.fresh !== scan) return;
+          this.unwatch?.();
+          this.unwatch = this.files.watch(s.dirs, () => this.reread(true));
+          // What changed in a directory watched only from now on (an entry written in a new applications directory after it was read) went unseen.
+          const grew = s.dirs.some((d) => !this.watched.includes(d));
+          this.watched = s.dirs;
+          // Nothing new: a change told again at once (a directory whose storage is never read tells one each time it is watched) waits longer.
+          this.quiet = settle && s.sig === before ? Math.min(this.quiet * 2, MAX_QUIET_MS) : (settle && this.events.changed(), SETTLE_MS);
+          if (grew) this.reread(true);
+        },
+        () => {},
+      );
     };
     if (!settle) return go();
     const now = performance.now();
@@ -359,30 +347,28 @@ export class Apps {
   private info(e: Entry, tries: string[]): AppInfo {
     const k = e.keys;
     const text = (key: string): string | undefined => localized(k, key, tries)?.slice(0, MAX_TEXT) || undefined;
-    const raw = (key: string): string | undefined => (k.has(key) ? unescape(k.get(key)!) : undefined) || undefined;
-    const only = list(k.get('OnlyShowIn'));
-    const hidden = truth(k.get('NoDisplay')) || (k.has('OnlyShowIn') && !only.includes(DESKTOP_NAME)) || list(k.get('NotShowIn')).includes(DESKTOP_NAME);
+    const raw = (key: string): string | undefined => (k.has(key) && unescape(k.get(key)!)) || undefined;
+    const flag = (key: string): true | undefined => truth(k.get(key)) || undefined;
+    const hidden = truth(k.get('NoDisplay')) || (k.has('OnlyShowIn') && !list(k.get('OnlyShowIn')).includes(DESKTOP_NAME)) || list(k.get('NotShowIn')).includes(DESKTOP_NAME);
     const app = e.type === 'Application';
-    const opt = <K extends keyof AppInfo>(key: K, v: AppInfo[K] | undefined): Partial<AppInfo> => (v === undefined ? {} : { [key]: v });
-    return {
-      id: e.id,
-      type: e.type,
-      name: text('Name')!,
-      ...opt('genericName', text('GenericName')),
-      ...opt('comment', text('Comment')),
-      ...opt('icon', text('Icon')),
-      ...opt('exec', app ? raw('Exec') : undefined),
-      ...opt('path', app ? raw('Path') : undefined),
-      ...opt('terminal', app && truth(k.get('Terminal')) ? true : undefined),
-      ...opt('url', app ? undefined : raw('URL')),
-      categories: list(k.get('Categories')),
-      mimeTypes: list(k.get('MimeType')),
-      ...opt('startupWMClass', raw('StartupWMClass')),
-      ...opt('noDisplay', hidden ? true : undefined),
-      ...opt('desktop', e.desktop ? true : undefined),
-      ...opt('singleMainWindow', truth(k.get('SingleMainWindow')) ? true : undefined),
-      file: e.file,
-    };
+    return Object.fromEntries(
+      Object.entries({
+        id: e.id,
+        type: e.type,
+        name: text('Name')!,
+        genericName: text('GenericName'),
+        comment: text('Comment'),
+        icon: text('Icon'),
+        ...(app ? { exec: raw('Exec'), path: raw('Path'), terminal: flag('Terminal') } : { url: raw('URL') }),
+        categories: list(k.get('Categories')),
+        mimeTypes: list(k.get('MimeType')),
+        startupWMClass: raw('StartupWMClass'),
+        noDisplay: hidden || undefined,
+        desktop: e.desktop || undefined,
+        singleMainWindow: flag('SingleMainWindow'),
+        file: e.file,
+      }).filter(([, v]) => v !== undefined),
+    ) as unknown as AppInfo;
   }
 
   /** The program `name` is: an absolute path to an executable file, or one found on PATH; null if there is none. */
@@ -453,15 +439,17 @@ export class Apps {
 
   /** A read of the applications, the latest begun (this.fresh, watched or not): what it finds is the last unless a later one began. */
   private scan(): Promise<Scan> {
-    this.scanning = true;
-    const s: Promise<Scan> = (this.fresh = this.gather().then((x) => {
-      if (s === this.fresh) {
-        this.last = x;
-        this.scanning = false;
-        this.scannedAt = performance.now();
-      }
-      return x;
-    }));
+    this.readAt = Infinity;
+    const s: Promise<Scan> = (this.fresh = this.gather().then(
+      (x) => (s === this.fresh && ((this.last = x), (this.readAt = performance.now())), x),
+      (err) => {
+        if (s === this.fresh) {
+          this.fresh = null;
+          this.readAt = 0;
+        }
+        throw err;
+      },
+    ));
     return s;
   }
 
@@ -510,10 +498,12 @@ export class Apps {
     const byLower = new Map<string, string>();
     for (const e of entries.values()) {
       if (e.desktop || e.type !== 'Application') continue;
-      const stem = e.id.slice(0, -'.desktop'.length);
-      const wm = e.keys.has('StartupWMClass') ? unescape(e.keys.get('StartupWMClass')!) : '';
-      for (const key of [stem, wm]) if (key && !byAppId.has(key)) byAppId.set(key, e.id);
-      for (const key of [stem, wm]) if (key && !byLower.has(key.toLowerCase())) byLower.set(key.toLowerCase(), e.id);
+      for (const key of [e.id.slice(0, -8), e.keys.has('StartupWMClass') ? unescape(e.keys.get('StartupWMClass')!) : '']) {
+        if (!key) continue;
+        if (!byAppId.has(key)) byAppId.set(key, e.id);
+        const low = key.toLowerCase();
+        if (!byLower.has(low)) byLower.set(low, e.id);
+      }
     }
     const sig = JSON.stringify([...entries.values()].map((e) => [e.id, e.file, [...e.keys]]));
     return { entries, themes, dirs, sig, byAppId, byLower };

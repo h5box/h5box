@@ -462,8 +462,31 @@ async function main(): Promise<void> {
     return yes;
   };
   await box.display.attach(el('screen'), { desktop: { lang }, web: { links } });
-  // attach() resolves once the desktop has listed applications, spots and ~/Desktop and drawn them; wait one frame for paint.
-  await new Promise((r) => requestAnimationFrame(r));
+  // Bounded wait for desktop app icons to load & decode (avoiding NO_ICON placeholder flashes under short splash fade),
+  // ensuring at least two animation frames after decode so the browser commits a painted frame before fading the splash.
+  const host = el('screen').firstElementChild as (Element & { h5boxDesktop?: { listed?: number; drawn?: number } }) | null;
+  let waitedDrawn = false;
+  let iconWait: ReturnType<typeof setTimeout> | undefined;
+  if (host?.h5boxDesktop?.listed && !host.h5boxDesktop.drawn) {
+    waitedDrawn = true;
+    await Promise.race([
+      new Promise<void>((resolve) => {
+        const check = (): void => {
+          if (host.h5boxDesktop?.drawn) resolve();
+          else requestAnimationFrame(check);
+        };
+        requestAnimationFrame(check);
+      }),
+      new Promise<void>((r) => (iconWait = setTimeout(r, 150))),
+    ]).finally(() => clearTimeout(iconWait));
+  } else {
+    const imgs = [...(host?.shadowRoot?.querySelectorAll('.desk img') ?? [])] as HTMLImageElement[];
+    await Promise.race([
+      Promise.all(imgs.map((i) => i.decode().catch(() => {}))),
+      new Promise<void>((r) => (iconWait = setTimeout(r, 150))),
+    ]).finally(() => clearTimeout(iconWait));
+  }
+  await new Promise((r) => (waitedDrawn ? requestAnimationFrame(r) : requestAnimationFrame(() => requestAnimationFrame(r))));
   el('bar').style.width = '100%';
   state('ready');
   splash.classList.add('gone');

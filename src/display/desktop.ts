@@ -296,7 +296,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     const size = Math.min(1024, Math.ceil(css * (devicePixelRatio || 1)));
     const key = `${id} ${size}`;
     let url = icons.get(key) ?? icons.get(id);
-    if (!url) icons.set(key, (url = (h.call('icon', id, { size }) as Promise<AppIcon | null>).then((i) => (i ? (i.width === null && icons.set(id, url!), dataUrl(i)) : null), () => null)));
+    if (!url) icons.set(key, (url = (h.call('icon', id, { size }) as Promise<AppIcon | null>).then((i) => (i ? (i.width === null && icons.get(key) === url && icons.set(id, url!), dataUrl(i)) : null), () => null)));
     return url;
   };
   const img = (id: string | undefined, css: number): HTMLImageElement => {
@@ -403,7 +403,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     const rest = apps.filter((a) => a.desktop && !have.has(a.id)).map((a): Item => ({ path: a.id, name: a.name, dir: false, app: a }));
     const mounts = fs.places().filter((p) => p.kind === 'mount' && p.path !== HOME).map((p): Item => ({ path: p.path, name: p.name, dir: true, place: p }));
     deskView.show(fs.sort([...fs.system(), browserIcon, ...mounts, ...listed, ...rest]));
-    if (ready && timings.listed && listing && listing.state !== 'loading') (ready(), (ready = undefined));
+    if (ready && appsDone && listing && listing.state !== 'loading') (ready(), (ready = undefined));
   };
   const browserName = /^zh\b/i.test(lang) ? '浏览器' : 'Browser';
   const browserIcon: Item = {
@@ -576,12 +576,14 @@ export function createDesktop(h: DesktopHost): Desktop {
   const timings: { listed?: number; drawn?: number } = {};
   (h.host as { h5boxDesktop?: typeof timings }).h5boxDesktop = timings;
   let asked = 0;
+  let appsDone = false;
   let ready: (() => void) | undefined;
   const refresh = (): void => {
     const n = ++asked;
     (h.call('apps', { lang }) as Promise<AppInfo[]>).then(
       (list) => {
         if (n !== asked) return;
+        appsDone = true;
         timings.listed ??= performance.timeOrigin + performance.now();
         apps = list;
         byId = new Map(list.map((a) => [a.id, a]));
@@ -596,7 +598,7 @@ export function createDesktop(h: DesktopHost): Desktop {
           .then(() => Promise.all([...desk.querySelectorAll('img')].map((i) => i.decode().catch(() => {}))))
           .then(() => requestAnimationFrame(() => (timings.drawn ??= performance.timeOrigin + performance.now())));
       },
-      () => (ready?.(), (ready = undefined)),
+      () => ((appsDone = true), drawDesk()),
     );
   };
   refresh();
@@ -748,27 +750,18 @@ export function createDesktop(h: DesktopHost): Desktop {
   h.root.addEventListener('keydown', onKey as EventListener, true);
   show.addEventListener('click', () => void load().then((m) => winKeys(m).showDesktop(), fs.fail));
 
-  // --- the task manager & browser: one window at most, from the launcher, the taskbar's menu, a limit's notice ---
-  /** Opens a desktop-owned singleton window (raises the one there): whether it did. */
-  const openOwn = (fn: 'openTasks' | 'openBrowser', title: string): Promise<boolean> => {
-    h.focus();
+  // --- the task manager, browser & notepad: desktop-owned windows ---
+  const openOwn = (fn: 'openTasks' | 'openBrowser' | 'openNotepad', ...args: unknown[]): Promise<boolean> => {
+    if (fn !== 'openNotepad') h.focus();
     // The one there may have had the keyboard all along: then no layout moves it back in, it is given it here.
-    return (h.call(fn, title) as Promise<number>).then(
+    return (h.call(fn, ...args) as Promise<number>).then(
       (id) => (wins.get(id)?.focus(), true),
       (err: Error) => (fs.openFailed(err), false),
     );
   };
   const openTasks = (): Promise<boolean> => openOwn('openTasks', tasks.taskManager);
   const openBrowser = (): Promise<boolean> => openOwn('openBrowser', browserName);
-
-  // --- the notepad (docs/desktop.md 记事本): a window a file, from a text file's double press, Enter or menu ---
-  /** Opens text file `path` in a notepad (raises the one on it): too many windows of the desktop's own said so, as for the others. */
-  function openNotepad(path: string): Promise<boolean> {
-    return (h.call('openNotepad', path, fill(notes.title, { name: path.slice(path.lastIndexOf('/') + 1) })) as Promise<number>).then(
-      (id) => (wins.get(id)?.focus(), true),
-      (err: Error) => (fs.openFailed(err), false),
-    );
-  }
+  const openNotepad = (path: string): Promise<boolean> => openOwn('openNotepad', path, fill(notes.title, { name: path.slice(path.lastIndexOf('/') + 1) }));
   // A press of the other button on the taskbar's own room (not on a button of it): its menu.
   const onPanelMenu = (ev: MouseEvent): void => {
     if ((ev.target as Element).closest('button')) return;
