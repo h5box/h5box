@@ -217,16 +217,18 @@ export class Arbiter {
 
   /**
    * The user's input (the page's `events`; none for a drag, drop or paste): what goes before it, the agent's keys and
-   * buttons released (last pressed first) and the pointer back where the user has it.
+   * buttons released (last pressed first) and the pointer back where the user has it. Returns null when pure pointer
+   * movement under the 8 px jitter threshold is ignored in handoff: 'pause' mode.
    */
-  user(events: readonly InputEvent[] = []): InputEvent[] {
+  user(events: readonly InputEvent[] = []): InputEvent[] | null {
     if (!this.page) return [];
     const now = this.now();
     this.expire(now);
     const active = this.ctlActive > 0 || (this.lastAgent > this.lastUser && now - this.lastAgent < this.idleMs);
     const pureMove = events.length > 0 && events.every((e) => e.type === 'pointer' || e.type === 'relative');
-    if (this.handoff === 'pause' && !this.paused && (active || this.activity !== null) && pureMove) {
+    if (this.handoff === 'pause' && !this.paused && this.userHeld.size === 0 && (active || this.activity !== null) && pureMove) {
       let moved = 0;
+      let ptr = false;
       for (const e of events) {
         if (e.type === 'pointer') {
           if (!this.moveStart) {
@@ -234,6 +236,7 @@ export class Arbiter {
           }
           this.userOnScreen = true;
           this.userPointer = { x: e.x, y: e.y };
+          ptr = true;
           moved = Math.max(moved, Math.hypot(e.x - this.moveStart.x, e.y - this.moveStart.y));
         } else if (e.type === 'relative') {
           this.moveRel ??= { dx: 0, dy: 0 };
@@ -242,7 +245,10 @@ export class Arbiter {
           moved = Math.max(moved, Math.hypot(this.moveRel.dx, this.moveRel.dy));
         }
       }
-      if (moved < 8) return [];
+      if (moved < 8) {
+        if (ptr) this.moved = true;
+        return null;
+      }
     }
     this.moveStart = null;
     this.moveRel = null;

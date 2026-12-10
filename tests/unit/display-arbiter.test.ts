@@ -169,8 +169,8 @@ describe('display: who operates the seat (arbiter)', () => {
       a.agent([{ type: 'pointer', x: 20, y: 20 }, { type: 'button', pressed: true }]);
       const b0 = a.user([{ type: 'pointer', x: 100, y: 100 }]);
       const b1 = a.user([{ type: 'pointer', x: 107, y: 100 }]);
-      assert.deepEqual(b0, []);
-      assert.deepEqual(b1, []);
+      assert.equal(b0, null);
+      assert.equal(b1, null);
       if (a.state().paused) pausedCount++;
       if (a.refusal()?.errno === 16) busyCount++;
       assert.equal(a.refusal(), null);
@@ -183,8 +183,8 @@ describe('display: who operates the seat (arbiter)', () => {
     at(5000);
     a.leave();
     a.agent([{ type: 'pointer', x: 20, y: 20 }, { type: 'key', key: 'ShiftLeft', pressed: true }]);
-    assert.deepEqual(a.user([{ type: 'pointer', x: 200, y: 200 }]), []);
-    assert.deepEqual(a.user([{ type: 'pointer', x: 207, y: 200 }]), []);
+    assert.equal(a.user([{ type: 'pointer', x: 200, y: 200 }]), null);
+    assert.equal(a.user([{ type: 'pointer', x: 207, y: 200 }]), null);
     assert.equal(a.state().paused, undefined);
     assert.equal(a.refusal(), null);
     const released = a.user([{ type: 'pointer', x: 208, y: 200 }]);
@@ -197,11 +197,11 @@ describe('display: who operates the seat (arbiter)', () => {
     at(6000);
     a.leave();
     a.agent([{ type: 'pointer', x: 10, y: 10 }]);
-    assert.deepEqual(a.user([{ type: 'pointer', x: 100, y: 100 }]), []);
-    assert.deepEqual(a.user([{ type: 'pointer', x: 105, y: 100 }]), []);
+    assert.equal(a.user([{ type: 'pointer', x: 100, y: 100 }]), null);
+    assert.equal(a.user([{ type: 'pointer', x: 105, y: 100 }]), null);
     a.leave();
-    assert.deepEqual(a.user([{ type: 'pointer', x: 109, y: 100 }]), []);
-    assert.deepEqual(a.user([{ type: 'pointer', x: 114, y: 100 }]), []);
+    assert.equal(a.user([{ type: 'pointer', x: 109, y: 100 }]), null);
+    assert.equal(a.user([{ type: 'pointer', x: 114, y: 100 }]), null);
     assert.equal(a.state().paused, undefined);
     assert.equal(a.refusal(), null);
     a.user([{ type: 'pointer', x: 117, y: 100 }]);
@@ -212,16 +212,41 @@ describe('display: who operates the seat (arbiter)', () => {
     at(7000);
     a.leave();
     a.agent([{ type: 'pointer', x: 10, y: 10 }, { type: 'button', pressed: true }]);
-    assert.deepEqual(a.user([{ type: 'relative', dx: 4, dy: 0 }]), []);
-    assert.deepEqual(a.user([{ type: 'relative', dx: 3, dy: 0 }]), []);
+    assert.equal(a.user([{ type: 'relative', dx: 4, dy: 0 }]), null);
+    assert.equal(a.user([{ type: 'relative', dx: 3, dy: 0 }]), null);
     assert.equal(a.state().paused, undefined);
     assert.equal(a.refusal(), null);
     a.leave();
-    assert.deepEqual(a.user([{ type: 'relative', dx: 5, dy: 0 }]), []);
+    assert.equal(a.user([{ type: 'relative', dx: 5, dy: 0 }]), null);
     assert.equal(a.state().paused, undefined);
     const relOut = a.user([{ type: 'relative', dx: 3, dy: 0 }]);
     assert.deepEqual(relOut, [{ type: 'button', button: 272, pressed: false }, { type: 'pointer', x: 117, y: 100 }]);
     assert.equal(a.state().paused, true);
+    a.resume();
+
+    // While the user holds a mouse button (dragging), < 8 px motion is NOT ignored even if activity/ctlActive is set.
+    at(8000);
+    a.leave();
+    assert.deepEqual(a.user([{ type: 'pointer', x: 50, y: 50 }, { type: 'button', pressed: true }]), []);
+    a.setActivity({ label: 'Background status' });
+    a.ctlStart();
+    const dragStep = a.user([{ type: 'pointer', x: 52, y: 50 }]);
+    assert.deepEqual(dragStep, [], '< 8 px user drag while userHeld > 0 must not be ignored');
+    assert.equal(a.state().paused, true);
+    a.ctlEnd();
+    a.user([{ type: 'button', pressed: false }]);
+    a.resume();
+
+    // Ignored pointer jitter without prior agent pointer still marks moved so a later bare button restores userPointer.
+    at(15000);
+    a.leave();
+    assert.deepEqual(a.user([{ type: 'pointer', x: 30, y: 40 }]), []);
+    at(18000);
+    a.setActivity({ label: 'Thinking' });
+    assert.equal(a.user([{ type: 'pointer', x: 33, y: 40 }]), null);
+    assert.deepEqual(a.user([{ type: 'button', pressed: true }]), [{ type: 'pointer', x: 33, y: 40 }]);
+    a.user([{ type: 'button', pressed: false }]);
+    a.resume();
   });
 
   it('setActivity() auto-expires after idleMs with 0 ghost pause, stays alive during ctlStart(), and clears on pause()/detach()', () => {

@@ -4839,6 +4839,63 @@ describe("display: an agent's new windows while the user operates (docs/display.
       p2.close();
     }
   });
+
+  it("handoff 'pause': ignored < 8 px user pointer jitter does not move Wayland pointer or wake syncWaiters, and subsequent click restores user pointer", async () => {
+    const { host, display } = start({ width: 700, height: 500 });
+    const page = new MessageChannel();
+    const painter = new MessageChannel();
+    page.port1.onmessage = () => {};
+    painter.port1.onmessage = () => {};
+    display.attach({ page: page.port2, painter: painter.port2, width: 700, height: 500, scale: 1, visible: true, shell: null, clipboard: false, agent: { quietMs: 2000, idleMs: 5000, handoff: 'pause' } });
+    try {
+      const c = await connect(host);
+      const ids = await c.setup();
+      const ptr = c.id('wl_pointer');
+      const kb = c.id('wl_keyboard');
+      c.request(ids.seat, 'get_pointer', [ptr]);
+      c.request(ids.seat, 'get_keyboard', [kb]);
+      await c.window(host, ids, 700, 500, solid(700, 500, RED));
+      c.events();
+
+      // Agent starts dragging at (100, 100) and waits on a synced input batch.
+      await display.input([{ type: 'pointer', x: 100, y: 100 }, { type: 'button', pressed: true }], { source: 'agent' });
+      c.events();
+      let woken = false;
+      const synced = display.input([{ type: 'key', key: 'KeyA', pressed: true }, { type: 'key', key: 'KeyA', pressed: false }], { source: 'agent', sync: true }).then(() => {
+        woken = true;
+      });
+      await tick();
+      c.events();
+
+      // Page sends 2 px pointer jitter far away at (600, 400) -> (602, 400): must be completely ignored.
+      page.port1.postMessage({ type: 'input', events: [{ type: 'pointer', x: 600, y: 400 }] } satisfies FromPage);
+      page.port1.postMessage({ type: 'input', events: [{ type: 'pointer', x: 602, y: 400 }] } satisfies FromPage);
+      await new Promise((r) => setTimeout(r, 20));
+      const duringJitter = c.events().filter((e) => e.id === ptr);
+      assert.deepEqual(duringJitter, [], 'ignored jitter must not move Wayland pointer or release agent button');
+      assert.equal(woken, false, 'ignored jitter must not wake syncWaiters');
+      assert.equal(display.operator().paused, undefined);
+      assert.equal(display.operator().who, 'agent');
+
+      // Real user click (without a leading pointer event) pauses, wakes syncWaiters, releases agent button, and puts pointer at (602, 400).
+      page.port1.postMessage({ type: 'input', events: [{ type: 'button', pressed: true }, { type: 'button', pressed: false }] } satisfies FromPage);
+      await synced;
+      assert.equal(woken, true);
+      await until(() => display.operator().paused === true, 'real click pauses');
+      await tick();
+      const ptrEvents = c.events().filter((e) => e.id === ptr);
+      const releaseIdx = ptrEvents.findIndex((e) => e.name === 'button' && e.args[3] === 0);
+      const motion = ptrEvents.find((e) => e.name === 'motion');
+      const pressIdx = ptrEvents.findIndex((e) => e.name === 'button' && e.args[3] === 1);
+      assert.ok(releaseIdx >= 0, 'agent held button released first');
+      assert.ok(motion && motion.args[1] === 602 && motion.args[2] === 400, `pointer restored to user (602, 400): ${JSON.stringify(motion)}`);
+      assert.ok(pressIdx > releaseIdx, 'user press comes after agent button release');
+    } finally {
+      page.port1.close();
+      painter.port1.close();
+      display.detach();
+    }
+  });
 });
 
 describe('display: synced input (InputOptions.sync)', () => {

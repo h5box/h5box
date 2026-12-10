@@ -2910,9 +2910,12 @@ export class Display implements ClientHost {
         screen.layout = '';
         this.refresh();
       }
-      if (m.type === 'input' || m.type === 'press' || m.type === 'drag' || m.type === 'drop' || m.type === 'paste' || m.type === 'keyboard') this.fromUser(m.type === 'input' ? m.events : []);
-      if (m.type === 'input') this.feed(m.events, true);
-      else if (m.type === 'agent') {
+      if (m.type === 'input') {
+        if (this.fromUser(m.events)) this.feed(m.events, true);
+        return;
+      }
+      if (m.type === 'press' || m.type === 'drag' || m.type === 'drop' || m.type === 'paste' || m.type === 'keyboard') this.fromUser([]);
+      if (m.type === 'agent') {
         if (m.action === 'pause') this.pauseAgent('user');
         else if (m.action === 'resume' && screen.allowResume) this.resumeAgent();
       } else if (m.type === 'leave') {
@@ -3866,12 +3869,14 @@ export class Display implements ClientHost {
     this.tellOperator();
   }
 
-  /** The user's input (the page's: `events`, or a drag, a drop, a paste): the agent's keys and buttons released first. */
-  private fromUser(events: InputEvent[]): void {
+  /** The user's input (the page's: `events`, or a drag, a drop, a paste): the agent's keys and buttons released first. Returns false when ignored as jitter. */
+  private fromUser(events: InputEvent[]): boolean {
     const before = this.arbiter.user(events);
+    if (before === null) return false;
     if (before.length) this.feed(before, true);
     for (const w of [...this.syncWaiters]) w.done();
     this.tellOperator();
+    return true;
   }
 
   /** Who is operating the seat now (arbiter.ts). */
