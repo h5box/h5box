@@ -207,4 +207,4 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
   - 浏览器容器自动按同时打开页数给 `--shm-size <pages+1>g`，且 `--tmpfs /tmp`（避免 Firefox 刷盘瓶颈）。
   - 缓存内 `run.lock` 与在跑的 `h5box-regress-*` 容器防重叠运行（默认退出码 `2`，加 `--wait` 排队）；收到 INT/TERM/HUP 先停自己起的容器再退出 `130`；单道超 `--timeout`（默认 3600 s）强停并判失败。
   - `<out>`（默认 `.regress/docker`）每轮清空重写，若目录非空且无 `.regress-docker` 标记则拒绝触碰。
-- **工作站调用**：集成需要 `git`（`h5box-node:22` 没有），因此工作站传 `--cpus 0-15 --cache <缓存> --apps <包.tgz> --integration-image h5box-toolchain:w10 --node-dir <Node 目录> --user 1000:115`。
+- **构建机调用**：集成需要 `git`（`h5box-node:22` 没有），因此传 `--cpus <核> --cache <缓存> --apps <包.tgz> --integration-image h5box-toolchain:w10 --node-dir <Node 目录> --user <uid:gid>`。

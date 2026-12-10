@@ -11,7 +11,7 @@
   办公程序合一与控制通道（[craft-onebin.md](craft-onebin.md)），表格一律由盒子画框；`posix_spawn` 不经 `fork`、11 个程序去 Asyncify 重编（[process-start.md](process-start.md)）；
   内核监听队列、盒里 Node 与 npm、CPython 的兼容道；内核直接运行 WASI 程序（[wasi.md](wasi.md)）；串口（[serial.md](serial.md)）；新程序“演示”与“PDF”（[toolchain-rust.md](toolchain-rust.md)）；
   发布件的 source map 不再内嵌源码；`box.run` 不丢早到的输出。程序包的改动见 [third-party-programs.md](third-party-programs.md#v090-相对-v080-的改动)。
-- **演示站**：首页是桌面、开发者视图在 `/dev.html`（[desktop.md](desktop.md)“演示站的桌面页”）；每批改了代码的提交进主干后跟着换（现在的构建与换法见 [handover.md](handover.md) 第 1、6 节）。
+- **演示站**：首页是桌面、开发者视图在 `/dev.html`（[desktop.md](desktop.md)“演示站的桌面页”）；每批改了代码的提交进主干后跟着换。
 
 ## 现在能做什么
 
@@ -247,7 +247,7 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 
 ## 路线图
 
-定位：跑在浏览器标签页里的 Linux 兼容内核，WebAssembly 程序直接跑、不模拟 CPU，另可选地跑 AArch64 Linux 程序（默认关），不要服务器，给外部 AI agent 当执行沙箱（agent 这个方向是项目所有者 2026-11-17 定的）。上文“现在能做什么”里的都已做完；方向是先兼容与稳定（11-27 定），性能、体积、兼容优先于盒内的安全加固（[handover.md](handover.md) 第 4 节）。
+定位：跑在浏览器标签页里的 Linux 兼容内核，WebAssembly 程序直接跑、不模拟 CPU，另可选地跑 AArch64 Linux 程序（默认关），不要服务器，给外部 AI agent 当执行沙箱（agent 这个方向是项目所有者 2026-11-17 定的）。上文“现在能做什么”里的都已做完；方向是先兼容与稳定（11-27 定），性能、体积、兼容优先于盒内的安全加固。
 在做和要做的：
 
 | 模块 | 进度 | 估计 |
@@ -278,7 +278,7 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 
 ### 待定
 
-等用户定的（另见 [handover.md](handover.md) 第 3 节）：
+等用户定的：
 
 - 字体只带简体中文够不够；默认的桌面图标只在没有 `~/Desktop` 时拷进去。
 - 同一个目录以两个可写挂载挂两处、在两处之间 `mv`：认出这种挂法，还是拒绝。

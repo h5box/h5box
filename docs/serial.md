@@ -42,7 +42,7 @@
 - **改参数重开与 `-hupcl` 留不住 DTR**：改参数必关口重开，USB CDC 关/开口时控制线跳变由浏览器与 OS 决定（待真设备核实）；末次 `close()` 后台排空后必关浏览器口，`-hupcl` 保不住 DTR，Arduino 类板子每次打开仍会复位。
 - **`VMIN > 1` 与 `VTIME` 字节间计时未做**（`src/kernel/tty.ts` 共用行规程，pty 同）：非规范模式有 1 字节即返，`VMIN = 0` 时 `VTIME` 总超时有效；pyserial 不受影响，靠 `VMIN` 凑帧的 C 程序须自行循环读。
 - **浏览器支持**：Chromium 89+ 原生、Firefox 151+ 须装站点权限附加组件、Safari 无；仅安全上下文且 frame 须 `allow: ['serial']`；Playwright 的 Firefox/WebKit 无 Web Serial。
-- **BusyBox `stty` 速度打乱数**（如 `494780232614400 baud`，pty 同，早于串口即存在）：设置生效，读取须用 coreutils `stty` 或 Python（重编未排期，[handover.md](handover.md) 第 9 节）。
+- **BusyBox `stty` 速度打乱数**（如 `494780232614400 baud`，pty 同，早于串口即存在）：设置生效，读取须用 coreutils `stty` 或 Python（重编未排期）。
 - **以后**：`TIOCGSERIAL`（须先省出常驻体积）；按波特率估算线上时间改进 `tcdrain`（待真设备结果再定）。
 
 ## 数字

@@ -18,8 +18,7 @@ Trade-off: the time of the trial division depends on the candidate (it stops at
 the first prime that divides it), the GCD it replaces did not. Generating a key
 is therefore easier to time for a spy sharing the machine than with the
 unpatched library. Programs in the box already share one process with the page
-that runs them, and the project prefers speed to hardening inside the box
-(docs/handover.md, section 4).
+that runs them, and the project prefers speed to hardening inside the box.
 
 --- a/tf-psa-crypto/drivers/builtin/src/bignum.c
 +++ b/tf-psa-crypto/drivers/builtin/src/bignum.c

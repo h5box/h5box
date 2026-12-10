@@ -223,7 +223,7 @@ Version 2.0”，没有 NOTICE 文件）；两段都取自 Node 的 LICENSE 写�
        证据：同一镜像去掉补丁与窗口的配置重编，产物与随 `apps-sc2a` 的 `node-native.wasmlib` 逐字节相同，带补丁的编两次逐字节相同；盒里用 Mbed TLS 生成的 95 个密钥（512 位 40 个、1024 位 40 个、2048 位 12 个、3072 位 3 个）
        逐个交给原生 Node（OpenSSL）：两个素数都过 `checkPrime`（64 轮），积等于模数，位数对，签名、验签、加解密都通。（Mbed TLS 自带的 `mpi_self_test` 不覆盖找素数，没有用它。）
      - **取舍**：试除的用时随候选数变（碰到第一个整除的素数就停），原来的 GCD 不随候选数变，所以生成密钥时对同一台机器上的旁观者，计时侧信道比原来弱。盒里的程序本来就与页面同在一个进程里，
-       项目的取舍是性能优先于盒内加固（[../handover.md](../handover.md) 第 4 节）。补丁文件头写了同样的话。
+       项目的取舍是性能优先于盒内加固。补丁文件头写了同样的话。
      - **RSA 的异步生成交给宿主的 WebCrypto**（`src/nodejs/bindings/asym.ts` 的 `generateRsaHost`、`crypto.ts` 的 `RsaKeyPairGenJob`、`host.ts` 的 `subtle`）：`crypto.generateKeyPair` 与 `crypto.subtle.generateKey` 的 RSA（含 RSA-PSS、RSA-OAEP）
        调页面的 `crypto.subtle.generateKey`，导出 JWK 取各个数，交给盒里的密钥对象；之后的签名、验签、加解密与各种格式的导出（PKCS#1、PKCS#8、SPKI、JWK）都由盒里的代码做，与 Mbed TLS 生成的密钥没有区别（集成测试对着原生 Node 逐项核）。
        **仍走 Mbed TLS 的**（行为与报错不变）：`generateKeyPairSync`；公开指数不是 3 或 65537 的；小于 1024 位或大于 4096 位的；宿主没有 `crypto.subtle` 的（页面不是安全上下文、精简的 box、老的宿主）。

@@ -2,7 +2,7 @@
 
 > 现状（2026-11-28 探索，原型脚本在 [prototypes/craft-mcp/](../prototypes/craft-mcp/README.md)）：
 > 1. **实时控制桌面窗口已改走 Unix 域套接字 `ctl`（不经 MCP）**：自 2026-12-05 起 WordCraft / GridCraft 等办公程序已合为单文件（`/usr/bin/*-cli` 为符号链接），并常驻每进程 Unix 套接字控制口（见 [craft-onebin.md](craft-onebin.md)），原方案乙（TCP `--control` + `mcp --connect` + 内核隐藏 Portal 端口）不再采用。
-> 2. **盒内无界面 MCP 原样保留、桥接未做**：合并二进制中的 `wordcraft mcp` / `gridcraft mcp`（及 TCP `--control`）均原样保留且盒内可直接经 `box.run(..., { openStdin: true })` 运行；原方案甲（`h5box/agent` 通用盒内 MCP 桥）与方案丙（`desktop_look` 原生工具提示）未实现，留待后续统一 MCP 设计（[handover.md](handover.md)）。
+> 2. **盒内无界面 MCP 原样保留、桥接未做**：合并二进制中的 `wordcraft mcp` / `gridcraft mcp`（及 TCP `--control`）均原样保留且盒内可直接经 `box.run(..., { openStdin: true })` 运行；原方案甲（`h5box/agent` 通用盒内 MCP 桥）与方案丙（`desktop_look` 原生工具提示）未实现，留待后续统一 MCP 设计。
 >
 > 配方与许可清单见 [third-party-programs.md](third-party-programs.md) 与 `tools/toolchain/rust/craft/{wordcraft,gridcraft}.env`（仍钉住 `wordcraft@77a530b1` / `craft-libs@b436ae99` 与 `gridcraft@296a4bf9` / `craft-libs@8fa4db64`；2026-11-28 核对上游最新 `main` 时两者的 MCP 与控制协议无变化）。下文只留读本仓代码推不出的上游协议暗坑、双副本覆盖、盒内安全与回环暴露、实测数字及后续若做 MCP 桥的设计约束。
 
@@ -94,4 +94,4 @@
   1. 浏览器（Chromium / Firefox / WebKit）中 `wordcraft` / `gridcraft` MCP 模式的冷/热启动耗时，以及合一单文件后的 MCP 启动增量（本文 MCP 耗时均测自 Node 22 + v0.6.0 独立 `*-cli.wasm`）。
   2. 真实浏览器 GPU 下桌面版 TCP `--control` + `gridcraft-cli mcp --connect` 的端到端表现（含 WebGL2/EGL + Wayland 多窗口下的 `request_repaint` 唤醒重绘与截图预算表现）：[overwrite-connect.mjs](../prototypes/craft-mcp/overwrite-connect.mjs) 仅在盒内用 `busybox nc` 模拟服务器（对每行均答 `ok`）实测**通过**了 `gridcraft-cli mcp --connect 7979` 的客户侧与回环链路（自动读 `/root/.cache/gridcraft/control-7979.token`、首行发 `auth`、把 `inspect_workbook` 转成 `document.inspect`），未验证桌面版控制端本身；Unix 套接字 `ctl` 已另在 Chromium 实测，见 [craft-onebin.md](craft-onebin.md)；原生 Linux 桌面版控制实测见 [gridcraft-explore.md](gridcraft-explore.md)。
   3. 经带 `writable` 的 `box.run()` 启桌面程序时控制通道继承写授予的实测。
-- **待定项**：盒内 stdio MCP 桥是否及如何并入后续统一 MCP 架构（[handover.md](handover.md)）；办公 MCP 工具的默认关闭策略，以及 GridCraft 缺少根目录限制在“无 `bash` 仅办公 MCP”场景下的边界约定。
+- **待定项**：盒内 stdio MCP 桥是否及如何并入后续统一 MCP 架构；办公 MCP 工具的默认关闭策略，以及 GridCraft 缺少根目录限制在“无 `bash` 仅办公 MCP”场景下的边界约定。

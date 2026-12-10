@@ -76,6 +76,5 @@ Records of investigations. Where a feature was built, the manuals above describe
 
 - [AGENTS.md](../AGENTS.md) and the `AGENTS.md` of each sub-project (`gateway/`, `relay/`, `src/agent/`,
   `src/nodejs/`, `tools/toolchain/rust/`).
-- [handover.md](handover.md): current work in progress, how merges, regressions, deployment and releases are done.
 - [tasks/](tasks/README.md): task briefs handed to other workers and the conventions they share; a brief and its
   report are removed once merged and written into the manuals.
