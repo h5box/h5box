@@ -1390,16 +1390,21 @@ EOF
     }
 
     // Project References tsc -b --watch: editing upstream pkg-a triggers downstream pkg-b typecheck.
+    // Unlike tsc --watch, tsc -b --watch prints "Found 0 errors." before startWatching() and logs each
+    // "FileWatcher:: Added::" line before calling fs.watch() (inotify_add_watch); wait for the
+    // extendedDiagnostics summary ("Watcher creation time:" / "Build time:") printed after startWatching()
+    // returns so every watcher is actually registered before editing pkg-a.
     const refWatch = await serve(
       './node_modules/.bin/tsc -b /tmp/tsref --watch --preserveWatchOutput --extendedDiagnostics',
       /Found 0 errors\. Watching for file changes\./,
     );
     try {
       await waitUntil(
-        () => /FileWatcher:: Added::.*pkg-a\/src\/index\.ts/.test(refWatch.output()),
+        () => /Watcher creation time:[\s\S]*Build time:[^\n]*\n/.test(refWatch.output()),
         15000,
-        () => `tsc -b --watch never registered pkg-a/src/index.ts:\n${refWatch.output()}`,
+        () => `tsc -b --watch never finished initial watcher setup:\n${refWatch.output()}`,
       );
+      assert.match(refWatch.output(), /FileWatcher:: Added::.*pkg-a\/src\/index\.ts/, refWatch.output());
 
       const afterInit = refWatch.output().length;
       state.kernel.writeFile('/tmp/tsref/pkg-a/src/index.ts', 'export function greet(name: number): string {\n  return "hi " + name;\n}\n', 0o644);
