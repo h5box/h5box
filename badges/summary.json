@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "label": "bench",
+  "message": "Wasm 93% native · boot 364ms",
+  "color": "2ea043"
+}

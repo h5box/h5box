@@ -1,0 +1,4322 @@
+{
+  "schemaVersion": 1,
+  "run": {
+    "id": "48575934990",
+    "browser": "chromium",
+    "hostMode": "browser",
+    "scale": "full",
+    "trigger": "manual",
+    "tag": null,
+    "ref": "refs/heads/main",
+    "commit": "0a1d45a3c2ccc370175af4b27b53917a7ccba3a3",
+    "commitShort": "0a1d45a3",
+    "commitDate": "2026-12-10T22:58:52+08:00",
+    "repository": "h5box/h5box",
+    "workflowRef": "h5box/h5box/.github/workflows/bench.yml",
+    "runUrl": "https://github.com/h5box/h5box/actions/runs/48575934990",
+    "attempt": 1,
+    "timestampUtc": "2026-12-10T15:08:45.146Z",
+    "durationSec": 329.3
+  },
+  "config": {
+    "reps": 5,
+    "warmup": 1,
+    "startupReps": 7,
+    "startupWarmup": 1,
+    "pairing": "AB/BA",
+    "nativeTmpfs": "/dev/shm",
+    "noiseThresholdPct": 15,
+    "stealThresholdPct": 5,
+    "parts": [
+      "startup",
+      "desktop",
+      "kernels",
+      "tools",
+      "kernel",
+      "python",
+      "nodejs"
+    ]
+  },
+  "env": {
+    "cpuModel": "AMD EPYC 7763 64-Core Processor",
+    "cpuCores": 4,
+    "memGB": 15.6,
+    "kernel": "Linux 7.0.0-1020-azure x64",
+    "os": "Ubuntu 24.04.5 LTS",
+    "runnerImage": "ubuntu24 20261129.29.1",
+    "cpuStealPct": 0,
+    "cpuStealNoisy": false,
+    "nodeHost": "v22.23.5",
+    "v8Version": "12.4.254.21-node.57",
+    "playwrightVersion": "1.63.0",
+    "browserName": "chromium",
+    "browserVersion": "153.0.8010.12",
+    "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/153.0.8010.12 Safari/537.36",
+    "pythonNative": "Python 3.14.10",
+    "pythonBox": "Python 3.14.10",
+    "nodeBox": "v26.13.1",
+    "bashNative": "5.2.21",
+    "bashBox": "5.3.20",
+    "gawkNative": "GNU Awk 5.2.1, API 3.2, PMA Avon 8-g1, (GNU MPFR 4.2.1, GNU MP 6.3.0)",
+    "gawkBox": "GNU Awk 5.4.2",
+    "gitNative": "git version 2.56.1",
+    "gitBox": "git version 2.56.1",
+    "zigVersion": "0.14.1",
+    "appsTag": "v0.10.0",
+    "appsAsset": "h5box-apps-0.10.0.tar.gz",
+    "appsSha256": "82502546d4f9d644e765e42a2f5772ff0cd8dc200990a88c408a3a40c820d553",
+    "nodeRebuilt": false,
+    "rootfsSha256": "1b4ca0d11d08fa2c6ef9d30c2010df69dbeae3755403fa510b13bf8378576c89",
+    "rootfsBytes": 73815674,
+    "desktopSha256": "5fc902d6d5cf545a60b70940c3e9e23986c04a6b4499457cc67a2460ea53becc",
+    "desktopBytes": 280925281
+  },
+  "summary": {
+    "nativeKernelsWallMs": 3040.8,
+    "categories": {
+      "startup": {
+        "hasNative": false,
+        "itemCount": 6,
+        "noisyCount": 0,
+        "bootReadyColdMs": 163.04,
+        "bootReadyWarmMs": 103.71,
+        "bootFirstExecColdMs": 236.36,
+        "bootFirstExecWarmMs": 160.84,
+        "bootPromptColdMs": 363.54,
+        "bootPromptWarmMs": 250.09,
+        "coldTransferKiB": 2201.4,
+        "warmTransferKiB": 0
+      },
+      "desktop": {
+        "hasNative": false,
+        "itemCount": 4,
+        "noisyCount": 0,
+        "desktopReadyColdMs": 307.15,
+        "desktopReadyWarmMs": 235.18,
+        "splashGoneColdMs": 491.49,
+        "splashGoneWarmMs": 418.54,
+        "coldTransferKiB": 1658.5,
+        "warmTransferKiB": 0,
+        "coldH5imgRequests": 1,
+        "warmH5imgRequests": 0
+      },
+      "kernels": {
+        "hasNative": true,
+        "experimental": false,
+        "itemCount": 8,
+        "noisyCount": 0,
+        "geomeanPctOfNative": 92.9,
+        "geomeanSlowdown": 1.08
+      },
+      "tools": {
+        "hasNative": true,
+        "experimental": false,
+        "itemCount": 10,
+        "noisyCount": 2,
+        "geomeanPctOfNative": 34.1,
+        "geomeanSlowdown": 2.93
+      },
+      "kernel": {
+        "hasNative": true,
+        "experimental": false,
+        "itemCount": 10,
+        "noisyCount": 2,
+        "geomeanPctOfNative": 16.6,
+        "geomeanSlowdown": 6.03
+      },
+      "python": {
+        "hasNative": true,
+        "experimental": false,
+        "itemCount": 9,
+        "noisyCount": 0,
+        "geomeanPctOfNative": 26.5,
+        "geomeanSlowdown": 3.77
+      },
+      "nodejs": {
+        "hasNative": true,
+        "experimental": true,
+        "itemCount": 5,
+        "noisyCount": 0,
+        "geomeanPctOfNative": 51.1,
+        "geomeanSlowdown": 1.96
+      }
+    }
+  },
+  "benchmarks": [
+    {
+      "id": "startup/boot-ready-cold",
+      "category": "startup",
+      "name": "boot-ready-cold",
+      "label": "boot() ready (冷启动)",
+      "unit": "ms",
+      "hasNative": false,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "boot({ rootfs: \"/rootfs.h5img\" }) [fresh context]",
+      "throughputMiB": null,
+      "check": "",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 163.04,
+        "p25": 162.18,
+        "p75": 170.85,
+        "min": 160.74,
+        "max": 183.48,
+        "iqrOverMedianPct": 5.32,
+        "iqrHalfPct": 2.66,
+        "samples": [
+          174.01,
+          183.48,
+          160.74,
+          163.04,
+          167.68,
+          161.74,
+          162.61
+        ],
+        "transfer": {
+          "totalKiB": 1800.1,
+          "requests": 6,
+          "h5imgKiB": 988.9,
+          "h5imgRequests": 2,
+          "notModified": 0
+        }
+      },
+      "native": null,
+      "paired": null
+    },
+    {
+      "id": "startup/boot-ready-warm",
+      "category": "startup",
+      "name": "boot-ready-warm",
+      "label": "boot() ready (热重载)",
+      "unit": "ms",
+      "hasNative": false,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "boot({ rootfs: \"/rootfs.h5img\" }) [reload]",
+      "throughputMiB": null,
+      "check": "",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 103.71,
+        "p25": 99.76,
+        "p75": 104.97,
+        "min": 96.99,
+        "max": 110.91,
+        "iqrOverMedianPct": 5.02,
+        "iqrHalfPct": 2.51,
+        "samples": [
+          110.91,
+          102.06,
+          96.99,
+          97.46,
+          105.83,
+          104.11,
+          103.71
+        ],
+        "transfer": {
+          "totalKiB": 0.8,
+          "requests": 5,
+          "h5imgKiB": 0,
+          "h5imgRequests": 1,
+          "notModified": 4
+        }
+      },
+      "native": null,
+      "paired": null
+    },
+    {
+      "id": "startup/boot-first-exec-cold",
+      "category": "startup",
+      "name": "boot-first-exec-cold",
+      "label": "boot() + 首次 exec (冷启动)",
+      "unit": "ms",
+      "hasNative": false,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "boot() + box.exec(\"echo hi\") [fresh context]",
+      "throughputMiB": null,
+      "check": "",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 236.36,
+        "p25": 230.49,
+        "p75": 237.28,
+        "min": 227.23,
+        "max": 253.73,
+        "iqrOverMedianPct": 2.87,
+        "iqrHalfPct": 1.44,
+        "samples": [
+          238.05,
+          253.73,
+          227.23,
+          227.24,
+          236.36,
+          236.51,
+          233.74
+        ],
+        "transfer": {
+          "totalKiB": 1800.1,
+          "requests": 6,
+          "h5imgKiB": 988.9,
+          "h5imgRequests": 2,
+          "notModified": 0
+        }
+      },
+      "native": null,
+      "paired": null
+    },
+    {
+      "id": "startup/boot-first-exec-warm",
+      "category": "startup",
+      "name": "boot-first-exec-warm",
+      "label": "boot() + 首次 exec (热重载)",
+      "unit": "ms",
+      "hasNative": false,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "boot() + box.exec(\"echo hi\") [reload]",
+      "throughputMiB": null,
+      "check": "",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 160.84,
+        "p25": 158.08,
+        "p75": 163.45,
+        "min": 150.11,
+        "max": 171.41,
+        "iqrOverMedianPct": 3.34,
+        "iqrHalfPct": 1.67,
+        "samples": [
+          171.41,
+          159.92,
+          150.11,
+          156.24,
+          163.24,
+          163.66,
+          160.84
+        ],
+        "transfer": {
+          "totalKiB": 0.8,
+          "requests": 5,
+          "h5imgKiB": 0,
+          "h5imgRequests": 1,
+          "notModified": 4
+        }
+      },
+      "native": null,
+      "paired": null
+    },
+    {
+      "id": "startup/boot-shell-prompt-cold",
+      "category": "startup",
+      "name": "boot-shell-prompt-cold",
+      "label": "dev.html 到 shell 提示符 (冷启动)",
+      "unit": "ms",
+      "hasNative": false,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "goto /dev.html → root@h5box:~# [fresh context]",
+      "throughputMiB": null,
+      "check": "",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 363.54,
+        "p25": 359.57,
+        "p75": 375.74,
+        "min": 353.99,
+        "max": 380.75,
+        "iqrOverMedianPct": 4.45,
+        "iqrHalfPct": 2.22,
+        "samples": [
+          375.44,
+          376.05,
+          363.54,
+          362.23,
+          353.99,
+          356.9,
+          380.75
+        ],
+        "transfer": {
+          "totalKiB": 2201.4,
+          "requests": 10,
+          "h5imgKiB": 988.9,
+          "h5imgRequests": 3,
+          "notModified": 0
+        }
+      },
+      "native": null,
+      "paired": null
+    },
+    {
+      "id": "startup/boot-shell-prompt-warm",
+      "category": "startup",
+      "name": "boot-shell-prompt-warm",
+      "label": "dev.html 到 shell 提示符 (热重载)",
+      "unit": "ms",
+      "hasNative": false,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "reload /dev.html → root@h5box:~# [reload]",
+      "throughputMiB": null,
+      "check": "",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 250.09,
+        "p25": 242.03,
+        "p75": 252.31,
+        "min": 235.7,
+        "max": 256.32,
+        "iqrOverMedianPct": 4.11,
+        "iqrHalfPct": 2.05,
+        "samples": [
+          235.7,
+          246.85,
+          237.22,
+          254.08,
+          250.54,
+          256.32,
+          250.09
+        ],
+        "transfer": {
+          "totalKiB": 0,
+          "requests": 7,
+          "h5imgKiB": 0,
+          "h5imgRequests": 1,
+          "notModified": 7
+        }
+      },
+      "native": null,
+      "paired": null
+    },
+    {
+      "id": "desktop/desktop-ready-cold",
+      "category": "desktop",
+      "name": "desktop-ready-cold",
+      "label": "桌面就绪 ready (冷启动)",
+      "unit": "ms",
+      "hasNative": false,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "goto /?lang=en → dataset.state === \"ready\" [fresh context]",
+      "throughputMiB": null,
+      "check": "",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 307.15,
+        "p25": 303.47,
+        "p75": 326.95,
+        "min": 297.18,
+        "max": 365.04,
+        "iqrOverMedianPct": 7.64,
+        "iqrHalfPct": 3.82,
+        "samples": [
+          365.04,
+          297.18,
+          306.4,
+          335.36,
+          318.54,
+          307.15,
+          300.54
+        ],
+        "transfer": {
+          "totalKiB": 1658.5,
+          "requests": 14,
+          "h5imgKiB": 384,
+          "h5imgRequests": 1,
+          "notModified": 0
+        }
+      },
+      "native": null,
+      "paired": null
+    },
+    {
+      "id": "desktop/desktop-ready-warm",
+      "category": "desktop",
+      "name": "desktop-ready-warm",
+      "label": "桌面就绪 ready (热重载)",
+      "unit": "ms",
+      "hasNative": false,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "reload /?lang=en → dataset.state === \"ready\" [reload]",
+      "throughputMiB": null,
+      "check": "",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 235.18,
+        "p25": 230.29,
+        "p75": 240.42,
+        "min": 222.97,
+        "max": 242.16,
+        "iqrOverMedianPct": 4.31,
+        "iqrHalfPct": 2.15,
+        "samples": [
+          222.97,
+          230.12,
+          235.18,
+          242.16,
+          230.46,
+          241.1,
+          239.74
+        ],
+        "transfer": {
+          "totalKiB": 0,
+          "requests": 12,
+          "h5imgKiB": 0,
+          "h5imgRequests": 0,
+          "notModified": 12
+        }
+      },
+      "native": null,
+      "paired": null
+    },
+    {
+      "id": "desktop/desktop-splash-gone-cold",
+      "category": "desktop",
+      "name": "desktop-splash-gone-cold",
+      "label": "桌面遮罩淡出 (冷启动)",
+      "unit": "ms",
+      "hasNative": false,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "goto /?lang=en → #splash removed [fresh context]",
+      "throughputMiB": null,
+      "check": "",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 491.49,
+        "p25": 486.97,
+        "p75": 510.15,
+        "min": 480.72,
+        "max": 560.92,
+        "iqrOverMedianPct": 4.72,
+        "iqrHalfPct": 2.36,
+        "samples": [
+          560.92,
+          480.72,
+          491.49,
+          518.32,
+          501.98,
+          489.85,
+          484.1
+        ],
+        "transfer": {
+          "totalKiB": 1658.5,
+          "requests": 14,
+          "h5imgKiB": 384,
+          "h5imgRequests": 1,
+          "notModified": 0
+        }
+      },
+      "native": null,
+      "paired": null
+    },
+    {
+      "id": "desktop/desktop-splash-gone-warm",
+      "category": "desktop",
+      "name": "desktop-splash-gone-warm",
+      "label": "桌面遮罩淡出 (热重载)",
+      "unit": "ms",
+      "hasNative": false,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "reload /?lang=en → #splash removed [reload]",
+      "throughputMiB": null,
+      "check": "",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 418.54,
+        "p25": 410.86,
+        "p75": 421.51,
+        "min": 399.89,
+        "max": 425.38,
+        "iqrOverMedianPct": 2.54,
+        "iqrHalfPct": 1.27,
+        "samples": [
+          399.89,
+          408.59,
+          418.54,
+          425.38,
+          413.13,
+          422.31,
+          420.71
+        ],
+        "transfer": {
+          "totalKiB": 0,
+          "requests": 12,
+          "h5imgKiB": 0,
+          "h5imgRequests": 0,
+          "notModified": 12
+        }
+      },
+      "native": null,
+      "paired": null
+    },
+    {
+      "id": "kernels/nbody",
+      "category": "kernels",
+      "name": "nbody",
+      "label": "nbody (双精度浮点)",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "kernels nbody",
+      "throughputMiB": null,
+      "check": "fffffffff5ecdd12",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 139.5,
+        "p25": 139.2,
+        "p75": 140,
+        "min": 138.5,
+        "max": 150.1,
+        "iqrOverMedianPct": 0.57,
+        "iqrHalfPct": 0.29,
+        "samples": [
+          138.5,
+          139.2,
+          140,
+          150.1,
+          139.5
+        ]
+      },
+      "native": {
+        "median": 141.2,
+        "p25": 140.7,
+        "p75": 141.3,
+        "min": 140.7,
+        "max": 141.6,
+        "iqrOverMedianPct": 0.42,
+        "iqrHalfPct": 0.21,
+        "samples": [
+          141.3,
+          141.6,
+          141.2,
+          140.7,
+          140.7
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 100.86,
+          "p25": 100.86,
+          "p75": 101.72,
+          "min": 93.74,
+          "max": 102.02,
+          "iqrOverMedianPct": 0.86,
+          "iqrHalfPct": 0.43,
+          "samples": [
+            102.02,
+            101.72,
+            100.86,
+            93.74,
+            100.86
+          ]
+        },
+        "slowdown": {
+          "median": 0.991,
+          "p25": 0.983,
+          "p75": 0.992,
+          "min": 0.98,
+          "max": 1.067,
+          "iqrOverMedianPct": 0.85,
+          "iqrHalfPct": 0.43,
+          "samples": [
+            0.98,
+            0.983,
+            0.992,
+            1.067,
+            0.991
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernels/fannkuch",
+      "category": "kernels",
+      "name": "fannkuch",
+      "label": "fannkuch (整数排列与分支)",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "kernels fannkuch",
+      "throughputMiB": null,
+      "check": "00000000011dec26",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 215.3,
+        "p25": 215.3,
+        "p75": 215.7,
+        "min": 214.1,
+        "max": 217.6,
+        "iqrOverMedianPct": 0.19,
+        "iqrHalfPct": 0.09,
+        "samples": [
+          215.7,
+          215.3,
+          215.3,
+          214.1,
+          217.6
+        ]
+      },
+      "native": {
+        "median": 201.9,
+        "p25": 201.9,
+        "p75": 203.5,
+        "min": 201.6,
+        "max": 203.9,
+        "iqrOverMedianPct": 0.79,
+        "iqrHalfPct": 0.4,
+        "samples": [
+          201.9,
+          201.6,
+          201.9,
+          203.9,
+          203.5
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 93.64,
+          "p25": 93.6,
+          "p75": 93.78,
+          "min": 93.52,
+          "max": 95.24,
+          "iqrOverMedianPct": 0.19,
+          "iqrHalfPct": 0.09,
+          "samples": [
+            93.6,
+            93.64,
+            93.78,
+            95.24,
+            93.52
+          ]
+        },
+        "slowdown": {
+          "median": 1.068,
+          "p25": 1.066,
+          "p75": 1.068,
+          "min": 1.05,
+          "max": 1.069,
+          "iqrOverMedianPct": 0.19,
+          "iqrHalfPct": 0.09,
+          "samples": [
+            1.068,
+            1.068,
+            1.066,
+            1.05,
+            1.069
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernels/sha256",
+      "category": "kernels",
+      "name": "sha256",
+      "label": "sha256 (纯软件 64 MiB)",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "kernels sha256",
+      "throughputMiB": null,
+      "check": "4803d846773e0422",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 427.3,
+        "p25": 424.6,
+        "p75": 429.7,
+        "min": 420.7,
+        "max": 445.1,
+        "iqrOverMedianPct": 1.19,
+        "iqrHalfPct": 0.6,
+        "samples": [
+          445.1,
+          424.6,
+          427.3,
+          429.7,
+          420.7
+        ]
+      },
+      "native": {
+        "median": 339.2,
+        "p25": 338.2,
+        "p75": 339.4,
+        "min": 338.1,
+        "max": 339.7,
+        "iqrOverMedianPct": 0.35,
+        "iqrHalfPct": 0.18,
+        "samples": [
+          339.4,
+          338.2,
+          338.1,
+          339.7,
+          339.2
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 79.12,
+          "p25": 79.06,
+          "p75": 79.65,
+          "min": 76.25,
+          "max": 80.63,
+          "iqrOverMedianPct": 0.75,
+          "iqrHalfPct": 0.38,
+          "samples": [
+            76.25,
+            79.65,
+            79.12,
+            79.06,
+            80.63
+          ]
+        },
+        "slowdown": {
+          "median": 1.264,
+          "p25": 1.255,
+          "p75": 1.265,
+          "min": 1.24,
+          "max": 1.311,
+          "iqrOverMedianPct": 0.75,
+          "iqrHalfPct": 0.37,
+          "samples": [
+            1.311,
+            1.255,
+            1.264,
+            1.265,
+            1.24
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernels/trees",
+      "category": "kernels",
+      "name": "trees",
+      "label": "binary-trees (malloc/free)",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "kernels trees",
+      "throughputMiB": null,
+      "check": "0000000000e0aaaf",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 355.6,
+        "p25": 349.7,
+        "p75": 361,
+        "min": 333.5,
+        "max": 389.6,
+        "iqrOverMedianPct": 3.18,
+        "iqrHalfPct": 1.59,
+        "samples": [
+          389.6,
+          333.5,
+          355.6,
+          361,
+          349.7
+        ]
+      },
+      "native": {
+        "median": 580.4,
+        "p25": 577.9,
+        "p75": 593.2,
+        "min": 572.4,
+        "max": 593.2,
+        "iqrOverMedianPct": 2.64,
+        "iqrHalfPct": 1.32,
+        "samples": [
+          593.2,
+          572.4,
+          577.9,
+          580.4,
+          593.2
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 162.51,
+          "p25": 160.78,
+          "p75": 169.63,
+          "min": 152.26,
+          "max": 171.63,
+          "iqrOverMedianPct": 5.45,
+          "iqrHalfPct": 2.72,
+          "samples": [
+            152.26,
+            171.63,
+            162.51,
+            160.78,
+            169.63
+          ]
+        },
+        "slowdown": {
+          "median": 0.615,
+          "p25": 0.59,
+          "p75": 0.622,
+          "min": 0.583,
+          "max": 0.657,
+          "iqrOverMedianPct": 5.28,
+          "iqrHalfPct": 2.64,
+          "samples": [
+            0.657,
+            0.583,
+            0.615,
+            0.622,
+            0.59
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernels/mandel",
+      "category": "kernels",
+      "name": "mandel",
+      "label": "mandelbrot (双精度循环)",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "kernels mandel",
+      "throughputMiB": null,
+      "check": "547b2e33b853943a",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 177.4,
+        "p25": 177.3,
+        "p75": 177.4,
+        "min": 177,
+        "max": 177.5,
+        "iqrOverMedianPct": 0.06,
+        "iqrHalfPct": 0.03,
+        "samples": [
+          177.3,
+          177.4,
+          177.4,
+          177,
+          177.5
+        ]
+      },
+      "native": {
+        "median": 177.8,
+        "p25": 177.7,
+        "p75": 178.1,
+        "min": 177.7,
+        "max": 179.1,
+        "iqrOverMedianPct": 0.22,
+        "iqrHalfPct": 0.11,
+        "samples": [
+          178.1,
+          177.8,
+          177.7,
+          179.1,
+          177.7
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 100.23,
+          "p25": 100.17,
+          "p75": 100.45,
+          "min": 100.11,
+          "max": 101.19,
+          "iqrOverMedianPct": 0.28,
+          "iqrHalfPct": 0.14,
+          "samples": [
+            100.45,
+            100.23,
+            100.17,
+            101.19,
+            100.11
+          ]
+        },
+        "slowdown": {
+          "median": 0.998,
+          "p25": 0.996,
+          "p75": 0.998,
+          "min": 0.988,
+          "max": 0.999,
+          "iqrOverMedianPct": 0.28,
+          "iqrHalfPct": 0.14,
+          "samples": [
+            0.996,
+            0.998,
+            0.998,
+            0.988,
+            0.999
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernels/qsort",
+      "category": "kernels",
+      "name": "qsort",
+      "label": "qsort (300 万 uint32)",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "kernels qsort",
+      "throughputMiB": null,
+      "check": "85620409ca132ed4",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 1718.4,
+        "p25": 1697.1,
+        "p75": 1760,
+        "min": 1614.7,
+        "max": 1787.8,
+        "iqrOverMedianPct": 3.66,
+        "iqrHalfPct": 1.83,
+        "samples": [
+          1787.8,
+          1718.4,
+          1760,
+          1697.1,
+          1614.7
+        ]
+      },
+      "native": {
+        "median": 1268.4,
+        "p25": 1259.1,
+        "p75": 1292.9,
+        "min": 1253.4,
+        "max": 1311.6,
+        "iqrOverMedianPct": 2.66,
+        "iqrHalfPct": 1.33,
+        "samples": [
+          1292.9,
+          1253.4,
+          1259.1,
+          1311.6,
+          1268.4
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 72.94,
+          "p25": 72.32,
+          "p75": 77.28,
+          "min": 71.54,
+          "max": 78.55,
+          "iqrOverMedianPct": 6.81,
+          "iqrHalfPct": 3.4,
+          "samples": [
+            72.32,
+            72.94,
+            71.54,
+            77.28,
+            78.55
+          ]
+        },
+        "slowdown": {
+          "median": 1.371,
+          "p25": 1.294,
+          "p75": 1.383,
+          "min": 1.273,
+          "max": 1.398,
+          "iqrOverMedianPct": 6.48,
+          "iqrHalfPct": 3.24,
+          "samples": [
+            1.383,
+            1.371,
+            1.398,
+            1.294,
+            1.273
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernels/words",
+      "category": "kernels",
+      "name": "words",
+      "label": "words (24 MiB 哈希词频)",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "kernels words",
+      "throughputMiB": null,
+      "check": "cdcf41bcc3e895ca",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 191.6,
+        "p25": 191.5,
+        "p75": 192.1,
+        "min": 190.1,
+        "max": 192.9,
+        "iqrOverMedianPct": 0.31,
+        "iqrHalfPct": 0.16,
+        "samples": [
+          192.9,
+          191.6,
+          192.1,
+          191.5,
+          190.1
+        ]
+      },
+      "native": {
+        "median": 189.5,
+        "p25": 189.4,
+        "p75": 190.1,
+        "min": 187.5,
+        "max": 190.2,
+        "iqrOverMedianPct": 0.37,
+        "iqrHalfPct": 0.18,
+        "samples": [
+          190.1,
+          187.5,
+          189.4,
+          190.2,
+          189.5
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 98.59,
+          "p25": 98.55,
+          "p75": 99.32,
+          "min": 97.86,
+          "max": 99.68,
+          "iqrOverMedianPct": 0.78,
+          "iqrHalfPct": 0.39,
+          "samples": [
+            98.55,
+            97.86,
+            98.59,
+            99.32,
+            99.68
+          ]
+        },
+        "slowdown": {
+          "median": 1.014,
+          "p25": 1.007,
+          "p75": 1.015,
+          "min": 1.003,
+          "max": 1.022,
+          "iqrOverMedianPct": 0.78,
+          "iqrHalfPct": 0.39,
+          "samples": [
+            1.015,
+            1.022,
+            1.014,
+            1.007,
+            1.003
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernels/memops",
+      "category": "kernels",
+      "name": "memops",
+      "label": "memops (32 MiB 块拷贝)",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "kernels memops",
+      "throughputMiB": null,
+      "check": "ef4d2a33058dcd4a",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 222.2,
+        "p25": 219.9,
+        "p75": 242.3,
+        "min": 217.7,
+        "max": 244.6,
+        "iqrOverMedianPct": 10.08,
+        "iqrHalfPct": 5.04,
+        "samples": [
+          242.3,
+          222.2,
+          217.7,
+          244.6,
+          219.9
+        ]
+      },
+      "native": {
+        "median": 142.4,
+        "p25": 141.2,
+        "p75": 146.4,
+        "min": 140.8,
+        "max": 146.4,
+        "iqrOverMedianPct": 3.65,
+        "iqrHalfPct": 1.83,
+        "samples": [
+          146.4,
+          141.2,
+          140.8,
+          146.4,
+          142.4
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 63.55,
+          "p25": 60.42,
+          "p75": 64.68,
+          "min": 59.85,
+          "max": 64.76,
+          "iqrOverMedianPct": 6.7,
+          "iqrHalfPct": 3.35,
+          "samples": [
+            60.42,
+            63.55,
+            64.68,
+            59.85,
+            64.76
+          ]
+        },
+        "slowdown": {
+          "median": 1.574,
+          "p25": 1.546,
+          "p75": 1.655,
+          "min": 1.544,
+          "max": 1.671,
+          "iqrOverMedianPct": 6.92,
+          "iqrHalfPct": 3.46,
+          "samples": [
+            1.655,
+            1.574,
+            1.546,
+            1.671,
+            1.544
+          ]
+        }
+      }
+    },
+    {
+      "id": "tools/gzip",
+      "category": "tools",
+      "name": "gzip",
+      "label": "gzip 压缩解压 15 MB",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "gzip -c n.txt | gzip -dc | md5sum",
+      "throughputMiB": null,
+      "check": "6736d7273b6d064962343221daf13702__-",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 1126.8,
+        "p25": 1111.6,
+        "p75": 1139.2,
+        "min": 1102.2,
+        "max": 1140.1,
+        "iqrOverMedianPct": 2.45,
+        "iqrHalfPct": 1.22,
+        "samples": [
+          1102.2,
+          1126.8,
+          1111.6,
+          1140.1,
+          1139.2
+        ]
+      },
+      "native": {
+        "median": 509,
+        "p25": 508.7,
+        "p75": 509.3,
+        "min": 505.7,
+        "max": 511.8,
+        "iqrOverMedianPct": 0.12,
+        "iqrHalfPct": 0.06,
+        "samples": [
+          509.3,
+          511.8,
+          505.7,
+          509,
+          508.7
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 45.42,
+          "p25": 44.65,
+          "p75": 45.49,
+          "min": 44.65,
+          "max": 46.21,
+          "iqrOverMedianPct": 1.85,
+          "iqrHalfPct": 0.92,
+          "samples": [
+            46.21,
+            45.42,
+            45.49,
+            44.65,
+            44.65
+          ]
+        },
+        "slowdown": {
+          "median": 2.202,
+          "p25": 2.198,
+          "p75": 2.239,
+          "min": 2.164,
+          "max": 2.24,
+          "iqrOverMedianPct": 1.88,
+          "iqrHalfPct": 0.94,
+          "samples": [
+            2.164,
+            2.202,
+            2.198,
+            2.24,
+            2.239
+          ]
+        }
+      }
+    },
+    {
+      "id": "tools/xz",
+      "category": "tools",
+      "name": "xz",
+      "label": "xz -3 压缩解压 4 MB",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "xz -3 -c n4.txt | xz -dc | md5sum",
+      "throughputMiB": null,
+      "check": "f0fd7f5a1b12d2afe399514987737993__-",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 565.2,
+        "p25": 564.3,
+        "p75": 568.5,
+        "min": 557,
+        "max": 582.3,
+        "iqrOverMedianPct": 0.74,
+        "iqrHalfPct": 0.37,
+        "samples": [
+          557,
+          565.2,
+          564.3,
+          582.3,
+          568.5
+        ]
+      },
+      "native": {
+        "median": 333.3,
+        "p25": 324.1,
+        "p75": 347.3,
+        "min": 323.3,
+        "max": 349,
+        "iqrOverMedianPct": 6.96,
+        "iqrHalfPct": 3.48,
+        "samples": [
+          349,
+          324.1,
+          323.3,
+          347.3,
+          333.3
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 58.63,
+          "p25": 57.34,
+          "p75": 59.64,
+          "min": 57.29,
+          "max": 62.66,
+          "iqrOverMedianPct": 3.92,
+          "iqrHalfPct": 1.96,
+          "samples": [
+            62.66,
+            57.34,
+            57.29,
+            59.64,
+            58.63
+          ]
+        },
+        "slowdown": {
+          "median": 1.706,
+          "p25": 1.677,
+          "p75": 1.744,
+          "min": 1.596,
+          "max": 1.745,
+          "iqrOverMedianPct": 3.94,
+          "iqrHalfPct": 1.97,
+          "samples": [
+            1.596,
+            1.744,
+            1.745,
+            1.677,
+            1.706
+          ]
+        }
+      }
+    },
+    {
+      "id": "tools/zstd",
+      "category": "tools",
+      "name": "zstd",
+      "label": "zstd -3 压缩解压 15 MB",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "zstd -q -3 -c n.txt | zstd -q -dc | md5sum",
+      "throughputMiB": null,
+      "check": "6736d7273b6d064962343221daf13702__-",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 255.1,
+        "p25": 253.2,
+        "p75": 261.2,
+        "min": 223.2,
+        "max": 307.2,
+        "iqrOverMedianPct": 3.14,
+        "iqrHalfPct": 1.57,
+        "samples": [
+          223.2,
+          261.2,
+          307.2,
+          253.2,
+          255.1
+        ]
+      },
+      "native": {
+        "median": 90,
+        "p25": 88.2,
+        "p75": 92.3,
+        "min": 83.2,
+        "max": 94.1,
+        "iqrOverMedianPct": 4.56,
+        "iqrHalfPct": 2.28,
+        "samples": [
+          88.2,
+          83.2,
+          90,
+          94.1,
+          92.3
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 36.18,
+          "p25": 31.85,
+          "p75": 37.16,
+          "min": 29.3,
+          "max": 39.52,
+          "iqrOverMedianPct": 14.68,
+          "iqrHalfPct": 7.34,
+          "samples": [
+            39.52,
+            31.85,
+            29.3,
+            37.16,
+            36.18
+          ]
+        },
+        "slowdown": {
+          "median": 2.764,
+          "p25": 2.691,
+          "p75": 3.139,
+          "min": 2.531,
+          "max": 3.413,
+          "iqrOverMedianPct": 16.23,
+          "iqrHalfPct": 8.12,
+          "samples": [
+            2.531,
+            3.139,
+            3.413,
+            2.691,
+            2.764
+          ]
+        }
+      }
+    },
+    {
+      "id": "tools/sort",
+      "category": "tools",
+      "name": "sort",
+      "label": "sort -r 排序 200 万行",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "sort -r n.txt | md5sum",
+      "throughputMiB": null,
+      "check": "81a2b3c94bc3ea534f30230907beac80__-",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 638.4,
+        "p25": 627.5,
+        "p75": 649.7,
+        "min": 573.7,
+        "max": 673.1,
+        "iqrOverMedianPct": 3.48,
+        "iqrHalfPct": 1.74,
+        "samples": [
+          627.5,
+          573.7,
+          638.4,
+          649.7,
+          673.1
+        ]
+      },
+      "native": {
+        "median": 342.4,
+        "p25": 337.5,
+        "p75": 345.1,
+        "min": 336.3,
+        "max": 351.8,
+        "iqrOverMedianPct": 2.22,
+        "iqrHalfPct": 1.11,
+        "samples": [
+          345.1,
+          337.5,
+          351.8,
+          336.3,
+          342.4
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 55,
+          "p25": 51.76,
+          "p75": 55.11,
+          "min": 50.87,
+          "max": 58.83,
+          "iqrOverMedianPct": 6.08,
+          "iqrHalfPct": 3.04,
+          "samples": [
+            55,
+            58.83,
+            55.11,
+            51.76,
+            50.87
+          ]
+        },
+        "slowdown": {
+          "median": 1.818,
+          "p25": 1.815,
+          "p75": 1.932,
+          "min": 1.7,
+          "max": 1.966,
+          "iqrOverMedianPct": 6.45,
+          "iqrHalfPct": 3.22,
+          "samples": [
+            1.818,
+            1.7,
+            1.815,
+            1.932,
+            1.966
+          ]
+        }
+      }
+    },
+    {
+      "id": "tools/sha256",
+      "category": "tools",
+      "name": "sha256",
+      "label": "sha256sum 64 MiB",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "原生 x86_64 可用 SHA-NI 硬件指令，WebAssembly 无对应硬件指令",
+      "shortNativeReason": null,
+      "command": "sha256sum < x64",
+      "throughputMiB": null,
+      "check": "e20a69eca39368572e90b9135738a613838f954987a0b44b6220889c171cbb76__-",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 657.6,
+        "p25": 652.9,
+        "p75": 675.1,
+        "min": 650.4,
+        "max": 677.2,
+        "iqrOverMedianPct": 3.38,
+        "iqrHalfPct": 1.69,
+        "samples": [
+          657.6,
+          652.9,
+          677.2,
+          650.4,
+          675.1
+        ]
+      },
+      "native": {
+        "median": 53,
+        "p25": 52.8,
+        "p75": 54.1,
+        "min": 52.7,
+        "max": 55.6,
+        "iqrOverMedianPct": 2.45,
+        "iqrHalfPct": 1.23,
+        "samples": [
+          55.6,
+          52.8,
+          54.1,
+          53,
+          52.7
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 8.09,
+          "p25": 7.99,
+          "p75": 8.15,
+          "min": 7.81,
+          "max": 8.45,
+          "iqrOverMedianPct": 1.98,
+          "iqrHalfPct": 0.99,
+          "samples": [
+            8.45,
+            8.09,
+            7.99,
+            8.15,
+            7.81
+          ]
+        },
+        "slowdown": {
+          "median": 12.366,
+          "p25": 12.272,
+          "p75": 12.518,
+          "min": 11.827,
+          "max": 12.81,
+          "iqrOverMedianPct": 1.99,
+          "iqrHalfPct": 0.99,
+          "samples": [
+            11.827,
+            12.366,
+            12.518,
+            12.272,
+            12.81
+          ]
+        }
+      }
+    },
+    {
+      "id": "tools/awk",
+      "category": "tools",
+      "name": "awk",
+      "label": "gawk 300 万次循环",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "gawk BEGIN 3M loop",
+      "throughputMiB": null,
+      "check": "8999994",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 684.4,
+        "p25": 678.9,
+        "p75": 688.2,
+        "min": 676.7,
+        "max": 697,
+        "iqrOverMedianPct": 1.36,
+        "iqrHalfPct": 0.68,
+        "samples": [
+          678.9,
+          676.7,
+          688.2,
+          684.4,
+          697
+        ]
+      },
+      "native": {
+        "median": 230.3,
+        "p25": 230.1,
+        "p75": 232.8,
+        "min": 229.5,
+        "max": 233.1,
+        "iqrOverMedianPct": 1.17,
+        "iqrHalfPct": 0.59,
+        "samples": [
+          230.3,
+          229.5,
+          233.1,
+          232.8,
+          230.1
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 33.91,
+          "p25": 33.87,
+          "p75": 33.92,
+          "min": 33.01,
+          "max": 34.02,
+          "iqrOverMedianPct": 0.15,
+          "iqrHalfPct": 0.08,
+          "samples": [
+            33.92,
+            33.91,
+            33.87,
+            34.02,
+            33.01
+          ]
+        },
+        "slowdown": {
+          "median": 2.949,
+          "p25": 2.948,
+          "p75": 2.952,
+          "min": 2.94,
+          "max": 3.029,
+          "iqrOverMedianPct": 0.15,
+          "iqrHalfPct": 0.08,
+          "samples": [
+            2.948,
+            2.949,
+            2.952,
+            2.94,
+            3.029
+          ]
+        }
+      }
+    },
+    {
+      "id": "tools/awk-fields",
+      "category": "tools",
+      "name": "awk-fields",
+      "label": "gawk 200 万行字段累加",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "gawk field sum on n.txt",
+      "throughputMiB": null,
+      "check": "11999991",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 1381.9,
+        "p25": 1377.9,
+        "p75": 1420.6,
+        "min": 1369.7,
+        "max": 1470.4,
+        "iqrOverMedianPct": 3.09,
+        "iqrHalfPct": 1.54,
+        "samples": [
+          1377.9,
+          1381.9,
+          1470.4,
+          1369.7,
+          1420.6
+        ]
+      },
+      "native": {
+        "median": 518.9,
+        "p25": 514,
+        "p75": 525.3,
+        "min": 506.7,
+        "max": 547.6,
+        "iqrOverMedianPct": 2.18,
+        "iqrHalfPct": 1.09,
+        "samples": [
+          525.3,
+          547.6,
+          506.7,
+          514,
+          518.9
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 37.53,
+          "p25": 36.53,
+          "p75": 38.12,
+          "min": 34.46,
+          "max": 39.63,
+          "iqrOverMedianPct": 4.25,
+          "iqrHalfPct": 2.13,
+          "samples": [
+            38.12,
+            39.63,
+            34.46,
+            37.53,
+            36.53
+          ]
+        },
+        "slowdown": {
+          "median": 2.665,
+          "p25": 2.623,
+          "p75": 2.738,
+          "min": 2.524,
+          "max": 2.902,
+          "iqrOverMedianPct": 4.3,
+          "iqrHalfPct": 2.15,
+          "samples": [
+            2.623,
+            2.524,
+            2.902,
+            2.665,
+            2.738
+          ]
+        }
+      }
+    },
+    {
+      "id": "tools/sed",
+      "category": "tools",
+      "name": "sed",
+      "label": "sed 两次正则替换 15 MB",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "sed -e s/1/one/g -e s/^9/nine/ n.txt | md5sum",
+      "throughputMiB": null,
+      "check": "71810de9ca23cd8e9451719ec1b9ed9e__-",
+      "checkOk": true,
+      "noisy": true,
+      "h5box": {
+        "median": 1390.7,
+        "p25": 1259.9,
+        "p75": 1514.9,
+        "min": 1189.8,
+        "max": 1646.2,
+        "iqrOverMedianPct": 18.34,
+        "iqrHalfPct": 9.17,
+        "samples": [
+          1514.9,
+          1646.2,
+          1390.7,
+          1189.8,
+          1259.9
+        ]
+      },
+      "native": {
+        "median": 567.8,
+        "p25": 566.1,
+        "p75": 580.9,
+        "min": 548.2,
+        "max": 594.3,
+        "iqrOverMedianPct": 2.61,
+        "iqrHalfPct": 1.3,
+        "samples": [
+          580.9,
+          566.1,
+          548.2,
+          567.8,
+          594.3
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 39.42,
+          "p25": 38.35,
+          "p75": 47.17,
+          "min": 34.39,
+          "max": 47.72,
+          "iqrOverMedianPct": 22.39,
+          "iqrHalfPct": 11.19,
+          "samples": [
+            38.35,
+            34.39,
+            39.42,
+            47.72,
+            47.17
+          ]
+        },
+        "slowdown": {
+          "median": 2.537,
+          "p25": 2.12,
+          "p75": 2.608,
+          "min": 2.095,
+          "max": 2.908,
+          "iqrOverMedianPct": 19.23,
+          "iqrHalfPct": 9.62,
+          "samples": [
+            2.608,
+            2.908,
+            2.537,
+            2.095,
+            2.12
+          ]
+        }
+      }
+    },
+    {
+      "id": "tools/grep",
+      "category": "tools",
+      "name": "grep",
+      "label": "grep -E ×5 扫描 15 MB",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "5× grep -c -E \"^(12|7.*7)[0-9]*5$\" n.txt",
+      "throughputMiB": null,
+      "check": "74205",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 293.2,
+        "p25": 289.2,
+        "p75": 304.8,
+        "min": 270,
+        "max": 337.9,
+        "iqrOverMedianPct": 5.32,
+        "iqrHalfPct": 2.66,
+        "samples": [
+          270,
+          289.2,
+          337.9,
+          293.2,
+          304.8
+        ]
+      },
+      "native": {
+        "median": 111.8,
+        "p25": 111.6,
+        "p75": 112.4,
+        "min": 110.4,
+        "max": 117.3,
+        "iqrOverMedianPct": 0.72,
+        "iqrHalfPct": 0.36,
+        "samples": [
+          111.6,
+          110.4,
+          111.8,
+          117.3,
+          112.4
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 38.17,
+          "p25": 36.88,
+          "p75": 40.01,
+          "min": 33.09,
+          "max": 41.33,
+          "iqrOverMedianPct": 8.2,
+          "iqrHalfPct": 4.1,
+          "samples": [
+            41.33,
+            38.17,
+            33.09,
+            40.01,
+            36.88
+          ]
+        },
+        "slowdown": {
+          "median": 2.62,
+          "p25": 2.5,
+          "p75": 2.712,
+          "min": 2.419,
+          "max": 3.022,
+          "iqrOverMedianPct": 8.1,
+          "iqrHalfPct": 4.05,
+          "samples": [
+            2.419,
+            2.62,
+            3.022,
+            2.5,
+            2.712
+          ]
+        }
+      }
+    },
+    {
+      "id": "tools/git-workflow",
+      "category": "tools",
+      "name": "git-workflow",
+      "label": "git status×20 + diff + log",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "400 文件 5 提交确定性仓：git status --short ×20 + diff --stat + log -5",
+      "throughputMiB": null,
+      "check": "9154c5f133362e7bd70353d35b9a00b9__-",
+      "checkOk": true,
+      "noisy": true,
+      "h5box": {
+        "median": 359.2,
+        "p25": 352.4,
+        "p75": 420.2,
+        "min": 281.2,
+        "max": 429.2,
+        "iqrOverMedianPct": 18.88,
+        "iqrHalfPct": 9.44,
+        "samples": [
+          352.4,
+          281.2,
+          359.2,
+          429.2,
+          420.2
+        ]
+      },
+      "native": {
+        "median": 102.8,
+        "p25": 84.1,
+        "p75": 110.1,
+        "min": 75,
+        "max": 119,
+        "iqrOverMedianPct": 25.29,
+        "iqrHalfPct": 12.65,
+        "samples": [
+          75,
+          102.8,
+          119,
+          84.1,
+          110.1
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 26.2,
+          "p25": 21.28,
+          "p75": 33.13,
+          "min": 19.59,
+          "max": 36.56,
+          "iqrOverMedianPct": 45.21,
+          "iqrHalfPct": 22.61,
+          "samples": [
+            21.28,
+            36.56,
+            33.13,
+            19.59,
+            26.2
+          ]
+        },
+        "slowdown": {
+          "median": 3.817,
+          "p25": 3.018,
+          "p75": 4.699,
+          "min": 2.735,
+          "max": 5.103,
+          "iqrOverMedianPct": 44.02,
+          "iqrHalfPct": 22.01,
+          "samples": [
+            4.699,
+            2.735,
+            3.018,
+            5.103,
+            3.817
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernel/spawn-300",
+      "category": "kernel",
+      "name": "spawn-300",
+      "label": "连续启动 300 次 /bin/true",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "for i in $(seq 300); do /bin/true; done",
+      "throughputMiB": null,
+      "check": "ok",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 1128.5,
+        "p25": 1108.6,
+        "p75": 1148.6,
+        "min": 1075.6,
+        "max": 1161.1,
+        "iqrOverMedianPct": 3.54,
+        "iqrHalfPct": 1.77,
+        "samples": [
+          1128.5,
+          1148.6,
+          1161.1,
+          1108.6,
+          1075.6
+        ]
+      },
+      "native": {
+        "median": 218.3,
+        "p25": 215.8,
+        "p75": 221.1,
+        "min": 213.8,
+        "max": 224.6,
+        "iqrOverMedianPct": 2.43,
+        "iqrHalfPct": 1.21,
+        "samples": [
+          224.6,
+          221.1,
+          215.8,
+          218.3,
+          213.8
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 19.69,
+          "p25": 19.25,
+          "p75": 19.88,
+          "min": 18.59,
+          "max": 19.9,
+          "iqrOverMedianPct": 3.19,
+          "iqrHalfPct": 1.59,
+          "samples": [
+            19.9,
+            19.25,
+            18.59,
+            19.69,
+            19.88
+          ]
+        },
+        "slowdown": {
+          "median": 5.078,
+          "p25": 5.031,
+          "p75": 5.195,
+          "min": 5.024,
+          "max": 5.38,
+          "iqrOverMedianPct": 3.23,
+          "iqrHalfPct": 1.62,
+          "samples": [
+            5.024,
+            5.195,
+            5.38,
+            5.078,
+            5.031
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernel/fork-300",
+      "category": "kernel",
+      "name": "fork-300",
+      "label": "300 次子 shell fork",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "for i in $(seq 300); do ( : ); done",
+      "throughputMiB": null,
+      "check": "ok",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 713.5,
+        "p25": 698.6,
+        "p75": 724.3,
+        "min": 647.3,
+        "max": 770,
+        "iqrOverMedianPct": 3.6,
+        "iqrHalfPct": 1.8,
+        "samples": [
+          647.3,
+          770,
+          724.3,
+          698.6,
+          713.5
+        ]
+      },
+      "native": {
+        "median": 108.5,
+        "p25": 106,
+        "p75": 111.5,
+        "min": 102.8,
+        "max": 113.5,
+        "iqrOverMedianPct": 5.07,
+        "iqrHalfPct": 2.53,
+        "samples": [
+          113.5,
+          108.5,
+          102.8,
+          111.5,
+          106
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 14.86,
+          "p25": 14.19,
+          "p75": 15.96,
+          "min": 14.09,
+          "max": 17.53,
+          "iqrOverMedianPct": 11.9,
+          "iqrHalfPct": 5.95,
+          "samples": [
+            17.53,
+            14.09,
+            14.19,
+            15.96,
+            14.86
+          ]
+        },
+        "slowdown": {
+          "median": 6.731,
+          "p25": 6.265,
+          "p75": 7.046,
+          "min": 5.703,
+          "max": 7.097,
+          "iqrOverMedianPct": 11.59,
+          "iqrHalfPct": 5.8,
+          "samples": [
+            5.703,
+            7.097,
+            7.046,
+            6.265,
+            6.731
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernel/pipe-256m",
+      "category": "kernel",
+      "name": "pipe-256m",
+      "label": "256 MiB 管道吞吐",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "dd 256 MiB | cat | wc -c",
+      "throughputMiB": 256,
+      "check": "268435456",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 1743.3,
+        "p25": 1728.9,
+        "p75": 1760.4,
+        "min": 1722,
+        "max": 1784.7,
+        "iqrOverMedianPct": 1.81,
+        "iqrHalfPct": 0.9,
+        "samples": [
+          1760.4,
+          1743.3,
+          1784.7,
+          1728.9,
+          1722
+        ],
+        "throughputMiBs": 146.8
+      },
+      "native": {
+        "median": 116.6,
+        "p25": 104.9,
+        "p75": 117,
+        "min": 100.5,
+        "max": 119.7,
+        "iqrOverMedianPct": 10.38,
+        "iqrHalfPct": 5.19,
+        "samples": [
+          117,
+          119.7,
+          116.6,
+          104.9,
+          100.5
+        ],
+        "throughputMiBs": 2195.5
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 6.53,
+          "p25": 6.07,
+          "p75": 6.65,
+          "min": 5.84,
+          "max": 6.87,
+          "iqrOverMedianPct": 8.86,
+          "iqrHalfPct": 4.43,
+          "samples": [
+            6.65,
+            6.87,
+            6.53,
+            6.07,
+            5.84
+          ]
+        },
+        "slowdown": {
+          "median": 15.306,
+          "p25": 15.046,
+          "p75": 16.481,
+          "min": 14.564,
+          "max": 17.134,
+          "iqrOverMedianPct": 9.38,
+          "iqrHalfPct": 4.69,
+          "samples": [
+            15.046,
+            14.564,
+            15.306,
+            16.481,
+            17.134
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernel/write-256m",
+      "category": "kernel",
+      "name": "write-256m",
+      "label": "256 MiB 顺序写",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "dd 256 MiB > file",
+      "throughputMiB": 256,
+      "check": "268435456",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 1137.1,
+        "p25": 1121,
+        "p75": 1140.2,
+        "min": 1099.5,
+        "max": 1142.8,
+        "iqrOverMedianPct": 1.69,
+        "iqrHalfPct": 0.84,
+        "samples": [
+          1140.2,
+          1099.5,
+          1121,
+          1137.1,
+          1142.8
+        ],
+        "throughputMiBs": 225.1
+      },
+      "native": {
+        "median": 117.3,
+        "p25": 116.3,
+        "p75": 117.7,
+        "min": 115.9,
+        "max": 117.7,
+        "iqrOverMedianPct": 1.19,
+        "iqrHalfPct": 0.6,
+        "samples": [
+          117.3,
+          117.7,
+          117.7,
+          116.3,
+          115.9
+        ],
+        "throughputMiBs": 2182.4
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 10.29,
+          "p25": 10.23,
+          "p75": 10.5,
+          "min": 10.14,
+          "max": 10.7,
+          "iqrOverMedianPct": 2.64,
+          "iqrHalfPct": 1.32,
+          "samples": [
+            10.29,
+            10.7,
+            10.5,
+            10.23,
+            10.14
+          ]
+        },
+        "slowdown": {
+          "median": 9.72,
+          "p25": 9.524,
+          "p75": 9.777,
+          "min": 9.342,
+          "max": 9.86,
+          "iqrOverMedianPct": 2.6,
+          "iqrHalfPct": 1.3,
+          "samples": [
+            9.72,
+            9.342,
+            9.524,
+            9.777,
+            9.86
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernel/read-256m",
+      "category": "kernel",
+      "name": "read-256m",
+      "label": "256 MiB 顺序读",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "cat file | wc -c",
+      "throughputMiB": 256,
+      "check": "268435456",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 1184.7,
+        "p25": 1180.8,
+        "p75": 1186.1,
+        "min": 1161.1,
+        "max": 1186.2,
+        "iqrOverMedianPct": 0.45,
+        "iqrHalfPct": 0.22,
+        "samples": [
+          1186.1,
+          1186.2,
+          1184.7,
+          1161.1,
+          1180.8
+        ],
+        "throughputMiBs": 216.1
+      },
+      "native": {
+        "median": 114,
+        "p25": 113.6,
+        "p75": 123.8,
+        "min": 110.1,
+        "max": 136.1,
+        "iqrOverMedianPct": 8.95,
+        "iqrHalfPct": 4.47,
+        "samples": [
+          123.8,
+          110.1,
+          136.1,
+          113.6,
+          114
+        ],
+        "throughputMiBs": 2245.6
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 9.78,
+          "p25": 9.65,
+          "p75": 10.44,
+          "min": 9.28,
+          "max": 11.49,
+          "iqrOverMedianPct": 8,
+          "iqrHalfPct": 4,
+          "samples": [
+            10.44,
+            9.28,
+            11.49,
+            9.78,
+            9.65
+          ]
+        },
+        "slowdown": {
+          "median": 10.221,
+          "p25": 9.581,
+          "p75": 10.358,
+          "min": 8.705,
+          "max": 10.774,
+          "iqrOverMedianPct": 7.6,
+          "iqrHalfPct": 3.8,
+          "samples": [
+            9.581,
+            10.774,
+            8.705,
+            10.221,
+            10.358
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernel/files-2000",
+      "category": "kernel",
+      "name": "files-2000",
+      "label": "创建 2,000 个小文件",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": "native median < 50 ms on this host",
+      "command": "mkdir + 2000 small files + ls | wc -l",
+      "throughputMiB": null,
+      "check": "2000",
+      "checkOk": true,
+      "noisy": true,
+      "h5box": {
+        "median": 106.2,
+        "p25": 102.5,
+        "p75": 122.1,
+        "min": 100.7,
+        "max": 126.8,
+        "iqrOverMedianPct": 18.46,
+        "iqrHalfPct": 9.23,
+        "samples": [
+          106.2,
+          100.7,
+          102.5,
+          122.1,
+          126.8
+        ]
+      },
+      "native": {
+        "median": 43.8,
+        "p25": 43.4,
+        "p75": 43.9,
+        "min": 43.3,
+        "max": 45.3,
+        "iqrOverMedianPct": 1.14,
+        "iqrHalfPct": 0.57,
+        "samples": [
+          45.3,
+          43.3,
+          43.8,
+          43.9,
+          43.4
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 42.66,
+          "p25": 35.95,
+          "p75": 42.73,
+          "min": 34.23,
+          "max": 43,
+          "iqrOverMedianPct": 15.89,
+          "iqrHalfPct": 7.94,
+          "samples": [
+            42.66,
+            43,
+            42.73,
+            35.95,
+            34.23
+          ]
+        },
+        "slowdown": {
+          "median": 2.344,
+          "p25": 2.34,
+          "p75": 2.781,
+          "min": 2.326,
+          "max": 2.922,
+          "iqrOverMedianPct": 18.82,
+          "iqrHalfPct": 9.41,
+          "samples": [
+            2.344,
+            2.326,
+            2.34,
+            2.781,
+            2.922
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernel/stat-10000",
+      "category": "kernel",
+      "name": "stat-10000",
+      "label": "stat 10,000 次",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "5×2000 [ -f f$i ]",
+      "throughputMiB": null,
+      "check": "ok",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 405.5,
+        "p25": 381.6,
+        "p75": 422.4,
+        "min": 364.9,
+        "max": 425.1,
+        "iqrOverMedianPct": 10.06,
+        "iqrHalfPct": 5.03,
+        "samples": [
+          422.4,
+          364.9,
+          405.5,
+          425.1,
+          381.6
+        ]
+      },
+      "native": {
+        "median": 67.8,
+        "p25": 67.4,
+        "p75": 71.7,
+        "min": 66.6,
+        "max": 76.5,
+        "iqrOverMedianPct": 6.34,
+        "iqrHalfPct": 3.17,
+        "samples": [
+          76.5,
+          67.8,
+          71.7,
+          66.6,
+          67.4
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 17.68,
+          "p25": 17.66,
+          "p75": 18.11,
+          "min": 15.67,
+          "max": 18.58,
+          "iqrOverMedianPct": 2.54,
+          "iqrHalfPct": 1.27,
+          "samples": [
+            18.11,
+            18.58,
+            17.68,
+            15.67,
+            17.66
+          ]
+        },
+        "slowdown": {
+          "median": 5.656,
+          "p25": 5.522,
+          "p75": 5.662,
+          "min": 5.382,
+          "max": 6.383,
+          "iqrOverMedianPct": 2.48,
+          "iqrHalfPct": 1.24,
+          "samples": [
+            5.522,
+            5.382,
+            5.656,
+            6.383,
+            5.662
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernel/rm-2000",
+      "category": "kernel",
+      "name": "rm-2000",
+      "label": "删除 2,000 个小文件",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": "清理 files-2000 创建的同批 2,000 个文件，Linux tmpfs 下通常仅 10–25 ms",
+      "command": "rm -r dir (2000 files)",
+      "throughputMiB": null,
+      "check": "ok",
+      "checkOk": true,
+      "noisy": true,
+      "h5box": {
+        "median": 24.5,
+        "p25": 21.5,
+        "p75": 26.9,
+        "min": 19,
+        "max": 30.8,
+        "iqrOverMedianPct": 22.04,
+        "iqrHalfPct": 11.02,
+        "samples": [
+          26.9,
+          19,
+          30.8,
+          21.5,
+          24.5
+        ]
+      },
+      "native": {
+        "median": 13.5,
+        "p25": 13.4,
+        "p75": 14,
+        "min": 13.1,
+        "max": 14.7,
+        "iqrOverMedianPct": 4.44,
+        "iqrHalfPct": 2.22,
+        "samples": [
+          14.7,
+          14,
+          13.5,
+          13.1,
+          13.4
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 54.69,
+          "p25": 54.65,
+          "p75": 60.93,
+          "min": 43.83,
+          "max": 73.68,
+          "iqrOverMedianPct": 11.49,
+          "iqrHalfPct": 5.74,
+          "samples": [
+            54.65,
+            73.68,
+            43.83,
+            60.93,
+            54.69
+          ]
+        },
+        "slowdown": {
+          "median": 1.828,
+          "p25": 1.641,
+          "p75": 1.83,
+          "min": 1.357,
+          "max": 2.281,
+          "iqrOverMedianPct": 10.32,
+          "iqrHalfPct": 5.16,
+          "samples": [
+            1.83,
+            1.357,
+            2.281,
+            1.641,
+            1.828
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernel/read-lines",
+      "category": "kernel",
+      "name": "read-lines",
+      "label": "2 万行单字节管道读",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "seq 20000 | while read -r x; do :; done",
+      "throughputMiB": null,
+      "check": "ok",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 622.4,
+        "p25": 617.3,
+        "p75": 635.4,
+        "min": 613.7,
+        "max": 638.9,
+        "iqrOverMedianPct": 2.91,
+        "iqrHalfPct": 1.45,
+        "samples": [
+          622.4,
+          617.3,
+          613.7,
+          635.4,
+          638.9
+        ]
+      },
+      "native": {
+        "median": 113.5,
+        "p25": 113.4,
+        "p75": 114.2,
+        "min": 113.4,
+        "max": 114.5,
+        "iqrOverMedianPct": 0.7,
+        "iqrHalfPct": 0.35,
+        "samples": [
+          114.5,
+          113.4,
+          113.5,
+          113.4,
+          114.2
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 18.37,
+          "p25": 17.87,
+          "p75": 18.4,
+          "min": 17.85,
+          "max": 18.49,
+          "iqrOverMedianPct": 2.84,
+          "iqrHalfPct": 1.42,
+          "samples": [
+            18.4,
+            18.37,
+            18.49,
+            17.85,
+            17.87
+          ]
+        },
+        "slowdown": {
+          "median": 5.444,
+          "p25": 5.436,
+          "p75": 5.595,
+          "min": 5.407,
+          "max": 5.603,
+          "iqrOverMedianPct": 2.92,
+          "iqrHalfPct": 1.46,
+          "samples": [
+            5.436,
+            5.444,
+            5.407,
+            5.603,
+            5.595
+          ]
+        }
+      }
+    },
+    {
+      "id": "kernel/bash-loop-100k",
+      "category": "kernel",
+      "name": "bash-loop-100k",
+      "label": "bash 10 万次算术循环",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "while [ $i -lt 100000 ]; do i=$((i + 1)); done",
+      "throughputMiB": null,
+      "check": "100000",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 3893.7,
+        "p25": 3872.8,
+        "p75": 3921.9,
+        "min": 3866,
+        "max": 3950.6,
+        "iqrOverMedianPct": 1.26,
+        "iqrHalfPct": 0.63,
+        "samples": [
+          3950.6,
+          3921.9,
+          3893.7,
+          3866,
+          3872.8
+        ]
+      },
+      "native": {
+        "median": 420,
+        "p25": 417.5,
+        "p75": 421.4,
+        "min": 416.6,
+        "max": 422.4,
+        "iqrOverMedianPct": 0.93,
+        "iqrHalfPct": 0.46,
+        "samples": [
+          420,
+          421.4,
+          417.5,
+          422.4,
+          416.6
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 10.74,
+          "p25": 10.72,
+          "p75": 10.76,
+          "min": 10.63,
+          "max": 10.93,
+          "iqrOverMedianPct": 0.32,
+          "iqrHalfPct": 0.16,
+          "samples": [
+            10.63,
+            10.74,
+            10.72,
+            10.93,
+            10.76
+          ]
+        },
+        "slowdown": {
+          "median": 9.307,
+          "p25": 9.296,
+          "p75": 9.326,
+          "min": 9.152,
+          "max": 9.406,
+          "iqrOverMedianPct": 0.32,
+          "iqrHalfPct": 0.16,
+          "samples": [
+            9.406,
+            9.307,
+            9.326,
+            9.152,
+            9.296
+          ]
+        }
+      }
+    },
+    {
+      "id": "python/py-start",
+      "category": "python",
+      "name": "py-start",
+      "label": "5× python3 -c pass",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "5× python3 -c pass",
+      "throughputMiB": null,
+      "check": "ok",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 244.6,
+        "p25": 226.4,
+        "p75": 257.6,
+        "min": 223.7,
+        "max": 262.1,
+        "iqrOverMedianPct": 12.76,
+        "iqrHalfPct": 6.38,
+        "samples": [
+          257.6,
+          244.6,
+          262.1,
+          226.4,
+          223.7
+        ]
+      },
+      "native": {
+        "median": 62.1,
+        "p25": 61.6,
+        "p75": 62.3,
+        "min": 58.7,
+        "max": 62.6,
+        "iqrOverMedianPct": 1.13,
+        "iqrHalfPct": 0.56,
+        "samples": [
+          62.3,
+          62.6,
+          58.7,
+          61.6,
+          62.1
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 25.59,
+          "p25": 24.18,
+          "p75": 27.21,
+          "min": 22.4,
+          "max": 27.76,
+          "iqrOverMedianPct": 11.81,
+          "iqrHalfPct": 5.91,
+          "samples": [
+            24.18,
+            25.59,
+            22.4,
+            27.21,
+            27.76
+          ]
+        },
+        "slowdown": {
+          "median": 3.907,
+          "p25": 3.675,
+          "p75": 4.135,
+          "min": 3.602,
+          "max": 4.465,
+          "iqrOverMedianPct": 11.76,
+          "iqrHalfPct": 5.88,
+          "samples": [
+            4.135,
+            3.907,
+            4.465,
+            3.675,
+            3.602
+          ]
+        }
+      }
+    },
+    {
+      "id": "python/py-start-site",
+      "category": "python",
+      "name": "py-start-site",
+      "label": "5× 导入常用标准库",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "5× python3 -c \"import json, re, sqlite3, decimal, datetime\"",
+      "throughputMiB": null,
+      "check": "5",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 369,
+        "p25": 363,
+        "p75": 393.1,
+        "min": 352.4,
+        "max": 439.5,
+        "iqrOverMedianPct": 8.16,
+        "iqrHalfPct": 4.08,
+        "samples": [
+          439.5,
+          393.1,
+          369,
+          363,
+          352.4
+        ]
+      },
+      "native": {
+        "median": 119.2,
+        "p25": 114.1,
+        "p75": 121.4,
+        "min": 113.5,
+        "max": 130.4,
+        "iqrOverMedianPct": 6.12,
+        "iqrHalfPct": 3.06,
+        "samples": [
+          130.4,
+          114.1,
+          113.5,
+          121.4,
+          119.2
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 30.76,
+          "p25": 29.67,
+          "p75": 33.44,
+          "min": 29.03,
+          "max": 33.83,
+          "iqrOverMedianPct": 12.27,
+          "iqrHalfPct": 6.13,
+          "samples": [
+            29.67,
+            29.03,
+            30.76,
+            33.44,
+            33.83
+          ]
+        },
+        "slowdown": {
+          "median": 3.251,
+          "p25": 2.99,
+          "p75": 3.37,
+          "min": 2.956,
+          "max": 3.445,
+          "iqrOverMedianPct": 11.7,
+          "iqrHalfPct": 5.85,
+          "samples": [
+            3.37,
+            3.445,
+            3.251,
+            2.99,
+            2.956
+          ]
+        }
+      }
+    },
+    {
+      "id": "python/py-nbody",
+      "category": "python",
+      "name": "py-nbody",
+      "label": "Python nbody",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "python3 bench.py nbody",
+      "throughputMiB": null,
+      "check": "23226305",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 1921.7,
+        "p25": 1903.2,
+        "p75": 1930.7,
+        "min": 1895.5,
+        "max": 1932.8,
+        "iqrOverMedianPct": 1.43,
+        "iqrHalfPct": 0.72,
+        "samples": [
+          1930.7,
+          1903.2,
+          1921.7,
+          1932.8,
+          1895.5
+        ]
+      },
+      "native": {
+        "median": 500,
+        "p25": 499.7,
+        "p75": 518.9,
+        "min": 497.5,
+        "max": 518.9,
+        "iqrOverMedianPct": 3.84,
+        "iqrHalfPct": 1.92,
+        "samples": [
+          500,
+          518.9,
+          499.7,
+          497.5,
+          518.9
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 26,
+          "p25": 25.9,
+          "p75": 27.26,
+          "min": 25.74,
+          "max": 27.38,
+          "iqrOverMedianPct": 5.26,
+          "iqrHalfPct": 2.63,
+          "samples": [
+            25.9,
+            27.26,
+            26,
+            25.74,
+            27.38
+          ]
+        },
+        "slowdown": {
+          "median": 3.846,
+          "p25": 3.668,
+          "p75": 3.861,
+          "min": 3.653,
+          "max": 3.885,
+          "iqrOverMedianPct": 5.04,
+          "iqrHalfPct": 2.52,
+          "samples": [
+            3.861,
+            3.668,
+            3.846,
+            3.885,
+            3.653
+          ]
+        }
+      }
+    },
+    {
+      "id": "python/py-fannkuch",
+      "category": "python",
+      "name": "py-fannkuch",
+      "label": "Python fannkuch",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "python3 bench.py fannkuch",
+      "throughputMiB": null,
+      "check": "862930",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 2045.5,
+        "p25": 2043.5,
+        "p75": 2049,
+        "min": 2023.7,
+        "max": 2076.6,
+        "iqrOverMedianPct": 0.27,
+        "iqrHalfPct": 0.13,
+        "samples": [
+          2076.6,
+          2043.5,
+          2045.5,
+          2049,
+          2023.7
+        ]
+      },
+      "native": {
+        "median": 417.3,
+        "p25": 417.2,
+        "p75": 417.9,
+        "min": 416.4,
+        "max": 422.1,
+        "iqrOverMedianPct": 0.17,
+        "iqrHalfPct": 0.08,
+        "samples": [
+          416.4,
+          422.1,
+          417.2,
+          417.3,
+          417.9
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 20.4,
+          "p25": 20.37,
+          "p75": 20.65,
+          "min": 20.05,
+          "max": 20.66,
+          "iqrOverMedianPct": 1.39,
+          "iqrHalfPct": 0.7,
+          "samples": [
+            20.05,
+            20.66,
+            20.4,
+            20.37,
+            20.65
+          ]
+        },
+        "slowdown": {
+          "median": 4.903,
+          "p25": 4.843,
+          "p75": 4.91,
+          "min": 4.841,
+          "max": 4.987,
+          "iqrOverMedianPct": 1.38,
+          "iqrHalfPct": 0.69,
+          "samples": [
+            4.987,
+            4.841,
+            4.903,
+            4.91,
+            4.843
+          ]
+        }
+      }
+    },
+    {
+      "id": "python/py-json",
+      "category": "python",
+      "name": "py-json",
+      "label": "Python JSON 编解码",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "python3 bench.py json",
+      "throughputMiB": null,
+      "check": "11020008",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 1062.2,
+        "p25": 1052.9,
+        "p75": 1074,
+        "min": 1046.7,
+        "max": 1134.1,
+        "iqrOverMedianPct": 1.99,
+        "iqrHalfPct": 0.99,
+        "samples": [
+          1052.9,
+          1046.7,
+          1134.1,
+          1062.2,
+          1074
+        ]
+      },
+      "native": {
+        "median": 270.3,
+        "p25": 266.9,
+        "p75": 270.5,
+        "min": 265.5,
+        "max": 271.4,
+        "iqrOverMedianPct": 1.33,
+        "iqrHalfPct": 0.67,
+        "samples": [
+          266.9,
+          270.5,
+          270.3,
+          265.5,
+          271.4
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 25.27,
+          "p25": 25,
+          "p75": 25.35,
+          "min": 23.83,
+          "max": 25.84,
+          "iqrOverMedianPct": 1.4,
+          "iqrHalfPct": 0.7,
+          "samples": [
+            25.35,
+            25.84,
+            23.83,
+            25,
+            25.27
+          ]
+        },
+        "slowdown": {
+          "median": 3.957,
+          "p25": 3.945,
+          "p75": 4.001,
+          "min": 3.87,
+          "max": 4.196,
+          "iqrOverMedianPct": 1.41,
+          "iqrHalfPct": 0.71,
+          "samples": [
+            3.945,
+            3.87,
+            4.196,
+            4.001,
+            3.957
+          ]
+        }
+      }
+    },
+    {
+      "id": "python/py-regex",
+      "category": "python",
+      "name": "py-regex",
+      "label": "Python 正则匹配替换",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "python3 bench.py regex",
+      "throughputMiB": null,
+      "check": "98700394",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 836.9,
+        "p25": 820.5,
+        "p75": 839.5,
+        "min": 808,
+        "max": 844.1,
+        "iqrOverMedianPct": 2.27,
+        "iqrHalfPct": 1.14,
+        "samples": [
+          820.5,
+          839.5,
+          844.1,
+          836.9,
+          808
+        ]
+      },
+      "native": {
+        "median": 198.2,
+        "p25": 197.8,
+        "p75": 200,
+        "min": 196.7,
+        "max": 202.4,
+        "iqrOverMedianPct": 1.11,
+        "iqrHalfPct": 0.55,
+        "samples": [
+          197.8,
+          200,
+          196.7,
+          202.4,
+          198.2
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 24.11,
+          "p25": 23.82,
+          "p75": 24.18,
+          "min": 23.3,
+          "max": 24.53,
+          "iqrOverMedianPct": 1.5,
+          "iqrHalfPct": 0.75,
+          "samples": [
+            24.11,
+            23.82,
+            23.3,
+            24.18,
+            24.53
+          ]
+        },
+        "slowdown": {
+          "median": 4.148,
+          "p25": 4.135,
+          "p75": 4.198,
+          "min": 4.077,
+          "max": 4.291,
+          "iqrOverMedianPct": 1.51,
+          "iqrHalfPct": 0.75,
+          "samples": [
+            4.148,
+            4.198,
+            4.291,
+            4.135,
+            4.077
+          ]
+        }
+      }
+    },
+    {
+      "id": "python/py-words",
+      "category": "python",
+      "name": "py-words",
+      "label": "Python 词频统计",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "python3 bench.py words",
+      "throughputMiB": null,
+      "check": "1008017799",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 789.5,
+        "p25": 779.8,
+        "p75": 791.6,
+        "min": 777.6,
+        "max": 800.3,
+        "iqrOverMedianPct": 1.49,
+        "iqrHalfPct": 0.75,
+        "samples": [
+          791.6,
+          777.6,
+          779.8,
+          789.5,
+          800.3
+        ]
+      },
+      "native": {
+        "median": 187.1,
+        "p25": 186.6,
+        "p75": 187.8,
+        "min": 186.2,
+        "max": 188.6,
+        "iqrOverMedianPct": 0.64,
+        "iqrHalfPct": 0.32,
+        "samples": [
+          187.8,
+          186.2,
+          187.1,
+          188.6,
+          186.6
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 23.89,
+          "p25": 23.72,
+          "p75": 23.95,
+          "min": 23.32,
+          "max": 23.99,
+          "iqrOverMedianPct": 0.93,
+          "iqrHalfPct": 0.46,
+          "samples": [
+            23.72,
+            23.95,
+            23.99,
+            23.89,
+            23.32
+          ]
+        },
+        "slowdown": {
+          "median": 4.186,
+          "p25": 4.176,
+          "p75": 4.215,
+          "min": 4.168,
+          "max": 4.289,
+          "iqrOverMedianPct": 0.93,
+          "iqrHalfPct": 0.47,
+          "samples": [
+            4.215,
+            4.176,
+            4.168,
+            4.186,
+            4.289
+          ]
+        }
+      }
+    },
+    {
+      "id": "python/py-sqlite",
+      "category": "python",
+      "name": "py-sqlite",
+      "label": "Python 内置 SQLite",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "python3 bench.py sqlite",
+      "throughputMiB": null,
+      "check": "20000184208",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 520.4,
+        "p25": 514,
+        "p75": 522.5,
+        "min": 509.4,
+        "max": 523.9,
+        "iqrOverMedianPct": 1.63,
+        "iqrHalfPct": 0.82,
+        "samples": [
+          522.5,
+          520.4,
+          509.4,
+          514,
+          523.9
+        ]
+      },
+      "native": {
+        "median": 138.3,
+        "p25": 138.3,
+        "p75": 138.7,
+        "min": 137.5,
+        "max": 138.7,
+        "iqrOverMedianPct": 0.29,
+        "iqrHalfPct": 0.14,
+        "samples": [
+          138.3,
+          138.7,
+          138.3,
+          137.5,
+          138.7
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 26.65,
+          "p25": 26.47,
+          "p75": 26.75,
+          "min": 26.47,
+          "max": 27.15,
+          "iqrOverMedianPct": 1.04,
+          "iqrHalfPct": 0.52,
+          "samples": [
+            26.47,
+            26.65,
+            27.15,
+            26.75,
+            26.47
+          ]
+        },
+        "slowdown": {
+          "median": 3.752,
+          "p25": 3.738,
+          "p75": 3.777,
+          "min": 3.683,
+          "max": 3.778,
+          "iqrOverMedianPct": 1.04,
+          "iqrHalfPct": 0.52,
+          "samples": [
+            3.778,
+            3.752,
+            3.683,
+            3.738,
+            3.777
+          ]
+        }
+      }
+    },
+    {
+      "id": "python/py-bigint",
+      "category": "python",
+      "name": "py-bigint",
+      "label": "Python 大整数运算",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": false,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "python3 bench.py bigint",
+      "throughputMiB": null,
+      "check": "680406",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 472.7,
+        "p25": 467.6,
+        "p75": 476,
+        "min": 456.6,
+        "max": 477.5,
+        "iqrOverMedianPct": 1.78,
+        "iqrHalfPct": 0.89,
+        "samples": [
+          477.5,
+          467.6,
+          476,
+          472.7,
+          456.6
+        ]
+      },
+      "native": {
+        "median": 187,
+        "p25": 187,
+        "p75": 187.3,
+        "min": 186.9,
+        "max": 191.1,
+        "iqrOverMedianPct": 0.16,
+        "iqrHalfPct": 0.08,
+        "samples": [
+          187.3,
+          186.9,
+          187,
+          191.1,
+          187
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 39.97,
+          "p25": 39.29,
+          "p75": 40.43,
+          "min": 39.23,
+          "max": 40.95,
+          "iqrOverMedianPct": 2.86,
+          "iqrHalfPct": 1.43,
+          "samples": [
+            39.23,
+            39.97,
+            39.29,
+            40.43,
+            40.95
+          ]
+        },
+        "slowdown": {
+          "median": 2.502,
+          "p25": 2.474,
+          "p75": 2.545,
+          "min": 2.442,
+          "max": 2.549,
+          "iqrOverMedianPct": 2.87,
+          "iqrHalfPct": 1.44,
+          "samples": [
+            2.549,
+            2.502,
+            2.545,
+            2.474,
+            2.442
+          ]
+        }
+      }
+    },
+    {
+      "id": "nodejs/node-start",
+      "category": "nodejs",
+      "name": "node-start",
+      "label": "5× node -e 0",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": true,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "5× node -e 0",
+      "throughputMiB": null,
+      "check": "11111",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 528.7,
+        "p25": 524.1,
+        "p75": 531.6,
+        "min": 516.3,
+        "max": 554.2,
+        "iqrOverMedianPct": 1.42,
+        "iqrHalfPct": 0.71,
+        "samples": [
+          531.6,
+          516.3,
+          524.1,
+          554.2,
+          528.7
+        ]
+      },
+      "native": {
+        "median": 146.8,
+        "p25": 138.6,
+        "p75": 147.9,
+        "min": 136.9,
+        "max": 151.1,
+        "iqrOverMedianPct": 6.34,
+        "iqrHalfPct": 3.17,
+        "samples": [
+          146.8,
+          138.6,
+          136.9,
+          151.1,
+          147.9
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 27.26,
+          "p25": 26.84,
+          "p75": 27.61,
+          "min": 26.12,
+          "max": 27.97,
+          "iqrOverMedianPct": 2.82,
+          "iqrHalfPct": 1.41,
+          "samples": [
+            27.61,
+            26.84,
+            26.12,
+            27.26,
+            27.97
+          ]
+        },
+        "slowdown": {
+          "median": 3.668,
+          "p25": 3.621,
+          "p75": 3.725,
+          "min": 3.575,
+          "max": 3.828,
+          "iqrOverMedianPct": 2.83,
+          "iqrHalfPct": 1.42,
+          "samples": [
+            3.621,
+            3.725,
+            3.828,
+            3.668,
+            3.575
+          ]
+        }
+      }
+    },
+    {
+      "id": "nodejs/node-require-100",
+      "category": "nodejs",
+      "name": "node-require-100",
+      "label": "5× 加载 100 模块树",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": true,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "5× node tree/main.js (100 CJS modules)",
+      "throughputMiB": null,
+      "check": "505",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 619.3,
+        "p25": 587.8,
+        "p75": 632.3,
+        "min": 574.2,
+        "max": 646.8,
+        "iqrOverMedianPct": 7.19,
+        "iqrHalfPct": 3.59,
+        "samples": [
+          574.2,
+          632.3,
+          646.8,
+          587.8,
+          619.3
+        ]
+      },
+      "native": {
+        "median": 243.4,
+        "p25": 242.9,
+        "p75": 244,
+        "min": 232,
+        "max": 247.2,
+        "iqrOverMedianPct": 0.45,
+        "iqrHalfPct": 0.23,
+        "samples": [
+          247.2,
+          242.9,
+          232,
+          244,
+          243.4
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 39.3,
+          "p25": 38.42,
+          "p75": 41.51,
+          "min": 35.87,
+          "max": 43.05,
+          "iqrOverMedianPct": 7.88,
+          "iqrHalfPct": 3.94,
+          "samples": [
+            43.05,
+            38.42,
+            35.87,
+            41.51,
+            39.3
+          ]
+        },
+        "slowdown": {
+          "median": 2.544,
+          "p25": 2.409,
+          "p75": 2.603,
+          "min": 2.323,
+          "max": 2.788,
+          "iqrOverMedianPct": 7.63,
+          "iqrHalfPct": 3.81,
+          "samples": [
+            2.323,
+            2.603,
+            2.788,
+            2.409,
+            2.544
+          ]
+        }
+      }
+    },
+    {
+      "id": "nodejs/node-cpu",
+      "category": "nodejs",
+      "name": "node-cpu",
+      "label": "JS 素数 + JSON 计算",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": true,
+      "note": "",
+      "shortNativeReason": null,
+      "command": "node cpu.js (primes < 3e6 + 3e5 JSON)",
+      "throughputMiB": null,
+      "check": "216816_1000",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 851.8,
+        "p25": 845.1,
+        "p75": 852.9,
+        "min": 836.5,
+        "max": 872.2,
+        "iqrOverMedianPct": 0.92,
+        "iqrHalfPct": 0.46,
+        "samples": [
+          872.2,
+          845.1,
+          836.5,
+          851.8,
+          852.9
+        ]
+      },
+      "native": {
+        "median": 777.5,
+        "p25": 776.8,
+        "p75": 778.3,
+        "min": 772.4,
+        "max": 781.1,
+        "iqrOverMedianPct": 0.19,
+        "iqrHalfPct": 0.1,
+        "samples": [
+          781.1,
+          772.4,
+          777.5,
+          778.3,
+          776.8
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 91.37,
+          "p25": 91.08,
+          "p75": 91.4,
+          "min": 89.56,
+          "max": 92.95,
+          "iqrOverMedianPct": 0.35,
+          "iqrHalfPct": 0.18,
+          "samples": [
+            89.56,
+            91.4,
+            92.95,
+            91.37,
+            91.08
+          ]
+        },
+        "slowdown": {
+          "median": 1.094,
+          "p25": 1.094,
+          "p75": 1.098,
+          "min": 1.076,
+          "max": 1.117,
+          "iqrOverMedianPct": 0.35,
+          "iqrHalfPct": 0.18,
+          "samples": [
+            1.117,
+            1.094,
+            1.076,
+            1.094,
+            1.098
+          ]
+        }
+      }
+    },
+    {
+      "id": "nodejs/vite-build",
+      "category": "nodejs",
+      "name": "vite-build",
+      "label": "Vite 8 / Rolldown 生产打包",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": true,
+      "note": "双侧使用同一锁死版本 tests/fixtures/vite（Rolldown Wasm 绑定、cssMinify: false），校验 dist/ 逐字节一致",
+      "shortNativeReason": null,
+      "command": "node node_modules/vite/bin/vite.js build (tests/fixtures/vite, cssMinify: false)",
+      "throughputMiB": null,
+      "check": "7:af5ddf5d8f035e7c",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 1638.2,
+        "p25": 1602.1,
+        "p75": 1655.3,
+        "min": 1597.3,
+        "max": 1667,
+        "iqrOverMedianPct": 3.25,
+        "iqrHalfPct": 1.62,
+        "samples": [
+          1638.2,
+          1597.3,
+          1602.1,
+          1655.3,
+          1667
+        ]
+      },
+      "native": {
+        "median": 576.4,
+        "p25": 549.5,
+        "p75": 586.9,
+        "min": 548.6,
+        "max": 595.9,
+        "iqrOverMedianPct": 6.49,
+        "iqrHalfPct": 3.24,
+        "samples": [
+          548.6,
+          576.4,
+          549.5,
+          595.9,
+          586.9
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 35.21,
+          "p25": 34.3,
+          "p75": 36,
+          "min": 33.49,
+          "max": 36.09,
+          "iqrOverMedianPct": 4.83,
+          "iqrHalfPct": 2.42,
+          "samples": [
+            33.49,
+            36.09,
+            34.3,
+            36,
+            35.21
+          ]
+        },
+        "slowdown": {
+          "median": 2.84,
+          "p25": 2.778,
+          "p75": 2.916,
+          "min": 2.771,
+          "max": 2.986,
+          "iqrOverMedianPct": 4.85,
+          "iqrHalfPct": 2.42,
+          "samples": [
+            2.986,
+            2.771,
+            2.916,
+            2.778,
+            2.84
+          ]
+        }
+      }
+    },
+    {
+      "id": "nodejs/tsc-build",
+      "category": "nodejs",
+      "name": "tsc-build",
+      "label": "TypeScript 6 多文件严格编译",
+      "unit": "ms",
+      "hasNative": true,
+      "experimental": true,
+      "note": "双侧使用同版 TypeScript 6.0.3 纯 JS 编译器，校验全部 .js 与 .d.ts 产出逐字节一致",
+      "shortNativeReason": null,
+      "command": "node tsc.js -p tsconfig.json (24 模块 strict + declaration)",
+      "throughputMiB": null,
+      "check": "52:16b1e9db8edcb129",
+      "checkOk": true,
+      "noisy": false,
+      "h5box": {
+        "median": 951.6,
+        "p25": 915.2,
+        "p75": 960.2,
+        "min": 901.1,
+        "max": 970.9,
+        "iqrOverMedianPct": 4.73,
+        "iqrHalfPct": 2.36,
+        "samples": [
+          960.2,
+          915.2,
+          970.9,
+          901.1,
+          951.6
+        ]
+      },
+      "native": {
+        "median": 940.6,
+        "p25": 939.6,
+        "p75": 963.2,
+        "min": 935.2,
+        "max": 974,
+        "iqrOverMedianPct": 2.51,
+        "iqrHalfPct": 1.25,
+        "samples": [
+          940.6,
+          935.2,
+          939.6,
+          974,
+          963.2
+        ]
+      },
+      "paired": {
+        "order": [
+          "NH",
+          "HN",
+          "NH",
+          "HN",
+          "NH"
+        ],
+        "pctOfNative": {
+          "median": 101.22,
+          "p25": 97.96,
+          "p75": 102.19,
+          "min": 96.78,
+          "max": 108.09,
+          "iqrOverMedianPct": 4.18,
+          "iqrHalfPct": 2.09,
+          "samples": [
+            97.96,
+            102.19,
+            96.78,
+            108.09,
+            101.22
+          ]
+        },
+        "slowdown": {
+          "median": 0.988,
+          "p25": 0.979,
+          "p75": 1.021,
+          "min": 0.925,
+          "max": 1.033,
+          "iqrOverMedianPct": 4.27,
+          "iqrHalfPct": 2.14,
+          "samples": [
+            1.021,
+            0.979,
+            1.033,
+            0.925,
+            0.988
+          ]
+        }
+      }
+    }
+  ],
+  "problems": []
+}

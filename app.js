@@ -1,0 +1,719 @@
+// Zero-dependency ESM dashboard for h5box Public Benchmarks (gh-pages).
+// Reads data/history.json and on-demand data/runs/<runId>-<browser>.json.
+
+const CATEGORIES = [
+  { id: 'startup', title: '1. 启动到 Shell', hasNative: false, desc: '浏览器内最小 boot() 就绪、首次 exec 与 dev.html 出提示符（冷/热）' },
+  { id: 'desktop', title: '2. 桌面首屏', hasNative: false, desc: '完整桌面镜像（含全部应用与 23 个 Python 包）冷/热首屏与 Range 请求' },
+  { id: 'kernels', title: '3. 纯计算核（Wasm / WASI）', hasNative: true, desc: 'bench/c/kernels.c 同源码同版 zig cc 编译对比' },
+  { id: 'tools', title: '4. 常见 CLI 命令与 Git', hasNative: true, desc: '压缩、排序、哈希、gawk、sed、grep 与 400 文件 Git 工作流' },
+  { id: 'kernel', title: '5. 内核路径：进程、I/O 与管道', hasNative: true, desc: '起进程、fork、256 MiB 管道/读写、小文件与单字节读（原生走 /dev/shm tmpfs）' },
+  { id: 'python', title: '6. Python 3.14', hasNative: true, desc: '同版 CPython 3.14.10 启动与纯标准库 7 项基准' },
+  { id: 'nodejs', title: '7. Node.js 与前端/TS 编译', hasNative: true, experimental: true, desc: '实验性 jsExecutables: true，运行在浏览器 JS 引擎而非 Wasm 沙箱内' },
+];
+
+const CPU_SHAPES = ['circle', 'square', 'diamond', 'triangle'];
+const CPU_COLORS = ['#58a6ff', '#3fb950', '#c084fc', '#2dd4bf', '#f472b6'];
+
+const state = {
+  history: null,
+  browser: 'chromium',
+  runId: null,
+  runDataCache: new Map(),
+  chartSeries: 'cat:kernels',
+  chartMode: 'pct', // 'pct' | 'ms'
+  catFilter: 'all',
+  expanded: new Set(),
+};
+
+const $ = (id) => document.getElementById(id);
+
+function esc(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function fmtMs(v) {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+  return v >= 100 ? `${Math.round(v)}` : v.toFixed(1);
+}
+
+function fmtPct(v) {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+  return `${v.toFixed(1)}%`;
+}
+
+function fmtSlow(v) {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+  return `${v.toFixed(2)}×`;
+}
+
+function fmtDate(iso) {
+  if (!iso) return '—';
+  return iso.slice(0, 16).replace('T', ' ') + ' UTC';
+}
+
+function shortCpu(model) {
+  if (!model) return 'Unknown CPU';
+  return model.replace(/\(R\)|\(TM\)|Processor|CPU/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function initTheme() {
+  const saved = localStorage.getItem('h5box-bench-theme');
+  if (saved === 'light' || saved === 'dark') {
+    document.documentElement.dataset.theme = saved;
+  }
+  $('theme-toggle').addEventListener('click', () => {
+    const cur = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+    const next = cur === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem('h5box-bench-theme', next);
+  });
+}
+
+function showBanner(msg, isError = false) {
+  const el = $('status-banner');
+  if (!msg) {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  el.className = isError ? 'banner error' : 'banner';
+  el.innerHTML = msg;
+}
+
+async function fetchJson(url) {
+  const res = await fetch(url, { cache: 'no-cache' });
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  return await res.json();
+}
+
+async function loadRunData(file) {
+  if (!file) return null;
+  if (state.runDataCache.has(file)) return state.runDataCache.get(file);
+  const data = await fetchJson(file);
+  state.runDataCache.set(file, data);
+  return data;
+}
+
+function getEntriesForBrowser(browser) {
+  return (state.history?.entries ?? []).filter((e) => e.browsers?.[browser]?.status === 'ok');
+}
+
+function populateSelectors() {
+  const h = state.history;
+  const browsers = h.availableBrowsers?.length ? h.availableBrowsers : ['chromium'];
+  if (!browsers.includes(state.browser)) state.browser = browsers[0];
+
+  const brSel = $('browser-select');
+  brSel.innerHTML = browsers
+    .map((b) => `<option value="${esc(b)}"${b === state.browser ? ' selected' : ''}>${esc(b === 'chromium' ? 'Chromium' : b === 'firefox' ? 'Firefox' : b)}</option>`)
+    .join('');
+
+  const entries = getEntriesForBrowser(state.browser);
+  if (!state.runId || !entries.some((e) => e.runId === state.runId)) {
+    state.runId = entries.at(-1)?.runId ?? null;
+  }
+
+  const runSel = $('run-select');
+  runSel.innerHTML = [...entries]
+    .reverse()
+    .map((e) => {
+      const label = `${e.timestampUtc.slice(0, 10)} · ${e.tag || e.commitShort} (${e.trigger})${e.browsers[state.browser]?.noisy ? ' ⚠' : ''}`;
+      return `<option value="${esc(e.runId)}"${e.runId === state.runId ? ' selected' : ''}>${esc(label)}</option>`;
+    })
+    .join('');
+
+  const catSel = $('category-filter');
+  catSel.innerHTML =
+    '<option value="all">全部 7 大类</option>' +
+    CATEGORIES.map((c) => `<option value="${esc(c.id)}"${c.id === state.catFilter ? ' selected' : ''}>${esc(c.title)}</option>`).join('');
+}
+
+function populateChartSeriesSelector(runData) {
+  const sel = $('chart-series');
+  const opts = [];
+  opts.push('<optgroup label="分类几何平均（相对原生）">');
+  for (const c of CATEGORIES.filter((x) => x.hasNative)) {
+    if (runData?.summary?.categories?.[c.id]) {
+      opts.push(`<option value="cat:${c.id}">${esc(c.title)}（几何平均）</option>`);
+    }
+  }
+  opts.push('</optgroup>');
+  opts.push('<optgroup label="启动与桌面（仅毫秒）">');
+  if (runData?.summary?.categories?.startup) {
+    opts.push('<option value="metric:startup/boot-ready-cold">boot-ready (冷启动)</option>');
+    opts.push('<option value="metric:startup/boot-shell-prompt-cold">boot-shell-prompt (冷启动)</option>');
+  }
+  if (runData?.summary?.categories?.desktop) {
+    opts.push('<option value="metric:desktop/desktop-ready-cold">desktop-ready (冷启动)</option>');
+    opts.push('<option value="metric:desktop/desktop-splash-gone-cold">desktop-splash-gone (冷启动)</option>');
+  }
+  opts.push('</optgroup>');
+
+  if (runData?.benchmarks?.length) {
+    opts.push('<optgroup label="单项工作负载">');
+    for (const b of runData.benchmarks) {
+      if (b.category === 'startup' || b.category === 'desktop') continue;
+      opts.push(`<option value="metric:${esc(b.id)}">${esc(b.category)} / ${esc(b.name)}</option>`);
+    }
+    opts.push('</optgroup>');
+  }
+
+  sel.innerHTML = opts.join('');
+  if ([...sel.options].some((o) => o.value === state.chartSeries)) {
+    sel.value = state.chartSeries;
+  } else if (sel.options.length) {
+    state.chartSeries = sel.options[0].value;
+    sel.value = state.chartSeries;
+  }
+}
+
+function renderKpis(runData, histEntry) {
+  const cats = runData.summary.categories || {};
+  const cards = [];
+  const pushRatio = (id, title, exp = false) => {
+    const s = cats[id];
+    if (!s) return;
+    cards.push(`
+      <div class="kpi">
+        <div class="kpi-label"><span>${esc(title)}</span>${exp ? '<span class="pill exp">实验性</span>' : ''}</div>
+        <div class="kpi-value">${fmtPct(s.geomeanPctOfNative)}</div>
+        <div class="kpi-sub">原生速度的占比 · ${fmtSlow(s.geomeanSlowdown)}（${s.itemCount} 项几何平均）</div>
+      </div>
+    `);
+  };
+
+  pushRatio('kernels', '纯计算核 Wasm');
+  pushRatio('tools', 'CLI 与 Git');
+  pushRatio('kernel', '内核路径 I/O');
+  pushRatio('python', 'Python 3.14');
+  pushRatio('nodejs', 'Node.js / Vite / TS', true);
+
+  if (cats.startup) {
+    const st = cats.startup;
+    cards.push(`
+      <div class="kpi">
+        <div class="kpi-label"><span>启动到 Shell</span></div>
+        <div class="kpi-value">${fmtMs(st.bootPromptColdMs ?? st.bootReadyColdMs)} ms</div>
+        <div class="kpi-sub">boot ${fmtMs(st.bootReadyColdMs)}/${fmtMs(st.bootReadyWarmMs)} ms · 冷流量 ${st.coldTransferKiB ?? '—'} KiB</div>
+      </div>
+    `);
+  }
+  if (cats.desktop) {
+    const dt = cats.desktop;
+    cards.push(`
+      <div class="kpi">
+        <div class="kpi-label"><span>桌面首屏</span></div>
+        <div class="kpi-value">${fmtMs(dt.desktopReadyColdMs)} ms</div>
+        <div class="kpi-sub">遮罩淡出 ${fmtMs(dt.splashGoneColdMs)}/${fmtMs(dt.splashGoneWarmMs)} ms · Range ${dt.coldH5imgRequests ?? '—'}/${dt.warmH5imgRequests ?? '—'}</div>
+      </div>
+    `);
+  }
+
+  $('kpi-grid').innerHTML = cards.join('');
+
+  const { run, env, summary } = runData;
+  const repo = state.history.repository || run.repository || 'h5box/h5box';
+  const commitUrl = `https://github.com/${repo}/commit/${run.commit}`;
+  const runLink = run.runUrl ? `<a href="${esc(run.runUrl)}" target="_blank" rel="noopener">#${esc(run.id)}</a>` : esc(run.id);
+  const brMeta = histEntry?.browsers?.[state.browser];
+  const sha = brMeta?.sha256 || '—';
+
+  $('env-strip').innerHTML = [
+    `<div class="env-item"><span class="k">提交与触发</span><span class="v"><a href="${esc(commitUrl)}" target="_blank" rel="noopener">${esc(run.commitShort)}</a>${run.tag ? ` <span class="pill rel">${esc(run.tag)}</span>` : ''} · ${esc(run.trigger)} · ${fmtDate(run.timestampUtc)}</span></div>`,
+    `<div class="env-item"><span class="k">CI 运行与耗时</span><span class="v">Run ${runLink} · ${run.durationSec ?? '—'} s · 规模 ${esc(run.scale)}</span></div>`,
+    `<div class="env-item"><span class="k">跑机规格与 Steal</span><span class="v">${esc(shortCpu(env.cpuModel))} (${env.cpuCores} vCPU / ${env.memGB} GiB) · steal ${env.cpuStealPct ?? '—'}%${env.cpuStealNoisy ? ' ⚠' : ''}</span></div>`,
+    `<div class="env-item"><span class="k">原生基准参考分</span><span class="v">native kernels-wall = ${summary.nativeKernelsWallMs !== null ? `${summary.nativeKernelsWallMs} ms` : '—'} (${esc(env.os)})</span></div>`,
+    `<div class="env-item"><span class="k">运行时版本</span><span class="v">${esc(env.browserName)} ${esc(env.browserVersion || '—')} · Node ${esc(env.nodeHost)} · Py ${esc(env.pythonNative || '—')} / ${esc(env.pythonBox || '—')}</span></div>`,
+    `<div class="env-item"><span class="k">程序包与结果摘要</span><span class="v">${esc(env.appsTag || '—')} · JSON SHA-256 <code>${esc(sha.slice(0, 16))}…</code></span></div>`,
+  ].join('');
+
+  // Status banner if noisy, non-full scale, or another browser failed (Phase 4).
+  const warnings = [];
+  if (run.scale !== 'full') warnings.push(`当前为 <code>${esc(run.scale)}</code> 小规模验证数据，非完整生产基准。`);
+  if (env.cpuStealNoisy) warnings.push(`本次宿主机 CPU steal 为 ${env.cpuStealPct}%（> 5%），结果已整体标黄 noisy。`);
+  const failedBrowsers = Object.entries(histEntry?.browsers || {}).filter(([, v]) => v?.status && v.status !== 'ok');
+  for (const [br, info] of failedBrowsers) {
+    warnings.push(`${esc(br)} 在本次运行未产出数据（状态：${esc(info.status)}）${info.runUrl ? ` — <a href="${esc(info.runUrl)}" target="_blank" rel="noopener">查看日志</a>` : ''}。`);
+  }
+  showBanner(warnings.join(' '));
+}
+
+function extractSeriesPoints(seriesKey, mode) {
+  const entries = getEntriesForBrowser(state.browser);
+  const isCat = seriesKey.startsWith('cat:');
+  const key = seriesKey.slice(seriesKey.indexOf(':') + 1);
+  const browserOnly = key.startsWith('startup/') || key.startsWith('desktop/');
+  const effectiveMode = browserOnly ? 'ms' : mode;
+
+  const pts = [];
+  for (const e of entries) {
+    const b = e.browsers[state.browser];
+    if (!b) continue;
+    let val = null, lo = null, hi = null, extra = '', noisy = Boolean(b.noisy);
+    if (isCat) {
+      const cs = b.summary?.categories?.[key];
+      if (!cs) continue;
+      if (effectiveMode === 'pct') {
+        val = cs.geomeanPctOfNative;
+        extra = cs.geomeanSlowdown ? `${cs.geomeanSlowdown.toFixed(2)}×` : '';
+      } else {
+        // Absolute ms for a category: sum of h5box medians in that category
+        const items = Object.entries(b.metrics || {}).filter(([id]) => id.startsWith(`${key}/`));
+        if (!items.length) continue;
+        val = items.reduce((s, [, m]) => s + (m.h5boxMs || 0), 0);
+        extra = `native sum ${Math.round(items.reduce((s, [, m]) => s + (m.nativeMs || 0), 0))} ms`;
+      }
+      noisy = Boolean(b.cpuStealNoisy) || (cs.noisyCount ?? 0) > 0;
+    } else {
+      const m = b.metrics?.[key];
+      if (!m) continue;
+      if (effectiveMode === 'pct' && m.pct != null) {
+        val = m.pct;
+        lo = m.p25Pct;
+        hi = m.p75Pct;
+        extra = `${fmtMs(m.h5boxMs)} ms vs ${fmtMs(m.nativeMs)} ms (${fmtSlow(m.slowdown)})`;
+      } else {
+        val = m.h5boxMs;
+        lo = m.p25Ms;
+        hi = m.p75Ms;
+        extra = m.nativeMs != null ? `native ${fmtMs(m.nativeMs)} ms (${fmtPct(m.pct)})` : m.transferKiB != null ? `${m.transferKiB} KiB` : '';
+      }
+      noisy = Boolean(m.noisy);
+    }
+    if (typeof val !== 'number' || !Number.isFinite(val)) continue;
+    pts.push({
+      runId: e.runId,
+      date: e.timestampUtc,
+      tag: e.tag,
+      trigger: e.trigger,
+      commitShort: e.commitShort,
+      runUrl: b.runUrl || e.runUrl,
+      cpuModel: b.cpuModel || 'Unknown',
+      steal: b.cpuStealPct,
+      val,
+      lo,
+      hi,
+      extra,
+      noisy,
+    });
+  }
+  return { pts, effectiveMode, browserOnly };
+}
+
+function renderPointShape(shape, x, y, r, fill, stroke, strokeW = 1.6) {
+  if (shape === 'square') {
+    return `<rect x="${(x - r).toFixed(1)}" y="${(y - r).toFixed(1)}" width="${(r * 2).toFixed(1)}" height="${(r * 2).toFixed(1)}" rx="1.5" fill="${fill}" stroke="${stroke}" stroke-width="${strokeW}" />`;
+  }
+  if (shape === 'diamond') {
+    const d = r * 1.25;
+    return `<polygon points="${x},${y - d} ${x + d},${y} ${x},${y + d} ${x - d},${y}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeW}" />`;
+  }
+  if (shape === 'triangle') {
+    const d = r * 1.25;
+    return `<polygon points="${x},${y - d} ${x + d},${y + d * 0.85} ${x - d},${y + d * 0.85}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeW}" />`;
+  }
+  return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeW}" />`;
+}
+
+function renderChart() {
+  const svg = $('trend-svg');
+  const { pts, effectiveMode, browserOnly } = extractSeriesPoints(state.chartSeries, state.chartMode);
+  $('mode-pct').disabled = browserOnly;
+  $('mode-pct').classList.toggle('active', effectiveMode === 'pct');
+  $('mode-ms').classList.toggle('active', effectiveMode === 'ms');
+
+  const W = 920, H = 310;
+  const pad = { top: 24, right: 32, bottom: 48, left: 66 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top - pad.bottom;
+
+  if (!pts.length) {
+    svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="var(--muted)" font-size="14">暂无历史数据点</text>`;
+    $('chart-legend').innerHTML = '';
+    return;
+  }
+
+  const cpus = [...new Set(pts.map((p) => p.cpuModel))];
+  const cpuStyle = (cpu) => {
+    const idx = cpus.indexOf(cpu);
+    return {
+      shape: CPU_SHAPES[idx % CPU_SHAPES.length],
+      color: CPU_COLORS[idx % CPU_COLORS.length],
+    };
+  };
+
+  const allVals = pts.flatMap((p) => [p.val, p.lo, p.hi].filter((v) => typeof v === 'number' && Number.isFinite(v)));
+  const rawMax = Math.max(...allVals, effectiveMode === 'pct' ? 10 : 1);
+  const rawMin = Math.min(...allVals);
+  const yMin = effectiveMode === 'pct' ? 0 : Math.max(0, rawMin * 0.85);
+  const yMax = effectiveMode === 'pct' ? Math.max(100, Math.ceil(rawMax / 10) * 10) : rawMax * 1.15;
+
+  const xOf = (i) => (pts.length === 1 ? pad.left + plotW / 2 : pad.left + (i / (pts.length - 1)) * plotW);
+  const yOf = (v) => pad.top + plotH - ((v - yMin) / Math.max(1e-6, yMax - yMin)) * plotH;
+
+  const parts = [];
+  // Horizontal grid + Y ticks
+  const ticks = 5;
+  for (let t = 0; t <= ticks; t++) {
+    const v = yMin + ((yMax - yMin) * t) / ticks;
+    const y = yOf(v);
+    parts.push(`<line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="${t === 0 ? '' : '3 4'}" />`);
+    const lbl = effectiveMode === 'pct' ? `${Math.round(v)}%` : `${v >= 100 ? Math.round(v) : v.toFixed(1)} ms`;
+    parts.push(`<text x="${pad.left - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="11" font-family="var(--mono)">${lbl}</text>`);
+  }
+
+  // 100% native reference line in pct mode
+  if (effectiveMode === 'pct' && yMax >= 100) {
+    const y100 = yOf(100);
+    parts.push(`<line x1="${pad.left}" y1="${y100.toFixed(1)}" x2="${W - pad.right}" y2="${y100.toFixed(1)}" stroke="var(--green)" stroke-opacity="0.45" stroke-dasharray="6 4" />`);
+    parts.push(`<text x="${W - pad.right}" y="${(y100 - 5).toFixed(1)}" text-anchor="end" fill="var(--green)" font-size="10.5" font-family="var(--mono)">100% native</text>`);
+  }
+
+  // Polyline connecting runs
+  if (pts.length > 1) {
+    const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(p.val).toFixed(1)}`).join(' ');
+    parts.push(`<path d="${d}" fill="none" stroke="var(--blue)" stroke-width="2.2" stroke-opacity="0.85" />`);
+  }
+
+  // Points, IQR whiskers, release highlights & X labels
+  const xStep = Math.max(1, Math.ceil(pts.length / 8));
+  pts.forEach((p, i) => {
+    const x = xOf(i);
+    const y = yOf(p.val);
+    const st = cpuStyle(p.cpuModel);
+
+    if (typeof p.lo === 'number' && typeof p.hi === 'number') {
+      const yLo = yOf(p.lo);
+      const yHi = yOf(p.hi);
+      parts.push(`<line x1="${x.toFixed(1)}" y1="${yHi.toFixed(1)}" x2="${x.toFixed(1)}" y2="${yLo.toFixed(1)}" stroke="${st.color}" stroke-width="1.6" stroke-opacity="0.7" />`);
+      parts.push(`<line x1="${(x - 4).toFixed(1)}" y1="${yHi.toFixed(1)}" x2="${(x + 4).toFixed(1)}" y2="${yHi.toFixed(1)}" stroke="${st.color}" stroke-width="1.4" />`);
+      parts.push(`<line x1="${(x - 4).toFixed(1)}" y1="${yLo.toFixed(1)}" x2="${(x + 4).toFixed(1)}" y2="${yLo.toFixed(1)}" stroke="${st.color}" stroke-width="1.4" />`);
+    }
+
+    if (p.trigger === 'release') {
+      parts.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="10.5" fill="none" stroke="var(--accent)" stroke-width="2" />`);
+      if (p.tag) {
+        parts.push(`<text x="${x.toFixed(1)}" y="${(y - 14).toFixed(1)}" text-anchor="middle" fill="var(--accent)" font-size="10.5" font-weight="600" font-family="var(--mono)">${esc(p.tag)}</text>`);
+      }
+    }
+
+    const fill = p.noisy ? 'var(--amber)' : st.color;
+    const stroke = p.runId === state.runId ? '#ffffff' : 'var(--bg)';
+    parts.push(`<g class="pt" data-idx="${i}" style="cursor:pointer">${renderPointShape(st.shape, x, y, 5.5, fill, stroke, p.runId === state.runId ? 2.4 : 1.5)}<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="14" fill="transparent" /></g>`);
+
+    if (i % xStep === 0 || i === pts.length - 1) {
+      const xl = p.tag || p.date.slice(5, 10);
+      parts.push(`<text x="${x.toFixed(1)}" y="${H - 18}" text-anchor="middle" fill="var(--muted)" font-size="11" font-family="var(--mono)">${esc(xl)}</text>`);
+    }
+  });
+
+  svg.innerHTML = parts.join('');
+
+  // Interactive tooltip & click-to-select run
+  const tip = $('chart-tooltip');
+  const box = svg.parentElement;
+  svg.querySelectorAll('.pt').forEach((g) => {
+    const p = pts[Number(g.dataset.idx)];
+    g.addEventListener('mouseenter', (ev) => {
+      const valStr = effectiveMode === 'pct' ? fmtPct(p.val) : `${fmtMs(p.val)} ms`;
+      const rangeStr = typeof p.lo === 'number' && typeof p.hi === 'number'
+        ? (effectiveMode === 'pct' ? ` (P25–P75: ${fmtPct(p.lo)}–${fmtPct(p.hi)})` : ` (P25–P75: ${fmtMs(p.lo)}–${fmtMs(p.hi)} ms)`)
+        : '';
+      tip.innerHTML = [
+        `<strong>${esc(p.tag || p.commitShort)}</strong> · ${esc(p.trigger)} · ${p.date.slice(0, 10)}`,
+        `<div>${valStr}${rangeStr}${p.noisy ? ' <span class="pill noisy">noisy</span>' : ''}</div>`,
+        p.extra ? `<div style="color:var(--muted)">${esc(p.extra)}</div>` : '',
+        `<div style="color:var(--muted)">CPU: ${esc(shortCpu(p.cpuModel))}${p.steal != null ? ` (steal ${p.steal}%)` : ''}</div>`,
+        `<div style="color:var(--blue);margin-top:3px">点击切换详情表${p.runUrl ? ' · Shift+点击打开 CI 日志' : ''}</div>`,
+      ].join('');
+      tip.hidden = false;
+      const rect = box.getBoundingClientRect();
+      const left = Math.min(rect.width - 280, Math.max(8, ev.clientX - rect.left + 12));
+      const top = Math.max(8, ev.clientY - rect.top - 76);
+      tip.style.left = `${left}px`;
+      tip.style.top = `${top}px`;
+    });
+    g.addEventListener('mouseleave', () => {
+      tip.hidden = true;
+    });
+    g.addEventListener('click', (ev) => {
+      if (ev.shiftKey && p.runUrl) {
+        window.open(p.runUrl, '_blank', 'noopener');
+        return;
+      }
+      state.runId = p.runId;
+      $('run-select').value = p.runId;
+      renderSelectedRun();
+    });
+  });
+
+  // Legend
+  const legendItems = cpus.map((cpu) => {
+    const st = cpuStyle(cpu);
+    return `<span class="legend-item"><svg width="14" height="14" viewBox="-8 -8 16 16">${renderPointShape(st.shape, 0, 0, 5, st.color, 'var(--bg)', 1)}</svg>${esc(shortCpu(cpu))}</span>`;
+  });
+  legendItems.push('<span class="legend-item"><svg width="16" height="16" viewBox="-9 -9 18 18"><circle cx="0" cy="0" r="7" fill="none" stroke="var(--accent)" stroke-width="2"/></svg>发版基线 (release)</span>');
+  legendItems.push('<span class="legend-item"><svg width="14" height="14" viewBox="-8 -8 16 16"><circle cx="0" cy="0" r="5" fill="var(--amber)"/></svg>noisy (IQR&gt;15% 或 steal&gt;5%)</span>');
+  $('chart-legend').innerHTML = legendItems.join('');
+}
+
+function renderTables(runData) {
+  const container = $('tables-container');
+  const blocks = [];
+
+  for (const cat of CATEGORIES) {
+    if (state.catFilter !== 'all' && state.catFilter !== cat.id) continue;
+    const rows = runData.benchmarks.filter((b) => b.category === cat.id);
+    if (!rows.length) continue;
+    const catSum = runData.summary.categories?.[cat.id];
+    const sumBadge = cat.hasNative && catSum?.geomeanPctOfNative != null
+      ? `<span class="pill ok">几何平均 ${fmtPct(catSum.geomeanPctOfNative)} (${fmtSlow(catSum.geomeanSlowdown)})</span>`
+      : '';
+
+    let tableHtml = '';
+    if (!cat.hasNative) {
+      const body = rows.map((b) => renderBrowserRow(b)).join('');
+      tableHtml = `
+        <div class="table-scroll">
+          <table class="bench-table">
+            <thead>
+              <tr>
+                <th>指标</th>
+                <th class="num">中位数 (ms)</th>
+                <th class="num">P25–P75 (ms)</th>
+                <th class="num">Min–Max (ms)</th>
+                <th>网络传输</th>
+                <th>状态</th>
+              </tr>
+            </thead>
+            <tbody>${body}</tbody>
+          </table>
+        </div>`;
+    } else {
+      const body = rows.map((b) => renderPairedRow(b)).join('');
+      tableHtml = `
+        <div class="table-scroll">
+          <table class="bench-table">
+            <thead>
+              <tr>
+                <th>工作负载</th>
+                <th class="num">原生 Linux (ms)</th>
+                <th class="num">h5box (ms, P25–P75)</th>
+                <th class="num">相当于原生 (%)</th>
+                <th class="num">倍数 (×)</th>
+                <th>校验 / 状态</th>
+              </tr>
+            </thead>
+            <tbody>${body}</tbody>
+          </table>
+        </div>`;
+    }
+
+    blocks.push(`
+      <div class="cat-block">
+        <div class="cat-header">
+          <h3>${esc(cat.title)} ${cat.experimental ? '<span class="pill exp">实验性</span>' : ''} ${sumBadge}</h3>
+          <span class="cat-desc">${esc(cat.desc)}</span>
+        </div>
+        ${tableHtml}
+      </div>
+    `);
+  }
+
+  container.innerHTML = blocks.join('') || '<p class="muted">该筛选下无数据。</p>';
+  container.querySelectorAll('tr.row-main').forEach((tr) => {
+    tr.addEventListener('click', () => {
+      const id = tr.dataset.id;
+      if (state.expanded.has(id)) state.expanded.delete(id);
+      else state.expanded.add(id);
+      renderTables(runData);
+    });
+  });
+}
+
+function renderBrowserRow(b) {
+  const open = state.expanded.has(b.id);
+  const tr = b.h5box.transfer;
+  const trText = tr ? `${tr.totalKiB} KiB · ${tr.requests} req · ${tr.h5imgRequests} .h5img` : '—';
+  const flag = b.noisy ? '<span class="pill noisy">noisy</span>' : '<span class="pill ok">ok</span>';
+  const main = `
+    <tr class="row-main" data-id="${esc(b.id)}">
+      <td><span class="w-name">${open ? '▾' : '▸'} ${esc(b.name)}</span><span class="w-label">${esc(b.label)}</span></td>
+      <td class="num"><strong>${fmtMs(b.h5box.median)}</strong></td>
+      <td class="num">${fmtMs(b.h5box.p25)}–${fmtMs(b.h5box.p75)}</td>
+      <td class="num">${fmtMs(b.h5box.min)}–${fmtMs(b.h5box.max)}</td>
+      <td><code>${esc(trText)}</code></td>
+      <td>${flag}</td>
+    </tr>`;
+  if (!open) return main;
+  return main + `
+    <tr class="row-detail"><td colspan="6">
+      <div class="detail-grid">
+        <div><strong>命令:</strong> ${esc(b.command)}</div>
+        <div><strong>原始样本 (ms):</strong> [${b.h5box.samples.join(', ')}]</div>
+        <div><strong>IQR / 中位数:</strong> ${b.h5box.iqrOverMedianPct}% (±${b.h5box.iqrHalfPct}%)</div>
+        ${tr ? `<div><strong>镜像 Range:</strong> ${tr.h5imgKiB} KiB (${tr.h5imgRequests} req, ${tr.notModified}× 304)</div>` : ''}
+      </div>
+    </td></tr>`;
+}
+
+function renderPairedRow(b) {
+  const open = state.expanded.has(b.id);
+  const pct = b.paired?.pctOfNative?.median ?? null;
+  const slow = b.paired?.slowdown?.median ?? null;
+  const barW = pct !== null ? Math.min(100, Math.max(2, pct)) : 0;
+  const barCls = pct >= 50 ? '' : pct >= 25 ? 'mid' : 'slow';
+  const tpH5 = b.throughputMiB && b.h5box.throughputMiBs ? `<span class="iqr-sub">${b.h5box.throughputMiBs} MiB/s</span>` : '';
+  const tpNat = b.throughputMiB && b.native?.throughputMiBs ? `<span class="iqr-sub">${b.native.throughputMiBs} MiB/s</span>` : '';
+  const statusPill = !b.checkOk
+    ? '<span class="pill bad">校验不符</span>'
+    : b.noisy
+      ? '<span class="pill noisy">✓ noisy</span>'
+      : '<span class="pill ok">✓ 一致</span>';
+
+  const main = `
+    <tr class="row-main" data-id="${esc(b.id)}">
+      <td><span class="w-name">${open ? '▾' : '▸'} ${esc(b.name)}</span><span class="w-label">${esc(b.label)}</span></td>
+      <td class="num">${fmtMs(b.native?.median)}${tpNat}</td>
+      <td class="num"><strong>${fmtMs(b.h5box.median)}</strong><span class="iqr-sub">${fmtMs(b.h5box.p25)}–${fmtMs(b.h5box.p75)} (±${b.h5box.iqrHalfPct}%)</span>${tpH5}</td>
+      <td class="num">
+        <span class="pct-cell">
+          <span class="pct-bar-track"><span class="pct-bar-fill ${barCls}" style="width:${barW.toFixed(0)}%"></span></span>
+          <strong>${fmtPct(pct)}</strong>
+        </span>
+      </td>
+      <td class="num">${fmtSlow(slow)}</td>
+      <td>${statusPill}</td>
+    </tr>`;
+  if (!open) return main;
+  const notes = [b.note, b.shortNativeReason].filter(Boolean).join('；');
+  return main + `
+    <tr class="row-detail"><td colspan="6">
+      <div class="detail-grid">
+        <div><strong>命令:</strong> ${esc(b.command)}</div>
+        <div><strong>校验和:</strong> ${esc(b.check || '—')}</div>
+        <div><strong>配对顺序:</strong> [${(b.paired?.order ?? []).join(', ')}]</div>
+        <div><strong>配对比值 (%):</strong> [${(b.paired?.pctOfNative?.samples ?? []).join(', ')}] (P25–P75: ${fmtPct(b.paired?.pctOfNative?.p25)}–${fmtPct(b.paired?.pctOfNative?.p75)})</div>
+        <div><strong>h5box 原始 (ms):</strong> [${b.h5box.samples.join(', ')}] (min–max: ${b.h5box.min}–${b.h5box.max})</div>
+        <div><strong>Native 原始 (ms):</strong> [${(b.native?.samples ?? []).join(', ')}] (min–max: ${b.native?.min ?? '—'}–${b.native?.max ?? '—'})</div>
+      </div>
+      ${notes ? `<div class="detail-note">说明：${esc(notes)}</div>` : ''}
+    </td></tr>`;
+}
+
+function renderVerify(runData, histEntry) {
+  const repo = state.history.repository || runData.run.repository || 'h5box/h5box';
+  const siteUrl = state.history.siteUrl || `${location.origin}${location.pathname.replace(/index\.html$/, '')}`;
+  const br = histEntry?.browsers?.[state.browser];
+  const file = br?.file || `data/runs/${runData.run.id}-${state.browser}.json`;
+  const baseName = file.split('/').pop();
+  const fullUrl = `${siteUrl.replace(/\/?$/, '/')}${file}`;
+  const wf = runData.run.workflowRef || `${repo}/.github/workflows/bench.yml`;
+
+  $('verify-cmd').textContent = [
+    `curl -fsSLO "${fullUrl}"`,
+    `gh attestation verify "${baseName}" \\`,
+    `  --repo "${repo}" \\`,
+    `  --signer-workflow "${wf}"`,
+  ].join('\n');
+
+  $('repro-cmd').textContent = [
+    `# Fork 仓库后在 GitHub Actions 点击 "Public Benchmarks" -> "Run workflow"（零 Secret）`,
+    `# 或在本地 Linux（Node 22+、zig 0.14+、uv、gawk、zstd、Playwright）原样复跑：`,
+    `npm ci`,
+    `node bench/ci/fetch-apps.mjs --verify-release-sums`,
+    `BENCH_TARGETS="x86_64-linux-musl wasm32-wasi" bash bench/build.sh`,
+    `npm run build`,
+    `node tools/nodejs/fetch-fixtures.mjs vite standins`,
+    `node bench/ci/run-ci.mjs --browser chromium --out run-local.json --summary-out summary.md`,
+  ].join('\n');
+
+  const links = [];
+  links.push(`<a href="${esc(file)}" target="_blank" rel="noopener">原始 JSON</a>`);
+  if (br?.attestationUrl) links.push(`<a href="${esc(br.attestationUrl)}" target="_blank" rel="noopener">GitHub Attestations</a>`);
+  if (runData.run.runUrl) links.push(`<a href="${esc(runData.run.runUrl)}" target="_blank" rel="noopener">Actions 日志</a>`);
+  $('verify-links').innerHTML = links.join('');
+}
+
+async function renderSelectedRun() {
+  const entries = getEntriesForBrowser(state.browser);
+  const histEntry = entries.find((e) => e.runId === state.runId) ?? entries.at(-1);
+  if (!histEntry) {
+    showBanner('当前浏览器尚无已发布的基准记录。');
+    return;
+  }
+  state.runId = histEntry.runId;
+  const br = histEntry.browsers[state.browser];
+  try {
+    const runData = await loadRunData(br.file);
+    populateChartSeriesSelector(runData);
+    renderKpis(runData, histEntry);
+    renderChart();
+    renderTables(runData);
+    renderVerify(runData, histEntry);
+  } catch (err) {
+    showBanner(`加载运行数据失败：${esc(err.message)}`, true);
+  }
+}
+
+function wireEvents() {
+  $('browser-select').addEventListener('change', (e) => {
+    state.browser = e.target.value;
+    state.runId = null;
+    populateSelectors();
+    renderSelectedRun();
+  });
+  $('run-select').addEventListener('change', (e) => {
+    state.runId = e.target.value;
+    renderSelectedRun();
+  });
+  $('chart-series').addEventListener('change', (e) => {
+    state.chartSeries = e.target.value;
+    renderChart();
+  });
+  $('mode-pct').addEventListener('click', () => {
+    state.chartMode = 'pct';
+    renderChart();
+  });
+  $('mode-ms').addEventListener('click', () => {
+    state.chartMode = 'ms';
+    renderChart();
+  });
+  $('category-filter').addEventListener('change', (e) => {
+    state.catFilter = e.target.value;
+    renderSelectedRun();
+  });
+  document.querySelectorAll('.btn-copy').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const text = $(btn.dataset.copy)?.textContent || '';
+      try {
+        await navigator.clipboard.writeText(text);
+        const orig = btn.textContent;
+        btn.textContent = '已复制';
+        setTimeout(() => (btn.textContent = orig), 1400);
+      } catch {}
+    });
+  });
+}
+
+async function boot() {
+  initTheme();
+  wireEvents();
+  try {
+    state.history = await fetchJson('data/history.json');
+    const repo = state.history.repository || 'h5box/h5box';
+    $('repo-link').href = `https://github.com/${repo}`;
+    $('docs-link').href = `https://github.com/${repo}/blob/main/docs/bench-ci.md`;
+    $('footer-meta').innerHTML = `h5box · Apache-2.0 · Updated ${fmtDate(state.history.updatedAt)} · ${state.history.entries.length} verified run(s)`;
+    populateSelectors();
+    await renderSelectedRun();
+  } catch (err) {
+    showBanner(`未能读取 <code>data/history.json</code>：${esc(err.message)}`, true);
+  }
+}
+
+boot();
