@@ -275,4 +275,85 @@ describe('worker pool', () => {
       t.mock.timers.reset();
     }
   });
+
+  it('giveBack() evicts cold workers before killing returning hot workers when idle is full (6-way burst after warm(4) and warm(8) reuse)', async () => {
+    const { p, made } = pool({ floor: 2 });
+    p.start();
+    await tick();
+    p.warm(4);
+    await tick();
+    for (const w of made) w.ready();
+    assert.equal(made.length, 4);
+
+    // 6-way burst while warm(4) refills 4 cold workers into idle (leaving only 4 of 8 slots empty).
+    const burst = Array.from({ length: 6 }, () => p.take()) as FakeWorker[];
+    await tick();
+    const refilled = made.slice(6);
+    assert.equal(refilled.length, 4);
+    for (const w of refilled) w.ready();
+    assert.equal(p.stats().idle, 4);
+
+    // All 6 hot workers must be kept by evicting 2 cold workers rather than killing hot workers.
+    for (const w of burst) assert.equal(back(p, w), true, 'returning hot worker must not be killed while cold slots exist');
+    assert.ok(burst.every((w) => !w.ended), 'all 6 hot workers survive');
+    assert.equal(refilled.filter((w) => w.ended).length, 2, '2 cold workers evicted to stay at CAP');
+    assert.equal(p.stats().idle, 8);
+
+    // The next 6 takes reuse all 6 hot workers.
+    const next = Array.from({ length: 6 }, () => p.take()) as FakeWorker[];
+    assert.equal(new Set(next).size, 6);
+    assert.ok(next.every((w) => burst.includes(w)));
+    assert.equal(p.stats().reused, 6);
+    p.stop();
+
+    // At warm(8), refill keeps 8 cold slots full while a task runs; giveBack() evicts a loading cold worker first and preserves reuse.
+    const w8 = pool({ floor: 2 });
+    w8.p.start();
+    w8.p.warm(8);
+    await tick();
+    for (const w of w8.made) w.ready();
+    const readyCold = [...w8.made];
+    let hot: FakeWorker | null = null;
+    for (let i = 0; i < 5; i++) {
+      const w = w8.p.take() as FakeWorker;
+      if (hot === null) hot = w;
+      else assert.equal(w, hot, `iteration ${i} reuses the hot worker`);
+      await tick(); // refill() adds a loading cold worker back to CAP
+      assert.equal(back(w8.p, w), true);
+      assert.equal(w.ended, false);
+    }
+    assert.equal(w8.p.stats().reused, 4);
+    assert.equal(readyCold.filter((w) => w !== hot && !w.ended).length, 7, 'loading cold worker evicted before ready cold workers');
+    w8.p.stop();
+  });
+
+  it('settle() ends used workers before trimming excess fresh workers so ready fresh workers are not churned', async () => {
+    const { p, made } = pool({ floor: 2 });
+    p.start();
+    await tick();
+    made[0].ready();
+    made[1].ready();
+    const h1 = p.take() as FakeWorker;
+    const h2 = p.take() as FakeWorker;
+    await tick();
+    assert.equal(made.length, 4);
+    // Hot workers return first, then the two refilled fresh workers become ready after them:
+    // idle is now [h1(used), h2(used), made[2](fresh), made[3](fresh)].
+    assert.equal(back(p, h1), true);
+    assert.equal(back(p, h2), true);
+    made[2].ready();
+    made[3].ready();
+    p.warm(Number.NaN);
+    assert.equal(p.stats().target, 2);
+
+    p.settle();
+    await tick();
+    assert.equal(h1.ended, true);
+    assert.equal(h2.ended, true);
+    assert.equal(made[2].ended, false, 'ready fresh worker preserved across settle');
+    assert.equal(made[3].ended, false, 'ready fresh worker preserved across settle');
+    assert.equal(made.length, 4, 'no replacement workers created after settle');
+    assert.deepEqual([p.stats().target, p.stats().idle, p.stats().ready], [2, 2, 2]);
+    p.stop();
+  });
 });

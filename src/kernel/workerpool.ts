@@ -153,7 +153,7 @@ export class WorkerPool {
   warm(count: number): void {
     if (!this.running || this.floor === 0) return;
     const want = Math.min(Math.max(CAP, this.floor), Math.max(this.target, Math.floor(count)));
-    if (want <= this.target) return;
+    if (!(want > this.target)) return;
     this.target = want;
     this.activity();
     this.refill();
@@ -222,9 +222,16 @@ export class WorkerPool {
     this.burst.delete(worker);
     this.activity();
     const k = this.known.get(worker);
-    if (!this.reuse || !release || !k || k.tainted || k.retire || !this.running || this.idle.length >= Math.max(CAP, this.floor)) {
+    const limit = Math.max(CAP, this.floor);
+    let evict = -1;
+    if (this.reuse && release && k && !k.tainted && !k.retire && this.running && this.idle.length >= limit) {
+      evict = this.idle.findIndex((s) => !s.used && s.state === 'loading');
+      if (evict < 0) evict = this.idle.findIndex((s) => !s.used);
+    }
+    if (!this.reuse || !release || !k || k.tainted || k.retire || !this.running || (this.idle.length >= limit && evict < 0)) {
       this.end(worker);
     } else {
+      if (evict >= 0) this.end(this.idle.splice(evict, 1)[0].worker);
       release();
       this.idle.push({ worker, state: 'releasing', used: true });
       this.listen(worker);
@@ -311,7 +318,13 @@ export class WorkerPool {
     this.burst = new Set();
     this.peak = 0;
     for (let i = this.idle.length - 1; i >= 0; i--) {
-      if (this.idle[i].used || this.idle.length > this.target) this.end(this.idle.splice(i, 1)[0].worker);
+      if (this.idle[i].used) this.end(this.idle.splice(i, 1)[0].worker);
+    }
+    for (let i = this.idle.length - 1; i >= 0 && this.idle.length > this.target; i--) {
+      if (this.idle[i].state === 'loading') this.end(this.idle.splice(i, 1)[0].worker);
+    }
+    while (this.idle.length > this.target) {
+      this.end(this.idle.pop()!.worker);
     }
     this.refill();
   }
