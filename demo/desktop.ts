@@ -469,16 +469,23 @@ async function main(): Promise<void> {
   let iconWait: ReturnType<typeof setTimeout> | undefined;
   if (host?.h5boxDesktop?.listed && !host.h5boxDesktop.drawn) {
     waitedDrawn = true;
-    await Promise.race([
-      new Promise<void>((resolve) => {
-        const check = (): void => {
-          if (host.h5boxDesktop?.drawn) resolve();
-          else requestAnimationFrame(check);
-        };
-        requestAnimationFrame(check);
-      }),
-      new Promise<void>((r) => (iconWait = setTimeout(r, 150))),
-    ]).finally(() => clearTimeout(iconWait));
+    await new Promise<void>((resolve) => {
+      let done = false;
+      let raf = 0;
+      const finish = (): void => {
+        if (done) return;
+        done = true;
+        cancelAnimationFrame(raf);
+        clearTimeout(iconWait);
+        resolve();
+      };
+      const check = (): void => {
+        if (done || host.h5boxDesktop?.drawn) finish();
+        else raf = requestAnimationFrame(check);
+      };
+      iconWait = setTimeout(finish, 150);
+      raf = requestAnimationFrame(check);
+    });
   } else {
     const imgs = [...(host?.shadowRoot?.querySelectorAll('.desk img') ?? [])] as HTMLImageElement[];
     await Promise.race([
