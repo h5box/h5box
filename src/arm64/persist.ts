@@ -56,6 +56,7 @@ interface TrackedEntry {
   featureFlags: number;
   lastSaved: Owner0Stats | null;
   dirty: boolean;
+  skippedOversized: boolean;
   chain: Promise<void>;
 }
 
@@ -79,7 +80,10 @@ function compileRecord(
 
 /** Creates a persistence manager backed by `store`. */
 export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64CacheManagerOptions): Arm64CacheManager {
-  const maxImageBytes = clampMaxImageBytes(opts.maxImageBytes);
+  const hasMaxBytes = typeof opts.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0;
+  const capByTotal = hasMaxBytes ? Math.floor(opts.maxBytes!) - CACHE_HEADER_BYTES : Infinity;
+  const disabledByCap = capByTotal <= 0;
+  const maxImageBytes = disabledByCap ? 0 : Math.min(clampMaxImageBytes(opts.maxImageBytes), capByTotal);
   const doPrecompile = opts.precompile !== false;
   const tracked = new Map<SharedArrayBuffer, TrackedEntry>();
   const inFlight = new Set<Promise<void>>();
@@ -100,7 +104,9 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
 
   const saveEntry = (cache: SharedArrayBuffer, entry: TrackedEntry): void => {
     entry.dirty = false;
+    if (entry.skippedOversized) return;
     const work = entry.chain.then(async () => {
+      if (entry.skippedOversized) return;
       const stats = scanOwner0Stats(cache, maxImageBytes);
       if (!shouldPersist(stats, entry.lastSaved)) return;
       const packed = packCache(cache, { featureFlags: entry.featureFlags, maxImageBytes });
@@ -113,7 +119,9 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
       };
       try {
         const wrote = await store.put(entry.key, packed.bytes, meta);
-        if (wrote !== false && (!entry.lastSaved || packed.recordCount >= entry.lastSaved.records)) {
+        if (wrote === false) {
+          entry.skippedOversized = true;
+        } else if (!entry.lastSaved || packed.recordCount >= entry.lastSaved.records) {
           entry.lastSaved = { records: packed.recordCount, payloadBytes: packed.payloadBytes };
         }
       } catch (err) {
@@ -127,7 +135,7 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
   const flushTracked = (all: boolean): void => {
     clearTimer();
     for (const [cache, entry] of tracked) {
-      if (all || entry.dirty) saveEntry(cache, entry);
+      if (!entry.skippedOversized && (all || entry.dirty)) saveEntry(cache, entry);
     }
   };
 
@@ -155,7 +163,7 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
 
   return {
     async restore(coreSha256, elf, interp, text, cache, modules): Promise<void> {
-      if (stopped) return;
+      if (stopped || disabledByCap) return;
       const featureFlags = arm64FeatureFlags();
       const [elfSha256, interpSha256] = await Promise.all([
         digestSab(elf),
@@ -163,7 +171,15 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
       ]);
       const key = await arm64CacheKey(coreSha256, featureFlags, elfSha256, interpSha256);
       if (stopped) return;
-      const entry: TrackedEntry = { key, coreSha256, featureFlags, lastSaved: null, dirty: false, chain: Promise.resolve() };
+      const entry: TrackedEntry = {
+        key,
+        coreSha256,
+        featureFlags,
+        lastSaved: null,
+        dirty: false,
+        skippedOversized: false,
+        chain: Promise.resolve(),
+      };
       tracked.set(cache, entry);
       store.onCoreSeen?.(coreSha256);
 
@@ -214,7 +230,7 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
     noteExit(cache): void {
       if (stopped) return;
       const entry = tracked.get(cache);
-      if (!entry) return;
+      if (!entry || entry.skippedOversized) return;
       if (shouldPersist(scanOwner0Stats(cache, maxImageBytes), entry.lastSaved)) {
         entry.dirty = true;
         scheduleSave();
@@ -225,7 +241,7 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
       const entry = tracked.get(cache);
       if (!entry) return;
       tracked.delete(cache);
-      if (!stopped && (entry.dirty || shouldPersist(scanOwner0Stats(cache, maxImageBytes), entry.lastSaved))) {
+      if (!stopped && !entry.skippedOversized && (entry.dirty || shouldPersist(scanOwner0Stats(cache, maxImageBytes), entry.lastSaved))) {
         saveEntry(cache, entry);
       }
     },
@@ -254,8 +270,9 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
         let bytes = 0;
         for (const [cache, entry] of tracked) {
           if (images >= SYNC_FLUSH_MAX_IMAGES || bytes >= SYNC_FLUSH_MAX_BYTES) break;
-          const stats = scanOwner0Stats(cache, maxImageBytes);
           entry.dirty = false;
+          if (entry.skippedOversized) continue;
+          const stats = scanOwner0Stats(cache, maxImageBytes);
           if (!shouldPersist(stats, entry.lastSaved)) continue;
           const packed = packCache(cache, { featureFlags: entry.featureFlags, maxImageBytes });
           if (!packed) continue;
@@ -267,7 +284,9 @@ export function createArm64CacheManager(store: Arm64CacheStore, opts: Arm64Cache
               bytes: packed.bytes.byteLength,
               recordCount: packed.recordCount,
             });
-            if (wrote !== false) {
+            if (wrote === false) {
+              entry.skippedOversized = true;
+            } else {
               entry.lastSaved = { records: packed.recordCount, payloadBytes: packed.payloadBytes };
               images++;
               bytes += packed.bytes.byteLength;

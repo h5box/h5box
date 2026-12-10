@@ -969,3 +969,108 @@ describe('AArch64 translation cache review fixes (P1-1..P1-6 & secondary hardeni
     assert.equal(store.puts.length, 1, 'flush() must persist accumulated records for still-running processes');
   });
 });
+
+describe('AArch64 translation cache P2 follow-up fixes (B124)', () => {
+  const bigElf40 = multiRecordElf(40, 7);
+  const noopLog: Platform['log'] = () => {};
+
+  it('P2-1: stops repacking after store.put returns false and clamps maxImageBytes to maxBytes - header', async () => {
+    // Seed a real 40-record cache SAB.
+    const seed = makeKernel({ arm64: true });
+    let sab: SharedArrayBuffer;
+    let elf: SharedArrayBuffer;
+    let fullPayload = 0;
+    try {
+      seed.kernel.writeFile('/prog', bigElf40, 0o755);
+      assert.equal((await run(seed.kernel, { path: '/prog', argv: ['/prog'], timeoutMs: 20000 })).code, 7);
+      const loaded = await seed.kernel.loader.load(seed.kernel.hostCtx, seed.kernel.hostCred, seed.kernel.vfs.root, '/prog', ['/prog'], null);
+      sab = loaded.image.descriptor.arm64!.cache!;
+      elf = loaded.image.descriptor.arm64!.elf;
+      const full = packCache(sab, { featureFlags: arm64FeatureFlags() })!;
+      assert.ok(full.recordCount >= MIN_PERSIST_RECORDS);
+      fullPayload = full.payloadBytes;
+    } finally {
+      await seed.service.shutdown();
+    }
+
+    // 1. Dynamic store cap rejection (put returns false): must not re-invoke put on subsequent exits or flush().
+    let putCalls = 0;
+    let syncPutCalls = 0;
+    const rejectStore: Arm64CacheStore = {
+      async get() {
+        return null;
+      },
+      async put() {
+        putCalls++;
+        return false;
+      },
+      putSync() {
+        syncPutCalls++;
+        return false;
+      },
+      async delete() {},
+    };
+    const mgr = createArm64CacheManager(rejectStore, { log: noopLog, yieldMacrotask: () => Promise.resolve() });
+    await mgr.restore('a'.repeat(64), elf, null, [0x400000, 0x401000], sab, new Map());
+    mgr.noteExit(sab);
+    await new Promise((r) => setTimeout(r, 1150));
+    assert.equal(putCalls, 1, 'initial oversized attempt calls store.put once');
+    mgr.noteExit(sab);
+    mgr.noteExit(sab);
+    await new Promise((r) => setTimeout(r, 1150));
+    await mgr.flush();
+    assert.equal(putCalls, 1, 'subsequent exits and flush() must skip repacking once store returned false');
+
+    // Same for flushSync() after an async put returned false.
+    let putCalls2 = 0;
+    const rejectStore2: Arm64CacheStore = {
+      async get() {
+        return null;
+      },
+      async put() {
+        putCalls2++;
+        return false;
+      },
+      putSync() {
+        syncPutCalls++;
+        return false;
+      },
+      async delete() {},
+    };
+    const mgr2 = createArm64CacheManager(rejectStore2, { log: noopLog, yieldMacrotask: () => Promise.resolve() });
+    await mgr2.restore('a'.repeat(64), elf, null, [0x400000, 0x401000], sab, new Map());
+    mgr2.noteExit(sab);
+    await new Promise((r) => setTimeout(r, 1150));
+    assert.equal(putCalls2, 1);
+    mgr2.flushSync();
+    assert.equal(syncPutCalls, 0, 'flushSync() must skip entries already marked oversized');
+
+    // 2. maxBytes === maxImageBytes === fullPayload: manager clamps payload cap by CACHE_HEADER_BYTES so put succeeds.
+    const tmp = mkdtempSync(join(tmpdir(), 'h5box-a64-p2-1-'));
+    try {
+      const k1 = makeKernel({ arm64: { cache: { dir: tmp, maxBytes: fullPayload, maxImageBytes: fullPayload } } });
+      try {
+        k1.kernel.writeFile('/prog', bigElf40, 0o755);
+        assert.equal((await run(k1.kernel, { path: '/prog', argv: ['/prog'], timeoutMs: 20000 })).code, 7);
+      } finally {
+        await k1.service.shutdown();
+      }
+      const files = readdirSync(tmp).filter((f) => f.endsWith('.tcache'));
+      assert.equal(files.length, 1, 'maxBytes === maxImageBytes must persist truncated prefix instead of off-by-48 rejection');
+      assert.ok(statSync(join(tmp, files[0])).size <= fullPayload, 'persisted file size must fit within maxBytes');
+
+      // 3. Tiny maxBytes <= CACHE_HEADER_BYTES cleanly disables persistence without errors or writes.
+      const tinyDir = join(tmp, 'tiny');
+      const kTiny = makeKernel({ arm64: { cache: { dir: tinyDir, maxBytes: CACHE_HEADER_BYTES } } });
+      try {
+        kTiny.kernel.writeFile('/prog', bigElf40, 0o755);
+        assert.equal((await run(kTiny.kernel, { path: '/prog', argv: ['/prog'], timeoutMs: 20000 })).code, 7);
+      } finally {
+        await kTiny.service.shutdown();
+      }
+      assert.equal(existsSync(tinyDir), false, 'maxBytes <= CACHE_HEADER_BYTES must not write any cache file');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

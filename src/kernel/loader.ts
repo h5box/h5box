@@ -586,6 +586,7 @@ function getArm64Manager(st: Arm64State): Promise<Arm64CacheManager | null> {
         if (!store) return null;
         return (st.mgr = mod.createManager(store, {
           maxImageBytes: !custom && typeof cfg === 'object' ? cfg.maxImageBytes : undefined,
+          maxBytes: !custom && typeof cfg === 'object' ? cfg.maxBytes : undefined,
           log,
           yieldMacrotask,
         }));

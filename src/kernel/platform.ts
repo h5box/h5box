@@ -153,6 +153,7 @@ export interface Arm64CacheStore {
 
 export interface Arm64CacheManagerOptions {
   maxImageBytes?: number;
+  maxBytes?: number;
   log: Platform['log'];
   yieldMacrotask: () => Promise<void>;
   /** Whether to parallel-precompile the startup prefix on restore (default: true). */
