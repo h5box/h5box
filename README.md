@@ -1,36 +1,15 @@
 # h5box
 
-**The browser-native sandbox for AI agents — a computer shared by humans and AI that embeds into product pages.**
-With a Linux-compatible kernel running directly in a browser tab and no server, it runs real Linux programs compiled
-to WebAssembly (and optionally AArch64 Linux binaries, off by default), an embedded desktop, and office apps for
-documents, spreadsheets, presentations and PDFs. External AI agents can run commands, read and edit files, and drive
-desktop apps through shell, file and desktop tools, MCP, or the office apps' command-line control, sharing the
-desktop with the user (user input takes priority).
+[中文说明](README.zh.md) · [v0.10.0 Release](https://github.com/h5box/h5box/releases/tag/v0.10.0) · [Docs](docs/README.md)
 
-[中文说明](README.zh.md)
+**h5box is a Linux-compatible kernel and a desktop shared by people and AI, running in a browser tab.**<br>
+Give AI a real computer to work on — one people can watch and take over at any time.
 
-Linux programs compiled to WebAssembly run as real processes in the page: `fork`/`execve`, pipes, signals,
-threads, a POSIX filesystem, terminals and sockets, all in the user's browser. A **box** is one kernel instance
-with its filesystem, processes and terminals.
+Real Linux userland programs — shell, Python, Node, git, a desktop, and office and creative apps — run directly in the browser with no server. Both AI agents and people can see and operate the same computer (user input always takes priority), with the boundary cleanly between inside and outside the box, designed for small size and fast execution.
 
-![The developer view: a shell, a pipeline, an HTTP server in the box and its Portal preview](docs/demo.png)
-
-- **Programs run as WebAssembly on the browser's JIT.** Nothing is interpreted instruction by instruction:
-  C, C++ and Rust programs are built with upstream LLVM and Rust for the open [WALI](https://github.com/arjunr2/WALI)
-  ABI (WASI preview1 programs run too), so compute-bound work runs at the speed of WebAssembly.
-- **Small.** The runtime is three scripts of about 830 KB (about 245 KB with brotli); the default BusyBox system
-  boots by reading about 1 MB of its image. Big programs (Python, FFmpeg) download the first time they run.
-- **No server.** The kernel, the filesystem and the processes live in the page. HTTPS goes out through the
-  browser's `fetch()` with TLS ended inside the box; keys the page injects never enter it. A WebSocket gateway is
-  optional, for other TCP and UDP traffic.
-- **A sandbox for AI agents.** The model loop runs outside the box (your page or your backend); the box runs the
-  commands and edits the files: stateful shell sessions, file tools, MCP, resource limits, audit logs,
-  checkpoints and rollback, host commands.
-- **Apache-2.0**, and the browser build only uses permissively licensed code.
-
-It is its own kernel, written in TypeScript, not Linux itself: prebuilt x86 binaries do not run. Programs are
-rebuilt for WebAssembly, and the release ships a bundle of them (below). AArch64 Linux binaries can run through an
-optional translator (`boot({ arm64: true })`, off by default; [docs/arm64-jit.md](docs/arm64-jit.md)), more slowly.
+| Developer view (`/dev.html`) | Browser desktop (`/`) |
+| :---: | :---: |
+| ![Developer view: shell, pipeline, HTTP server inside the box and its Portal preview](docs/demo.png) | ![Browser desktop with icons, taskbar, and an office presentation app in a tab (shown in Chinese UI; supports ?lang=en)](docs/deckcraft-box-desktop-zh.png) |
 
 ## Quick start
 
@@ -42,57 +21,69 @@ npm run build
 npm run serve
 ```
 
-<http://localhost:8080/> is a desktop in the browser (file explorer, task manager, notepad; with the program
-bundle also a terminal and office apps). The home folder is kept in the browser across reloads.
-<http://localhost:8080/dev.html> is the developer view: a terminal with process, file, Portal and activity panels.
+- <http://localhost:8080/> — browser desktop (file explorer, task manager, notepad; with the program bundle also a terminal, built-in browser, and 7 office and creative apps). The home folder persists in browser storage (`#reset` clears it; `?lang=en` / `?lang=zh` switches language; [docs/desktop.md](docs/desktop.md)).
+- <http://localhost:8080/dev.html> — developer view: terminal with process, file, Portal, and activity panels.
 
-Or enter a box from your own terminal, without a browser:
+Or enter a box straight from your own terminal, without a browser:
 
 ```bash
-node bin/h5box.mjs
+node bin/h5box.mjs                               # built-in toolbox shell (no build needed)
+node bin/h5box.mjs --rootfs demo/rootfs.h5img    # full image built by `npm run build`
 ```
 
-### The program bundle
+### Program bundle and release assets
 
-Without it the box has a small built-in toolbox (a shell and over 30 commands; type `help`). The bundle
-`h5box-apps-0.10.0.tar.gz` from the [v0.10.0 release](https://github.com/h5box/h5box/releases/tag/v0.10.0) adds
-BusyBox, bash, GNU coreutils, grep, sed, awk, make, git, curl, Python 3.14 with pip and 23 prebuilt packages
-(numpy, pandas, matplotlib, Pillow, lxml, …), sqlite3, FFmpeg, ripgrep, fd, jq, vim, lua, an OpenSSH client,
-graphical programs (a terminal, office programs, SDL, raylib, Dear ImGui, OpenGL ES and WebGPU examples) and
-CJK fonts. Licenses: `THIRD-PARTY.md` in the bundle and [docs/third-party-programs.md](docs/third-party-programs.md).
+Without the bundle, the box has a built-in toolbox (a shell and 36 commands; type `help`). Download `h5box-apps-0.10.0.tar.gz` from the [v0.10.0 release](https://github.com/h5box/h5box/releases/tag/v0.10.0), unpack it into `demo/apps`, and rebuild `demo/rootfs.h5img` and `demo/desktop.h5img`:
 
 ```bash
 tar -xzf h5box-apps-0.10.0.tar.gz -C demo --strip-components=1 h5box-apps-0.10.0/apps
 npm run build
 ```
 
-The bundle's Node.js runtime (`node`, `npm`) is experimental and off by default: add `?node=1` to the desktop or
-developer view's address to run it (why: see the sandbox boundary below).
+What the bundle adds:
 
-## Embed it in a page
+- **CLI and runtimes**: BusyBox, bash, GNU coreutils/grep/sed/awk/make, git, curl, sqlite3, FFmpeg, ripgrep, fd, jq, vim, lua, OpenSSH client, Python 3.14 (`pip` + 23 prebuilt packages such as numpy, pandas, matplotlib, Pillow, lxml, pydantic), and an experimental Node.js runtime (`node`, `npm`, off by default — append `?node=1` to the demo URL or pass `--js-executables` to the CLI; see [Browsers and limits](#browsers-and-limits)).
+- **Desktop, office and creative apps**: `foot` terminal, 7 unified desktop+CLI apps with per-process `ctl` automation (Documents, Spreadsheets, Presentations, PDF, 3D Modeling, CAD, Image Editor), graphical examples (SDL, raylib, Dear ImGui, OpenGL ES, WebGPU), and CJK/office fonts.
+
+Also attached to the [v0.10.0 release](https://github.com/h5box/h5box/releases/tag/v0.10.0): `h5box-dist-0.10.0.tar.gz` (prebuilt Apache-2.0 browser runtime, ~2.32 MB — ready to host without building from source), `h5box-apps-0.10.0-source.tar` (corresponding source for copyleft and co-linked components), and `SHA256SUMS`. Full manifest and licenses: `THIRD-PARTY.md` in the bundle, [docs/third-party-programs.md](docs/third-party-programs.md), and [docs/releases/v0.10.0.md](docs/releases/v0.10.0.md).
+
+## Why h5box
+
+- **Real Linux processes on WebAssembly JIT.** A **box** is one TypeScript kernel instance in a Worker with `fork`/`execve`, pipes, signals, threads, a POSIX filesystem, terminals, and sockets. C, C++, and Rust programs compile with upstream LLVM and Rust for the open [WALI](https://github.com/arjunr2/WALI) ABI ([WASI preview1](docs/wasi.md) programs run directly too) — no CPU emulation for WebAssembly, so compute runs at JIT speed. Prebuilt x86 binaries do not run; AArch64 Linux binaries can run through an optional translator (`boot({ arm64: true })`, off by default; [docs/arm64-jit.md](docs/arm64-jit.md)).
+- **A desktop shared by people and AI.** Built-in Wayland-subset compositor, desktop shell, in-box browser (with Playwright and `pywebview` support, [docs/browser.md](docs/browser.md)), Web Serial (`/dev/ttyUSB*`, [docs/serial.md](docs/serial.md)), and unified desktop+CLI apps. External AI agents keep the model loop outside the box and act through shell, file, and desktop tools, MCP, or `ctl` — with user input always taking priority ([docs/agent.md](docs/agent.md), [docs/craft-onebin.md](docs/craft-onebin.md)).
+- **Small and lazy-loaded.** The core runtime is three scripts of about 830 KB (about 245 KB with brotli); the default BusyBox system boots by fetching about 1 MB of its image. Large programs (Python, FFmpeg, office apps) download on first use and cache in the browser ([docs/images.md](docs/images.md)).
+- **No server required.** The kernel, filesystem, processes, and Portal previews live in the tab. `boot()` has no outbound network by default; enable `network: { fetch: true }` for gateway-free HTTP(S)/WebSocket (TLS ends inside the box; API keys injected by the page never enter it, [docs/fetch-network.md](docs/fetch-network.md)), or point to an optional self-hosted Wisp gateway for arbitrary TCP and UDP.
+- **Clear boundary, Apache-2.0.** The sandbox boundary sits between inside and outside the box: WebAssembly programs only call kernel imports, and `boot({ frame })` isolates the box on its own origin. Core source and browser bundles are Apache-2.0 with permissive dependencies only; third-party programs stay separate in rootfs images ([NOTICE](NOTICE)).
+
+## Embed in a page
+
+Get `dist/` from `npm run build` or `h5box-dist-0.10.0.tar.gz` on GitHub Releases (not published to npm):
 
 ```ts
 import { boot } from './dist/h5box.js';
 
 const box = await boot({ rootfs: '/rootfs.h5img' });
-const term = await box.createTerminal(xterm);            // an xterm.js instance
+const r = await box.exec('ls /usr/bin | wc -l');             // { stdout, stderr, exitCode, ... }
+
+// Attach a terminal (xterm.js)
+const term = await box.createTerminal(xterm);
 await box.run('/bin/sh', [], { terminal: term, cwd: '/root' });
-const r = await box.exec('ls /usr/bin | wc -l');          // { stdout, stderr, exitCode, ... }
+
+// Or mount the shared desktop into a container element (use desktop.h5img for bundled apps)
+await box.display.enable();
+await box.display.attach(el, { desktop: true });
 ```
 
-The page must be cross-origin isolated (`Cross-Origin-Opener-Policy: same-origin`,
-`Cross-Origin-Embedder-Policy: require-corp`) and a secure context (https or localhost). Where it cannot be,
-`boot({ frame })` hosts the box in an iframe of its own origin, and `boot({ fallback: 'lite' })` gives a limited
-JavaScript shell. Files to deploy, caching, CSP and preloading: [docs/embedding.md](docs/embedding.md).
+The page must be cross-origin isolated (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`) and a secure context (`https` or `localhost`). Where it cannot be, `boot({ frame })` hosts the box in an iframe on its own origin, and `boot({ fallback: 'lite' })` provides a limited JavaScript shell. Files to deploy, caching, CSP, and preloading: [docs/embedding.md](docs/embedding.md) (desktop API: [docs/display.md](docs/display.md), [docs/desktop.md](docs/desktop.md)).
 
-## Use it as an agent sandbox
+## Use as an agent sandbox
 
-The page offers the box's tools over a connection it opens to your backend; the model loop calls them there,
-directly or through MCP.
+The model loop stays outside the box (in your page or on your backend); the box executes commands, edits files, and operates desktop apps with resource limits, audit logs, checkpoints and rollback, and host commands.
 
 ```ts
-import { boot } from 'h5box';
-import { AgentToolkit, serveToolkit, webSocketTransport } from 'h5box/agent';
+// From a repo checkout or import map you can also import 'h5box' and 'h5box/agent'.
+import { boot } from './dist/h5box.js';
+import { AgentToolkit, serveToolkit, webSocketTransport } from './dist/agent.js';
 
 const box = await boot({ rootfs: '/rootfs.h5img', limits: { memoryBytes: 1 << 30 } });
 const kit = new AgentToolkit(box, { cwd: '/root' });
@@ -102,13 +93,11 @@ serveToolkit(kit, () => webSocketTransport('wss://backend.example/agent'), {
 });
 ```
 
-Model loop and box in the same page, adapters for Claude, OpenAI and generic function tools, desktop tools:
-[docs/agent.md](docs/agent.md). Backend, MCP server and protocol: [docs/agent-remote.md](docs/agent-remote.md).
+In-page model loop, adapters for Claude, OpenAI, and generic function tools, and desktop tools: [docs/agent.md](docs/agent.md). Backend hub, MCP server, multi-user sidecar, and protocol: [docs/agent-remote.md](docs/agent-remote.md). Office and creative app `ctl`: [docs/craft-onebin.md](docs/craft-onebin.md).
 
 ## Performance
 
-The same script, the box under Node 22 against native Linux on the same machine (4-core Xeon, 2026-12-08;
-GNU tools in both, gawk in the box and mawk natively; milliseconds, median of 3 native and 3 box runs):
+The same script, the box under Node 22 against native Linux on the same machine (4-core Xeon, 2026-12-08; GNU tools in both, gawk in the box and mawk natively; milliseconds, median of 3 native and 3 box runs):
 
 | Command | Native | h5box |
 | --- | ---: | ---: |
@@ -120,26 +109,21 @@ GNU tools in both, gawk in the box and mawk natively; milliseconds, median of 3 
 | `dd` 200 MiB to `/tmp` | 93 | 983 |
 | `dd` 500 MiB through a pipe | 423 | 3,071 |
 
-Computation pays the WebAssembly cost; starting processes, pipes and small I/O go through the kernel's
-cross-worker channel (a system call round trip is about 3 µs) and are the slower part. Startup and download
-sizes: [docs/status.md](docs/status.md#性能与已知限制).
+Compute pays the WebAssembly cost; starting processes, pipes, and small I/O cross the kernel's worker channel (about 3 µs per syscall round trip) and are the slower part. Reproducible benchmark suite: [bench/README.md](bench/README.md). Startup timings and download sizes: [docs/status.md](docs/status.md#性能与已知限制).
 
 ## Browsers and limits
 
-- Chromium and Firefox pass the whole test suite; WebKit (Playwright's Linux build) is recorded only. Real
-  Safari and mobile browsers are not tested.
-- The sandbox boundary is WebAssembly: programs only reach what the kernel imports to them. JavaScript
-  executables (the experimental Node.js runtime) are outside it and off by default.
-- About 120 processes at once in Chromium; processes do not share memory (`MAP_SHARED` is a private copy).
-- 435 of the 477 commands an agent uses most give the same output as on Ubuntu (91%, [docs/compat.md](docs/compat.md)).
+- **Browser support**: Chromium and Firefox pass the whole test suite; WebKit (Playwright's Linux build) is recorded only. Real Safari and mobile browsers are not tested. Wasm SIMD128 features (optional ARM64 translator, FFmpeg, and several creative apps) require Chrome 91 / Firefox 89 / Safari 16.4+.
+- **Sandbox boundary**: WebAssembly confines box programs to kernel imports; use `boot({ frame })` to separate the box and its Portal pages from your host page. Experimental Node.js (`jsExecutables`) runs in the browser's JavaScript engine outside WebAssembly and is off by default.
+- **Processes and memory**: About 120 concurrent processes in Chromium (defaults to 96 processes / 256 tasks per box); processes do not share memory (`MAP_SHARED` is a private copy).
+- **Command compatibility**: 435 of the 477 commands an agent uses most produce the same output as on Ubuntu (91%, [docs/compat.md](docs/compat.md)).
 
-The full list of known limits and the roadmap: [docs/status.md](docs/status.md).
+Full list of known limits and roadmap: [docs/status.md](docs/status.md).
 
 ## Documentation
 
-[docs/README.md](docs/README.md) maps all documents. Most are written in Chinese. Start with
-[docs/status.md](docs/status.md) (what works, limits, numbers) and [docs/architecture.md](docs/architecture.md).
+[docs/README.md](docs/README.md) maps all manuals (most are written in Chinese). Start with [docs/releases/v0.10.0.md](docs/releases/v0.10.0.md) (release notes), [docs/status.md](docs/status.md) (what works, limits, numbers), [docs/architecture.md](docs/architecture.md), and [AGENTS.md](AGENTS.md) (working on the repository).
 
 ## License
 
-[Apache-2.0](LICENSE). Third-party material in the repository: [NOTICE](NOTICE).
+[Apache-2.0](LICENSE) for this repository and browser runtime (`h5box-dist`). Third-party material in the repository: [NOTICE](NOTICE). Prebuilt programs in `h5box-apps` keep their own licenses ([docs/third-party-programs.md](docs/third-party-programs.md)).
