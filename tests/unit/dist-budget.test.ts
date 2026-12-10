@@ -23,10 +23,13 @@ const FORBIDDEN_T0_INPUTS: readonly RegExp[] = [
   /(?:^|\/)node_modules\/just-bash\//,
   /(?:^|\/)node_modules\/@zumer\/snapdom\//,
   /^src\/display\//,
-  /^src\/gpu\/(?:vulkan|webgpu)/,
+  /^src\/gpu\/(?:vulkan|webgpu|worker|gles)/,
   /^src\/arm64\/runtime/,
   /^src\/serial\/driver/,
   /^src\/agent\//,
+  /^src\/lite\//,
+  /^src\/browser\//,
+  /^src\/portal\/capture-draw/,
 ];
 
 interface BuiltBundle {
@@ -47,6 +50,7 @@ async function bundleDistTargets(names: readonly string[]): Promise<Map<string, 
       const entry = (cfg.entryPoints as Record<string, string>)[name];
       const r = await build({
         ...cfg,
+        minify: true,
         entryPoints: { [name]: entry },
         write: false,
         metafile: true,

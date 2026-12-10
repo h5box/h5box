@@ -47,6 +47,13 @@ export default async function ({ step, assert, root, page }) {
   const servers = [];
   const context = await page.context().browser().newContext();
   const errors = [];
+  const mapRequests = [];
+  context.on('response', (res) => {
+    if (/\.map(?:$|\?)/.test(res.url())) mapRequests.push(`${res.status()} ${res.url()}`);
+  });
+  context.on('requestfailed', (req) => {
+    if (/\.map(?:$|\?)/.test(req.url())) mapRequests.push(`failed ${req.url()}`);
+  });
   try {
     let site;
     await step('dist package: packed from this build without .map files, sha256sum -c passes, served on its own', async () => {
@@ -97,8 +104,9 @@ export default async function ({ step, assert, root, page }) {
       assert.deepEqual(r, { mode: 'lite', stdout: 'from-the-package\n', exitCode: 0 });
     });
 
-    await step('dist package: nothing unexpected in the console', async () => {
+    await step('dist package: nothing unexpected in the console and no .map requests', async () => {
       assert.deepEqual(errors, []);
+      assert.deepEqual(mapRequests, []);
     });
   } finally {
     await context.close();
