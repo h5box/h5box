@@ -1,7 +1,10 @@
-# Public reproducible performance benchmarks for h5box (MVP: Chromium vs same-host Native Linux).
+# Public reproducible performance benchmarks for h5box:
+#   - bench-chromium (ubuntu-24.04): Wasm userland in headless Chromium vs same-host Native Linux
+#   - bench-arm64    (ubuntu-24.04-arm, parallel, experimental): ARM64 translation in headless Chromium
+#                    vs same-host Native ARM64 Linux + multi-threaded memory-ordering check (smp order)
 # Triggers: release published, weekly schedule (Monday 03:00 UTC), manual workflow_dispatch.
-# Not a PR check or merge gate; fork-friendly with zero required secrets.
-# All results are attested via Sigstore (actions/attest-build-provenance) and published to gh-pages.
+# Not a PR check or merge gate; fork-friendly with zero required secrets; public-repo free runners only.
+# All result JSONs are attested via Sigstore (actions/attest-build-provenance) and published to gh-pages.
 name: Public Benchmarks
 
 on:
@@ -201,16 +204,143 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
+  bench-arm64:
+    name: Benchmark ARM64 Translation (Experimental, vs Native ARM64 Linux)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    # Avoid burning private-repo minutes on weekly schedules; public repos run freely on standard ARM64 runners.
+    if: ${{ github.event_name != 'schedule' || !github.event.repository.private }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Setup uv (for pinned aarch64 CPython 3.14.10)
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+
+      - name: Setup Zig (for static aarch64-linux-musl kernels)
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: true
+          cache-key: arm64
+
+      - name: Install npm dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Cache Playwright Chromium (arm64)
+        id: pw-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            /tmp/pw-bench
+            ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-${{ runner.arch }}-chromium-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Install Playwright & Chromium (arm64)
+        env:
+          PW_CACHE_HIT: ${{ steps.pw-cache.outputs.cache-hit }}
+        run: |
+          export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
+          if [ "$PW_CACHE_HIT" != "true" ]; then
+            mkdir -p /tmp/pw-bench
+            (cd /tmp/pw-bench && npm init -y >/dev/null && npm install --no-audit --no-fund "playwright@${PLAYWRIGHT_VERSION}")
+            /tmp/pw-bench/node_modules/.bin/playwright install chromium
+          fi
+          /tmp/pw-bench/node_modules/.bin/playwright install-deps chromium
+          echo "NODE_PATH=/tmp/pw-bench/node_modules" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
+
+      - name: Cache pinned aarch64 userland and CPython 3.14.10
+        id: a64-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: bench/.cache
+          key: a64-userland-${{ runner.os }}-${{ runner.arch }}-${{ env.CPYTHON_VERSION }}-${{ hashFiles('bench/prepare.sh') }}
+
+      - name: Prepare SHA-256 pinned aarch64 userland & CPython
+        if: steps.a64-cache.outputs.cache-hit != 'true'
+        env:
+          PY_VERSION: ${{ env.CPYTHON_VERSION }}
+          BENCH_PREPARE_ARCH: aarch64
+        run: bash bench/prepare.sh
+
+      - name: Build C compute kernels (static aarch64-linux-musl ELF)
+        run: BENCH_TARGETS="aarch64-linux-musl" bash bench/build.sh
+
+      - name: Build h5box bundles (dist/arm64.js & arm64.core.wasm)
+        run: npm run build
+
+      - name: Run ARM64 translation benchmark + memory-ordering check
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          mkdir -p bench-out
+          OUT_JSON="bench-out/${GITHUB_RUN_ID}-arm64.json"
+          OUT_MD="bench-out/summary-arm64.md"
+          ARGS=(
+            bench/ci/run-ci.mjs
+            --mode arm64
+            --browser chromium
+            --scale full
+            --a64-root bench/.cache/a64root
+            --kernels-native bench/out/kernels.aarch64-linux-musl
+            --kernels-arm64 bench/out/kernels.aarch64-linux-musl
+            --memory-order
+            --order-rounds 20
+            --browser-order-rounds 5
+            --out "$OUT_JSON"
+            --summary-out "$OUT_MD"
+          )
+          if [ -n "$RELEASE_TAG" ]; then
+            ARGS+=(--tag "$RELEASE_TAG")
+          fi
+          node "${ARGS[@]}"
+          (cd bench-out && sha256sum "${GITHUB_RUN_ID}-arm64.json" | tee "${GITHUB_RUN_ID}-arm64.json.sha256")
+          cat "$OUT_MD" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest ARM64 result JSON provenance via Sigstore
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with:
+          subject-path: bench-out/${{ github.run_id }}-arm64.json
+
+      - name: Upload ARM64 benchmark artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bench-arm64
+          path: bench-out/
+          retention-days: 90
+          if-no-files-found: error
+
   # Phase 4 extension point: add parallel `bench-firefox` job here (using /dev/shm TMPDIR,
   # same Sigstore attestation step, uploading `bench-firefox` artifact), then add it to `publish.needs`
   # with tolerant merging so Firefox failures never block the Chromium scoreboard.
 
   publish:
     name: Publish results to gh-pages
-    needs: [bench-chromium]
+    needs: [bench-chromium, bench-arm64]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # Wait for both x86 and ARM64 jobs, but never let an ARM64 failure block x86 scoreboard publication.
     if: >-
+      always() &&
+      !cancelled() &&
       needs.bench-chromium.result == 'success' && (
         github.event_name == 'release' ||
         github.event_name == 'schedule' ||
@@ -244,6 +374,14 @@ jobs:
           name: bench-chromium
           path: artifacts/chromium
 
+      - name: Download verified ARM64 benchmark artifact (if succeeded)
+        if: needs.bench-arm64.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: bench-arm64
+          path: artifacts/arm64
+
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -267,19 +405,46 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           COMMIT_SHA: ${{ github.sha }}
           REPO_NAME: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          ARM_RESULT: ${{ needs.bench-arm64.result }}
         run: |
           RUN_FILE="artifacts/chromium/${RUN_ID}-chromium.json"
           (cd artifacts/chromium && sha256sum -c "${RUN_ID}-chromium.json.sha256" --strict)
-          node src-repo/bench/ci/publish.mjs \
-            --site-dir gh-pages \
-            --template-dir src-repo/bench/site \
-            --run "$RUN_FILE" \
-            --expected-sha "$COMMIT_SHA" \
-            --expected-run-id "$RUN_ID" \
+          RUN_URL="${SERVER_URL}/${REPO_NAME}/actions/runs/${RUN_ID}"
+          PUB_ARGS=(
+            src-repo/bench/ci/publish.mjs
+            --site-dir gh-pages
+            --template-dir src-repo/bench/site
+            --run "$RUN_FILE"
+            --expected-sha "$COMMIT_SHA"
+            --expected-run-id "$RUN_ID"
             --repo "$REPO_NAME"
-          # Confirm the published run JSON is byte-for-byte identical to the attested artifact.
+          )
+          ARM_FILE="artifacts/arm64/${RUN_ID}-arm64.json"
+          ARM_READY=0
+          if [ "$ARM_RESULT" = "success" ] && [ -f "$ARM_FILE" ] && [ -f "${ARM_FILE}.sha256" ]; then
+            if (cd artifacts/arm64 && sha256sum -c "${RUN_ID}-arm64.json.sha256" --strict); then
+              PUB_ARGS+=(--arm64-run "$ARM_FILE" --tolerant-arm64)
+              ARM_READY=1
+            else
+              echo "::warning::ARM64 artifact checksum check failed; marking ARM64 as failed without blocking x86 publish."
+              PUB_ARGS+=(--arm64-status "failed:${RUN_URL}")
+            fi
+          else
+            ARM_STATUS="$ARM_RESULT"
+            if [ "$ARM_STATUS" = "failure" ] || [ "$ARM_STATUS" = "success" ]; then
+              ARM_STATUS="failed"
+            fi
+            PUB_ARGS+=(--arm64-status "${ARM_STATUS}:${RUN_URL}")
+          fi
+          node "${PUB_ARGS[@]}"
+          # Confirm the published run JSON(s) are byte-for-byte identical to the attested artifacts.
           cmp -s "$RUN_FILE" "gh-pages/data/runs/${RUN_ID}-chromium.json"
           sha256sum "gh-pages/data/runs/${RUN_ID}-chromium.json"
+          if [ "$ARM_READY" = "1" ] && [ -f "gh-pages/data/runs/${RUN_ID}-arm64.json" ]; then
+            cmp -s "$ARM_FILE" "gh-pages/data/runs/${RUN_ID}-arm64.json"
+            sha256sum "gh-pages/data/runs/${RUN_ID}-arm64.json"
+          fi
 
       - name: Commit and push append-only update to gh-pages
         working-directory: gh-pages
