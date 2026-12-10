@@ -561,11 +561,12 @@ function prepareModuleParts(input: Uint8Array): PreparedParts {
     addedExports.push({ name, kind: 'global', index: g.index });
   }
 
-  // Fast path: when input is backed by a plain ArrayBuffer (WebIDL BufferSource rejects SharedArrayBuffer in strict engines),
-  // memory is already a shared import within the 4 GiB cap (with no local memory section), and the table and every
-  // mutable global are already exported, no binary rewrite or copy is needed.
+  // Fast path: when input is backed by a plain (non-resizable) ArrayBuffer (WebIDL BufferSource rejects SharedArrayBuffer
+  // and resizable ArrayBuffer in strict engines), memory is already a shared import within the 4 GiB cap (with no local
+  // memory section), and the table and every mutable global are already exported, no binary rewrite or copy is needed.
   if (
     input.buffer instanceof ArrayBuffer &&
+    !input.buffer.resizable &&
     mem.imported &&
     mem.shared &&
     mem.maximum !== null &&
@@ -649,8 +650,8 @@ async function concatAsync(parts: Uint8Array[], yieldTurn: () => Promise<void>):
 /**
  * Normalises a module for execution: memory becomes a shared import, and the
  * table and mutable globals become reachable from the runtime. When `input` is
- * already normalised and backed by a plain ArrayBuffer, `bytes` aliases `input`
- * without copying.
+ * already normalised and backed by a non-resizable ArrayBuffer, `bytes` aliases
+ * `input` without copying.
  */
 export function prepareModule(input: Uint8Array): PreparedModule {
   const { parts, info, globalExports, tableExport } = prepareModuleParts(input);
@@ -661,8 +662,8 @@ export function prepareModule(input: Uint8Array): PreparedModule {
 /**
  * Same as prepareModule(), but copies large section payloads in bounded slices,
  * yielding via `yieldTurn` between slices so the kernel thread stays responsive.
- * When already normalised and backed by a plain ArrayBuffer, `bytes` aliases `input`
- * without copying. Caller must ensure `input` is not mutated while this promise is pending.
+ * When already normalised and backed by a non-resizable ArrayBuffer, `bytes` aliases
+ * `input` without copying. Caller must ensure `input` is not mutated while this promise is pending.
  */
 export async function prepareModuleAsync(input: Uint8Array, yieldTurn: () => Promise<void>): Promise<PreparedModule> {
   const { parts, info, globalExports, tableExport } = prepareModuleParts(input);

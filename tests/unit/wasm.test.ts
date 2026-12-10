@@ -75,6 +75,24 @@ describe('wasm module preparation', () => {
     assert.notStrictEqual(fromSab.bytes, sab);
     assert.ok(fromSab.bytes.buffer instanceof ArrayBuffer);
     assert.deepEqual(fromSab.bytes, once.bytes);
+
+    // Resizable ArrayBuffer views must not be aliased on the fast path either (can be shrunk later and rejected by strict WebIDL BufferSource).
+    const rabBuf = new ArrayBuffer(once.bytes.byteLength, { maxByteLength: once.bytes.byteLength * 2 });
+    const rab = new Uint8Array(rabBuf);
+    rab.set(once.bytes);
+    const fromRab = prepareModule(rab);
+    assert.notStrictEqual(fromRab.bytes, rab);
+    assert.ok(fromRab.bytes.buffer instanceof ArrayBuffer && !fromRab.bytes.buffer.resizable);
+    assert.deepEqual(fromRab.bytes, once.bytes);
+    const asyncFromRab = await prepareModuleAsync(rab, async () => {});
+    assert.notStrictEqual(asyncFromRab.bytes, rab);
+    assert.ok(asyncFromRab.bytes.buffer instanceof ArrayBuffer && !asyncFromRab.bytes.buffer.resizable);
+    assert.deepEqual(asyncFromRab.bytes, once.bytes);
+    rabBuf.resize(0);
+    assert.equal(fromRab.bytes.byteLength, once.bytes.byteLength);
+    assert.equal(asyncFromRab.bytes.byteLength, once.bytes.byteLength);
+    assert.ok(WebAssembly.validate(fromRab.bytes as BufferSource));
+    assert.ok(WebAssembly.validate(asyncFromRab.bytes as BufferSource));
   });
 
   it('instantiates with a memory supplied by the embedder', () => {
