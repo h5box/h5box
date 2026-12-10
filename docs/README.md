@@ -52,6 +52,7 @@ Most documents are written in Chinese. The project's own overview is the [README
 - [compat.md](compat.md): common agent commands against real Linux, system call profiles.
 - [compat/](compat/): results of the Node.js, npm and CPython test suites, lane by lane.
 - [bench/README.md](../bench/README.md): reproducible cross-runtime benchmark suite (Wasm, ARM64 JIT, native Linux).
+- [bench-ci.md](bench-ci.md): public CI benchmark pipeline (Chromium vs same-host native Linux on `ubuntu-24.04`, methodology, Sigstore attestation verification, reproduction).
 
 ## Security reviews
 
