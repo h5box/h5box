@@ -29,7 +29,7 @@ const TARBALL_SHA256 = '60c6cdf11c3e9d5932fccd0eafae77f1152661584e129047684cb864
 const TARBALL_URL = `https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}.tar.gz`;
 
 /** First line of a JavaScript executable (SCRIPT_MAGIC in src/kernel/loader.ts). */
-const SCRIPT_MAGIC = '//h5box:jsexe 1\n';
+const SCRIPT_MAGIC = '//h5box:jsexe 2\n';
 /** Where its program ends and its data starts (DATA_MARKER in src/runtime/script.ts). */
 const DATA_MARKER = '\n//h5box:data\n';
 

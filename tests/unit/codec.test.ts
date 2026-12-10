@@ -138,6 +138,36 @@ describe('syscall message codec', () => {
     assert.throws(() => new Encoder(new Uint8Array(new SharedArrayBuffer(15))).value(new Uint8Array(8)), CodecOverflow);
   });
 
+  it('retires legacy unaligned tag 7 and uses tag 11 so mismatched peers fail fast instead of shifting bytes', () => {
+    const ch = new Channel(new SharedArrayBuffer(4096));
+    const dv = new DataView(ch.data.buffer, ch.data.byteOffset, ch.data.byteLength);
+
+    // New Encoder writes tag 11 (not legacy tag 7), so an old Decoder rejects it instead of reading padding bytes.
+    new Encoder(ch.data).value(new TextEncoder().encode('ABCDEF'));
+    assert.equal(ch.data[0], 11);
+
+    // Legacy unaligned tag-7 K.write request [fd=3, "hello\n"] must throw on the new Decoder instead of dropping byte 0.
+    let p = 0;
+    ch.data[p++] = 8; // T_ARRAY
+    dv.setUint32(p, 2, true);
+    p += 4;
+    ch.data[p++] = 4; // T_INT
+    dv.setInt32(p, 3, true);
+    p += 4;
+    ch.data[p++] = 7; // retired legacy unaligned T_BYTES
+    const hello = new TextEncoder().encode('hello\n');
+    dv.setUint32(p, hello.byteLength, true);
+    p += 4;
+    ch.data.set(hello, p);
+    assert.throws(() => new Decoder(ch.data).value(), /corrupt syscall message \(tag 7 at 10\)/);
+
+    // Legacy unaligned top-level tag-7 K.read reply must also throw instead of shifting bytes.
+    ch.data[0] = 7;
+    dv.setUint32(1, hello.byteLength, true);
+    ch.data.set(hello, 5);
+    assert.throws(() => new Decoder(ch.data).value(), /corrupt syscall message \(tag 7 at 0\)/);
+  });
+
   it('reports messages that do not fit', () => {
     const buf = new Uint8Array(new SharedArrayBuffer(32));
     assert.throws(() => new Encoder(buf).value('x'.repeat(100)), CodecOverflow);

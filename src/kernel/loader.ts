@@ -222,6 +222,9 @@ export class Loader {
     // --- arm64 (end) ---
     if (!isWasm(head) && !script && !arm64) {
       if (inode instanceof MemFile) inode.sb.trimCache();
+      if (hasPrefix(head, SCRIPT_PREFIX_BYTES)) {
+        throw new KError(E.NOEXEC, `unsupported JavaScript executable format (expected ${SCRIPT_MAGIC.trimEnd()})`);
+      }
       throw new KError(E.NOEXEC);
     }
 
@@ -491,14 +494,19 @@ async function compilePrepared(prepared: PreparedModule): Promise<ExecImage> {
  * runs these files only if the embedder allowed it when booting; otherwise
  * executing one fails with EACCES, as on a file system mounted noexec.
  */
-export const SCRIPT_MAGIC = '//h5box:jsexe 1\n';
+export const SCRIPT_MAGIC = '//h5box:jsexe 2\n';
 
 const SCRIPT_MAGIC_BYTES = new TextEncoder().encode(SCRIPT_MAGIC);
+const SCRIPT_PREFIX_BYTES = new TextEncoder().encode('//h5box:jsexe ');
+
+function hasPrefix(head: Uint8Array, prefix: Uint8Array): boolean {
+  if (head.length < prefix.length) return false;
+  for (let i = 0; i < prefix.length; i++) if (head[i] !== prefix[i]) return false;
+  return true;
+}
 
 function isScript(head: Uint8Array): boolean {
-  if (head.length < SCRIPT_MAGIC_BYTES.length) return false;
-  for (let i = 0; i < SCRIPT_MAGIC_BYTES.length; i++) if (head[i] !== SCRIPT_MAGIC_BYTES[i]) return false;
-  return true;
+  return hasPrefix(head, SCRIPT_MAGIC_BYTES);
 }
 
 /** What a script image instantiates: nothing (the empty module, which needs no memory). */

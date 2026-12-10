@@ -26,10 +26,11 @@ const T_TRUE = 3;
 const T_INT = 4;
 const T_F64 = 5;
 const T_STR = 6;
-const T_BYTES = 7;
+// Tag 7 was the legacy unaligned byte-array tag; retired so mismatched peers fail fast instead of shifting bytes.
 const T_ARRAY = 8;
 const T_OBJECT = 9;
 const T_BIGINT = 10;
+const T_BYTES = 11;
 
 const textEncoder = new TextEncoder();
 // ignoreBOM: a leading EF BB BF is part of the name, argument or text, not a mark to drop.

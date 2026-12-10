@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { RegularFile } from '../../src/kernel/fs/file.ts';
 import { DEFAULT_IMAGE_CACHE_BYTES, MemFile } from '../../src/kernel/fs/memfs.ts';
+import { SCRIPT_MAGIC } from '../../src/kernel/loader.ts';
 import { Mm } from '../../src/kernel/mm.ts';
 import { Pipe, PipeEnd } from '../../src/kernel/pipe.ts';
 import { Task } from '../../src/kernel/task.ts';
@@ -626,7 +627,7 @@ describe('rootfs image cache integration', () => {
         { path: '/opt/bad-comp', data: badCompileWasm, mode: 0o755 },
         { path: '/opt/hello.sh', data: new TextEncoder().encode('#!/bin/sh\necho shebang-ok\n'), mode: 0o755 },
         { path: '/opt/plain', data: new TextEncoder().encode('not-a-wasm-executable\n'), mode: 0o755 },
-        { path: '/opt/script.js', data: new TextEncoder().encode('//h5box:jsexe 1\nreturn 0;\n'), mode: 0o755 },
+        { path: '/opt/script.js', data: new TextEncoder().encode(`${SCRIPT_MAGIC}return 0;\n`), mode: 0o755 },
       ],
       mtime: 1_700_000_000_000,
     });
