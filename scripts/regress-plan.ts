@@ -192,6 +192,12 @@ export const RULES: Rule[] = [
     follow: false,
   },
   { id: 'declarations', match: /\.d\.(m|c)?ts$/, why: 'types only: the type check', select: [] },
+  {
+    id: 'site-icons',
+    match: /^demo\/(favicon\.(ico|svg)|apple-touch-icon\.png|manifest\.json|icons\/)/,
+    why: "the demo site's icons, logo and web app manifest: static files the pages link to, which no test reads",
+    select: [],
+  },
   { id: 'docs', match: /\.md$|^docs\/|^LICENSES\/|(^|\/)\.gitignore$|^\.gitleaksignore$/, why: 'documentation', select: [] },
 ];
 
