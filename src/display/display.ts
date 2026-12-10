@@ -883,6 +883,7 @@ export class Display implements ClientHost {
   /** The box's applications (apps.ts, display.apps.js), loaded when first needed; who hears they changed (watchApps). */
   private appRegistry: Apps | null = null;
   private appsLoading: Promise<Apps> | null = null;
+  private appsFailed = false;
   private appsWatch = { page: false, embedder: false };
   private appsWatcher: (() => void) | null = null;
   /**
@@ -3229,16 +3230,22 @@ export class Display implements ClientHost {
         const toPage = (msg: ToPage): void => {
           if (this.screen?.desktop) this.screen.page.postMessage(msg);
         };
+        const notify = (): void => {
+          this.appsWatcher?.();
+          toPage({ type: 'apps' });
+          // A link in ~/Desktop to an entry that came or went (the registry watches the applications directories) is listed
+          // otherwise now (its targetType, kernel/page-files.ts), though no name in ~/Desktop changed: the desktop leaves out
+          // one that leads nowhere (files/model.ts onDesk).
+          if (this.watchedDirs.has(DESKTOP)) toPage({ type: 'files', dirs: [DESKTOP] });
+          // The windows' applications may be others now.
+          this.refresh();
+        };
+        const recovered = this.appsFailed;
         const r: Apps = new m.Apps(files, spawn.bind(this.host), () => { const { env, lang } = this.info(); return lang ? { ...env, LANG: lang } : env; }, {
-          changed: () => {
-            this.appsWatcher?.();
-            toPage({ type: 'apps' });
-            // A link in ~/Desktop to an entry that came or went (the registry watches the applications directories) is listed
-            // otherwise now (its targetType, kernel/page-files.ts), though no name in ~/Desktop changed: the desktop leaves out
-            // one that leads nowhere (files/model.ts onDesk).
-            if (this.watchedDirs.has(DESKTOP)) toPage({ type: 'files', dirs: [DESKTOP] });
-            // The windows' applications may be others now.
-            this.refresh();
+          changed: notify,
+          ready: () => {
+            if (recovered && (this.appsWatch.page || this.appsWatch.embedder)) notify();
+            else if (this.windows.length) this.refresh();
           },
           launches: () => toPage({ type: 'launches', launches: r.launching() }),
           failed: (f) => {
@@ -3249,12 +3256,15 @@ export class Display implements ClientHost {
         });
         this.appRegistry = r;
         this.appsLoading = null;
+        this.appsFailed = false;
         if (this.appsWatch.page) r.watch('page', true);
         if (this.appsWatch.embedder) r.watch('embedder', true);
         return r;
       })
       .catch((err) => {
         this.appsLoading = null;
+        if (this.appsWatch.page || this.appsWatch.embedder) this.appsFailed = true;
+        this.log_(`display: display.apps.js could not be loaded: ${err}`);
         throw err;
       });
     return (this.appsLoading = loading);

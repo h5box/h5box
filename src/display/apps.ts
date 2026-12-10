@@ -109,6 +109,8 @@ export interface LaunchFailure {
 export interface AppsEvents {
   /** The applications changed (while watched). */
   changed(): void;
+  /** The first scan completed (appOf() now knows desktop entries). */
+  ready?(): void;
   /** The launches that wait for their first window changed (launching()). */
   launches(): void;
   /** A launched program quit before it showed a window. */
@@ -441,7 +443,15 @@ export class Apps {
   private scan(): Promise<Scan> {
     this.readAt = Infinity;
     const s: Promise<Scan> = (this.fresh = this.gather().then(
-      (x) => (s === this.fresh && ((this.last = x), (this.readAt = performance.now())), x),
+      (x) => {
+        if (s === this.fresh) {
+          const first = !this.last;
+          this.last = x;
+          this.readAt = performance.now();
+          if (first) this.events.ready?.();
+        }
+        return x;
+      },
       (err) => {
         if (s === this.fresh) {
           this.fresh = null;

@@ -4794,6 +4794,80 @@ describe("display: an agent's new windows while the user operates (docs/display.
     assert.equal(list2.length, 1);
   });
 
+  it('logs display.apps.js load failures, notifies page/watcher after recovery, and refreshes pre-mapped window app fields', async () => {
+    // 1) Transient 503 on attach({ desktop: true }) + watchApps(): logs error, and on retry emits ToPage { type: 'apps' } and calls watcher.
+    const host = new AppsHost();
+    host.entries.set('app.desktop', '[Desktop Entry]\nType=Application\nName=App\nExec=/usr/bin/app\n');
+    host.programs.add('/usr/bin/app');
+    const origLoad = host.loadApps.bind(host);
+    let failNext = true;
+    host.loadApps = async () => {
+      if (failNext) {
+        failNext = false;
+        host.appsLoads++;
+        throw new Error('network 503');
+      }
+      return origLoad();
+    };
+    const logs: string[] = [];
+    const display = new Display(host, { width: 300, height: 200 }, (m) => logs.push(m));
+    display.start();
+    let watchedCalls = 0;
+    display.watchApps(() => watchedCalls++);
+    const p = attachPage(display, { width: 300, height: 200, scale: 1 }, true, null, false, true);
+    try {
+      await until(() => logs.some((m) => /display\.apps\.js could not be loaded:.*network 503/.test(m)), 'logs transient load failure');
+      assert.equal(p.toPage.filter((m) => m.type === 'apps').length, 0);
+
+      // Network recovers: retry via apps() succeeds, populates desktop via ToPage { type: 'apps' } and notifies watchApps().
+      const list = await display.apps();
+      assert.equal(list.length, 1);
+      await until(() => p.toPage.some((m) => m.type === 'apps'), 'page receives apps notification after recovery');
+      assert.ok(watchedCalls >= 1, 'watchApps listener notified after recovery');
+    } finally {
+      p.close();
+      display.detach();
+    }
+
+    // 2) Wayland window mapped before display.apps.js finishes loading gets its WindowInfo.app populated via refresh().
+    const host2 = new AppsHost();
+    host2.entries.set('editor.desktop', '[Desktop Entry]\nType=Application\nName=Editor\nExec=/usr/bin/editor\n');
+    host2.programs.add('/usr/bin/editor');
+    const origLoad2 = host2.loadApps.bind(host2);
+    let releaseLoad!: () => void;
+    host2.loadApps = async () => {
+      await new Promise<void>((r) => (releaseLoad = r));
+      return origLoad2();
+    };
+    const display2 = new Display(host2, { width: 300, height: 200 });
+    display2.start();
+    const p2 = attachPage(display2, { width: 300, height: 200, scale: 1 }, true, null, false, true);
+    try {
+      const c = await connect(host2, 42);
+      const ids = await c.setup();
+      const w = await c.window(host2, ids, 80, 60, solid(80, 60, RED));
+      c.request(w.top, 'set_app_id', ['editor']);
+      await until(
+        () => p2.toPage.some((m) => m.type === 'layout' && m.windows[0]?.info.appId === 'editor'),
+        'initial layout before display.apps.js finishes',
+      );
+      const firstLayout = p2.toPage.filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout').at(-1)!;
+      assert.equal(firstLayout.windows[0].info.app, undefined, 'app is undefined before display.apps.js loads');
+
+      releaseLoad();
+      await until(
+        () =>
+          p2.toPage
+            .filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout')
+            .some((m) => m.windows[0]?.info.app === 'editor.desktop'),
+        'layout refreshes WindowInfo.app once display.apps.js finishes initial scan',
+      );
+    } finally {
+      p2.close();
+      display2.detach();
+    }
+  });
+
   it("handoff 'pause', allowResume kernel check, paused launch/writeClipboard/new-window aside, and tellOperator diff", async () => {
     const host = new AppsHost();
     const group = {};
