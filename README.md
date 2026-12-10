@@ -1,6 +1,9 @@
 <div align="center">
 
-# h5box
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo/h5box-wordmark-dark.svg">
+  <img src="docs/logo/h5box-wordmark-light.svg" alt="h5box" width="280">
+</picture>
 
 [![Live demo: h5box.dev](https://img.shields.io/badge/live%20demo-h5box.dev-ff6a00)](https://h5box.dev/)
 [![Release](https://img.shields.io/github/v/release/h5box/h5box?label=release)](https://github.com/h5box/h5box/releases/latest)
@@ -23,14 +26,6 @@ No server required — open a web page and you have a computer where AI and peop
 </div>
 
 Real Linux userland programs — shell, Python, Node, git, a desktop, and office and creative apps — run directly in the browser with no server. Both AI agents and people can see and operate the same computer (user input always takes priority). The sandbox boundary sits cleanly between inside and outside the box, with a focus on small size and fast execution.
-
-<div align="center">
-
-<img src="docs/demo.png" alt="Developer view: shell, pipeline, HTTP server inside the box and its Portal preview" width="780">
-
-*Developer view (`/dev.html`): interactive terminal, live process list, file panels, and Portal preview of a web server inside the box.*
-
-</div>
 
 ## What it can do
 

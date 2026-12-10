@@ -4,6 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>h5box demo</title>
+    <link rel="icon" href="favicon.ico" sizes="32x32" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+    <link rel="manifest" href="manifest.json" />
+    <meta name="theme-color" content="#0d1117" />
     <link rel="stylesheet" href="dist/xterm.css" />
     <style>
       :root {
@@ -43,6 +48,10 @@
       header h1 {
         font: 600 16px var(--mono);
         margin: 0;
+        align-self: center;
+      }
+      header h1 img {
+        display: block;
       }
       header .tagline {
         color: var(--muted);
@@ -235,7 +244,7 @@
   </head>
   <body>
     <header>
-      <h1>h5box</h1>
+      <h1><img src="icons/wordmark.svg" alt="h5box" width="77" height="20" /></h1>
       <span class="tagline">A Linux-compatible kernel in your browser tab</span>
       <span id="status" data-state="booting">booting…</span>
       <a id="desktop-link" href="./" title="The same box as a computer: desktop, files, applications">desktop</a>

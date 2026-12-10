@@ -4,6 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>h5box</title>
+    <link rel="icon" href="favicon.ico" sizes="32x32" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+    <link rel="manifest" href="manifest.json" />
+    <meta name="theme-color" content="#0a1024" />
     <!--
       What the desktop loads after computer.js, asked for with it (docs/desktop.md). As scripts, not as
       <link rel="modulepreload">: WebKit hands one that did not download to every later load of the page.
@@ -47,6 +52,10 @@
         font: 300 44px/1 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
         letter-spacing: 0.06em;
         margin: 0 0 6px;
+      }
+      .name img {
+        display: block;
+        margin: 0 auto;
       }
       .tagline {
         color: #8e9abd;
@@ -164,7 +173,7 @@
     <div id="screen"></div>
     <div id="splash" data-state="booting">
       <div class="card">
-        <p class="name">h5box</p>
+        <p class="name"><img src="icons/wordmark.svg" alt="h5box" width="170" height="44" /></p>
         <p class="tagline" id="tagline"></p>
         <div class="bar" aria-hidden="true"><i id="bar"></i></div>
         <p id="step" role="status"></p>

@@ -1,6 +1,9 @@
 <div align="center">
 
-# h5box
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo/h5box-wordmark-dark.svg">
+  <img src="docs/logo/h5box-wordmark-light.svg" alt="h5box" width="280">
+</picture>
 
 [![在线体验: h5box.dev](https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-h5box.dev-ff6a00)](https://h5box.dev/)
 [![Release](https://img.shields.io/github/v/release/h5box/h5box?label=release)](https://github.com/h5box/h5box/releases/latest)
@@ -23,14 +26,6 @@
 </div>
 
 盒子里直接跑真实的 Linux 用户态程序（shell、Python、Node、git、桌面与办公创作程序），不需要服务器。AI 和人都能看见、都能操作同一台电脑（用户输入始终优先）。沙箱边界就在盒子里面和盒子外面，轻量与性能优先。
-
-<div align="center">
-
-<img src="docs/demo.png" alt="开发者视图：shell、管道、盒内 HTTP 服务器及其 Portal 预览" width="780">
-
-*开发者视图（`/dev.html`）：交互终端、实时进程列表、文件面板以及盒内 HTTP 服务器的 Portal 预览。*
-
-</div>
 
 ## 能做什么
 

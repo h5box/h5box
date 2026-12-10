@@ -188,7 +188,7 @@ flowchart TB
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。
 - 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`、`tools/toolchain/rust/`。
 - `README.md`（英文）与 `README.zh.md`：定位、快速开始、嵌入与 agent 的例子、性能；保持精简、两份同改。`CLAUDE.md`：工作流约定。
-- `docs/demo.png`：演示页截图（README 引用）。`LICENSE`、`NOTICE`：Apache-2.0 与第三方材料的说明。
+- `docs/demo.png`：开发者视图截图（集成测试的 PNG 样本）；`docs/logo/`：README 顶部字标（深浅两色）。`LICENSE`、`NOTICE`：Apache-2.0 与第三方材料的说明。
 
 ## 项目约束
 - 源码以 `.ts` 导入（Node 类型擦除直跑）；产物默认 minify，盒内名禁取类名/函数名；错误用 `isH5BoxError`/`isToolError` 判。
