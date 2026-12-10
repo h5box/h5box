@@ -5053,6 +5053,68 @@ describe("display: an agent's new windows while the user operates (docs/display.
       display.detach();
     }
   });
+
+  it("launch({ source: 'agent' }) re-checks paused state after await apps_(), webLaunch(), and askLink()", async () => {
+    // 1) Paused mid-loadApps(): must reject ECANCELED without spawning.
+    const host1 = new AppsHost();
+    host1.entries.set('app.desktop', '[Desktop Entry]\nType=Application\nName=App\nExec=/usr/bin/app\n');
+    host1.programs.add('/usr/bin/app');
+    const origLoad1 = host1.loadApps.bind(host1);
+    let releaseLoad!: () => void;
+    host1.loadApps = async () => {
+      await new Promise<void>((r) => (releaseLoad = r));
+      return origLoad1();
+    };
+    const d1 = new Display(host1, { width: 300, height: 200 });
+    d1.start();
+    const p1 = d1.launch('app.desktop', agent);
+    await tick();
+    d1.pauseAgent('user');
+    releaseLoad();
+    await assert.rejects(p1, { errno: 125 });
+    assert.equal(host1.spawned.length, 0, 'paused mid-loadApps must not spawn');
+
+    // 2) Paused mid-webLaunch() scan (after display.apps.js is already loaded): must reject ECANCELED without spawning.
+    d1.resumeAgent();
+    const origList = host1.boxFiles.list;
+    let releaseList!: () => void;
+    let blockedOnce = false;
+    host1.boxFiles.list = async (dir) => {
+      if (!blockedOnce) {
+        blockedOnce = true;
+        await new Promise<void>((r) => (releaseList = r));
+      }
+      return origList(dir);
+    };
+    const p2 = d1.launch('app.desktop', agent);
+    await tick();
+    d1.pauseAgent('user');
+    releaseList();
+    await assert.rejects(p2, { errno: 125 });
+    assert.equal(host1.spawned.length, 0, 'paused mid-webLaunch must not spawn');
+
+    // 3) Paused mid-askLink() for Link entry: must reject ECANCELED without opening a web window.
+    const host2 = new AppsHost();
+    host2.entries.set('notes.desktop', '[Desktop Entry]\nType=Link\nName=Notes\nURL=http://localhost:8123/\n');
+    const d2 = new Display(host2, { width: 300, height: 200 });
+    d2.start();
+    let pendingAsk: WebAsk | null = null;
+    d2.asker = (a) => {
+      pendingAsk = a;
+    };
+    const pg = attachPage(d2, { width: 300, height: 200, scale: 1 });
+    try {
+      const p3 = d2.launch('notes.desktop', agent);
+      await until(() => pendingAsk !== null, 'askLink dispatched');
+      d2.pauseAgent('user');
+      d2.webAnswer(pendingAsk!.ask, { url: 'http://127.0.0.1:8080/__portal__/b/8123/' });
+      await assert.rejects(p3, { errno: 125 });
+      assert.equal(d2.windowList().length, 0, 'paused mid-askLink must not open a web window');
+    } finally {
+      pg.close();
+      d2.detach();
+    }
+  });
 });
 
 describe('display: synced input (InputOptions.sync)', () => {

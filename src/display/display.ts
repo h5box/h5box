@@ -3285,13 +3285,18 @@ export class Display implements ClientHost {
   async launch(id: string, options: LaunchOptions = {}): Promise<number> {
     const source = options?.source;
     if (source !== undefined && source !== 'agent') throw new DisplayError(EINVAL, `launch: source: not 'agent': ${String(source)}`);
-    if (source === 'agent' && this.arbiter.state().paused) {
-      const refused = this.arbiter.refusal()!;
-      this.tellOperator();
-      throw new DisplayError(refused.errno, refused.message);
-    }
+    const checkPaused = (): void => {
+      if (source === 'agent' && this.arbiter.state().paused) {
+        const refused = this.arbiter.refusal()!;
+        this.tellOperator();
+        throw new DisplayError(refused.errno, refused.message);
+      }
+    };
+    checkPaused();
     const apps = await this.apps_();
+    checkPaused();
     const link = await apps.webLaunch(id, options);
+    checkPaused();
     if (!link) {
       const pid = await apps.launch(id, options);
       if (source) this.started(pid, { source });
@@ -3300,6 +3305,7 @@ export class Display implements ClientHost {
     if (!this.screen) throw new DisplayError(EOPNOTSUPP, `${id} opens in a web window, which needs the display on a page (box.display.attach()): it has none`);
     const ask = this.nextAsk++;
     const url = await this.askLink({ ask, app: link.app, url: link.url, port: link.port, path: link.path });
+    checkPaused();
     return this.openWeb({ app: link.app, url }, link.url, link.name, source === 'agent');
   }
 
