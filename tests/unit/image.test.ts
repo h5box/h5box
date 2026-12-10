@@ -367,6 +367,28 @@ describe('images pinned by SHA-256', () => {
     assert.deepEqual(await read(opened, '/big/noise.bin'), noise(7, CHUNK * 3 + 7));
   });
 
+  it('pinned open verifies header+index with a single SHA-256 while still rejecting tampered bytes', async () => {
+    const { image, sha256: digest } = build();
+    const orig = crypto.subtle.digest.bind(crypto.subtle);
+    let calls = 0;
+    crypto.subtle.digest = ((alg: AlgorithmIdentifier, data: BufferSource) => {
+      calls++;
+      return orig(alg, data);
+    }) as typeof crypto.subtle.digest;
+    try {
+      const opened = await openImage(new BytesSource(image), { sha256: digest });
+      assert.equal(opened.sha256, digest);
+      assert.equal(calls, 1, 'pinned decodeHead hashes header+index once, skipping redundant indexCheck');
+
+      // Flipping a byte in the index still fails with EIO under pinned verification.
+      const tampered = image.slice();
+      tampered[HEADER_SIZE + 2] ^= 0xff;
+      await rejectsWith(openImage(new BytesSource(tampered), { sha256: digest }), E.IO);
+    } finally {
+      crypto.subtle.digest = orig;
+    }
+  });
+
   it('pins an image held in shared memory, which crypto.subtle does not hash as is', async () => {
     const { image, sha256: digest } = build();
     const shared = new Uint8Array(new SharedArrayBuffer(image.length));
@@ -941,10 +963,21 @@ describe('the header and index of an image pinned by a digest, kept in the cache
       assert.ok(await prefetchImageHead(server.url, real.sha256), 'not in the cache: the request is made');
       assert.equal(server.sent.responses, 1);
       cache.entries.set(key, head);
-      assert.equal(await prefetchImageHead(server.url, real.sha256), null, 'in it: none');
+      const kept = await prefetchImageHead(server.url, real.sha256);
+      assert.equal(kept?.kept, true, 'in it: read from cache without a network request');
+      assert.deepEqual(kept?.bytes, head);
       assert.equal(server.sent.responses, 1);
-      assert.ok(await prefetchImageHead(server.url), 'no digest: as before');
+      // Opening with the prefetched kept head succeeds with zero network requests, and tampered bytes still fall back.
+      const opened = await openImageUrl(server.url, { cache, sha256: real.sha256, first: kept });
+      assert.equal(opened.sha256, real.sha256);
+      assert.equal(server.sent.responses, 1);
+      const bad = head.slice();
+      bad[bad.length - 1] ^= 0xff;
+      const recovered = await openImageUrl(server.url, { cache, sha256: real.sha256, first: { ...kept!, bytes: bad } });
+      assert.equal(recovered.sha256, real.sha256);
       assert.equal(server.sent.responses, 2);
+      assert.ok(await prefetchImageHead(server.url), 'no digest: as before');
+      assert.equal(server.sent.responses, 3);
     } finally {
       if (was) Object.defineProperty(globalThis, 'caches', was);
       else delete (globalThis as { caches?: unknown }).caches;

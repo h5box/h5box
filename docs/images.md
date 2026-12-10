@@ -38,9 +38,9 @@
 
 ## 启动要读的排最前
 
-数据区默认按树序排列（目录文件先于子目录，`/bin` 靠前使 `HEAD_PROBE = 256 KiB` 首读顺带带回 shell 开头）。`--first <路径>`（Node 侧 `first: [...]`）把指定路径置顶并在索引写入 `warm` 字节数；挂载后内核对首读截断的部分**立即**后台预取、上限 **`MAX_WARM = 4 MiB`**（`src/kernel/fs/imagefs.ts`），不拖慢 `boot()`。路径不在镜像中时，`buildImage` 直接抛错，而 `mkrootfs`/`buildRootfs` 仅警告并略过（因程序目录未必含该可选程序的条目）；从 `buildRootfs` 切到手拼条目路线时须自行过滤缺失路径。旧内核忽略 `warm` 键照常可读（仅不预取）；`exportSnapshot()` 布局不受此影响。
+数据区默认按树序排列（目录文件先于子目录，`/bin` 靠前使 `HEAD_PROBE = 384 KiB` 首读顺带带回 shell 开头）。`--first <路径>`（Node 侧 `first: [...]`）把指定路径置顶并在索引写入 `warm` 字节数；挂载后内核对首读截断的部分**立即**后台预取、上限 **`MAX_WARM = 4 MiB`**（`src/kernel/fs/imagefs.ts`），不拖慢 `boot()`。路径不在镜像中时，`buildImage` 直接抛错，而 `mkrootfs`/`buildRootfs` 仅警告并略过（因程序目录未必含该可选程序的条目）；从 `buildRootfs` 切到手拼条目路线时须自行过滤缺失路径。旧内核忽略 `warm` 键照常可读（仅不预取）；`exportSnapshot()` 布局不受此影响。
 
-- **演示桌面镜像实测与现状**（`scripts/build.mjs` `DESKTOP_FIRST` 置顶 `/usr/share/applications` 与 `/usr/share/icons/hicolor`）：旧版仅含少量桌面程序、索引较小时，将约 4.5 KB 启动数据（原在镜像里相隔很远的两段压缩块 132,631 B 与 45,343 B）并入首读，消去 `boot()` 后 2 次往返；现行全量 `demo/desktop.h5img`（`apps-sc3l-dnd` 基线，装全程序与 23 个 wheel）索引增至 228,829 B，含 `DESKTOP_FIRST` 的数据区首个压缩块超出 256 KiB 首读 53,878 B，由 `warm` 立即预取多发 1 次请求（冷热启动往返实测见 [desktop.md](desktop.md#启动时的请求)）。嵌入方选路径前先观察启动期 Range 日志与 `readDirectory`。
+- **演示桌面镜像实测与现状**（`scripts/build.mjs` `DESKTOP_FIRST` 置顶 `/usr/share/applications` 与 `/usr/share/icons/hicolor`）：旧版仅含少量桌面程序、索引较小时，将约 4.5 KB 启动数据并入首读，消去 `boot()` 后 2 次往返；现行全量 `demo/desktop.h5img`（12,323 项）头 48 B + 索引 261,718 B + `DESKTOP_FIRST` 首块 87,192 B = 348,958 B（~341 KiB），`HEAD_PROBE` 扩至 384 KiB 后一次首读即可全部带回（留 ~43 KiB 余量）。嵌入方选路径前先观察启动期 Range 日志与 `readDirectory`。
 
 ## 可复现
 

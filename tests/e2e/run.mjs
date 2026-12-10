@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../../scripts/serve.mjs';
+import { HEAD_PROBE } from '../../src/shared/image-head.ts';
 import { GIT_LAYOUT } from '../integration/git-cases.ts';
 
 // Playwright is not a dependency of this package: use whichever installation
@@ -284,13 +285,13 @@ try {
     await page.evaluate(() => window.h5box.sync());
     const bytes = imageLog.reduce((n, e) => n + e.bytes, 0);
     console.log(`  rootfs.h5img at boot: ${imageLog.length} requests, ${bytes} of ${imageSize} bytes`);
-    assert.equal(imageLog[0].range, 'bytes=0-262143', 'header and index first (src/kernel/fs/image.ts: HEAD_PROBE)');
+    assert.equal(imageLog[0].range, `bytes=0-${HEAD_PROBE - 1}`, 'header and index first (src/kernel/fs/image.ts: HEAD_PROBE)');
     assert.ok(imageLog.every((e) => e.status === 206 && e.range), JSON.stringify(imageLog));
     assert.ok(imageLog.length <= 4, JSON.stringify(imageLog));
     // What the shell needs lies at the start of the image: the first read, the
     // shell's binary (BusyBox or the toolbox) and at most one more chunk; /root's files, one chunk.
     const shell = await page.evaluate(() => window.h5box.stat('/bin/sh'));
-    assert.ok(bytes <= 262144 + shell.size + 2 * 262144, `${bytes} of ${imageSize} bytes`);
+    assert.ok(bytes <= HEAD_PROBE + shell.size + 2 * 262144, `${bytes} of ${imageSize} bytes`);
   });
   // --- end root filesystem image ---
 
@@ -813,14 +814,14 @@ try {
   // --- root filesystem image ---
   // The header and index are asked of the server at every boot (src/kernel/fs/image.ts: openImageUrl): Chromium's HTTP
   // cache answers on a 304; Firefox and WebKit are expected to get them again (docs/snapshots.md "格式与完整性").
-  // The first read is 256 KiB (HEAD_PROBE). Chromium's cache knows the file's length and revalidates only what the
+  // The first read is HEAD_PROBE (384 KiB). Chromium's cache knows the file's length and revalidates only what the
   // file has: an image smaller than that (the one without demo/apps) is asked for up to its end.
-  const first = Math.min(262144, imageSize);
+  const first = Math.min(HEAD_PROBE, imageSize);
   const onlyHead = (entries) => {
     if (browserName === 'chromium' || entries[0]?.status === 304) {
       return assert.deepEqual(entries, [{ range: `bytes=0-${first - 1}`, status: 304, bytes: 0 }]);
     }
-    assert.deepEqual(entries, [{ range: 'bytes=0-262143', status: 206, bytes: first }]);
+    assert.deepEqual(entries, [{ range: `bytes=0-${HEAD_PROBE - 1}`, status: 206, bytes: first }]);
     console.log('     (the header and index came again: no HTTP cache of Range responses here)');
   };
   await step('a reload boots from the cached image: the header and index asked again, no chunks', async () => {

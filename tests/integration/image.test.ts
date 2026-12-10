@@ -154,7 +154,7 @@ describe('root filesystem images', () => {
     it('reads an index of any size: one request while it fits the first read, one more for the rest', async () => {
       for (const [count, requests] of [
         [12000, 1],
-        [24000, 2],
+        [32000, 2],
       ] as const) {
         const big = manyFiles(count);
         // Both are well over the 64 KiB that the first read used to be; the second is longer than it is now.

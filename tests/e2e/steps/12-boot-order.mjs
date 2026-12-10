@@ -6,6 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { HEAD_PROBE } from '../../../src/shared/image-head.ts';
 import { manyFiles } from '../../integration/image-cases.ts';
 
 const SCRIPTS = ['display.js', 'screen.js', 'shell.js', 'desktop.js', 'display.worker.js'];
@@ -33,7 +34,7 @@ export default async function ({ page, step, assert, root, server, url, requeste
   server.on('request', note);
   const browser = page.context().browser();
   const count = (log, suffix) => log.filter((e) => e.url.endsWith(suffix)).length;
-  const heads = (log) => log.filter((e) => e.url.endsWith(`/${image}`) && e.range === 'bytes=0-262143').length;
+  const heads = (log) => log.filter((e) => e.url.endsWith(`/${image}`) && e.range === `bytes=0-${HEAD_PROBE - 1}`).length;
 
   /** A box booted with `options` on a bare page of a new context: `at(...)` is what the server has seen since boot() was called. */
   async function withBox(options, body) {

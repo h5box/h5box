@@ -1630,6 +1630,12 @@ async function decodeHead(
   const header = decodeHeader(head);
   const indexEnd = header.indexOffset + header.indexLength;
   if (head.length < indexEnd) throw corrupt('truncated index');
+  const stored = head.subarray(header.indexOffset, indexEnd);
+  // When pinned (sha !== null), digest === sha already cryptographically authenticates every byte of
+  // head[0..indexEnd] (header and compressed index alike), so the redundant 32-bit indexCheck hash is skipped.
+  // When unpinned (sha === null), start indexCheck concurrently with the full head digest before inflating.
+  const checkP = sha === null && header.version === IMAGE_VERSION ? indexCheck(stored) : null;
+  checkP?.catch(() => {});
   const digest = await sha256Hex(head.subarray(0, indexEnd));
   const at = url ? `${url}: ` : '';
   if (sha !== null && digest !== sha) throw new KError(E.IO, `${at}the SHA-256 of the image's header and index is ${digest}, not ${sha} as given`);
@@ -1642,10 +1648,11 @@ async function decodeHead(
         'write it again (tools/mkimage.mjs, or export the snapshot again)',
     );
   }
-  const stored = head.subarray(header.indexOffset, indexEnd);
-  const check =
-    header.version === IMAGE_VERSION ? await indexCheck(stored) : header.version === OLD_LAYER_VERSION ? crc32(stored) : header.indexCheck;
-  if (check !== header.indexCheck) throw corrupt(`the index does not match its ${header.version === IMAGE_VERSION ? 'SHA-256' : 'CRC'}`);
+  if (sha === null) {
+    const check =
+      checkP !== null ? await checkP : header.version === OLD_LAYER_VERSION ? crc32(stored) : header.indexCheck;
+    if (check !== header.indexCheck) throw corrupt(`the index does not match its ${header.version === IMAGE_VERSION ? 'SHA-256' : 'CRC'}`);
+  }
   let json: unknown;
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(await inflate(stored, MAX_INDEX_BYTES, () => corrupt('index too large')));
@@ -1691,12 +1698,12 @@ export async function openImageUrl(url: string, options: OpenOptions = {}): Prom
   const { first, ...own } = options;
   const sha = expectedDigest(own);
   if (sha !== null && own.cache) {
-    const kept = await openKept(url, sha, own);
+    const kept = await openKept(url, sha, own, first?.kept ? first.bytes : undefined);
     if (kept) return kept;
   }
   // The page's answer to the first request (prefetchImageHead), if it made it: judged as the kernel's own would be.
   // One that does not pass, or whose image then does not open, is as good as none: the kernel reads the image itself.
-  if (first) {
+  if (first && !first.kept) {
     try {
       const source = new HttpSource(url, own.signal);
       return await openImageAt(url, source, own, source.adopt(first));
@@ -1708,13 +1715,21 @@ export async function openImageUrl(url: string, options: OpenOptions = {}): Prom
 }
 
 /** The image from the header and index the cache keeps under its digest, or null (and they go) when they are not what the digest says. */
-async function openKept(url: string, sha: string, options: OpenOptions): Promise<OpenedImage | null> {
+async function openKept(url: string, sha: string, options: OpenOptions, prefetched?: Uint8Array): Promise<OpenedImage | null> {
   const cache = options.cache!;
   const key = pinnedHeadKey(url, sha);
-  const res = await cache.match(key).catch(() => undefined);
-  if (!res) return null;
+  let head = prefetched;
+  if (!head) {
+    const res = await cache.match(key).catch(() => undefined);
+    if (!res) return null;
+    try {
+      head = new Uint8Array(await res.arrayBuffer());
+    } catch {
+      cache.delete(key).catch(() => {});
+      return null;
+    }
+  }
   try {
-    const head = new Uint8Array(await res.arrayBuffer());
     const header = decodeHeader(head);
     const source = new HttpSource(url, options.signal);
     source.size = header.dataOffset + header.dataLength;

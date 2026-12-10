@@ -139,7 +139,9 @@ export const builds = [
   // agent.js: the tools for AI agents (src/agent), a module of their own over the public API; agent.desktop.js its desktop tools.
   ...targets('dist', { h5box: 'src/index.ts', agent: 'src/agent/index.ts', 'agent.desktop': 'src/agent/desktop.ts' }),
   // computer.js: the desktop page (demo/index.html); not desktop.js, which is the display's desktop next to it.
-  ...targets('demo/dist', { main: 'demo/main.ts', computer: 'demo/desktop.ts', agent: 'src/agent/index.ts', 'agent.desktop': 'src/agent/desktop.ts' }),
+  ...targets('demo/dist', { main: 'demo/main.ts', computer: 'demo/desktop.ts', agent: 'src/agent/index.ts', 'agent.desktop': 'src/agent/desktop.ts' }).map((b) =>
+    b.entryPoints && 'computer' in b.entryPoints ? { ...b, define: { ...b.define, __DESKTOP_ROOTFS_SHA256__: '""' } } : b,
+  ),
   // The portal service worker of the demo's own page, with the script its documents draw themselves with. Its URL
   // determines its scope, so the demo serves it from the site root.
   { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts', 'portal.capture': 'src/portal/capture-draw.ts', 'portal.agent': 'src/browser/agent.ts' }, outdir: 'demo', format: 'iife', sourcemap: false },
@@ -202,18 +204,24 @@ async function copyAssets() {
     onWarning: (w) => console.warn(`desktop rootfs: warning: ${w}`),
   });
   console.log(`desktop rootfs: ${d.entries} entries, ${(d.size / 1024).toFixed(0)} KiB in a ${(d.bytes / 1024).toFixed(0)} KiB image, ${programs ? there.length : 0} Python packages, sha256 ${d.sha256}`);
+  return { desktopSha256: d.sha256 };
 }
 
 if (import.meta.main) {
-  await copyAssets();
+  const { desktopSha256 } = await copyAssets();
+  const runBuilds = builds.map((b) =>
+    b.outdir === 'demo/dist' && b.entryPoints && 'computer' in b.entryPoints
+      ? { ...b, define: { ...b.define, __DESKTOP_ROOTFS_SHA256__: JSON.stringify(desktopSha256) } }
+      : b,
+  );
   if (watch) {
-    for (const b of builds) {
+    for (const b of runBuilds) {
       const ctx = await esbuild.context(b);
       await ctx.watch();
     }
     console.log('watching for changes...');
   } else {
-    await Promise.all(builds.map((b) => esbuild.build(b)));
+    await Promise.all(runBuilds.map((b) => esbuild.build(b)));
   }
   if (args.has('--serve')) {
     spawn(process.execPath, [path.join(root, 'scripts/serve.mjs')], { stdio: 'inherit' });

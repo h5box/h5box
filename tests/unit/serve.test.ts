@@ -64,4 +64,44 @@ describe('scripts/serve.mjs', () => {
     assert.equal(again.status, 206);
     assert.equal((await again.arrayBuffer()).byteLength, 100);
   });
+
+  it('sets Cache-Control by asset kind and cache mode (never caching HTML, service workers, or images)', async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-serve-cache-'));
+    fs.mkdirSync(path.join(dir, 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'index.html'), '<!doctype html>');
+    fs.writeFileSync(path.join(dir, 'portal.sw.js'), 'self.onmessage=()=>{};');
+    fs.writeFileSync(path.join(dir, 'desktop.h5img'), 'img');
+    fs.writeFileSync(path.join(dir, 'dist/app.js'), 'export const x = 1;');
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+    const headerFor = async (opts: { cache?: boolean | 'immutable' } | undefined, reqPath: string): Promise<string | null> => {
+      const server = createServer(dir, opts).listen(0, '127.0.0.1');
+      await new Promise((r) => server.once('listening', r));
+      try {
+        const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${reqPath}`);
+        await res.arrayBuffer();
+        return res.headers.get('cache-control');
+      } finally {
+        server.closeAllConnections();
+        server.close();
+      }
+    };
+
+    // Default: no-cache for everything, except versioned (?v=...) static assets.
+    assert.equal(await headerFor(undefined, '/dist/app.js'), 'no-cache');
+    assert.equal(await headerFor(undefined, '/dist/app.js?v=abc123'), 'public, max-age=31536000, immutable');
+    assert.equal(await headerFor(undefined, '/index.html?v=abc123'), 'no-cache');
+    assert.equal(await headerFor(undefined, '/portal.sw.js?v=abc123'), 'no-cache');
+    assert.equal(await headerFor(undefined, '/desktop.h5img?v=abc123'), 'no-cache');
+
+    // cache: true -> 1h cache for static assets, still no-cache for entry/SW/images.
+    assert.equal(await headerFor({ cache: true }, '/dist/app.js'), 'public, max-age=3600');
+    assert.equal(await headerFor({ cache: true }, '/index.html'), 'no-cache');
+    assert.equal(await headerFor({ cache: true }, '/portal.sw.js'), 'no-cache');
+    assert.equal(await headerFor({ cache: true }, '/desktop.h5img'), 'no-cache');
+
+    // cache: 'immutable' -> immutable long cache for static assets only.
+    assert.equal(await headerFor({ cache: 'immutable' }, '/dist/app.js'), 'public, max-age=31536000, immutable');
+    assert.equal(await headerFor({ cache: 'immutable' }, '/portal.sw.js'), 'no-cache');
+  });
 });

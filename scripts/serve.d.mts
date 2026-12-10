@@ -6,4 +6,4 @@ import type { Server } from 'node:http';
  * Document-Isolation-Policy), revalidation and Range requests. For tests: `isolated: false` leaves
  * out COOP and COEP, `documentIsolation: false` the Document-Isolation-Policy of frame.html.
  */
-export function createServer(rootDir: string, options?: { isolated?: boolean; documentIsolation?: boolean }): Server;
+export function createServer(rootDir: string, options?: { isolated?: boolean; documentIsolation?: boolean; cors?: boolean; cache?: boolean | 'immutable' }): Server;

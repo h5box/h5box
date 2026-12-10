@@ -15,6 +15,8 @@ const LOCK = `h5box-volume:${HOME}`;
 /** In this tab's sessionStorage, for the load that follows: "clear" was answered on the open page. Never in the address. */
 const ANSWERED = 'h5box-desktop-reset-answered';
 
+declare const __DESKTOP_ROOTFS_SHA256__: string | undefined;
+
 const params = new URLSearchParams(location.search);
 const zh = /^zh/i.test(params.get('lang') ?? navigator.language);
 const lang = zh ? 'zh-CN' : 'en';
@@ -416,7 +418,8 @@ async function main(): Promise<void> {
   // ?arm64=1 / ?arm64=interp: AArch64 Linux executables run (translated or interpreted; docs/arm64-jit.md), off by default.
   const arm64Param = params.get('arm64');
   const arm64 = arm64Param === '1' ? true : arm64Param === 'interp' ? { jit: false } : undefined;
-  const box = await boot({ rootfs: new URL('../desktop.h5img', import.meta.url), network, preload: 'desktop', serial: true, jsExecutables, arm64 });
+  const rootfsSha256 = typeof __DESKTOP_ROOTFS_SHA256__ === 'string' && __DESKTOP_ROOTFS_SHA256__ ? __DESKTOP_ROOTFS_SHA256__ : undefined;
+  const box = await boot({ rootfs: new URL('../desktop.h5img', import.meta.url), rootfsSha256, network, preload: 'desktop', serial: true, jsExecutables, arm64 });
   allowRelayHosts(box, relay);
   box.onLog((level, message) => {
     if (level === 'warn' || level === 'error') console.warn(`[kernel] ${message}`);

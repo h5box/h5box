@@ -30,7 +30,9 @@ await box.run('/bin/sh', [], { terminal: term, cwd: '/root' });
 
 - `dist/` 里的文件放在同一目录（`lite.*` 只在回退时加载，`frame.*` 只在 `boot({ frame })` 时用，`display.bus.js` 只在盒里程序连会话总线时加载）；`portal.sw.js` 放在站点根路径。
 - `.js` 用 brotli（或 gzip）发，启动要的三个脚本约 770 KB，brotli 压成约 230 KB；镜像的 Range 响应不要再压缩（块本身已压缩）。
-- `dist/` 放在带版本号的路径下、发长缓存（`immutable`），第二次访问就不用逐个重新验证；`portal.sw.js` 与镜像不要这样缓存（镜像同一地址换内容时，启动要向服务器核对头和索引）。
+- `dist/` 放在带版本号的路径下（或带内容哈希查询参数 `?v=...`），对静态脚本与资源发 `Cache-Control: public, max-age=31536000, immutable`，第二次访问即可免去逐个 304 重新验证；入口 HTML、`portal.sw.js` 与未传摘要的 `.h5img` 必须发 `Cache-Control: no-cache`（镜像同一地址换内容时，启动要向服务器核对头和索引）。
+- 若把构建期生成的镜像摘要传给 `boot({ rootfs, rootfsSha256 })`（如 `demo/desktop.ts`），二次访问时内核直接从 Cache API 校验并读取已钉住的头和索引，连首读 304 也可省去。
+- 本地静态调试服务器 `node scripts/serve.mjs` 默认发 `no-cache`（便于开发与测试），传 `--cache` 对静态资源发 `public, max-age=3600`（带 `?v=...` 或 `--cache-immutable` 发 `immutable`，HTML / `*.sw.js` / `*.h5img` 始终保持 `no-cache`）。
 - 启动的体积与耗时见 [status.md](status.md) 的“嵌入方启动成本”。
 
 ## 显示的预载

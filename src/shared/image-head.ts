@@ -2,11 +2,13 @@
 // Both sides use it, so the page knows what the kernel would have asked for; this module holds nothing of the image format.
 
 /**
- * What the first request of an image asks for: the header and the whole index, unless the index is
- * longer (then one more request brings the rest). One chunk: the demo's index is about 90 KiB, and what
- * follows it is the start of the first files (/bin: the shell), which a boot reads next anyway.
+ * What the first request of an image asks for: the header and the whole index, plus the leading
+ * warm files (`DESKTOP_FIRST` / `/bin`) unless the index is longer (then one more request brings
+ * the rest). Measured on `demo/desktop.h5img` (12,323 entries): 48 B header + 261,718 B index +
+ * 87,192 B `DESKTOP_FIRST` = 348,958 B (~341 KiB); 384 KiB (393,216 B) fits all three in one
+ * Range request with ~43 KiB headroom while avoiding over-fetching on cold start.
  */
-export const HEAD_PROBE = 256 * 1024;
+export const HEAD_PROBE = 384 * 1024;
 
 /** The Cache API cache the kernel keeps an image's chunks in (and, for an image pinned by a digest, its header and index). */
 export const IMAGE_CACHE = 'h5box-images';
@@ -28,6 +30,8 @@ export interface ImageFirst {
   etag: string | null;
   /** The Content-Range header. */
   range: string | null;
+  /** True when `bytes` came from Cache API's pinned head entry (no HTTP request made). */
+  kept?: boolean;
 }
 
 /**
@@ -38,8 +42,12 @@ export interface ImageFirst {
  */
 export async function prefetchImageHead(url: string, sha256?: string | null): Promise<ImageFirst | null> {
   try {
-    // An image pinned by a digest whose header and index the cache has: the kernel takes them from there, and asks for nothing.
-    if (sha256 && typeof caches !== 'undefined' && (await (await caches.open(IMAGE_CACHE)).match(pinnedHeadKey(url, sha256)))) return null;
+    // An image pinned by a digest whose header and index the cache has: read them in parallel with
+    // kernel.worker.js startup and hand them over zero-copy (openKept still verifies SHA-256).
+    if (sha256 && typeof caches !== 'undefined') {
+      const res = await (await caches.open(IMAGE_CACHE)).match(pinnedHeadKey(url, sha256));
+      if (res) return { bytes: new Uint8Array(await res.arrayBuffer()), etag: null, range: null, kept: true };
+    }
     const res = await fetch(url, { headers: { Range: `bytes=0-${HEAD_PROBE - 1}` }, cache: 'no-cache' });
     if (res.status !== 206) {
       await res.body?.cancel().catch(() => {});

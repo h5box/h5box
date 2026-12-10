@@ -23,7 +23,7 @@
 // server serves both the embedding page and the frame: the developer view with
 // ?frame=http://localhost:<port>/dist/frame.html, opened at http://127.0.0.1:<port>/dev.html.
 //
-// Usage: node scripts/serve.mjs [--port 8080] [--root demo]
+// Usage: node scripts/serve.mjs [--port 8080] [--root demo] [--cache]
 
 import fs from 'node:fs';
 import http from 'node:http';
@@ -64,6 +64,22 @@ function parseRange(header, size) {
   return first >= size ? 'unsatisfiable' : [first, Math.min(last, size - 1)];
 }
 
+const CACHEABLE_EXT = new Set(['.js', '.mjs', '.css', '.wasm', '.svg', '.png', '.ico', '.map']);
+
+/**
+ * Cache-Control header for a static file: entry HTML, service workers (*.sw.js) and images
+ * (*.h5img) always revalidate (`no-cache`); other static assets get long immutable caching when
+ * requested with a version/fingerprint query (`?v=...`) or when `cache === 'immutable'`, and a
+ * 1-hour cache when `cache === true`. Default `cache: false` keeps `no-cache` for tests and dev.
+ */
+function cacheHeader(file, url, cache) {
+  const ext = path.extname(file);
+  if (!CACHEABLE_EXT.has(ext) || file.endsWith('.sw.js')) return 'no-cache';
+  if (url.searchParams.has('v') || cache === 'immutable') return 'public, max-age=31536000, immutable';
+  if (cache === true) return 'public, max-age=3600';
+  return 'no-cache';
+}
+
 /**
  * A static server for `rootDir`. For tests: `isolated: false` leaves out COOP
  * and COEP (pages that are not cross-origin isolated), `documentIsolation:
@@ -73,9 +89,10 @@ function parseRange(header, size) {
  * "Access-Control-Allow-Origin: *" and "Cross-Origin-Resource-Policy:
  * cross-origin" (WebKit applies CORP to CORS requests too), plus what images on
  * another origin need (docs/architecture.md: Range and If-None-Match preflighted,
- * Content-Range and ETag exposed).
+ * Content-Range and ETag exposed); `cache`: `true` or `'immutable'` caches
+ * static JS/CSS/Wasm/icon assets (keeping HTML, *.sw.js and *.h5img `no-cache`).
  */
-export function createServer(rootDir, { isolated = true, documentIsolation = true, cors = false } = {}) {
+export function createServer(rootDir, { isolated = true, documentIsolation = true, cors = false, cache = false } = {}) {
   return http.createServer((req, res) => {
     // Set one by one rather than passed to writeHead(), so that listeners can read them back.
     if (isolated) {
@@ -95,15 +112,17 @@ export function createServer(rootDir, { isolated = true, documentIsolation = tru
         return;
       }
     }
-    res.setHeader('Cache-Control', 'no-cache');
     const fail = (status, text) => {
       res.statusCode = status;
+      res.setHeader('Cache-Control', 'no-cache');
       res.setHeader('Content-Type', 'text/plain');
       res.end(text);
     };
+    let parsed;
     let pathname;
     try {
-      pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+      parsed = new URL(req.url, 'http://localhost');
+      pathname = decodeURIComponent(parsed.pathname);
     } catch {
       fail(400, 'bad request');
       return;
@@ -114,6 +133,7 @@ export function createServer(rootDir, { isolated = true, documentIsolation = tru
       return;
     }
     if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
+    res.setHeader('Cache-Control', cacheHeader(file, parsed, cache));
     if (path.basename(file) === 'frame.html') {
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       if (documentIsolation) res.setHeader('Document-Isolation-Policy', 'isolate-and-require-corp');
@@ -176,7 +196,8 @@ if (import.meta.main) {
   };
   const port = Number(opt('--port', process.env.PORT ?? 8080));
   const rootDir = path.resolve(repo, opt('--root', 'demo'));
-  createServer(rootDir).listen(port, () => {
+  const cache = argv.includes('--cache-immutable') ? 'immutable' : argv.includes('--cache');
+  createServer(rootDir, { cache }).listen(port, () => {
     console.log(`h5box demo: http://localhost:${port}/  (serving ${path.relative(repo, rootDir) || '.'})`);
     console.log(`  its box on another origin: http://127.0.0.1:${port}/?frame=http://localhost:${port}/dist/frame.html`);
   });

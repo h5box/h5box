@@ -6,15 +6,16 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { HEAD_PROBE } from '../../../src/shared/image-head.ts';
 import { manyFiles } from '../../integration/image-cases.ts';
 
 export default async function ({ page, step, assert, root, server, requested }) {
   const seen = requested.length;
   const run = randomBytes(4).toString('hex');
-  await step('image loader: an index of 150 KiB in one request, one of 300 KiB in two', async () => {
+  await step('image loader: an index of 150 KiB in one request, one over HEAD_PROBE in two', async () => {
     for (const [count, requests] of [
       [12000, 1],
-      [24000, 2],
+      [32000, 2],
     ]) {
       const { image, indexLength } = manyFiles(count);
       const name = `e2e-index-${count}-${run}.h5img`;
@@ -37,7 +38,7 @@ export default async function ({ page, step, assert, root, server, requested }) 
         assert.equal(r.entries, count + 101);
         assert.match(r.text, /^file \d+\n$/);
         // The index, then (one more request) the chunk with the file.
-        const head = ['bytes=0-262143', `bytes=262144-${indexLength + 47}`].slice(0, requests);
+        const head = [`bytes=0-${HEAD_PROBE - 1}`, `bytes=${HEAD_PROBE}-${indexLength + 47}`].slice(0, requests);
         assert.deepEqual(ranges.slice(0, requests), head, `${indexLength}-byte index: ${JSON.stringify(ranges)}`);
         console.log(`  ${indexLength}-byte index: ${requests} request(s) for the head, ${ranges.length} in all`);
       } finally {

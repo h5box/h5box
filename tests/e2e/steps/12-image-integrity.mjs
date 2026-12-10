@@ -16,7 +16,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildImage } from '../../../tools/mkimage.mjs';
-import { crc32, decodeHeader } from '../../../src/kernel/fs/image.ts';
+import { crc32, decodeHeader, HEAD_PROBE } from '../../../src/kernel/fs/image.ts';
 import { chunkOf, digestOf, forgeCrc, indexOf } from '../../unit/image-forge.ts';
 
 let seed = 0x1d872b41;
@@ -29,8 +29,6 @@ const noise = (n) =>
   });
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const CHUNK = 256 * 1024;
-/** The first read of an image: its header and index (src/kernel/fs/image.ts: HEAD_PROBE). */
-const HEAD_PROBE = 256 * 1024;
 
 export default async function ({ page, step, assert, root, server, requested, browserName }) {
   const seen = requested.length;
@@ -43,8 +41,9 @@ export default async function ({ page, step, assert, root, server, requested, br
   ];
   const real = buildImage({ entries: files('echo "the image as built"\n', data) });
   const evil = buildImage({ entries: files('echo "changed in the cache"\n', noise(1 << 20)) });
-  // A chunk wholly in data.bin (noise: stored as it is), changed, its CRC-32 kept.
-  const at = 1;
+  // A chunk wholly in data.bin (noise: stored as it is) beyond HEAD_PROBE (so it is not already covered by
+  // the unpinned head read's prefix), changed, its CRC-32 kept.
+  const at = Math.ceil(HEAD_PROBE / CHUNK);
   const stored = chunkOf(real.image, at);
   assert.equal(stored.length, CHUNK);
   const forged = stored.slice().fill(0x41, 0, 4096);
