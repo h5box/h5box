@@ -66,6 +66,8 @@ export function buildBenchmarkEntry({
   throughputMiB = null,
   cpuStealNoisy = false,
   noiseThresholdPct = NOISE_IQR_PCT,
+  noteOverride = null,
+  experimentalOverride = null,
 }) {
   const meta = WORKLOAD_MAP[id] ?? {
     id,
@@ -134,8 +136,8 @@ export function buildBenchmarkEntry({
     label: meta.label,
     unit: 'ms',
     hasNative,
-    experimental: Boolean(meta.experimental || cat?.experimental),
-    note: meta.note || '',
+    experimental: experimentalOverride !== null ? Boolean(experimentalOverride) : Boolean(meta.experimental || cat?.experimental),
+    note: noteOverride !== null ? noteOverride : meta.note || '',
     shortNativeReason: shortNative,
     command: meta.command || '',
     throughputMiB: tpMiB,
@@ -215,9 +217,10 @@ export function buildSummary(benchmarks) {
 
   // Native reference score: sum of native kernel medians (helps spot Azure runner hardware changes).
   const kernelItems = byCat.get('kernels') ?? [];
-  const nativeKernelsWallMs = kernelItems.length
-    ? round(kernelItems.reduce((s, b) => s + (b.native?.median ?? 0), 0), 1)
-    : null;
+  const nativeKernelsWallMs =
+    kernelItems.length && kernelItems.every((b) => typeof b.native?.median === 'number')
+      ? round(kernelItems.reduce((s, b) => s + b.native.median, 0), 1)
+      : null;
 
   return { nativeKernelsWallMs, categories };
 }
@@ -239,10 +242,16 @@ export function validateRunData(data, { requireFull = false, expectedSha = null,
     if (!data.run.commit || !/^[0-9a-f]{7,40}$/i.test(data.run.commit)) errs.push(`invalid run.commit: ${data.run.commit}`);
     if (!data.run.timestampUtc) errs.push('missing run.timestampUtc');
     if (requireFull && data.run.scale !== 'full') errs.push(`refusing to publish scale="${data.run.scale}" (requires "full")`);
+    if (requireFull && data.run.h5boxOnly) errs.push('refusing to publish h5boxOnly run without native comparison');
     if (expectedSha && data.run.commit !== expectedSha) errs.push(`run.commit ${data.run.commit} !== expected ${expectedSha}`);
     if (expectedRunId && String(data.run.id) !== String(expectedRunId)) errs.push(`run.id ${data.run.id} !== expected ${expectedRunId}`);
   }
   if (data.env && !data.env.cpuModel) errs.push('missing env.cpuModel');
+  if (data.memoryOrder !== undefined && data.memoryOrder !== null) {
+    if (typeof data.memoryOrder.passed !== 'boolean' || !Array.isArray(data.memoryOrder.runs)) {
+      errs.push('malformed memoryOrder section');
+    }
+  }
 
   if (Array.isArray(data.benchmarks)) {
     for (const b of data.benchmarks) {
@@ -262,15 +271,25 @@ const fmtSlow = (v) => (v === null || v === undefined ? '—' : `${v.toFixed(2)}
 
 /** Render a concise, transparent Markdown summary for GitHub Actions Job Summary & logs. */
 export function renderMarkdownSummary(data, { jsonSha256 = null, jsonFile = null } = {}) {
-  const { run, env, summary, benchmarks, problems } = data;
+  const { run, env, summary, benchmarks, problems, skipped = [], memoryOrder = null } = data;
+  const isArm64 = run.mode === 'arm64';
   const lines = [];
-  lines.push(`# h5box Public Benchmark (${run.browser})`);
+  lines.push(
+    isArm64
+      ? `# h5box Public Benchmark — ARM64 Translation, Experimental (${run.browser})`
+      : `# h5box Public Benchmark (${run.browser})`,
+  );
   lines.push('');
-  lines.push(`- **Commit**: \`${run.commitShort}\` (\`${run.ref}\`${run.tag ? `, tag \`${run.tag}\`` : ''}) · **Trigger**: \`${run.trigger}\` · **Scale**: \`${run.scale}\``);
+  lines.push(
+    `- **Commit**: \`${run.commitShort}\` (\`${run.ref}\`${run.tag ? `, tag \`${run.tag}\`` : ''}) · **Trigger**: \`${run.trigger}\` · **Scale**: \`${run.scale}\`${run.h5boxOnly ? ' · **h5box-only**' : ''}`,
+  );
   lines.push(`- **Timestamp (UTC)**: ${run.timestampUtc} · **Duration**: ${run.durationSec ?? '—'} s`);
   lines.push(`- **Runner / CPU**: ${env.cpuModel} (${env.cpuCores} vCPU, ${env.memGB} GiB RAM, ${env.os}, ${env.kernel}, CPU steal ${env.cpuStealPct ?? '—'}%${env.cpuStealNoisy ? ' ⚠️ noisy' : ''})`);
   lines.push(`- **Versions**: ${env.browserName} ${env.browserVersion || '—'} · Node host ${env.nodeHost} (V8 ${env.v8Version || '—'}) · Python native ${env.pythonNative || '—'} / box ${env.pythonBox || '—'} · zig ${env.zigVersion || '—'}`);
   if (env.appsTag) lines.push(`- **Program bundle**: \`${env.appsTag}\` (\`${env.appsAsset || ''}\`, sha256 \`${(env.appsSha256 || '').slice(0, 16)}…\`, nodeRebuilt=${Boolean(env.nodeRebuilt)})`);
+  if (isArm64 && env.arm64CoreSha256) {
+    lines.push(`- **ARM64 artifacts**: \`core.wasm\` sha256 \`${env.arm64CoreSha256.slice(0, 16)}…\` · \`prepare.sh\` sha256 \`${(env.a64PrepareSha256 || '').slice(0, 16)}…\``);
+  }
   if (jsonSha256) lines.push(`- **Result JSON SHA-256**: \`${jsonSha256}\`${jsonFile ? ` (\`${jsonFile}\`)` : ''}`);
   if (summary.nativeKernelsWallMs !== null) lines.push(`- **Native reference score** (\`kernels\` wall): **${summary.nativeKernelsWallMs} ms**`);
   lines.push('');
@@ -319,6 +338,32 @@ export function renderMarkdownSummary(data, { jsonSha256 = null, jsonFile = null
         );
       }
     }
+    lines.push('');
+  }
+
+  if (memoryOrder) {
+    const t = memoryOrder.totals || {};
+    lines.push('## Memory Ordering Verification (`smp order`)');
+    lines.push('');
+    lines.push(
+      `- **Overall**: ${memoryOrder.passed ? '✅ PASS' : '❌ FAIL'} (${t.failedRounds ?? 0} / ${t.totalRounds ?? 0} failed rounds; forbidden counts: SB=${t.sb ?? 0}, SB+DMB=${t.sbDmb ?? 0}, MP=${t.mp ?? 0}, MP+DMB=${t.mpDmb ?? 0}, spin mismatches=${t.spinMismatches ?? 0})`,
+    );
+    lines.push('');
+    lines.push('| Host / Engine | Rounds | SB | SB+DMB | MP | MP+DMB | Spin mismatches | Status |');
+    lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
+    for (const r of memoryOrder.runs || []) {
+      const rt = r.totals || {};
+      lines.push(
+        `| ${r.host} (${r.engine}) | ${r.passedRounds}/${r.rounds} | ${rt.sb ?? 0} | ${rt.sbDmb ?? 0} | ${rt.mp ?? 0} | ${rt.mpDmb ?? 0} | ${rt.spinMismatches ?? 0} | ${r.passed ? '✅ pass' : '❌ fail'} |`,
+      );
+    }
+    lines.push('');
+  }
+
+  if (skipped.length) {
+    lines.push('## Skipped Workloads');
+    lines.push('');
+    for (const s of skipped) lines.push(`- \`${s.id}\`: ${s.reason}`);
     lines.push('');
   }
 

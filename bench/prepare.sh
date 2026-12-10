@@ -22,7 +22,8 @@
 set -euo pipefail
 
 SCRIPT=$(realpath "$0")
-PY_VERSION=3.14.10
+PY_VERSION=${PY_VERSION:-3.14.10}
+PREPARE_ARCH=${BENCH_PREPARE_ARCH:-all}
 D=$(realpath -m "${1:-$(dirname "$0")/.cache}")
 mkdir -p "$D"
 
@@ -101,7 +102,12 @@ extract_deb() {
   fi
 }
 
-if [ ! -d "$D/pys/cpython-$PY_VERSION-linux-x86_64-gnu" ] || [ ! -d "$D/pys/cpython-$PY_VERSION-linux-aarch64-gnu" ]; then
+if [ "$PREPARE_ARCH" = aarch64 ]; then
+  if [ ! -d "$D/pys/cpython-$PY_VERSION-linux-aarch64-gnu" ]; then
+    ${UV:-uv} python install --install-dir "$D/pys" --no-bin \
+      "cpython-$PY_VERSION-linux-aarch64-gnu"
+  fi
+elif [ ! -d "$D/pys/cpython-$PY_VERSION-linux-x86_64-gnu" ] || [ ! -d "$D/pys/cpython-$PY_VERSION-linux-aarch64-gnu" ]; then
   ${UV:-uv} python install --install-dir "$D/pys" --no-bin \
     "cpython-$PY_VERSION-linux-x86_64-gnu" "cpython-$PY_VERSION-linux-aarch64-gnu"
 fi
@@ -140,7 +146,8 @@ if [ ! -f "$D/a64root/.done" ]; then
   # Both loaders as plain files at the paths the programs name (the ELF interpreter path)
   cp --remove-destination "$R/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1" "$R/lib/ld-linux-aarch64.so.1"
   cp "$R/a64/lib/ld-musl-aarch64.so.1" "$R/lib/ld-musl-aarch64.so.1"
-  cp -a "$D/pys/cpython-$PY_VERSION-linux-aarch64-gnu" "$R/a64/py"
+  mkdir -p "$R/a64/py"
+  cp -a "$D/pys/cpython-$PY_VERSION-linux-aarch64-gnu/." "$R/a64/py/"
   # Trim what no benchmark imports, so that the copy into the h5box file system stays small.
   for m in test idlelib tkinter turtledemo ensurepip lib2to3; do rm -rf "$R/a64/py/lib/python3.14/$m"; done
   touch "$R/.done"

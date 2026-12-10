@@ -5,10 +5,12 @@
 // and desktop first-paint benchmarks.
 //
 // Usage:
-//   node bench/ci/run-ci.mjs [--browser chromium|firefox|node] [--parts startup,desktop,...]
+//   node bench/ci/run-ci.mjs [--mode wasm|arm64] [--browser chromium|firefox|node] [--parts ...]
 //     [--reps 5] [--warmup 1] [--startup-reps 7] [--startup-warmup 1] [--scale full|small]
 //     [--out out/run-chromium.json] [--summary-out out/summary.md] [--apps-meta <path>]
-//     [--python-native <path>] [--allow-system-python] [--trigger weekly|release|manual|local]
+//     [--python-native <path>] [--allow-system-python] [--a64-root <dir>] [--kernels-arm64 <path>]
+//     [--memory-order] [--order-rounds 20] [--browser-order-rounds 5] [--h5box-only]
+//     [--trigger weekly|release|manual|local]
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -32,7 +34,8 @@ import {
   round,
   validateRunData,
 } from './stats.mjs';
-import { KERNEL_SUMS, WORKLOADS } from './workloads.mjs';
+import { ARM64_SKIPPED_WORKLOADS, ARM64_WORKLOAD_NOTES, KERNEL_SUMS, WORKLOADS } from './workloads.mjs';
+import { combineMemoryOrderRuns, runBrowserMemoryOrder, runNodeMemoryOrder } from './arm64-order.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BENCH = path.resolve(HERE, '..');
@@ -40,6 +43,12 @@ const ROOT = path.resolve(BENCH, '..');
 
 const ALL_BROWSER_PARTS = ['startup', 'desktop', 'kernels', 'tools', 'kernel', 'python', 'nodejs'];
 const ALL_NODE_PARTS = ['kernels', 'tools', 'kernel', 'python', 'nodejs'];
+const ALL_ARM64_PARTS = ['kernels', 'tools', 'kernel', 'python'];
+
+// Shared libraries belonging to glibc itself; excluded from LD_LIBRARY_PATH when running Debian 13
+// aarch64 binaries natively on Ubuntu 24.04 (glibc 2.39) so the host ld.so and libc.so.6 stay paired.
+const GLIBC_LIB_RE =
+  /^(?:ld-linux|libc\.so|libm\.so|libmvec|libdl\.so|libpthread|librt\.so|libresolv|libutil\.so|libanl\.so|libnsl\.so|libBroken|libnss_|libthread_db|libc_malloc|libmemusage|libpcprofile)/;
 
 function sha256File(filePath) {
   if (!fs.existsSync(filePath)) return null;
@@ -66,12 +75,39 @@ function cmdFirstLine(file, args, env = process.env) {
   }
 }
 
+const ARM_CPU_PARTS = {
+  '0x41:0xd0c': 'ARM Neoverse-N1',
+  '0x41:0xd40': 'ARM Neoverse-V1',
+  '0x41:0xd49': 'ARM Neoverse-N2',
+  '0x41:0xd4f': 'ARM Neoverse-V2',
+  '0x41:0xd08': 'ARM Cortex-A72',
+  '0x41:0xd0b': 'ARM Cortex-A76',
+  '0xc0:0xac3': 'Ampere-1',
+  '0xc0:0xac4': 'Ampere-1a',
+};
+
 function readCpuModel() {
+  let cpuinfo = '';
   try {
-    const m = /^model name\s*:\s*(.+)$/m.exec(fs.readFileSync('/proc/cpuinfo', 'utf8'));
-    if (m) return m[1].trim();
+    cpuinfo = fs.readFileSync('/proc/cpuinfo', 'utf8');
+    const m = /^model name\s*:\s*(.+)$/m.exec(cpuinfo);
+    if (m && m[1].trim()) return m[1].trim();
   } catch {}
-  return os.cpus()[0]?.model?.trim() || 'unknown';
+  try {
+    const lscpu = execFileSync('lscpu', [], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const m = /^Model name:\s*(.+)$/m.exec(lscpu);
+    if (m && m[1].trim() && m[1].trim() !== '-' && m[1].trim().toLowerCase() !== 'unknown') {
+      return m[1].trim();
+    }
+  } catch {}
+  if (cpuinfo) {
+    const imp = /^CPU implementer\s*:\s*(0x[0-9a-f]+)/im.exec(cpuinfo)?.[1]?.toLowerCase();
+    const part = /^CPU part\s*:\s*(0x[0-9a-f]+)/im.exec(cpuinfo)?.[1]?.toLowerCase();
+    if (imp && part) {
+      return ARM_CPU_PARTS[`${imp}:${part}`] || `ARM64 (${imp}:${part})`;
+    }
+  }
+  return os.cpus()[0]?.model?.trim() || os.arch() || 'unknown';
 }
 
 function readOsPrettyName() {
@@ -166,7 +202,7 @@ function parseMeasurementLines(part, text) {
  * Starts a local loopback server wrapping scripts/serve.mjs for demo/ plus virtual
  * /__bench__/ endpoints for minimal boot() harness and browser benchmark runner.
  */
-async function startBenchServer(demoDir, distDir) {
+async function startBenchServer(demoDir, distDir, { extraFiles = {} } = {}) {
   const demoServer = createDemoServer(demoDir);
   const demoHandler = demoServer.listeners('request')[0];
 
@@ -235,6 +271,49 @@ async function startBenchServer(demoDir, distDir) {
         traffic.h5imgBytes += sent;
       }
     });
+
+    if (extraFiles[pathname]) {
+      const file = extraFiles[pathname];
+      res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+      res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Accept-Ranges', 'bytes');
+      if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+        res.statusCode = 404;
+        res.end('not found');
+        return;
+      }
+      const st = fs.statSync(file);
+      res.setHeader('Content-Type', 'application/octet-stream');
+      if (req.method === 'HEAD') {
+        res.setHeader('Content-Length', st.size);
+        res.end();
+        return;
+      }
+      const range = req.headers.range;
+      if (range) {
+        const m = /^bytes=(\d+)-(\d*)$/.exec(range);
+        if (m) {
+          const start = Number(m[1]);
+          const end = m[2] ? Math.min(Number(m[2]), st.size - 1) : st.size - 1;
+          if (start <= end && start < st.size) {
+            res.statusCode = 206;
+            res.setHeader('Content-Range', `bytes ${start}-${end}/${st.size}`);
+            res.setHeader('Content-Length', end - start + 1);
+            fs.createReadStream(file, { start, end }).pipe(res);
+            return;
+          }
+          res.statusCode = 416;
+          res.setHeader('Content-Range', `bytes */${st.size}`);
+          res.end();
+          return;
+        }
+      }
+      res.setHeader('Content-Length', st.size);
+      fs.createReadStream(file).pipe(res);
+      return;
+    }
 
     if (pathname === '/__bench__/boot.html' || pathname === '/__bench__/runner.html') {
       res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
@@ -525,8 +604,63 @@ function prepareStageTars({ needCore, needNode, kernelsWasm, viteDir, standinsDi
   };
 }
 
-/** Browser-hosted h5box executor for categories 3-7. */
-async function createBrowserBoxRunner(browser, server, hostFiles, { needCore, needNode }) {
+/**
+ * Populates `destDir` with symlinks to ONLY the non-glibc shared libraries from `a64Root`.
+ * Lets Debian 13 (trixie) aarch64 binaries execute natively on Ubuntu 24.04 (glibc 2.39)
+ * using Debian's exact liblzma/libzstd/libcrypto/libmpfr/libpcre2/etc. without mixing
+ * glibc 2.41 libc.so.6 with the host's glibc 2.39 ld-linux-aarch64.so.1.
+ */
+export function prepareNativeA64LibDir(a64Root, destDir) {
+  const srcDir = path.join(a64Root, 'usr/lib/aarch64-linux-gnu');
+  if (!fs.existsSync(srcDir)) {
+    throw new Error(`missing aarch64 library directory: ${srcDir} (run bench/prepare.sh first)`);
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  let linked = 0;
+  for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (!ent.name.includes('.so')) continue;
+    if (GLIBC_LIB_RE.test(ent.name)) continue;
+    if (!ent.isFile() && !ent.isSymbolicLink()) continue;
+    fs.symlinkSync(path.join(srcDir, ent.name), path.join(destDir, ent.name));
+    linked++;
+  }
+  return linked;
+}
+
+/** Builds a temporary uncompressed rootfs .h5img containing a64root + /opt/bench for ARM64 runs. */
+async function prepareArm64RootfsImage({ a64Root, kernelsArm64, needKernels }) {
+  const { buildRootfs } = await import('../../tools/mkrootfs.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-arm64-img-'));
+  const optBench = path.join(tmpDir, 'opt-bench');
+  fs.mkdirSync(path.join(optBench, 'py'), { recursive: true });
+  fs.copyFileSync(path.join(BENCH, 'suite.sh'), path.join(optBench, 'suite.sh'));
+  fs.chmodSync(path.join(optBench, 'suite.sh'), 0o755);
+  fs.copyFileSync(path.join(BENCH, 'py/bench.py'), path.join(optBench, 'py/bench.py'));
+  if (needKernels && kernelsArm64 && fs.existsSync(kernelsArm64)) {
+    const dst = path.join(optBench, 'kernels.aarch64-linux-musl');
+    fs.copyFileSync(kernelsArm64, dst);
+    fs.chmodSync(dst, 0o755);
+  }
+  const imgPath = path.join(tmpDir, 'arm64-bench.h5img');
+  const info = await buildRootfs(imgPath, {
+    extra: [
+      { from: a64Root, to: '/' },
+      { from: optBench, to: '/opt/bench' },
+    ],
+    level: 0,
+    onWarning: (w) => process.stderr.write(`arm64 rootfs: ${w}\n`),
+  });
+  process.stderr.write(`built arm64 rootfs image: ${info.entries} entries, ${(info.bytes / 2 ** 20).toFixed(1)} MiB\n`);
+  return {
+    imgPath,
+    sha256: info.sha256,
+    bytes: info.bytes,
+    cleanup: () => fs.rmSync(tmpDir, { recursive: true, force: true }),
+  };
+}
+
+/** Browser-hosted h5box executor for categories 3-7 (wasm mode) or ARM64 translation (arm64 mode). */
+async function createBrowserBoxRunner(browser, server, hostFiles, { needCore, needNode, mode = 'wasm' }) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await ctx.newPage();
   const pageErrors = [];
@@ -550,17 +684,23 @@ async function createBrowserBoxRunner(browser, server, hostFiles, { needCore, ne
     );
   };
 
-  if (needCore) await bootAndStage('__coreBox', '/core.tar', false);
-  if (needNode) await bootAndStage('__nodeBox', '/node.tar', true);
+  if (mode === 'arm64') {
+    await page.evaluate(async () => {
+      window.__coreBox = await window.__benchBoot({ rootfs: '/__bench__/arm64.h5img', arm64: true });
+    });
+  } else {
+    if (needCore) await bootAndStage('__coreBox', '/core.tar', false);
+    if (needNode) await bootAndStage('__nodeBox', '/node.tar', true);
+  }
 
-  const execIn = async (key, argv, env = {}) => {
+  const execIn = async (key, argv, env = {}, timeoutMs = 600_000) => {
     const r = await page.evaluate(
-      async ({ key, argv, env }) => {
+      async ({ key, argv, env, timeoutMs }) => {
         const t0 = performance.now();
-        const res = await window[key].exec(argv, { env, timeoutMs: 600_000 });
+        const res = await window[key].exec(argv, { env, timeoutMs });
         return { wall: performance.now() - t0, status: res.exitCode, out: res.stdout, err: res.stderr };
       },
-      { key, argv, env },
+      { key, argv, env, timeoutMs },
     );
     return r;
   };
@@ -574,6 +714,14 @@ async function createBrowserBoxRunner(browser, server, hostFiles, { needCore, ne
   return {
     userAgent,
     runPart: async (part, { scale, hasVite, hasTsc }) => {
+      if (mode === 'arm64') {
+        const armEnv = { BENCH_SCALE: scale, LC_ALL: 'C' };
+        if (part === 'kernels') return await execIn('__coreBox', ['/opt/bench/kernels.aarch64-linux-musl', 'all'], { LC_ALL: 'C' }, 900_000);
+        if (part === 'tools') return await execIn('__coreBox', ['/a64/gnu/bash', '/opt/bench/suite.sh', 'arm64', '-', 'ci-tools'], { ...armEnv, BENCH_SKIP_GIT: '1' }, 900_000);
+        if (part === 'kernel') return await execIn('__coreBox', ['/a64/gnu/bash', '/opt/bench/suite.sh', 'arm64', '-', 'ci-kernel'], armEnv, 900_000);
+        if (part === 'python') return await execIn('__coreBox', ['/a64/gnu/bash', '/opt/bench/suite.sh', 'arm64', '/a64/py/bin/python3', 'ci-python'], armEnv, 900_000);
+        throw new Error(`unsupported arm64 part: ${part}`);
+      }
       if (part === 'kernels') return await execIn('__coreBox', ['/opt/bench/kernels.wasm', 'all']);
       if (part === 'tools') return await execIn('__coreBox', ['/usr/bin/bash', '/opt/bench/suite.sh', 'h5box', '-', 'ci-tools'], { BENCH_SCALE: scale });
       if (part === 'kernel') return await execIn('__coreBox', ['/usr/bin/bash', '/opt/bench/suite.sh', 'h5box', '-', 'ci-kernel'], { BENCH_SCALE: scale });
@@ -586,13 +734,22 @@ async function createBrowserBoxRunner(browser, server, hostFiles, { needCore, ne
       }
       throw new Error(`unsupported part: ${part}`);
     },
-    versions: async () => ({
-      pythonBox: needCore ? await probeVersion('__coreBox', ['/usr/bin/python3', '--version']) : null,
-      nodeBox: needNode ? await probeVersion('__nodeBox', ['/usr/bin/node', '--version']) : null,
-      bashBox: needCore ? await probeVersion('__coreBox', ['/usr/bin/bash', '-c', 'echo "${BASH_VERSION%%(*}"']) : null,
-      gawkBox: needCore ? await probeVersion('__coreBox', ['/usr/bin/gawk', '--version']) : null,
-      gitBox: needCore ? await probeVersion('__coreBox', ['/usr/bin/git', '--version']) : null,
-    }),
+    versions: async () =>
+      mode === 'arm64'
+        ? {
+            pythonBox: await probeVersion('__coreBox', ['/a64/py/bin/python3', '--version']),
+            nodeBox: null,
+            bashBox: await probeVersion('__coreBox', ['/a64/gnu/bash', '-c', 'echo "${BASH_VERSION%%(*}"']),
+            gawkBox: await probeVersion('__coreBox', ['/a64/gnu/gawk', '--version']),
+            gitBox: null,
+          }
+        : {
+            pythonBox: needCore ? await probeVersion('__coreBox', ['/usr/bin/python3', '--version']) : null,
+            nodeBox: needNode ? await probeVersion('__nodeBox', ['/usr/bin/node', '--version']) : null,
+            bashBox: needCore ? await probeVersion('__coreBox', ['/usr/bin/bash', '-c', 'echo "${BASH_VERSION%%(*}"']) : null,
+            gawkBox: needCore ? await probeVersion('__coreBox', ['/usr/bin/gawk', '--version']) : null,
+            gitBox: needCore ? await probeVersion('__coreBox', ['/usr/bin/git', '--version']) : null,
+          },
     close: async () => {
       await page.evaluate(async () => {
         if (window.__coreBox) await window.__coreBox.shutdown().catch(() => {});
@@ -605,7 +762,7 @@ async function createBrowserBoxRunner(browser, server, hostFiles, { needCore, ne
 }
 
 /** Node-host h5box executor (for local verification without Playwright). */
-function createNodeBoxRunner({ rootfsPath, kernelsWasm, viteDir, standinsDir }) {
+function createNodeBoxRunner({ rootfsPath, kernelsWasm, viteDir, standinsDir, mode = 'wasm' }) {
   const cleanEnv = { ...process.env };
   delete cleanEnv.NODE_OPTIONS;
 
@@ -617,7 +774,7 @@ function createNodeBoxRunner({ rootfsPath, kernelsWasm, viteDir, standinsDir }) 
       env: { ...cleanEnv, ...envExtra },
       encoding: 'utf8',
       maxBuffer: 1 << 27,
-      timeout: 600_000,
+      timeout: 900_000,
     });
     return { wall: performance.now() - t0, status: r.status, out: (r.stdout || '').replace(/\r/g, ''), err: r.stderr || '' };
   };
@@ -640,6 +797,13 @@ function createNodeBoxRunner({ rootfsPath, kernelsWasm, viteDir, standinsDir }) 
   return {
     userAgent: `Node.js ${process.version} (host CLI)`,
     runPart: async (part, { scale, hasVite, hasTsc }) => {
+      if (mode === 'arm64') {
+        if (part === 'kernels') return invokeBox(['--arm64'], ['/opt/bench/kernels.aarch64-linux-musl', 'all']);
+        if (part === 'tools') return invokeBox(['--arm64'], ['/a64/gnu/bash', '-c', `LC_ALL=C BENCH_SCALE=${scale} BENCH_SKIP_GIT=1 /a64/gnu/bash /opt/bench/suite.sh arm64 - ci-tools`]);
+        if (part === 'kernel') return invokeBox(['--arm64'], ['/a64/gnu/bash', '-c', `LC_ALL=C BENCH_SCALE=${scale} /a64/gnu/bash /opt/bench/suite.sh arm64 - ci-kernel`]);
+        if (part === 'python') return invokeBox(['--arm64'], ['/a64/gnu/bash', '-c', `LC_ALL=C BENCH_SCALE=${scale} /a64/gnu/bash /opt/bench/suite.sh arm64 /a64/py/bin/python3 ci-python`]);
+        throw new Error(`unsupported arm64 part: ${part}`);
+      }
       if (part === 'kernels') {
         const dir = path.dirname(kernelsWasm);
         const base = path.basename(kernelsWasm);
@@ -663,16 +827,75 @@ function createNodeBoxRunner({ rootfsPath, kernelsWasm, viteDir, standinsDir }) 
       }
       throw new Error(`unsupported part: ${part}`);
     },
-    versions: async () => ({
-      pythonBox: probe([], ['/usr/bin/python3', '--version']),
-      nodeBox: probe(['--js-executables'], ['/usr/bin/node', '--version']),
-      bashBox: probe([], ['/usr/bin/bash', '-c', 'echo "${BASH_VERSION%%(*}"']),
-      gawkBox: probe([], ['/usr/bin/gawk', '--version']),
-      gitBox: probe([], ['/usr/bin/git', '--version']),
-    }),
+    versions: async () =>
+      mode === 'arm64'
+        ? {
+            pythonBox: probe(['--arm64'], ['/a64/py/bin/python3', '--version']),
+            nodeBox: null,
+            bashBox: probe(['--arm64'], ['/a64/gnu/bash', '-c', 'echo "${BASH_VERSION%%(*}"']),
+            gawkBox: probe(['--arm64'], ['/a64/gnu/gawk', '--version']),
+            gitBox: null,
+          }
+        : {
+            pythonBox: probe([], ['/usr/bin/python3', '--version']),
+            nodeBox: probe(['--js-executables'], ['/usr/bin/node', '--version']),
+            bashBox: probe([], ['/usr/bin/bash', '-c', 'echo "${BASH_VERSION%%(*}"']),
+            gawkBox: probe([], ['/usr/bin/gawk', '--version']),
+            gitBox: probe([], ['/usr/bin/git', '--version']),
+          },
     close: async () => {
       fs.rmSync(nodeWork, { recursive: true, force: true });
     },
+  };
+}
+
+/** Native ARM64 Linux executor running the exact same aarch64 binaries from a64root on /dev/shm tmpfs. */
+function createNativeArm64Runner({ nativeTmpBase, a64Root, kernelsNative, pythonNative }) {
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.NODE_OPTIONS;
+
+  const nativeWork = fs.mkdtempSync(path.join(nativeTmpBase, 'h5bench-ci-nat-arm64-'));
+  const libDir = path.join(nativeWork, 'a64-libs');
+  const linkedLibs = prepareNativeA64LibDir(a64Root, libDir);
+  const a64GnuDir = path.join(a64Root, 'a64/gnu');
+  const a64Bash = path.join(a64GnuDir, 'bash');
+  const a64Gawk = path.join(a64GnuDir, 'gawk');
+  const baseEnv = {
+    ...cleanEnv,
+    TMPDIR: nativeWork,
+    LC_ALL: 'C',
+    BENCH_A64_GNU: a64GnuDir,
+    LD_LIBRARY_PATH: libDir,
+  };
+
+  const execNative = (file, args, envExtra = {}) => {
+    const t0 = performance.now();
+    const r = spawnSync(file, args, {
+      env: { ...baseEnv, ...envExtra },
+      encoding: 'utf8',
+      maxBuffer: 1 << 27,
+      timeout: 600_000,
+    });
+    return { wall: performance.now() - t0, status: r.status, out: (r.stdout || '').replace(/\r/g, ''), err: r.stderr || '' };
+  };
+
+  return {
+    libDir,
+    linkedLibs,
+    versions: () => ({
+      pythonNative: cmdFirstLine(pythonNative, ['--version'], baseEnv),
+      bashNative: cmdFirstLine(a64Bash, ['-c', 'echo "${BASH_VERSION%%(*}"'], baseEnv),
+      gawkNative: cmdFirstLine(a64Gawk, ['--version'], baseEnv),
+      gitNative: null,
+    }),
+    runPart: (part, { scale }) => {
+      if (part === 'kernels') return execNative(kernelsNative, ['all'], { LD_LIBRARY_PATH: '' });
+      if (part === 'tools') return execNative(a64Bash, [path.join(BENCH, 'suite.sh'), 'native-arm64', '-', 'ci-tools'], { BENCH_SCALE: scale, BENCH_SKIP_GIT: '1' });
+      if (part === 'kernel') return execNative(a64Bash, [path.join(BENCH, 'suite.sh'), 'native-arm64', '-', 'ci-kernel'], { BENCH_SCALE: scale });
+      if (part === 'python') return execNative(a64Bash, [path.join(BENCH, 'suite.sh'), 'native-arm64', pythonNative, 'ci-python'], { BENCH_SCALE: scale });
+      throw new Error(`unsupported arm64 native part: ${part}`);
+    },
+    cleanup: () => fs.rmSync(nativeWork, { recursive: true, force: true }),
   };
 }
 
@@ -724,6 +947,7 @@ function createNativeRunner({ nativeTmpBase, kernelsNative, pythonNative, viteDi
 async function main() {
   const { values: opts } = parseArgs({
     options: {
+      mode: { type: 'string', default: 'wasm' },
       browser: { type: 'string', default: '' },
       host: { type: 'string', default: '' },
       parts: { type: 'string', default: '' },
@@ -736,12 +960,18 @@ async function main() {
       'summary-out': { type: 'string', default: '' },
       'apps-meta': { type: 'string', default: '' },
       'apps-lock': { type: 'string', default: 'bench/apps.lock.json' },
-      'python-native': { type: 'string', default: path.join(BENCH, '.cache/pys/cpython-3.14.10-linux-x86_64-gnu/bin/python3') },
+      'a64-root': { type: 'string', default: path.join(BENCH, '.cache/a64root') },
+      'python-native': { type: 'string', default: '' },
       'allow-system-python': { type: 'boolean', default: false },
-      'kernels-native': { type: 'string', default: path.join(BENCH, 'out/kernels.x86_64-linux-musl') },
+      'kernels-native': { type: 'string', default: '' },
       'kernels-wasm': { type: 'string', default: path.join(BENCH, 'out/kernels.wasm') },
+      'kernels-arm64': { type: 'string', default: path.join(BENCH, 'out/kernels.aarch64-linux-musl') },
       'vite-dir': { type: 'string', default: path.join(ROOT, 'node_modules/.cache/h5box-fixtures/vite') },
       'standins-dir': { type: 'string', default: path.join(ROOT, 'node_modules/.cache/h5box-fixtures/standins') },
+      'h5box-only': { type: 'boolean', default: false },
+      'memory-order': { type: 'boolean', default: false },
+      'order-rounds': { type: 'string', default: '20' },
+      'browser-order-rounds': { type: 'string', default: '5' },
       trigger: { type: 'string', default: '' },
       tag: { type: 'string', default: '' },
       'run-id': { type: 'string', default: '' },
@@ -750,6 +980,15 @@ async function main() {
     },
   });
 
+  const mode = opts.mode || 'wasm';
+  if (!['wasm', 'arm64'].includes(mode)) {
+    throw new Error(`--mode must be wasm or arm64 (got ${mode})`);
+  }
+  const isArm64 = mode === 'arm64';
+  const h5boxOnly = Boolean(opts['h5box-only']);
+  const runMemoryOrder = Boolean(opts['memory-order']);
+  const orderRounds = Number(opts['order-rounds']);
+  const browserOrderRounds = Number(opts['browser-order-rounds']);
   const browserChoice = opts.browser || opts.host || 'chromium';
   if (!['chromium', 'firefox', 'node'].includes(browserChoice)) {
     throw new Error(`--browser must be chromium, firefox or node (got ${browserChoice})`);
@@ -760,10 +999,13 @@ async function main() {
   const warmup = Number(opts.warmup);
   const startupReps = Number(opts['startup-reps']);
   const startupWarmup = Number(opts['startup-warmup']);
-  const defaultParts = isBrowser ? ALL_BROWSER_PARTS : ALL_NODE_PARTS;
+  const allowedParts = isArm64 ? ALL_ARM64_PARTS : ALL_BROWSER_PARTS;
+  const defaultParts = isArm64 ? ALL_ARM64_PARTS : isBrowser ? ALL_BROWSER_PARTS : ALL_NODE_PARTS;
   const parts = (opts.parts ? opts.parts.split(',') : defaultParts).filter(Boolean);
   for (const p of parts) {
-    if (!ALL_BROWSER_PARTS.includes(p)) throw new Error(`unknown part: ${p}`);
+    if (!allowedParts.includes(p)) {
+      throw new Error(`part "${p}" is not supported in --mode ${mode} (allowed: ${allowedParts.join(',')})`);
+    }
     if (!isBrowser && (p === 'startup' || p === 'desktop')) {
       throw new Error(`part "${p}" requires a browser host (--browser chromium|firefox)`);
     }
@@ -773,30 +1015,58 @@ async function main() {
   const distDir = path.join(ROOT, 'dist');
   const rootfsPath = path.join(demoDir, 'rootfs.h5img');
   const desktopPath = path.join(demoDir, 'desktop.h5img');
-  if (!fs.existsSync(rootfsPath)) throw new Error(`missing ${rootfsPath}: run \`npm run build\` first`);
+  const a64Root = path.resolve(opts['a64-root']);
 
-  let pythonNative = opts['python-native'];
-  if (parts.includes('python') && !fs.existsSync(pythonNative)) {
-    if (opts['allow-system-python']) {
+  if (isArm64) {
+    if (!fs.existsSync(path.join(a64Root, 'a64/gnu/bash'))) {
+      throw new Error(`missing aarch64 userland at ${a64Root}: run bench/prepare.sh first`);
+    }
+    if (isBrowser && !fs.existsSync(path.join(distDir, 'arm64.js'))) {
+      throw new Error(`missing ${path.join(distDir, 'arm64.js')}: run \`npm run build\` first`);
+    }
+    if (!h5boxOnly && os.arch() !== 'arm64') {
+      throw new Error(`--mode arm64 paired run requires an arm64 Linux host (got ${os.arch()}); pass --h5box-only to test only the h5box translation side on ${os.arch()}`);
+    }
+  } else if (!fs.existsSync(rootfsPath)) {
+    throw new Error(`missing ${rootfsPath}: run \`npm run build\` first`);
+  }
+
+  let pythonNative =
+    opts['python-native'] ||
+    (isArm64
+      ? path.join(a64Root, 'a64/py/bin/python3')
+      : path.join(BENCH, '.cache/pys/cpython-3.14.10-linux-x86_64-gnu/bin/python3'));
+  if (parts.includes('python') && !h5boxOnly && !fs.existsSync(pythonNative)) {
+    if (!isArm64 && opts['allow-system-python']) {
       pythonNative = cmdFirstLine('which', ['python3']) || 'python3';
       process.stderr.write(`warn: cached CPython 3.14.10 not found; using system python3 (${pythonNative})\n`);
     } else {
-      throw new Error(`missing native CPython at ${pythonNative} (run uv python install or pass --allow-system-python)`);
+      throw new Error(`missing native CPython at ${pythonNative} (run bench/prepare.sh or uv python install)`);
     }
   }
 
-  const kernelsNative = path.resolve(opts['kernels-native']);
+  const kernelsArm64 = path.resolve(opts['kernels-arm64']);
+  const kernelsNative = path.resolve(
+    opts['kernels-native'] || (isArm64 ? kernelsArm64 : path.join(BENCH, 'out/kernels.x86_64-linux-musl')),
+  );
   const kernelsWasm = path.resolve(opts['kernels-wasm']);
   if (parts.includes('kernels')) {
-    if (!fs.existsSync(kernelsNative) || !fs.existsSync(kernelsWasm)) {
+    if (isArm64) {
+      if (!fs.existsSync(kernelsArm64)) {
+        throw new Error(`missing arm64 kernels binary (${kernelsArm64}): run BENCH_TARGETS=aarch64-linux-musl bash bench/build.sh`);
+      }
+      if (!h5boxOnly && !fs.existsSync(kernelsNative)) {
+        throw new Error(`missing native arm64 kernels binary (${kernelsNative})`);
+      }
+    } else if ((!h5boxOnly && !fs.existsSync(kernelsNative)) || !fs.existsSync(kernelsWasm)) {
       throw new Error(`missing kernels binaries (${kernelsNative}, ${kernelsWasm}): run bench/build.sh first`);
     }
   }
 
   const viteDir = path.resolve(opts['vite-dir']);
   const standinsDir = path.resolve(opts['standins-dir']);
-  const hasVite = fs.existsSync(path.join(viteDir, 'node_modules/vite/bin/vite.js'));
-  const hasTsc = fs.existsSync(path.join(standinsDir, 'node_modules/typescript/lib/tsc.js'));
+  const hasVite = !isArm64 && fs.existsSync(path.join(viteDir, 'node_modules/vite/bin/vite.js'));
+  const hasTsc = !isArm64 && fs.existsSync(path.join(standinsDir, 'node_modules/typescript/lib/tsc.js'));
   if (parts.includes('nodejs') && scale === 'full' && (!hasVite || !hasTsc)) {
     throw new Error(`nodejs full run requires vite & standins fixtures (run \`node tools/nodejs/fetch-fixtures.mjs vite standins\`)`);
   }
@@ -805,13 +1075,16 @@ async function main() {
   const timestampUtc = new Date().toISOString();
   const nativeTmpBase = detectNativeTmpBase();
   const problems = [];
+  const skipped = isArm64 ? ARM64_SKIPPED_WORKLOADS.filter((s) => parts.includes(s.category)) : [];
 
-  // Load apps metadata if available (from fetch-apps.mjs or apps.lock.json).
+  // Load apps metadata if available (from fetch-apps.mjs or apps.lock.json, wasm mode only).
   let appsMeta = {};
-  if (opts['apps-meta'] && fs.existsSync(opts['apps-meta'])) {
-    appsMeta = JSON.parse(fs.readFileSync(opts['apps-meta'], 'utf8'));
-  } else if (fs.existsSync(path.resolve(ROOT, opts['apps-lock']))) {
-    appsMeta = JSON.parse(fs.readFileSync(path.resolve(ROOT, opts['apps-lock']), 'utf8'));
+  if (!isArm64) {
+    if (opts['apps-meta'] && fs.existsSync(opts['apps-meta'])) {
+      appsMeta = JSON.parse(fs.readFileSync(opts['apps-meta'], 'utf8'));
+    } else if (fs.existsSync(path.resolve(ROOT, opts['apps-lock']))) {
+      appsMeta = JSON.parse(fs.readFileSync(path.resolve(ROOT, opts['apps-lock']), 'utf8'));
+    }
   }
 
   let browser = null;
@@ -820,10 +1093,15 @@ async function main() {
   let benchServer = null;
   let hostFiles = null;
   let stageCleanup = null;
+  let arm64Img = null;
   let boxRunner = null;
   let firefoxTmpDir = null;
 
-  const nativeRunner = createNativeRunner({ nativeTmpBase, kernelsNative, pythonNative, viteDir: hasVite ? viteDir : '', standinsDir: hasTsc ? standinsDir : '' });
+  const nativeRunner = h5boxOnly
+    ? null
+    : isArm64
+      ? createNativeArm64Runner({ nativeTmpBase, a64Root, kernelsNative, pythonNative })
+      : createNativeRunner({ nativeTmpBase, kernelsNative, pythonNative, viteDir: hasVite ? viteDir : '', standinsDir: hasTsc ? standinsDir : '' });
 
   const rawBrowserEntries = [];
   const pairedParts = parts.filter((p) => !['startup', 'desktop'].includes(p));
@@ -835,8 +1113,17 @@ async function main() {
 
   let cpuBefore = null;
   let cpuAfter = null;
+  let memoryOrder = null;
 
   try {
+    if (isArm64 && pairedParts.length > 0) {
+      arm64Img = await prepareArm64RootfsImage({
+        a64Root,
+        kernelsArm64,
+        needKernels: pairedParts.includes('kernels'),
+      });
+    }
+
     if (isBrowser) {
       process.env.LANG = 'C.UTF-8';
       const req = createRequire(import.meta.url);
@@ -855,7 +1142,8 @@ async function main() {
       browser = await pw[browserChoice].launch(launchOpts);
       browserVersion = browser.version();
       process.stderr.write(`launched ${browserChoice} ${browserVersion}\n`);
-      benchServer = await startBenchServer(demoDir, distDir);
+      const extraFiles = arm64Img ? { '/__bench__/arm64.h5img': arm64Img.imgPath } : {};
+      benchServer = await startBenchServer(demoDir, distDir, { extraFiles });
     }
 
     cpuBefore = readProcStatCpu();
@@ -873,22 +1161,30 @@ async function main() {
 
     if (pairedParts.length > 0) {
       const needCore = pairedParts.some((p) => ['kernels', 'tools', 'kernel', 'python'].includes(p));
-      const needNode = pairedParts.includes('nodejs');
+      const needNode = !isArm64 && pairedParts.includes('nodejs');
       if (isBrowser) {
-        const staged = prepareStageTars({ needCore, needNode, kernelsWasm, viteDir: hasVite ? viteDir : '', standinsDir: hasTsc ? standinsDir : '' });
-        stageCleanup = staged.cleanup;
-        hostFiles = await serveHostFiles((p) => staged.tars[p] ?? null);
-        boxRunner = await createBrowserBoxRunner(browser, benchServer, hostFiles, { needCore, needNode });
+        if (!isArm64) {
+          const staged = prepareStageTars({ needCore, needNode, kernelsWasm, viteDir: hasVite ? viteDir : '', standinsDir: hasTsc ? standinsDir : '' });
+          stageCleanup = staged.cleanup;
+          hostFiles = await serveHostFiles((p) => staged.tars[p] ?? null);
+        }
+        boxRunner = await createBrowserBoxRunner(browser, benchServer, hostFiles, { needCore, needNode, mode });
       } else {
-        boxRunner = createNodeBoxRunner({ rootfsPath, kernelsWasm, viteDir: hasVite ? viteDir : '', standinsDir: hasTsc ? standinsDir : '' });
+        boxRunner = createNodeBoxRunner({
+          rootfsPath: isArm64 ? arm64Img.imgPath : rootfsPath,
+          kernelsWasm,
+          viteDir: hasVite ? viteDir : '',
+          standinsDir: hasTsc ? standinsDir : '',
+          mode,
+        });
       }
 
       for (const part of pairedParts) {
         // 1 warmup round (discarded) + reps formal rounds with AB/BA alternation.
         for (let rep = -warmup + 1; rep <= reps; rep++) {
           const isFormal = rep > 0;
-          const order = rep % 2 !== 0 ? 'NH' : 'HN';
-          const seq = order === 'NH' ? ['native', 'h5box'] : ['h5box', 'native'];
+          const order = h5boxOnly ? 'H' : rep % 2 !== 0 ? 'NH' : 'HN';
+          const seq = h5boxOnly ? ['h5box'] : order === 'NH' ? ['native', 'h5box'] : ['h5box', 'native'];
           const results = {};
 
           for (const side of seq) {
@@ -904,26 +1200,26 @@ async function main() {
           }
 
           if (!isFormal) continue;
-          const natMap = results.native;
+          const natMap = results.native ?? new Map();
           const h5Map = results.h5box;
-          const names = [...new Set([...natMap.keys(), ...h5Map.keys()])];
+          const names = h5boxOnly ? [...h5Map.keys()] : [...new Set([...natMap.keys(), ...h5Map.keys()])];
           for (const name of names) {
             const id = `${part}/${name}`;
-            const nRow = natMap.get(name);
+            const nRow = h5boxOnly ? null : natMap.get(name);
             const hRow = h5Map.get(name);
-            if (!nRow || !hRow) {
-              problems.push(`${id} rep ${rep}: missing ${!nRow ? 'native' : 'h5box'} measurement`);
+            if ((!h5boxOnly && !nRow) || !hRow) {
+              problems.push(`${id} rep ${rep}: missing ${!nRow && !h5boxOnly ? 'native' : 'h5box'} measurement`);
               continue;
             }
             const slot = ensureStore(id);
-            slot.nat.push(nRow.ms);
+            if (nRow) slot.nat.push(nRow.ms);
             slot.h5.push(hRow.ms);
             slot.order.push(order);
 
             // Checksum verification.
             if (part === 'kernels') {
               const want = KERNEL_SUMS[name];
-              if (nRow.check !== want) {
+              if (nRow && nRow.check !== want) {
                 slot.checkOk = false;
                 problems.push(`${id} rep ${rep}: native checksum ${nRow.check} !== expected ${want}`);
               }
@@ -932,14 +1228,15 @@ async function main() {
                 problems.push(`${id} rep ${rep}: h5box checksum ${hRow.check} !== expected ${want}`);
               }
             }
-            if (nRow.check && hRow.check && nRow.check !== hRow.check) {
+            if (nRow && nRow.check && hRow.check && nRow.check !== hRow.check) {
               slot.checkOk = false;
               problems.push(`${id} rep ${rep}: h5box check "${hRow.check}" !== native "${nRow.check}"`);
             }
-            if (!slot.check) slot.check = nRow.check || hRow.check || '';
-            else if (nRow.check && slot.check !== nRow.check) {
+            const refCheck = nRow?.check || hRow.check || '';
+            if (!slot.check) slot.check = refCheck;
+            else if (refCheck && slot.check !== refCheck) {
               slot.checkOk = false;
-              problems.push(`${id} rep ${rep}: non-deterministic native check "${nRow.check}" !== "${slot.check}"`);
+              problems.push(`${id} rep ${rep}: non-deterministic check "${refCheck}" !== "${slot.check}"`);
             }
           }
         }
@@ -949,6 +1246,31 @@ async function main() {
     cpuAfter = readProcStatCpu();
     const boxVersions = boxRunner ? await boxRunner.versions() : {};
     const userAgent = boxRunner?.userAgent ?? null;
+
+    // Close paired box runner before running memory-order checks so workers/memory are freed cleanly.
+    if (boxRunner) {
+      await boxRunner.close().catch(() => {});
+      boxRunner = null;
+    }
+
+    if (runMemoryOrder) {
+      const orderRuns = [];
+      if (orderRounds > 0) {
+        orderRuns.push(...(await runNodeMemoryOrder({ rounds: orderRounds, engines: ['interpreted', 'translated'] })));
+      }
+      if (isBrowser && browserOrderRounds > 0) {
+        orderRuns.push(
+          ...(await runBrowserMemoryOrder({
+            browser,
+            browserName: browserChoice,
+            server: benchServer,
+            rounds: browserOrderRounds,
+            engines: ['translated'],
+          })),
+        );
+      }
+      memoryOrder = combineMemoryOrderRuns(orderRuns);
+    }
 
     const cpuStealPct = computeStealPct(cpuBefore, cpuAfter);
     const cpuStealNoisy = cpuStealPct !== null && cpuStealPct > STEAL_NOISY_PCT;
@@ -977,13 +1299,15 @@ async function main() {
       const entry = buildBenchmarkEntry({
         id,
         h5boxSamples: s.h5,
-        nativeSamples: s.nat,
-        pairOrder: s.order,
+        nativeSamples: s.nat.length ? s.nat : null,
+        pairOrder: s.nat.length ? s.order : null,
         check: s.check,
         checkOk: s.checkOk,
         throughputMiB: is256m ? (scale === 'small' ? 16 : 256) : null,
         cpuStealNoisy,
         noiseThresholdPct: NOISE_IQR_PCT,
+        noteOverride: isArm64 && Object.hasOwn(ARM64_WORKLOAD_NOTES, id) ? ARM64_WORKLOAD_NOTES[id] : null,
+        experimentalOverride: isArm64 ? true : null,
       });
       if (entry) benchmarks.push(entry);
     }
@@ -1000,11 +1324,29 @@ async function main() {
     const runUrl = opts['run-url'] || (process.env.GITHUB_RUN_ID ? `${process.env.GITHUB_SERVER_URL || 'https://github.com'}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}` : null);
     const durationSec = round((performance.now() - startedAt) / 1000, 1);
 
+    const nativeVersions =
+      isArm64 && nativeRunner
+        ? nativeRunner.versions()
+        : isArm64
+          ? { pythonNative: null, bashNative: null, gawkNative: null, gitNative: null }
+          : {
+              pythonNative: parts.includes('python') ? cmdFirstLine(pythonNative, ['--version']) : null,
+              bashNative: cmdFirstLine('bash', ['-c', 'echo "${BASH_VERSION%%(*}"']),
+              gawkNative: cmdFirstLine('gawk', ['--version']) || cmdFirstLine('awk', ['--version']),
+              gitNative: cmdFirstLine('git', ['--version']),
+            };
+
+    const summary = buildSummary(benchmarks);
+    if (isArm64) summary.skippedCount = skipped.length;
+
     const data = {
       schemaVersion: SCHEMA_VERSION,
       run: {
         id: String(runId),
         browser: browserChoice,
+        mode,
+        ...(isArm64 ? { experimental: true, arch: os.arch() } : {}),
+        ...(h5boxOnly ? { h5boxOnly: true } : {}),
         hostMode: isBrowser ? 'browser' : 'node',
         scale,
         trigger,
@@ -1023,9 +1365,8 @@ async function main() {
       config: {
         reps,
         warmup,
-        startupReps,
-        startupWarmup,
-        pairing: 'AB/BA',
+        ...(isArm64 ? { arm64: true, orderRounds: runMemoryOrder ? orderRounds : 0, browserOrderRounds: runMemoryOrder && isBrowser ? browserOrderRounds : 0 } : { startupReps, startupWarmup }),
+        pairing: h5boxOnly ? 'h5box-only' : 'AB/BA',
         nativeTmpfs: nativeTmpBase,
         noiseThresholdPct: NOISE_IQR_PCT,
         stealThresholdPct: STEAL_NOISY_PCT,
@@ -1035,6 +1376,7 @@ async function main() {
         cpuModel: readCpuModel(),
         cpuCores: os.cpus().length,
         memGB: round(os.totalmem() / 2 ** 30, 1),
+        arch: os.arch(),
         kernel: `${os.type()} ${os.release()} ${os.arch()}`,
         os: readOsPrettyName(),
         runnerImage: process.env.ImageOS ? `${process.env.ImageOS} ${process.env.ImageVersion || ''}`.trim() : null,
@@ -1046,27 +1388,36 @@ async function main() {
         browserName: browserChoice,
         browserVersion: browserVersion || (isBrowser ? null : process.version),
         userAgent,
-        pythonNative: parts.includes('python') ? cmdFirstLine(pythonNative, ['--version']) : null,
+        pythonNative: nativeVersions.pythonNative,
         pythonBox: boxVersions.pythonBox ?? null,
         nodeBox: boxVersions.nodeBox ?? null,
-        bashNative: cmdFirstLine('bash', ['-c', 'echo "${BASH_VERSION%%(*}"']),
+        bashNative: nativeVersions.bashNative,
         bashBox: boxVersions.bashBox ?? null,
-        gawkNative: cmdFirstLine('gawk', ['--version']) || cmdFirstLine('awk', ['--version']),
+        gawkNative: nativeVersions.gawkNative,
         gawkBox: boxVersions.gawkBox ?? null,
-        gitNative: cmdFirstLine('git', ['--version']),
+        gitNative: nativeVersions.gitNative,
         gitBox: boxVersions.gitBox ?? null,
         zigVersion: cmdFirstLine(process.env.ZIG || 'zig', ['version']),
         appsTag: appsMeta.tag ?? null,
         appsAsset: appsMeta.asset ?? null,
         appsSha256: appsMeta.sha256 ?? null,
         nodeRebuilt: Boolean(appsMeta.nodeRebuilt),
-        rootfsSha256: sha256File(rootfsPath),
-        rootfsBytes: fs.existsSync(rootfsPath) ? fs.statSync(rootfsPath).size : null,
-        desktopSha256: sha256File(desktopPath),
-        desktopBytes: fs.existsSync(desktopPath) ? fs.statSync(desktopPath).size : null,
+        rootfsSha256: isArm64 ? (arm64Img?.sha256 ?? null) : sha256File(rootfsPath),
+        rootfsBytes: isArm64 ? (arm64Img?.bytes ?? null) : (fs.existsSync(rootfsPath) ? fs.statSync(rootfsPath).size : null),
+        desktopSha256: isArm64 ? null : sha256File(desktopPath),
+        desktopBytes: isArm64 ? null : (fs.existsSync(desktopPath) ? fs.statSync(desktopPath).size : null),
+        ...(isArm64
+          ? {
+              a64PrepareSha256: sha256File(path.join(BENCH, 'prepare.sh')),
+              arm64CoreSha256: sha256File(path.join(ROOT, 'src/arm64/core.wasm')),
+              nativeRuntime: 'same aarch64 binaries (Debian 13 trixie + CPython 3.14 + static musl kernels)',
+            }
+          : {}),
       },
-      summary: buildSummary(benchmarks),
+      summary,
       benchmarks,
+      ...(skipped.length ? { skipped } : {}),
+      ...(memoryOrder ? { memoryOrder } : {}),
       problems,
     };
 
@@ -1102,11 +1453,14 @@ async function main() {
     if (boxRunner) await boxRunner.close().catch(() => {});
     if (hostFiles) await hostFiles.close().catch(() => {});
     if (stageCleanup) stageCleanup();
+    if (arm64Img) arm64Img.cleanup();
     if (browser) await browser.close().catch(() => {});
     if (benchServer) await benchServer.close().catch(() => {});
     if (firefoxTmpDir) fs.rmSync(firefoxTmpDir, { recursive: true, force: true });
-    nativeRunner.cleanup();
+    if (nativeRunner) nativeRunner.cleanup();
   }
 }
 
-await main();
+if (import.meta.main) {
+  await main();
+}

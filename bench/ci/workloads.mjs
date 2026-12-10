@@ -186,3 +186,26 @@ export const WORKLOADS = [
 ];
 
 export const WORKLOAD_MAP = Object.fromEntries(WORKLOADS.map((w) => [w.id, w]));
+
+/** Workloads skipped on the experimental ARM64 translation track (with transparent reasons). */
+export const ARM64_SKIPPED_WORKLOADS = [
+  {
+    id: 'tools/git-workflow',
+    category: 'tools',
+    name: 'git-workflow',
+    reason: 'bench/prepare.sh 钉定包集合未包含 aarch64 git 及其依赖链，避免回退至盒内 Wasm git 造成口径混淆',
+  },
+];
+
+/** ARM64-specific workload notes overriding x86_64/Wasm descriptions. */
+export const ARM64_WORKLOAD_NOTES = {
+  'tools/sha256': '原生 ARM64 可用 ARMv8 Crypto (SHA2) 硬件指令，h5box ARM64 翻译器限定 ARMv8.0 不暴露加密扩展',
+  'kernels/nbody': '双侧运行同一份 zig cc 编译的静态 aarch64-linux-musl ELF',
+  'kernels/fannkuch': '双侧运行同一份 zig cc 编译的静态 aarch64-linux-musl ELF',
+  'kernels/sha256': '双侧运行同一份 zig cc 编译的静态 aarch64-linux-musl ELF',
+  'kernels/trees': '双侧运行同一份 zig cc 编译的静态 aarch64-linux-musl ELF',
+  'kernels/mandel': '双侧运行同一份 zig cc 编译的静态 aarch64-linux-musl ELF',
+  'kernels/qsort': '双侧运行同一份 zig cc 编译的静态 aarch64-linux-musl ELF',
+  'kernels/words': '双侧运行同一份 zig cc 编译的静态 aarch64-linux-musl ELF',
+  'kernels/memops': '双侧运行同一份 zig cc 编译的静态 aarch64-linux-musl ELF',
+};

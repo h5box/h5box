@@ -3,22 +3,23 @@
 # measurement: "<name> <milliseconds> [<check>]". Data are made in $TMPDIR first, untimed.
 #
 #   bash suite.sh <profile> <python> [group ...]
-#   profile  native | h5box | arm64: only picks where the tools are (see paths below)
+#   profile  native | native-arm64 | h5box | arm64: only picks where the tools are (see paths below)
 #   python   the python3 to run bench.py with ("-" to leave Python out)
 #   group    tools kernel python (default all three)
 set -u
 profile=$1 python=$2
 shift 2
 groups=${*:-tools kernel python}
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 case $profile in
   arm64) export PATH=/a64/gnu:/a64/bin:/usr/bin:/bin ;;  # Debian's aarch64 programs, run by the translator
+  native-arm64) export PATH="${BENCH_A64_GNU:?BENCH_A64_GNU required}:/usr/local/bin:/usr/bin:/bin" ;;
   *) export PATH=/usr/local/bin:/usr/bin:/bin ;;
 esac
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 T=${TMPDIR:-/tmp}/h5bench.$RANDOM
 mkdir -p "$T"
-TRUE=$(command -v true)
-[ "$TRUE" = true ] && TRUE=/bin/true  # bash reports its builtin; the program is what is measured
+TRUE=$(type -P true 2>/dev/null || true)
+[ -z "$TRUE" ] && TRUE=/bin/true  # bash reports its builtin on command -v; the external program is measured
 AWK=$(command -v gawk 2>/dev/null || command -v awk)
 SCALE=${BENCH_SCALE:-full}
 
@@ -104,35 +105,37 @@ for g in $groups; do
     t sed        "sed -e 's/1/one/g' -e 's/^9/nine/' '$T/n.txt' | md5sum"
     t grep       "s=0; for r in \$(seq $GREP_R); do c=\$(grep -c -E '^(12|7.*7)[0-9]*5\$' '$T/n.txt'); s=\$((s + c)); done; echo \$s"
     rm -f "$T/n.txt" "$T/n4.txt" "$T/x64"
-    # Deterministic Git repo (untimed setup, fixed dates/identities so commit SHAs and diffs match across hosts).
-    mkdir -p "$T/repo"
-    (
-      cd "$T/repo"
-      export HOME="$T"
-      export GIT_CONFIG_NOSYSTEM=1
-      export GIT_AUTHOR_NAME=Bench GIT_AUTHOR_EMAIL=bench@example.invalid
-      export GIT_COMMITTER_NAME=Bench GIT_COMMITTER_EMAIL=bench@example.invalid
-      export GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z'
-      for d in $(seq 0 $((GIT_DIRS - 1))); do
-        mkdir -p "pkg$d"
-        for f in $(seq 0 $((GIT_FILES - 1))); do
-          printf 'export const v = %d;\n' $((d * 31 + f)) >"pkg$d/m$f.js"
-        done
-      done
-      git init -q -b main
-      git add -A
-      git commit -q -m c0
-      for c in 1 2 3 4; do
+    if [ "${BENCH_SKIP_GIT:-0}" != 1 ]; then
+      # Deterministic Git repo (untimed setup, fixed dates/identities so commit SHAs and diffs match across hosts).
+      mkdir -p "$T/repo"
+      (
+        cd "$T/repo"
+        export HOME="$T"
+        export GIT_CONFIG_NOSYSTEM=1
+        export GIT_AUTHOR_NAME=Bench GIT_AUTHOR_EMAIL=bench@example.invalid
+        export GIT_COMMITTER_NAME=Bench GIT_COMMITTER_EMAIL=bench@example.invalid
+        export GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z'
         for d in $(seq 0 $((GIT_DIRS - 1))); do
-          printf '// %d\n' "$c" >>"pkg$d/m$c.js"
+          mkdir -p "pkg$d"
+          for f in $(seq 0 $((GIT_FILES - 1))); do
+            printf 'export const v = %d;\n' $((d * 31 + f)) >"pkg$d/m$f.js"
+          done
         done
+        git init -q -b main
         git add -A
-        git commit -q -m "c$c"
-      done
-      printf 'edit\n' >pkg1/m1.js
-    )
-    t git-workflow "{ for i in \$(seq $GIT_STATUS_R); do git -C '$T/repo' status --short; done; git -C '$T/repo' diff --stat; git -C '$T/repo' log --oneline -5; } | md5sum"
-    rm -rf "$T/repo"
+        git commit -q -m c0
+        for c in 1 2 3 4; do
+          for d in $(seq 0 $((GIT_DIRS - 1))); do
+            printf '// %d\n' "$c" >>"pkg$d/m$c.js"
+          done
+          git add -A
+          git commit -q -m "c$c"
+        done
+        printf 'edit\n' >pkg1/m1.js
+      )
+      t git-workflow "{ for i in \$(seq $GIT_STATUS_R); do git -C '$T/repo' status --short; done; git -C '$T/repo' diff --stat; git -C '$T/repo' log --oneline -5; } | md5sum"
+      rm -rf "$T/repo"
+    fi
     ;;
   ci-kernel)
     # Public CI finalized kernel-path workloads (10 items): native TMPDIR is /dev/shm tmpfs.
@@ -158,7 +161,7 @@ for g in $groups; do
     if [ "$SCALE" = small ]; then PY_R=2; else PY_R=5; fi
     t py-start      "for i in \$(seq $PY_R); do '$python' -c pass; done; echo ok"
     t py-start-site "s=0; for i in \$(seq $PY_R); do c=\$('$python' -c 'import json, re, sqlite3, decimal, datetime; print(1)'); s=\$((s + c)); done; echo \$s"
-    BENCH_SCALE="$SCALE" "$python" "$here/py/bench.py"
+    BENCH_SCALE="$SCALE" "$python" "$here/py/bench.py" || exit $?
     ;;
   esac
 done
