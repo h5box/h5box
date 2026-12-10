@@ -71,6 +71,12 @@ const CACHEABLE_EXT = new Set(['.js', '.mjs', '.css', '.wasm', '.svg', '.png', '
  * (*.h5img) always revalidate (`no-cache`); other static assets get long immutable caching when
  * requested with a version/fingerprint query (`?v=...`) or when `cache === 'immutable'`, and a
  * 1-hour cache when `cache === true`. Default `cache: false` keeps `no-cache` for tests and dev.
+ *
+ * Note: do NOT pair `--cache` / `--cache-immutable` with unversioned entry scripts that embed a
+ * build-time `rootfsSha256` (such as demo's computer.js referenced without `?v=<hash>`):
+ * replacing the `no-cache` `.h5img` while browsers still serve a cached script causes a SHA-256
+ * mismatch (`EIO`). Version the script URL (`?v=<hash>` or versioned directory) when enabling
+ * long-lived caching, and re-run the build whenever `desktop.h5img` is rebuilt.
  */
 function cacheHeader(file, url, cache) {
   const ext = path.extname(file);

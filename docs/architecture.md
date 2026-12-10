@@ -36,7 +36,7 @@
 - **读取与缓存陷阱**：
   - 首次读取 `HEAD_PROBE = 384 KiB`（一次覆盖当前 `desktop.h5img` 的头、索引与 `DESKTOP_FIRST` 首块并留余量，保留紧随索引的数据前缀避免二次请求）。浏览器非 frame 模式下，`boot()` 起内核 Worker 的同时由页面预取这段 206 交内核复用（`image-head.ts`）；**frame 模式尚未做预取**。
   - 瞬态错误（网络断开、5xx、429、408）退避 100 / 300 / 1000 ms 重试 3 次，ETag 变更、404、416、长度或 `Content-Range` 不符立即 `EIO`。解压块放 16 MiB 内存 LRU。
-  - 持久缓存走 Cache API（`h5box-images`）：只存压缩块；头与索引**不存这里**（因为同源 JS 可写 Cache API），除非嵌入方给了摘要（按摘要存入 `pinned/<sha256>`，取出先验 SHA-256 才免发请求）。未给摘要时每次 `cache: 'no-cache'` 问服务器：Chromium 走 HTTP 缓存 304，Firefox 与 WebKit 不缓存 Range 响应，每次重下 256 KiB。
+  - 持久缓存走 Cache API（`h5box-images`）：只存压缩块；头与索引**不存这里**（因为同源 JS 可写 Cache API），除非嵌入方给了摘要（按摘要存入 `pinned/<sha256>`，取出先验 SHA-256 才免发请求）。未给摘要时每次 `cache: 'no-cache'` 问服务器：Chromium 走 HTTP 缓存 304，Firefox 与 WebKit 不缓存 Range 响应，每次重下 384 KiB。
 - **限制**：首次读文件整份读入 memfs（无部分读，大文件用[外部存储](#外部存储大文件挂进-box)）；未改动且无打开/映射/租约的镜像文件内容超出 `imageCacheBytes`（默认 64 MiB）按 LRU 释放并在下次重读；无写回 overlay。
 - **测量**（`tests/e2e/image-bench.mjs`，Chromium + `scripts/serve.mjs`）：演示镜像（26 文件，10.6 → 3.4 MiB）冷启动 2 请求 78 KiB、重载 1 个 304（0 B）；合成镜像（10,036 文件 / 10,698 项，70 → 36 MiB）挂载含取索引 53–75 ms、冷启动 3 请求 165 KiB、深处读小文件 1 请求。
 

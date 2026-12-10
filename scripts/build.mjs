@@ -200,7 +200,9 @@ async function copyAssets() {
     programs: programs ?? undefined,
     wheels: programs ? there : [],
     first: programs ? DESKTOP_FIRST : undefined,
-    colocate: programs ? ['/usr/share/fonts'] : undefined,
+    // Keep /bin (high-compression BusyBox) right after DESKTOP_FIRST so Chunk 0 stays inside HEAD_PROBE (384 KiB),
+    // followed immediately by /usr/share/fonts so font directories remain contiguous before Python wheel duplicates.
+    colocate: programs ? ['/bin', '/usr/share/fonts'] : undefined,
     onWarning: (w) => console.warn(`desktop rootfs: warning: ${w}`),
   });
   console.log(`desktop rootfs: ${d.entries} entries, ${(d.size / 1024).toFixed(0)} KiB in a ${(d.bytes / 1024).toFixed(0)} KiB image, ${programs ? there.length : 0} Python packages, sha256 ${d.sha256}`);

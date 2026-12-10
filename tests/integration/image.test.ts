@@ -250,11 +250,11 @@ describe('root filesystem images', () => {
       };
       const famA = ['Bold.ttf', 'BoldItalic.ttf', 'Italic.ttf', 'Regular.ttf'].map((name, i) => ({
         path: `/usr/share/fonts/office/fam-a/${name}`,
-        data: makeNoise(100 + i, 180 * 1024),
+        data: makeNoise(100 + i * 2, 180 * 1024),
       }));
       const famB = ['Bold.ttf', 'Regular.ttf'].map((name, i) => ({
         path: `/usr/share/fonts/office/fam-b/${name}`,
-        data: makeNoise(200 + i, 180 * 1024),
+        data: makeNoise(200 + i * 2, 180 * 1024),
       }));
       const cjkBig = makeNoise(300, 5 * 1024 * 1024);
       const cjkLicense = 'OFL license text\n';
