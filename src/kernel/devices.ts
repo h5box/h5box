@@ -24,7 +24,7 @@ let zeroBuf: Uint8Array = EMPTY;
 
 /** Returns a shared read-only zero buffer of `len` bytes (up to ZERO_MAX without allocating per read). */
 function zeros(len: number): Uint8Array {
-  if (len === 0) return EMPTY;
+  if (len <= 0) return EMPTY;
   if (len <= zeroBuf.byteLength) return zeroBuf.subarray(0, len);
   if (len <= ZERO_MAX) {
     let cap = Math.max(65536, zeroBuf.byteLength);

@@ -291,6 +291,8 @@ describe('pipe fast paths, zero-alloc I/O and semantics', () => {
     assert.equal(m1.byteOffset, 0);
     assert.equal(m1.byteLength, 1 << 20);
     assert.equal(z.read(null, 0).byteLength, 0);
+    assert.equal(z.read(null, -1).byteLength, 0);
+    assert.equal(z.pread(-16).byteLength, 0);
     assert.equal(z.read(null, (1 << 20) + 16).byteLength, (1 << 20) + 16);
   });
 });
