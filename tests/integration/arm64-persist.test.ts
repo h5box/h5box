@@ -1167,4 +1167,67 @@ describe('AArch64 translation cache P2 follow-up fixes (B124)', () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('P2-4: concurrent in-place edit during withInterpreter() does not track stale SAB or clobber new entry', async () => {
+    const { kernel, service } = makeKernel({ arm64: { memoryMaxBytes: 512 << 10 } });
+    try {
+      kernel.mkdirp('/lib');
+      const ld = tinyElf({ vaddr: 0, code: exitWith(11), dyn: true });
+      const dynV1 = tinyElf({ vaddr: 0, code: exitWith(1), dyn: true, interp: '/lib/ld.so' });
+      const dynV2 = tinyElf({ vaddr: 0, code: [0xd503201f, ...exitWith(2)], dyn: true, interp: '/lib/ld.so' });
+      const dynV3 = tinyElf({ vaddr: 0, code: [0xd503201f, 0xd503201f, ...exitWith(3)], dyn: true, interp: '/lib/ld.so' });
+      kernel.writeFile('/lib/ld.so', ld, 0o755);
+      kernel.writeFile('/dyn', dynV1, 0o755);
+
+      const ldNodes = kernel.vfs.walk(kernel.hostCtx, kernel.vfs.root, '/lib/ld.so', true, null).path;
+      const ldInode = ldNodes[ldNodes.length - 1].inode;
+      const origReadAsync = ldInode.readAsync.bind(ldInode);
+      let enteredResolve!: () => void;
+      let releaseGate!: () => void;
+      const entered = new Promise<void>((r) => (enteredResolve = r));
+      const gate = new Promise<void>((r) => (releaseGate = r));
+      let pausedOnce = false;
+      ldInode.readAsync = async (offset: number, length: number) => {
+        if (!pausedOnce) {
+          pausedOnce = true;
+          enteredResolve();
+          await gate;
+        }
+        return origReadAsync(offset, length);
+      };
+
+      // Load v1 pauses inside withInterpreter() while reading /lib/ld.so.
+      const load1P = kernel.loader.load(kernel.hostCtx, kernel.hostCred, kernel.vfs.root, '/dyn', ['/dyn'], null);
+      await entered;
+      ldInode.readAsync = origReadAsync;
+
+      // While load1 is paused, overwrite /dyn in place with v2 and complete loading v2.
+      kernel.writeFile('/dyn', dynV2, 0o755);
+      const loaded2 = await kernel.loader.load(kernel.hostCtx, kernel.hostCred, kernel.vfs.root, '/dyn', ['/dyn'], null);
+      const sab2 = loaded2.image.descriptor.arm64!.cache!;
+      assert.equal(kernel.loader.arm64MemoryBytes(), sab2.byteLength);
+
+      // Resume stale load1: it must NOT register sab1 in LRU or clobber v2's cache entry.
+      releaseGate();
+      const loaded1 = await load1P;
+      const sab1 = loaded1.image.descriptor.arm64!.cache!;
+      assert.notEqual(sab1, sab2);
+      assert.equal(kernel.loader.arm64MemoryBytes(), sab2.byteLength, 'stale load1 SAB must not be added to LRU');
+
+      // Overwriting /dyn to v3 must immediately drop sab2 (proving v2's entry.a64 stayed sab2, not sab1).
+      kernel.writeFile('/dyn', dynV3, 0o755);
+      const loaded3 = await kernel.loader.load(kernel.hostCtx, kernel.hostCred, kernel.vfs.root, '/dyn', ['/dyn'], null);
+      const sab3 = loaded3.image.descriptor.arm64!.cache!;
+      assert.notEqual(sab3, sab2);
+      assert.equal(kernel.loader.arm64MemoryBytes(), sab3.byteLength, 'overwriting v2 with v3 must drop sab2 cleanly');
+
+      // Overwriting dynamic ELF in place with a Wasm binary drops its SAB immediately as well.
+      const wasmBin = readFileSync(join(REPO_ROOT, 'userland', 'bin', 'toolbox.wasm'));
+      kernel.writeFile('/dyn', new Uint8Array(wasmBin), 0o755);
+      await kernel.loader.load(kernel.hostCtx, kernel.hostCred, kernel.vfs.root, '/dyn', ['/dyn'], null);
+      assert.equal(kernel.loader.arm64MemoryBytes(), 0, 'replacing dynamic ELF with Wasm must drop old SAB immediately');
+    } finally {
+      await service.shutdown();
+    }
+  });
 });

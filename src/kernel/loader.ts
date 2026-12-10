@@ -189,7 +189,7 @@ export class Loader {
     // re-executing a program whose memfs copy was dropped after compilation does not reload it from the image.
     if (inode instanceof MemFile) {
       const cached = this.cache.get(inode);
-      if (hit(inode, cached)) return this.finish(ctx, cred, inode, await cached.image, absolute, argv, task);
+      if (hit(inode, cached)) return this.finish(ctx, cred, inode, await cached.image, cached, absolute, argv, task);
     }
 
     const head = await inode.readAsync(0, 256);
@@ -225,7 +225,8 @@ export class Loader {
       throw new KError(E.NOEXEC);
     }
 
-    return this.finish(ctx, cred, inode, await this.image(inode, script ? 'script' : arm64 ? 'arm64' : 'wasm'), absolute, argv, task);
+    const loaded = await this.image(inode, script ? 'script' : arm64 ? 'arm64' : 'wasm');
+    return this.finish(ctx, cred, inode, loaded.image, loaded.entry, absolute, argv, task);
   }
 
   private async finish(
@@ -233,19 +234,20 @@ export class Loader {
     cred: Cred,
     inode: Inode,
     image: ExecImage,
+    entry: CacheEntry,
     absolute: string,
     argv: string[],
     task: Task | null,
   ): Promise<LoadedExecutable> {
     // --- arm64 (begin) ---
-    if (image.interpreter !== undefined) image = await this.withInterpreter(ctx, cred, ctx.cwd, image, inode, task);
+    if (image.interpreter !== undefined) image = await this.withInterpreter(ctx, cred, ctx.cwd, image, inode, entry, task);
     else if (this.a64 && image.descriptor.arm64?.cache) touchArm64(this.a64, image.descriptor.arm64.cache);
     // --- arm64 (end) ---
     return { image: { ...image, path: absolute }, argv };
   }
 
   /** The image of the file `inode`, made once for each version of the file. */
-  private async image(inode: Inode, kind: 'script' | 'arm64' | 'arm64-interp' | 'wasm'): Promise<ExecImage> {
+  private async image(inode: Inode, kind: 'script' | 'arm64' | 'arm64-interp' | 'wasm'): Promise<{ image: ExecImage; entry: CacheEntry }> {
     const store = kind === 'arm64-interp' ? this.a64!.interp : this.cache;
     let entry = store.get(inode);
     if (!hit(inode, entry)) {
@@ -262,13 +264,13 @@ export class Loader {
       const memFile = inode instanceof MemFile ? inode : null;
       const evictable = memFile !== null && memFile.sb.cacheLimit !== Infinity;
       if (!hit(inode, entry)) {
+        if (this.a64 && kind !== 'arm64-interp' && prev?.a64) dropArm64(this.a64, prev.a64);
         const made: CacheEntry = { mtime: inode.mtime, size: inode.size, modCount: inode.modCount, image: null! };
         let imagePromise: Promise<ExecImage>;
         if (kind === 'script') {
           imagePromise = scriptImage(bytes);
           if (evictable) memFile.drop();
         } else if (kind === 'arm64' || kind === 'arm64-interp') {
-          if (kind === 'arm64' && prev) dropArm64(this.a64!, prev.a64);
           imagePromise = arm64Image(bytes, this.a64!, store, inode, made);
           if (evictable) memFile.drop();
         } else {
@@ -296,7 +298,7 @@ export class Loader {
         memFile.drop();
       }
     }
-    return entry.image;
+    return { image: await entry.image, entry };
   }
 
   // --- arm64 (begin) ---
@@ -306,7 +308,15 @@ export class Loader {
    * program starts in it); a missing one is ENOENT, one the caller may not execute EACCES. The two together are made
    * once for each version of the pair.
    */
-  private async withInterpreter(ctx: FsContext, cred: Cred, base: Path, program: ExecImage, programInode: Inode, task: Task | null): Promise<ExecImage> {
+  private async withInterpreter(
+    ctx: FsContext,
+    cred: Cred,
+    base: Path,
+    program: ExecImage,
+    programInode: Inode,
+    progEntry: CacheEntry,
+    task: Task | null,
+  ): Promise<ExecImage> {
     const st = this.a64!;
     const path = program.interpreter!;
     const nodes = this.vfs.walk(ctx, base, path, true, task).path;
@@ -332,7 +342,7 @@ export class Loader {
         if (inode instanceof MemFile) inode.sb.trimCache();
         throw new KError(E.NOEXEC, `AArch64 executable: its interpreter ${path} is not an AArch64 ELF file`);
       }
-      interp = await this.image(inode, 'arm64-interp');
+      interp = (await this.image(inode, 'arm64-interp')).image;
     } else if (interp.descriptor.abi !== 'arm64') {
       throw new KError(E.NOEXEC, `AArch64 executable: its interpreter ${path} is not an AArch64 ELF file`);
     }
@@ -345,7 +355,6 @@ export class Loader {
       return image;
     }
     if (known) dropArm64(st, known.a64);
-    const progEntry = this.cache.get(programInode);
     const pairEntry: PairEntry = { interp: elf, image: null! };
     st.pairs.set(program, pairEntry);
     const building = (pairEntry.image = arm64Pair(st, this.cache, program, elf, path, programInode, progEntry, pairEntry));
@@ -720,7 +729,7 @@ async function arm64Pair(
   interp: SharedArrayBuffer,
   path: string,
   programInode: Inode,
-  progEntry: CacheEntry | undefined,
+  progEntry: CacheEntry,
   pairEntry: PairEntry,
 ): Promise<ExecImage> {
   const { elf, jit } = program.descriptor.arm64!;
@@ -742,7 +751,7 @@ async function arm64Pair(
     const [core, manager] = await Promise.all([getArm64Core(st), getArm64Manager(st)]);
     if (manager && core.sha256) await manager.restore(core.sha256, elf, interp, text, tr.cache, tr.modules);
   }
-  if (tr && trackArm64(st, tr.cache, st.pairs, program, pairEntry, fileCache.get(programInode) === progEntry) && progEntry) {
+  if (tr && trackArm64(st, tr.cache, st.pairs, program, pairEntry, fileCache.get(programInode) === progEntry)) {
     progEntry.a64 = tr.cache;
   }
   const arm64 = { ...program.descriptor.arm64!, interp: { elf: interp, base }, ...tr };
