@@ -49,7 +49,7 @@ H=$IN/h5box-src
 NODE_COMMIT=7a08097
 NODE_SHA256=4e016735c411c2450d28185280a22888f290530ed8bfacef051d777c8a1f9c83
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
-PATCHES_COMMIT=6317302
+PATCHES_COMMIT=76c074a
 # What the previous release's source attachment has that this release makes anew or that nothing in this package was
 # built from any more: 0.9.0's whole-tree archives of node.jsexe and the four rebuilt office programs (517c89a,
 # 05a16fb, 560dd10, 389b60b, 8a28436; NODE_COMMIT and the seven app commits add this release's). The four existing
