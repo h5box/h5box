@@ -18,7 +18,7 @@ with its filesystem, processes and terminals.
 - **Programs run as WebAssembly on the browser's JIT.** Nothing is interpreted instruction by instruction:
   C, C++ and Rust programs are built with upstream LLVM and Rust for the open [WALI](https://github.com/arjunr2/WALI)
   ABI (WASI preview1 programs run too), so compute-bound work runs at the speed of WebAssembly.
-- **Small.** The runtime is three scripts of about 770 KB (about 230 KB with brotli); the default BusyBox system
+- **Small.** The runtime is three scripts of about 830 KB (about 245 KB with brotli); the default BusyBox system
   boots by reading about 1 MB of its image. Big programs (Python, FFmpeg) download the first time they run.
 - **No server.** The kernel, the filesystem and the processes live in the page. HTTPS goes out through the
   browser's `fetch()` with TLS ended inside the box; keys the page injects never enter it. A WebSocket gateway is

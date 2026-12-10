@@ -159,7 +159,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 
 | 内容 | 体积 |
 | --- | --- |
-| 运行时的三个脚本（`h5box.js` 99,694 B、`kernel.worker.js` 482,669 B、`process.worker.js` 96,036 B；现行主干加入 WASI、串口与 ARM64 钩子后合计约 770 KB / brotli 约 230 KB，见 [embedding.md](embedding.md)） | 678,399 B（236,272 / 203,558 B） |
+| 运行时的三个脚本（`h5box.js` 99,694 B、`kernel.worker.js` 482,669 B、`process.worker.js` 96,036 B；现行主干合计约 830 KB / brotli 约 245 KB，见 [embedding.md](embedding.md)） | 678,399 B（236,272 / 203,558 B） |
 | 只有自带 toolbox 的镜像（一个请求取完；6aa95a0 时量的） | 233.7 KiB |
 | BusyBox 默认系统（演示镜像）：启动读头和索引 262,144 B，第一次起 shell 再读 754,690 B，两个 Range 请求 | 1,016,834 B |
 | `frame` 模式另加的 `frame.html`、`frame.js` | 17,918 B（7,782 / 6,875 B） |

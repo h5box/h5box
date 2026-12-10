@@ -13,7 +13,7 @@
 
 - **程序以 WebAssembly 在浏览器的 JIT 上跑**，不逐条解释指令：C、C++、Rust 程序用上游 LLVM 与 Rust 工具链按开放的
   [WALI](https://github.com/arjunr2/WALI) ABI 编译（WASI preview1 程序也直接跑），计算类的活是 WebAssembly 的速度。
-- **小**：运行时三个脚本约 770 KB（brotli 约 230 KB）；默认的 BusyBox 系统启动只读镜像约 1 MB。大程序（Python、FFmpeg）第一次用到才下。
+- **小**：运行时三个脚本约 830 KB（brotli 约 245 KB）；默认的 BusyBox 系统启动只读镜像约 1 MB。大程序（Python、FFmpeg）第一次用到才下。
 - **不要服务器**：内核、文件系统、进程都在页面里。HTTPS 经浏览器的 `fetch()` 出网，TLS 在盒里终结；页面注入的密钥不进盒。
   别的 TCP、UDP 流量才要可选的 WebSocket 网关。
 - **为 AI agent 做的沙箱**：模型循环在 box 外（嵌入方的页面或后端），box 执行命令、改文件：保持状态的 shell 会话、文件工具、MCP、
