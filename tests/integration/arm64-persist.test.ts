@@ -1073,4 +1073,32 @@ describe('AArch64 translation cache P2 follow-up fixes (B124)', () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('P2-2: Node store.get() rejects non-empty targetSab before returning inPlace on mismatched headers', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'h5box-a64-p2-2-'));
+    try {
+      const store = openNodeStore({ dir: tmp }, noopLog)!;
+      const flags = arm64FeatureFlags();
+      const seed = makeKernel({ arm64: true });
+      let liveSab: SharedArrayBuffer;
+      let packedBytes: Uint8Array;
+      try {
+        seed.kernel.writeFile('/prog', bigElf40, 0o755);
+        assert.equal((await run(seed.kernel, { path: '/prog', argv: ['/prog'], timeoutMs: 20000 })).code, 7);
+        const loaded = await seed.kernel.loader.load(seed.kernel.hostCtx, seed.kernel.hostCred, seed.kernel.vfs.root, '/prog', ['/prog'], null);
+        liveSab = loaded.image.descriptor.arm64!.cache!;
+        packedBytes = packCache(liveSab, { featureFlags: flags ^ FEATURE_TAIL_CALLS })!.bytes;
+      } finally {
+        await seed.service.shutdown();
+      }
+      const key = '2'.repeat(64);
+      writeFileSync(join(tmp, `${key}.tcache`), packedBytes);
+      const before = new Uint8Array(liveSab).slice();
+      const got = await store.get(key, liveSab, { featureFlags: flags, textLo: 0x400000, textHi: 0x401000 });
+      assert.equal(got, null, 'get() must return null when targetSab is already populated');
+      assert.deepEqual(new Uint8Array(liveSab), before);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

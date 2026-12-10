@@ -223,6 +223,11 @@ export function openStore(opts: Arm64CacheOption, _log: Platform['log']): Arm64C
     async get(key, targetSab, expect): Promise<Arm64CacheGetResult | null> {
       const file = fileOf(key);
       if (!file) return null;
+      if (targetSab) {
+        if (targetSab.byteLength < CACHE_BASE_BYTES) return null;
+        const w = new Int32Array(targetSab);
+        if (Atomics.load(w, CACHE_TOP) !== CACHE_BASE_BYTES || Atomics.load(w, CACHE_LOG) !== 0) return null;
+      }
       let fd: number;
       try {
         fd = fs.openSync(file, OPEN_READ_FLAGS);
@@ -247,10 +252,6 @@ export function openStore(opts: Arm64CacheOption, _log: Platform['log']): Arm64C
           }
           if (expect && !validateHeaderMatch(header, expect)) {
             return { inPlace: true, headerBytes, totalBytes: st.size };
-          }
-          const w = new Int32Array(targetSab);
-          if (Atomics.load(w, CACHE_TOP) !== CACHE_BASE_BYTES || Atomics.load(w, CACHE_LOG) !== 0) {
-            return null;
           }
           const need = CACHE_BASE_BYTES + header.payloadBytes;
           if (!growCacheFor(targetSab, need)) return null;

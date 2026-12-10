@@ -332,6 +332,17 @@ describe('arm64 persist-format: pack, restore, filter owner !== 0 and corruption
     view[0] ^= 0xff;
     assert.equal(restoreCacheInPlace(badSab, header, expect), null);
     assertCacheUntouched(badSab, textLo, textHi);
+
+    // P2-2: non-empty SAB with live records must not be wiped when header mismatches, and undersized SAB returns null.
+    const livePayloadBefore = new Uint8Array(okSab, CACHE_BASE_BYTES, header.payloadBytes).slice();
+    const mismatchedHeader = { ...header, featureFlags: flags ^ FEATURE_TAIL_CALLS };
+    assert.equal(restoreCacheInPlace(okSab, mismatchedHeader, expect), null);
+    assert.deepEqual(
+      new Uint8Array(okSab, CACHE_BASE_BYTES, header.payloadBytes),
+      livePayloadBefore,
+      'restoreCacheInPlace must not zero a non-empty SAB on header mismatch',
+    );
+    assert.equal(restoreCacheInPlace(new SharedArrayBuffer(64), header, expect), null);
   });
 });
 

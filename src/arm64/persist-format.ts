@@ -408,14 +408,15 @@ export function restoreCacheInPlace(
   header: CacheHeader,
   expected: RestoreExpect,
 ): RestoredCache | null {
+  if (cache.byteLength < CACHE_BASE_BYTES) return null;
+  const w = new Int32Array(cache);
+  if (Atomics.load(w, CACHE_TOP) !== CACHE_BASE_BYTES || Atomics.load(w, CACHE_LOG) !== 0) return null;
   const need = CACHE_BASE_BYTES + header.payloadBytes;
   const zeroOut = (): null => {
     if (need <= cache.byteLength) new Uint8Array(cache, CACHE_BASE_BYTES, header.payloadBytes).fill(0);
     return null;
   };
   if (!validateHeaderMatch(header, expected) || need > cache.byteLength) return zeroOut();
-  const w = new Int32Array(cache);
-  if (Atomics.load(w, CACHE_TOP) !== CACHE_BASE_BYTES || Atomics.load(w, CACHE_LOG) !== 0) return null;
   const payloadView = new Uint8Array(cache, CACHE_BASE_BYTES, header.payloadBytes);
   if (crc32(payloadView) !== header.payloadCrc32) return zeroOut();
   const records = validatePayloadWords(w, CACHE_BASE_BYTES >>> 2, header.payloadBytes, header.recordCount);
