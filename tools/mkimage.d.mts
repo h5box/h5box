@@ -13,6 +13,8 @@ export interface ImageSpecEntry {
   mtime?: number;
   data?: string | Uint8Array;
   source?: string;
+  /** When true and the file is a Wasm module, pre-normalize it via prepareModule() for runtime's zero-copy fast path. */
+  prepareWasm?: boolean;
   target?: string;
   rdev?: number;
 }

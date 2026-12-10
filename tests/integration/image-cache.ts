@@ -80,7 +80,7 @@ export function entriesDigest(entries: ImageSpecEntry[], mtime: number, fontCach
   }
   for (const entry of entries) {
     h.update(
-      `e:${entry.path}\0${entry.type ?? 'file'}\0${entry.mode ?? ''}\0${entry.uid ?? ''}\0${entry.gid ?? ''}\0${entry.mtime ?? ''}\0${entry.target ?? ''}\0${entry.rdev ?? ''}\0`,
+      `e:${entry.path}\0${entry.type ?? 'file'}\0${entry.mode ?? ''}\0${entry.uid ?? ''}\0${entry.gid ?? ''}\0${entry.mtime ?? ''}\0${entry.target ?? ''}\0${entry.rdev ?? ''}\0${entry.prepareWasm ? 'pw' : ''}\0`,
     );
     if (entry.data !== undefined) {
       const buf = typeof entry.data === 'string' ? Buffer.from(entry.data, 'utf8') : entry.data;

@@ -46,7 +46,7 @@
 
 import fs from 'node:fs';
 import binaryen from 'binaryen';
-import { SIGNAL_POLL_IMPORT, SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../src/wasm/module.ts';
+import { prepareModule, SIGNAL_POLL_IMPORT, SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../src/wasm/module.ts';
 
 /** Imports that may unwind/rewind the stack (module.name). */
 export const ASYNCIFY_IMPORTS = [
@@ -63,6 +63,15 @@ export const ASYNCIFY_IMPORTS = [
   // --- dynamic loading (end) ---
 ];
 
+/** Pre-normalizes an executable so runtime prepareModule() takes its zero-copy fast path. */
+function normalizeExecutable(bytes) {
+  try {
+    return prepareModule(bytes).bytes;
+  } catch {
+    return bytes;
+  }
+}
+
 /**
  * @param {Uint8Array} bytes
  * @param {{force?: boolean, optimize?: boolean, signalPoll?: boolean, sideAsyncify?: boolean}} [opts]
@@ -78,6 +87,8 @@ export function prepareWasm(bytes, opts = {}) {
   const asyncify = (needed.length > 0 || !!opts.force) && !asyncified;
   const poll = opts.signalPoll !== false && !imports.includes(`${SIGNAL_POLL_MODULE}.${SIGNAL_POLL_IMPORT}`);
   if (!asyncify && !poll) {
+    const normalized = normalizeExecutable(bytes);
+    if (normalized !== bytes) return { bytes: normalized, changed: true, reason: 'normalized shared memory and exports' };
     const reason = needed.length > 0 || asyncified ? 'already prepared' : 'no fork/setjmp imports';
     return { bytes, changed: false, reason };
   }
@@ -101,7 +112,7 @@ export function prepareWasm(bytes, opts = {}) {
     }
     if (poll) done.push(pollReport(addSignalPoll(mod)));
     if (!mod.validate()) throw new Error('prepare-wasm produced an invalid module');
-    return { bytes: mod.emitBinary(), changed: true, reason: done.join('; ') };
+    return { bytes: normalizeExecutable(mod.emitBinary()), changed: true, reason: done.join('; ') };
   } finally {
     mod.dispose();
   }

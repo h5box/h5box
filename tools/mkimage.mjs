@@ -27,6 +27,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { BytesSource, DEFAULT_CHUNK_SIZE, HEADER_SIZE, IMAGE_VERSION, MAX_CHUNK_SIZE, encodeHeader, openImage } from '../src/kernel/fs/image.ts';
 import { decodeOsBytes } from '../src/shared/codec.ts';
+import { isWasm, prepareModule } from '../src/wasm/module.ts';
 
 const SLASH = Buffer.from('/');
 
@@ -150,6 +151,7 @@ export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime
       if (e.data === undefined && e.source === undefined) throw new Error(`${p}: no data or source`);
       node.data = e.data;
       node.source = e.source;
+      if (e.prepareWasm) node.prepareWasm = true;
     } else if (type === 'symlink') {
       if (!e.target) throw new Error(`${p}: no target`);
       node.target = e.target;
@@ -170,12 +172,21 @@ export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime
   let total = 0;
   const place = (node) => {
     if (node.type !== 'file' || node.offset !== undefined) return;
-    const data =
-      node.source !== undefined
-        ? fs.readFileSync(node.source)
-        : typeof node.data === 'string'
-          ? Buffer.from(node.data)
-          : Buffer.from(node.data.buffer, node.data.byteOffset, node.data.byteLength);
+    const raw = node.source !== undefined ? fs.readFileSync(node.source) : node.data;
+    let data =
+      typeof raw === 'string'
+        ? Buffer.from(raw)
+        : Buffer.isBuffer(raw)
+          ? raw
+          : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+    if (node.prepareWasm && isWasm(data)) {
+      try {
+        const prepared = prepareModule(data).bytes;
+        data = Buffer.isBuffer(prepared) ? prepared : Buffer.from(prepared.buffer, prepared.byteOffset, prepared.byteLength);
+      } catch {
+        // Keep raw bytes if the module is malformed or unsupported.
+      }
+    }
     node.size = data.length;
     total += data.length;
     const hash = crypto.createHash('sha256').update(data).digest('hex');

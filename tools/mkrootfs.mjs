@@ -366,6 +366,8 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
   const entries = [];
   const addFile = (guestPath, data, mode = 0o644) => entries.push({ path: guestPath, data, mode });
   const addHostFile = (guestPath, hostPath, mode) => entries.push({ path: guestPath, source: hostPath, mode });
+  /** Packs a Wasm executable pre-normalized so runtime prepareModule() hits its zero-copy fast path. */
+  const addWasmFile = (guestPath, hostPath, mode) => entries.push({ path: guestPath, source: hostPath, mode, prepareWasm: true });
   const addLink = (guestPath, target) => entries.push({ path: guestPath, type: 'symlink', target });
   // Python packages need Python: picked by name, it comes along.
   const { files, warnings } = appFiles(appsDir, only && wheels.length && !only.includes('python3') ? [...only, 'python3'] : only);
@@ -376,9 +378,9 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
   const bash = apps.has('bash');
 
   // The bundled userland: one binary, many names. With BusyBox it only keeps its own.
-  addHostFile('/bin/toolbox', path.join(root, 'userland/bin/toolbox.wasm'), 0o755);
+  addWasmFile('/bin/toolbox', path.join(root, 'userland/bin/toolbox.wasm'), 0o755);
   if (busybox) {
-    addHostFile('/bin/busybox', apps.get('busybox'), 0o755);
+    addWasmFile('/bin/busybox', apps.get('busybox'), 0o755);
     for (const applet of await busyboxApplets(apps.get('busybox'))) addLink(`/${applet}`, '/bin/busybox');
   } else {
     const applets = JSON.parse(fs.readFileSync(path.join(root, 'userland/applets.json'), 'utf8'));
@@ -451,7 +453,7 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
   // is in /usr/bin, after BusyBox's links of the same name.
   for (const [name, host] of apps) {
     if (name === 'busybox') addLink('/usr/bin/busybox', '/bin/busybox');
-    else addHostFile(`/usr/bin/${name}`, host, 0o755);
+    else addWasmFile(`/usr/bin/${name}`, host, 0o755);
     entries.push(...desktopEntries(appsDir, name));
   }
   for (const [cli, app] of Object.entries(CLI_ALIASES)) {

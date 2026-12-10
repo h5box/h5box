@@ -54,10 +54,19 @@ describe('wasm module preparation', () => {
     }
   });
 
-  it('is idempotent', () => {
+  it('is idempotent and zero-copy when already normalized', async () => {
     const once = prepareModule(load('procs.wasm'));
     const twice = prepareModule(once.bytes);
-    assert.deepEqual(twice.bytes, once.bytes);
+    assert.strictEqual(twice.bytes, once.bytes, 'prepareModule returns input without copying');
+    let yields = 0;
+    const asyncTwice = await prepareModuleAsync(once.bytes, async () => {
+      yields++;
+    });
+    assert.strictEqual(asyncTwice.bytes, once.bytes, 'prepareModuleAsync returns input without copying');
+    assert.equal(yields, 0);
+    assert.deepEqual(asyncTwice.info, once.info);
+    assert.deepEqual(asyncTwice.globalExports, once.globalExports);
+    assert.equal(asyncTwice.tableExport, once.tableExport);
   });
 
   it('instantiates with a memory supplied by the embedder', () => {
@@ -214,6 +223,17 @@ describe('prepare-wasm on SIMD and exception-handling code', () => {
     word[0] = 1;
     assert.equal(exports.jump(7), 70);
     assert.equal(polls, 2);
+  });
+
+  it('pre-normalizes executables with defined memory so prepareModule takes the zero-copy fast path', () => {
+    const raw = load('hello.wasm');
+    assert.equal(parseWasm(raw).memory?.imported, false);
+    const r = prepareWasm(raw);
+    assert.equal(r.changed, true);
+    assert.equal(r.reason, 'normalized shared memory and exports');
+    const prepared = prepareModule(r.bytes);
+    assert.strictEqual(prepared.bytes, r.bytes);
+    assert.deepEqual(prepareWasm(r.bytes), { bytes: r.bytes, changed: false, reason: 'no fork/setjmp imports' });
   });
 });
 // --- ffmpeg (end) ---

@@ -561,6 +561,12 @@ function prepareModuleParts(input: Uint8Array): PreparedParts {
     addedExports.push({ name, kind: 'global', index: g.index });
   }
 
+  // Fast path: when memory is already a shared import within the 4 GiB cap (with no local memory section)
+  // and the table and every mutable global are already exported, no binary rewrite or copy is needed.
+  if (mem.imported && mem.shared && mem.maximum !== null && mem.maximum === maxPages && extraExports.length === 0 && !sections.some((s) => s.id === 5)) {
+    return { parts: [input], info, globalExports, tableExport };
+  }
+
   const parts: Uint8Array[] = [input.subarray(0, 8)];
   const hasImportSection = sections.some((s) => s.id === 2);
   const hasExportSection = sections.some((s) => s.id === 7);
@@ -637,7 +643,8 @@ async function concatAsync(parts: Uint8Array[], yieldTurn: () => Promise<void>):
  */
 export function prepareModule(input: Uint8Array): PreparedModule {
   const { parts, info, globalExports, tableExport } = prepareModuleParts(input);
-  return { bytes: concat(parts), info, globalExports, tableExport };
+  const bytes = parts.length === 1 && parts[0] === input ? input : concat(parts);
+  return { bytes, info, globalExports, tableExport };
 }
 
 /**
@@ -647,7 +654,7 @@ export function prepareModule(input: Uint8Array): PreparedModule {
  */
 export async function prepareModuleAsync(input: Uint8Array, yieldTurn: () => Promise<void>): Promise<PreparedModule> {
   const { parts, info, globalExports, tableExport } = prepareModuleParts(input);
-  const bytes = await concatAsync(parts, yieldTurn);
+  const bytes = parts.length === 1 && parts[0] === input ? input : await concatAsync(parts, yieldTurn);
   return { bytes, info, globalExports, tableExport };
 }
 
