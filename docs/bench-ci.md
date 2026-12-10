@@ -2,7 +2,7 @@
 
 本文说明 h5box 公开性能基准流水线的测试内容、运行与对齐方法、统计口径、零门槛复现步骤，以及如何验证每份结果 JSON 的密码学来源证明。
 
-- **公开看板**：<https://h5box.github.io/h5box/>
+- **公开看板**：<https://bench.h5box.dev/>
 - **工作流**：`.github/workflows/bench.yml`
 - **驱动与发布脚本**：`bench/ci/`（`fetch-apps.mjs`、`run-ci.mjs`、`arm64-order.mjs`、`node-bench.mjs`、`stats.mjs`、`workloads.mjs`、`publish.mjs`）
 - **静态看板源码**：`bench/site/`（发布时同步至 `gh-pages` 孤儿分支）
@@ -155,7 +155,7 @@ node bench/ci/run-ci.mjs --mode arm64 --browser chromium --scale full \
 
 ```bash
 # 以具体 run_id 替换 <run_id>（公开页每条记录下方已自动生成可一键复制的命令）
-curl -fsSLO "https://h5box.github.io/h5box/data/runs/<run_id>-chromium.json"
+curl -fsSLO "https://bench.h5box.dev/data/runs/<run_id>-chromium.json"
 gh attestation verify "<run_id>-chromium.json" \
   --repo h5box/h5box \
   --signer-workflow h5box/h5box/.github/workflows/bench.yml

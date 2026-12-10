@@ -27,9 +27,12 @@ function sha256Buffer(buf) {
   return createHash('sha256').update(buf).digest('hex');
 }
 
+// The dashboard's own domain (gh-pages CNAME); other repositories (forks) publish to their github.io address.
+const SITE_DOMAIN = 'bench.h5box.dev';
+
 function defaultSiteUrl(repo) {
   const [owner, name] = String(repo || 'h5box/h5box').split('/');
-  if (!owner || !name) return 'https://h5box.github.io/h5box/';
+  if (!owner || !name || `${owner}/${name}` === 'h5box/h5box') return `https://${SITE_DOMAIN}/`;
   return `https://${owner}.github.io/${name}/`;
 }
 
@@ -247,6 +250,9 @@ export function publishSite({
   const historyPath = path.join(absSite, 'data/history.json');
   const repoName = repo || loaded[0].data.run.repository || 'h5box/h5box';
   const resolvedSiteUrl = (siteUrl || defaultSiteUrl(repoName)).replace(/\/?$/, '/');
+  // Keep the custom domain: GitHub Pages serves the branch's CNAME file, and a publish must never drop it.
+  const siteHost = new URL(resolvedSiteUrl).hostname;
+  if (!siteHost.endsWith('.github.io')) fs.writeFileSync(path.join(absSite, 'CNAME'), `${siteHost}\n`);
   let history = {
     schemaVersion: SCHEMA_VERSION,
     repository: repoName,

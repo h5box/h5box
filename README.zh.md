@@ -7,7 +7,7 @@
 
 [![在线体验: h5box.dev](https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-h5box.dev-ff6a00)](https://h5box.dev/)
 [![Release](https://img.shields.io/github/v/release/h5box/h5box?label=release)](https://github.com/h5box/h5box/releases/latest)
-[![性能](https://img.shields.io/endpoint?url=https%3A%2F%2Fh5box.github.io%2Fh5box%2Fbadges%2Fsummary.json&label=%E6%80%A7%E8%83%BD)](https://h5box.github.io/h5box/)
+[![性能](https://img.shields.io/endpoint?url=https%3A%2F%2Fbench.h5box.dev%2Fbadges%2Fsummary.json&label=%E6%80%A7%E8%83%BD)](https://bench.h5box.dev/)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Browsers: Chromium · Firefox](https://img.shields.io/badge/browsers-Chromium%20%7C%20Firefox-brightgreen)](#浏览器支持与限制)
 [![Node.js ≥ 22.18](https://img.shields.io/badge/node-%E2%89%A522.18-339933)](package.json)
@@ -133,7 +133,7 @@ flowchart TB
 | `dd` 写 200 MiB 到 `/tmp` | 93 | 983 |
 | `dd` 500 MiB 过管道 | 423 | 3,071 |
 
-计算付的是 WebAssembly 的代价；起进程、管道和小 I/O 走内核跨 Worker 通道，是慢的那一边。可复现基准套件见 [bench/README.md](bench/README.md)；公开 CI 基准看板（Chromium 对照同机原生 Linux，附 Sigstore 证明）：[h5box.github.io/h5box](https://h5box.github.io/h5box/)（口径与验真见 [docs/bench-ci.md](docs/bench-ci.md)）。
+计算付的是 WebAssembly 的代价；起进程、管道和小 I/O 走内核跨 Worker 通道，是慢的那一边。可复现基准套件见 [bench/README.md](bench/README.md)；公开 CI 基准看板（Chromium 对照同机原生 Linux，附 Sigstore 证明）：[bench.h5box.dev](https://bench.h5box.dev/)（口径与验真见 [docs/bench-ci.md](docs/bench-ci.md)）。
 
 <details>
 <summary>更多实测数据（Wasm vs ARM64 JIT 基准套件与桌面应用启动）</summary>
