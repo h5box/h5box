@@ -560,25 +560,159 @@ function join(dir: string, name: string): string {
   return dir === '/' ? `/${name}` : `${dir}/${name}`;
 }
 
-// --- POSIX glob matcher (replaces picomatch in kernel.worker.js; dot: true semantics) -----------
+// --- Linear-time POSIX glob matcher (replaces picomatch in kernel.worker.js) -------------------
+// Compiles globs to a Thompson NFA (with reverse-NFA pass for !(...) negation), guaranteeing
+// O(|pattern| * |path|) matching with zero regex backtracking on the kernel thread.
 
-const DOT_SEG_SRC = '(?:^|\\/)\\.{1,2}(?:\\/|$)';
-const DOT_SEG_RE = new RegExp(DOT_SEG_SRC);
-const GLOBSTAR_SRC = `(?:(?!${DOT_SEG_SRC}).)*?`;
-const RE_ESCAPE = /[.*+?^${}()|[\]\\/]/g;
+const DOT_SEG_RE = /(?:^|\/)\.{1,2}(?:\/|$)/;
 const GLOB_META = /[*?[\]{}()!@+\\]/;
+const RANGE_RE = /^(?:([a-z])\.\.([a-z])|([A-Z])\.\.([A-Z])|(-?\d+)\.\.(-?\d+))$/;
+const FAST_EXT_TRAILING_SLASH = /^(?:\*\*\/)?(?:\*|\.\*|\*\.\*)\.\w+$/;
+const MAX_PATTERN_LENGTH = 4096;
+const MAX_GLOB_DEPTH = 16;
+const MAX_NFA_STATES = 8192;
+const MAX_BRACE_RANGE = 256;
+
 const POSIX_CLASSES: Record<string, string> = {
   alnum: 'a-zA-Z0-9',
   alpha: 'a-zA-Z',
+  ascii: '\\x00-\\x7F',
+  blank: ' \\t',
+  cntrl: '\\x00-\\x1F\\x7F',
   digit: '0-9',
+  graph: '\\x21-\\x7E',
   lower: 'a-z',
-  space: '\\s',
+  print: '\\x20-\\x7E',
+  punct: '\\-!"#$%&\'()\\*+,./:;<=>?@[\\]^_`{|}~',
+  space: ' \\t\\r\\n\\v\\f',
   upper: 'A-Z',
-  word: 'a-zA-Z0-9_',
-  xdigit: '0-9a-fA-F',
+  word: 'A-Za-z0-9_',
+  xdigit: 'A-Fa-f0-9',
 };
 
-const escapeRe = (s: string): string => s.replace(RE_ESCAPE, '\\$&');
+const OP_LIT = 0;
+const OP_NOT_SLASH = 1;
+const OP_CLASS = 2;
+const OP_GS_STEP = 3;
+const OP_SPLIT = 4;
+const OP_JMP = 5;
+const OP_NO_DOT_SEG = 6;
+const OP_NO_DOT_TAIL = 7;
+const OP_NON_EMPTY = 8;
+const OP_BOS = 9;
+const OP_NEG_SEG = 10;
+const OP_NEG_CROSS = 11;
+const OP_MATCH = 12;
+
+const SEG_START = 0;
+const SEG_AFTER_DOT = 1;
+const SEG_MID = 2;
+
+interface CharClass {
+  ascii: Uint8Array;
+  re: RegExp | null;
+}
+
+interface RevNfa {
+  insts: Inst[];
+  start: number;
+  accept: number;
+  revEps: number[][];
+  revConsume: number[][];
+  seen: Int32Array;
+  gen: number;
+}
+
+interface NegSegSpec {
+  excl: RevNfa;
+  req: RevNfa | null;
+}
+
+interface NegCrossSpec {
+  inner: RevNfa;
+  nonEmpty: boolean;
+}
+
+interface Inst {
+  op: number;
+  out: number;
+  out2: number;
+  ch: number;
+  cls?: CharClass;
+  negSeg?: NegSegSpec;
+  negCross?: NegCrossSpec;
+}
+
+interface Frag {
+  start: number;
+  exits: number[];
+}
+
+interface CompiledNfa {
+  insts: Inst[];
+  start: number;
+  accept: number;
+  hasNeg: boolean;
+}
+
+interface CompileCtx {
+  atStart: boolean;
+  afterSlash: boolean;
+  atEnd: boolean;
+  followedBySlash: boolean;
+  inNegate: boolean;
+  inRepeat: boolean;
+  depth: number;
+}
+
+/** True when `s` has a `.` or `..` path segment starting at `pos`. */
+function isDotSeg(s: string, pos: number): boolean {
+  if (s.charCodeAt(pos) !== 46) return false;
+  const c1 = s.charCodeAt(pos + 1);
+  if (c1 !== c1 || c1 === 47) return true;
+  if (c1 !== 46) return false;
+  const c2 = s.charCodeAt(pos + 2);
+  return c2 !== c2 || c2 === 47;
+}
+
+/** True when `s[pos..]` after a segment-leading `.` is neither `.` nor `..` (and stays in the segment). */
+function isValidDotTail(s: string, pos: number): boolean {
+  if (pos >= s.length) return false;
+  const c0 = s.charCodeAt(pos);
+  if (c0 === 47) return false;
+  if (c0 !== 46) return true;
+  const c1 = s.charCodeAt(pos + 1);
+  return c1 === c1 && c1 !== 47;
+}
+
+/** True when globstar may consume `s[pos]` without stepping into a `.` or `..` segment. */
+function matchGsStep(s: string, pos: number, ch: number): boolean {
+  if ((pos === 0 || s.charCodeAt(pos - 1) === 47) && isDotSeg(s, pos)) return false;
+  if (ch === 47 && isDotSeg(s, pos + 1)) return false;
+  return true;
+}
+
+function matchClass(cls: CharClass, ch: number): boolean {
+  return ch < 128 ? cls.ascii[ch] === 1 : cls.re !== null && cls.re.test(String.fromCharCode(ch));
+}
+
+function buildCharClass(expr: string): CharClass | null {
+  let re: RegExp;
+  try {
+    re = new RegExp(`^${expr}$`);
+  } catch {
+    return null;
+  }
+  const ascii = new Uint8Array(128);
+  for (let c = 0; c < 128; c++) if (re.test(String.fromCharCode(c))) ascii[c] = 1;
+  return { ascii, re };
+}
+
+function buildRangeClass(lo: number, hi: number): CharClass {
+  const ascii = new Uint8Array(128);
+  for (let c = lo; c <= hi; c++) ascii[c] = 1;
+  return { ascii, re: null };
+}
 
 /** Finds the closing bracket `]` matching `[` at `open`, or -1 if unclosed. */
 function findBracketClose(s: string, open: number): number {
@@ -645,18 +779,60 @@ function splitTopLevel(s: string, sep: string): string[] {
   return parts;
 }
 
-function compileBracketClass(rawBody: string, negated: boolean): string | null {
+/** Finds the next top-level `/` from `from`, skipping escapes, `[...]`, `(...)` and `{...}`, or `s.length`. */
+function findTopLevelSlash(s: string, from: number): number {
+  let parens = 0;
+  let braces = 0;
+  for (let i = from; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '[') {
+      const end = findBracketClose(s, i);
+      if (end !== -1) i = end;
+      continue;
+    }
+    if (ch === '(') parens++;
+    else if (ch === ')' && parens > 0) parens--;
+    else if (ch === '{') braces++;
+    else if (ch === '}' && braces > 0) braces--;
+    else if (ch === '/' && parens === 0 && braces === 0) return i;
+  }
+  return s.length;
+}
+
+/** True when `s` contains an unescaped `/` outside `[...]` or a standalone `**` branch. */
+function isCrossSegmentBody(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '[') {
+      const end = findBracketClose(s, i);
+      if (end !== -1) i = end;
+      continue;
+    }
+    if (ch === '/') return true;
+  }
+  return splitTopLevel(s, '|').some((b) => b === '**');
+}
+
+function compileBracketClass(rawBody: string, negated: boolean): CharClass | null {
   let out = '';
   for (let i = 0; i < rawBody.length; i++) {
     if (rawBody[i] === '[' && rawBody[i + 1] === ':') {
       const end = rawBody.indexOf(':]', i + 2);
       if (end !== -1) {
-        const cls = POSIX_CLASSES[rawBody.slice(i + 2, end)];
-        if (cls) {
-          out += cls;
-          i = end + 1;
-          continue;
-        }
+        const name = rawBody.slice(i + 2, end);
+        const cls = POSIX_CLASSES[name];
+        if (!cls) throw new KError(E.INVAL, `unknown POSIX character class [:${name}:] in audit pattern`);
+        out += cls;
+        i = end + 1;
+        continue;
       }
     }
     if (rawBody[i] === '\\' && i + 1 < rawBody.length) {
@@ -667,172 +843,687 @@ function compileBracketClass(rawBody: string, negated: boolean): string | null {
       out += rawBody[i];
     }
   }
-  const expr = negated ? `[^${out}/]` : `[${out}]`;
-  try {
-    new RegExp(expr);
-    return expr;
-  } catch {
-    return null;
+  return buildCharClass(negated ? `[^${out}/]` : `[${out}]`);
+}
+
+class NfaBuilder {
+  readonly insts: Inst[] = [];
+  hasNeg = false;
+
+  emit(op: number, out = -1, out2 = -1, ch = 0, cls?: CharClass, negSeg?: NegSegSpec, negCross?: NegCrossSpec): number {
+    if (this.insts.length >= MAX_NFA_STATES) throw new KError(E.INVAL, 'audit glob pattern is too complex');
+    const id = this.insts.length;
+    this.insts.push({ op, out, out2, ch, cls, negSeg, negCross });
+    return id;
+  }
+
+  patch(exits: number[], target: number): void {
+    for (let i = 0; i < exits.length; i++) {
+      const e = exits[i];
+      const inst = this.insts[e >> 1];
+      if (e & 1) inst.out2 = target;
+      else inst.out = target;
+    }
+  }
+
+  empty(): Frag {
+    const s = this.emit(OP_JMP);
+    return { start: s, exits: [s << 1] };
+  }
+
+  atom(op: number, ch = 0, cls?: CharClass, negSeg?: NegSegSpec, negCross?: NegCrossSpec): Frag {
+    const s = this.emit(op, -1, -1, ch, cls, negSeg, negCross);
+    return { start: s, exits: [s << 1] };
+  }
+
+  literal(str: string): Frag {
+    if (!str.length) return this.empty();
+    let f = this.atom(OP_LIT, str.charCodeAt(0));
+    for (let i = 1; i < str.length; i++) f = this.concat(f, this.atom(OP_LIT, str.charCodeAt(i)));
+    return f;
+  }
+
+  concat(a: Frag, b: Frag): Frag {
+    this.patch(a.exits, b.start);
+    return { start: a.start, exits: b.exits };
+  }
+
+  opt(f: Frag): Frag {
+    const s = this.emit(OP_SPLIT, f.start, -1);
+    return { start: s, exits: [...f.exits, (s << 1) | 1] };
+  }
+
+  star(f: Frag): Frag {
+    const s = this.emit(OP_SPLIT, f.start, -1);
+    this.patch(f.exits, s);
+    return { start: s, exits: [(s << 1) | 1] };
+  }
+
+  plus(f: Frag): Frag {
+    const s = this.emit(OP_SPLIT, f.start, -1);
+    this.patch(f.exits, s);
+    return { start: f.start, exits: [(s << 1) | 1] };
+  }
+
+  alt(frags: Frag[]): Frag {
+    if (frags.length === 0) return this.empty();
+    if (frags.length === 1) return frags[0];
+    const mid = frags.length >> 1;
+    const left = this.alt(frags.slice(0, mid));
+    const right = this.alt(frags.slice(mid));
+    const s = this.emit(OP_SPLIT, left.start, right.start);
+    return { start: s, exits: [...left.exits, ...right.exits] };
+  }
+
+  globstar(): Frag {
+    return this.star(this.atom(OP_GS_STEP));
+  }
+
+  finish(f: Frag): CompiledNfa {
+    const accept = this.emit(OP_MATCH);
+    this.patch(f.exits, accept);
+    return { insts: this.insts, start: f.start, accept, hasNeg: this.hasNeg };
   }
 }
 
-function compileGlobBody(src: string, atSegStart: boolean, topLevel: boolean): { re: string; endsWild: boolean; hasSlash: boolean; hasStar: boolean } {
-  let out = '';
-  let segStart = atSegStart;
+function buildReverse(nfa: CompiledNfa): RevNfa {
+  const n = nfa.insts.length;
+  const revEps: number[][] = Array.from({ length: n }, () => []);
+  const revConsume: number[][] = Array.from({ length: n }, () => []);
+  for (let u = 0; u < n; u++) {
+    const inst = nfa.insts[u];
+    const op = inst.op;
+    if (op === OP_LIT || op === OP_NOT_SLASH || op === OP_CLASS || op === OP_GS_STEP) {
+      if (inst.out >= 0) revConsume[inst.out].push(u);
+    } else if (op === OP_SPLIT) {
+      if (inst.out >= 0) revEps[inst.out].push(u);
+      if (inst.out2 >= 0) revEps[inst.out2].push(u);
+    } else if (op !== OP_MATCH) {
+      if (inst.out >= 0) revEps[inst.out].push(u);
+    }
+  }
+  return { insts: nfa.insts, start: nfa.start, accept: nfa.accept, revEps, revConsume, seen: new Int32Array(n), gen: 0 };
+}
+
+function runReverse(rev: RevNfa, s: string, lo: number, hi: number): { matched: Uint8Array; maxMatch: number } {
+  const { insts, start, revEps, revConsume, seen } = rev;
+  const matched = new Uint8Array(hi - lo + 1);
+  let maxMatch = -1;
+  let curr: number[] = [];
+  let next: number[] = [];
+  const stack: number[] = [];
+
+  const nextGen = (): number => {
+    if (++rev.gen >= 0x7fffffff) {
+      seen.fill(0);
+      rev.gen = 1;
+    }
+    return rev.gen;
+  };
+
+  const addClosure = (init: number, pos: number, out: number[], gen: number): void => {
+    if (seen[init] === gen) return;
+    seen[init] = gen;
+    stack.push(init);
+    while (stack.length > 0) {
+      const st = stack.pop()!;
+      if (st === start) {
+        matched[pos - lo] = 1;
+        if (pos > maxMatch) maxMatch = pos;
+      }
+      out.push(st);
+      const eps = revEps[st];
+      for (let i = 0; i < eps.length; i++) {
+        const u = eps[i];
+        if (seen[u] === gen) continue;
+        const op = insts[u].op;
+        if (op === OP_NO_DOT_SEG && isDotSeg(s, pos)) continue;
+        if (op === OP_NO_DOT_TAIL && !isValidDotTail(s, pos)) continue;
+        if (op === OP_NON_EMPTY && pos >= s.length) continue;
+        if (op === OP_BOS && pos !== 0) continue;
+        seen[u] = gen;
+        stack.push(u);
+      }
+    }
+  };
+
+  addClosure(rev.accept, hi, curr, nextGen());
+  for (let pos = hi; pos > lo && curr.length > 0; pos--) {
+    const c = pos - 1;
+    const ch = s.charCodeAt(c);
+    const gen = nextGen();
+    next.length = 0;
+    for (let i = 0; i < curr.length; i++) {
+      const cons = revConsume[curr[i]];
+      for (let j = 0; j < cons.length; j++) {
+        const u = cons[j];
+        const inst = insts[u];
+        const op = inst.op;
+        let ok = false;
+        if (op === OP_LIT) ok = ch === inst.ch;
+        else if (op === OP_NOT_SLASH) ok = ch !== 47;
+        else if (op === OP_CLASS) ok = matchClass(inst.cls!, ch);
+        else if (op === OP_GS_STEP) ok = matchGsStep(s, c, ch);
+        if (ok) addClosure(u, c, next, gen);
+      }
+    }
+    const tmp = curr;
+    curr = next;
+    next = tmp;
+  }
+  return { matched, maxMatch };
+}
+
+function compileGlobBody(
+  b: NfaBuilder,
+  src: string,
+  ctx: CompileCtx,
+): { frag: Frag; endsWild: boolean; hasSlash: boolean } {
+  let frag: Frag | null = null;
+  let segState = ctx.atStart || ctx.afterSlash ? SEG_START : SEG_MID;
+  let afterSlashNow = ctx.afterSlash;
+  let afterStar = false;
   let endsWild = false;
   let hasSlash = false;
-  let hasStar = false;
+
+  const append = (f: Frag): void => {
+    frag = frag ? b.concat(frag, f) : f;
+  };
 
   for (let i = 0; i < src.length; ) {
     const ch = src[i];
     if (ch === '\\') {
-      out += i + 1 < src.length ? escapeRe(src[++i]) : '\\\\';
+      const code = i + 1 < src.length ? src.charCodeAt(++i) : 92;
+      append(b.atom(OP_LIT, code));
       i++;
-      segStart = false;
+      segState = SEG_MID;
+      afterSlashNow = false;
+      afterStar = false;
       endsWild = false;
       continue;
     }
-    // Leading `**` at the start of a top-level pattern (standalone `**` or `**/...`).
-    if (topLevel && i === 0 && src.startsWith('**') && (src.length === 2 || src[2] === '/')) {
+
+    // Leading `**` at start of pattern or immediately after `/` inside `{...}` / extglob.
+    if (i === 0 && (ctx.atStart || ctx.afterSlash) && src.startsWith('**') && (src.length === 2 || src[2] === '/')) {
       let j = 2;
       while (src.startsWith('/**', j) && (j + 3 === src.length || src[j + 3] === '/')) j += 3;
       if (j === src.length) {
-        out += `(?!${DOT_SEG_SRC})${GLOBSTAR_SRC}`;
-        endsWild = true;
-        segStart = false;
+        append(b.concat(b.atom(OP_NO_DOT_SEG), b.globstar()));
+        endsWild = ctx.atStart && ctx.atEnd;
+        segState = SEG_MID;
+        afterSlashNow = false;
+        afterStar = false;
         i = j;
         continue;
       }
       hasSlash = true;
-      out += `(?:^|\\/|${GLOBSTAR_SRC}\\/)`;
-      segStart = true;
+      if (ctx.atStart) {
+        append(b.alt([b.atom(OP_BOS), b.atom(OP_LIT, 47), b.concat(b.globstar(), b.atom(OP_LIT, 47))]));
+      } else {
+        append(b.opt(b.concat(b.atom(OP_NO_DOT_SEG), b.concat(b.globstar(), b.atom(OP_LIT, 47)))));
+      }
+      segState = SEG_START;
+      afterSlashNow = true;
+      afterStar = false;
       endsWild = false;
       i = j + 1;
       continue;
     }
+
     if (ch === '/') {
       hasSlash = true;
-      if (topLevel && src.startsWith('/**', i) && (i + 3 === src.length || src[i + 3] === '/')) {
+      if (src.startsWith('/**', i) && (i + 3 === src.length || src[i + 3] === '/')) {
         let j = i + 3;
         while (src.startsWith('/**', j) && (j + 3 === src.length || src[j + 3] === '/')) j += 3;
-        if (i === 0) {
+        const slashGs = b.concat(b.atom(OP_LIT, 47), b.concat(b.atom(OP_NO_DOT_SEG), b.globstar()));
+        if (i === 0 && ctx.atStart) {
           if (j === src.length) {
-            out += `\\/(?!\\.{1,2}(?:\\/|$))${GLOBSTAR_SRC}`;
-            segStart = false;
-            endsWild = false;
+            append(slashGs);
+            segState = SEG_MID;
+            afterSlashNow = false;
             i = j;
           } else {
-            out += `\\/(?:(?!\\.{1,2}(?:\\/|$))${GLOBSTAR_SRC}\\/)?`;
-            segStart = true;
-            endsWild = false;
+            append(b.concat(slashGs, b.atom(OP_LIT, 47)));
+            segState = SEG_START;
+            afterSlashNow = true;
             i = j + 1;
           }
         } else if (j === src.length) {
-          out += `(?:\\/(?!\\.{1,2}(?:\\/|$))${GLOBSTAR_SRC}|$)`;
-          segStart = false;
-          endsWild = false;
+          const allowEmpty = !ctx.inNegate && (ctx.followedBySlash || (ctx.atEnd && !afterStar));
+          append(allowEmpty ? b.opt(slashGs) : slashGs);
+          segState = SEG_MID;
+          afterSlashNow = false;
           i = j;
         } else {
-          out += `(?:\\/(?!\\.{1,2}(?:\\/|$))${GLOBSTAR_SRC}\\/|\\/)`;
-          segStart = true;
-          endsWild = false;
+          append(b.concat(b.opt(slashGs), b.atom(OP_LIT, 47)));
+          segState = SEG_START;
+          afterSlashNow = true;
           i = j + 1;
         }
+        afterStar = false;
+        endsWild = false;
         continue;
       }
-      out += '\\/';
-      segStart = true;
+      append(b.atom(OP_LIT, 47));
+      segState = SEG_START;
+      afterSlashNow = true;
+      afterStar = false;
       endsWild = false;
       i++;
       continue;
     }
+
     // Extglobs: ?(a|b), *(a|b), +(a|b), @(a|b), !(a|b).
     if ('?*+@!'.includes(ch) && src[i + 1] === '(') {
       const close = findBalancedClose(src, i + 1, '(', ')');
       if (close !== -1) {
-        const alts = splitTopLevel(src.slice(i + 2, close), '|')
-          .map((b) => compileGlobBody(b, false, false).re)
-          .join('|');
+        if (ctx.depth + 1 > MAX_GLOB_DEPTH) throw new KError(E.INVAL, 'audit glob nesting depth exceeds limit');
+        const innerSrc = src.slice(i + 2, close);
+        const isLocalEnd = close + 1 === src.length;
+        const branchAtEnd = isLocalEnd && ctx.atEnd;
+        const branchFollowedBySlash = (close + 1 < src.length && src[close + 1] === '/') || (isLocalEnd && ctx.followedBySlash);
+
         if (ch === '!') {
-          const atBoundary = close + 1 === src.length || src[close + 1] === '/';
-          out += atBoundary ? `(?:(?!(?:${alts})(?:\\/|$))[^/]*?)` : `(?:(?!(?:${alts}))[^/]*?)`;
-        } else if (ch === '@') {
-          out += `(?:${alts})`;
-        } else {
-          out += `(?:${alts})${ch}`;
+          if (ctx.inNegate) throw new KError(E.INVAL, 'nested negated extglob !(...) is not supported in audit patterns');
+          if (ctx.inRepeat) throw new KError(E.INVAL, 'negated extglob !(...) inside +(...) or *(...) is not supported in audit patterns');
+          const branches = splitTopLevel(innerSrc, '|');
+          if (isCrossSegmentBody(innerSrc)) {
+            if (!branchAtEnd) throw new KError(E.INVAL, 'cross-segment negated extglob !(...) must appear at the end of an audit pattern');
+            const subB = new NfaBuilder();
+            const subCtx: CompileCtx = {
+              atStart: ctx.atStart && i === 0,
+              afterSlash: afterSlashNow,
+              atEnd: true,
+              followedBySlash: false,
+              inNegate: true,
+              inRepeat: false,
+              depth: ctx.depth + 1,
+            };
+            const innerFrag = subB.alt(branches.map((br) => compileGlobBody(subB, br, subCtx).frag));
+            const revInner = buildReverse(subB.finish(innerFrag));
+            b.hasNeg = true;
+            hasSlash = true;
+            append(b.concat(b.atom(OP_NEG_CROSS, 0, undefined, undefined, { inner: revInner, nonEmpty: ctx.atStart && i === 0 }), b.globstar()));
+            segState = SEG_MID;
+            afterSlashNow = false;
+            afterStar = false;
+            endsWild = false;
+            i = close + 1;
+            continue;
+          }
+
+          // Segment-local !(inner)<restOfSeg>.
+          const segRestEnd = findTopLevelSlash(src, close + 1);
+          if (segRestEnd === src.length && !ctx.atEnd && !ctx.followedBySlash) {
+            throw new KError(E.INVAL, 'negated extglob !(...) inside a group cannot be followed by a same-segment suffix');
+          }
+          const restSrc = src.slice(close + 1, segRestEnd);
+          const subCtx: CompileCtx = {
+            atStart: false,
+            afterSlash: false,
+            atEnd: false,
+            followedBySlash: false,
+            inNegate: true,
+            inRepeat: false,
+            depth: ctx.depth + 1,
+          };
+          const exclB = new NfaBuilder();
+          let exclFrag = exclB.alt(branches.map((br) => compileGlobBody(exclB, br, subCtx).frag));
+          let reqRev: RevNfa | null = null;
+          let restEndsWild = false;
+          if (restSrc.length > 0) {
+            const restExcl = compileGlobBody(exclB, restSrc, subCtx);
+            if (restExcl.hasSlash) throw new KError(E.INVAL, 'negated extglob !(...) suffix cannot contain /');
+            exclFrag = exclB.concat(exclFrag, restExcl.frag);
+            restEndsWild = restExcl.endsWild;
+            const reqB = new NfaBuilder();
+            const restReq = compileGlobBody(reqB, restSrc, subCtx);
+            reqRev = buildReverse(reqB.finish(restReq.frag));
+          }
+          const exclRev = buildReverse(exclB.finish(exclFrag));
+          b.hasNeg = true;
+          append(b.atom(OP_NEG_SEG, 0, undefined, { excl: exclRev, req: reqRev }));
+          segState = SEG_MID;
+          afterSlashNow = false;
+          afterStar = false;
+          endsWild = restEndsWild;
+          i = segRestEnd;
+          continue;
         }
-        segStart = false;
+
+        const isRep = ch === '+' || ch === '*';
+        const subCtx: CompileCtx = {
+          atStart: !isRep && ctx.atStart && i === 0,
+          afterSlash: !isRep && afterSlashNow,
+          atEnd: !isRep && branchAtEnd,
+          followedBySlash: !isRep && branchFollowedBySlash,
+          inNegate: ctx.inNegate,
+          inRepeat: ctx.inRepeat || isRep,
+          depth: ctx.depth + 1,
+        };
+        const compiled = splitTopLevel(innerSrc, '|').map((br) => compileGlobBody(b, br, subCtx));
+        if (compiled.some((c) => c.hasSlash)) hasSlash = true;
+        const groupFrag = b.alt(compiled.map((c) => c.frag));
+        if (ch === '@') append(groupFrag);
+        else if (ch === '?') append(b.opt(groupFrag));
+        else if (ch === '*') append(b.star(groupFrag));
+        else append(b.plus(groupFrag));
+        segState = SEG_MID;
+        afterSlashNow = false;
+        afterStar = false;
         endsWild = false;
         i = close + 1;
         continue;
       }
     }
+
     if (ch === '*') {
       let n = 0;
       while (src[i] === '*') {
         i++;
         n++;
       }
-      if (n === 1) hasStar = true;
-      out += segStart ? '(?!\\.{1,2}(?:\\/|$))(?=.)[^/]*?' : '[^/]*?';
-      segStart = false;
+      let starFrag = b.star(b.atom(OP_NOT_SLASH));
+      if (segState === SEG_START) {
+        starFrag = b.concat(b.atom(OP_NO_DOT_SEG), b.concat(b.atom(OP_NON_EMPTY), starFrag));
+      } else if (segState === SEG_AFTER_DOT) {
+        starFrag = b.concat(b.atom(OP_NO_DOT_TAIL), starFrag);
+      }
+      append(starFrag);
+      segState = SEG_MID;
+      afterSlashNow = false;
+      afterStar = true;
       endsWild = n === 1;
       continue;
     }
+
     if (ch === '?') {
-      out += '[^/]';
-      segStart = false;
+      append(b.atom(OP_NOT_SLASH));
+      segState = SEG_MID;
+      afterSlashNow = false;
+      afterStar = false;
       endsWild = false;
       i++;
       continue;
     }
+
     if (ch === '[') {
       const close = findBracketClose(src, i);
       if (close !== -1) {
         const negated = src[i + 1] === '^';
-        const compiled = compileBracketClass(src.slice(i + 1 + (negated ? 1 : 0), close), negated);
-        if (compiled) {
-          out += compiled;
-          segStart = false;
+        const cls = compileBracketClass(src.slice(i + 1 + (negated ? 1 : 0), close), negated);
+        if (cls) {
+          append(b.atom(OP_CLASS, 0, cls));
+          segState = SEG_MID;
+          afterSlashNow = false;
+          afterStar = false;
           endsWild = true;
           i = close + 1;
           continue;
         }
       }
-      out += '\\[';
-      segStart = false;
+      append(b.atom(OP_LIT, 91));
+      segState = SEG_MID;
+      afterSlashNow = false;
+      afterStar = false;
       endsWild = false;
       i++;
       continue;
     }
+
     if (ch === '{') {
       const close = findBalancedClose(src, i, '{', '}');
       if (close !== -1) {
-        const parts = splitTopLevel(src.slice(i + 1, close), ',');
+        const inner = src.slice(i + 1, close);
+        const parts = splitTopLevel(inner, ',');
         if (parts.length > 1) {
-          out += `(?:${parts.map((p) => compileGlobBody(p, false, false).re).join('|')})`;
-          segStart = false;
+          if (ctx.depth + 1 > MAX_GLOB_DEPTH) throw new KError(E.INVAL, 'audit glob nesting depth exceeds limit');
+          const isLocalEnd = close + 1 === src.length;
+          const subCtx: CompileCtx = {
+            atStart: ctx.atStart && i === 0,
+            afterSlash: afterSlashNow,
+            atEnd: isLocalEnd && ctx.atEnd,
+            followedBySlash: (close + 1 < src.length && src[close + 1] === '/') || (isLocalEnd && ctx.followedBySlash),
+            inNegate: ctx.inNegate,
+            inRepeat: ctx.inRepeat,
+            depth: ctx.depth + 1,
+          };
+          const compiled = parts.map((p) => compileGlobBody(b, p, subCtx));
+          if (compiled.some((c) => c.hasSlash)) hasSlash = true;
+          append(b.alt(compiled.map((c) => c.frag)));
+          segState = SEG_MID;
+          afterSlashNow = false;
+          afterStar = false;
+          endsWild = false;
+          i = close + 1;
+          continue;
+        }
+        const rm = RANGE_RE.exec(inner);
+        if (rm) {
+          if (rm[1] || rm[3]) {
+            const a = (rm[1] ?? rm[3]).charCodeAt(0);
+            const c = (rm[2] ?? rm[4]).charCodeAt(0);
+            append(b.atom(OP_CLASS, 0, buildRangeClass(Math.min(a, c), Math.max(a, c))));
+          } else {
+            const a = Number(rm[5]);
+            const c = Number(rm[6]);
+            if (Math.abs(c - a) > MAX_BRACE_RANGE) throw new KError(E.INVAL, `brace range {${inner}} exceeds limit of ${MAX_BRACE_RANGE}`);
+            const lo = Math.min(a, c);
+            const hi = Math.max(a, c);
+            const pad =
+              (rm[5].length > 1 && rm[5].startsWith('0')) || (rm[6].length > 1 && rm[6].startsWith('0'))
+                ? Math.max(rm[5].length, rm[6].length)
+                : 0;
+            if (pad === 0 && lo >= 0 && hi <= 9) {
+              append(b.atom(OP_CLASS, 0, buildRangeClass(48 + lo, 48 + hi)));
+            } else {
+              const vals: Frag[] = [];
+              for (let v = lo; v <= hi; v++) {
+                const text = pad > 0 && v >= 0 ? String(v).padStart(pad, '0') : String(v);
+                vals.push(b.literal(text));
+              }
+              append(b.alt(vals));
+            }
+          }
+          segState = SEG_MID;
+          afterSlashNow = false;
+          afterStar = false;
           endsWild = false;
           i = close + 1;
           continue;
         }
       }
-      out += '\\{';
-      segStart = false;
+      append(b.atom(OP_LIT, 123));
+      segState = SEG_MID;
+      afterSlashNow = false;
+      afterStar = false;
       endsWild = false;
       i++;
       continue;
     }
-    out += escapeRe(ch);
-    segStart = false;
+
+    append(b.atom(OP_LIT, src.charCodeAt(i)));
+    segState = ch === '.' && segState === SEG_START ? SEG_AFTER_DOT : SEG_MID;
+    afterSlashNow = false;
+    afterStar = false;
     endsWild = false;
     i++;
   }
-  return { re: out, endsWild, hasSlash, hasStar };
+  return { frag: frag ?? b.empty(), endsWild, hasSlash };
+}
+
+function makeNfaMatcher(nfa: CompiledNfa): (s: string) => boolean {
+  const { insts, start, hasNeg } = nfa;
+  const seen = new Int32Array(insts.length);
+  const stack: number[] = [];
+  let gen = 0;
+
+  return (s: string): boolean => {
+    const len = s.length;
+    if (len === 0) return false;
+    let curr: number[] = [];
+    let next: number[] = [];
+    let matched = false;
+    const deferred = hasNeg ? new Map<number, number[]>() : null;
+    const segCache = hasNeg ? new Map<number, { segStart: number; segEnd: number; excl: Uint8Array; maxReq: number }>() : null;
+    const crossCache = hasNeg ? new Map<number, Uint8Array>() : null;
+
+    const nextGen = (): number => {
+      if (++gen >= 0x7fffffff) {
+        seen.fill(0);
+        gen = 1;
+      }
+      return gen;
+    };
+
+    const addClosure = (init: number, pos: number, out: number[], g: number): void => {
+      if (seen[init] === g) return;
+      seen[init] = g;
+      stack.push(init);
+      while (stack.length > 0) {
+        const st = stack.pop()!;
+        const inst = insts[st];
+        const op = inst.op;
+        if (op === OP_MATCH) {
+          if (pos === len) matched = true;
+          continue;
+        }
+        if (op === OP_JMP) {
+          if (seen[inst.out] !== g) {
+            seen[inst.out] = g;
+            stack.push(inst.out);
+          }
+          continue;
+        }
+        if (op === OP_SPLIT) {
+          if (seen[inst.out2] !== g) {
+            seen[inst.out2] = g;
+            stack.push(inst.out2);
+          }
+          if (seen[inst.out] !== g) {
+            seen[inst.out] = g;
+            stack.push(inst.out);
+          }
+          continue;
+        }
+        if (op === OP_NO_DOT_SEG) {
+          if (!isDotSeg(s, pos) && seen[inst.out] !== g) {
+            seen[inst.out] = g;
+            stack.push(inst.out);
+          }
+          continue;
+        }
+        if (op === OP_NO_DOT_TAIL) {
+          if (isValidDotTail(s, pos) && seen[inst.out] !== g) {
+            seen[inst.out] = g;
+            stack.push(inst.out);
+          }
+          continue;
+        }
+        if (op === OP_NON_EMPTY) {
+          if (pos < len && seen[inst.out] !== g) {
+            seen[inst.out] = g;
+            stack.push(inst.out);
+          }
+          continue;
+        }
+        if (op === OP_BOS) {
+          if (pos === 0 && seen[inst.out] !== g) {
+            seen[inst.out] = g;
+            stack.push(inst.out);
+          }
+          continue;
+        }
+        if (op === OP_NEG_CROSS) {
+          const spec = inst.negCross!;
+          if (spec.nonEmpty && pos >= len) continue;
+          let excl = crossCache!.get(st);
+          if (!excl) {
+            excl = runReverse(spec.inner, s, 0, len).matched;
+            crossCache!.set(st, excl);
+          }
+          if (excl[pos] === 0 && seen[inst.out] !== g) {
+            seen[inst.out] = g;
+            stack.push(inst.out);
+          }
+          continue;
+        }
+        if (op === OP_NEG_SEG) {
+          const spec = inst.negSeg!;
+          const sl = s.indexOf('/', pos);
+          const segEnd = sl === -1 ? len : sl;
+          let entry = segCache!.get(st);
+          if (!entry || entry.segEnd !== segEnd) {
+            const segStart = pos > 0 ? s.lastIndexOf('/', pos - 1) + 1 : 0;
+            const excl = runReverse(spec.excl, s, segStart, segEnd).matched;
+            const maxReq = spec.req ? runReverse(spec.req, s, segStart, segEnd).maxMatch : segEnd;
+            entry = { segStart, segEnd, excl, maxReq };
+            segCache!.set(st, entry);
+          }
+          if (pos <= entry.maxReq && entry.excl[pos - entry.segStart] === 0) {
+            if (segEnd === pos) {
+              if (seen[inst.out] !== g) {
+                seen[inst.out] = g;
+                stack.push(inst.out);
+              }
+            } else {
+              let bucket = deferred!.get(segEnd);
+              if (!bucket) {
+                bucket = [];
+                deferred!.set(segEnd, bucket);
+              }
+              bucket.push(inst.out);
+            }
+          }
+          continue;
+        }
+        out.push(st);
+      }
+    };
+
+    let curGen = nextGen();
+    addClosure(start, 0, curr, curGen);
+
+    for (let pos = 0; pos <= len; pos++) {
+      if (deferred && deferred.size > 0) {
+        const due = deferred.get(pos);
+        if (due) {
+          deferred.delete(pos);
+          for (let i = 0; i < due.length; i++) addClosure(due[i], pos, curr, curGen);
+        }
+      }
+      if (pos === len) return matched;
+      if (curr.length === 0) {
+        if (!deferred || deferred.size === 0) return false;
+        curGen = nextGen();
+        continue;
+      }
+      const ch = s.charCodeAt(pos);
+      curGen = nextGen();
+      next.length = 0;
+      for (let i = 0; i < curr.length; i++) {
+        const inst = insts[curr[i]];
+        const op = inst.op;
+        let ok = false;
+        if (op === OP_LIT) ok = ch === inst.ch;
+        else if (op === OP_NOT_SLASH) ok = ch !== 47;
+        else if (op === OP_CLASS) ok = matchClass(inst.cls!, ch);
+        else if (op === OP_GS_STEP) ok = matchGsStep(s, pos, ch);
+        if (ok) addClosure(inst.out, pos + 1, next, curGen);
+      }
+      const tmp = curr;
+      curr = next;
+      next = tmp;
+    }
+    return matched;
+  };
 }
 
 function compileOnePattern(pattern: string): (path: string) => boolean {
   if (!pattern) return () => false;
+  if (pattern.length > MAX_PATTERN_LENGTH) {
+    throw new KError(E.INVAL, `audit glob pattern exceeds maximum length of ${MAX_PATTERN_LENGTH}`);
+  }
   let bangs = 0;
   while (bangs < pattern.length && pattern[bangs] === '!' && pattern[bangs + 1] !== '(') bangs++;
   const negated = (bangs & 1) === 1;
@@ -858,12 +1549,22 @@ function compileOnePattern(pattern: string): (path: string) => boolean {
     }
   }
 
-  const { re, endsWild, hasSlash, hasStar } = compileGlobBody(raw, true, true);
-  const full = new RegExp(`^(?:${re}${endsWild || (!hasSlash && hasStar) ? '\\/?' : ''})$`);
-  return negated ? (s) => s.length > 0 && !full.test(s) : (s) => s.length > 0 && full.test(s);
+  const b = new NfaBuilder();
+  const { frag, endsWild } = compileGlobBody(b, raw, {
+    atStart: true,
+    afterSlash: false,
+    atEnd: true,
+    followedBySlash: false,
+    inNegate: false,
+    inRepeat: false,
+    depth: 0,
+  });
+  const body = endsWild || FAST_EXT_TRAILING_SLASH.test(raw) ? b.concat(frag, b.opt(b.atom(OP_LIT, 47))) : frag;
+  const match = makeNfaMatcher(b.finish(body));
+  return negated ? (s) => s.length > 0 && !match(s) : match;
 }
 
-/** Compiles a list of POSIX glob patterns (matching dotfiles, like picomatch with `{ dot: true }`). */
+/** Compiles a list of POSIX glob patterns (matching dotfiles; linear-time Thompson NFA). */
 export function compileAuditPatterns(patterns: readonly string[]): (path: string) => boolean {
   if (!patterns.length) return () => false;
   const matchers = patterns.map(compileOnePattern);

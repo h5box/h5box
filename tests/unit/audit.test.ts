@@ -295,6 +295,133 @@ describe('which directories’ changes are ignored, counted or listed', () => {
         assert.equal(ours(s), ref(s), `pattern ${JSON.stringify(p)} on ${JSON.stringify(s)}`);
       }
     }
+    // All 14 POSIX character classes match picomatch({ dot: true }) across ASCII and Unicode samples.
+    const posixClasses = ['alnum', 'alpha', 'ascii', 'blank', 'cntrl', 'digit', 'graph', 'lower', 'print', 'punct', 'space', 'upper', 'word', 'xdigit'];
+    const posixChars = ['a', 'Z', '0', '9', 'f', '_', ' ', '\t', '\n', '\r', '\v', '\f', '\u00A0', '\x00', '\x1f', '\x7f', '!', '@', '-', '#', '[', ']', '\\', 'b', 'p', 'u', 'n', 'c', 't'];
+    for (const cls of posixClasses) {
+      const pat = `/a/[[:${cls}:]]`;
+      const ours = compileAuditPatterns([pat]);
+      const ref = picomatch([pat], { dot: true });
+      for (const ch of posixChars) {
+        const sample = `/a/${ch}`;
+        assert.equal(ours(sample), ref(sample), `${pat} on ${JSON.stringify(sample)}`);
+      }
+    }
+    // Report P0-3 concrete regression: /a/[[:blank:]] and /a/[[:punct:]] must not degrade to literal sets, and space excludes U+00A0.
+    const blankAudit = audit({ ignore: ['/a/[[:blank:]]'], summarize: [] });
+    assert.equal(classify(blankAudit, '/a/ '), null);
+    assert.equal(classify(blankAudit, '/a/\t'), null);
+    assert.equal(classify(blankAudit, '/a/b'), '');
+    assert.equal(classify(blankAudit, '/a/b/sub'), '');
+    assert.equal(classify(blankAudit, '/a/a'), '');
+    assert.equal(classify(blankAudit, '/a/['), '');
+    assert.equal(classify(blankAudit, '/a/]'), '');
+    assert.equal(compileAuditPatterns(['/a/[[:space:]]'])('/a/\u00A0'), false);
+
+    // Report P0-4: /*/**, /a/*/**, /**/, /**/a match picomatch({ dot: true }) without over-broad ignoring.
+    for (const p of ['/*/**', '/a/*/**', '/**/', '/**/a']) {
+      const ours = compileAuditPatterns([p]);
+      const ref = picomatch([p], { dot: true });
+      for (const s of ['/', '//', '/etc', '/root', '/tmp', '/etc/a', '/etc/a/b', '/a', '/a/', '/a/b', '/a/b/', '/a/b/c', '/a/b/c/d', '/x/a', '/x/y/a', 'a', '//a']) {
+        assert.equal(ours(s), ref(s), `P0-4 ${p} on ${JSON.stringify(s)}`);
+      }
+    }
+    const starGlobIgnore = audit({ ignore: ['/*/**'], summarize: [] });
+    assert.equal(classify(starGlobIgnore, '/etc'), '');
+    assert.equal(classify(starGlobIgnore, '/root'), '');
+    assert.equal(classify(starGlobIgnore, '/tmp'), '');
+    assert.equal(classify(starGlobIgnore, '/etc/a'), null);
+    const subStarGlob = audit({ ignore: [], summarize: ['/a/*/**'] });
+    assert.equal(classify(subStarGlob, '/a/b'), '');
+    assert.equal(classify(subStarGlob, '/a/b/c'), '/a/b/c');
+    const rootSlashGlob = audit({ ignore: ['/**/'], summarize: [] });
+    assert.equal(classify(rootSlashGlob, '/'), '');
+    const slashGlobA = audit({ ignore: ['/**/a'], summarize: [] });
+    assert.equal(classify(slashGlobA, '/a'), '');
+    assert.equal(classify(slashGlobA, '/x/a'), null);
+
+    // Report P0-1: globstar ** inside braces and extglobs (direct & Audit.classify).
+    const braceSum = audit({ ignore: [], summarize: ['{**/node_modules,**/.git}'] });
+    for (const [dir, expect] of [
+      ['/node_modules', '/node_modules'],
+      ['/p/node_modules', '/p/node_modules'],
+      ['/a/b/node_modules', '/a/b/node_modules'],
+      ['/a/b/node_modules/pkg', '/a/b/node_modules'],
+      ['/a/.git', '/a/.git'],
+      ['/a/b/.git/objects', '/a/b/.git'],
+      ['/a/b/src', ''],
+    ] as const) {
+      assert.equal(classify(braceSum, dir), expect, `{**/node_modules,**/.git} classify ${dir}`);
+    }
+    const extTmp = compileAuditPatterns(['@(/tmp/**|/var/tmp/**)']);
+    for (const s of ['/tmp', '/tmp/f', '/tmp/a/b', '/var/tmp', '/var/tmp/f', '/var/tmp/a/b']) assert.equal(extTmp(s), true, `@(/tmp/**|/var/tmp/**) on ${s}`);
+    assert.equal(extTmp('/etc'), false);
+    const extTmpAudit = audit({ ignore: [], summarize: ['@(/tmp/**|/var/tmp/**)'] });
+    assert.equal(classify(extTmpAudit, '/var/tmp'), '/var/tmp');
+    assert.equal(classify(extTmpAudit, '/tmp'), '/tmp');
+    const braceDeep = compileAuditPatterns(['/a/{**/foo,**/bar}']);
+    for (const s of ['/a/foo', '/a/b/foo', '/a/b/c/foo', '/a/bar', '/a/b/bar']) assert.equal(braceDeep(s), true, `/a/{**/foo,**/bar} on ${s}`);
+    assert.equal(braceDeep('/a/./foo'), false);
+    assert.equal(braceDeep('/a/b/baz'), false);
+    const braceSub = compileAuditPatterns(['/app/{src/**,dist/**}']);
+    for (const s of ['/app/src', '/app/src/a', '/app/src/a/b', '/app/dist', '/app/dist/x/y']) assert.equal(braceSub(s), true, `/app/{src/**,dist/**} on ${s}`);
+    assert.equal(braceSub('/app/other'), false);
+    const braceTmp = compileAuditPatterns(['{/tmp/**,/var/tmp/**}']);
+    for (const s of ['/tmp', '/tmp/x', '/tmp/x/y', '/var/tmp', '/var/tmp/x/y']) assert.equal(braceTmp(s), true, `{/tmp/**,/var/tmp/**} on ${s}`);
+    assert.equal(braceTmp('/etc/x'), false);
+    const braceMid = compileAuditPatterns(['/app/{src/**,dist/**}/sub']);
+    for (const s of ['/app/src/sub', '/app/src/a/sub', '/app/src/a/b/sub', '/app/dist/x/sub']) assert.equal(braceMid(s), true, `/app/{src/**,dist/**}/sub on ${s}`);
+    assert.equal(braceMid('/app/srcx/sub'), false);
+    assert.equal(braceMid('/app/src/./sub'), false);
+
+    // Report P0-2: cross-segment !(...) and suffixed segment-local !(...) vs picomatch({ dot: true }).
+    for (const [p, list] of [
+      ['!(/proc|/dev)', ['/', '/etc', '/root', '/tmp/a', '/proc', '/dev', '/proc/1', '/dev/null']],
+      ['!(**/node_modules)', ['/', '/etc', '/root', '/tmp/a', '/node_modules', '/a/node_modules', '/a/b/node_modules', '/a/node_modules/x']],
+      ['/a/!(b/c)', ['/a/b', '/a/b/c', '/a/b/d', '/a/x/b', '/a/c/d', '/a/b/c/d']],
+      ['/a/!(b/**)', ['/a/b', '/a/b/c', '/a/b/c/d', '/a/x/b', '/a/c/d']],
+      ['/a/!(*.d).ts', ['/a/x.d.y.ts', '/a/foo.d.ts', '/a/foo.ts', '/a/.d.ts', '/a/foo.d.ts.bak']],
+      ['/a/!(*foo).txt', ['/a/foobar.txt', '/a/xfoo2.txt', '/a/foo.txt', '/a/barfoo.txt', '/a/bar.txt']],
+      ['/a/!(*.d).{ts,tsx}', ['/a/x.d.y.ts', '/a/foo.d.ts', '/a/foo.d.tsx', '/a/foo.tsx']],
+      ['*.!(*a)', ['a.a', 'a.b', 'x.y.a', 'x.y.b', '.env/', 'foo.txt/']],
+    ] as const) {
+      const ours = compileAuditPatterns([p]);
+      const ref = picomatch([p], { dot: true });
+      for (const s of list) assert.equal(ours(s), ref(s), `P0-2 ${p} on ${JSON.stringify(s)}`);
+    }
+    // Deliberate POSIX extglob consistency on /a/!(foo|bar)/x (unlike picomatch's unanchored prefix quirk).
+    const negSegDir = compileAuditPatterns(['/a/!(foo|bar)/x']);
+    assert.equal(negSegDir('/a/foobar/x'), true);
+    assert.equal(negSegDir('/a/foo/x'), false);
+    assert.equal(negSegDir('/a/bar/x'), false);
+    assert.equal(negSegDir('/a/baz/x'), true);
+
+    // Report P1-4: brace ranges, newline path consistency, and . / .. exclusion on .* / **/.*.
+    const numRange = compileAuditPatterns(['/var/log/app{1..3}']);
+    assert.equal(numRange('/var/log/app1'), true);
+    assert.equal(numRange('/var/log/app3'), true);
+    assert.equal(numRange('/var/log/app4'), false);
+    const alphaRange = compileAuditPatterns(['/var/log/app{a..d}']);
+    assert.equal(alphaRange('/var/log/appa'), true);
+    assert.equal(alphaRange('/var/log/appd'), true);
+    assert.equal(alphaRange('/var/log/appe'), false);
+    const multiNum = compileAuditPatterns(['/var/log/app{01..12}']);
+    assert.equal(multiNum('/var/log/app01'), true);
+    assert.equal(multiNum('/var/log/app12'), true);
+    assert.equal(multiNum('/var/log/app13'), false);
+    // Paths containing \n match consistently across fast path (**/node_modules) and general NFA.
+    assert.equal(compileAuditPatterns(['**/node_modules'])('/x\ny/node_modules'), true);
+    assert.equal(compileAuditPatterns(['**/node_modules/**'])('/x\ny/node_modules/z'), true);
+    assert.equal(compileAuditPatterns(['/a/**/secret'])('/a/x\ny/secret'), true);
+    // .* and **/.* reject . and .. segments while matching dotfiles.
+    const dotStar = compileAuditPatterns(['.*']);
+    assert.equal(dotStar('.'), false);
+    assert.equal(dotStar('..'), false);
+    assert.equal(dotStar('.env'), true);
+    const deepDotStar = compileAuditPatterns(['**/.*']);
+    for (const s of ['.', '..', '/.', '/..', '/a/.', '/a/..']) assert.equal(deepDotStar(s), false, `**/.* on ${s}`);
+    for (const s of ['.a', '/.a', '/a/.env', '/a/..a']) assert.equal(deepDotStar(s), true, `**/.* on ${s}`);
+
     // Nested extglob and brace alternation directly.
     const nested = compileAuditPatterns(['/a/+(foo|*(bar|baz))']);
     assert.equal(nested('/a/foo'), true);
@@ -304,5 +431,46 @@ describe('which directories’ changes are ignored, counted or listed', () => {
     assert.equal(braced('/a/b'), true);
     assert.equal(braced('/a/c'), true);
     assert.equal(braced('/a/d'), false);
+  });
+
+  it('matches adversarial ReDoS patterns in linear time and rejects unsupported or oversized patterns with EINVAL', () => {
+    // Report P0-5: all GHSA-fc5q-39xc-vjpf and multi-wildcard ReDoS vectors stay strictly linear (sub-millisecond).
+    const cases: [string, string, boolean][] = [
+      ['/a/+(foo|*(bar|baz))', `/a/${'bar'.repeat(28)}!`, false],
+      ['/a/+(foo|*(bar|baz))', `/a/${'bar'.repeat(500)}!`, false],
+      ['/a/*(a|a)', `/a/${'a'.repeat(28)}!`, false],
+      ['/a/*(a|a)', `/a/${'a'.repeat(500)}!`, false],
+      ['/a/+(+(a))', `/a/${'a'.repeat(28)}!`, false],
+      ['/a/+(+(a))', `/a/${'a'.repeat(500)}!`, false],
+      ['/a/+(ab|a|b)', `/a/${'ab'.repeat(500)}!`, false],
+      ['/a/*a*a*a*a*a*a*a*a*b', `/a/${'a'.repeat(1000)}c`, false],
+      ['**/a/**/a/**/a/**/a/**/a/b', `${'/a'.repeat(500)}/c`, false],
+      ['!(**/+(a|a))', `/${'a'.repeat(500)}!`, true],
+      ['/a/!(+(a|a)).txt', `/a/${'a'.repeat(500)}!.txt`, true],
+    ];
+    for (const [pat, input, expected] of cases) {
+      const match = compileAuditPatterns([pat]);
+      const t0 = performance.now();
+      const got = match(input);
+      const ms = performance.now() - t0;
+      assert.equal(got, expected, `${pat} on len ${input.length}`);
+      assert.ok(ms < 50, `${pat} took ${ms.toFixed(2)} ms on ${input.length} B input`);
+    }
+
+    // Unsupported negated extglob forms, unknown POSIX classes, and pattern/depth/range limits fail at rule-load time (EINVAL).
+    for (const bad of [
+      '/a/!(foo|!(bar))',
+      '/a/+(!(foo))',
+      '/a/*(!(foo))',
+      '/a/!(b/c)/d',
+      '/a/!(foo)!(bar)',
+      '/a/{!(foo),bar}.txt',
+      '/a/[[:bogus:]]',
+      '/a/{1..300}',
+      `/${'a'.repeat(4097)}`,
+      `${'{a,'.repeat(17)}b${'}'.repeat(17)}`,
+    ]) {
+      assert.throws(() => audit({ ignore: [bad] }), (e: { errno?: number }) => e.errno === E.INVAL, `expected EINVAL for ${bad}`);
+    }
   });
 });
