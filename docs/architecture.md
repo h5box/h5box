@@ -66,9 +66,9 @@
 - **部署约定**：`npm run build` 写出 `dist/`（入口清单见 `scripts/build.mjs`，部署与缓存建议见 [embedding.md](embedding.md)），整目录放同一路径下，Worker、SW 与按需包均相对 `h5box.js` 寻址（`frame.html` 与 `frame.js` 即 frame 专用源所需的全部）。
 - **发布件**（`npm run pack:dist`，`scripts/pack-dist.mjs`）：清 `dist/` 重建，分流输出两个同顶层目录（`h5box-dist-<版本>/`）的可复现归档与各自校验文件：
   - 主运行时包 `release/h5box-dist-<版本>.tar.gz` 与 `SHA256SUMS`：含全部运行时资产（**不含 `.map`**，`.js` 保留末尾 `//# sourceMappingURL` 注释）、`LICENSE`、`NOTICE`、`LICENSES/`、`THIRD-PARTY-LICENSES.txt`、`MANIFEST.json`（工作区有未提交改动时 commit 带 `-dirty`）；
-  - 伴生调试包 `release/h5box-dist-<版本>-maps.tar.gz` 与 `SHA256SUMS.maps`：仅含全部 `dist/*.map` 与 `MANIFEST.maps.json`；线上需要 DevTools 还原行列号时直接叠解到主包同一目录即可自动映射且不覆盖 `MANIFEST.json`。
-- **许可门禁**（`scripts/licenses.mjs`）：拆包前照常从 `dist/*.map` 的 `sources` 加 `CARRIED`（just-bash 内带的 `re2js`、`ieee754`）反查所有打包进来的 npm 包，任何包缺少许可文件或未在 `NOTICE` 提及即报错中止。
-- **可复现性**：条目排序、属主 0:0、时间取 `$SOURCE_DATE_EPOCH`（或提交时间）、gzip 头零时间且 OS 固定为 Unix；同提交同锁文件同 zlib 版本逐字节一致，跨 Node 版本 zlib 压缩率可能改变 `.tar.gz` 哈希，但包内每个文件 sha256 不变。验证：仅下主包时 `tar -xzf h5box-dist-<版本>.tar.gz && sha256sum -c SHA256SUMS`（无需 `--ignore-missing`）；叠解伴生包后另运行 `sha256sum -c SHA256SUMS.maps`。
+  - 伴生调试包 `release/h5box-dist-<版本>-maps.tar.gz` 与 `SHA256SUMS.maps`：含全部 `dist/*.map`、同字节 `LICENSE`/`NOTICE`（满足独立分发合规且叠解不破校验）与 `MANIFEST.maps.json`；线上需要 DevTools 还原行列号时直接叠解到主包同一目录即可自动映射且不覆盖 `MANIFEST.json`。
+- **许可门禁**（`scripts/licenses.mjs`）：拆包前要求 `dist/` 下每个 `.js` 均存在对应 `.js.map`，照常从全部 `dist/*.map` 的 `sources` 加 `CARRIED`（just-bash 内带的 `re2js`、`ieee754`）反查所有打包进来的 npm 包，任何包缺少许可文件或未在 `NOTICE` 提及即报错中止。
+- **可复现性**：条目排序、属主 0:0、时间取 `$SOURCE_DATE_EPOCH`（或提交时间）、gzip 头零时间且 OS 固定为 Unix；同提交同锁文件同 zlib 版本逐字节一致，跨 Node 版本 zlib 压缩率可能改变 `.tar.gz` 哈希，但包内每个文件 sha256 不变。验证：本地 `pack:dist` 输出目录仅解主包可直接 `tar -xzf h5box-dist-<版本>.tar.gz && sha256sum -c SHA256SUMS`；校验 GitHub Release 发布的顶层 `SHA256SUMS`（末尾拼接了 `h5box-apps-<版本>.tar.gz` 与 `h5box-apps-<版本>-source.tar` 两行）时，仅下载主包须执行 `tar -xzf h5box-dist-<版本>.tar.gz && sha256sum -c --ignore-missing SHA256SUMS`（三归档齐下可不加 `--ignore-missing`）；伴生调试包独立解开或叠解至主包目录后均直接运行 `sha256sum -c SHA256SUMS.maps`。
 
 ## 参考与说明
 
