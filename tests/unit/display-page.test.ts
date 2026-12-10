@@ -1033,7 +1033,7 @@ async function onFakeScreen(
 }
 
 describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
-  function setupWebWin(opts: { away?: boolean; hostTab?: string; browserHost?: () => Promise<BrowserHostApi> } = {}) {
+  function setupWebWin(opts: { away?: boolean; focused?: () => boolean; userActivation?: { isActive: boolean }; hostTab?: string; browserHost?: () => Promise<BrowserHostApi> } = {}) {
     const saved = new Map<string, PropertyDescriptor | undefined>();
     const setGlobal = (name: string, value: unknown) => {
       saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
@@ -1058,7 +1058,7 @@ describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
     const origRemove = rawView.removeEventListener.bind(rawView);
     const view = Object.assign(rawView, {
       location: { origin: 'http://box.test' },
-      navigator: { serviceWorker: { controller: worker } },
+      navigator: { serviceWorker: { controller: worker }, ...(opts.userActivation ? { userActivation: opts.userActivation } : {}) },
       addEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) {
         if (type === 'message' && listener) msgListeners.add(listener);
         return origAdd(type, listener, options);
@@ -1133,7 +1133,7 @@ describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
       leave: () => {},
       where: () => ({ x: 0, y: 0 }),
       scale: () => 1,
-      focused: () => true,
+      focused: opts.focused ?? (() => true),
       focusScreen: () => {
         focusScreenCalls++;
         shadow.activeElement = screen;
@@ -1429,6 +1429,7 @@ describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
     const s = setupWebWin();
     try {
       const [iframe] = s.iframes;
+      iframe.dispatchEvent(new Event('load'));
       // Wire iframe.focus() to behave like a real browser: sets shadow.activeElement and dispatches window.blur.
       (iframe as unknown as { focus(): void }).focus = () => {
         (s.shadow as { activeElement: unknown }).activeElement = iframe;
@@ -1456,13 +1457,63 @@ describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
       // 3) User clicks into already-focused webwin iframe (non-programmatic window.blur): sends 1 fromUser([]).
       s.webwin.layout([{ ...s.win, info: { ...s.win.info, focused: true } }]);
       await new Promise((r) => setTimeout(r, 10));
-      // Simulate user clicking into the focused iframe (progFocus has expired after macrotask).
+      // Simulate user clicking into the focused iframe (progUntil already consumed by programmatic blur).
       (s.shadow as { activeElement: unknown }).activeElement = iframe;
       s.view.dispatchEvent(new Event('blur'));
       await new Promise((r) => setTimeout(r, 10));
       assert.deepEqual(s.sent.filter((m) => m.type === 'input'), [{ type: 'input', events: [] }]);
     } finally {
       s.cleanup();
+    }
+  });
+
+  it('suppresses cross-process async programmatic blur and ignores focused webwin page autofocus without user click', async () => {
+    // 1) Cross-process async blur (arrives in a later macrotask after el.focus()): 0 self-pause.
+    const s1 = setupWebWin();
+    try {
+      const [iframe] = s1.iframes;
+      iframe.dispatchEvent(new Event('load'));
+      (iframe as unknown as { focus(): void }).focus = () => {
+        setTimeout(() => {
+          (s1.shadow as { activeElement: unknown }).activeElement = iframe;
+          s1.view.dispatchEvent(new Event('blur'));
+        }, 15);
+      };
+      s1.webwin.layout([{ ...s1.win, info: { ...s1.win.info, focused: true } }]);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.deepEqual(s1.sent.filter((m) => m.type === 'input'), [], 'async programmatic blur must not self-pause');
+    } finally {
+      s1.cleanup();
+    }
+
+    // 2) Focus on a desktop element (!focused, !away, !inWeb): focused webwin page autofocus during load or without userActivation must not self-pause.
+    const ua = { isActive: true };
+    const s2 = setupWebWin({ focused: () => false, userActivation: ua });
+    try {
+      const [iframe] = s2.iframes;
+      s2.webwin.layout([{ ...s2.win, info: { ...s2.win.info, focused: true } }]);
+      // While loading (even if transient userActivation is still active from an earlier click): <input autofocus> triggers blur -> ignored.
+      (s2.shadow as { activeElement: unknown }).activeElement = iframe;
+      s2.view.dispatchEvent(new Event('blur'));
+      await new Promise((r) => setTimeout(r, 15));
+      assert.deepEqual(s2.sent.filter((m) => m.type === 'input'), [], 'loading webwin autofocus must not self-pause');
+
+      // After load completes, script el.focus() with no user activation (isActive === false) -> ignored.
+      iframe.dispatchEvent(new Event('load'));
+      ua.isActive = false;
+      (s2.shadow as { activeElement: unknown }).activeElement = iframe;
+      s2.view.dispatchEvent(new Event('blur'));
+      await new Promise((r) => setTimeout(r, 15));
+      assert.deepEqual(s2.sent.filter((m) => m.type === 'input'), [], 'post-load script focus without userActivation must not self-pause');
+
+      // Real user click into the loaded focused webwin (userActivation.isActive === true) -> pauses once.
+      ua.isActive = true;
+      (s2.shadow as { activeElement: unknown }).activeElement = iframe;
+      s2.view.dispatchEvent(new Event('blur'));
+      await new Promise((r) => setTimeout(r, 15));
+      assert.deepEqual(s2.sent.filter((m) => m.type === 'input'), [{ type: 'input', events: [] }]);
+    } finally {
+      s2.cleanup();
     }
   });
 });

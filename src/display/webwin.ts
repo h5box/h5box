@@ -369,18 +369,19 @@ export function createWebWindows(h: WebHost): WebWindows {
     queueMicrotask(() => back(undefined, true));
     setTimeout(() => back());
   };
-  let progFocus = 0;
-  let progFocusTimer: ReturnType<typeof setTimeout> | undefined;
+  let progUntil = 0;
   let blurTimer: ReturnType<typeof setTimeout> | undefined;
   const onFocusOut = (): void => reclaim();
+  const ok = (): boolean => doc.hasFocus() && (view?.navigator as { userActivation?: { isActive?: boolean } } | undefined)?.userActivation?.isActive !== false;
   const onBlur = (): void => {
     reclaim();
-    if (progFocus || !doc.hasFocus()) return;
+    if (now() < progUntil) return void (progUntil = 0);
+    const s = [...shown.values()].find((x) => x.focused);
+    if (!s?.frame || s.loading || !ok()) return;
     clearTimeout(blurTimer);
     blurTimer = setTimeout(() => {
-      if (progFocus || !doc.hasFocus() || h.away()) return;
-      const a = h.shadow.activeElement;
-      if (a && [...shown.values()].some((s) => s.frame === a && s.focused)) h.send({ type: 'input', events: [] });
+      if (now() < progUntil || h.away() || !ok() || !s.focused || s.frame !== h.shadow.activeElement) return;
+      h.send({ type: 'input', events: [] });
     });
   };
   const view = doc.defaultView;
@@ -406,9 +407,7 @@ export function createWebWindows(h: WebHost): WebWindows {
           ? (syncOne(target), target.frame)
           : null;
     if (el) {
-      progFocus++;
-      clearTimeout(progFocusTimer);
-      progFocusTimer = setTimeout(() => (progFocus = 0));
+      progUntil = now() + 100;
       el.focus({ preventScroll: true });
     }
     // (No window has it, the one that had it minimized: out of its iframe too, which Firefox leaves the keyboard in hidden.)
@@ -611,9 +610,7 @@ export function createWebWindows(h: WebHost): WebWindows {
       }
     },
     remove() {
-      clearTimeout(progFocusTimer);
       clearTimeout(blurTimer);
-      progFocus = 0;
       h.shadow.removeEventListener('pointerdown', onPress as EventListener, true);
       h.screen.removeEventListener('focusout', onFocusOut);
       view?.removeEventListener('blur', onBlur);
