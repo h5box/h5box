@@ -166,8 +166,9 @@ export class Arbiter {
     this.userOnScreen = false;
   }
 
-  /** Sets or clears high-level agent activity; non-null refreshes lastAgent for idleMs expiry. */
+  /** Sets or clears high-level agent activity; ignored when non-null while paused; non-null refreshes lastAgent for idleMs expiry. */
   setActivity(activity: AgentActivity | null): void {
+    if (this.paused && activity !== null) return;
     this.activity = activity;
     if (activity !== null) this.lastAgent = this.now();
   }
@@ -299,7 +300,10 @@ export class Arbiter {
   /** Milliseconds until state() may change of itself (the quiet or idle time running out), or null: not until more input. */
   next(): number | null {
     const now = this.now();
-    const times = [this.page ? this.lastUser + this.quietMs : -Infinity, this.ctlActive === 0 && !this.paused ? this.lastAgent + this.idleMs : -Infinity].map((t) => t - now).filter((t) => t > 0);
+    const times = [
+      this.page ? this.lastUser + this.quietMs : -Infinity,
+      this.ctlActive === 0 && (!this.paused || this.activity !== null) ? this.lastAgent + this.idleMs : -Infinity,
+    ].map((t) => t - now).filter((t) => t > 0);
     return times.length ? Math.ceil(Math.min(...times)) : null;
   }
 }

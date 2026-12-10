@@ -4896,6 +4896,41 @@ describe("display: an agent's new windows while the user operates (docs/display.
       display.detach();
     }
   });
+
+  it("paused state ignores setAgentActivity(nonNull) so pushed and pulled operator state never split, while active activity auto-expires via timer", async () => {
+    const { display } = start({ width: 200, height: 100 });
+    const page = new MessageChannel();
+    const painter = new MessageChannel();
+    const pageOps: ReturnType<Display['operator']>[] = [];
+    page.port1.onmessage = (ev: MessageEvent<ToPage>) => {
+      if (ev.data.type === 'operator') pageOps.push(ev.data.operator);
+    };
+    painter.port1.onmessage = () => {};
+    const watched: ReturnType<Display['operator']>[] = [];
+    display.watchOperator((op) => watched.push(op));
+    display.attach({ page: page.port2, painter: painter.port2, width: 200, height: 100, scale: 1, visible: true, shell: null, clipboard: false, agent: { quietMs: 40, idleMs: 40, handoff: 'pause' } });
+    try {
+      // Active activity pushes immediately and auto-expires on the idleMs timer.
+      display.setAgentActivity({ label: 'Active HUD' });
+      await until(() => pageOps.at(-1)?.activity?.label === 'Active HUD', 'pushed active activity');
+      await until(() => pageOps.at(-1)?.activity === undefined && display.operator().activity === undefined, 'active activity expires on timer');
+
+      // While paused, late in-flight setAgentActivity(nonNull) must not resurrect activity or split push/pull.
+      display.pauseAgent('user');
+      await until(() => pageOps.at(-1)?.paused === true, 'pushed pause');
+      const countBefore = pageOps.length;
+      display.setAgentActivity({ label: 'Stuck HUD' });
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(pageOps.length, countBefore, 'paused setAgentActivity(nonNull) must not push a resurrected activity');
+      assert.equal(pageOps.at(-1)?.activity, undefined);
+      assert.equal(watched.at(-1)?.activity, undefined);
+      assert.equal(display.operator().activity, undefined);
+    } finally {
+      page.port1.close();
+      painter.port1.close();
+      display.detach();
+    }
+  });
 });
 
 describe('display: synced input (InputOptions.sync)', () => {

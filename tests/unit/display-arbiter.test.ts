@@ -332,6 +332,16 @@ describe('display: who operates the seat (arbiter)', () => {
     assert.equal(a.state().activity, undefined);
     assert.equal(a.ctlEnd(), true);
 
+    // setActivity(nonNull) while paused is ignored: does not resurrect activity or pollute lastAgent.
+    at(10100);
+    a.setActivity({ label: 'Stuck HUD' });
+    assert.equal(a.state().activity, undefined);
+    assert.equal(a.next(), null);
+    a.setActivity(null);
+    assert.equal(a.state().activity, undefined);
+    a.resume();
+    assert.deepEqual(a.state(), { who: null, pointer: null, holding: false, wait: 0 });
+
     // detach() clears paused, activity, handoff, ctlActive.
     a.resume();
     a.setActivity({ label: 'Working' });
@@ -343,7 +353,7 @@ describe('display: who operates the seat (arbiter)', () => {
     assert.equal(a.state().activity, undefined);
     assert.equal(a.handoff, 'quiet');
     assert.equal(a.refusal(), null);
-    at(10000 + IDLE_MS);
+    at(10100 + IDLE_MS);
     assert.deepEqual(a.state(), { who: null, pointer: null, holding: false, wait: 0 });
   });
 });
