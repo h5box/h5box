@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { after, afterEach, before, describe, it } from 'node:test';
-import { pageScreens, type ScreenHost } from '../../src/api/display.ts';
+import { BoxDisplay, pageScreens, type DisplayInfo, type ScreenHost } from '../../src/api/display.ts';
 import { preloadModules, screenModules } from '../../src/api/display-load.ts';
 import type { WorkerLink } from '../../src/api/link.ts';
 
@@ -166,7 +166,7 @@ describe('what the page asks for ahead of attach()', () => {
     host.remove();
   });
 
-  it('warmGpu() pre-starts one standby GPU worker, hands it to the first GPU request, caches renderer, and terminates unused standby on remove()', () => {
+  it('warmGpu() pre-starts one standby GPU worker, hands it to the first GPU request, caches renderer, and terminates unused standby on detach()/remove()', async () => {
     const l = link();
     const host = pageScreens(l, base);
     assert.equal(created('gpu.worker.js').length, 0);
@@ -189,12 +189,50 @@ describe('what the page asks for ahead of attach()', () => {
     host.remove();
     assert.ok(created('gpu.worker.js').every((w) => w.terminated));
 
-    // Unused standby is terminated on remove().
+    // Unused standby is terminated on detach() and remove(), and warmGpu() after remove() is a no-op.
     const host2 = pageScreens(link(), base);
     host2.warmGpu!();
-    const idle = created('gpu.worker.js').at(-1)!;
-    assert.equal(idle.terminated, false);
+    const idleDetach = created('gpu.worker.js').at(-1)!;
+    assert.equal(idleDetach.terminated, false);
+    await host2.detach();
+    assert.equal(idleDetach.terminated, true);
+    host2.warmGpu!();
+    const idleRemove = created('gpu.worker.js').at(-1)!;
+    assert.equal(idleRemove.terminated, false);
     host2.remove();
-    assert.equal(idle.terminated, true);
+    assert.equal(idleRemove.terminated, true);
+    const countAfterRemove = created('gpu.worker.js').length;
+    host2.warmGpu!();
+    assert.equal(created('gpu.worker.js').length, countAfterRemove, 'warmGpu after remove() must not leak a worker');
+  });
+
+  it('BoxDisplay.remove() during pending attach() does not schedule idle warmWorkers or warmGpu', async () => {
+    let resolveAttach!: (info: DisplayInfo) => void;
+    let warmWorkersCalled = 0;
+    let warmGpuCalled = 0;
+    const fakeLink = {
+      call: async (method: string) => {
+        if (method === 'warmWorkers') warmWorkersCalled++;
+        return null;
+      },
+    } as unknown as WorkerLink;
+    const fakeScreens: ScreenHost = {
+      here: true,
+      attach: () => new Promise((r) => (resolveAttach = r)),
+      detach: async () => {},
+      composite: async () => null,
+      warmGpu: () => {
+        warmGpuCalled++;
+      },
+      remove: () => {},
+    };
+    const display = new BoxDisplay(fakeLink, () => ({}), fakeScreens, () => null);
+    const attachP = display.attach({ nodeType: 1 } as Element, { desktop: true });
+    display.remove();
+    resolveAttach({ width: 1280, height: 800, scale: 1, frameRate: 60, socket: '/run/wayland-0', env: {} });
+    await attachP;
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(warmWorkersCalled, 0);
+    assert.equal(warmGpuCalled, 0);
   });
 });

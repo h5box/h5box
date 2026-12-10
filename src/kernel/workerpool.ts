@@ -151,10 +151,11 @@ export class WorkerPool {
    * and burn no CPU; after IDLE_MS of quiet, `settle()` returns to `floor`.
    */
   warm(count: number): void {
-    if (!this.running) return;
+    if (!this.running || this.floor === 0) return;
     const want = Math.min(Math.max(CAP, this.floor), Math.max(this.target, Math.floor(count)));
     if (want <= this.target) return;
     this.target = want;
+    this.activity();
     this.refill();
   }
 

@@ -239,22 +239,40 @@ describe('worker pool', () => {
     p.stop();
   });
 
-  it('warm() pre-starts idle workers up to CAP without raising floor, and stop() ends them cleanly', async () => {
-    const { p, made } = pool({ floor: 2 });
-    p.start();
-    await tick();
-    assert.equal(p.stats().idle, 2);
-    p.warm(4);
-    await tick();
-    assert.deepEqual([p.stats().target, p.stats().idle], [4, 4]);
-    p.warm(99);
-    await tick();
-    assert.deepEqual([p.stats().target, p.stats().idle], [8, 8], 'clamped to CAP');
-    // Settle after quiet still drops back to floor.
-    p.settle();
-    await tick();
-    assert.deepEqual([p.stats().target, p.stats().idle], [2, 2]);
-    p.stop();
-    assert.ok(made.every((w) => w.ended));
+  it('warm() pre-starts idle workers up to CAP, settles back to floor automatically after IDLE_MS, and ignores floor=0', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      const { p, made } = pool({ floor: 2 });
+      p.start();
+      t.mock.timers.tick(0);
+      assert.equal(p.stats().idle, 2);
+      p.warm(4);
+      t.mock.timers.tick(0);
+      assert.deepEqual([p.stats().target, p.stats().idle], [4, 4]);
+      // Quiet timer (IDLE_MS = 30s) must be armed by warm() and reclaim excess workers automatically.
+      t.mock.timers.tick(29_999);
+      assert.deepEqual([p.stats().target, p.stats().idle], [4, 4]);
+      t.mock.timers.tick(1);
+      assert.deepEqual([p.stats().target, p.stats().idle], [2, 2], 'automatically settled back to floor after IDLE_MS');
+      assert.equal(made.filter((w) => w.ended).length, 2);
+
+      p.warm(99);
+      t.mock.timers.tick(0);
+      assert.deepEqual([p.stats().target, p.stats().idle], [8, 8], 'clamped to CAP');
+      t.mock.timers.tick(30_000);
+      assert.deepEqual([p.stats().target, p.stats().idle], [2, 2]);
+      p.stop();
+      assert.ok(made.every((w) => w.ended));
+
+      // When floor === 0 (workerPool: 0), warm() must not spin up idle workers.
+      const disabled = pool({ floor: 0 });
+      disabled.p.start();
+      disabled.p.warm(4);
+      t.mock.timers.tick(0);
+      assert.deepEqual([disabled.p.stats().target, disabled.p.stats().idle, disabled.made.length], [0, 0, 0]);
+      disabled.p.stop();
+    } finally {
+      t.mock.timers.reset();
+    }
   });
 });

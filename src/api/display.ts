@@ -81,6 +81,12 @@ export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | '
   const gpus = new Set<Worker>();
   let standbyGpu: Worker | null = null;
   let gpuRenderer: string | undefined;
+  let removed = false;
+  const dropStandby = (): void => {
+    if (!standbyGpu) return;
+    standbyGpu.terminate();
+    standbyGpu = null;
+  };
   const listenGpu = (worker: Worker): void => {
     // It posts 'closed' once it has finished and is closing itself; on error it may still be alive, so keep it for remove() to terminate (K18).
     worker.onmessage = (ev) => {
@@ -89,6 +95,7 @@ export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | '
     };
   };
   link.onGpu = (port) => {
+    if (removed) return;
     let worker: Worker;
     if (standbyGpu) {
       worker = standbyGpu;
@@ -114,7 +121,12 @@ export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | '
         ahead = null;
         const { attachScreen } = await load.modules.with(screenModules(options));
         const own = load;
-        screen = await attachScreen(container, (op, ...args) => link.call('display', op, ...args), () => own.takeWorker(), options, undefined, browserHost);
+        const attached = await attachScreen(container, (op, ...args) => link.call('display', op, ...args), () => own.takeWorker(), options, undefined, browserHost);
+        if (removed) {
+          attached.remove();
+          return attached.info;
+        }
+        screen = attached;
         return screen.info;
       } catch (err) {
         load?.discard();
@@ -124,6 +136,7 @@ export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | '
       }
     },
     async detach() {
+      dropStandby();
       const s = screen;
       screen = null;
       await s?.detach();
@@ -138,7 +151,7 @@ export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | '
       screen?.crashWebWindows();
     },
     warmGpu() {
-      if (standbyGpu || gpus.size > 0) return;
+      if (removed || standbyGpu || gpus.size > 0) return;
       try {
         const worker = new Worker(new URL('gpu.worker.js', base), { name: 'h5box-gpu' });
         standbyGpu = worker;
@@ -153,14 +166,12 @@ export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | '
       }
     },
     remove() {
+      removed = true;
       screen?.remove();
       screen = null;
       ahead?.discard();
       ahead = null;
-      if (standbyGpu) {
-        standbyGpu.terminate();
-        standbyGpu = null;
-      }
+      dropStandby();
       for (const w of gpus) w.terminate();
       gpus.clear();
       onRemove?.();
@@ -640,6 +651,8 @@ export class BoxDisplay {
 
   /** Cancels a pending post-desktop idle warmup timer/callback. */
   private cancelIdleWarm: (() => void) | null = null;
+  /** True after remove() (box shutdown): guards against late attach() resolutions scheduling idle warmup. */
+  private removed = false;
 
   /**
    * Shows the display in `container`, an element of this page, which it fills (give it a size): each window is a
@@ -661,12 +674,13 @@ export class BoxDisplay {
     // Which pages open stays with the embedder (a function would not go into a frame); the screen has the rest.
     return this.change(
       this.screens.attach(container, screen).then((info) => {
+        if (this.removed) return info;
         this.shown = { links };
         if (screen.desktop) {
           this.cancelIdleWarm?.();
           this.cancelIdleWarm = scheduleIdleWarm(() => {
             this.cancelIdleWarm = null;
-            if (!this.shown || !this.link) return;
+            if (this.removed || !this.shown || !this.link) return;
             this.link.call('warmWorkers', 4).catch(() => {});
             this.screens?.warmGpu?.();
           });
@@ -687,8 +701,11 @@ export class BoxDisplay {
     if (!this.link) return this.call('detach');
     if (!this.screens) return Promise.reject(new H5BoxError('EOPNOTSUPP: box.display.detach(): under Node the display has no page', E.OPNOTSUPP));
     this.cancelIdleWarm?.();
+    this.cancelIdleWarm = null;
     return this.change(
       this.screens.detach().then(() => {
+        this.cancelIdleWarm?.();
+        this.cancelIdleWarm = null;
         this.shown = null;
       }),
     );
@@ -696,7 +713,9 @@ export class BoxDisplay {
 
   /** @internal The box is gone: what is on the page goes. */
   remove(): void {
+    this.removed = true;
     this.cancelIdleWarm?.();
+    this.cancelIdleWarm = null;
     this.shown = null;
     this.screens?.remove();
   }
