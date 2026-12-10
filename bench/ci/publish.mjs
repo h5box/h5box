@@ -8,6 +8,7 @@
 //
 // Usage:
 //   node bench/ci/publish.mjs --site-dir <dir> --run <run.json> [--run <run2.json>]
+//     [--arm64-run <arm64.json>] [--arm64-status failed:https://...] [--tolerant-arm64]
 //     [--browser-status firefox=failed:https://...] [--template-dir bench/site]
 //     [--expected-sha <sha>] [--expected-run-id <id>] [--repo h5box/h5box] [--allow-small]
 
@@ -69,6 +70,36 @@ function parseBrowserStatus(spec) {
   const status = colon >= 0 ? rest.slice(0, colon) : rest;
   const runUrl = colon >= 0 ? rest.slice(colon + 1) : null;
   return { browser, status, runUrl };
+}
+
+function parseStatusSpec(spec, flagName) {
+  const colon = spec.indexOf(':');
+  const status = colon >= 0 ? spec.slice(0, colon) : spec;
+  const runUrl = colon >= 0 ? spec.slice(colon + 1) : null;
+  if (!status) throw new Error(`invalid ${flagName} "${spec}" (expected status[:runUrl])`);
+  return { status, runUrl };
+}
+
+function compactMemoryOrder(mo) {
+  if (!mo || typeof mo !== 'object') return null;
+  return {
+    passed: Boolean(mo.passed),
+    expectedSpin: mo.expectedSpin ?? 80000,
+    roundsPerCase: mo.roundsPerCase ?? 200000,
+    totals: mo.totals ?? null,
+    runs: Array.isArray(mo.runs)
+      ? mo.runs.map((r) => ({
+          host: r.host,
+          engine: r.engine,
+          rounds: r.rounds,
+          passedRounds: r.passedRounds,
+          failedRounds: r.failedRounds,
+          passed: Boolean(r.passed),
+          durationSec: r.durationSec ?? null,
+          totals: r.totals ?? null,
+        }))
+      : [],
+  };
 }
 
 function buildBadges(latestEntry, primaryBrowser) {
@@ -135,6 +166,9 @@ export function publishSite({
   siteDir,
   templateDir = DEFAULT_TEMPLATE_DIR,
   runFiles = [],
+  arm64RunFile = null,
+  arm64Status = null,
+  tolerantArm64 = false,
   browserStatuses = [],
   expectedSha = null,
   expectedRunId = null,
@@ -162,6 +196,36 @@ export function publishSite({
       throw new Error(`validation failed for ${absRun}:\n  - ${errs.join('\n  - ')}`);
     }
     loaded.push({ absRun, rawBuf, sha256, data });
+  }
+
+  let loadedArm64 = null;
+  let fallbackArm64Status = arm64Status;
+  if (arm64RunFile) {
+    try {
+      const absArm = path.resolve(arm64RunFile);
+      const rawBuf = fs.readFileSync(absArm);
+      const sha256 = sha256Buffer(rawBuf);
+      const data = JSON.parse(rawBuf.toString('utf8'));
+      const errs = validateRunData(data, {
+        requireFull: !allowSmall,
+        expectedSha,
+        expectedRunId,
+      });
+      if (data.run?.mode !== 'arm64') {
+        errs.push(`expected run.mode="arm64" for --arm64-run (got "${data.run?.mode ?? ''}")`);
+      }
+      if (errs.length) {
+        throw new Error(`validation failed for ${absArm}:\n  - ${errs.join('\n  - ')}`);
+      }
+      loadedArm64 = { absRun: absArm, rawBuf, sha256, data };
+    } catch (err) {
+      if (!tolerantArm64) throw err;
+      console.warn(`publish: arm64 run rejected under --tolerant-arm64 (x86 publish continues): ${err.message}`);
+      if (!fallbackArm64Status) {
+        const primaryUrl = loaded[0]?.data?.run?.runUrl || '';
+        fallbackArm64Status = primaryUrl ? `failed:${primaryUrl}` : 'failed';
+      }
+    }
   }
 
   // Step 2: Prepare output directories and sync static site template files.
@@ -257,6 +321,57 @@ export function publishSite({
     };
   }
 
+  // Step 4b: Copy optional experimental ARM64 run JSON BYTE-FOR-BYTE and attach to history entry.
+  if (loadedArm64) {
+    const { data, absRun, sha256 } = loadedArm64;
+    const runId = String(data.run.id);
+    const relFile = `data/runs/${runId}-arm64.json`;
+    const dstPath = path.join(absSite, relFile);
+
+    fs.copyFileSync(absRun, dstPath);
+    const verifySha = sha256Buffer(fs.readFileSync(dstPath));
+    if (verifySha !== sha256) {
+      throw new Error(`byte-for-byte copy mismatch for ${relFile}: ${verifySha} !== ${sha256}`);
+    }
+
+    const entry = byRunId.get(runId) ?? byRunId.get(String(loaded[0].data.run.id));
+    if (entry) {
+      const anyNoisy = Boolean(data.env.cpuStealNoisy) || data.benchmarks.some((b) => b.noisy);
+      entry.arm64 = {
+        status: 'ok',
+        browser: data.run.browser,
+        file: relFile,
+        sha256,
+        attestationUrl: `https://github.com/${repoName}/attestations`,
+        runUrl: data.run.runUrl ?? entry.runUrl ?? null,
+        durationSec: data.run.durationSec ?? null,
+        cpuModel: data.env.cpuModel,
+        cpuCores: data.env.cpuCores,
+        memGB: data.env.memGB,
+        arch: data.env.arch ?? data.run.arch ?? null,
+        os: data.env.os ?? null,
+        kernel: data.env.kernel ?? null,
+        cpuStealPct: data.env.cpuStealPct ?? null,
+        cpuStealNoisy: Boolean(data.env.cpuStealNoisy),
+        noisy: anyNoisy,
+        browserVersion: data.env.browserVersion ?? null,
+        nodeHost: data.env.nodeHost ?? null,
+        nativeKernelsWallMs: data.summary.nativeKernelsWallMs ?? null,
+        summary: data.summary,
+        skippedCount: Array.isArray(data.skipped) ? data.skipped.length : 0,
+        memoryOrder: compactMemoryOrder(data.memoryOrder),
+        metrics: compactMetrics(data.benchmarks),
+      };
+    }
+  } else if (fallbackArm64Status && loaded.length) {
+    const primaryRunId = String(loaded[0].data.run.id);
+    const entry = byRunId.get(primaryRunId);
+    if (entry && !entry.arm64) {
+      const { status, runUrl } = parseStatusSpec(fallbackArm64Status, '--arm64-status');
+      entry.arm64 = { status, runUrl, file: null, sha256: null };
+    }
+  }
+
   // Optional Phase 4 tolerant browser-failure statuses (e.g. firefox=failed:<runUrl>).
   if (browserStatuses.length && loaded.length) {
     const primaryRunId = String(loaded[0].data.run.id);
@@ -277,8 +392,10 @@ export function publishSite({
   const browserSet = new Set();
   const latest = {};
   let latestReleaseId = null;
+  let latestArm64 = null;
   for (const e of entries) {
     if (e.trigger === 'release') latestReleaseId = e.runId;
+    if (e.arm64?.status === 'ok') latestArm64 = e.runId;
     for (const [br, info] of Object.entries(e.browsers || {})) {
       if (info?.status === 'ok') {
         browserSet.add(br);
@@ -297,11 +414,13 @@ export function publishSite({
   history.updatedAt = new Date().toISOString();
   history.availableBrowsers = availableBrowsers;
   history.latest = latest;
+  if (latestArm64) history.latestArm64 = latestArm64;
+  else delete history.latestArm64;
   history.entries = entries;
 
   fs.writeFileSync(historyPath, JSON.stringify(history, null, 2) + '\n');
 
-  // Step 5: Generate Shields.io endpoint badge JSONs from primary browser's latest run.
+  // Step 5: Generate Shields.io endpoint badge JSONs from primary browser's latest run (x86 Wasm main track only).
   const primaryBrowser = availableBrowsers.includes('chromium') ? 'chromium' : availableBrowsers[0];
   const latestPrimary = entries.find((e) => e.runId === latest[primaryBrowser]) ?? entries.at(-1);
   const badges = buildBadges(latestPrimary, primaryBrowser);
@@ -309,8 +428,10 @@ export function publishSite({
     fs.writeFileSync(path.join(badgesDir, name), JSON.stringify(obj, null, 2) + '\n');
   }
 
-  console.log(`publish: updated ${absSite} (${entries.length} history entries, browsers=[${availableBrowsers.join(',')}], primary=${primaryBrowser})`);
-  return { historyPath, entriesCount: entries.length, availableBrowsers, badges };
+  console.log(
+    `publish: updated ${absSite} (${entries.length} history entries, browsers=[${availableBrowsers.join(',')}], primary=${primaryBrowser}, latestArm64=${latestArm64 ?? 'none'})`,
+  );
+  return { historyPath, entriesCount: entries.length, availableBrowsers, latestArm64, badges };
 }
 
 if (import.meta.main) {
@@ -319,6 +440,9 @@ if (import.meta.main) {
       'site-dir': { type: 'string' },
       'template-dir': { type: 'string', default: DEFAULT_TEMPLATE_DIR },
       run: { type: 'string', multiple: true, default: [] },
+      'arm64-run': { type: 'string', default: '' },
+      'arm64-status': { type: 'string', default: '' },
+      'tolerant-arm64': { type: 'boolean', default: false },
       'browser-status': { type: 'string', multiple: true, default: [] },
       'expected-sha': { type: 'string', default: '' },
       'expected-run-id': { type: 'string', default: '' },
@@ -328,13 +452,16 @@ if (import.meta.main) {
     },
   });
   if (!values['site-dir']) {
-    console.error('usage: node bench/ci/publish.mjs --site-dir <dir> --run <run.json> [...]');
+    console.error('usage: node bench/ci/publish.mjs --site-dir <dir> --run <run.json> [--arm64-run <arm64.json>] [...]');
     process.exit(2);
   }
   publishSite({
     siteDir: values['site-dir'],
     templateDir: values['template-dir'],
     runFiles: values.run,
+    arm64RunFile: values['arm64-run'] || null,
+    arm64Status: values['arm64-status'] || null,
+    tolerantArm64: values['tolerant-arm64'],
     browserStatuses: values['browser-status'],
     expectedSha: values['expected-sha'] || null,
     expectedRunId: values['expected-run-id'] || null,

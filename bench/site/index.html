@@ -39,8 +39,8 @@
           <div>
             <h1>h5box 公开性能基准</h1>
             <p class="subtitle">
-              全部在 GitHub 免费公共跑机 <code>ubuntu-24.04</code> 上运行，同机交替配对（AB/BA）对比原生 Linux（原生临时目录走 <code>/dev/shm</code> tmpfs）。
-              快项与慢项同页如实披露；每份原始 JSON 均附 Sigstore 透明日志证明，任何手改必被验出。
+              主榜跑在 GitHub 免费公共跑机 <code>ubuntu-24.04</code>（Wasm 路径），另并行在免费 ARM 跑机 <code>ubuntu-24.04-arm</code> 实测实验性 ARM64 用户态翻译。
+              双侧均采用同机交替配对（AB/BA）对比原生 Linux（原生临时目录走 <code>/dev/shm</code> tmpfs）；每份原始 JSON 均附 Sigstore 透明日志证明，任何手改必被验出。
             </p>
           </div>
           <div class="controls">
@@ -104,6 +104,24 @@
         <div id="tables-container"></div>
       </section>
 
+      <section class="card arm64-card" id="arm64-section" aria-labelledby="arm64-title">
+        <div class="section-head">
+          <div>
+            <h2 id="arm64-title" class="arm64-heading">
+              ARM64 翻译（实验性）
+              <span class="pill exp">实验性</span>
+              <span id="arm64-status-pill"></span>
+            </h2>
+            <p class="muted" id="arm64-subtitle">
+              在 GitHub 免费公共 ARM64 跑机（<code>ubuntu-24.04-arm</code>）上与主榜并行运行：Chromium 内以 <code>boot({ arm64: true })</code> 翻译执行 AArch64 Linux 程序，同机 AB/BA 交替配对对照原生运行同一批 aarch64 程序，并顺带在真实 ARM64 宿主上验证多线程内存序（<code>smp order</code>）。独立于默认 Wasm 主榜，失败不阻断主榜发布。
+            </p>
+          </div>
+          <div class="verify-links" id="arm64-links"></div>
+        </div>
+        <div id="arm64-notice" class="banner" hidden></div>
+        <div id="arm64-body"></div>
+      </section>
+
       <section class="card verify-card" aria-labelledby="verify-title">
         <div class="section-head">
           <div>
@@ -131,12 +149,13 @@
           </div>
         </div>
         <details class="notes-disclosure">
-          <summary>口径说明与已知限制（为何不含 WebKit、为何原生走 /dev/shm、Node.js 实验性标注）</summary>
+          <summary>口径说明与已知限制（为何不含 WebKit、为何原生走 /dev/shm、Node.js 与 ARM64 翻译实验性标注）</summary>
           <ul>
             <li><strong>仅对比同机原生 Linux</strong>：不包含任何第三方浏览器沙箱或云沙箱；每个浏览器在独立 VM 内与同机原生 Linux 做 AB/BA 交替配对。</li>
             <li><strong>内存盘对等</strong>：h5box 的 <code>/tmp</code> 为纯内存 <code>memfs</code>，因此原生对照临时目录强制设为 <code>/dev/shm</code>（Linux 内核 <code>tmpfs</code>），消除 Azure 虚拟 SSD 突发限流噪声。</li>
             <li><strong>CLI 对齐</strong>：原生显式安装并调用 GNU <code>gawk</code>（避开 Ubuntu 默认 <code>mawk</code>）与 <code>zstd</code>；<code>sha256sum</code> 在 x86_64 上受益于 SHA-NI 硬件指令而 Wasm 无对应指令。</li>
             <li><strong>实验性 Node.js（第 7 类）</strong>：盒内 <code>node.jsexe</code> 需显式开启 <code>jsExecutables: true</code>，运行在浏览器 JS 引擎而非 WebAssembly 沙箱内，默认关闭。</li>
+            <li><strong>实验性 ARM64 用户态翻译</strong>：默认关闭（需显式 <code>boot({ arm64: true })</code>），单独在免费公共 ARM 跑机 <code>ubuntu-24.04-arm</code> 上并行实测并与同机原生运行同一批 aarch64 程序对比，不混入默认 Wasm 主榜与 README 徽章；其结果 JSON 同样附 Sigstore 证明。</li>
             <li><strong>不含 WebKit 与软件 GPU</strong>：Linux Playwright WebKit 并非真 macOS/iOS Safari，且共享内存配额机制易触发多进程 OOM；公共跑机无物理 GPU，不测 SwiftShader 软件光栅帧率。</li>
             <li><strong>浏览器矩阵演进</strong>：MVP 首期为 Chromium + 同机原生 Linux，数据结构与页面已预留 Firefox 并行接入接口（第 4 阶段）。</li>
           </ul>
