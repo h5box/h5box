@@ -175,7 +175,7 @@ export function openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64Ca
         const all = (req.result as MetaRecord[] | undefined) ?? [];
         const prev = all.find((e) => e.key === key);
         const writeEntry = (): void => {
-          const next: MetaRecord = { key, coreSha256: meta.coreSha256, featureFlags: meta.featureFlags, bytes: buf.byteLength, recordCount: meta.recordCount, lastUsed: now };
+          const next: MetaRecord = { key, coreSha256: meta.coreSha256, featureFlags: meta.featureFlags >>> 0, bytes: buf.byteLength, recordCount: meta.recordCount, lastUsed: now };
           ds.put(buf, key);
           ms.put(next);
           const others = all.filter((e) => e.key !== key);
@@ -191,7 +191,7 @@ export function openStore(opts: Arm64CacheOption, log: Platform['log']): Arm64Ca
             }
           }
         };
-        if (prev && prev.coreSha256 === meta.coreSha256 && prev.recordCount >= meta.recordCount) {
+        if (prev && prev.coreSha256 === meta.coreSha256 && prev.featureFlags === (meta.featureFlags >>> 0) && prev.recordCount >= meta.recordCount) {
           const check = ds.count(key);
           check.onsuccess = () => {
             if (check.result > 0) ms.put({ ...prev, lastUsed: now });

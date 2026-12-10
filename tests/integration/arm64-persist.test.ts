@@ -1101,4 +1101,70 @@ describe('AArch64 translation cache P2 follow-up fixes (B124)', () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('P2-3: Node hasRicherTarget checks featureFlags/text bounds and fast-skips before writing .tmp', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'h5box-a64-p2-3-'));
+    try {
+      const store = openNodeStore({ dir: tmp }, noopLog)!;
+      const makeBuf = (payloadBytes: number, recordCount: number, featureFlags: number, textLo = 0x400000, textHi = 0x401000): Uint8Array => {
+        const b = new Uint8Array(CACHE_HEADER_BYTES + payloadBytes);
+        b.set(CACHE_FORMAT_MAGIC, 0);
+        const dv = new DataView(b.buffer);
+        dv.setUint32(8, CACHE_FORMAT_VERSION, true);
+        dv.setUint32(12, featureFlags >>> 0, true);
+        dv.setUint32(16, textLo >>> 0, true);
+        dv.setUint32(20, textHi >>> 0, true);
+        dv.setUint32(24, recordCount, true);
+        dv.setUint32(28, payloadBytes, true);
+        return b;
+      };
+
+      // 1. Existing file with higher recordCount but wrong featureFlags must be overwritten by put() and putSync().
+      const keyAsync = '3'.repeat(64);
+      const keySync = '4'.repeat(64);
+      const staleFlags = makeBuf(4096, 500, 16);
+      const healthy = makeBuf(2048, 40, 17);
+      writeFileSync(join(tmp, `${keyAsync}.tcache`), staleFlags);
+      writeFileSync(join(tmp, `${keySync}.tcache`), staleFlags);
+
+      assert.equal(
+        await store.put(keyAsync, healthy, { coreSha256: 'c'.repeat(64), featureFlags: 17, bytes: healthy.byteLength, recordCount: 40 }),
+        true,
+      );
+      assert.equal(
+        store.putSync!(keySync, healthy, { coreSha256: 'c'.repeat(64), featureFlags: 17, bytes: healthy.byteLength, recordCount: 40 }),
+        true,
+      );
+      for (const k of [keyAsync, keySync]) {
+        const hdr = decodeHeader(new Uint8Array(readFileSync(join(tmp, `${k}.tcache`))))!;
+        assert.equal(hdr.featureFlags, 17, `${k}: mismatched featureFlags target must be replaced`);
+        assert.equal(hdr.recordCount, 40);
+      }
+
+      // 2. Existing richer matching file fast-skips before creating .tmp (verified by 0o500 read-only dir on POSIX).
+      const roDir = join(tmp, 'ro-rich');
+      mkdirSync(roDir, { mode: 0o700 });
+      const roStore = openNodeStore({ dir: roDir }, noopLog)!;
+      const keyRich = '5'.repeat(64);
+      const richer = makeBuf(4096, 500, 17);
+      writeFileSync(join(roDir, `${keyRich}.tcache`), richer);
+      if (process.platform !== 'win32' && process.getuid?.() !== 0) chmodSync(roDir, 0o500);
+      try {
+        assert.equal(
+          await roStore.put(keyRich, healthy, { coreSha256: 'c'.repeat(64), featureFlags: 17, bytes: healthy.byteLength, recordCount: 40 }),
+          true,
+        );
+        assert.equal(
+          roStore.putSync!(keyRich, healthy, { coreSha256: 'c'.repeat(64), featureFlags: 17, bytes: healthy.byteLength, recordCount: 40 }),
+          true,
+        );
+        const hdr = decodeHeader(new Uint8Array(readFileSync(join(roDir, `${keyRich}.tcache`))))!;
+        assert.equal(hdr.recordCount, 500, 'richer matching target must be preserved without writing .tmp');
+      } finally {
+        if (process.platform !== 'win32' && process.getuid?.() !== 0) chmodSync(roDir, 0o700);
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -187,7 +187,12 @@ async function pruneDirAsync(dir: string, maxBytes: number, keepName: string): P
 
 const OPEN_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
 
-function hasRicherTarget(target: string, recordCount: number): boolean {
+function hasRicherTarget(
+  target: string,
+  recordCount: number,
+  featureFlags: number,
+  incoming?: { textLo: number; textHi: number } | null,
+): boolean {
   let fd = -1;
   try {
     fd = fs.openSync(target, OPEN_READ_FLAGS);
@@ -196,7 +201,13 @@ function hasRicherTarget(target: string, recordCount: number): boolean {
     const head = new Uint8Array(CACHE_HEADER_BYTES);
     if (readExactSync(fd, head, 0) !== CACHE_HEADER_BYTES) return false;
     const h = decodeHeader(head);
-    return h !== null && st.size === CACHE_HEADER_BYTES + h.payloadBytes && h.recordCount >= recordCount;
+    return (
+      h !== null &&
+      st.size === CACHE_HEADER_BYTES + h.payloadBytes &&
+      h.featureFlags === (featureFlags >>> 0) &&
+      (!incoming || (h.textLo === incoming.textLo && h.textHi === incoming.textHi)) &&
+      h.recordCount >= recordCount
+    );
   } catch {
     return false;
   } finally {
@@ -278,6 +289,8 @@ export function openStore(opts: Arm64CacheOption, _log: Platform['log']): Arm64C
     async put(key, data, meta): Promise<boolean> {
       const target = fileOf(key);
       if (!target || data.byteLength > maxBytes) return false;
+      const inHdr = decodeHeader(data);
+      if (hasRicherTarget(target, meta.recordCount, meta.featureFlags, inHdr)) return true;
       ensureDirSync(dir);
       const tmp = tmpOf(key);
       let fh: fs.promises.FileHandle | null = null;
@@ -286,7 +299,7 @@ export function openStore(opts: Arm64CacheOption, _log: Platform['log']): Arm64C
         await fh.writeFile(data);
         await fh.close();
         fh = null;
-        if (hasRicherTarget(target, meta.recordCount)) {
+        if (hasRicherTarget(target, meta.recordCount, meta.featureFlags, inHdr)) {
           await fs.promises.unlink(tmp).catch(() => {});
           return true;
         }
@@ -303,6 +316,8 @@ export function openStore(opts: Arm64CacheOption, _log: Platform['log']): Arm64C
     putSync(key, data, meta): boolean {
       const target = fileOf(key);
       if (!target || data.byteLength > maxBytes) return false;
+      const inHdr = decodeHeader(data);
+      if (hasRicherTarget(target, meta.recordCount, meta.featureFlags, inHdr)) return true;
       ensureDirSync(dir);
       const tmp = tmpOf(key);
       let fd = -1;
@@ -311,7 +326,7 @@ export function openStore(opts: Arm64CacheOption, _log: Platform['log']): Arm64C
         writeAllSync(fd, data);
         fs.closeSync(fd);
         fd = -1;
-        if (hasRicherTarget(target, meta.recordCount)) {
+        if (hasRicherTarget(target, meta.recordCount, meta.featureFlags, inHdr)) {
           try {
             fs.unlinkSync(tmp);
           } catch {

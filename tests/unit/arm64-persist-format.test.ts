@@ -767,6 +767,20 @@ describe('arm64 browser IDB store: error propagation, close races, orphan meta a
       assert.deepEqual(got, payload, 'orphan meta must heal and store data');
       await store.close?.();
     });
+
+    // 5. Existing entry with higher recordCount but mismatched featureFlags must be overwritten (P2-3 consistency).
+    await withMockBrowserEnv({}, async (ctrl) => {
+      const store = openBrowserStore({}, noopLog)!;
+      const oldPayload = new Uint8Array([9, 9, 9, 9]);
+      ctrl.meta.set(keyA, { key: keyA, coreSha256: coreSha, featureFlags: 16, bytes: 4, recordCount: 500, lastUsed: 1 });
+      ctrl.data.set(keyA, oldPayload.buffer);
+      const nextPayload = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+      assert.equal(await store.put(keyA, nextPayload, { coreSha256: coreSha, featureFlags: 17, bytes: nextPayload.byteLength, recordCount: 40 }), true);
+      assert.deepEqual(await store.get(keyA), nextPayload);
+      assert.equal((ctrl.meta.get(keyA) as { featureFlags: number; recordCount: number }).featureFlags, 17);
+      assert.equal((ctrl.meta.get(keyA) as { featureFlags: number; recordCount: number }).recordCount, 40);
+      await store.close?.();
+    });
   });
 
   it('skips oversized entries without wiping existing items and caps quota to 10% of remaining availability (P1-6)', async () => {
