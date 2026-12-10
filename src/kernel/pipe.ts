@@ -90,9 +90,6 @@ export class Pipe {
     if (this.len > 0) this.copyOut(next, 0, this.len);
     this.buf = next;
     this.head = 0;
-    this.writerWaiter = null;
-    this.writerNeed = 0;
-    this.writeWait.wake();
   }
 
   /** Records the minimum free space needed by the sole blocked PipeEnd.write waiter `w`. */

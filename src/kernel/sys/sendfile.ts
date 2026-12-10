@@ -180,14 +180,14 @@ export function installSpliceSyscall(k: Kernel): void {
         // if outPipe.put throws ENOMEM while growing, inPipe stays intact.
         n = outPipe.put(inPipe.peek(Math.min(want, outPipe.space)));
         inPipe.discard(n);
-        inPipe.writeWait.wake();
+        inPipe.wakeWriters();
         outPipe.readWait.wake();
       } else if (inPipe) {
         // Take only what the output accepts (RLIMIT_FSIZE), before the write can wait.
         const seek = offOut !== null || output.inode?.isRegular;
         const data = k.limits.fitWrite(task, output, seek ? outPos : -1, inPipe.peek(want));
         inPipe.take(data.byteLength);
-        inPipe.writeWait.wake();
+        inPipe.wakeWriters();
         n = seek ? await output.pwriteAsync(data, outPos) : await output.write(task, data);
       } else {
         const room = Math.min(want, outPipe!.space);

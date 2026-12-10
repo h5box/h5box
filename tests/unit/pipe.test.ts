@@ -247,6 +247,23 @@ describe('pipe fast paths, zero-alloc I/O and semantics', () => {
     w.unref();
   });
 
+  it('Pipe.grow does not spuriously wake writeWait while setCapacity growth wakes writers', () => {
+    const pipe = new Pipe(65536);
+    let wakes = 0;
+    const watcher: Wakeable = { wake: () => wakes++ };
+    pipe.writeWait.add(watcher);
+
+    // Lazy backing-buffer growth during put() reduces space and must not wake writeWait.
+    assert.equal(pipe.put(new Uint8Array(16384)), 16384);
+    assert.equal(pipe.allocated, 16384);
+    assert.equal(wakes, 0);
+
+    // Logical capacity growth via setCapacity() increases space and must wake writeWait.
+    pipe.setCapacity(131072);
+    assert.equal(wakes, 1);
+    pipe.writeWait.remove(watcher);
+  });
+
   it('WaitQueue handles single-to-multi transitions and isOnly accurately', () => {
     const q = new WaitQueue();
     const woken: string[] = [];
