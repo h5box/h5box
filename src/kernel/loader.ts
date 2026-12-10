@@ -197,9 +197,10 @@ export class Loader {
     let entry = this.cache.get(inode);
     if (!hit(inode, entry)) {
       // Files on external storage may answer later; the others at once, so nothing comes between here and the cache.
-      // compileImage() calls prepareModule(), scriptImage() calls utf8Decode(), and arm64Image() calls parseElf() and
-      // copies into a SharedArrayBuffer synchronously before any await, none mutating or retaining `bytes`, so no
-      // defensive `.slice()` copy is needed.
+      // compileImage() passes prepareModule()'s bytes (which may alias `bytes` on its zero-copy fast path) synchronously
+      // to WebAssembly.compile() before any await, scriptImage() calls utf8Decode(), and arm64Image() calls parseElf()
+      // and copies into a SharedArrayBuffer synchronously, none mutating `bytes` or reading it after await (async sliced
+      // preparation below only runs on detached or COW-shared buffers), so no defensive `.slice()` copy is needed.
       const read = inode.readAsync(0, inode.size);
       const bytes = read instanceof Promise ? await read : read;
       // Another concurrent load may have compiled and cached the same inode while read awaited.
@@ -307,7 +308,7 @@ function compileImage(bytes: Uint8Array, yieldTurn?: () => Promise<void>): Promi
 }
 
 async function compilePrepared(prepared: PreparedModule): Promise<ExecImage> {
-  const info = prepared.info;
+  const { bytes, info, globalExports, tableExport } = prepared;
   const modules = new Set(info.imports.map((imp) => imp.module));
   // Anything from wali makes a WALI program, whatever else it imports.
   let abi: 'wali' | 'wasi' = 'wali';
@@ -326,7 +327,8 @@ async function compilePrepared(prepared: PreparedModule): Promise<ExecImage> {
   }
   let module: WebAssembly.Module;
   try {
-    module = await WebAssembly.compile(prepared.bytes as BufferSource);
+    const compileP = WebAssembly.compile(bytes as BufferSource);
+    module = await compileP;
   } catch (err) {
     throw new KError(E.NOEXEC, String((err as Error).message ?? err));
   }
@@ -334,8 +336,8 @@ async function compilePrepared(prepared: PreparedModule): Promise<ExecImage> {
   const descriptor: ModuleDescriptor = {
     module,
     abi,
-    globalExports: prepared.globalExports,
-    tableExport: prepared.tableExport,
+    globalExports,
+    tableExport,
     asyncify: info.exports.some((e) => e.name === 'asyncify_start_unwind'),
     memoryImport: { module: mem.importModule!, name: mem.importName! },
     funcImports: info.imports

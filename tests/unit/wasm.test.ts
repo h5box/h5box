@@ -67,6 +67,14 @@ describe('wasm module preparation', () => {
     assert.deepEqual(asyncTwice.info, once.info);
     assert.deepEqual(asyncTwice.globalExports, once.globalExports);
     assert.equal(asyncTwice.tableExport, once.tableExport);
+
+    // SharedArrayBuffer views must not be aliased on the fast path (WebIDL BufferSource rejects SAB in strict engines).
+    const sab = new Uint8Array(new SharedArrayBuffer(once.bytes.byteLength));
+    sab.set(once.bytes);
+    const fromSab = prepareModule(sab);
+    assert.notStrictEqual(fromSab.bytes, sab);
+    assert.ok(fromSab.bytes.buffer instanceof ArrayBuffer);
+    assert.deepEqual(fromSab.bytes, once.bytes);
   });
 
   it('instantiates with a memory supplied by the embedder', () => {
@@ -225,15 +233,24 @@ describe('prepare-wasm on SIMD and exception-handling code', () => {
     assert.equal(polls, 2);
   });
 
-  it('pre-normalizes executables with defined memory so prepareModule takes the zero-copy fast path', () => {
+  it('prepareWasm does not rewrite defined memory on host fixtures, while buildImage prepareWasm pre-normalizes packed executables', async () => {
     const raw = load('hello.wasm');
     assert.equal(parseWasm(raw).memory?.imported, false);
     const r = prepareWasm(raw);
-    assert.equal(r.changed, true);
-    assert.equal(r.reason, 'normalized shared memory and exports');
-    const prepared = prepareModule(r.bytes);
-    assert.strictEqual(prepared.bytes, r.bytes);
-    assert.deepEqual(prepareWasm(r.bytes), { bytes: r.bytes, changed: false, reason: 'no fork/setjmp imports' });
+    assert.equal(r.changed, false);
+    assert.equal(parseWasm(r.bytes).memory?.imported, false);
+
+    const { buildImage } = await import('../../tools/mkimage.mjs');
+    const { BytesSource, openImage } = await import('../../src/kernel/fs/image.ts');
+    const { image } = buildImage({
+      entries: [{ path: '/bin/hello', data: raw, mode: 0o755, prepareWasm: true }],
+    });
+    const opened = await openImage(new BytesSource(image));
+    const bin = opened.root.c!.find((e) => e.n === 'bin')!;
+    const hello = bin.c!.find((e) => e.n === 'hello')!;
+    const packed = await opened.reader.read(hello.o!, hello.s!);
+    const prepared = prepareModule(packed);
+    assert.strictEqual(prepared.bytes, packed, 'packed executable hits prepareModule zero-copy fast path');
   });
 });
 // --- ffmpeg (end) ---
