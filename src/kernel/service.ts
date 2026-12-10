@@ -1253,6 +1253,11 @@ export class KernelService {
     this.handles.clear();
     this.kernel.stop();
   }
+
+  /** Pre-starts up to `count` idle process workers (clamped by WorkerPool) during host idle time. */
+  warmWorkers(count: number): void {
+    if (Number.isFinite(count) && count > 0) this.kernel.workers.warm(Math.floor(count));
+  }
 }
 
 /** Methods callable through the RPC boundary. */

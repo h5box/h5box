@@ -145,6 +145,19 @@ export class WorkerPool {
     this.refill();
   }
 
+  /**
+   * Pre-starts fresh idle workers up to `count` (clamped to CAP) without raising `floor`,
+   * so an upcoming thread burst finds workers already loaded. Idle workers sleep on `onmessage`
+   * and burn no CPU; after IDLE_MS of quiet, `settle()` returns to `floor`.
+   */
+  warm(count: number): void {
+    if (!this.running) return;
+    const want = Math.min(Math.max(CAP, this.floor), Math.max(this.target, Math.floor(count)));
+    if (want <= this.target) return;
+    this.target = want;
+    this.refill();
+  }
+
   stop(): void {
     this.running = false;
     clearTimeout(this.quiet);

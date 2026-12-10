@@ -25,16 +25,23 @@ const counts: Counts = { loaded: {}, workers: [], taken: 0 };
 class FakeWorker {
   readonly url: string;
   terminated = false;
+  onmessage: ((ev: { data: unknown }) => void) | null = null;
+  onerror: ((ev: { message?: string }) => void) | null = null;
+  posted: unknown[] = [];
   listeners: Record<string, ((ev: { message?: string }) => void)[]> = {};
   constructor(url: URL | string) {
     this.url = String(url);
     counts.workers.push(this);
+  }
+  postMessage(data: unknown): void {
+    this.posted.push(data);
   }
   addEventListener(type: string, fn: (ev: { message?: string }) => void): void {
     (this.listeners[type] ??= []).push(fn);
   }
   fail(message: string): void {
     for (const fn of this.listeners.error ?? []) fn({ message });
+    this.onerror?.({ message });
   }
   terminate(): void {
     this.terminated = true;
@@ -157,5 +164,37 @@ describe('what the page asks for ahead of attach()', () => {
     await assert.rejects(host.attach(element, {}), (err: Error & { errno?: number }) => /EIO: the display's worker \(display\.worker\.js\) did not start: could not load/.test(err.message) && err.errno === 5);
     assert.equal(early.terminated, true);
     host.remove();
+  });
+
+  it('warmGpu() pre-starts one standby GPU worker, hands it to the first GPU request, caches renderer, and terminates unused standby on remove()', () => {
+    const l = link();
+    const host = pageScreens(l, base);
+    assert.equal(created('gpu.worker.js').length, 0);
+    host.warmGpu!();
+    host.warmGpu!(); // idempotent: at most one standby
+    assert.equal(created('gpu.worker.js').length, 1);
+    const [standby] = created('gpu.worker.js');
+    assert.deepEqual(standby.posted, [{ type: 'gpu-probe' }]);
+    standby.onmessage?.({ data: { type: 'renderer', renderer: 'FakeGL' } });
+
+    const port1 = {} as MessagePort;
+    l.onGpu!(port1);
+    assert.equal(created('gpu.worker.js').length, 1, 'reuses the standby worker');
+    assert.deepEqual(standby.posted[1], { type: 'gpu-port', port: port1, renderer: 'FakeGL' });
+
+    const port2 = {} as MessagePort;
+    l.onGpu!(port2);
+    assert.equal(created('gpu.worker.js').length, 2, 'second request starts a fresh worker');
+    assert.deepEqual(created('gpu.worker.js')[1].posted, [{ type: 'gpu-port', port: port2, renderer: 'FakeGL' }]);
+    host.remove();
+    assert.ok(created('gpu.worker.js').every((w) => w.terminated));
+
+    // Unused standby is terminated on remove().
+    const host2 = pageScreens(link(), base);
+    host2.warmGpu!();
+    const idle = created('gpu.worker.js').at(-1)!;
+    assert.equal(idle.terminated, false);
+    host2.remove();
+    assert.equal(idle.terminated, true);
   });
 });

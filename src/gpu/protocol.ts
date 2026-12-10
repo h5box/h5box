@@ -52,11 +52,11 @@ export type FromGpu =
   | { type: 'closed' };
 
 /**
- * What the page gives a GPU worker it starts for the kernel: the port to the kernel; `url`, the worker's own script's,
- * where it was started from a blob: URL (frame mode): gpu.webgpu.js is loaded from next to it.
+ * What the page gives a GPU worker it starts for the kernel: `gpu-port` hands over the port to the kernel
+ * (`url`: the worker's script URL in frame mode; `renderer`: cached WebGL 2 renderer from an earlier probe
+ * on this document so the worker skips creating a 1×1 probe context); `gpu-probe` asks a standby worker
+ * to run the one-shot WebGL 2 probe during idle time and report `{ type: 'renderer', renderer }`.
  */
-export interface GpuStart {
-  type: 'gpu-port';
-  port: MessagePort;
-  url?: string;
-}
+export type GpuStart =
+  | { type: 'gpu-port'; port: MessagePort; url?: string; renderer?: string }
+  | { type: 'gpu-probe' };

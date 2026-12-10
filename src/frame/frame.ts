@@ -149,9 +149,16 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
   const link: FrameKernel & Pick<WorkerLink, 'ready' | 'onGpu' | 'onAudio' | 'onBrowser' | 'fail'> = new WorkerLink(worker, null, () => worker.terminate());
   link.ready.catch(() => {}); // the embedder hears of it
   // GPU workers for the processes that draw with OpenGL ES (src/gpu): from blob: URLs, as the others.
+  let gpuRenderer: string | undefined;
   link.onGpu = (port) =>
     void download(gpuUrl).then(
-      (source) => startWorker(gpuUrl, source, 'h5box-gpu').postMessage({ type: 'gpu-port', port, url: gpuUrl } satisfies GpuStart, [port]),
+      (source) => {
+        const w = startWorker(gpuUrl, source, 'h5box-gpu');
+        w.onmessage = (ev) => {
+          if (ev.data?.type === 'renderer' && typeof ev.data.renderer === 'string') gpuRenderer = ev.data.renderer;
+        };
+        w.postMessage({ type: 'gpu-port', port, url: gpuUrl, ...(gpuRenderer && { renderer: gpuRenderer }) } satisfies GpuStart, [port]);
+      },
       (err) => console.error(`[h5box] the GPU worker (gpu.worker.js) could not be loaded: ${err}`),
     );
   // Sound plays in this document (audio.js, audio.worklet.js next to this page): the embedder's gestures do not reach it.

@@ -47,6 +47,8 @@ export interface ScreenHost {
   captureWindow?(window: WindowInfo, options?: { maxSide?: number; maxPixels?: number }): Promise<{ png: Uint8Array; width: number; height: number } | null>;
   /** Detaches and closes open web windows sharing the Portal renderer after an origin-wide browser crash. */
   crashWebWindows?(): void;
+  /** Pre-starts one standby GPU worker during idle time after the desktop is ready (no-op if already warm or active). */
+  warmGpu?(): void;
   /** The box is gone: what is on the page goes, without a word to the box. */
   remove(): void;
   /** Whether the screen is in this page's document (not in the box's frame). */
@@ -77,14 +79,27 @@ export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | '
     }
   }
   const gpus = new Set<Worker>();
-  link.onGpu = (port) => {
-    const worker = new Worker(new URL('gpu.worker.js', base), { name: 'h5box-gpu' });
-    gpus.add(worker);
+  let standbyGpu: Worker | null = null;
+  let gpuRenderer: string | undefined;
+  const listenGpu = (worker: Worker): void => {
     // It posts 'closed' once it has finished and is closing itself; on error it may still be alive, so keep it for remove() to terminate (K18).
     worker.onmessage = (ev) => {
       if (ev.data === 'closed') gpus.delete(worker);
+      else if (ev.data?.type === 'renderer' && typeof ev.data.renderer === 'string') gpuRenderer = ev.data.renderer;
     };
-    worker.postMessage({ type: 'gpu-port', port } satisfies GpuStart, [port]);
+  };
+  link.onGpu = (port) => {
+    let worker: Worker;
+    if (standbyGpu) {
+      worker = standbyGpu;
+      standbyGpu = null;
+      worker.onerror = null;
+    } else {
+      worker = new Worker(new URL('gpu.worker.js', base), { name: 'h5box-gpu' });
+    }
+    gpus.add(worker);
+    listenGpu(worker);
+    worker.postMessage({ type: 'gpu-port', port, ...(gpuRenderer && { renderer: gpuRenderer }) } satisfies GpuStart, [port]);
   };
   return {
     here: true,
@@ -122,11 +137,30 @@ export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | '
     crashWebWindows() {
       screen?.crashWebWindows();
     },
+    warmGpu() {
+      if (standbyGpu || gpus.size > 0) return;
+      try {
+        const worker = new Worker(new URL('gpu.worker.js', base), { name: 'h5box-gpu' });
+        standbyGpu = worker;
+        listenGpu(worker);
+        worker.onerror = () => {
+          if (standbyGpu === worker) standbyGpu = null;
+          worker.terminate();
+        };
+        if (!gpuRenderer) worker.postMessage({ type: 'gpu-probe' } satisfies GpuStart);
+      } catch {
+        // Only an idle hint.
+      }
+    },
     remove() {
       screen?.remove();
       screen = null;
       ahead?.discard();
       ahead = null;
+      if (standbyGpu) {
+        standbyGpu.terminate();
+        standbyGpu = null;
+      }
       for (const w of gpus) w.terminate();
       gpus.clear();
       onRemove?.();
@@ -149,6 +183,43 @@ export function browserLinkPolicy(display: BoxDisplay): BrowserLinkPolicy {
       allowLink: async () => ({ allowed: false, reason: 'no page is attached to this box' }),
     }
   );
+}
+
+/**
+ * After the desktop is ready and painted, pre-warms fresh process workers (up to 4) and a standby
+ * GPU worker during the idle window (e.g. while the splash fades out) so first-screen paint is
+ * never delayed, warmup finishes before the user launches an app, and idle workers sleep at 0 CPU.
+ */
+function scheduleIdleWarm(run: () => void): () => void {
+  let idleId: number | null = null;
+  let active = true;
+  const fire = (): void => {
+    idleId = null;
+    if (!active) return;
+    active = false;
+    run();
+  };
+  const timer = setTimeout(() => {
+    if (!active) return;
+    if (typeof requestIdleCallback === 'function') idleId = requestIdleCallback(fire, { timeout: 2000 });
+    else fire();
+  }, 40);
+  return () => {
+    active = false;
+    clearTimeout(timer);
+    if (idleId !== null) {
+      const id = idleId;
+      idleId = null;
+      if (typeof cancelIdleCallback === 'function') {
+        try {
+          cancelIdleCallback(id);
+        } catch {
+          // Test harnesses may stub requestIdleCallback with setTimeout while keeping cancelIdleCallback real.
+          clearTimeout(id);
+        }
+      }
+    }
+  };
 }
 
 export class BoxDisplay {
@@ -567,6 +638,9 @@ export class BoxDisplay {
     }
   }
 
+  /** Cancels a pending post-desktop idle warmup timer/callback. */
+  private cancelIdleWarm: (() => void) | null = null;
+
   /**
    * Shows the display in `container`, an element of this page, which it fills (give it a size): each window is a
    * canvas there, its input goes to the windows. The output follows the element's size, in CSS pixels times
@@ -588,6 +662,15 @@ export class BoxDisplay {
     return this.change(
       this.screens.attach(container, screen).then((info) => {
         this.shown = { links };
+        if (screen.desktop) {
+          this.cancelIdleWarm?.();
+          this.cancelIdleWarm = scheduleIdleWarm(() => {
+            this.cancelIdleWarm = null;
+            if (!this.shown || !this.link) return;
+            this.link.call('warmWorkers', 4).catch(() => {});
+            this.screens?.warmGpu?.();
+          });
+        }
         return info;
       }),
     );
@@ -603,6 +686,7 @@ export class BoxDisplay {
   detach(): Promise<void> {
     if (!this.link) return this.call('detach');
     if (!this.screens) return Promise.reject(new H5BoxError('EOPNOTSUPP: box.display.detach(): under Node the display has no page', E.OPNOTSUPP));
+    this.cancelIdleWarm?.();
     return this.change(
       this.screens.detach().then(() => {
         this.shown = null;
@@ -612,6 +696,7 @@ export class BoxDisplay {
 
   /** @internal The box is gone: what is on the page goes. */
   remove(): void {
+    this.cancelIdleWarm?.();
     this.shown = null;
     this.screens?.remove();
   }

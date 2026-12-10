@@ -29,6 +29,8 @@ Object.assign(self, { h5boxGpu: counts });
 let port: MessagePort | null = null;
 /** This script's address: its own, or where the page got it when it started it from a blob: URL (GpuStart.url). */
 let scriptUrl = self.location?.href ?? '';
+/** Cached WebGL 2 renderer from an earlier probe on this document or an idle gpu-probe message. */
+let cachedRenderer: string | undefined;
 let session: GpuSession | null = null;
 /** The process's memory. */
 let memory: WasmMemory | null = null;
@@ -161,7 +163,14 @@ function start(wasm: WebAssembly.Memory, native: boolean, api: number): void {
   if (api === GPU_API_WEBGPU) {
     if (!gpu()) return finish({ type: 'unsupported', reason: 'this browser has no WebGPU in a worker (navigator.gpu)' });
     renderer = 'WebGPU';
-  } else if (!(renderer = webgl())) return finish({ type: 'unsupported', reason: 'this browser has no WebGL 2 in a worker' });
+  } else if (cachedRenderer !== undefined) {
+    renderer = cachedRenderer;
+  } else if (!(renderer = webgl())) {
+    return finish({ type: 'unsupported', reason: 'this browser has no WebGL 2 in a worker' });
+  } else {
+    cachedRenderer = renderer;
+    self.postMessage({ type: 'renderer', renderer });
+  }
   memory = new WasmMemory(wasm);
   waitAsync = reliableWaitAsync(native);
   session = new GpuSession(
@@ -215,8 +224,19 @@ function fromKernel(m: ToGpu): void {
 }
 
 self.onmessage = (ev: MessageEvent<GpuStart>) => {
+  if (ev.data?.type === 'gpu-probe') {
+    if (cachedRenderer === undefined) {
+      const r = webgl();
+      if (r !== null) {
+        cachedRenderer = r;
+        self.postMessage({ type: 'renderer', renderer: r });
+      }
+    }
+    return;
+  }
   if (ev.data?.type !== 'gpu-port' || port) return;
   port = ev.data.port;
   if (ev.data.url) scriptUrl = ev.data.url;
+  if (ev.data.renderer) cachedRenderer = ev.data.renderer;
   port.onmessage = (e: MessageEvent<ToGpu>) => fromKernel(e.data);
 };

@@ -431,11 +431,14 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await step('desktop icons where put (page): the script loaded first by what is not the desktop (an operation): 排序方式 in the first menu of the desktop', async () => {
       const p = await open();
       let n = 0;
+      let failed = false;
+      p.on('requestfailed', (r) => /\/desktop\.files\.js(\?[^/]*)?$/.test(r.url()) && (failed = true));
       // The desktop's own ask for it, ahead, fails; an operation's (Delete: into the trash) then has it.
       await p.context().route(/\/desktop\.files\.js(\?[^/]*)?$/, (route) => (n++ ? route.continue() : route.abort('failed')));
       await start(p, false);
       const d = await shows(p, false, 'the desktop', (x) => x.desk.length === 7);
-      await until(p, 'the ask ahead failed', async () => n === 1);
+      await until(p, 'the ask ahead failed', async () => n === 1 && failed);
+      await p.evaluate(() => new Promise((r) => setTimeout(r, 0)));
       await click(p, icon(d, 'note.txt'));
       await press(p, 'Delete');
       await shows(p, false, 'the script there, by the operation', (x) => x.files && !icon(x, 'note.txt'));

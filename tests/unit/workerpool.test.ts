@@ -238,4 +238,23 @@ describe('worker pool', () => {
     assert.deepEqual([p.stats().target, p.stats().idle], [2, 2]);
     p.stop();
   });
+
+  it('warm() pre-starts idle workers up to CAP without raising floor, and stop() ends them cleanly', async () => {
+    const { p, made } = pool({ floor: 2 });
+    p.start();
+    await tick();
+    assert.equal(p.stats().idle, 2);
+    p.warm(4);
+    await tick();
+    assert.deepEqual([p.stats().target, p.stats().idle], [4, 4]);
+    p.warm(99);
+    await tick();
+    assert.deepEqual([p.stats().target, p.stats().idle], [8, 8], 'clamped to CAP');
+    // Settle after quiet still drops back to floor.
+    p.settle();
+    await tick();
+    assert.deepEqual([p.stats().target, p.stats().idle], [2, 2]);
+    p.stop();
+    assert.ok(made.every((w) => w.ended));
+  });
 });
