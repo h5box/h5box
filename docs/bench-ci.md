@@ -4,17 +4,17 @@
 
 - **公开看板**：<https://h5box.github.io/h5box/>
 - **工作流**：`.github/workflows/bench.yml`
-- **驱动与发布脚本**：`bench/ci/`（`fetch-apps.mjs`、`run-ci.mjs`、`node-bench.mjs`、`stats.mjs`、`workloads.mjs`、`publish.mjs`）
+- **驱动与发布脚本**：`bench/ci/`（`fetch-apps.mjs`、`run-ci.mjs`、`arm64-order.mjs`、`node-bench.mjs`、`stats.mjs`、`workloads.mjs`、`publish.mjs`）
 - **静态看板源码**：`bench/site/`（发布时同步至 `gh-pages` 孤儿分支）
 - **本地跨运行时套件**：见 [bench/README.md](../bench/README.md)（`bench/run.mjs` 保持向后兼容，供研发在本地对比更多运行时）
 
 ## 1. 定位与原则
 
 - **公开公证，不做合入门槛**：不配置 `pull_request` 触发，也不作为合入 `main` 的必过检查（日常与发版回归门槛仍由 [testing.md](testing.md) 的 `npm run regress` 承担）。
-- **全部跑在 GitHub 免费公共跑机**：仅使用标准 `ubuntu-24.04`（4 vCPU / 16 GiB RAM），不使用自托管跑机或私有镜像，公开仓库零费用。
+- **全部跑在 GitHub 免费公共跑机**：主榜使用标准 `ubuntu-24.04`（4 vCPU / 16 GiB RAM）；并行实验性 ARM64 翻译任务使用标准 `ubuntu-24.04-arm`（公开仓库免费，4 vCPU / 16 GiB RAM / 14 GiB SSD；私有仓库为 2 vCPU / 8 GiB 并计分钟数，因此定时任务对私有仓库自动跳过）。不使用大号跑机、付费跑机、macOS、自托管跑机或私有镜像，公开仓库零费用。
 - **只与同机原生 Linux 对照**：不引入任何第三方沙箱对比，聚焦“同一台 Linux 机器上，h5box 相当于原生 Linux 的几成 / 慢多少倍”。
 - **快项与慢项同页呈现**：纯 Wasm 计算、桌面首屏与高频进程创建、`fork`、单字节系统调用、跨 Worker 管道同页如实披露，绝不因分数不好看静默重跑。
-- **MVP 与后续扩展**：当前上线 MVP 为 **Chromium + 同机原生 Linux**；结果数据结构、历史索引（`data/history.json`）、发布脚本（`publish.mjs`）与页面选择器均已预留第 4 阶段（并行接入 **Firefox**）接口。
+- **主榜与实验性并行轨**：默认公开主榜与 README 徽章仅反映 x86 `ubuntu-24.04` 上的 **Chromium Wasm 路径 + 同机原生 Linux**；`ubuntu-24.04-arm` 上的 **ARM64 翻译（实验性）** 在独立并行 Job 中运行并展示在看板独立章节，失败不阻断主榜发布。数据结构、历史索引（`data/history.json`）、发布脚本与选择器亦预留第 4 阶段（并行接入 **Firefox**）接口。
 
 ## 2. 测什么（7 大类，47 个工作负载条目 / 52 项指标）
 
@@ -28,11 +28,28 @@
 | **6. Python 3.14**（`python`） | 9 / 9 | `py-start`（5× `python3 -c pass`）、`py-start-site`（5× 导入标准库）、`bench/py/bench.py` 7 项（`nbody`、`fannkuch`、`json`、`regex`、`words`、`sqlite`、`bigint`） | 有（`uv` 拉取同版 CPython 3.14.10 纯标准库） |
 | **7. Node.js 与前端/TS 编译**（`nodejs`，*实验性*） | 5 / 5 | `node-start`（5× `node -e`）、`node-require-100`（5× 加载 100 模块树）、`node-cpu`（素数 + JSON）、`vite-build`（`tests/fixtures/vite` Vite 8 / Rolldown 打包）、`tsc-build`（TypeScript 6.0.3 24 模块严格编译） | 有（同机原生 Node 运行相同脚本与锁死夹具，校验产出逐字节一致） |
 
+### ARM64 翻译并行轨（*实验性*，4 大类 36 项 + 多线程内存序）
+
+在 `ubuntu-24.04-arm` 上与 `bench-chromium` **并行**运行的 `bench-arm64` Job，复用 `bench/ci/run-ci.mjs --mode arm64` 与 AB/BA 交替配对驱动：
+
+| 类别 | 条目数 | 内容 | 原生对照（同机 ARM64 Linux） |
+| --- | ---: | --- | --- |
+| **1. 纯计算核**（`kernels`） | 8 | `bench/c/kernels.c` 全部 8 项，同版 `zig cc` 编为静态 `aarch64-linux-musl` ELF | 有（直接运行同一份静态 `aarch64-linux-musl` ELF） |
+| **2. 常见 CLI**（`tools`） | 9 | `gzip`、`xz`、`zstd`、`sort`、`sha256`、`awk`、`awk-fields`、`sed`、`grep`（均来自 `bench/prepare.sh` 钉 SHA 的 Debian 13 `arm64` 包）；`git-workflow` 因钉定包不含 `aarch64` `git` 及其依赖链而显式跳过，不回退至 Wasm `git` | 有（直接运行同一批 `a64root` Debian 13 `arm64` 二进制；非 glibc 共享库走独立 `LD_LIBRARY_PATH`，避开与 Ubuntu 24.04 `libc6` 冲突，零包装脚本开销） |
+| **3. 内核路径**（`kernel`） | 10 | `spawn-300`、`fork-300`、`pipe-256m`、`write-256m`、`read-256m`、`files-2000`、`stat-10000`、`rm-2000`、`read-lines`、`bash-loop-100k` | 有（同一批 Debian 13 `arm64` `bash` + `coreutils`，临时目录强制 `/dev/shm` tmpfs） |
+| **4. Python 3.14**（`python`） | 9 | `py-start`、`py-start-site` + `bench/py/bench.py` 7 项 | 有（同版 `cpython-3.14.10-linux-aarch64-gnu` 纯标准库） |
+| **多线程内存序验证**（`smp order`） | 45 轮 | `tests/programs/arm64/bin/smp order`：Node 宿主解释 + 翻译各 20 轮（同 `.github/workflows/arm64-order.yml`）+ Chromium 翻译 5 轮，每轮各 20 万次 SB / SB+DMB / MP / MP+DMB 与 4 线程 musl 自旋锁（期望 80,000） | 仅验证架构禁止结果计数，不计入速度汇总 |
+
+- **为何标为“实验性”且独立展示**：
+  1. `boot({ arm64: true })` 默认关闭，定位为兼容现成 Linux AArch64 二进制的翻译路径，与 h5box 默认无 CPU 模拟的 Wasm 直跑主路径不同；
+  2. 依赖外部发行版钉 SHA 包（`bench/prepare.sh`），且翻译器限定 ARMv8.0 子集（不暴露 SHA2/AES 加密扩展，影响 `sha256sum` 对比；Linux arm64 上 V8 亦无 Wasm trap 查界优化）；
+  3. 因此在看板单独列为“ARM64 翻译（实验性）”一节，不计入主榜与 README 徽章；其任务失败也不阻断 x86 主榜发布（仅在当次运行标注 ARM64 失败）。
+- **ARM 宿主内存序检查的意义**：x86 宿主的 TSO 强内存模型会掩盖消息传递（MP）类弱序重排，只有在真实 ARM64 宿主上才能同时实测 SB、SB+DMB、MP、MP+DMB 与自旋锁。结果 JSON 如实写入每宿主/每引擎的通过轮数与禁止结果计数，并在页面显式展示；测出禁止结果时不重试、不隐藏。
+
 ### 明确不纳入的项与原因
 
 - **WebKit**：Playwright 在 Linux 上运行的是 GTK/WPE + JSC 构建，并非真 macOS/iOS Safari，且其单页共享内存按最大值计额度的机制易在高频进程测试中触发 `ENOMEM`，公开数字易误导读者。
 - **OpenGL ES / WebGPU 渲染帧率**：GitHub 免费公共跑机无物理 GPU，仅能走 SwiftShader 软件光栅化，无法反映真实硬件图形体验。
-- **ARM64 用户态翻译**：默认关闭且依赖较多外部架构发行版镜像包，不放入默认公开主榜。
 - **联网 `npm install`**：受外部 registry 延迟影响不可复现；第 7 类使用仓库锁死版本的离线夹具（`tests/fixtures/vite`、`tests/fixtures/standins`）。
 
 ## 3. 怎么测（触发、对齐、程序包校验与权限）
@@ -64,9 +81,9 @@
 ### 工作流安全与权限最小化
 
 - 工作流默认权限仅 `contents: read`。
-- `bench-chromium` 仅额外授予 `id-token: write` 与 `attestations: write` 用于签发 Sigstore 证明，**没有**仓库写权限。
-- `publish` 仅授予 `contents: write` 用于向 `gh-pages` 孤儿分支追加提交，**没有** OIDC/证明签发权限，且绝不使用 `--force`。
-- 所有第三方 Action 均钉定完整的 40 位提交哈希；所有事件输入均经环境变量传递，避免脚本注入。
+- `bench-chromium` 与并行的 `bench-arm64` 仅额外授予 `id-token: write` 与 `attestations: write` 用于签发 Sigstore 证明，**没有**仓库写权限。
+- `publish` 等待两个基准 Job 均结束再发布（`needs: [bench-chromium, bench-arm64]`），仅授予 `contents: write` 用于向 `gh-pages` 孤儿分支追加提交，**没有** OIDC/证明签发权限，且绝不使用 `--force`。`bench-arm64` 失败或超时不会阻断 `bench-chromium` 主榜发布，仅在当次历史条目中将 ARM64 状态记为失败。
+- 所有第三方 Action 均钉定完整的 40 位提交哈希；所有事件输入与上游状态均经环境变量传递，避免脚本注入。
 
 ## 4. 统计口径
 
@@ -109,13 +126,32 @@ node bench/ci/run-ci.mjs --browser chromium --scale full \
   --out bench-out/local-chromium.json --summary-out bench-out/summary.md
 ```
 
-若仅做快速本地链路自检（跳过浏览器启动项、缩小迭代规模），可加 `--browser node --scale small --reps 2 --allow-system-python`（`scale: "small"` 的 JSON 不会被 `publish.mjs` 接受发布，除非显式传 `--allow-small` 做本地预览）。
+若仅做快速本地链路自检（跳过浏览器启动项、缩小迭代规模），可加 `--browser node --scale small --reps 2 --allow-system-python`（`scale: "small"` 或 `--h5box-only` 的 JSON 不会被 `publish.mjs` 接受发布，除非显式传 `--allow-small` 做本地预览）。
+
+#### 复跑 ARM64 翻译轨（实验性）
+
+在 ARM64 Linux 机器上（如 `ubuntu-24.04-arm`）完整复跑：
+
+```bash
+npm ci
+BENCH_PREPARE_ARCH=aarch64 bash bench/prepare.sh
+BENCH_TARGETS="aarch64-linux-musl" bash bench/build.sh
+npm run build
+node bench/ci/run-ci.mjs --mode arm64 --browser chromium --scale full \
+  --a64-root bench/.cache/a64root \
+  --kernels-native bench/out/kernels.aarch64-linux-musl \
+  --kernels-arm64 bench/out/kernels.aarch64-linux-musl \
+  --memory-order --order-rounds 20 --browser-order-rounds 5 \
+  --out bench-out/local-arm64.json --summary-out bench-out/summary-arm64.md
+```
+
+在 x86_64 Linux 机器上只能运行 h5box 翻译一侧（无法原生执行 aarch64 二进制），可加 `--h5box-only --scale small --reps 1 --warmup 0` 做单侧链路验证。
 
 ## 6. 怎么验证 Sigstore 证明（防手改）
 
-基准 Job 在产出 `<run_id>-chromium.json` 后立即调用 `actions/attest-build-provenance` 向公开不可篡改的 Sigstore Rekor 透明日志签发构建来源证明；下游 `publish` Job 逐字节原样复制该文件到 `gh-pages/data/runs/` 并用 `cmp` 校验字节完全一致。**即使仓库维护者手动修改了 `gh-pages` 中的任意数字，也无法伪造通过校验的证明。**
+基准 Job 在产出 `<run_id>-chromium.json` 与 `<run_id>-arm64.json` 后分别立即调用 `actions/attest-build-provenance` 向公开不可篡改的 Sigstore Rekor 透明日志签发构建来源证明；下游 `publish` Job 逐字节原样复制两份文件到 `gh-pages/data/runs/` 并分别用 `cmp` 校验字节完全一致。**即使仓库维护者手动修改了 `gh-pages` 中的任意数字，也无法伪造通过校验的证明。**
 
-安装 [GitHub CLI (`gh`)](https://cli.github.com/) 后，对公开页上的任意历史记录执行：
+安装 [GitHub CLI (`gh`)](https://cli.github.com/) 后，对公开页上的任意历史记录执行（ARM64 结果将文件名改为 `<run_id>-arm64.json`）：
 
 ```bash
 # 以具体 run_id 替换 <run_id>（公开页每条记录下方已自动生成可一键复制的命令）
