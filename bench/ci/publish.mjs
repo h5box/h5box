@@ -1,0 +1,345 @@
+#!/usr/bin/env node
+// Merges verified benchmark run JSONs into a static gh-pages directory:
+//   - Gate 4 validation (problems empty, checksums ok, metadata matches expected SHA/runId, scale=full)
+//   - Byte-for-byte copy of attested <run_id>-<browser>.json into data/runs/ (never re-serialized)
+//   - Updates data/history.json (Phase 4 multi-browser ready)
+//   - Generates Shields.io endpoint JSONs under badges/{summary,compute,startup,desktop}.json
+//   - Syncs static dashboard files from bench/site/ and ensures .nojekyll
+//
+// Usage:
+//   node bench/ci/publish.mjs --site-dir <dir> --run <run.json> [--run <run2.json>]
+//     [--browser-status firefox=failed:https://...] [--template-dir bench/site]
+//     [--expected-sha <sha>] [--expected-run-id <id>] [--repo h5box/h5box] [--allow-small]
+
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { SCHEMA_VERSION, validateRunData } from './stats.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_TEMPLATE_DIR = path.resolve(HERE, '../site');
+const BROWSER_ORDER = ['chromium', 'firefox', 'node'];
+
+function sha256Buffer(buf) {
+  return createHash('sha256').update(buf).digest('hex');
+}
+
+function defaultSiteUrl(repo) {
+  const [owner, name] = String(repo || 'h5box/h5box').split('/');
+  if (!owner || !name) return 'https://h5box.github.io/h5box/';
+  return `https://${owner}.github.io/${name}/`;
+}
+
+function pctColor(pct) {
+  if (typeof pct !== 'number' || !Number.isFinite(pct)) return '9f9f9f';
+  if (pct >= 50) return '2ea043';
+  if (pct >= 35) return '97ca00';
+  if (pct >= 20) return 'dfb317';
+  return 'e05d44';
+}
+
+function compactMetrics(benchmarks) {
+  const out = {};
+  for (const b of benchmarks) {
+    out[b.id] = {
+      h5boxMs: b.h5box.median,
+      p25Ms: b.h5box.p25,
+      p75Ms: b.h5box.p75,
+      nativeMs: b.native?.median ?? null,
+      pct: b.paired?.pctOfNative?.median ?? null,
+      p25Pct: b.paired?.pctOfNative?.p25 ?? null,
+      p75Pct: b.paired?.pctOfNative?.p75 ?? null,
+      slowdown: b.paired?.slowdown?.median ?? null,
+      noisy: Boolean(b.noisy),
+      throughputMiBs: b.h5box.throughputMiBs ?? null,
+      transferKiB: b.h5box.transfer?.totalKiB ?? null,
+    };
+  }
+  return out;
+}
+
+function parseBrowserStatus(spec) {
+  const eq = spec.indexOf('=');
+  if (eq <= 0) throw new Error(`invalid --browser-status "${spec}" (expected browser=status[:runUrl])`);
+  const browser = spec.slice(0, eq);
+  const rest = spec.slice(eq + 1);
+  const colon = rest.indexOf(':');
+  const status = colon >= 0 ? rest.slice(0, colon) : rest;
+  const runUrl = colon >= 0 ? rest.slice(colon + 1) : null;
+  return { browser, status, runUrl };
+}
+
+function buildBadges(latestEntry, primaryBrowser) {
+  const b = latestEntry?.browsers?.[primaryBrowser];
+  const cats = b?.summary?.categories ?? {};
+  const kernels = cats.kernels;
+  const startup = cats.startup;
+  const desktop = cats.desktop;
+
+  const summaryParts = [];
+  if (kernels?.geomeanPctOfNative != null) {
+    summaryParts.push(`Wasm ${Math.round(kernels.geomeanPctOfNative)}% native`);
+  }
+  const bootMs = startup?.bootPromptColdMs ?? startup?.bootReadyColdMs ?? null;
+  if (bootMs != null) {
+    summaryParts.push(`boot ${Math.round(bootMs)}ms`);
+  } else if (cats.tools?.geomeanPctOfNative != null) {
+    summaryParts.push(`CLI ${Math.round(cats.tools.geomeanPctOfNative)}%`);
+  }
+
+  const badges = {
+    'summary.json': {
+      schemaVersion: 1,
+      label: 'bench',
+      message: summaryParts.length ? summaryParts.join(' · ') : 'verified',
+      color: pctColor(kernels?.geomeanPctOfNative),
+    },
+    'compute.json': {
+      schemaVersion: 1,
+      label: 'wasm compute',
+      message:
+        kernels?.geomeanPctOfNative != null
+          ? `${kernels.geomeanPctOfNative.toFixed(1)}% native (${kernels.geomeanSlowdown.toFixed(2)}×)`
+          : 'n/a',
+      color: pctColor(kernels?.geomeanPctOfNative),
+    },
+    'startup.json': {
+      schemaVersion: 1,
+      label: 'cold boot',
+      message:
+        startup?.bootReadyColdMs != null && startup?.bootPromptColdMs != null
+          ? `${Math.round(startup.bootReadyColdMs)}ms ready · ${Math.round(startup.bootPromptColdMs)}ms shell`
+          : startup?.bootReadyColdMs != null
+            ? `${Math.round(startup.bootReadyColdMs)}ms ready`
+            : 'n/a',
+      color: startup?.bootReadyColdMs != null ? '007ec6' : '9f9f9f',
+    },
+    'desktop.json': {
+      schemaVersion: 1,
+      label: 'desktop cold',
+      message:
+        desktop?.desktopReadyColdMs != null && desktop?.splashGoneColdMs != null
+          ? `${Math.round(desktop.desktopReadyColdMs)}ms ready · ${Math.round(desktop.splashGoneColdMs)}ms paint`
+          : desktop?.desktopReadyColdMs != null
+            ? `${Math.round(desktop.desktopReadyColdMs)}ms ready`
+            : 'n/a',
+      color: desktop?.desktopReadyColdMs != null ? '007ec6' : '9f9f9f',
+    },
+  };
+  return badges;
+}
+
+export function publishSite({
+  siteDir,
+  templateDir = DEFAULT_TEMPLATE_DIR,
+  runFiles = [],
+  browserStatuses = [],
+  expectedSha = null,
+  expectedRunId = null,
+  repo = null,
+  siteUrl = null,
+  allowSmall = false,
+}) {
+  if (!runFiles.length) throw new Error('at least one --run <file.json> is required');
+  const absSite = path.resolve(siteDir);
+  const absTemplate = path.resolve(templateDir);
+
+  // Step 1: Parse and strictly validate every input run BEFORE writing anything.
+  const loaded = [];
+  for (const rf of runFiles) {
+    const absRun = path.resolve(rf);
+    const rawBuf = fs.readFileSync(absRun);
+    const sha256 = sha256Buffer(rawBuf);
+    const data = JSON.parse(rawBuf.toString('utf8'));
+    const errs = validateRunData(data, {
+      requireFull: !allowSmall,
+      expectedSha,
+      expectedRunId,
+    });
+    if (errs.length) {
+      throw new Error(`validation failed for ${absRun}:\n  - ${errs.join('\n  - ')}`);
+    }
+    loaded.push({ absRun, rawBuf, sha256, data });
+  }
+
+  // Step 2: Prepare output directories and sync static site template files.
+  const runsDir = path.join(absSite, 'data/runs');
+  const badgesDir = path.join(absSite, 'badges');
+  fs.mkdirSync(runsDir, { recursive: true });
+  fs.mkdirSync(badgesDir, { recursive: true });
+  fs.writeFileSync(path.join(absSite, '.nojekyll'), '');
+
+  if (fs.existsSync(absTemplate)) {
+    for (const ent of fs.readdirSync(absTemplate, { withFileTypes: true })) {
+      const src = path.join(absTemplate, ent.name);
+      const dst = path.join(absSite, ent.name);
+      fs.cpSync(src, dst, { recursive: true, force: true });
+    }
+  }
+
+  // Step 3: Load existing history.json if present.
+  const historyPath = path.join(absSite, 'data/history.json');
+  const repoName = repo || loaded[0].data.run.repository || 'h5box/h5box';
+  const resolvedSiteUrl = (siteUrl || defaultSiteUrl(repoName)).replace(/\/?$/, '/');
+  let history = {
+    schemaVersion: SCHEMA_VERSION,
+    repository: repoName,
+    siteUrl: resolvedSiteUrl,
+    updatedAt: new Date().toISOString(),
+    availableBrowsers: [],
+    latest: {},
+    entries: [],
+  };
+  if (fs.existsSync(historyPath)) {
+    const prev = JSON.parse(fs.readFileSync(historyPath, 'utf8'));
+    if (prev && Array.isArray(prev.entries)) {
+      history = { ...history, ...prev, repository: repoName, siteUrl: resolvedSiteUrl };
+    }
+  }
+
+  const byRunId = new Map(history.entries.map((e) => [String(e.runId), e]));
+
+  // Step 4: Copy each validated run JSON BYTE-FOR-BYTE and merge into history.
+  for (const item of loaded) {
+    const { data, absRun, sha256 } = item;
+    const runId = String(data.run.id);
+    const browser = data.run.browser;
+    const relFile = `data/runs/${runId}-${browser}.json`;
+    const dstPath = path.join(absSite, relFile);
+
+    // Byte-for-byte copy preserving Sigstore attestation digest.
+    fs.copyFileSync(absRun, dstPath);
+    const verifySha = sha256Buffer(fs.readFileSync(dstPath));
+    if (verifySha !== sha256) {
+      throw new Error(`byte-for-byte copy mismatch for ${relFile}: ${verifySha} !== ${sha256}`);
+    }
+
+    let entry = byRunId.get(runId);
+    if (!entry) {
+      entry = {
+        runId,
+        timestampUtc: data.run.timestampUtc,
+        trigger: data.run.trigger,
+        tag: data.run.tag ?? null,
+        commit: data.run.commit,
+        commitShort: data.run.commitShort || data.run.commit.slice(0, 8),
+        runUrl: data.run.runUrl ?? null,
+        workflowRef: data.run.workflowRef || `${repoName}/.github/workflows/bench.yml`,
+        appsTag: data.env.appsTag ?? null,
+        appsSha256: data.env.appsSha256 ?? null,
+        scale: data.run.scale,
+        browsers: {},
+      };
+      byRunId.set(runId, entry);
+    }
+
+    const anyNoisy = Boolean(data.env.cpuStealNoisy) || data.benchmarks.some((b) => b.noisy);
+    entry.browsers[browser] = {
+      status: 'ok',
+      file: relFile,
+      sha256,
+      attestationUrl: `https://github.com/${repoName}/attestations`,
+      runUrl: data.run.runUrl ?? entry.runUrl ?? null,
+      durationSec: data.run.durationSec ?? null,
+      cpuModel: data.env.cpuModel,
+      cpuCores: data.env.cpuCores,
+      memGB: data.env.memGB,
+      cpuStealPct: data.env.cpuStealPct ?? null,
+      cpuStealNoisy: Boolean(data.env.cpuStealNoisy),
+      noisy: anyNoisy,
+      browserVersion: data.env.browserVersion ?? null,
+      nodeHost: data.env.nodeHost ?? null,
+      nativeKernelsWallMs: data.summary.nativeKernelsWallMs ?? null,
+      summary: data.summary,
+      metrics: compactMetrics(data.benchmarks),
+    };
+  }
+
+  // Optional Phase 4 tolerant browser-failure statuses (e.g. firefox=failed:<runUrl>).
+  if (browserStatuses.length && loaded.length) {
+    const primaryRunId = String(loaded[0].data.run.id);
+    const entry = byRunId.get(primaryRunId);
+    if (entry) {
+      for (const spec of browserStatuses) {
+        const { browser, status, runUrl } = parseBrowserStatus(spec);
+        if (!entry.browsers[browser]) {
+          entry.browsers[browser] = { status, runUrl, file: null, sha256: null };
+        }
+      }
+    }
+  }
+
+  // Sort history chronologically ascending.
+  const entries = [...byRunId.values()].sort((a, b) => (a.timestampUtc < b.timestampUtc ? -1 : a.timestampUtc > b.timestampUtc ? 1 : 0));
+
+  const browserSet = new Set();
+  const latest = {};
+  let latestReleaseId = null;
+  for (const e of entries) {
+    if (e.trigger === 'release') latestReleaseId = e.runId;
+    for (const [br, info] of Object.entries(e.browsers || {})) {
+      if (info?.status === 'ok') {
+        browserSet.add(br);
+        latest[br] = e.runId;
+      }
+    }
+  }
+  if (latestReleaseId) latest.release = latestReleaseId;
+
+  const availableBrowsers = [...browserSet].sort((a, b) => {
+    const ia = BROWSER_ORDER.indexOf(a);
+    const ib = BROWSER_ORDER.indexOf(b);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
+  });
+
+  history.updatedAt = new Date().toISOString();
+  history.availableBrowsers = availableBrowsers;
+  history.latest = latest;
+  history.entries = entries;
+
+  fs.writeFileSync(historyPath, JSON.stringify(history, null, 2) + '\n');
+
+  // Step 5: Generate Shields.io endpoint badge JSONs from primary browser's latest run.
+  const primaryBrowser = availableBrowsers.includes('chromium') ? 'chromium' : availableBrowsers[0];
+  const latestPrimary = entries.find((e) => e.runId === latest[primaryBrowser]) ?? entries.at(-1);
+  const badges = buildBadges(latestPrimary, primaryBrowser);
+  for (const [name, obj] of Object.entries(badges)) {
+    fs.writeFileSync(path.join(badgesDir, name), JSON.stringify(obj, null, 2) + '\n');
+  }
+
+  console.log(`publish: updated ${absSite} (${entries.length} history entries, browsers=[${availableBrowsers.join(',')}], primary=${primaryBrowser})`);
+  return { historyPath, entriesCount: entries.length, availableBrowsers, badges };
+}
+
+if (import.meta.main) {
+  const { values } = parseArgs({
+    options: {
+      'site-dir': { type: 'string' },
+      'template-dir': { type: 'string', default: DEFAULT_TEMPLATE_DIR },
+      run: { type: 'string', multiple: true, default: [] },
+      'browser-status': { type: 'string', multiple: true, default: [] },
+      'expected-sha': { type: 'string', default: '' },
+      'expected-run-id': { type: 'string', default: '' },
+      repo: { type: 'string', default: '' },
+      'site-url': { type: 'string', default: '' },
+      'allow-small': { type: 'boolean', default: false },
+    },
+  });
+  if (!values['site-dir']) {
+    console.error('usage: node bench/ci/publish.mjs --site-dir <dir> --run <run.json> [...]');
+    process.exit(2);
+  }
+  publishSite({
+    siteDir: values['site-dir'],
+    templateDir: values['template-dir'],
+    runFiles: values.run,
+    browserStatuses: values['browser-status'],
+    expectedSha: values['expected-sha'] || null,
+    expectedRunId: values['expected-run-id'] || null,
+    repo: values.repo || null,
+    siteUrl: values['site-url'] || null,
+    allowSmall: values['allow-small'],
+  });
+}

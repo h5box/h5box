@@ -7,6 +7,7 @@
 
 [![Live demo: h5box.dev](https://img.shields.io/badge/live%20demo-h5box.dev-ff6a00)](https://h5box.dev/)
 [![Release](https://img.shields.io/github/v/release/h5box/h5box?label=release)](https://github.com/h5box/h5box/releases/latest)
+[![Benchmarks](https://img.shields.io/endpoint?url=https%3A%2F%2Fh5box.github.io%2Fh5box%2Fbadges%2Fsummary.json)](https://h5box.github.io/h5box/)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Browsers: Chromium · Firefox](https://img.shields.io/badge/browsers-Chromium%20%7C%20Firefox-brightgreen)](#browsers-and-limits)
 [![Node.js ≥ 22.18](https://img.shields.io/badge/node-%E2%89%A522.18-339933)](package.json)
@@ -132,7 +133,7 @@ flowchart TB
 | `dd` 200 MiB to `/tmp` | 93 | 983 |
 | `dd` 500 MiB through a pipe | 423 | 3,071 |
 
-Compute pays the WebAssembly cost; process creation, pipes, and small I/O cross the kernel's worker channel and are the slower part. Reproducible benchmark suite: [bench/README.md](bench/README.md).
+Compute pays the WebAssembly cost; process creation, pipes, and small I/O cross the kernel's worker channel and are the slower part. Reproducible benchmark suite: [bench/README.md](bench/README.md); live CI dashboard (Chromium vs native Linux, Sigstore-attested): [h5box.github.io/h5box](https://h5box.github.io/h5box/) ([docs/bench-ci.md](docs/bench-ci.md)).
 
 <details>
 <summary>More verified benchmarks (Wasm vs ARM64 JIT suite &amp; desktop app startup)</summary>
