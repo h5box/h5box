@@ -3221,9 +3221,11 @@ export class Display implements ClientHost {
     const { boxFiles: files, spawn } = this.host;
     if (!files || !spawn) return Promise.reject(new DisplayError(EOPNOTSUPP, 'this display has no box to find applications in'));
     if (this.appsLoading) return this.appsLoading;
-    const loading = this.host.loadApps().then(
-      (m) => {
+    const loading = this.host
+      .loadApps()
+      .then((m) => {
         if (this.appRegistry) return this.appRegistry;
+        if (typeof m?.Apps !== 'function') throw new Error('display.apps.js did not export Apps');
         const toPage = (msg: ToPage): void => {
           if (this.screen?.desktop) this.screen.page.postMessage(msg);
         };
@@ -3250,12 +3252,11 @@ export class Display implements ClientHost {
         if (this.appsWatch.page) r.watch('page', true);
         if (this.appsWatch.embedder) r.watch('embedder', true);
         return r;
-      },
-      (err) => {
+      })
+      .catch((err) => {
         this.appsLoading = null;
         throw err;
-      },
-    );
+      });
     return (this.appsLoading = loading);
   }
 

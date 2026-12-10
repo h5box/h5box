@@ -4746,6 +4746,54 @@ describe("display: an agent's new windows while the user operates (docs/display.
     }
   });
 
+  it('clears appsLoading on onFulfilled errors (undefined module or Apps ctor throw) so subsequent calls retry', async () => {
+    // 1) loadApps() resolves to undefined (e.g. empty 200 script response): retries cleanly on next call.
+    const host1 = new AppsHost();
+    host1.entries.set('app.desktop', '[Desktop Entry]\nType=Application\nName=App\nExec=/usr/bin/app\n');
+    host1.programs.add('/usr/bin/app');
+    const origLoad1 = host1.loadApps.bind(host1);
+    host1.loadApps = async () => {
+      if (host1.appsLoads === 0) {
+        host1.appsLoads++;
+        return undefined as never;
+      }
+      return origLoad1();
+    };
+    const d1 = new Display(host1, { width: 200, height: 100 });
+    d1.start();
+    await assert.rejects(d1.apps(), /did not export Apps/);
+    assert.equal(host1.appsLoads, 1);
+    const list1 = await d1.apps();
+    assert.equal(host1.appsLoads, 2);
+    assert.equal(list1.length, 1);
+
+    // 2) new m.Apps(...) throws synchronously inside onFulfilled: retries cleanly on next call.
+    const host2 = new AppsHost();
+    host2.entries.set('app.desktop', '[Desktop Entry]\nType=Application\nName=App\nExec=/usr/bin/app\n');
+    host2.programs.add('/usr/bin/app');
+    const origLoad2 = host2.loadApps.bind(host2);
+    host2.loadApps = async () => {
+      if (host2.appsLoads === 0) {
+        host2.appsLoads++;
+        return {
+          Apps: class {
+            constructor() {
+              throw new Error('boom in Apps ctor');
+            }
+          },
+        } as never;
+      }
+      return origLoad2();
+    };
+    const d2 = new Display(host2, { width: 200, height: 100 });
+    d2.start();
+    await assert.rejects(d2.apps(), /boom in Apps ctor/);
+    assert.equal(host2.appsLoads, 1);
+    const list2 = await d2.apps();
+    assert.equal(host2.appsLoads, 2);
+    assert.equal(list2.length, 1);
+  });
+
   it("handoff 'pause', allowResume kernel check, paused launch/writeClipboard/new-window aside, and tellOperator diff", async () => {
     const host = new AppsHost();
     const group = {};
