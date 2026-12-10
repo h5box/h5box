@@ -4,9 +4,16 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 ZIG=${ZIG:-zig}
+TARGETS=${BENCH_TARGETS:-"x86_64-linux-musl aarch64-linux-musl wasm32-wasi"}
 mkdir -p out
-for t in x86_64-linux-musl aarch64-linux-musl; do
-  $ZIG cc -O2 -s -static -target $t c/kernels.c -o out/kernels.$t -lm
+for t in $TARGETS; do
+  case "$t" in
+    wasm32-wasi)
+      $ZIG cc -O2 -s -target wasm32-wasi -msimd128 c/kernels.c -o out/kernels.wasm -lm
+      ;;
+    *)
+      $ZIG cc -O2 -s -static -target "$t" c/kernels.c -o "out/kernels.$t" -lm
+      ;;
+  esac
 done
-$ZIG cc -O2 -s -target wasm32-wasi -msimd128 c/kernels.c -o out/kernels.wasm -lm
 ls -l out

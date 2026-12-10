@@ -5,13 +5,16 @@
 #
 #   python3 bench.py [name ...]      names: nbody fannkuch json regex words sqlite bigint
 import json
+import os
 import re
 import sqlite3
 import sys
 import time
 
+SMALL = os.environ.get("BENCH_SCALE") == "small"
 
-def nbody(n=100_000):
+
+def nbody(n=10_000 if SMALL else 100_000):
     pi = 3.14159265358979323
     sm = 4 * pi * pi
     dpy = 365.24
@@ -40,7 +43,7 @@ def nbody(n=100_000):
     return round(sum(b[0] + b[1] + b[2] for b in bodies) * 1e6)
 
 
-def fannkuch(n=9):
+def fannkuch(n=8 if SMALL else 9):
     perm1 = list(range(n))
     count = [0] * n
     maxflips = checksum = permcount = 0
@@ -75,7 +78,7 @@ def make_records(n):
             for i in range(n)]
 
 
-def json_rt(n=40_000):
+def json_rt(n=4_000 if SMALL else 40_000):
     data = make_records(n)
     total = 0
     for _ in range(3):
@@ -95,7 +98,7 @@ def text(n):
     return " ".join(out)
 
 
-def regex(n=300_000):
+def regex(n=30_000 if SMALL else 300_000):
     t = text(n)
     pat = re.compile(r"\b(\w*dra\w*|ka\w{2,4}|\w+zo)\b")
     found = pat.findall(t)
@@ -103,7 +106,7 @@ def regex(n=300_000):
     return len(found) * 1000 + len(subs) % 1000
 
 
-def words(n=400_000):
+def words(n=40_000 if SMALL else 400_000):
     counts = {}
     for w in text(n).split():
         counts[w] = counts.get(w, 0) + 1
@@ -111,7 +114,7 @@ def words(n=400_000):
     return len(counts) * 1000003 + sum(c for _, c in top)
 
 
-def sqlite(n=100_000):
+def sqlite(n=10_000 if SMALL else 100_000):
     db = sqlite3.connect(":memory:")
     db.execute("create table t (id integer primary key, k integer, v text)")
     db.executemany("insert into t (k, v) values (?, ?)", ((i * 7919 % 1000, "v%d" % i) for i in range(n)))
@@ -124,7 +127,7 @@ def sqlite(n=100_000):
     return s
 
 
-def bigint(n=12000):
+def bigint(n=2_000 if SMALL else 12000):
     a, b = 0, 1
     for _ in range(n * 10):
         a, b = b, a + b

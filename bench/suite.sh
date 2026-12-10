@@ -19,8 +19,12 @@ T=${TMPDIR:-/tmp}/h5bench.$RANDOM
 mkdir -p "$T"
 TRUE=$(command -v true)
 [ "$TRUE" = true ] && TRUE=/bin/true  # bash reports its builtin; the program is what is measured
+AWK=$(command -v gawk 2>/dev/null || command -v awk)
+SCALE=${BENCH_SCALE:-full}
 
 echo "info-bash ${BASH_VERSION%%(*}"
+echo "info-gawk $($AWK --version 2>/dev/null | head -n 1 || echo unknown)"
+if command -v git >/dev/null 2>&1; then echo "info-git $(git --version 2>/dev/null || echo unknown)"; fi
 ms() { local a=${1/./} b=${2/./}; echo $(( (10#$b - 10#$a) / 1000 )).$(( (10#$b - 10#$a) / 100 % 10 )); }
 # t <name> <command line>: runs it in this shell (eval) with output discarded unless it is the check.
 t() {
@@ -79,6 +83,82 @@ for g in $groups; do
     t py-start "for i in 1 2 3 4 5; do '$python' -c pass; done; echo ok"
     t py-start-site "'$python' -c 'import json, re, sqlite3, decimal, datetime; print(1)'"
     "$python" "$here/py/bench.py"
+    ;;
+  ci-tools)
+    # Public CI finalized CLI + Git workloads (10 items): uses gawk on both sides, 5x grep, deterministic 400-file git repo.
+    if [ "$SCALE" = small ]; then
+      N_SEQ=100000; N4_BYTES=200000; X64_BLOCKS=64; AWK_N=150000; GREP_R=2; GIT_DIRS=4; GIT_FILES=10; GIT_STATUS_R=4
+    else
+      N_SEQ=2000000; N4_BYTES=4000000; X64_BLOCKS=1024; AWK_N=3000000; GREP_R=5; GIT_DIRS=20; GIT_FILES=20; GIT_STATUS_R=20
+    fi
+    seq 1 "$N_SEQ" >"$T/n.txt"
+    head -c "$N4_BYTES" "$T/n.txt" >"$T/n4.txt"
+    dd if=/dev/zero bs=65536 count="$X64_BLOCKS" 2>/dev/null | tr '\0' 'x' >"$T/x64"
+    t gzip       "gzip -c '$T/n.txt' | gzip -dc | md5sum"
+    t xz         "xz -3 -c '$T/n4.txt' | xz -dc | md5sum"
+    t zstd       "zstd -q -3 -c '$T/n.txt' | zstd -q -dc | md5sum"
+    t sort       "sort -r '$T/n.txt' | md5sum"
+    t sha256     "sha256sum <'$T/x64'"
+    t awk        "'$AWK' 'BEGIN { s = 0; for (i = 0; i < $AWK_N; i++) s += i % 7; print s }'"
+    t awk-fields "'$AWK' '{ s += \$1 % 13 } END { print s }' '$T/n.txt'"
+    t sed        "sed -e 's/1/one/g' -e 's/^9/nine/' '$T/n.txt' | md5sum"
+    t grep       "s=0; for r in \$(seq $GREP_R); do c=\$(grep -c -E '^(12|7.*7)[0-9]*5\$' '$T/n.txt'); s=\$((s + c)); done; echo \$s"
+    rm -f "$T/n.txt" "$T/n4.txt" "$T/x64"
+    # Deterministic Git repo (untimed setup, fixed dates/identities so commit SHAs and diffs match across hosts).
+    mkdir -p "$T/repo"
+    (
+      cd "$T/repo"
+      export HOME="$T"
+      export GIT_CONFIG_NOSYSTEM=1
+      export GIT_AUTHOR_NAME=Bench GIT_AUTHOR_EMAIL=bench@example.invalid
+      export GIT_COMMITTER_NAME=Bench GIT_COMMITTER_EMAIL=bench@example.invalid
+      export GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z'
+      for d in $(seq 0 $((GIT_DIRS - 1))); do
+        mkdir -p "pkg$d"
+        for f in $(seq 0 $((GIT_FILES - 1))); do
+          printf 'export const v = %d;\n' $((d * 31 + f)) >"pkg$d/m$f.js"
+        done
+      done
+      git init -q -b main
+      git add -A
+      git commit -q -m c0
+      for c in 1 2 3 4; do
+        for d in $(seq 0 $((GIT_DIRS - 1))); do
+          printf '// %d\n' "$c" >>"pkg$d/m$c.js"
+        done
+        git add -A
+        git commit -q -m "c$c"
+      done
+      printf 'edit\n' >pkg1/m1.js
+    )
+    t git-workflow "{ for i in \$(seq $GIT_STATUS_R); do git -C '$T/repo' status --short; done; git -C '$T/repo' diff --stat; git -C '$T/repo' log --oneline -5; } | md5sum"
+    rm -rf "$T/repo"
+    ;;
+  ci-kernel)
+    # Public CI finalized kernel-path workloads (10 items): native TMPDIR is /dev/shm tmpfs.
+    if [ "$SCALE" = small ]; then
+      N_SPAWN=20; N_FORK=20; IO_BLOCKS=256; N_FILES=200; STAT_R=2; N_LINES=2000; N_LOOP=10000
+    else
+      N_SPAWN=300; N_FORK=300; IO_BLOCKS=4096; N_FILES=2000; STAT_R=5; N_LINES=20000; N_LOOP=100000
+    fi
+    t spawn-300     "for i in \$(seq $N_SPAWN); do '$TRUE'; done; echo ok"
+    t fork-300      "for i in \$(seq $N_FORK); do ( : ); done; echo ok"
+    t pipe-256m     "dd if=/dev/zero bs=65536 count=$IO_BLOCKS 2>/dev/null | cat | wc -c"
+    t write-256m    "dd if=/dev/zero of='$T/f' bs=65536 count=$IO_BLOCKS 2>/dev/null; wc -c <'$T/f'"
+    t read-256m     "cat '$T/f' | wc -c"
+    rm -f "$T/f"
+    t files-2000    "mkdir '$T/d'; for i in \$(seq $N_FILES); do echo \$i >'$T/d/f'\$i; done; ls '$T/d' | wc -l"
+    t stat-10000    "for r in \$(seq $STAT_R); do for i in \$(seq $N_FILES); do [ -f '$T/d/f'\$i ]; done; done; echo ok"
+    t rm-2000       "rm -r '$T/d'; echo ok"
+    t read-lines    "seq $N_LINES | while read -r x; do :; done; echo ok"
+    t bash-loop-100k "i=0; while [ \$i -lt $N_LOOP ]; do i=\$((i + 1)); done; echo \$i"
+    ;;
+  ci-python)
+    [ "$python" = - ] && continue
+    if [ "$SCALE" = small ]; then PY_R=2; else PY_R=5; fi
+    t py-start      "for i in \$(seq $PY_R); do '$python' -c pass; done; echo ok"
+    t py-start-site "s=0; for i in \$(seq $PY_R); do c=\$('$python' -c 'import json, re, sqlite3, decimal, datetime; print(1)'); s=\$((s + c)); done; echo \$s"
+    BENCH_SCALE="$SCALE" "$python" "$here/py/bench.py"
     ;;
   esac
 done
