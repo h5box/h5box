@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -112,12 +112,12 @@ describe('the dist package (scripts/pack-dist.mjs)', () => {
       assert.match(licences, new RegExp(`\\n${name} \\S+ \\([^)]+\\), in ${file}\\n`), name);
     }
 
-    // Companion maps archive: unpack standalone in b, check SHA256SUMS.maps and MANIFEST.maps.json.
+    // Companion maps archive: unpack standalone in b, check SHA256SUMS.maps, LICENSE/NOTICE, and MANIFEST.maps.json.
     execFileSync('tar', ['-xzf', join(b, `${top}-maps.tar.gz`), '-C', b]);
     if (hasSha256sum) execFileSync('sha256sum', ['--quiet', '-c', 'SHA256SUMS.maps'], { cwd: b });
     const mapSums = readFileSync(join(b, 'SHA256SUMS.maps'), 'utf8').trimEnd().split('\n');
     assert.match(mapSums[0], new RegExp(`^${createHash('sha256').update(mapsGz).digest('hex')}  ${top}-maps\\.tar\\.gz$`));
-    const mapNames = [...mapBuilt, 'MANIFEST.maps.json'].sort();
+    const mapNames = [...mapBuilt, 'LICENSE', 'NOTICE', 'MANIFEST.maps.json'].sort();
     const mapDir = join(b, top);
     assert.deepEqual(under(mapDir), mapNames);
     assert.deepEqual(mapSums.slice(1).map((l) => l.slice(66)), mapNames.map((n) => `${top}/${n}`));
@@ -127,21 +127,32 @@ describe('the dist package (scripts/pack-dist.mjs)', () => {
     assert.equal(mapManifest.commit, git('rev-parse', 'HEAD'));
     assert.deepEqual(
       mapManifest.files.map((f: { path: string }) => f.path),
-      mapBuilt,
+      [...mapBuilt, 'LICENSE', 'NOTICE'].sort(),
     );
     for (const f of mapManifest.files) {
       const data = readFileSync(join(mapDir, f.path));
       assert.deepEqual([f.bytes, f.sha256], [data.length, createHash('sha256').update(data).digest('hex')], f.path);
-      assert.ok(readFileSync(join(repo, 'dist', f.path)).equals(data), f.path);
+      const srcPath = f.path === 'LICENSE' || f.path === 'NOTICE' ? join(repo, f.path) : join(repo, 'dist', f.path);
+      assert.ok(readFileSync(srcPath).equals(data), f.path);
     }
 
-    // Overlay-unpack -maps.tar.gz onto the main directory in a: zero collisions, both SHA256SUMS files pass.
+    // Overlay-unpack in both directions (main then maps in a; maps then main in b): byte-identical LICENSE/NOTICE, both sums pass.
     execFileSync('tar', ['-xzf', join(a, `${top}-maps.tar.gz`), '-C', a]);
+    execFileSync('tar', ['-xzf', join(b, `${top}.tar.gz`), '-C', b]);
     if (hasSha256sum) {
       execFileSync('sha256sum', ['--quiet', '-c', 'SHA256SUMS'], { cwd: a });
       execFileSync('sha256sum', ['--quiet', '-c', 'SHA256SUMS.maps'], { cwd: a });
+      execFileSync('sha256sum', ['--quiet', '-c', 'SHA256SUMS'], { cwd: b });
+      execFileSync('sha256sum', ['--quiet', '-c', 'SHA256SUMS.maps'], { cwd: b });
+      // Release-page SHA256SUMS appends h5box-apps-* lines: dist-only check passes with --ignore-missing and fails without it.
+      const relSums = `${readFileSync(join(a, 'SHA256SUMS'), 'utf8')}${'0'.repeat(64)}  h5box-apps-${version}.tar.gz\n${'0'.repeat(64)}  h5box-apps-${version}-source.tar\n`;
+      writeFileSync(join(a, 'SHA256SUMS.release'), relSums);
+      execFileSync('sha256sum', ['--quiet', '-c', '--ignore-missing', 'SHA256SUMS.release'], { cwd: a });
+      const strict = spawnSync('sha256sum', ['--quiet', '-c', 'SHA256SUMS.release'], { cwd: a, encoding: 'utf8' });
+      assert.notEqual(strict.status, 0, 'concatenated release SHA256SUMS requires --ignore-missing when apps archives are absent');
     }
-    assert.deepEqual(under(dir), [...names, ...mapNames].sort());
+    assert.deepEqual(under(dir), [...new Set([...names, ...mapNames])].sort());
+    assert.deepEqual(under(mapDir), [...new Set([...names, ...mapNames])].sort());
 
     // Both archives: one directory, entries in name order, owned by 0:0, all of $SOURCE_DATE_EPOCH.
     const checkTar = (archiveGz: Buffer, expected: string[]) => {
@@ -174,5 +185,20 @@ describe('the dist package (scripts/pack-dist.mjs)', () => {
     const mapsSize = statSync(join(a, `${top}-maps.tar.gz`)).size;
     assert.ok(mainSize <= DIST_MAIN_BUDGET, `main dist archive: ${mainSize} B > ${DIST_MAIN_BUDGET} B`);
     assert.ok(mapsSize <= DIST_MAPS_BUDGET, `companion maps archive: ${mapsSize} B > ${DIST_MAPS_BUDGET} B`);
+
+    // 3. Source-map gate: every dist/*.js must have a matching .js.map so licence scanning cannot silently skip a bundle.
+    const hiddenMap = join(repo, 'dist/audio.js.map');
+    const savedMap = join(tmp, 'audio.js.map.bak');
+    renameSync(hiddenMap, savedMap);
+    try {
+      const missing = spawnSync(process.execPath, [join(repo, 'scripts/pack-dist.mjs'), '--no-build', '--out', join(tmp, 'missing')], {
+        cwd: repo,
+        encoding: 'utf8',
+      });
+      assert.notEqual(missing.status, 0, 'pack-dist must fail when any dist/*.js lacks its .js.map');
+      assert.match(missing.stderr, /missing source maps.*audio\.js/);
+    } finally {
+      renameSync(savedMap, hiddenMap);
+    }
   });
 });

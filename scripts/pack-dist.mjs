@@ -9,9 +9,12 @@
 //                                     the npm packages bundled in them, read off dist/*.map before splitting)
 //                                     and MANIFEST.json (version, commit, each file's size and sha256)
 //   SHA256SUMS                        the main package's sha256 and each of its files' (h5box-dist-<version>/…),
-//                                     as sha256sum writes them (passes `sha256sum -c` without the maps archive)
+//                                     as sha256sum writes them (passes `sha256sum -c` locally; on GitHub Release
+//                                     where h5box-apps-* lines are appended, use `sha256sum -c --ignore-missing`
+//                                     when verifying only the main package)
 //   h5box-dist-<version>-maps.tar.gz  companion debug archive with the same top directory h5box-dist-<version>/:
-//                                     all dist/*.map source maps plus MANIFEST.maps.json (overlay-unpack into
+//                                     all dist/*.map source maps, byte-identical LICENSE and NOTICE (Apache-2.0
+//                                     standalone distribution) plus MANIFEST.maps.json (overlay-unpack into
 //                                     the main directory for DevTools mapping without clobbering MANIFEST.json)
 //   SHA256SUMS.maps                   the maps archive's sha256 and each of its files' (h5box-dist-<version>/…)
 //
@@ -95,6 +98,9 @@ export function packDist({ out = path.join(root, 'release'), build = true } = {}
   const runtimeBuilt = built.filter((f) => !f.endsWith('.map'));
   const mapBuilt = built.filter((f) => f.endsWith('.map'));
   if (!mapBuilt.length) throw new Error('dist/ has no source maps: licence scan and companion maps archive require them');
+  const mapSet = new Set(mapBuilt);
+  const missingMaps = runtimeBuilt.filter((f) => f.endsWith('.js') && !mapSet.has(`${f}.map`));
+  if (missingMaps.length) throw new Error(`dist/ is missing source maps for: ${missingMaps.join(', ')}`);
 
   // Main runtime archive: runtime assets + licences + MANIFEST.json (no .map files).
   const files = new Map(runtimeBuilt.map((f) => [f, fs.readFileSync(path.join(dist, f))]));
@@ -107,8 +113,9 @@ export function packDist({ out = path.join(root, 'release'), build = true } = {}
   const listed = [...files.keys()].sort().map((p) => ({ path: p, bytes: files.get(p).length, sha256: sha256(files.get(p)) }));
   files.set('MANIFEST.json', Buffer.from(`${JSON.stringify({ name: 'h5box-dist', version, commit: id, files: listed }, null, 2)}\n`));
 
-  // Companion maps archive: all .map files + MANIFEST.maps.json under the same top directory for overlay unpacking.
+  // Companion maps archive: all .map files + byte-identical LICENSE/NOTICE + MANIFEST.maps.json under the same top directory.
   const mapFiles = new Map(mapBuilt.map((f) => [f, fs.readFileSync(path.join(dist, f))]));
+  for (const f of ['LICENSE', 'NOTICE']) mapFiles.set(f, files.get(f));
   const listedMaps = [...mapFiles.keys()].sort().map((p) => ({ path: p, bytes: mapFiles.get(p).length, sha256: sha256(mapFiles.get(p)) }));
   mapFiles.set('MANIFEST.maps.json', Buffer.from(`${JSON.stringify({ name: 'h5box-dist-maps', version, commit: id, files: listedMaps }, null, 2)}\n`));
 

@@ -316,8 +316,7 @@ not part of this repository or of the browser bundles.
 The agent tools (src/agent/) are bundled as dist/agent.js with picomatch
 (MIT licence, Copyright (c) 2017-present, Jon Schlinkert) and ignore (MIT
 licence, Copyright (c) 2013 Kael Zhang and contributors), installed from
-npm. picomatch is also bundled into dist/kernel.worker.js, where the audit
-record (src/kernel/audit.ts) matches paths with it.
+npm.
 
 The script that portal documents load to draw themselves for
 box.capturePortal() (src/portal/capture-draw.ts) is bundled as
