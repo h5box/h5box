@@ -25,7 +25,7 @@ No server required — open a web page and you have a computer where AI and peop
 
 </div>
 
-Real Linux userland programs — shell, Python, Node, git, a desktop, and office and creative apps — run directly in the browser with no server. Both AI agents and people can see and operate the same computer (user input always takes priority). The sandbox boundary sits cleanly between inside and outside the box, with a focus on small size and fast execution.
+Real Linux userland programs — shell, Python, Node, git, a desktop, and office and creative apps — run directly in the browser with no server. Both AI agents and people can see and operate the same computer (user input always takes priority). The sandbox boundary sits cleanly between inside and outside the box, with a focus on small size and fast execution. The author already uses h5box in several production projects.
 
 ## What it can do
 
