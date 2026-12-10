@@ -13,7 +13,8 @@
 
 **h5box is a Linux-compatible kernel and a desktop shared by people and AI, running in a browser tab.**<br>
 No server required — open a web page and you have a computer where AI and people work side by side.<br>
-**[▶ Try it live](https://h5box.dev/)**: the browser desktop, plus a [developer view](https://h5box.dev/dev.html).
+**[▶ Try it live](https://h5box.dev/)**: the browser desktop, plus a [developer view](https://h5box.dev/dev.html).<br>
+<sub>Open source since December 10, 2026 (Apache-2.0)</sub>
 
 <img src="docs/deckcraft-box-desktop-zh.png" alt="h5box browser desktop with icons, taskbar, and Presentations running in a tab (shown in Chinese UI; supports ?lang=en)" width="780">
 

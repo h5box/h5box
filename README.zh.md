@@ -13,7 +13,8 @@
 
 **h5box 是跑在浏览器标签页里的 Linux 兼容内核与人机共享桌面。**<br>
 不用服务器，打开网页就是一台 AI 和人一起用的电脑。<br>
-**[▶ 在线体验](https://h5box.dev/)**：打开就是浏览器桌面，另有 [开发者视图](https://h5box.dev/dev.html)。
+**[▶ 在线体验](https://h5box.dev/)**：打开就是浏览器桌面，另有 [开发者视图](https://h5box.dev/dev.html)。<br>
+<sub>2026 年 12 月 10 日开源（Apache-2.0）</sub>
 
 <img src="docs/deckcraft-box-desktop-zh.png" alt="h5box 浏览器桌面：桌面图标、任务栏与在标签页中运行的办公演示程序" width="780">
 
