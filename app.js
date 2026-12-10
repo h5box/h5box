@@ -11,6 +11,13 @@ const CATEGORIES = [
   { id: 'nodejs', title: '7. Node.js 与前端/TS 编译', hasNative: true, experimental: true, desc: '实验性 jsExecutables: true，运行在浏览器 JS 引擎而非 Wasm 沙箱内' },
 ];
 
+const ARM64_CATEGORIES = [
+  { id: 'kernels', title: '1. 纯计算核（静态 AArch64 ELF）', desc: 'bench/c/kernels.c 同版 zig cc 编为静态 aarch64-linux-musl ELF，双侧运行同一份二进制' },
+  { id: 'tools', title: '2. 常见 CLI 命令（AArch64）', desc: 'Debian 13 arm64 钉 SHA 包（gzip/xz/zstd/sort/sha256sum/gawk/sed/grep，git-workflow 跳过）' },
+  { id: 'kernel', title: '3. 内核路径：进程、I/O 与管道（AArch64）', desc: 'Debian 13 arm64 bash + coreutils（原生临时目录走 /dev/shm tmpfs）' },
+  { id: 'python', title: '4. Python 3.14（AArch64）', desc: '同版 CPython 3.14 aarch64-gnu 启动与纯标准库 7 项基准' },
+];
+
 const CPU_SHAPES = ['circle', 'square', 'diamond', 'triangle'];
 const CPU_COLORS = ['#58a6ff', '#3fb950', '#c084fc', '#2dd4bf', '#f472b6'];
 
@@ -238,6 +245,10 @@ function renderKpis(runData, histEntry) {
   const failedBrowsers = Object.entries(histEntry?.browsers || {}).filter(([, v]) => v?.status && v.status !== 'ok');
   for (const [br, info] of failedBrowsers) {
     warnings.push(`${esc(br)} 在本次运行未产出数据（状态：${esc(info.status)}）${info.runUrl ? ` — <a href="${esc(info.runUrl)}" target="_blank" rel="noopener">查看日志</a>` : ''}。`);
+  }
+  if (histEntry?.arm64?.status && histEntry.arm64.status !== 'ok') {
+    const a = histEntry.arm64;
+    warnings.push(`实验性 ARM64 并行任务在本次运行未产出数据（状态：${esc(a.status)}，不影响 x86 主榜）${a.runUrl ? ` — <a href="${esc(a.runUrl)}" target="_blank" rel="noopener">查看日志</a>` : ''}。`);
   }
   showBanner(warnings.join(' '));
 }
@@ -561,8 +572,9 @@ function renderBrowserRow(b) {
     </td></tr>`;
 }
 
-function renderPairedRow(b) {
-  const open = state.expanded.has(b.id);
+function renderPairedRow(b, { keyPrefix = '' } = {}) {
+  const rowKey = `${keyPrefix}${b.id}`;
+  const open = state.expanded.has(rowKey);
   const pct = b.paired?.pctOfNative?.median ?? null;
   const slow = b.paired?.slowdown?.median ?? null;
   const barW = pct !== null ? Math.min(100, Math.max(2, pct)) : 0;
@@ -576,7 +588,7 @@ function renderPairedRow(b) {
       : '<span class="pill ok">✓ 一致</span>';
 
   const main = `
-    <tr class="row-main" data-id="${esc(b.id)}">
+    <tr class="row-main" data-id="${esc(rowKey)}">
       <td><span class="w-name">${open ? '▾' : '▸'} ${esc(b.name)}</span><span class="w-label">${esc(b.label)}</span></td>
       <td class="num">${fmtMs(b.native?.median)}${tpNat}</td>
       <td class="num"><strong>${fmtMs(b.h5box.median)}</strong><span class="iqr-sub">${fmtMs(b.h5box.p25)}–${fmtMs(b.h5box.p75)} (±${b.h5box.iqrHalfPct}%)</span>${tpH5}</td>
@@ -603,6 +615,273 @@ function renderPairedRow(b) {
       </div>
       ${notes ? `<div class="detail-note">说明：${esc(notes)}</div>` : ''}
     </td></tr>`;
+}
+
+function renderArm64Tables(armData, container) {
+  const blocks = [];
+  for (const cat of ARM64_CATEGORIES) {
+    const rows = (armData.benchmarks || []).filter((b) => b.category === cat.id);
+    if (!rows.length) continue;
+    const catSum = armData.summary?.categories?.[cat.id];
+    const sumBadge = catSum?.geomeanPctOfNative != null
+      ? `<span class="pill ok">几何平均 ${fmtPct(catSum.geomeanPctOfNative)} (${fmtSlow(catSum.geomeanSlowdown)})</span>`
+      : '';
+    const body = rows.map((b) => renderPairedRow(b, { keyPrefix: 'arm64:' })).join('');
+    blocks.push(`
+      <div class="cat-block">
+        <div class="cat-header">
+          <h3>${esc(cat.title)} ${sumBadge}</h3>
+          <span class="cat-desc">${esc(cat.desc)}</span>
+        </div>
+        <div class="table-scroll">
+          <table class="bench-table">
+            <thead>
+              <tr>
+                <th>工作负载</th>
+                <th class="num">原生 ARM64 (ms)</th>
+                <th class="num">h5box ARM64 (ms, P25–P75)</th>
+                <th class="num">相当于原生 (%)</th>
+                <th class="num">倍数 (×)</th>
+                <th>校验 / 状态</th>
+              </tr>
+            </thead>
+            <tbody>${body}</tbody>
+          </table>
+        </div>
+      </div>
+    `);
+  }
+  container.innerHTML = blocks.join('') || '<p class="muted">暂无 ARM64 工作负载条目。</p>';
+  container.querySelectorAll('tr.row-main').forEach((tr) => {
+    tr.addEventListener('click', () => {
+      const id = tr.dataset.id;
+      if (state.expanded.has(id)) state.expanded.delete(id);
+      else state.expanded.add(id);
+      renderArm64Tables(armData, container);
+    });
+  });
+}
+
+function renderMemoryOrderHtml(mo) {
+  if (!mo) return '';
+  const t = mo.totals || {};
+  const forbiddenSum = (t.sb ?? 0) + (t.sbDmb ?? 0) + (t.mp ?? 0) + (t.mpDmb ?? 0) + (t.spinMismatches ?? 0);
+  const pill = mo.passed
+    ? `<span class="pill ok">✓ 全部通过（${t.totalRounds ?? 0} 轮 · 0 禁止结果）</span>`
+    : `<span class="pill bad">✗ 发现异常（${t.failedRounds ?? 0}/${t.totalRounds ?? 0} 轮失败 · 禁止结果 ${forbiddenSum}）</span>`;
+
+  const rows = (mo.runs || [])
+    .map((r) => {
+      const rt = r.totals || {};
+      const cell = (v) => `<td class="num${v > 0 ? ' bad-count' : ''}">${v ?? 0}</td>`;
+      const hostLabel = r.host === 'node' ? 'Node 宿主' : r.host === 'chromium' ? 'Chromium' : r.host;
+      const engLabel = r.engine === 'interpreted' ? '解释（jit: false）' : r.engine === 'translated' ? '翻译（arm64: true）' : r.engine;
+      return `
+        <tr>
+          <td><strong>${esc(hostLabel)}</strong> · ${esc(engLabel)}</td>
+          <td class="num">${r.passedRounds}/${r.rounds}</td>
+          ${cell(rt.sb)}
+          ${cell(rt.sbDmb)}
+          ${cell(rt.mp)}
+          ${cell(rt.mpDmb)}
+          ${cell(rt.spinMismatches)}
+          <td class="num">${r.durationSec != null ? `${r.durationSec} s` : '—'}</td>
+          <td>${r.passed ? '<span class="pill ok">✓ 通过</span>' : '<span class="pill bad">✗ 失败</span>'}</td>
+        </tr>`;
+    })
+    .join('');
+
+  const failures = (mo.runs || []).flatMap((r) =>
+    (r.failures || []).map((f) => `${r.host}/${r.engine} 第 ${f.round} 轮：${f.stdout || f.error || `exit=${f.exitCode}`}`),
+  );
+  const failDisclosure = failures.length
+    ? `<details class="notes-disclosure"><summary>查看失败轮次记录（共 ${failures.length} 条）</summary><ul>${failures.map((f) => `<li><code>${esc(f)}</code></li>`).join('')}</ul></details>`
+    : '';
+
+  return `
+    <div class="arm64-order-panel">
+      <div class="arm64-order-head">
+        <h3><span>多线程内存序验证（<code>smp order</code>）</span> ${pill}</h3>
+        <span class="cat-desc">每轮各 200,000 次 SB / SB+DMB / MP / MP+DMB + 4 线程 musl 自旋锁（期望 ${mo.expectedSpin ?? 80000}），真 ARM64 宿主实测</span>
+      </div>
+      <div class="table-scroll">
+        <table class="arm64-order-table">
+          <thead>
+            <tr>
+              <th>宿主 / 引擎</th>
+              <th class="num">通过轮数</th>
+              <th class="num">SB 禁止</th>
+              <th class="num">SB+DMB 禁止</th>
+              <th class="num">MP 禁止</th>
+              <th class="num">MP+DMB 禁止</th>
+              <th class="num">自旋锁偏差</th>
+              <th class="num">耗时</th>
+              <th>结果</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      ${failDisclosure}
+    </div>
+  `;
+}
+
+async function renderArm64Section(histEntry) {
+  const statusPillEl = $('arm64-status-pill');
+  const linksEl = $('arm64-links');
+  const noticeEl = $('arm64-notice');
+  const bodyEl = $('arm64-body');
+
+  const h = state.history;
+  const entries = h?.entries ?? [];
+  let displayEntry = histEntry;
+  let armMeta = histEntry?.arm64 ?? null;
+  let noticeMsg = '';
+  let noticeError = false;
+
+  if (armMeta && armMeta.status !== 'ok') {
+    noticeMsg = `本次运行（<code>#${esc(histEntry.runId)}</code>）的 ARM64 并行任务未产出数据（状态：<code>${esc(armMeta.status)}</code>）${armMeta.runUrl ? ` — <a href="${esc(armMeta.runUrl)}" target="_blank" rel="noopener">查看 Actions 日志</a>` : ''}；不影响 x86 Wasm 主榜发布。`;
+    noticeError = true;
+    statusPillEl.innerHTML = `<span class="pill bad">本次 ${esc(armMeta.status)}</span>`;
+    const fallbackEntry = h?.latestArm64 ? entries.find((e) => e.runId === h.latestArm64 && e.arm64?.status === 'ok') : null;
+    if (fallbackEntry) {
+      displayEntry = fallbackEntry;
+      armMeta = fallbackEntry.arm64;
+      noticeMsg += ` 下方暂展示最近一次成功的 ARM64 实测（<code>#${esc(fallbackEntry.runId)}</code>，${esc(fallbackEntry.commitShort)}）。`;
+    } else {
+      armMeta = null;
+    }
+  } else if (!armMeta) {
+    const fallbackEntry = h?.latestArm64 ? entries.find((e) => e.runId === h.latestArm64 && e.arm64?.status === 'ok') : null;
+    if (fallbackEntry) {
+      displayEntry = fallbackEntry;
+      armMeta = fallbackEntry.arm64;
+      noticeMsg = `当前选中的历史运行（<code>#${esc(histEntry.runId)}</code>）未含 ARM64 数据；下方展示最近一次 ARM64 实测（<code>#${esc(fallbackEntry.runId)}</code>，${esc(fallbackEntry.commitShort)}）。`;
+    }
+  }
+
+  if (noticeMsg) {
+    noticeEl.hidden = false;
+    noticeEl.className = noticeError ? 'banner error' : 'banner';
+    noticeEl.innerHTML = noticeMsg;
+  } else {
+    noticeEl.hidden = true;
+  }
+
+  if (!armMeta || !armMeta.file) {
+    if (!noticeError) statusPillEl.innerHTML = '<span class="pill noisy">暂无数据</span>';
+    linksEl.innerHTML = '';
+    bodyEl.innerHTML = '<div class="arm64-empty">当前历史记录中尚无成功的 ARM64 翻译实测数据；当 <code>bench-arm64</code> 在免费公共 ARM64 跑机（<code>ubuntu-24.04-arm</code>）完成运行并发布后，将自动展示对 ARM 原生的占比/倍数、内存序验证结果与 Sigstore 证明。</div>';
+    return;
+  }
+
+  try {
+    const armData = await loadRunData(armMeta.file);
+    const { run, env, summary, memoryOrder, skipped = [] } = armData;
+    const repo = h.repository || run.repository || 'h5box/h5box';
+    const siteUrl = h.siteUrl || `${location.origin}${location.pathname.replace(/index\.html$/, '')}`;
+    const baseName = armMeta.file.split('/').pop();
+    const fullUrl = `${siteUrl.replace(/\/?$/, '/')}${armMeta.file}`;
+    const wf = run.workflowRef || `${repo}/.github/workflows/bench.yml`;
+
+    if (!noticeError) {
+      statusPillEl.innerHTML = memoryOrder
+        ? memoryOrder.passed
+          ? '<span class="pill ok">✓ 内存序通过</span>'
+          : '<span class="pill bad">✗ 内存序异常</span>'
+        : '<span class="pill ok">ok</span>';
+    }
+
+    const links = [];
+    links.push(`<a href="${esc(armMeta.file)}" target="_blank" rel="noopener">ARM64 原始 JSON</a>`);
+    if (armMeta.attestationUrl) links.push(`<a href="${esc(armMeta.attestationUrl)}" target="_blank" rel="noopener">GitHub Attestations</a>`);
+    if (run.runUrl || armMeta.runUrl) links.push(`<a href="${esc(run.runUrl || armMeta.runUrl)}" target="_blank" rel="noopener">Actions 日志</a>`);
+    linksEl.innerHTML = links.join('');
+
+    const cats = summary?.categories || {};
+    const kpiCards = [];
+    const pushArmKpi = (id, title) => {
+      const s = cats[id];
+      if (!s) return;
+      kpiCards.push(`
+        <div class="kpi">
+          <div class="kpi-label"><span>${esc(title)}</span><span class="pill exp">ARM64</span></div>
+          <div class="kpi-value">${fmtPct(s.geomeanPctOfNative)}</div>
+          <div class="kpi-sub">ARM 原生占比 · ${fmtSlow(s.geomeanSlowdown)}（${s.itemCount} 项几何平均）</div>
+        </div>
+      `);
+    };
+    pushArmKpi('kernels', '纯计算核 ELF');
+    pushArmKpi('tools', '常见 CLI');
+    pushArmKpi('kernel', '内核路径 I/O');
+    pushArmKpi('python', 'Python 3.14');
+
+    if (memoryOrder) {
+      const mt = memoryOrder.totals || {};
+      const forb = (mt.sb ?? 0) + (mt.sbDmb ?? 0) + (mt.mp ?? 0) + (mt.mpDmb ?? 0) + (mt.spinMismatches ?? 0);
+      kpiCards.push(`
+        <div class="kpi">
+          <div class="kpi-label"><span>多线程内存序</span>${memoryOrder.passed ? '<span class="pill ok">PASS</span>' : '<span class="pill bad">FAIL</span>'}</div>
+          <div class="kpi-value">${memoryOrder.passed ? '0 禁止' : `${forb} 禁止`}</div>
+          <div class="kpi-sub">${mt.totalRounds ?? 0} 轮实测 · 失败 ${mt.failedRounds ?? 0} 轮（Node + Chromium）</div>
+        </div>
+      `);
+    }
+
+    const commitUrl = `https://github.com/${repo}/commit/${run.commit}`;
+    const runLink = run.runUrl ? `<a href="${esc(run.runUrl)}" target="_blank" rel="noopener">#${esc(run.id)}</a>` : esc(run.id);
+    const envHtml = [
+      `<div class="env-item"><span class="k">提交与触发</span><span class="v"><a href="${esc(commitUrl)}" target="_blank" rel="noopener">${esc(run.commitShort)}</a>${run.tag ? ` <span class="pill rel">${esc(run.tag)}</span>` : ''} · ${esc(run.trigger)} · ${fmtDate(run.timestampUtc)}</span></div>`,
+      `<div class="env-item"><span class="k">ARM 跑机规格与 Steal</span><span class="v">${esc(shortCpu(env.cpuModel))} (${env.cpuCores} vCPU / ${env.memGB} GiB · ${esc(env.arch || 'arm64')}) · steal ${env.cpuStealPct ?? '—'}%${env.cpuStealNoisy ? ' ⚠' : ''}</span></div>`,
+      `<div class="env-item"><span class="k">ARM 原生参考分与系统</span><span class="v">native kernels-wall = ${summary.nativeKernelsWallMs !== null ? `${summary.nativeKernelsWallMs} ms` : '—'} (${esc(env.os)} · ${esc(env.kernel)})</span></div>`,
+      `<div class="env-item"><span class="k">运行时与工具版本</span><span class="v">${esc(env.browserName)} ${esc(env.browserVersion || '—')} · Node ${esc(env.nodeHost)} · Py ${esc(env.pythonNative || env.pythonBox || '—')} · zig ${esc(env.zigVersion || '—')}</span></div>`,
+      `<div class="env-item"><span class="k">CI 耗时与核心摘要</span><span class="v">Run ${runLink} · ${run.durationSec ?? '—'} s · core.wasm <code>${esc((env.arm64CoreSha256 || '—').slice(0, 12))}</code></span></div>`,
+      `<div class="env-item"><span class="k">ARM64 结果 JSON 摘要</span><span class="v">SHA-256 <code>${esc((armMeta.sha256 || '—').slice(0, 16))}…</code> · prepare.sh <code>${esc((env.a64PrepareSha256 || '—').slice(0, 12))}</code></span></div>`,
+    ].join('');
+
+    const skippedHtml = skipped.length
+      ? `<div class="arm64-skipped"><strong>跳过的工作负载（共 ${skipped.length} 项，不硬凑）：</strong><ul>${skipped.map((s) => `<li><code>${esc(s.id)}</code>：${esc(s.reason)}</li>`).join('')}</ul></div>`
+      : '';
+
+    const armVerifyCmd = [
+      `curl -fsSLO "${fullUrl}"`,
+      `gh attestation verify "${baseName}" \\`,
+      `  --repo "${repo}" \\`,
+      `  --signer-workflow "${wf}"`,
+    ].join('\n');
+
+    bodyEl.innerHTML = `
+      <div class="kpi-grid">${kpiCards.join('')}</div>
+      <div class="env-strip">${envHtml}</div>
+      ${renderMemoryOrderHtml(memoryOrder)}
+      <div id="arm64-tables-container" class="arm64-subblock"></div>
+      ${skippedHtml}
+      <div class="arm64-verify-box">
+        <div class="code-head">
+          <h3>验证 ARM64 结果 JSON 的 Sigstore 来源证明（Run #${esc(displayEntry.runId)}）</h3>
+          <button type="button" class="btn-copy" data-copy="arm64-verify-cmd">复制</button>
+        </div>
+        <pre><code id="arm64-verify-cmd"></code></pre>
+      </div>
+    `;
+    $('arm64-verify-cmd').textContent = armVerifyCmd;
+    renderArm64Tables(armData, $('arm64-tables-container'));
+    bodyEl.querySelectorAll('.btn-copy').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const text = $(btn.dataset.copy)?.textContent || '';
+        try {
+          await navigator.clipboard.writeText(text);
+          const orig = btn.textContent;
+          btn.textContent = '已复制';
+          setTimeout(() => (btn.textContent = orig), 1400);
+        } catch {}
+      });
+    });
+  } catch (err) {
+    statusPillEl.innerHTML = '<span class="pill bad">加载失败</span>';
+    bodyEl.innerHTML = `<div class="banner error">未能加载 ARM64 运行数据（<code>${esc(armMeta.file)}</code>）：${esc(err.message)}</div>`;
+  }
 }
 
 function renderVerify(runData, histEntry) {
@@ -655,6 +934,7 @@ async function renderSelectedRun() {
     renderChart();
     renderTables(runData);
     renderVerify(runData, histEntry);
+    await renderArm64Section(histEntry);
   } catch (err) {
     showBanner(`加载运行数据失败：${esc(err.message)}`, true);
   }
