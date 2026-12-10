@@ -101,6 +101,14 @@ export class Pipe {
     this.writerNeed = need;
   }
 
+  /** Clears `writerWaiter` if it still points to `w` (e.g. after EINTR or task exit). */
+  clearWriterNeed(w: Wakeable): void {
+    if (this.writerWaiter === w) {
+      this.writerWaiter = null;
+      this.writerNeed = 0;
+    }
+  }
+
   /** Wakes blocked writers and poll/epoll watchers when space may satisfy them. */
   wakeWriters(): void {
     if (this.writerWaiter !== null && this.writeWait.isOnly(this.writerWaiter) && this.space < this.writerNeed) {
@@ -353,12 +361,15 @@ export class PipeEnd extends File {
     for (;;) {
       const need = atomic ? total - written : 1;
       const waiting = sleepOn(task, pipe.writeWait);
-      if (task?.waiter) pipe.setWriterNeed(task.waiter, need);
+      const w = task?.waiter ?? null;
+      if (w) pipe.setWriterNeed(w, need);
       try {
         await waiting;
       } catch (err) {
         if (written > 0) return written;
         throw err;
+      } finally {
+        if (w) pipe.clearWriterNeed(w);
       }
       if (task?.exited) return written;
       for (;;) {

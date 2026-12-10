@@ -54,6 +54,7 @@ export class Waiter {
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
     if (this.owner && this.owner.waiter === this) this.owner.waiter = null;
+    this.owner = null;
     settle(timedOut, err);
   }
 

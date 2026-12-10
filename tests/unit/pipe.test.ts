@@ -199,6 +199,54 @@ describe('pipe fast paths, zero-alloc I/O and semantics', () => {
     w.unref();
   });
 
+  it('clears Pipe.writerWaiter and Waiter.owner on EINTR and task exit without clobbering another waiter', async () => {
+    const pipe = new Pipe(PIPE_BUF);
+    const r = new PipeEnd(pipe, A.O_RDONLY, () => {}).ref();
+    const w = new PipeEnd(pipe, A.O_WRONLY, () => {}).ref();
+    assert.equal(w.write(null, new Uint8Array(PIPE_BUF)), PIPE_BUF);
+
+    // EINTR must clear both pipe.writerWaiter and waiter.owner.
+    const { task: t1 } = makeTask(4096);
+    const p1 = w.write(t1, new Uint8Array(100), true);
+    assert.ok(p1 instanceof Promise);
+    const w1 = t1.waiter!;
+    assert.ok(w1 !== null);
+    w1.interrupt(new KError(E.INTR));
+    await assert.rejects(p1, (e: unknown) => e instanceof KError && e.errno === E.INTR);
+    assert.equal((pipe as unknown as { writerWaiter: unknown }).writerWaiter, null);
+    assert.equal((w1 as unknown as { owner: unknown }).owner, null);
+
+    // Task exit (SIGKILL path) waking waiter must also clear pipe.writerWaiter and waiter.owner.
+    const { task: t2 } = makeTask(4096);
+    const p2 = w.write(t2, new Uint8Array(100), true);
+    assert.ok(p2 instanceof Promise);
+    const w2 = t2.waiter!;
+    t2.exited = true;
+    w2.wake();
+    assert.equal(await p2, 0);
+    assert.equal((pipe as unknown as { writerWaiter: unknown }).writerWaiter, null);
+    assert.equal((w2 as unknown as { owner: unknown }).owner, null);
+
+    // Interrupting an earlier waiter must not clear a later active waiter's writerWaiter slot.
+    const { task: ta } = makeTask(4096);
+    const { task: tb } = makeTask(4096);
+    const pa = w.write(ta, new Uint8Array(200), true);
+    assert.ok(pa instanceof Promise);
+    const wa = ta.waiter!;
+    const pb = w.write(tb, new Uint8Array(100), true);
+    assert.ok(pb instanceof Promise);
+    const wb = tb.waiter!;
+    wa.interrupt(new KError(E.INTR));
+    await assert.rejects(pa, (e: unknown) => e instanceof KError && e.errno === E.INTR);
+    assert.equal((pipe as unknown as { writerWaiter: unknown }).writerWaiter, wb);
+    assert.equal((r.read(null, 100) as Uint8Array).byteLength, 100);
+    assert.equal(await pb, 100);
+    assert.equal((pipe as unknown as { writerWaiter: unknown }).writerWaiter, null);
+
+    r.unref();
+    w.unref();
+  });
+
   it('WaitQueue handles single-to-multi transitions and isOnly accurately', () => {
     const q = new WaitQueue();
     const woken: string[] = [];

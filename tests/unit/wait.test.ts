@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { WaitQueue, sleepOn } from '../../src/kernel/wait.ts';
+import { WaitQueue, sleepOn, type Sleeper, type Waiter } from '../../src/kernel/wait.ts';
 
 describe('wait queues', () => {
   it('wakes a sleeper and reports a timeout', async () => {
@@ -31,5 +31,27 @@ describe('wait queues', () => {
     } finally {
       globalThis.setTimeout = real;
     }
+  });
+
+  it('clears Waiter.owner after wake and interrupt so finished waiters do not retain sleepers', async () => {
+    const q = new WaitQueue();
+    const sleeper: Sleeper = { waiter: null, hasInterruptingSignal: () => false };
+    const current = (s: Sleeper): Waiter | null => s.waiter;
+
+    const p1 = sleepOn(sleeper, q);
+    const w1 = current(sleeper);
+    assert.ok(w1 !== null);
+    q.wake();
+    assert.equal(await p1, false);
+    assert.equal(current(sleeper), null);
+    assert.equal((w1 as unknown as { owner: Sleeper | null }).owner, null);
+
+    const p2 = sleepOn(sleeper, q);
+    const w2 = current(sleeper);
+    assert.ok(w2 !== null);
+    w2.interrupt();
+    await assert.rejects(p2);
+    assert.equal(current(sleeper), null);
+    assert.equal((w2 as unknown as { owner: Sleeper | null }).owner, null);
   });
 });
