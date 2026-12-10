@@ -80,6 +80,36 @@ describe('worker pool', () => {
     p.stop();
   });
 
+  it('hands out a used worker (ready or releasing) before a fresh one that became ready later', async () => {
+    const { p, made } = pool({ floor: 2 });
+    p.start();
+    await tick();
+    assert.equal(made.length, 2);
+    made[0].ready();
+    const hot = p.take();
+    assert.equal(hot, made[0]);
+    // Refill adds a third fresh worker while `hot` is busy.
+    await tick();
+    assert.equal(made.length, 3);
+    // `hot` returns and is ready, then both fresh workers finish loading after it.
+    assert.equal(back(p, hot), true);
+    made[1].ready();
+    made[2].ready();
+    assert.equal(p.take(), hot, 'ready used worker beats fresh workers that became ready later');
+    assert.equal(p.stats().reused, 1);
+    // `hot` is releasing (unwinding) while fresh workers are already ready: still preferred over cold ones.
+    let released = false;
+    p.giveBack(hot, () => (released = true));
+    assert.equal(released, true);
+    assert.equal(p.take(), hot, 'releasing used worker beats ready fresh workers');
+    assert.equal(p.stats().reused, 2);
+    // Once no used worker is idle, a ready fresh worker is handed out next.
+    const cold = p.take();
+    assert.ok(cold === made[1] || cold === made[2]);
+    assert.equal(p.stats().reused, 2);
+    p.stop();
+  });
+
   it('passes on what a worker given back says besides that it is ready: its thread posted it before it ended', async () => {
     const { p, late } = pool();
     p.start();

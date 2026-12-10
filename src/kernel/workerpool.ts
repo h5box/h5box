@@ -28,9 +28,10 @@
 // memory handed to a new process may be grown while it goes. WorkerReuse
 // `shareHeld: false` keeps such memories out of the kernel's memory pool.
 //
-// What is handed out: a ready worker, the one that came back last first (the
-// others age out); else one being released (ready within microseconds, at
-// most 10 ms); else the oldest that is still loading; else a new one.
+// What is handed out: a ready used worker, the one that came back last first
+// (the others age out); else one being released (used, ready within
+// microseconds, at most 10 ms); else a ready fresh worker; else the oldest
+// that is still loading; else a new one.
 
 import type { WorkerLike } from './platform.ts';
 
@@ -164,8 +165,9 @@ export class WorkerPool {
   }
 
   private pick(): number {
-    for (let i = this.idle.length - 1; i >= 0; i--) if (this.idle[i].state === 'ready') return i;
+    for (let i = this.idle.length - 1; i >= 0; i--) if (this.idle[i].state === 'ready' && this.idle[i].used) return i;
     for (let i = this.idle.length - 1; i >= 0; i--) if (this.idle[i].state === 'releasing') return i;
+    for (let i = this.idle.length - 1; i >= 0; i--) if (this.idle[i].state === 'ready') return i;
     return this.idle.findIndex((s) => s.state === 'loading');
   }
 
@@ -228,7 +230,7 @@ export class WorkerPool {
     k.sent = k.sent.filter(([, n]) => n > received);
     const i = this.idle.findIndex((s) => s.worker === worker);
     if (i >= 0) {
-      // Ready ones go after those that were ready before (pick() takes the last).
+      // Ready ones go after those that were ready before (pick() takes the last within used / fresh).
       const [slot] = this.idle.splice(i, 1);
       slot.state = 'ready';
       this.idle.push(slot);

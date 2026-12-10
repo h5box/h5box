@@ -103,7 +103,7 @@ Node 宿主（`src/node/platform.ts`）从源码直跑 `.ts`。此前每个新 W
 
 - **通道采样约定**：任何按 `CH_STATE` 采样的模块（`src/kernel/acct.ts` CPU 计量）必须把 `ST_RELEASED`（及未知状态）视为与 `ST_DEAD` 一样“不在运行”。
 - **最长 10 ms 展开窗口与提前发放**：`futex` 本地等待按 10 ms 切片检查 `CH_SIGNAL`，故被释放的 Worker 最晚 10 ms 才完成展开发 `ready`；内核不等 `ready` 即分配给下一进程，下一进程可能因此最多等 10 ms。
-- **发放顺序防倒退**：`ready`（**LIFO**，热 Worker 优先且多余的老化）> `releasing`（µs–10 ms 就绪）> **最早建的** `loading` > 新建。此前全 LIFO 会拿到刚建仍在加载脚本的 Worker，导致加大池子反而无效。
+- **发放顺序防倒退**：用过的 `ready`（**LIFO**，热 Worker 优先且多余的老化）> `releasing`（用过且 µs–10 ms 就绪）> 未用过的 `ready` > **最早建的** `loading` > 新建。此前全 LIFO 会拿到刚建仍在加载脚本的 Worker，导致加大池子反而无效；仅按状态不区分 `used` 时，预建冷 Worker 加载完报 `ready` 会压到队尾盖住已就绪或正在展开的热 Worker。
 - **静置结算（`IDLE_MS = 30 s`）**：先 `onSettle()` 释放内存池大内存槽（`dropLarge()`），再结束全部用过的空闲 Worker，按上一轮同时在外的峰值 `peak`（钳在 `[workerPool, Math.max(8, workerPool)]`）补新建 Worker——让管道、`git` 等多 Worker 命令之后下一条命令开头就有足够预建好的 Worker；测试用 `KernelService.workerPool(true)` 立即触发。所有终止统一经 `WorkerPool.end()`，保留浏览器 100 ms 延迟。
 - **在途 `exec` 竞态**：进程在 `exec` 途中被杀并释放 Worker 后，已发出的 `exec` 消息到达时 `!runtime && !script` 会被丢弃，但**其携带的 `memoryId` 仍须记入 `held`**（内存包装已进入该 Worker 堆）。
 - **Worker 堆滞留共享内存（关键坑）**：
