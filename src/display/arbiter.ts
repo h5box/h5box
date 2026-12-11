@@ -148,8 +148,9 @@ export class Arbiter {
     return before;
   }
 
-  /** Resumes agent control immediately with no quietMs residue or stale lastAgent. */
+  /** Resumes paused agent control immediately with no quietMs residue or stale lastAgent; not paused: nothing changes. */
   resume(): void {
+    if (!this.paused) return;
     this.paused = false;
     this.pausedBy = null;
     this.preempted = false;

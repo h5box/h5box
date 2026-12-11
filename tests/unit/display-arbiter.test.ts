@@ -188,6 +188,33 @@ describe('display: who operates the seat (arbiter)', () => {
     assert.equal(a.ctlEnd(), false);
   });
 
+  it('resume() while not paused (a late or repeated one) changes nothing: the active agent stays, the user still pauses it, quietMs stands', () => {
+    const { a, at } = clocked();
+    a.attach({ quietMs: 2000, idleMs: 5000, handoff: 'pause' });
+    a.pause('user');
+    at(1000);
+    a.resume();
+    // The agent goes on at once; the page's own resume, sent before, comes after.
+    at(1010);
+    a.agent([{ type: 'pointer', x: 50, y: 50 }, { type: 'key', key: 'ShiftLeft', pressed: true }]);
+    a.setActivity({ label: 'Editing document' });
+    at(1020);
+    a.resume();
+    assert.deepEqual(a.state(), { who: 'agent', pointer: { x: 50, y: 50 }, holding: false, wait: 0, activity: { label: 'Editing document' } });
+    // The user takes over: sticky pause, the agent's key released.
+    at(1030);
+    assert.deepEqual(a.user([{ type: 'pointer', x: 200, y: 200 }, { type: 'pointer', x: 220, y: 200 }]), [{ type: 'key', key: 42, pressed: false }]);
+    assert.equal(a.state().paused, true);
+
+    // handoff 'quiet': a resume() while the user operates keeps the quiet time.
+    const q = clocked();
+    q.a.attach({ quietMs: 2000 });
+    q.a.user([{ type: 'button', pressed: true }, { type: 'button', pressed: false }]);
+    q.at(1500);
+    q.a.resume();
+    assert.equal(q.a.refusal()?.errno, 16);
+  });
+
   it("handoff 'pause': < 8 px pure pointer/relative jitter does not pause, release agentHeld, or trigger EBUSY; >= 8 px pauses and leave() resets origin", () => {
     const { a, at } = clocked();
     a.attach({ quietMs: 2000, idleMs: 5000, handoff: 'pause' });
