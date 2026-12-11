@@ -17,3 +17,5 @@ demo/portal.agent.js
 /node/
 /types/
 /THIRD-PARTY-LICENSES.txt
+# What scripts/pack-pages.mjs puts together for Cloudflare Pages.
+site-dist/
