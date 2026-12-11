@@ -1,6 +1,8 @@
 // Zero-dependency ESM dashboard for h5box Public Benchmarks (gh-pages).
 // Reads data/history.json and on-demand data/runs/<runId>-<browser>.json.
 
+import { t, has, dataText, getLang, setLang, applyStatic } from './i18n.js';
+
 const CATEGORIES = [
   { id: 'startup', title: '1. 启动到 Shell', hasNative: false, desc: '浏览器内最小 boot() 就绪、首次 exec 与 dev.html 出提示符（冷/热）' },
   { id: 'desktop', title: '2. 桌面首屏', hasNative: false, desc: '完整桌面镜像（含全部应用与 23 个 Python 包）冷/热首屏与 Range 请求' },
@@ -63,7 +65,7 @@ function fmtDate(iso) {
 }
 
 function shortCpu(model) {
-  if (!model) return 'Unknown CPU';
+  if (!model) return t('cpu.unknown');
   return model.replace(/\(R\)|\(TM\)|Processor|CPU/g, '').replace(/\s+/g, ' ').trim();
 }
 
@@ -135,33 +137,33 @@ function populateSelectors() {
 
   const catSel = $('category-filter');
   catSel.innerHTML =
-    '<option value="all">全部 7 大类</option>' +
-    CATEGORIES.map((c) => `<option value="${esc(c.id)}"${c.id === state.catFilter ? ' selected' : ''}>${esc(c.title)}</option>`).join('');
+    `<option value="all">${esc(t('table.allCats'))}</option>` +
+    CATEGORIES.map((c) => `<option value="${esc(c.id)}"${c.id === state.catFilter ? ' selected' : ''}>${esc(dataText(c.title))}</option>`).join('');
 }
 
 function populateChartSeriesSelector(runData) {
   const sel = $('chart-series');
   const opts = [];
-  opts.push('<optgroup label="分类几何平均（相对原生）">');
+  opts.push(`<optgroup label="${esc(t('series.catGroup'))}">`);
   for (const c of CATEGORIES.filter((x) => x.hasNative)) {
     if (runData?.summary?.categories?.[c.id]) {
-      opts.push(`<option value="cat:${c.id}">${esc(c.title)}（几何平均）</option>`);
+      opts.push(`<option value="cat:${c.id}">${esc(t('series.catOpt', { title: dataText(c.title) }))}</option>`);
     }
   }
   opts.push('</optgroup>');
-  opts.push('<optgroup label="启动与桌面（仅毫秒）">');
+  opts.push(`<optgroup label="${esc(t('series.startGroup'))}">`);
   if (runData?.summary?.categories?.startup) {
-    opts.push('<option value="metric:startup/boot-ready-cold">boot-ready (冷启动)</option>');
-    opts.push('<option value="metric:startup/boot-shell-prompt-cold">boot-shell-prompt (冷启动)</option>');
+    opts.push(`<option value="metric:startup/boot-ready-cold">${esc(t('series.cold', { name: 'boot-ready' }))}</option>`);
+    opts.push(`<option value="metric:startup/boot-shell-prompt-cold">${esc(t('series.cold', { name: 'boot-shell-prompt' }))}</option>`);
   }
   if (runData?.summary?.categories?.desktop) {
-    opts.push('<option value="metric:desktop/desktop-ready-cold">desktop-ready (冷启动)</option>');
-    opts.push('<option value="metric:desktop/desktop-splash-gone-cold">desktop-splash-gone (冷启动)</option>');
+    opts.push(`<option value="metric:desktop/desktop-ready-cold">${esc(t('series.cold', { name: 'desktop-ready' }))}</option>`);
+    opts.push(`<option value="metric:desktop/desktop-splash-gone-cold">${esc(t('series.cold', { name: 'desktop-splash-gone' }))}</option>`);
   }
   opts.push('</optgroup>');
 
   if (runData?.benchmarks?.length) {
-    opts.push('<optgroup label="单项工作负载">');
+    opts.push(`<optgroup label="${esc(t('series.itemGroup'))}">`);
     for (const b of runData.benchmarks) {
       if (b.category === 'startup' || b.category === 'desktop') continue;
       opts.push(`<option value="metric:${esc(b.id)}">${esc(b.category)} / ${esc(b.name)}</option>`);
@@ -186,16 +188,16 @@ function renderKpis(runData, histEntry) {
     if (!s) return;
     cards.push(`
       <div class="kpi">
-        <div class="kpi-label"><span>${esc(title)}</span>${exp ? '<span class="pill exp">实验性</span>' : ''}</div>
+        <div class="kpi-label"><span>${esc(title)}</span>${exp ? `<span class="pill exp">${t('pill.exp')}</span>` : ''}</div>
         <div class="kpi-value">${fmtPct(s.geomeanPctOfNative)}</div>
-        <div class="kpi-sub">原生速度的占比 · ${fmtSlow(s.geomeanSlowdown)}（${s.itemCount} 项几何平均）</div>
+        <div class="kpi-sub">${t('kpi.ratioSub', { slow: fmtSlow(s.geomeanSlowdown), n: s.itemCount })}</div>
       </div>
     `);
   };
 
-  pushRatio('kernels', '纯计算核 Wasm');
-  pushRatio('tools', 'CLI 与 Git');
-  pushRatio('kernel', '内核路径 I/O');
+  pushRatio('kernels', t('kpi.kernels'));
+  pushRatio('tools', t('kpi.tools'));
+  pushRatio('kernel', t('kpi.kernel'));
   pushRatio('python', 'Python 3.14');
   pushRatio('nodejs', 'Node.js / Vite / TS', true);
 
@@ -203,9 +205,9 @@ function renderKpis(runData, histEntry) {
     const st = cats.startup;
     cards.push(`
       <div class="kpi">
-        <div class="kpi-label"><span>启动到 Shell</span></div>
+        <div class="kpi-label"><span>${t('kpi.startup')}</span></div>
         <div class="kpi-value">${fmtMs(st.bootPromptColdMs ?? st.bootReadyColdMs)} ms</div>
-        <div class="kpi-sub">boot ${fmtMs(st.bootReadyColdMs)}/${fmtMs(st.bootReadyWarmMs)} ms · 冷流量 ${st.coldTransferKiB ?? '—'} KiB</div>
+        <div class="kpi-sub">${t('kpi.startupSub', { cold: fmtMs(st.bootReadyColdMs), warm: fmtMs(st.bootReadyWarmMs), kib: st.coldTransferKiB ?? '—' })}</div>
       </div>
     `);
   }
@@ -213,9 +215,9 @@ function renderKpis(runData, histEntry) {
     const dt = cats.desktop;
     cards.push(`
       <div class="kpi">
-        <div class="kpi-label"><span>桌面首屏</span></div>
+        <div class="kpi-label"><span>${t('kpi.desktop')}</span></div>
         <div class="kpi-value">${fmtMs(dt.desktopReadyColdMs)} ms</div>
-        <div class="kpi-sub">遮罩淡出 ${fmtMs(dt.splashGoneColdMs)}/${fmtMs(dt.splashGoneWarmMs)} ms · Range ${dt.coldH5imgRequests ?? '—'}/${dt.warmH5imgRequests ?? '—'}</div>
+        <div class="kpi-sub">${t('kpi.desktopSub', { cold: fmtMs(dt.splashGoneColdMs), warm: fmtMs(dt.splashGoneWarmMs), c: dt.coldH5imgRequests ?? '—', w: dt.warmH5imgRequests ?? '—' })}</div>
       </div>
     `);
   }
@@ -230,25 +232,25 @@ function renderKpis(runData, histEntry) {
   const sha = brMeta?.sha256 || '—';
 
   $('env-strip').innerHTML = [
-    `<div class="env-item"><span class="k">提交与触发</span><span class="v"><a href="${esc(commitUrl)}" target="_blank" rel="noopener">${esc(run.commitShort)}</a>${run.tag ? ` <span class="pill rel">${esc(run.tag)}</span>` : ''} · ${esc(run.trigger)} · ${fmtDate(run.timestampUtc)}</span></div>`,
-    `<div class="env-item"><span class="k">CI 运行与耗时</span><span class="v">Run ${runLink} · ${run.durationSec ?? '—'} s · 规模 ${esc(run.scale)}</span></div>`,
-    `<div class="env-item"><span class="k">跑机规格与 Steal</span><span class="v">${esc(shortCpu(env.cpuModel))} (${env.cpuCores} vCPU / ${env.memGB} GiB) · steal ${env.cpuStealPct ?? '—'}%${env.cpuStealNoisy ? ' ⚠' : ''}</span></div>`,
-    `<div class="env-item"><span class="k">原生基准参考分</span><span class="v">native kernels-wall = ${summary.nativeKernelsWallMs !== null ? `${summary.nativeKernelsWallMs} ms` : '—'} (${esc(env.os)})</span></div>`,
-    `<div class="env-item"><span class="k">运行时版本</span><span class="v">${esc(env.browserName)} ${esc(env.browserVersion || '—')} · Node ${esc(env.nodeHost)} · Py ${esc(env.pythonNative || '—')} / ${esc(env.pythonBox || '—')}</span></div>`,
-    `<div class="env-item"><span class="k">程序包与结果摘要</span><span class="v">${esc(env.appsTag || '—')} · JSON SHA-256 <code>${esc(sha.slice(0, 16))}…</code></span></div>`,
+    `<div class="env-item"><span class="k">${t('env.commit')}</span><span class="v"><a href="${esc(commitUrl)}" target="_blank" rel="noopener">${esc(run.commitShort)}</a>${run.tag ? ` <span class="pill rel">${esc(run.tag)}</span>` : ''} · ${esc(run.trigger)} · ${fmtDate(run.timestampUtc)}</span></div>`,
+    `<div class="env-item"><span class="k">${t('env.ci')}</span><span class="v">${t('env.ciVal', { link: runLink, sec: run.durationSec ?? '—', scale: esc(run.scale) })}</span></div>`,
+    `<div class="env-item"><span class="k">${t('env.runner')}</span><span class="v">${esc(shortCpu(env.cpuModel))} (${env.cpuCores} vCPU / ${env.memGB} GiB) · steal ${env.cpuStealPct ?? '—'}%${env.cpuStealNoisy ? ' ⚠' : ''}</span></div>`,
+    `<div class="env-item"><span class="k">${t('env.nativeRef')}</span><span class="v">native kernels-wall = ${summary.nativeKernelsWallMs !== null ? `${summary.nativeKernelsWallMs} ms` : '—'} (${esc(env.os)})</span></div>`,
+    `<div class="env-item"><span class="k">${t('env.versions')}</span><span class="v">${esc(env.browserName)} ${esc(env.browserVersion || '—')} · Node ${esc(env.nodeHost)} · Py ${esc(env.pythonNative || '—')} / ${esc(env.pythonBox || '—')}</span></div>`,
+    `<div class="env-item"><span class="k">${t('env.apps')}</span><span class="v">${esc(env.appsTag || '—')} · JSON SHA-256 <code>${esc(sha.slice(0, 16))}…</code></span></div>`,
   ].join('');
 
   // Status banner if noisy, non-full scale, or another browser failed (Phase 4).
   const warnings = [];
-  if (run.scale !== 'full') warnings.push(`当前为 <code>${esc(run.scale)}</code> 小规模验证数据，非完整生产基准。`);
-  if (env.cpuStealNoisy) warnings.push(`本次宿主机 CPU steal 为 ${env.cpuStealPct}%（> 5%），结果已整体标黄 noisy。`);
+  if (run.scale !== 'full') warnings.push(t('warn.smallScale', { scale: esc(run.scale) }));
+  if (env.cpuStealNoisy) warnings.push(t('warn.steal', { pct: env.cpuStealPct }));
   const failedBrowsers = Object.entries(histEntry?.browsers || {}).filter(([, v]) => v?.status && v.status !== 'ok');
   for (const [br, info] of failedBrowsers) {
-    warnings.push(`${esc(br)} 在本次运行未产出数据（状态：${esc(info.status)}）${info.runUrl ? ` — <a href="${esc(info.runUrl)}" target="_blank" rel="noopener">查看日志</a>` : ''}。`);
+    warnings.push(t('warn.browserFailed', { br: esc(br), status: esc(info.status), log: info.runUrl ? ` — <a href="${esc(info.runUrl)}" target="_blank" rel="noopener">${t('link.viewLog')}</a>` : '' }));
   }
   if (histEntry?.arm64?.status && histEntry.arm64.status !== 'ok') {
     const a = histEntry.arm64;
-    warnings.push(`实验性 ARM64 并行任务在本次运行未产出数据（状态：${esc(a.status)}，不影响 x86 主榜）${a.runUrl ? ` — <a href="${esc(a.runUrl)}" target="_blank" rel="noopener">查看日志</a>` : ''}。`);
+    warnings.push(t('warn.armFailed', { status: esc(a.status), log: a.runUrl ? ` — <a href="${esc(a.runUrl)}" target="_blank" rel="noopener">${t('link.viewLog')}</a>` : '' }));
   }
   showBanner(warnings.join(' '));
 }
@@ -276,7 +278,7 @@ function extractSeriesPoints(seriesKey, mode) {
         const items = Object.entries(b.metrics || {}).filter(([id]) => id.startsWith(`${key}/`));
         if (!items.length) continue;
         val = items.reduce((s, [, m]) => s + (m.h5boxMs || 0), 0);
-        extra = `native sum ${Math.round(items.reduce((s, [, m]) => s + (m.nativeMs || 0), 0))} ms`;
+        extra = t('chart.nativeSum', { ms: Math.round(items.reduce((s, [, m]) => s + (m.nativeMs || 0), 0)) });
       }
       noisy = Boolean(b.cpuStealNoisy) || (cs.noisyCount ?? 0) > 0;
     } else {
@@ -291,7 +293,7 @@ function extractSeriesPoints(seriesKey, mode) {
         val = m.h5boxMs;
         lo = m.p25Ms;
         hi = m.p75Ms;
-        extra = m.nativeMs != null ? `native ${fmtMs(m.nativeMs)} ms (${fmtPct(m.pct)})` : m.transferKiB != null ? `${m.transferKiB} KiB` : '';
+        extra = m.nativeMs != null ? t('chart.native', { ms: fmtMs(m.nativeMs), pct: fmtPct(m.pct) }) : m.transferKiB != null ? `${m.transferKiB} KiB` : '';
       }
       noisy = Boolean(m.noisy);
     }
@@ -343,7 +345,7 @@ function renderChart() {
   const plotH = H - pad.top - pad.bottom;
 
   if (!pts.length) {
-    svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="var(--muted)" font-size="14">暂无历史数据点</text>`;
+    svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="var(--muted)" font-size="14">${esc(t('chart.empty'))}</text>`;
     $('chart-legend').innerHTML = '';
     return;
   }
@@ -381,7 +383,7 @@ function renderChart() {
   if (effectiveMode === 'pct' && yMax >= 100) {
     const y100 = yOf(100);
     parts.push(`<line x1="${pad.left}" y1="${y100.toFixed(1)}" x2="${W - pad.right}" y2="${y100.toFixed(1)}" stroke="var(--green)" stroke-opacity="0.45" stroke-dasharray="6 4" />`);
-    parts.push(`<text x="${W - pad.right}" y="${(y100 - 5).toFixed(1)}" text-anchor="end" fill="var(--green)" font-size="10.5" font-family="var(--mono)">100% native</text>`);
+    parts.push(`<text x="${W - pad.right}" y="${(y100 - 5).toFixed(1)}" text-anchor="end" fill="var(--green)" font-size="10.5" font-family="var(--mono)">${esc(t('chart.line100'))}</text>`);
   }
 
   // Polyline connecting runs
@@ -439,7 +441,7 @@ function renderChart() {
         `<div>${valStr}${rangeStr}${p.noisy ? ' <span class="pill noisy">noisy</span>' : ''}</div>`,
         p.extra ? `<div style="color:var(--muted)">${esc(p.extra)}</div>` : '',
         `<div style="color:var(--muted)">CPU: ${esc(shortCpu(p.cpuModel))}${p.steal != null ? ` (steal ${p.steal}%)` : ''}</div>`,
-        `<div style="color:var(--blue);margin-top:3px">点击切换详情表${p.runUrl ? ' · Shift+点击打开 CI 日志' : ''}</div>`,
+        `<div style="color:var(--blue);margin-top:3px">${t('chart.tipClick')}${p.runUrl ? t('chart.tipShift') : ''}</div>`,
       ].join('');
       tip.hidden = false;
       const rect = box.getBoundingClientRect();
@@ -467,8 +469,8 @@ function renderChart() {
     const st = cpuStyle(cpu);
     return `<span class="legend-item"><svg width="14" height="14" viewBox="-8 -8 16 16">${renderPointShape(st.shape, 0, 0, 5, st.color, 'var(--bg)', 1)}</svg>${esc(shortCpu(cpu))}</span>`;
   });
-  legendItems.push('<span class="legend-item"><svg width="16" height="16" viewBox="-9 -9 18 18"><circle cx="0" cy="0" r="7" fill="none" stroke="var(--accent)" stroke-width="2"/></svg>发版基线 (release)</span>');
-  legendItems.push('<span class="legend-item"><svg width="14" height="14" viewBox="-8 -8 16 16"><circle cx="0" cy="0" r="5" fill="var(--amber)"/></svg>noisy (IQR&gt;15% 或 steal&gt;5%)</span>');
+  legendItems.push(`<span class="legend-item"><svg width="16" height="16" viewBox="-9 -9 18 18"><circle cx="0" cy="0" r="7" fill="none" stroke="var(--accent)" stroke-width="2"/></svg>${t('legend.release')}</span>`);
+  legendItems.push(`<span class="legend-item"><svg width="14" height="14" viewBox="-8 -8 16 16"><circle cx="0" cy="0" r="5" fill="var(--amber)"/></svg>${t('legend.noisy')}</span>`);
   $('chart-legend').innerHTML = legendItems.join('');
 }
 
@@ -482,7 +484,7 @@ function renderTables(runData) {
     if (!rows.length) continue;
     const catSum = runData.summary.categories?.[cat.id];
     const sumBadge = cat.hasNative && catSum?.geomeanPctOfNative != null
-      ? `<span class="pill ok">几何平均 ${fmtPct(catSum.geomeanPctOfNative)} (${fmtSlow(catSum.geomeanSlowdown)})</span>`
+      ? `<span class="pill ok">${t('table.geomean', { pct: fmtPct(catSum.geomeanPctOfNative), slow: fmtSlow(catSum.geomeanSlowdown) })}</span>`
       : '';
 
     let tableHtml = '';
@@ -493,12 +495,12 @@ function renderTables(runData) {
           <table class="bench-table">
             <thead>
               <tr>
-                <th>指标</th>
-                <th class="num">中位数 (ms)</th>
+                <th>${t('th.metric')}</th>
+                <th class="num">${t('th.median')}</th>
                 <th class="num">P25–P75 (ms)</th>
                 <th class="num">Min–Max (ms)</th>
-                <th>网络传输</th>
-                <th>状态</th>
+                <th>${t('th.transfer')}</th>
+                <th>${t('th.status')}</th>
               </tr>
             </thead>
             <tbody>${body}</tbody>
@@ -511,12 +513,12 @@ function renderTables(runData) {
           <table class="bench-table">
             <thead>
               <tr>
-                <th>工作负载</th>
-                <th class="num">原生 Linux (ms)</th>
+                <th>${t('th.workload')}</th>
+                <th class="num">${t('th.native')}</th>
                 <th class="num">h5box (ms, P25–P75)</th>
-                <th class="num">相当于原生 (%)</th>
-                <th class="num">倍数 (×)</th>
-                <th>校验 / 状态</th>
+                <th class="num">${t('th.pct')}</th>
+                <th class="num">${t('th.slow')}</th>
+                <th>${t('th.check')}</th>
               </tr>
             </thead>
             <tbody>${body}</tbody>
@@ -527,15 +529,15 @@ function renderTables(runData) {
     blocks.push(`
       <div class="cat-block">
         <div class="cat-header">
-          <h3>${esc(cat.title)} ${cat.experimental ? '<span class="pill exp">实验性</span>' : ''} ${sumBadge}</h3>
-          <span class="cat-desc">${esc(cat.desc)}</span>
+          <h3>${esc(dataText(cat.title))} ${cat.experimental ? `<span class="pill exp">${t('pill.exp')}</span>` : ''} ${sumBadge}</h3>
+          <span class="cat-desc">${esc(dataText(cat.desc))}</span>
         </div>
         ${tableHtml}
       </div>
     `);
   }
 
-  container.innerHTML = blocks.join('') || '<p class="muted">该筛选下无数据。</p>';
+  container.innerHTML = blocks.join('') || `<p class="muted">${t('table.empty')}</p>`;
   container.querySelectorAll('tr.row-main').forEach((tr) => {
     tr.addEventListener('click', () => {
       const id = tr.dataset.id;
@@ -553,7 +555,7 @@ function renderBrowserRow(b) {
   const flag = b.noisy ? '<span class="pill noisy">noisy</span>' : '<span class="pill ok">ok</span>';
   const main = `
     <tr class="row-main" data-id="${esc(b.id)}">
-      <td><span class="w-name">${open ? '▾' : '▸'} ${esc(b.name)}</span><span class="w-label">${esc(b.label)}</span></td>
+      <td><span class="w-name">${open ? '▾' : '▸'} ${esc(b.name)}</span><span class="w-label">${esc(dataText(b.label))}</span></td>
       <td class="num"><strong>${fmtMs(b.h5box.median)}</strong></td>
       <td class="num">${fmtMs(b.h5box.p25)}–${fmtMs(b.h5box.p75)}</td>
       <td class="num">${fmtMs(b.h5box.min)}–${fmtMs(b.h5box.max)}</td>
@@ -564,10 +566,10 @@ function renderBrowserRow(b) {
   return main + `
     <tr class="row-detail"><td colspan="6">
       <div class="detail-grid">
-        <div><strong>命令:</strong> ${esc(b.command)}</div>
-        <div><strong>原始样本 (ms):</strong> [${b.h5box.samples.join(', ')}]</div>
-        <div><strong>IQR / 中位数:</strong> ${b.h5box.iqrOverMedianPct}% (±${b.h5box.iqrHalfPct}%)</div>
-        ${tr ? `<div><strong>镜像 Range:</strong> ${tr.h5imgKiB} KiB (${tr.h5imgRequests} req, ${tr.notModified}× 304)</div>` : ''}
+        <div><strong>${t('d.command')}:</strong> ${esc(dataText(b.command))}</div>
+        <div><strong>${t('d.samples')}:</strong> [${b.h5box.samples.join(', ')}]</div>
+        <div><strong>${t('d.iqr')}:</strong> ${b.h5box.iqrOverMedianPct}% (±${b.h5box.iqrHalfPct}%)</div>
+        ${tr ? `<div><strong>${t('d.range')}:</strong> ${tr.h5imgKiB} KiB (${tr.h5imgRequests} req, ${tr.notModified}× 304)</div>` : ''}
       </div>
     </td></tr>`;
 }
@@ -582,14 +584,15 @@ function renderPairedRow(b, { keyPrefix = '' } = {}) {
   const tpH5 = b.throughputMiB && b.h5box.throughputMiBs ? `<span class="iqr-sub">${b.h5box.throughputMiBs} MiB/s</span>` : '';
   const tpNat = b.throughputMiB && b.native?.throughputMiBs ? `<span class="iqr-sub">${b.native.throughputMiBs} MiB/s</span>` : '';
   const statusPill = !b.checkOk
-    ? '<span class="pill bad">校验不符</span>'
+    ? `<span class="pill bad">${t('status.mismatch')}</span>`
     : b.noisy
       ? '<span class="pill noisy">✓ noisy</span>'
-      : '<span class="pill ok">✓ 一致</span>';
+      : `<span class="pill ok">✓ ${t('status.match')}</span>`;
+  const faster = fasterNote(b, pct, keyPrefix);
 
   const main = `
     <tr class="row-main" data-id="${esc(rowKey)}">
-      <td><span class="w-name">${open ? '▾' : '▸'} ${esc(b.name)}</span><span class="w-label">${esc(b.label)}</span></td>
+      <td><span class="w-name">${open ? '▾' : '▸'} ${esc(b.name)}</span><span class="w-label">${esc(dataText(b.label))}</span>${faster ? `<span class="faster-tag" title="${esc(faster)}">${t('faster.tag')}</span>` : ''}</td>
       <td class="num">${fmtMs(b.native?.median)}${tpNat}</td>
       <td class="num"><strong>${fmtMs(b.h5box.median)}</strong><span class="iqr-sub">${fmtMs(b.h5box.p25)}–${fmtMs(b.h5box.p75)} (±${b.h5box.iqrHalfPct}%)</span>${tpH5}</td>
       <td class="num">
@@ -602,18 +605,19 @@ function renderPairedRow(b, { keyPrefix = '' } = {}) {
       <td>${statusPill}</td>
     </tr>`;
   if (!open) return main;
-  const notes = [b.note, b.shortNativeReason].filter(Boolean).join('；');
+  const notes = [b.note, b.shortNativeReason].filter(Boolean).map(dataText).join(getLang() === 'zh' ? '；' : '; ');
   return main + `
     <tr class="row-detail"><td colspan="6">
       <div class="detail-grid">
-        <div><strong>命令:</strong> ${esc(b.command)}</div>
-        <div><strong>校验和:</strong> ${esc(b.check || '—')}</div>
-        <div><strong>配对顺序:</strong> [${(b.paired?.order ?? []).join(', ')}]</div>
-        <div><strong>配对比值 (%):</strong> [${(b.paired?.pctOfNative?.samples ?? []).join(', ')}] (P25–P75: ${fmtPct(b.paired?.pctOfNative?.p25)}–${fmtPct(b.paired?.pctOfNative?.p75)})</div>
-        <div><strong>h5box 原始 (ms):</strong> [${b.h5box.samples.join(', ')}] (min–max: ${b.h5box.min}–${b.h5box.max})</div>
-        <div><strong>Native 原始 (ms):</strong> [${(b.native?.samples ?? []).join(', ')}] (min–max: ${b.native?.min ?? '—'}–${b.native?.max ?? '—'})</div>
+        <div><strong>${t('d.command')}:</strong> ${esc(dataText(b.command))}</div>
+        <div><strong>${t('d.check')}:</strong> ${esc(b.check || '—')}</div>
+        <div><strong>${t('d.order')}:</strong> [${(b.paired?.order ?? []).join(', ')}]</div>
+        <div><strong>${t('d.ratios')}:</strong> [${(b.paired?.pctOfNative?.samples ?? []).join(', ')}] (P25–P75: ${fmtPct(b.paired?.pctOfNative?.p25)}–${fmtPct(b.paired?.pctOfNative?.p75)})</div>
+        <div><strong>${t('d.h5Raw')}:</strong> [${b.h5box.samples.join(', ')}] (min–max: ${b.h5box.min}–${b.h5box.max})</div>
+        <div><strong>${t('d.nativeRaw')}:</strong> [${(b.native?.samples ?? []).join(', ')}] (min–max: ${b.native?.min ?? '—'}–${b.native?.max ?? '—'})</div>
       </div>
-      ${notes ? `<div class="detail-note">说明：${esc(notes)}</div>` : ''}
+      ${notes ? `<div class="detail-note">${t('d.note', { text: esc(notes) })}</div>` : ''}
+      ${faster ? `<div class="detail-note faster-note"><strong>${t('faster.tag')}</strong> ${esc(faster)}</div>` : ''}
     </td></tr>`;
 }
 
@@ -624,25 +628,25 @@ function renderArm64Tables(armData, container) {
     if (!rows.length) continue;
     const catSum = armData.summary?.categories?.[cat.id];
     const sumBadge = catSum?.geomeanPctOfNative != null
-      ? `<span class="pill ok">几何平均 ${fmtPct(catSum.geomeanPctOfNative)} (${fmtSlow(catSum.geomeanSlowdown)})</span>`
+      ? `<span class="pill ok">${t('table.geomean', { pct: fmtPct(catSum.geomeanPctOfNative), slow: fmtSlow(catSum.geomeanSlowdown) })}</span>`
       : '';
     const body = rows.map((b) => renderPairedRow(b, { keyPrefix: 'arm64:' })).join('');
     blocks.push(`
       <div class="cat-block">
         <div class="cat-header">
-          <h3>${esc(cat.title)} ${sumBadge}</h3>
-          <span class="cat-desc">${esc(cat.desc)}</span>
+          <h3>${esc(dataText(cat.title))} ${sumBadge}</h3>
+          <span class="cat-desc">${esc(dataText(cat.desc))}</span>
         </div>
         <div class="table-scroll">
           <table class="bench-table">
             <thead>
               <tr>
-                <th>工作负载</th>
-                <th class="num">原生 ARM64 (ms)</th>
+                <th>${t('th.workload')}</th>
+                <th class="num">${t('th.nativeArm')}</th>
                 <th class="num">h5box ARM64 (ms, P25–P75)</th>
-                <th class="num">相当于原生 (%)</th>
-                <th class="num">倍数 (×)</th>
-                <th>校验 / 状态</th>
+                <th class="num">${t('th.pct')}</th>
+                <th class="num">${t('th.slow')}</th>
+                <th>${t('th.check')}</th>
               </tr>
             </thead>
             <tbody>${body}</tbody>
@@ -651,7 +655,7 @@ function renderArm64Tables(armData, container) {
       </div>
     `);
   }
-  container.innerHTML = blocks.join('') || '<p class="muted">暂无 ARM64 工作负载条目。</p>';
+  container.innerHTML = blocks.join('') || `<p class="muted">${t('arm.empty')}</p>`;
   container.querySelectorAll('tr.row-main').forEach((tr) => {
     tr.addEventListener('click', () => {
       const id = tr.dataset.id;
@@ -664,18 +668,18 @@ function renderArm64Tables(armData, container) {
 
 function renderMemoryOrderHtml(mo) {
   if (!mo) return '';
-  const t = mo.totals || {};
-  const forbiddenSum = (t.sb ?? 0) + (t.sbDmb ?? 0) + (t.mp ?? 0) + (t.mpDmb ?? 0) + (t.spinMismatches ?? 0);
+  const tot = mo.totals || {};
+  const forbiddenSum = (tot.sb ?? 0) + (tot.sbDmb ?? 0) + (tot.mp ?? 0) + (tot.mpDmb ?? 0) + (tot.spinMismatches ?? 0);
   const pill = mo.passed
-    ? `<span class="pill ok">✓ 全部通过（${t.totalRounds ?? 0} 轮 · 0 禁止结果）</span>`
-    : `<span class="pill bad">✗ 发现异常（${t.failedRounds ?? 0}/${t.totalRounds ?? 0} 轮失败 · 禁止结果 ${forbiddenSum}）</span>`;
+    ? `<span class="pill ok">${t('mo.passAll', { rounds: tot.totalRounds ?? 0 })}</span>`
+    : `<span class="pill bad">${t('mo.failSome', { failed: tot.failedRounds ?? 0, rounds: tot.totalRounds ?? 0, forb: forbiddenSum })}</span>`;
 
   const rows = (mo.runs || [])
     .map((r) => {
       const rt = r.totals || {};
       const cell = (v) => `<td class="num${v > 0 ? ' bad-count' : ''}">${v ?? 0}</td>`;
-      const hostLabel = r.host === 'node' ? 'Node 宿主' : r.host === 'chromium' ? 'Chromium' : r.host;
-      const engLabel = r.engine === 'interpreted' ? '解释（jit: false）' : r.engine === 'translated' ? '翻译（arm64: true）' : r.engine;
+      const hostLabel = r.host === 'node' ? t('mo.hostNode') : r.host === 'chromium' ? 'Chromium' : r.host;
+      const engLabel = r.engine === 'interpreted' ? t('mo.interpreted') : r.engine === 'translated' ? t('mo.translated') : r.engine;
       return `
         <tr>
           <td><strong>${esc(hostLabel)}</strong> · ${esc(engLabel)}</td>
@@ -686,37 +690,37 @@ function renderMemoryOrderHtml(mo) {
           ${cell(rt.mpDmb)}
           ${cell(rt.spinMismatches)}
           <td class="num">${r.durationSec != null ? `${r.durationSec} s` : '—'}</td>
-          <td>${r.passed ? '<span class="pill ok">✓ 通过</span>' : '<span class="pill bad">✗ 失败</span>'}</td>
+          <td>${r.passed ? `<span class="pill ok">${t('mo.pass')}</span>` : `<span class="pill bad">${t('mo.fail')}</span>`}</td>
         </tr>`;
     })
     .join('');
 
   const failures = (mo.runs || []).flatMap((r) =>
-    (r.failures || []).map((f) => `${r.host}/${r.engine} 第 ${f.round} 轮：${f.stdout || f.error || `exit=${f.exitCode}`}`),
+    (r.failures || []).map((f) => t('mo.failLine', { who: `${r.host}/${r.engine}`, round: f.round, msg: f.stdout || f.error || `exit=${f.exitCode}` })),
   );
   const failDisclosure = failures.length
-    ? `<details class="notes-disclosure"><summary>查看失败轮次记录（共 ${failures.length} 条）</summary><ul>${failures.map((f) => `<li><code>${esc(f)}</code></li>`).join('')}</ul></details>`
+    ? `<details class="notes-disclosure"><summary>${t('mo.failSummary', { n: failures.length })}</summary><ul>${failures.map((f) => `<li><code>${esc(f)}</code></li>`).join('')}</ul></details>`
     : '';
 
   return `
     <div class="arm64-order-panel">
       <div class="arm64-order-head">
-        <h3><span>多线程内存序验证（<code>smp order</code>）</span> ${pill}</h3>
-        <span class="cat-desc">每轮各 200,000 次 SB / SB+DMB / MP / MP+DMB + 4 线程 musl 自旋锁（期望 ${mo.expectedSpin ?? 80000}），真 ARM64 宿主实测</span>
+        <h3><span>${t('mo.title')}</span> ${pill}</h3>
+        <span class="cat-desc">${t('mo.desc', { spin: mo.expectedSpin ?? 80000 })}</span>
       </div>
       <div class="table-scroll">
         <table class="arm64-order-table">
           <thead>
             <tr>
-              <th>宿主 / 引擎</th>
-              <th class="num">通过轮数</th>
-              <th class="num">SB 禁止</th>
-              <th class="num">SB+DMB 禁止</th>
-              <th class="num">MP 禁止</th>
-              <th class="num">MP+DMB 禁止</th>
-              <th class="num">自旋锁偏差</th>
-              <th class="num">耗时</th>
-              <th>结果</th>
+              <th>${t('mo.thHost')}</th>
+              <th class="num">${t('mo.thRounds')}</th>
+              <th class="num">${t('mo.thSb')}</th>
+              <th class="num">${t('mo.thSbDmb')}</th>
+              <th class="num">${t('mo.thMp')}</th>
+              <th class="num">${t('mo.thMpDmb')}</th>
+              <th class="num">${t('mo.thSpin')}</th>
+              <th class="num">${t('mo.thTime')}</th>
+              <th>${t('mo.thResult')}</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -741,14 +745,14 @@ async function renderArm64Section(histEntry) {
   let noticeError = false;
 
   if (armMeta && armMeta.status !== 'ok') {
-    noticeMsg = `本次运行（<code>#${esc(histEntry.runId)}</code>）的 ARM64 并行任务未产出数据（状态：<code>${esc(armMeta.status)}</code>）${armMeta.runUrl ? ` — <a href="${esc(armMeta.runUrl)}" target="_blank" rel="noopener">查看 Actions 日志</a>` : ''}；不影响 x86 Wasm 主榜发布。`;
+    noticeMsg = t('arm.noticeFailed', { run: esc(histEntry.runId), status: esc(armMeta.status), log: armMeta.runUrl ? ` — <a href="${esc(armMeta.runUrl)}" target="_blank" rel="noopener">${t('arm.viewActionsLog')}</a>` : '' });
     noticeError = true;
-    statusPillEl.innerHTML = `<span class="pill bad">本次 ${esc(armMeta.status)}</span>`;
+    statusPillEl.innerHTML = `<span class="pill bad">${t('arm.pillThis', { status: esc(armMeta.status) })}</span>`;
     const fallbackEntry = h?.latestArm64 ? entries.find((e) => e.runId === h.latestArm64 && e.arm64?.status === 'ok') : null;
     if (fallbackEntry) {
       displayEntry = fallbackEntry;
       armMeta = fallbackEntry.arm64;
-      noticeMsg += ` 下方暂展示最近一次成功的 ARM64 实测（<code>#${esc(fallbackEntry.runId)}</code>，${esc(fallbackEntry.commitShort)}）。`;
+      noticeMsg += t('arm.fallback', { run: esc(fallbackEntry.runId), commit: esc(fallbackEntry.commitShort) });
     } else {
       armMeta = null;
     }
@@ -757,7 +761,7 @@ async function renderArm64Section(histEntry) {
     if (fallbackEntry) {
       displayEntry = fallbackEntry;
       armMeta = fallbackEntry.arm64;
-      noticeMsg = `当前选中的历史运行（<code>#${esc(histEntry.runId)}</code>）未含 ARM64 数据；下方展示最近一次 ARM64 实测（<code>#${esc(fallbackEntry.runId)}</code>，${esc(fallbackEntry.commitShort)}）。`;
+      noticeMsg = t('arm.noArmInRun', { run: esc(histEntry.runId), latest: esc(fallbackEntry.runId), commit: esc(fallbackEntry.commitShort) });
     }
   }
 
@@ -770,9 +774,9 @@ async function renderArm64Section(histEntry) {
   }
 
   if (!armMeta || !armMeta.file) {
-    if (!noticeError) statusPillEl.innerHTML = '<span class="pill noisy">暂无数据</span>';
+    if (!noticeError) statusPillEl.innerHTML = `<span class="pill noisy">${t('arm.noData')}</span>`;
     linksEl.innerHTML = '';
-    bodyEl.innerHTML = '<div class="arm64-empty">当前历史记录中尚无成功的 ARM64 翻译实测数据；当 <code>bench-arm64</code> 在免费公共 ARM64 跑机（<code>ubuntu-24.04-arm</code>）完成运行并发布后，将自动展示对 ARM 原生的占比/倍数、内存序验证结果与 Sigstore 证明。</div>';
+    bodyEl.innerHTML = `<div class="arm64-empty">${t('arm.emptyBody')}</div>`;
     return;
   }
 
@@ -788,15 +792,15 @@ async function renderArm64Section(histEntry) {
     if (!noticeError) {
       statusPillEl.innerHTML = memoryOrder
         ? memoryOrder.passed
-          ? '<span class="pill ok">✓ 内存序通过</span>'
-          : '<span class="pill bad">✗ 内存序异常</span>'
+          ? `<span class="pill ok">${t('arm.moPass')}</span>`
+          : `<span class="pill bad">${t('arm.moFail')}</span>`
         : '<span class="pill ok">ok</span>';
     }
 
     const links = [];
-    links.push(`<a href="${esc(armMeta.file)}" target="_blank" rel="noopener">ARM64 原始 JSON</a>`);
+    links.push(`<a href="${esc(armMeta.file)}" target="_blank" rel="noopener">${t('link.armJson')}</a>`);
     if (armMeta.attestationUrl) links.push(`<a href="${esc(armMeta.attestationUrl)}" target="_blank" rel="noopener">GitHub Attestations</a>`);
-    if (run.runUrl || armMeta.runUrl) links.push(`<a href="${esc(run.runUrl || armMeta.runUrl)}" target="_blank" rel="noopener">Actions 日志</a>`);
+    if (run.runUrl || armMeta.runUrl) links.push(`<a href="${esc(run.runUrl || armMeta.runUrl)}" target="_blank" rel="noopener">${t('link.actionsLog')}</a>`);
     linksEl.innerHTML = links.join('');
 
     const cats = summary?.categories || {};
@@ -808,13 +812,13 @@ async function renderArm64Section(histEntry) {
         <div class="kpi">
           <div class="kpi-label"><span>${esc(title)}</span><span class="pill exp">ARM64</span></div>
           <div class="kpi-value">${fmtPct(s.geomeanPctOfNative)}</div>
-          <div class="kpi-sub">ARM 原生占比 · ${fmtSlow(s.geomeanSlowdown)}（${s.itemCount} 项几何平均）</div>
+          <div class="kpi-sub">${t('arm.kpiSub', { slow: fmtSlow(s.geomeanSlowdown), n: s.itemCount })}</div>
         </div>
       `);
     };
-    pushArmKpi('kernels', '纯计算核 ELF');
-    pushArmKpi('tools', '常见 CLI');
-    pushArmKpi('kernel', '内核路径 I/O');
+    pushArmKpi('kernels', t('arm.kpiKernels'));
+    pushArmKpi('tools', t('arm.kpiTools'));
+    pushArmKpi('kernel', t('kpi.kernel'));
     pushArmKpi('python', 'Python 3.14');
 
     if (memoryOrder) {
@@ -822,9 +826,9 @@ async function renderArm64Section(histEntry) {
       const forb = (mt.sb ?? 0) + (mt.sbDmb ?? 0) + (mt.mp ?? 0) + (mt.mpDmb ?? 0) + (mt.spinMismatches ?? 0);
       kpiCards.push(`
         <div class="kpi">
-          <div class="kpi-label"><span>多线程内存序</span>${memoryOrder.passed ? '<span class="pill ok">PASS</span>' : '<span class="pill bad">FAIL</span>'}</div>
-          <div class="kpi-value">${memoryOrder.passed ? '0 禁止' : `${forb} 禁止`}</div>
-          <div class="kpi-sub">${mt.totalRounds ?? 0} 轮实测 · 失败 ${mt.failedRounds ?? 0} 轮（Node + Chromium）</div>
+          <div class="kpi-label"><span>${t('mo.kpi')}</span>${memoryOrder.passed ? '<span class="pill ok">PASS</span>' : '<span class="pill bad">FAIL</span>'}</div>
+          <div class="kpi-value">${t('mo.kpiValue', { n: memoryOrder.passed ? 0 : forb })}</div>
+          <div class="kpi-sub">${t('mo.kpiSub', { rounds: mt.totalRounds ?? 0, failed: mt.failedRounds ?? 0 })}</div>
         </div>
       `);
     }
@@ -832,16 +836,16 @@ async function renderArm64Section(histEntry) {
     const commitUrl = `https://github.com/${repo}/commit/${run.commit}`;
     const runLink = run.runUrl ? `<a href="${esc(run.runUrl)}" target="_blank" rel="noopener">#${esc(run.id)}</a>` : esc(run.id);
     const envHtml = [
-      `<div class="env-item"><span class="k">提交与触发</span><span class="v"><a href="${esc(commitUrl)}" target="_blank" rel="noopener">${esc(run.commitShort)}</a>${run.tag ? ` <span class="pill rel">${esc(run.tag)}</span>` : ''} · ${esc(run.trigger)} · ${fmtDate(run.timestampUtc)}</span></div>`,
-      `<div class="env-item"><span class="k">ARM 跑机规格与 Steal</span><span class="v">${esc(shortCpu(env.cpuModel))} (${env.cpuCores} vCPU / ${env.memGB} GiB · ${esc(env.arch || 'arm64')}) · steal ${env.cpuStealPct ?? '—'}%${env.cpuStealNoisy ? ' ⚠' : ''}</span></div>`,
-      `<div class="env-item"><span class="k">ARM 原生参考分与系统</span><span class="v">native kernels-wall = ${summary.nativeKernelsWallMs !== null ? `${summary.nativeKernelsWallMs} ms` : '—'} (${esc(env.os)} · ${esc(env.kernel)})</span></div>`,
-      `<div class="env-item"><span class="k">运行时与工具版本</span><span class="v">${esc(env.browserName)} ${esc(env.browserVersion || '—')} · Node ${esc(env.nodeHost)} · Py ${esc(env.pythonNative || env.pythonBox || '—')} · zig ${esc(env.zigVersion || '—')}</span></div>`,
-      `<div class="env-item"><span class="k">CI 耗时与核心摘要</span><span class="v">Run ${runLink} · ${run.durationSec ?? '—'} s · core.wasm <code>${esc((env.arm64CoreSha256 || '—').slice(0, 12))}</code></span></div>`,
-      `<div class="env-item"><span class="k">ARM64 结果 JSON 摘要</span><span class="v">SHA-256 <code>${esc((armMeta.sha256 || '—').slice(0, 16))}…</code> · prepare.sh <code>${esc((env.a64PrepareSha256 || '—').slice(0, 12))}</code></span></div>`,
+      `<div class="env-item"><span class="k">${t('env.commit')}</span><span class="v"><a href="${esc(commitUrl)}" target="_blank" rel="noopener">${esc(run.commitShort)}</a>${run.tag ? ` <span class="pill rel">${esc(run.tag)}</span>` : ''} · ${esc(run.trigger)} · ${fmtDate(run.timestampUtc)}</span></div>`,
+      `<div class="env-item"><span class="k">${t('env.armRunner')}</span><span class="v">${esc(shortCpu(env.cpuModel))} (${env.cpuCores} vCPU / ${env.memGB} GiB · ${esc(env.arch || 'arm64')}) · steal ${env.cpuStealPct ?? '—'}%${env.cpuStealNoisy ? ' ⚠' : ''}</span></div>`,
+      `<div class="env-item"><span class="k">${t('env.armNative')}</span><span class="v">native kernels-wall = ${summary.nativeKernelsWallMs !== null ? `${summary.nativeKernelsWallMs} ms` : '—'} (${esc(env.os)} · ${esc(env.kernel)})</span></div>`,
+      `<div class="env-item"><span class="k">${t('env.armVersions')}</span><span class="v">${esc(env.browserName)} ${esc(env.browserVersion || '—')} · Node ${esc(env.nodeHost)} · Py ${esc(env.pythonNative || env.pythonBox || '—')} · zig ${esc(env.zigVersion || '—')}</span></div>`,
+      `<div class="env-item"><span class="k">${t('env.armCi')}</span><span class="v">Run ${runLink} · ${run.durationSec ?? '—'} s · core.wasm <code>${esc((env.arm64CoreSha256 || '—').slice(0, 12))}</code></span></div>`,
+      `<div class="env-item"><span class="k">${t('env.armJson')}</span><span class="v">SHA-256 <code>${esc((armMeta.sha256 || '—').slice(0, 16))}…</code> · prepare.sh <code>${esc((env.a64PrepareSha256 || '—').slice(0, 12))}</code></span></div>`,
     ].join('');
 
     const skippedHtml = skipped.length
-      ? `<div class="arm64-skipped"><strong>跳过的工作负载（共 ${skipped.length} 项，不硬凑）：</strong><ul>${skipped.map((s) => `<li><code>${esc(s.id)}</code>：${esc(s.reason)}</li>`).join('')}</ul></div>`
+      ? `<div class="arm64-skipped"><strong>${t('arm.skipped', { n: skipped.length })}</strong><ul>${skipped.map((s) => `<li><code>${esc(s.id)}</code>${getLang() === 'zh' ? '：' : ': '}${esc(dataText(s.reason))}</li>`).join('')}</ul></div>`
       : '';
 
     const armVerifyCmd = [
@@ -859,8 +863,8 @@ async function renderArm64Section(histEntry) {
       ${skippedHtml}
       <div class="arm64-verify-box">
         <div class="code-head">
-          <h3>验证 ARM64 结果 JSON 的 Sigstore 来源证明（Run #${esc(displayEntry.runId)}）</h3>
-          <button type="button" class="btn-copy" data-copy="arm64-verify-cmd">复制</button>
+          <h3>${t('arm.verifyTitle', { run: esc(displayEntry.runId) })}</h3>
+          <button type="button" class="btn-copy" data-copy="arm64-verify-cmd">${t('btn.copy')}</button>
         </div>
         <pre><code id="arm64-verify-cmd"></code></pre>
       </div>
@@ -873,14 +877,14 @@ async function renderArm64Section(histEntry) {
         try {
           await navigator.clipboard.writeText(text);
           const orig = btn.textContent;
-          btn.textContent = '已复制';
+          btn.textContent = t('btn.copied');
           setTimeout(() => (btn.textContent = orig), 1400);
         } catch {}
       });
     });
   } catch (err) {
-    statusPillEl.innerHTML = '<span class="pill bad">加载失败</span>';
-    bodyEl.innerHTML = `<div class="banner error">未能加载 ARM64 运行数据（<code>${esc(armMeta.file)}</code>）：${esc(err.message)}</div>`;
+    statusPillEl.innerHTML = `<span class="pill bad">${t('arm.loadFailedPill')}</span>`;
+    bodyEl.innerHTML = `<div class="banner error">${t('arm.loadFailed', { file: esc(armMeta.file), msg: esc(err.message) })}</div>`;
   }
 }
 
@@ -901,8 +905,8 @@ function renderVerify(runData, histEntry) {
   ].join('\n');
 
   $('repro-cmd').textContent = [
-    `# Fork 仓库后在 GitHub Actions 点击 "Public Benchmarks" -> "Run workflow"（零 Secret）`,
-    `# 或在本地 Linux（Node 22+、zig 0.14+、uv、gawk、zstd、Playwright）原样复跑：`,
+    t('repro.fork'),
+    t('repro.local'),
     `npm ci`,
     `node bench/ci/fetch-apps.mjs --verify-release-sums`,
     `BENCH_TARGETS="x86_64-linux-musl wasm32-wasi" bash bench/build.sh`,
@@ -912,9 +916,9 @@ function renderVerify(runData, histEntry) {
   ].join('\n');
 
   const links = [];
-  links.push(`<a href="${esc(file)}" target="_blank" rel="noopener">原始 JSON</a>`);
+  links.push(`<a href="${esc(file)}" target="_blank" rel="noopener">${t('link.rawJson')}</a>`);
   if (br?.attestationUrl) links.push(`<a href="${esc(br.attestationUrl)}" target="_blank" rel="noopener">GitHub Attestations</a>`);
-  if (runData.run.runUrl) links.push(`<a href="${esc(runData.run.runUrl)}" target="_blank" rel="noopener">Actions 日志</a>`);
+  if (runData.run.runUrl) links.push(`<a href="${esc(runData.run.runUrl)}" target="_blank" rel="noopener">${t('link.actionsLog')}</a>`);
   $('verify-links').innerHTML = links.join('');
 }
 
@@ -922,7 +926,7 @@ async function renderSelectedRun() {
   const entries = getEntriesForBrowser(state.browser);
   const histEntry = entries.find((e) => e.runId === state.runId) ?? entries.at(-1);
   if (!histEntry) {
-    showBanner('当前浏览器尚无已发布的基准记录。');
+    showBanner(t('err.noRuns'));
     return;
   }
   state.runId = histEntry.runId;
@@ -936,7 +940,7 @@ async function renderSelectedRun() {
     renderVerify(runData, histEntry);
     await renderArm64Section(histEntry);
   } catch (err) {
-    showBanner(`加载运行数据失败：${esc(err.message)}`, true);
+    showBanner(t('err.loadRun', { msg: esc(err.message) }), true);
   }
 }
 
@@ -973,26 +977,60 @@ function wireEvents() {
       try {
         await navigator.clipboard.writeText(text);
         const orig = btn.textContent;
-        btn.textContent = '已复制';
+        btn.textContent = t('btn.copied');
         setTimeout(() => (btn.textContent = orig), 1400);
       } catch {}
     });
   });
 }
 
+// Rows faster than native get a short explanation: faster.<prefix><id> from i18n.js when there is one, else
+// faster.generic (ARM64 rows use the "arm64:" prefix, so the Wasm explanations never show there).
+function fasterNote(b, pct, keyPrefix = '') {
+  if (!(pct > 100)) return '';
+  const key = `faster.${keyPrefix}${b.id}`;
+  return t(has(key) ? key : 'faster.generic');
+}
+
+function renderFooter() {
+  if (!state.history) return;
+  $('footer-meta').innerHTML = t('footer.meta', { date: fmtDate(state.history.updatedAt), n: state.history.entries.length });
+}
+
+// The address bar follows the page background, also when the theme button overrides the system theme.
+function syncThemeColor() {
+  const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+  for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.content = bg;
+}
+
+function initLang() {
+  applyStatic();
+  syncThemeColor();
+  $('theme-toggle').addEventListener('click', syncThemeColor);
+  $('lang-toggle').addEventListener('click', () => {
+    setLang(getLang() === 'zh' ? 'en' : 'zh');
+    applyStatic();
+    if (!state.history) return;
+    renderFooter();
+    populateSelectors();
+    renderSelectedRun();
+  });
+}
+
 async function boot() {
   initTheme();
+  initLang();
   wireEvents();
   try {
     state.history = await fetchJson('data/history.json');
     const repo = state.history.repository || 'h5box/h5box';
     $('repo-link').href = `https://github.com/${repo}`;
     $('docs-link').href = `https://github.com/${repo}/blob/main/docs/bench-ci.md`;
-    $('footer-meta').innerHTML = `h5box · Apache-2.0 · Updated ${fmtDate(state.history.updatedAt)} · ${state.history.entries.length} verified run(s)`;
+    renderFooter();
     populateSelectors();
     await renderSelectedRun();
   } catch (err) {
-    showBanner(`未能读取 <code>data/history.json</code>：${esc(err.message)}`, true);
+    showBanner(t('err.history', { msg: esc(err.message) }), true);
   }
 }
 

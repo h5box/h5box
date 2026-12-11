@@ -703,3 +703,29 @@ pre code {
     padding: 14px;
   }
 }
+
+/* Language switch and the note on rows faster than native */
+#lang-toggle {
+  min-width: 44px;
+}
+
+.faster-tag {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--green-soft);
+  color: var(--green);
+  font: 600 11px/1.4 var(--sans);
+  cursor: help;
+}
+
+.detail-note.faster-note {
+  max-width: 880px;
+  color: var(--text);
+  line-height: 1.55;
+}
+.detail-note.faster-note strong {
+  color: var(--green);
+  margin-right: 4px;
+}
