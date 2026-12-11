@@ -25,9 +25,21 @@
         overflow: hidden;
         background: #0a1024;
       }
+      /* The replay column on the right (demo/replay): --side is the room it keeps, set before the desktop is drawn. */
       #screen {
         position: fixed;
-        inset: 0;
+        inset: 0 var(--side, 0px) 0 0;
+      }
+      #replay {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        width: var(--side, 0px);
+        z-index: 1;
+      }
+      #replay[hidden] {
+        display: none;
       }
       #splash {
         position: fixed;
@@ -188,6 +200,7 @@
   </head>
   <body>
     <div id="screen"></div>
+    <div id="replay" hidden></div>
     <div id="splash" data-state="booting">
       <div class="card">
         <p class="name"><img src="icons/wordmark.svg" alt="h5box" width="170" height="44" /></p>

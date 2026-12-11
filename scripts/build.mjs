@@ -145,8 +145,9 @@ function targets(outdir, entry) {
 export const builds = [
   // agent.js: the tools for AI agents (src/agent), a module of their own over the public API; agent.desktop.js its desktop tools.
   ...targets('dist', { h5box: 'src/index.ts', agent: 'src/agent/index.ts', 'agent.desktop': 'src/agent/desktop.ts' }),
-  // computer.js: the desktop page (demo/index.html); not desktop.js, which is the display's desktop next to it.
-  ...targets('demo/dist', { main: 'demo/main.ts', computer: 'demo/desktop.ts', 'vulkan-bench': 'demo/vulkan-bench.ts', agent: 'src/agent/index.ts', 'agent.desktop': 'src/agent/desktop.ts' }).map((b) =>
+  // computer.js: the desktop page (demo/index.html); not desktop.js, which is the display's desktop next to it. replay.js: the page's
+  // replay column (demo/replay), with h5box/agent's tools in it, which computer.js loads once the desktop is up.
+  ...targets('demo/dist', { main: 'demo/main.ts', computer: 'demo/desktop.ts', replay: 'demo/replay/index.ts', 'vulkan-bench': 'demo/vulkan-bench.ts', agent: 'src/agent/index.ts', 'agent.desktop': 'src/agent/desktop.ts' }).map((b) =>
     b.entryPoints && 'computer' in b.entryPoints ? { ...b, define: { ...b.define, __DESKTOP_ROOTFS_SHA256__: '""' } } : b,
   ),
   // The portal service worker of the demo's own page, with the script its documents draw themselves with. Its URL
