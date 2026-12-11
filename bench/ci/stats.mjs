@@ -147,7 +147,14 @@ export function buildBenchmarkEntry({
     h5box: h5,
     native: nat,
     paired,
+    ...workloadRevisionFields(meta),
   };
+}
+
+/** Optional fields that tell a re-measured workload (new amount of work, new id) apart from the one it replaces. */
+function workloadRevisionFields(meta) {
+  if (!meta.workloadVersion) return {};
+  return { workloadVersion: meta.workloadVersion, supersedes: meta.supersedes ?? null };
 }
 
 /** Compute per-category geometric mean summaries and headline metrics. */

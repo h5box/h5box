@@ -18,6 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { SCHEMA_VERSION, validateRunData } from './stats.mjs';
+import { WORKLOAD_REVISIONS } from './workloads.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_TEMPLATE_DIR = path.resolve(HERE, '../site');
@@ -423,6 +424,8 @@ export function publishSite({
   if (latestArm64) history.latestArm64 = latestArm64;
   else delete history.latestArm64;
   history.entries = entries;
+  // Optional: old workload ids and what replaced them, so the dashboard can explain old runs (see workloads.mjs).
+  history.workloadRevisions = WORKLOAD_REVISIONS;
 
   fs.writeFileSync(historyPath, JSON.stringify(history, null, 2) + '\n');
 

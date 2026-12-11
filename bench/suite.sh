@@ -86,25 +86,24 @@ for g in $groups; do
     "$python" "$here/py/bench.py"
     ;;
   ci-tools)
-    # Public CI finalized CLI + Git workloads (10 items): uses gawk on both sides, 5x grep, deterministic 400-file git repo.
+    # Public CI finalized CLI + Git workloads (9 items): uses gawk on both sides, 5x grep, deterministic 400-file git repo.
+    # git-workflow-5x: the whole status×20 + diff + log block GIT_ROUNDS times (one round ran under 100 ms natively and was always noisy).
     if [ "$SCALE" = small ]; then
-      N_SEQ=100000; N4_BYTES=200000; X64_BLOCKS=64; AWK_N=150000; GREP_R=2; GIT_DIRS=4; GIT_FILES=10; GIT_STATUS_R=4
+      N_SEQ=100000; N4_BYTES=200000; AWK_N=150000; GREP_R=2; GIT_DIRS=4; GIT_FILES=10; GIT_STATUS_R=4; GIT_ROUNDS=2
     else
-      N_SEQ=2000000; N4_BYTES=4000000; X64_BLOCKS=1024; AWK_N=3000000; GREP_R=5; GIT_DIRS=20; GIT_FILES=20; GIT_STATUS_R=20
+      N_SEQ=2000000; N4_BYTES=4000000; AWK_N=3000000; GREP_R=5; GIT_DIRS=20; GIT_FILES=20; GIT_STATUS_R=20; GIT_ROUNDS=5
     fi
     seq 1 "$N_SEQ" >"$T/n.txt"
     head -c "$N4_BYTES" "$T/n.txt" >"$T/n4.txt"
-    dd if=/dev/zero bs=65536 count="$X64_BLOCKS" 2>/dev/null | tr '\0' 'x' >"$T/x64"
     t gzip       "gzip -c '$T/n.txt' | gzip -dc | md5sum"
     t xz         "xz -3 -c '$T/n4.txt' | xz -dc | md5sum"
     t zstd       "zstd -q -3 -c '$T/n.txt' | zstd -q -dc | md5sum"
     t sort       "sort -r '$T/n.txt' | md5sum"
-    t sha256     "sha256sum <'$T/x64'"
     t awk        "'$AWK' 'BEGIN { s = 0; for (i = 0; i < $AWK_N; i++) s += i % 7; print s }'"
     t awk-fields "'$AWK' '{ s += \$1 % 13 } END { print s }' '$T/n.txt'"
     t sed        "sed -e 's/1/one/g' -e 's/^9/nine/' '$T/n.txt' | md5sum"
     t grep       "s=0; for r in \$(seq $GREP_R); do c=\$(grep -c -E '^(12|7.*7)[0-9]*5\$' '$T/n.txt'); s=\$((s + c)); done; echo \$s"
-    rm -f "$T/n.txt" "$T/n4.txt" "$T/x64"
+    rm -f "$T/n.txt" "$T/n4.txt"
     if [ "${BENCH_SKIP_GIT:-0}" != 1 ]; then
       # Deterministic Git repo (untimed setup, fixed dates/identities so commit SHAs and diffs match across hosts).
       mkdir -p "$T/repo"
@@ -132,17 +131,22 @@ for g in $groups; do
           git commit -q -m "c$c"
         done
         printf 'edit\n' >pkg1/m1.js
+        # Backdate the work tree and refresh the index: files written in the same second as the index are "racily
+        # clean", so whether a timed status re-reads them depended on the clock (the old one-round item was bimodal).
+        touch -t 202601010000.00 $(git ls-files)
+        git update-index -q --refresh >/dev/null || true
       )
-      t git-workflow "{ for i in \$(seq $GIT_STATUS_R); do git -C '$T/repo' status --short; done; git -C '$T/repo' diff --stat; git -C '$T/repo' log --oneline -5; } | md5sum"
+      t git-workflow-5x "for r in \$(seq $GIT_ROUNDS); do for i in \$(seq $GIT_STATUS_R); do git -C '$T/repo' status --short; done; git -C '$T/repo' diff --stat; git -C '$T/repo' log --oneline -5; done | md5sum"
       rm -rf "$T/repo"
     fi
     ;;
   ci-kernel)
     # Public CI finalized kernel-path workloads (10 items): native TMPDIR is /dev/shm tmpfs.
+    # files-20000 / rm-20000: FILE_DIRS directories of N_FILES files each, so every directory keeps the old size.
     if [ "$SCALE" = small ]; then
-      N_SPAWN=20; N_FORK=20; IO_BLOCKS=256; N_FILES=200; STAT_R=2; N_LINES=2000; N_LOOP=10000
+      N_SPAWN=20; N_FORK=20; IO_BLOCKS=256; N_FILES=200; FILE_DIRS=2; STAT_R=2; N_LINES=2000; N_LOOP=10000
     else
-      N_SPAWN=300; N_FORK=300; IO_BLOCKS=4096; N_FILES=2000; STAT_R=5; N_LINES=20000; N_LOOP=100000
+      N_SPAWN=300; N_FORK=300; IO_BLOCKS=4096; N_FILES=2000; FILE_DIRS=10; STAT_R=5; N_LINES=20000; N_LOOP=100000
     fi
     t spawn-300     "for i in \$(seq $N_SPAWN); do '$TRUE'; done; echo ok"
     t fork-300      "for i in \$(seq $N_FORK); do ( : ); done; echo ok"
@@ -150,9 +154,9 @@ for g in $groups; do
     t write-256m    "dd if=/dev/zero of='$T/f' bs=65536 count=$IO_BLOCKS 2>/dev/null; wc -c <'$T/f'"
     t read-256m     "cat '$T/f' | wc -c"
     rm -f "$T/f"
-    t files-2000    "mkdir '$T/d'; for i in \$(seq $N_FILES); do echo \$i >'$T/d/f'\$i; done; ls '$T/d' | wc -l"
-    t stat-10000    "for r in \$(seq $STAT_R); do for i in \$(seq $N_FILES); do [ -f '$T/d/f'\$i ]; done; done; echo ok"
-    t rm-2000       "rm -r '$T/d'; echo ok"
+    t files-20000   "n=0; for d in \$(seq $FILE_DIRS); do mkdir '$T/d'\$d; for i in \$(seq $N_FILES); do echo \$i >'$T/d'\$d/f\$i; done; c=\$(ls '$T/d'\$d | wc -l); n=\$((n + c)); done; echo \$n"
+    t stat-10000    "for r in \$(seq $STAT_R); do for i in \$(seq $N_FILES); do [ -f '$T/d1/f'\$i ]; done; done; echo ok"
+    t rm-20000      "rm -r '$T'/d*; echo ok"
     t read-lines    "seq $N_LINES | while read -r x; do :; done; echo ok"
     t bash-loop-100k "i=0; while [ \$i -lt $N_LOOP ]; do i=\$((i + 1)); done; echo \$i"
     ;;
