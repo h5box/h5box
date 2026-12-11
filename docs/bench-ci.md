@@ -99,6 +99,7 @@
   - 每次运行记录 `/proc/cpuinfo` CPU 型号、内存、内核、操作系统、镜像版本、两侧工具版本、程序包与镜像摘要，以及跑基准前后 `/proc/stat` 差值算出的 `cpuStealPct`。
   - 页头展示当次 `native kernels-wall` 参考分，便于区分“换了不同规格的云端节点”与“h5box 自身性能变化”。
   - 若单项 `IQR / median > 15%` 或当次 `cpuStealPct > 5%`，显式标黄 `noisy`，如实保留、不重跑覆盖。
+- **快于原生的项**：配对占比中位数 > 100% 的行，页面自动附“为何快于原生？”说明（悬停看全文，展开行也显示）；说明按工作负载 id 查 `bench/site/i18n.js` 的 `faster.<id>`，未逐项查证的项给通用说明，不写死百分比。
 - **正确性门禁**：每项确定性负载校验输出与原生一致、`kernels` 核对固定 64 位校验和；`problems` 非空时不写出有效结果 JSON、`publish` 拒绝发布。
 
 ## 5. 怎么复现
@@ -169,4 +170,5 @@ gh attestation verify "<run_id>-chromium.json" \
 
 - **发版更新程序包**：若新版本更新了 `h5box-apps-<ver>.tar.gz`，在打正式标签前同步更新 `bench/apps.lock.json` 的 `tag`、`asset`、`sha256`；未重打程序包的小版本无需改动。
 - **GitHub Pages 与分支保护**：仓库 Settings → Pages 选择 **Deploy from a branch** → `gh-pages` / `/ (root)`；建议为 `gh-pages` 建 Repository Ruleset，禁止 force-push 与删除分支，仅允许受控自动发布追加提交。
+- **看板文字与语言**：页面全部可见文字中英两套，取语言的顺序为 `?lang=en|zh`、`localStorage` 里上次的选择、`navigator.languages` 中先出现的 zh 或 en，都没有则英文；页头按钮切换，`<html lang>` 随之变。文字放 `bench/site/i18n.js`：新区块写 `{ zh, en }` 对象用 `pick()` 取，或用 `extend()` 加键后以 `t(key)` 取；结果 JSON 带来的中文标签与说明在 `DATA_EN` 补英文，缺译时原样显示中文。浏览器标签图标与演示站共用 `demo/` 下的 `favicon.ico`、`favicon.svg`、`apple-touch-icon.png`，由 `publish.mjs` 拷到 `gh-pages`。
 - **第 4 阶段（Firefox）扩展**：在 `.github/workflows/bench.yml` 新增与 `bench-chromium` 并行的 `bench-firefox` Job（`run-ci.mjs --browser firefox` 已内置 `/dev/shm` 临时目录支持），并在 `publish` Job 中以 `--run <firefox.json>` 或 `--browser-status firefox=failed:<url>` 传入 `publish.mjs`，Firefox 失败不阻断 Chromium 主榜更新。
