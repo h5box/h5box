@@ -112,6 +112,7 @@
               <span class="pill exp">实验性</span>
               <span id="arm64-status-pill"></span>
             </h2>
+            <p class="arm64-tagline" id="arm64-tagline"></p>
             <p class="muted" id="arm64-subtitle">
               在 GitHub 免费公共 ARM64 跑机（<code>ubuntu-24.04-arm</code>）上与主榜并行运行：Chromium 内以 <code>boot({ arm64: true })</code> 翻译执行 AArch64 Linux 程序，同机 AB/BA 交替配对对照原生运行同一批 aarch64 程序，并顺带在真实 ARM64 宿主上验证多线程内存序（<code>smp order</code>）。独立于默认 Wasm 主榜，失败不阻断主榜发布。
             </p>
