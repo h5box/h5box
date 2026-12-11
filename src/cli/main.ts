@@ -4,7 +4,7 @@
 // put back as it was (the command's end, SIGINT, SIGTERM, SIGHUP, an error: 'exit') and the box is shut down
 // (box.shutdown(): its volumes written, its workers gone) before what the command wrote is flushed.
 
-import { openAsBlob, readFileSync } from 'node:fs';
+import { openAsBlob, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { H5Box } from '../api/h5box.ts';
@@ -119,13 +119,22 @@ async function start(box: H5Box, kernel: Kernel, o: CliOptions, undo: Undo): Pro
 
 /** The images, programs, copies, mounts and volumes of the options; an Error says what failed. */
 async function prepare(box: H5Box, kernel: Kernel, o: CliOptions): Promise<void> {
-  const fail = (what: string, err: unknown): never => {
-    throw new Error(`${what}: ${(err as Error).message}`);
+  /** fn's result, or an Error that says `what` failed and why (whether fn throws or rejects). */
+  const attempt = async <T>(what: string, fn: () => T | Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (err) {
+      throw new Error(`${what}: ${(err as Error).message}`);
+    }
   };
-  // Read where they are, as the box reads them: a large image is not read into memory.
+  // Read where they are, as the box reads them: a large image is not read into memory. (openAsBlob() says only that
+  // it could not open a file it cannot; stat says why.)
   const image = async (file: string) => {
-    const blob = await openAsBlob(path.resolve(file)).catch((err) => fail(`cannot read ${file}`, err));
-    await mountImage(kernel, blob).catch((err) => fail(`cannot mount ${file}`, err));
+    const blob = await attempt(`cannot read ${file}`, () => {
+      if (!statSync(file).isFile()) throw new Error('not a file');
+      return openAsBlob(path.resolve(file));
+    });
+    await attempt(`cannot mount ${file}`, () => mountImage(kernel, blob));
   };
   if (o.rootfs) await image(o.rootfs);
   else {
@@ -135,26 +144,16 @@ async function prepare(box: H5Box, kernel: Kernel, o: CliOptions): Promise<void>
   }
   for (const file of o.images) await image(file);
   for (const file of o.adds) {
-    try {
-      installFile(kernel, path.resolve(file), `/usr/bin/${path.basename(file).replace(/\.wasm$/, '')}`);
-    } catch (err) {
-      fail(`cannot add ${file}`, err);
-    }
+    await attempt(`cannot add ${file}`, () => installFile(kernel, path.resolve(file), `/usr/bin/${path.basename(file).replace(/\.wasm$/, '')}`));
   }
-  for (const { host, guest } of o.copies) {
-    try {
-      installTree(kernel, path.resolve(host), guest);
-    } catch (err) {
-      fail(`cannot copy ${host}`, err);
-    }
-  }
+  for (const { host, guest } of o.copies) await attempt(`cannot copy ${host}`, () => installTree(kernel, path.resolve(host), guest));
   for (const { host, guest, readOnly } of o.mounts) {
-    await box.mount(guest, { type: 'host', directory: path.resolve(host) }, { readOnly }).catch((err) => fail(`cannot mount ${host}`, err));
+    await attempt(`cannot mount ${host}`, () => box.mount(guest, { type: 'host', directory: path.resolve(host) }, { readOnly }));
   }
   for (const { host, guest } of o.volumes) {
     // One volume in each directory (its files are the store's names): the directory is its key too.
     const dir = path.resolve(host);
-    await box.mount(guest, { type: 'volume', store: hostDirVolumeStore(dir), key: dir }).catch((err) => fail(`cannot mount the volume in ${host}`, err));
+    await attempt(`cannot mount the volume in ${host}`, () => box.mount(guest, { type: 'volume', store: hostDirVolumeStore(dir), key: dir }));
   }
 }
 

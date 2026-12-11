@@ -94,6 +94,7 @@ describe('h5box: its exit status', () => {
       assert.match(r.stderr, /^h5box: /);
       assert.equal(r.stdout, '');
     }
+    assert.match(h5box(['--rootfs', 'none.h5img']).stderr, /^h5box: cannot read none\.h5img: ENOENT/);
   });
 
   it('is 128 + a signal that h5box gets, after the command has it', async () => {
