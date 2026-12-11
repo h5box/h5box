@@ -6,7 +6,7 @@
 - 技术栈：TypeScript（Node ≥ 22.18 直接运行 .ts）、esbuild、Binaryen；程序用 C/C++、Rust 编（clang + wasm-ld）。
 - ABI：WALI，每个 Linux 系统调用是 Wasm import `wali.SYS_*`，布局同 x86-64；WASI preview1 程序也直接跑（`docs/wasi.md`）。
 - 入口：浏览器 `src/index.ts` 的 `boot()` → `src/api/h5box.ts` 的 `H5Box`；Node `src/node/index.ts`
-  （`bootH5Box`、`createKernel`）、命令行 `bin/h5box.mjs`；内核 `kernel/kernel.ts`，进程 `runtime/process.ts`。
+  （`bootH5Box`、`createKernel`）、命令行 `bin/h5box.mjs`（轻入口 → `src/cli/`）；内核 `kernel/kernel.ts`，进程 `runtime/process.ts`。
 - 系统调用链：`shared/kcalls.ts` 编号 → `kernel/sys/*.ts` → `runtime/wali/syscalls.ts`（套接字 `sockets.ts`）；
   信号在调用边界和循环头取（`kernel/sigpoll.ts`）。只读打开的 memfs 文件由线程自己读（租约：`kernel/lease.ts`，`docs/compat.md`）。
 - 进程启动（`docs/process-start.md`）：进程或线程干净结束后 Worker 回池子（`kernel/workerpool.ts`），`workerReuse` 默认开；
@@ -77,6 +77,7 @@ h5box/
 │   ├── lite/         精简 box：LiteBox（→ lite.js）、Worker 的服务（→ lite.worker.js）、目录挂载与符号链接、just-bash 补丁
 │   │                 禁：just-bash 出 Worker 一侧、不走 just-bash/browser；改它不经 just-bash-patch.ts
 │   ├── nodejs/       Node.js 运行时（子项目，有 AGENTS.md）：Node 的 lib 之下的绑定
+│   ├── cli/          命令行（args 解析、main：管道与终端两种接法、退出码约定）；npm 包里打成 node/cli.js
 │   └── node/         Node 宿主：worker_threads 平台、直连网络、宿主目录、目的地策略、guard
 │                     禁：别处另写接入检查与服务器命令行的公共参数（guard.ts，网关、中继、示例共用）
 ├── userland/         自带用户态：toolbox.c（shell + 37 个命令，另有宿主命令的桩 hostcmd）、wali.h、产物 bin/
@@ -91,6 +92,7 @@ h5box/
 │   │   └── rust/     Rust 工具链、std 与 rustix 补丁、rg、fd、ArtCraft、wgpu、eframe、h5box-wgpu（接 libwebgpu）
 │   └── nodejs/       Node.js 运行时的构建（含打包 npm）、夹具获取、Node 自带测试的运行器
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（静态服务器：COOP/COEP，frame 页面另发 DIP）
+│                     build-npm.mjs（npm run build:npm → node/、types/，打包模式 H5BOX_BUNDLED_NODE）。禁：Node 产物进 dist/
 ├── demo/             演示站：index.html 桌面（desktop.ts），dev.html 开发者视图（步骤开它）；apps/ 放第三方产物，禁入库
 ├── gateway/          Wisp 网关（子项目，有 AGENTS.md）：出站网络的服务器端。禁：wisp-js（LGPL）出这里
 ├── relay/            公网 Portal 中继（子项目，有 AGENTS.md）
