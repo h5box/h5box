@@ -11,6 +11,8 @@
 //     [--python-native <path>] [--allow-system-python] [--a64-root <dir>] [--kernels-arm64 <path>]
 //     [--memory-order] [--order-rounds 20] [--browser-order-rounds 5] [--h5box-only]
 //     [--trigger weekly|release|manual|local]
+//   --parts also takes primitives (AI sandbox primitives, browser only) and parallel (1 vs 4 processes);
+//   both, and the on-demand loading footprint, go to the optional `highlights` field (bench/ci/highlights.mjs).
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -36,13 +38,14 @@ import {
 } from './stats.mjs';
 import { ARM64_SKIPPED_WORKLOADS, ARM64_WORKLOAD_NOTES, KERNEL_SUMS, WORKLOADS } from './workloads.mjs';
 import { combineMemoryOrderRuns, runBrowserMemoryOrder, runNodeMemoryOrder } from './arm64-order.mjs';
+import { measureFootprint, measurePrimitives, renderHighlightsMarkdown, takeParallel } from './highlights.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BENCH = path.resolve(HERE, '..');
 const ROOT = path.resolve(BENCH, '..');
 
-const ALL_BROWSER_PARTS = ['startup', 'desktop', 'kernels', 'tools', 'kernel', 'python', 'nodejs'];
-const ALL_NODE_PARTS = ['kernels', 'tools', 'kernel', 'python', 'nodejs'];
+const ALL_BROWSER_PARTS = ['startup', 'desktop', 'kernels', 'tools', 'kernel', 'python', 'nodejs', 'primitives', 'parallel'];
+const ALL_NODE_PARTS = ['kernels', 'tools', 'kernel', 'python', 'nodejs', 'parallel'];
 const ALL_ARM64_PARTS = ['kernels', 'tools', 'kernel', 'python'];
 
 // Shared libraries belonging to glibc itself; excluded from LD_LIBRARY_PATH when running Debian 13
@@ -726,6 +729,7 @@ async function createBrowserBoxRunner(browser, server, hostFiles, { needCore, ne
       if (part === 'tools') return await execIn('__coreBox', ['/usr/bin/bash', '/opt/bench/suite.sh', 'h5box', '-', 'ci-tools'], { BENCH_SCALE: scale });
       if (part === 'kernel') return await execIn('__coreBox', ['/usr/bin/bash', '/opt/bench/suite.sh', 'h5box', '-', 'ci-kernel'], { BENCH_SCALE: scale });
       if (part === 'python') return await execIn('__coreBox', ['/usr/bin/bash', '/opt/bench/suite.sh', 'h5box', '/usr/bin/python3', 'ci-python'], { BENCH_SCALE: scale });
+      if (part === 'parallel') return await execIn('__coreBox', ['/usr/bin/bash', '/opt/bench/suite.sh', 'h5box', '-', 'ci-parallel'], { BENCH_SCALE: scale });
       if (part === 'nodejs') {
         const args = ['/opt/bench/node-bench.mjs', '--scale', scale, '--tmpdir', '/tmp'];
         if (hasVite) args.push('--vite-dir', '/opt/bench/vite');
@@ -812,6 +816,7 @@ function createNodeBoxRunner({ rootfsPath, kernelsWasm, viteDir, standinsDir, mo
       if (part === 'tools') return invokeBox(['--mount', `${BENCH}:/bench`], ['/usr/bin/bash', '-c', `BENCH_SCALE=${scale} /usr/bin/bash /bench/suite.sh h5box - ci-tools`]);
       if (part === 'kernel') return invokeBox(['--mount', `${BENCH}:/bench`], ['/usr/bin/bash', '-c', `BENCH_SCALE=${scale} /usr/bin/bash /bench/suite.sh h5box - ci-kernel`]);
       if (part === 'python') return invokeBox(['--mount', `${BENCH}:/bench`], ['/usr/bin/bash', '-c', `BENCH_SCALE=${scale} /usr/bin/bash /bench/suite.sh h5box /usr/bin/python3 ci-python`]);
+      if (part === 'parallel') return invokeBox(['--mount', `${BENCH}:/bench`], ['/usr/bin/bash', '-c', `BENCH_SCALE=${scale} /usr/bin/bash /bench/suite.sh h5box - ci-parallel`]);
       if (part === 'nodejs') {
         const mounts = ['--js-executables', '--mount', `${BENCH}:/bench`];
         const args = ['/usr/bin/node', '/bench/ci/node-bench.mjs', '--scale', scale, '--tmpdir', '/tmp'];
@@ -932,6 +937,7 @@ function createNativeRunner({ nativeTmpBase, kernelsNative, pythonNative, viteDi
       if (part === 'tools') return execNative('bash', [path.join(BENCH, 'suite.sh'), 'native', '-', 'ci-tools'], { BENCH_SCALE: scale });
       if (part === 'kernel') return execNative('bash', [path.join(BENCH, 'suite.sh'), 'native', '-', 'ci-kernel'], { BENCH_SCALE: scale });
       if (part === 'python') return execNative('bash', [path.join(BENCH, 'suite.sh'), 'native', pythonNative, 'ci-python'], { BENCH_SCALE: scale });
+      if (part === 'parallel') return execNative('bash', [path.join(BENCH, 'suite.sh'), 'native', '-', 'ci-parallel'], { BENCH_SCALE: scale });
       if (part === 'nodejs') {
         const args = [path.join(HERE, 'node-bench.mjs'), '--scale', scale, '--tmpdir', nativeWork];
         if (hasVite && viteCopy) args.push('--vite-dir', viteCopy);
@@ -1009,6 +1015,7 @@ async function main() {
     if (!isBrowser && (p === 'startup' || p === 'desktop')) {
       throw new Error(`part "${p}" requires a browser host (--browser chromium|firefox)`);
     }
+    if (!isBrowser && p === 'primitives') throw new Error('part "primitives" requires a browser host (--browser chromium|firefox)');
   }
 
   const demoDir = path.join(ROOT, 'demo');
@@ -1104,7 +1111,7 @@ async function main() {
       : createNativeRunner({ nativeTmpBase, kernelsNative, pythonNative, viteDir: hasVite ? viteDir : '', standinsDir: hasTsc ? standinsDir : '' });
 
   const rawBrowserEntries = [];
-  const pairedParts = parts.filter((p) => !['startup', 'desktop'].includes(p));
+  const pairedParts = parts.filter((p) => !['startup', 'desktop', 'primitives'].includes(p));
   const pairedStore = new Map(); // id -> { h5: [], nat: [], order: [], check: '', checkOk: true }
   const ensureStore = (id) => {
     if (!pairedStore.has(id)) pairedStore.set(id, { h5: [], nat: [], order: [], check: '', checkOk: true });
@@ -1158,9 +1165,15 @@ async function main() {
         rawBrowserEntries.push(...(await measureDesktop(browser, benchServer, { reps: startupReps, warmup: startupWarmup })));
       }
     }
+    let primitives = null;
+    if (isBrowser && parts.includes('primitives')) {
+      const measured = await measurePrimitives(browser, benchServer, { reps: startupReps, warmup: startupWarmup, scale });
+      primitives = measured.section;
+      problems.push(...measured.problems);
+    }
 
     if (pairedParts.length > 0) {
-      const needCore = pairedParts.some((p) => ['kernels', 'tools', 'kernel', 'python'].includes(p));
+      const needCore = pairedParts.some((p) => ['kernels', 'tools', 'kernel', 'python', 'parallel'].includes(p));
       const needNode = !isArm64 && pairedParts.includes('nodejs');
       if (isBrowser) {
         if (!isArm64) {
@@ -1312,6 +1325,11 @@ async function main() {
       if (entry) benchmarks.push(entry);
     }
 
+    // Highlight cards (bench/ci/highlights.mjs): optional, kept out of the paired categories and their summary.
+    const parallel = takeParallel(benchmarks, { cpuCores: os.cpus().length });
+    const footprint = isBrowser && !isArm64 ? measureFootprint({ distDir, benchmarks, rootfsPath, desktopPath }) : null;
+    const highlights = Object.fromEntries(Object.entries({ primitives, parallel, footprint }).filter(([, v]) => v));
+
     const gitFallback = readGitHeadFallback(ROOT);
     const commit = process.env.GITHUB_SHA || cmdFirstLine('git', ['-C', ROOT, 'rev-parse', 'HEAD']) || gitFallback.commit || '0000000000000000000000000000000000000000';
     const commitDate = cmdFirstLine('git', ['-C', ROOT, 'show', '-s', '--format=%cI', 'HEAD']);
@@ -1418,13 +1436,16 @@ async function main() {
       benchmarks,
       ...(skipped.length ? { skipped } : {}),
       ...(memoryOrder ? { memoryOrder } : {}),
+      ...(Object.keys(highlights).length ? { highlights } : {}),
       problems,
     };
 
     const validationErrors = validateRunData(data);
     const jsonText = JSON.stringify(data, null, 2) + '\n';
     const jsonSha256 = createHash('sha256').update(jsonText).digest('hex');
-    const summaryMd = renderMarkdownSummary(data, { jsonSha256, jsonFile: opts.out ? path.basename(opts.out) : null });
+    const summaryMd =
+      renderMarkdownSummary(data, { jsonSha256, jsonFile: opts.out ? path.basename(opts.out) : null }) +
+      renderHighlightsMarkdown(data.highlights ?? {});
 
     if (opts['summary-out']) {
       fs.mkdirSync(path.dirname(path.resolve(opts['summary-out'])), { recursive: true });

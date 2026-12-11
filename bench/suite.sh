@@ -163,6 +163,20 @@ for g in $groups; do
     t py-start-site "s=0; for i in \$(seq $PY_R); do c=\$('$python' -c 'import json, re, sqlite3, decimal, datetime; print(1)'); s=\$((s + c)); done; echo \$s"
     BENCH_SCALE="$SCALE" "$python" "$here/py/bench.py" || exit $?
     ;;
+  ci-parallel)
+    # Public CI multi-core scaling: one job alone, then 4 copies of it at once (bench/ci/highlights.mjs turns
+    # the pair into 4 × T(1) / T(4)). Each copy reads the same input and writes its own output files.
+    if [ "$SCALE" = small ]; then N_SEQ=100000; X_BLOCKS=128; else N_SEQ=1000000; X_BLOCKS=2048; fi
+    seq 1 "$N_SEQ" >"$T/p.txt"                                                     # 6.9 MB of numbers
+    dd if=/dev/zero bs=65536 count="$X_BLOCKS" 2>/dev/null | tr '\0' 'x' >"$T/px" # 128 MiB
+    pgz() { gzip -c <"$T/p.txt" >"$T/pz$1" && gzip -dc <"$T/pz$1" | md5sum >"$T/pm$1"; }
+    psha() { sha256sum <"$T/px" >"$T/ps$1"; }
+    t gzip-1   "pgz 1; cat '$T/pm1'"
+    t gzip-4   "pgz 1 & pgz 2 & pgz 3 & pgz 4 & wait; cat '$T/pm1' '$T/pm2' '$T/pm3' '$T/pm4' | md5sum"
+    t sha256-1 "psha 1; cat '$T/ps1'"
+    t sha256-4 "psha 1 & psha 2 & psha 3 & psha 4 & wait; cat '$T/ps1' '$T/ps2' '$T/ps3' '$T/ps4' | md5sum"
+    rm -f "$T"/p.txt "$T"/px "$T"/pz? "$T"/pm? "$T"/ps?
+    ;;
   esac
 done
 rm -rf "$T"
