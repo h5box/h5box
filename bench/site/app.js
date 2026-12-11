@@ -918,6 +918,191 @@ function renderVerify(runData, histEntry) {
   $('verify-links').innerHTML = links.join('');
 }
 
+// --- AI sandbox highlight cards (begin): run JSON `highlights` (bench/ci/highlights.mjs), all optional ---
+
+/** Current page language for the texts below ({ zh, en }); zh unless the page says it is English. */
+const hlLang = () => ((document.documentElement.lang || '').toLowerCase().startsWith('en') ? 'en' : 'zh');
+const hlT = (text) => (typeof text === 'string' ? text : (text?.[hlLang()] ?? text?.zh ?? ''));
+
+const HL_TEXT = {
+  title: { zh: 'AI 沙箱特色能力', en: 'AI sandbox highlights' },
+  subtitle: {
+    zh: '同一次 x86 Chromium 主榜运行里实测：原生 Linux 没有对应能力的沙箱原语、1 对 4 进程的多核加速比，以及按需加载的体量；数字全部来自本次运行或其构建产物。',
+    en: 'Measured in the same x86 Chromium run: sandbox primitives native Linux has no counterpart of, 1 vs 4 process multi-core speedup, and how little on-demand loading pulls; every number comes from this run or its build output.',
+  },
+  primitives: { zh: 'AI 沙箱原语', en: 'AI sandbox primitives' },
+  primitivesDesc: {
+    zh: '单个 box 内经公开 API 计时（页面侧墙钟），每轮新快照、改文件、回滚并核对内容',
+    en: 'Timed through the public API in one box (page-side wall clock); each round snapshots, edits, restores and checks the contents',
+  },
+  noNative: { zh: '原生 Linux 无对应能力', en: 'No native Linux counterpart' },
+  parallel: { zh: '多核并行加速比', en: 'Multi-core speedup' },
+  parallelDesc: {
+    zh: '同一份工作单进程跑一次，再 4 个进程同时跑；加速比 = 4 × T(1) / T(4)，h5box 与同机原生各自计算（理想值 = 核数）',
+    en: 'One copy of a job alone, then 4 copies at once; speedup = 4 × T(1) / T(4), for h5box and same-host native each (ideal = core count)',
+  },
+  footprint: { zh: '按需加载体量', en: 'On-demand loading footprint' },
+  footprintDesc: {
+    zh: '核心运行时由构建产物现算；冷/热启动流量为本次桌面首屏各轮服务器实发字节的中位数',
+    en: 'Core runtime computed from the build output; cold/warm traffic is the median of bytes the server sent per desktop first-paint round',
+  },
+  median: { zh: '中位数', en: 'median' },
+  kernelSide: { zh: '内核侧', en: 'kernel side' },
+  restoreSub: { zh: (n) => `先改 ${n} 个文件再回滚`, en: (n) => `after changing ${n} files` },
+  restoredOk: { zh: '内容已复原', en: 'contents restored' },
+  cloneSub: { zh: '导出当前层并启动新 box', en: 'exports the current layer and boots a new box' },
+  cloneOk: { zh: '克隆内容一致', en: 'clone contents match' },
+  mismatch: { zh: '校验不符', en: 'check failed' },
+  execSub: { zh: (n) => `Worker 池热复用后连续 ${n} 次 /bin/true`, en: (n) => `${n} back-to-back /bin/true on a warm Worker pool` },
+  native: { zh: '原生', en: 'native' },
+  procs: { zh: '1 / 4 进程', en: '1 / 4 processes' },
+  vcpu: { zh: (n) => `跑机 ${n} vCPU`, en: (n) => `${n} vCPU runner` },
+  coreRuntime: { zh: '核心运行时（gzip）', en: 'Core runtime (gzip)' },
+  coreSub: { zh: (raw, br) => `原始 ${raw} · brotli ${br}`, en: (raw, br) => `raw ${raw} · brotli ${br}` },
+  coldPull: { zh: '桌面冷启动实际拉取', en: 'Desktop cold start pulled' },
+  coldSub: { zh: (p) => `仅为完整桌面镜像的 ${p}`, en: (p) => `only ${p} of the full desktop image` },
+  fullImage: { zh: '完整桌面镜像', en: 'Full desktop image' },
+  fullSub: { zh: '按需以 Range 请求分块读取', en: 'read in chunks on demand by Range requests' },
+  warmReload: { zh: '热重载流量', en: 'Warm reload traffic' },
+  warmSub: { zh: (r) => `全部命中缓存（${r} 个 304）`, en: (r) => `all served from cache (${r} × 304)` },
+  ids: {
+    'snapshot-create': { zh: '内存快照创建', en: 'Snapshot create' },
+    'snapshot-restore': { zh: '快照回滚', en: 'Snapshot restore' },
+    'box-clone': { zh: 'box 克隆', en: 'Box clone' },
+    'exec-warm': { zh: '热池连续 exec', en: 'Warm-pool exec' },
+    gzip: { zh: 'gzip 压缩+解压', en: 'gzip compress + decompress' },
+    sha256: { zh: 'sha256sum 哈希', en: 'sha256sum hashing' },
+  },
+};
+
+const hlFn = (key, ...args) => {
+  const v = HL_TEXT[key]?.[hlLang()] ?? HL_TEXT[key]?.zh;
+  return typeof v === 'function' ? v(...args) : hlT(HL_TEXT[key]);
+};
+
+function hlSize(kib) {
+  if (kib === null || kib === undefined || !Number.isFinite(kib)) return '—';
+  if (kib >= 1024 * 1024) return `${(kib / 1024 / 1024).toFixed(2)} GiB`;
+  if (kib >= 1024) return `${(kib / 1024).toFixed(kib >= 100 * 1024 ? 0 : 1)} MiB`;
+  return `${kib.toFixed(kib >= 100 || Number.isInteger(kib) ? 0 : 1)} KiB`;
+}
+
+function hlMs(v) {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+  return v >= 100 ? `${Math.round(v)}` : v >= 10 ? v.toFixed(1) : v.toFixed(2);
+}
+
+function hlCard(label, value, sub, pill = '') {
+  return `
+    <div class="kpi hl-card">
+      <div class="kpi-label"><span>${esc(label)}</span>${pill}</div>
+      <div class="kpi-value">${value}</div>
+      <div class="kpi-sub">${sub}</div>
+    </div>`;
+}
+
+function hlBlock(title, desc, pills, cards) {
+  if (!cards.length) return '';
+  return `
+    <div class="cat-block">
+      <div class="cat-header">
+        <h3>${esc(title)} ${pills}</h3>
+        <span class="cat-desc">${esc(desc)}</span>
+      </div>
+      <div class="kpi-grid hl-grid">${cards.join('')}</div>
+    </div>`;
+}
+
+/** Footprint of a run: its own section, else what older runs already carry (desktop traffic, image size). */
+function hlFootprint(runData) {
+  const own = runData.highlights?.footprint;
+  if (own) return own;
+  const dt = runData.summary?.categories?.desktop;
+  if (!dt) return null;
+  const warm = runData.benchmarks?.find((b) => b.id === 'desktop/desktop-splash-gone-warm')?.h5box?.transfer;
+  return {
+    coreRuntime: null,
+    desktopColdKiB: dt.coldTransferKiB ?? null,
+    desktopWarmKiB: dt.warmTransferKiB ?? null,
+    desktopWarmNotModified: warm?.notModified ?? null,
+    desktopImageBytes: runData.env?.desktopBytes ?? null,
+  };
+}
+
+function renderHighlights(runData) {
+  const section = $('highlights-section');
+  if (!section) return;
+  const hl = runData.highlights || {};
+  const blocks = [];
+  const okPill = (ok, text) => (ok === false ? `<span class="pill bad">${esc(hlFn('mismatch'))}</span>` : ok ? `<span class="pill ok">✓ ${esc(text)}</span>` : '');
+  const noisyPill = (it) => (it?.noisy ? '<span class="pill noisy">noisy</span>' : '');
+
+  const prim = hl.primitives;
+  if (prim?.items?.length) {
+    const cards = prim.items.map((it) => {
+      const s = it.h5box || {};
+      const range = `P25–P75 ${hlMs(s.p25)}–${hlMs(s.p75)} ms`;
+      const kernel = it.kernelMs?.median != null ? ` · ${esc(hlFn('kernelSide'))} ${hlMs(it.kernelMs.median)} ms` : '';
+      let sub = `${range}${kernel}`;
+      let pill = noisyPill(it);
+      if (it.id === 'snapshot-restore') {
+        sub = `${esc(hlFn('restoreSub', it.files ?? prim.files))} · ${sub}`;
+        pill = okPill(it.checkOk, hlFn('restoredOk')) + pill;
+      } else if (it.id === 'box-clone') {
+        sub = `${esc(hlFn('cloneSub'))} · ${sub}`;
+        pill = okPill(it.checkOk, hlFn('cloneOk')) + pill;
+      } else if (it.id === 'exec-warm') {
+        sub = `${esc(hlFn('execSub', it.execsPerRep ?? 50))} · p90 ${hlMs(it.p90?.median)} ms · ${range}`;
+      }
+      return hlCard(hlT(HL_TEXT.ids[it.id]) || it.id, `${hlMs(s.median)} ms`, sub, pill);
+    });
+    blocks.push(hlBlock(hlFn('primitives'), hlFn('primitivesDesc'), `<span class="pill exp">${esc(hlFn('noNative'))}</span>`, cards));
+  }
+
+  const par = hl.parallel;
+  if (par?.items?.length) {
+    const fx = (v) => (Number.isFinite(v) ? `${v.toFixed(2)}×` : '—');
+    const cards = par.items.map((it) => {
+      const h = it.h5box || {};
+      const n = it.native || {};
+      const value = `${fx(h.speedup?.median)} <span class="hl-vs">/ ${esc(hlFn('native'))} ${fx(n.speedup?.median)}</span>`;
+      const sub = `${esc(hlFn('procs'))}: h5box ${fmtMs(h.one?.median)} / ${fmtMs(h.many?.median)} ms · ${esc(hlFn('native'))} ${fmtMs(n.one?.median)} / ${fmtMs(n.many?.median)} ms`;
+      return hlCard(hlT(HL_TEXT.ids[it.id]) || it.id, value, sub, okPill(it.checkOk, '') + noisyPill(it));
+    });
+    const cores = par.cpuCores ? `<span class="pill rel">${esc(hlFn('vcpu', par.cpuCores))}</span>` : '';
+    blocks.push(hlBlock(hlFn('parallel'), hlFn('parallelDesc'), cores, cards));
+  }
+
+  const fp = hlFootprint(runData);
+  if (fp) {
+    const cards = [];
+    const c = fp.coreRuntime;
+    if (c?.gzipBytes) {
+      const files = (c.files || []).map((f) => f.file).join(' + ');
+      cards.push(hlCard(hlFn('coreRuntime'), hlSize(c.gzipBytes / 1024), `${esc(hlFn('coreSub', hlSize(c.bytes / 1024), hlSize(c.brotliBytes / 1024)))}<br><code>${esc(files)}</code>`));
+    }
+    const imageKiB = fp.desktopImageBytes ? fp.desktopImageBytes / 1024 : null;
+    if (fp.desktopColdKiB != null) {
+      const pct = imageKiB ? `${((fp.desktopColdKiB / imageKiB) * 100).toFixed(2)}%` : '—';
+      cards.push(hlCard(hlFn('coldPull'), hlSize(fp.desktopColdKiB), esc(hlFn('coldSub', pct))));
+    }
+    if (imageKiB) cards.push(hlCard(hlFn('fullImage'), hlSize(imageKiB), esc(hlFn('fullSub'))));
+    if (fp.desktopWarmKiB != null) {
+      cards.push(hlCard(hlFn('warmReload'), hlSize(fp.desktopWarmKiB), esc(hlFn('warmSub', fp.desktopWarmNotModified ?? '—'))));
+    }
+    blocks.push(hlBlock(hlFn('footprint'), hlFn('footprintDesc'), '', cards));
+  }
+
+  const html = blocks.filter(Boolean).join('');
+  section.hidden = !html;
+  if (!html) return;
+  $('highlights-title').textContent = hlFn('title');
+  $('highlights-subtitle').textContent = hlFn('subtitle');
+  $('highlights-body').innerHTML = html;
+}
+
+// --- AI sandbox highlight cards (end) ---
+
 async function renderSelectedRun() {
   const entries = getEntriesForBrowser(state.browser);
   const histEntry = entries.find((e) => e.runId === state.runId) ?? entries.at(-1);
@@ -931,6 +1116,7 @@ async function renderSelectedRun() {
     const runData = await loadRunData(br.file);
     populateChartSeriesSelector(runData);
     renderKpis(runData, histEntry);
+    renderHighlights(runData);
     renderChart();
     renderTables(runData);
     renderVerify(runData, histEntry);
