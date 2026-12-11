@@ -567,6 +567,7 @@ function join(dir: string, name: string): string {
 const DOT_SEG_RE = /(?:^|\/)\.{1,2}(?:\/|$)/;
 const GLOB_META = /[*?[\]{}()!@+\\]/;
 const RANGE_RE = /^(?:([a-z])\.\.([a-z])|([A-Z])\.\.([A-Z])|(-?\d+)\.\.(-?\d+))$/;
+const ZERO_PADDED = /^-?0\d/;
 const FAST_EXT_TRAILING_SLASH = /^(?:\*\*\/)?(?:\*|\.\*|\*\.\*)\.\w+$/;
 const MAX_PATTERN_LENGTH = 4096;
 const MAX_GLOB_DEPTH = 16;
@@ -803,22 +804,33 @@ function findTopLevelSlash(s: string, from: number): number {
   return s.length;
 }
 
-/** True when `s` contains an unescaped `/` outside `[...]` or a standalone `**` branch. */
+/** True when `s` contains an unescaped `/` outside `[...]`, or a `**` that is a whole alternative (of `|`, `{...}` or `@(...)`). */
 function isCrossSegmentBody(s: string): boolean {
+  let braces = 0;
+  let altStart = true;
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
     if (ch === '\\') {
       i++;
+      altStart = false;
       continue;
     }
     if (ch === '[') {
       const end = findBracketClose(s, i);
       if (end !== -1) i = end;
+      altStart = false;
       continue;
     }
     if (ch === '/') return true;
+    if (altStart && ch === '*' && s[i + 1] === '*') {
+      const next = s[i + 2];
+      if (next === undefined || next === '|' || next === ')' || (braces > 0 && (next === ',' || next === '}'))) return true;
+    }
+    if (ch === '{') braces++;
+    else if (ch === '}' && braces > 0) braces--;
+    altStart = ch === '|' || ch === '(' || ch === '{' || (ch === ',' && braces > 0);
   }
-  return splitTopLevel(s, '|').some((b) => b === '**');
+  return false;
 }
 
 function compileBracketClass(rawBody: string, negated: boolean): CharClass | null {
@@ -828,7 +840,7 @@ function compileBracketClass(rawBody: string, negated: boolean): CharClass | nul
       const end = rawBody.indexOf(':]', i + 2);
       if (end !== -1) {
         const name = rawBody.slice(i + 2, end);
-        const cls = POSIX_CLASSES[name];
+        const cls = Object.hasOwn(POSIX_CLASSES, name) ? POSIX_CLASSES[name] : undefined;
         if (!cls) throw new KError(E.INVAL, `unknown POSIX character class [:${name}:] in audit pattern`);
         out += cls;
         i = end + 1;
@@ -843,15 +855,24 @@ function compileBracketClass(rawBody: string, negated: boolean): CharClass | nul
       out += rawBody[i];
     }
   }
-  return buildCharClass(negated ? `[^${out}/]` : `[${out}]`);
+  const cls = buildCharClass(negated ? `[^${out}]` : `[${out}]`);
+  // `[^...]` stays within one segment; '/' is ASCII, so the table alone decides it.
+  if (cls && negated) cls.ascii[47] = 0;
+  return cls;
 }
 
 class NfaBuilder {
   readonly insts: Inst[] = [];
   hasNeg = false;
+  /** States left to the whole pattern, shared with the builders of its `!(...)` sub-NFAs. */
+  readonly budget: { left: number };
+
+  constructor(budget = { left: MAX_NFA_STATES }) {
+    this.budget = budget;
+  }
 
   emit(op: number, out = -1, out2 = -1, ch = 0, cls?: CharClass, negSeg?: NegSegSpec, negCross?: NegCrossSpec): number {
-    if (this.insts.length >= MAX_NFA_STATES) throw new KError(E.INVAL, 'audit glob pattern is too complex');
+    if (this.budget.left-- <= 0) throw new KError(E.INVAL, 'audit glob pattern is too complex');
     const id = this.insts.length;
     this.insts.push({ op, out, out2, ch, cls, negSeg, negCross });
     return id;
@@ -1129,7 +1150,7 @@ function compileGlobBody(
           const branches = splitTopLevel(innerSrc, '|');
           if (isCrossSegmentBody(innerSrc)) {
             if (!branchAtEnd) throw new KError(E.INVAL, 'cross-segment negated extglob !(...) must appear at the end of an audit pattern');
-            const subB = new NfaBuilder();
+            const subB = new NfaBuilder(b.budget);
             const subCtx: CompileCtx = {
               atStart: ctx.atStart && i === 0,
               afterSlash: afterSlashNow,
@@ -1167,7 +1188,7 @@ function compileGlobBody(
             inRepeat: false,
             depth: ctx.depth + 1,
           };
-          const exclB = new NfaBuilder();
+          const exclB = new NfaBuilder(b.budget);
           let exclFrag = exclB.alt(branches.map((br) => compileGlobBody(exclB, br, subCtx).frag));
           let reqRev: RevNfa | null = null;
           let restEndsWild = false;
@@ -1176,7 +1197,7 @@ function compileGlobBody(
             if (restExcl.hasSlash) throw new KError(E.INVAL, 'negated extglob !(...) suffix cannot contain /');
             exclFrag = exclB.concat(exclFrag, restExcl.frag);
             restEndsWild = restExcl.endsWild;
-            const reqB = new NfaBuilder();
+            const reqB = new NfaBuilder(b.budget);
             const restReq = compileGlobBody(reqB, restSrc, subCtx);
             reqRev = buildReverse(reqB.finish(restReq.frag));
           }
@@ -1191,14 +1212,15 @@ function compileGlobBody(
           continue;
         }
 
-        const isRep = ch === '+' || ch === '*';
+        // Every repetition of +(...) / *(...) is compiled with the group's own context, like ?(...) and @(...):
+        // a leading `**/` or trailing `/**` stays cross-segment (later passes only widen what `**` already matches).
         const subCtx: CompileCtx = {
-          atStart: !isRep && ctx.atStart && i === 0,
-          afterSlash: !isRep && afterSlashNow,
-          atEnd: !isRep && branchAtEnd,
-          followedBySlash: !isRep && branchFollowedBySlash,
+          atStart: ctx.atStart && i === 0,
+          afterSlash: afterSlashNow,
+          atEnd: branchAtEnd,
+          followedBySlash: branchFollowedBySlash,
           inNegate: ctx.inNegate,
-          inRepeat: ctx.inRepeat || isRep,
+          inRepeat: ctx.inRepeat || ch === '+' || ch === '*',
           depth: ctx.depth + 1,
         };
         const compiled = splitTopLevel(innerSrc, '|').map((br) => compileGlobBody(b, br, subCtx));
@@ -1307,20 +1329,21 @@ function compileGlobBody(
           } else {
             const a = Number(rm[5]);
             const c = Number(rm[6]);
-            if (Math.abs(c - a) > MAX_BRACE_RANGE) throw new KError(E.INVAL, `brace range {${inner}} exceeds limit of ${MAX_BRACE_RANGE}`);
+            if (!Number.isSafeInteger(a) || !Number.isSafeInteger(c) || Math.abs(c - a) > MAX_BRACE_RANGE) {
+              throw new KError(E.INVAL, `brace range {${inner}} exceeds limit of ${MAX_BRACE_RANGE} or of safe integers`);
+            }
             const lo = Math.min(a, c);
             const hi = Math.max(a, c);
+            // Zero-padding counts digits only: {-02..02} is -02, -01, 00, 01, 02.
             const pad =
-              (rm[5].length > 1 && rm[5].startsWith('0')) || (rm[6].length > 1 && rm[6].startsWith('0'))
-                ? Math.max(rm[5].length, rm[6].length)
-                : 0;
+              ZERO_PADDED.test(rm[5]) || ZERO_PADDED.test(rm[6]) ? Math.max(rm[5].replace('-', '').length, rm[6].replace('-', '').length) : 0;
             if (pad === 0 && lo >= 0 && hi <= 9) {
               append(b.atom(OP_CLASS, 0, buildRangeClass(48 + lo, 48 + hi)));
             } else {
               const vals: Frag[] = [];
               for (let v = lo; v <= hi; v++) {
-                const text = pad > 0 && v >= 0 ? String(v).padStart(pad, '0') : String(v);
-                vals.push(b.literal(text));
+                const digits = String(Math.abs(v)).padStart(pad, '0');
+                vals.push(b.literal(v < 0 ? `-${digits}` : digits));
               }
               append(b.alt(vals));
             }

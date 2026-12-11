@@ -473,4 +473,108 @@ describe('which directories’ changes are ignored, counted or listed', () => {
       assert.throws(() => audit({ ignore: [bad] }), (e: { errno?: number }) => e.errno === E.INVAL, `expected EINVAL for ${bad}`);
     }
   });
+
+  it('keeps ** cross-segment inside +(...) and *(...) as in ?(...) and @(...)', () => {
+    for (const [p, list] of [
+      ['+(**)', ['/', '/a', '/a/b', '/a/b/c', 'a', 'a/b/c']],
+      ['*(**)', ['/', '/a', '/a/b', '/a/b/c']],
+      ['/a/+(**)', ['/a', '/a/b', '/a/b/c', '/a/b/foo']],
+      ['/a/*(**)', ['/a/b', '/a/b/c', '/a/b/foo']],
+      ['+(**/a)', ['/etc/a', '/tmp/a', '/x/y/a', '/a/a', 'aa', '/etc/b']],
+      ['*(**/a)', ['/etc/a', '/tmp/a', '/x/y/a', '/etc/b']],
+      ['/a/+(**/b)', ['/a/x/y/b', '/a/b/b', '/a/x/c']],
+      ['/a/*(**/b)', ['/a/x/y/b', '/a/x/c']],
+      ['+(a/**)', ['a', 'a/b', 'a/b/c', 'b']],
+      ['/a/+(b/**)', ['/a/b', '/a/b/c', '/a/c']],
+    ] as const) {
+      const ours = compileAuditPatterns([p]);
+      const ref = picomatch([p], { dot: true });
+      for (const s of list) assert.equal(ours(s), ref(s), `${p} on ${JSON.stringify(s)}`);
+    }
+    // Like /a/** and **/b (where picomatch's extglobs differ), the repeated globstar skips . and .. segments
+    // and a leading **/ may be empty.
+    assert.equal(compileAuditPatterns(['/a/+(**)'])('/a/b/../c'), false);
+    assert.equal(compileAuditPatterns(['/a/+(*)'])('/a/.'), false);
+    assert.equal(compileAuditPatterns(['+(**/b)'])('b'), true);
+    assert.equal(compileAuditPatterns(['/a/+(**/b)'])('/a/b'), true);
+    const repSum = audit({ ignore: [], summarize: ['/a/+(**/b)'] });
+    assert.equal(classify(repSum, '/a/x/y/b'), '/a/x/y/b');
+    assert.equal(classify(repSum, '/a/x/y/b/c'), '/a/x/y/b');
+    assert.equal(classify(repSum, '/a/x/y'), '');
+  });
+
+  it('negated brackets with a trailing - keep it literal and still never match /', () => {
+    const chars: string[] = [];
+    for (let c = 0x20; c < 0x7f; c++) if (c !== 0x2f) chars.push(String.fromCharCode(c));
+    for (const body of ['a-', '0-', '_-', '.-', '+-', ' -', ',-', '-', 'a-c-', '[:digit:]-']) {
+      const p = `/a/[^${body}]`;
+      const ours = compileAuditPatterns([p]);
+      const ref = picomatch([p], { dot: true });
+      for (const ch of chars) assert.equal(ours(`/a/${ch}`), ref(`/a/${ch}`), `${p} on ${JSON.stringify(`/a/${ch}`)}`);
+      assert.equal(ours('/a//'), false, `${p} on "/a//"`);
+    }
+    const ign = audit({ ignore: ['/a/[^a-]'], summarize: [] });
+    assert.equal(classify(ign, '/a/b'), null);
+    assert.equal(classify(ign, '/a/-'), '');
+    assert.equal(classify(ign, '/a/a'), '');
+  });
+
+  it('rejects POSIX class names that are only Object.prototype keys (EINVAL)', () => {
+    for (const name of ['toString', 'constructor', 'valueOf', 'hasOwnProperty', '__proto__']) {
+      for (const p of [`/a/[[:${name}:]]`, `/a/[^[:${name}:]]`]) {
+        assert.throws(() => compileAuditPatterns([p]), (e: { errno?: number }) => e.errno === E.INVAL, `expected EINVAL for ${p}`);
+      }
+    }
+  });
+
+  it('counts the states of !(...) sub-NFAs against the one 8192-state budget of the pattern', () => {
+    for (const bad of ['/!(a){1..256}'.repeat(300), '/!(a).{100..356}'.repeat(250), `/x/!(${'{1..256}'.repeat(40)})`]) {
+      assert.ok(bad.length <= 4096);
+      const t0 = performance.now();
+      assert.throws(() => compileAuditPatterns([bad]), (e: { errno?: number; message?: string }) => e.errno === E.INVAL && /too complex/.test(e.message ?? ''));
+      const ms = performance.now() - t0;
+      assert.ok(ms < 100, `rejecting a ${bad.length} B pattern took ${ms.toFixed(2)} ms`);
+    }
+    // A pattern well under the budget still compiles with its sub-NFAs.
+    const ok = compileAuditPatterns(['/!(a){1..9}'.repeat(8)]);
+    assert.equal(ok(`/b1`.repeat(8)), true);
+    assert.equal(ok(`/a1`.repeat(8)), false);
+  });
+
+  it('expands numeric brace ranges only between safe integers, zero-padding the digits but not the sign', () => {
+    const range = (p: string, yes: string[], no: string[]) => {
+      const m = compileAuditPatterns([p]);
+      for (const s of yes) assert.equal(m(s), true, `${p} on ${s}`);
+      for (const s of no) assert.equal(m(s), false, `${p} on ${s}`);
+    };
+    range('/a/{-02..02}', ['/a/-02', '/a/-01', '/a/00', '/a/01', '/a/02'], ['/a/000', '/a/002', '/a/-2', '/a/2', '/a/0']);
+    range('/a/{02..-02}', ['/a/-02', '/a/00', '/a/02'], ['/a/000', '/a/-2']);
+    range('/a/{-10..-08}', ['/a/-10', '/a/-09', '/a/-08'], ['/a/-8', '/a/-11']);
+    range('/a/{-2..2}', ['/a/-2', '/a/-1', '/a/0', '/a/2'], ['/a/-02', '/a/00']);
+    range('/a/{08..10}', ['/a/08', '/a/09', '/a/10'], ['/a/8', '/a/010']);
+    range('/a/{-0..1}', ['/a/0', '/a/1'], ['/a/-0']);
+    for (const bad of [
+      '/{9007199254740992..9007199254740992}',
+      '/{-9007199254740992..-9007199254740992}',
+      `/{${'9'.repeat(310)}..${'9'.repeat(310)}}`,
+      `/{1..${'9'.repeat(30)}}`,
+    ]) {
+      const t0 = performance.now();
+      assert.throws(() => compileAuditPatterns([bad]), (e: { errno?: number; message?: string }) => e.errno === E.INVAL && /brace range/.test(e.message ?? ''), `expected EINVAL for ${bad}`);
+      assert.ok(performance.now() - t0 < 50);
+    }
+    // The largest safe integers still form a valid one-step range.
+    range('/{9007199254740990..9007199254740991}', ['/9007199254740990', '/9007199254740991'], ['/9007199254740992']);
+  });
+
+  it('treats ** standing alone in a {...} or @(...) alternative of !(...) as cross-segment', () => {
+    for (const bad of ['/a/!({**,foo})/x', '!({**,foo})/x', '/a/!(@(**|b))/x', '/a/!(x|{y,**})/z']) {
+      assert.throws(() => compileAuditPatterns([bad]), (e: { errno?: number }) => e.errno === E.INVAL, `expected EINVAL for ${bad}`);
+    }
+    // ** that is only part of an alternative stays segment-local.
+    const local = compileAuditPatterns(['/a/!({x**,foo})/y']);
+    assert.equal(local('/a/bar/y'), true);
+    assert.equal(local('/a/foo/y'), false);
+    assert.equal(local('/a/xz/y'), false);
+  });
 });
