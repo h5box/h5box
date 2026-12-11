@@ -1516,6 +1516,59 @@ describe('web windows: capture readiness and cancellation (webwin.ts)', () => {
       s2.cleanup();
     }
   });
+
+  it('two programmatic focus() calls in a row whose blurs both come late: neither is taken for the user', async () => {
+    const s = setupWebWin();
+    try {
+      const [iframe] = s.iframes;
+      iframe.dispatchEvent(new Event('load'));
+      // Each focus() blurs this window a task later (another process's frame); the second focus() before the first blur.
+      (iframe as unknown as { focus(): void }).focus = () => {
+        setTimeout(() => {
+          (s.shadow as { activeElement: unknown }).activeElement = iframe;
+          s.view.dispatchEvent(new Event('blur'));
+        }, 15);
+      };
+      s.webwin.layout([{ ...s.win, info: { ...s.win.info, focused: true } }]);
+      await new Promise((r) => setTimeout(r, 5));
+      (s.shadow as { activeElement: unknown }).activeElement = null;
+      s.webwin.layout([{ ...s.win, info: { ...s.win.info, focused: false } }]);
+      s.webwin.layout([{ ...s.win, info: { ...s.win.info, focused: true } }]);
+      await new Promise((r) => setTimeout(r, 60));
+      assert.deepEqual(s.sent.filter((m) => m.type === 'input'), [], 'the second late blur is ours too');
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  it("a press in a page it reaches is the user's, whatever the focus does; that page's focus() alone is not", async () => {
+    const ua = { isActive: true };
+    const s = setupWebWin({ userActivation: ua });
+    try {
+      const [iframe] = s.iframes;
+      const heard = new Map<string, (ev: { isTrusted: boolean }) => void>();
+      // A page of this origin (its document reached): what it hears in it, the capture listeners on its window.
+      Object.assign(iframe, {
+        contentDocument: { hasFocus: () => false, documentElement: { inert: false } },
+        contentWindow: { postMessage() {}, addEventListener: (type: string, f: (ev: { isTrusted: boolean }) => void) => heard.set(type, f) },
+      });
+      iframe.dispatchEvent(new Event('load'));
+      s.webwin.layout([{ ...s.win, info: { ...s.win.info, focused: true } }]);
+      await new Promise((r) => setTimeout(r, 120));
+      // The page's own script moves the keyboard (the user pressed the embedder's page a moment ago: still active).
+      (s.shadow as { activeElement: unknown }).activeElement = iframe;
+      s.view.dispatchEvent(new Event('blur'));
+      await new Promise((r) => setTimeout(r, 15));
+      assert.deepEqual(s.sent.filter((m) => m.type === 'input'), [], "the page's focus() is not the user's");
+      // A press in it (Firefox: no blur, nor focus, when the page had the keyboard before): told at once; a made-up one is not.
+      heard.get('pointerdown')!({ isTrusted: false });
+      assert.deepEqual(s.sent.filter((m) => m.type === 'input'), []);
+      heard.get('pointerdown')!({ isTrusted: true });
+      assert.deepEqual(s.sent.filter((m) => m.type === 'input'), [{ type: 'input', events: [] }]);
+    } finally {
+      s.cleanup();
+    }
+  });
 });
 
 describe('display on a page: synchronous PNG encoding (page.ts)', () => {

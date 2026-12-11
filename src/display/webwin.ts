@@ -167,6 +167,10 @@ export function createWebWindows(h: WebHost): WebWindows {
       try {
         stole = f.contentDocument?.hasFocus() === true;
         f.contentWindow?.addEventListener('focus', () => reclaim(s), true);
+        // A press in the page is the user's (an agent's input never goes into it): the display hears of it, as of a press
+        // on the screen, whatever the focus does then (Firefox tells nothing of a press into a page that had the keyboard
+        // before). A page out of reach: onBlur.
+        f.contentWindow?.addEventListener('pointerdown', (ev) => ev.isTrusted && h.send({ type: 'input', events: [] }), true);
       } catch {
         // Not reachable.
       }
@@ -369,18 +373,26 @@ export function createWebWindows(h: WebHost): WebWindows {
     queueMicrotask(() => back(undefined, true));
     setTimeout(() => back());
   };
+  /**
+   * The focus() calls into an iframe here whose blur of this window has not come (`progs`), until when one may still
+   * come: a cross-process one comes a task or more later, maybe after another focus(); each takes one blur, the user's
+   * press right after is the user's.
+   */
   let progUntil = 0;
+  let progs = 0;
   let blurTimer: ReturnType<typeof setTimeout> | undefined;
   const onFocusOut = (): void => reclaim();
   const ok = (): boolean => doc.hasFocus() && (view?.navigator as { userActivation?: { isActive?: boolean } } | undefined)?.userActivation?.isActive !== false;
+  // The user pressed into the page of the window with the keyboard, a page this document cannot reach to hear the press
+  // (isolated(): Chromium's, in a process of its own): the keyboard went into it, and this window lost it.
   const onBlur = (): void => {
     reclaim();
-    if (now() < progUntil) return void (progUntil = 0);
+    if (now() < progUntil && progs) return void progs--;
     const s = [...shown.values()].find((x) => x.focused);
-    if (!s?.frame || s.loading || !ok()) return;
+    if (!s?.frame || !isolated(s.frame) || s.loading || !ok()) return;
     clearTimeout(blurTimer);
     blurTimer = setTimeout(() => {
-      if (now() < progUntil || h.away() || !ok() || !s.focused || s.frame !== h.shadow.activeElement) return;
+      if ((now() < progUntil && progs) || h.away() || !ok() || !s.focused || s.frame !== h.shadow.activeElement) return;
       h.send({ type: 'input', events: [] });
     });
   };
@@ -407,7 +419,10 @@ export function createWebWindows(h: WebHost): WebWindows {
           ? (syncOne(target), target.frame)
           : null;
     if (el) {
-      progUntil = now() + 100;
+      if (el === target?.frame) {
+        progs = now() < progUntil ? progs + 1 : 1;
+        progUntil = now() + 100;
+      }
       el.focus({ preventScroll: true });
     }
     // (No window has it, the one that had it minimized: out of its iframe too, which Firefox leaves the keyboard in hidden.)
