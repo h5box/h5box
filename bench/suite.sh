@@ -169,6 +169,16 @@ for g in $groups; do
     t py-start-site "s=0; for i in \$(seq $PY_R); do c=\$('$python' -c 'import json, re, sqlite3, decimal, datetime; print(1)'); s=\$((s + c)); done; echo \$s"
     BENCH_SCALE="$SCALE" "$python" "$here/py/bench.py" || exit $?
     ;;
+  ci-showcase)
+    # ARM64 lane showcase, never ranked (bench/ci/stats.mjs takeShowcase): Debian's sha256sum hashes with OpenSSL, which
+    # picks the SHA2 instructions when AT_HWCAP offers them (h5box's translator does since v0.11); OPENSSL_armcap=0x1
+    # (NEON only) keeps them out on both sides for the control row.
+    if [ "$SCALE" = small ]; then SHA_BLOCKS=256; else SHA_BLOCKS=4096; fi
+    dd if=/dev/zero of="$T/sha" bs=65536 count="$SHA_BLOCKS" 2>/dev/null # 256 MiB
+    t sha256sum       "sha256sum <'$T/sha'"
+    t sha256sum-noext "OPENSSL_armcap=0x1 sha256sum <'$T/sha'"
+    rm -f "$T/sha"
+    ;;
   ci-parallel)
     # Public CI multi-core scaling: one job alone, then 4 copies of it at once (bench/ci/highlights.mjs turns
     # the pair into 4 × T(1) / T(4)). Each copy reads the same input and writes its own output files.

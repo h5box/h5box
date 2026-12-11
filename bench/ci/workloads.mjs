@@ -238,6 +238,35 @@ export const ARM64_WORKLOAD_NOTES = {
 };
 
 /**
+ * ARM64 lane showcase (part `showcase`, suite.sh ci-showcase): shows what the SHA crypto extension does for the
+ * translation, paired with native like every item, but never ranked. stats.mjs takeShowcase() moves these entries
+ * from `benchmarks` to the run JSON's own `showcase` field, and validateRunData() rejects them in `benchmarks`, so
+ * no category summary, geometric mean, history metric or badge can count them.
+ */
+export const ARM64_SHOWCASE = [
+  {
+    id: 'showcase/sha256sum',
+    category: 'showcase',
+    name: 'sha256sum',
+    label: 'sha256sum 256 MiB（SHA2 指令）',
+    command: 'sha256sum < 256 MiB file',
+    throughputMiB: 256,
+    note: '同一份 Debian 13 arm64 sha256sum 经 OpenSSL 按 AT_HWCAP 选用 ARMv8 SHA2 指令；h5box 翻译器自 v0.11 上报 SHA1/SHA2',
+  },
+  {
+    id: 'showcase/sha256sum-noext',
+    category: 'showcase',
+    name: 'sha256sum-noext',
+    label: 'sha256sum 256 MiB（对照：不用 SHA 指令）',
+    command: 'OPENSSL_armcap=0x1 sha256sum < 256 MiB file',
+    throughputMiB: 256,
+    note: 'OPENSSL_armcap=0x1 让两侧的 OpenSSL 只用 NEON、不用 SHA 指令，与上一行对照即 SHA 扩展的效果',
+  },
+];
+
+export const ARM64_SHOWCASE_MAP = Object.fromEntries(ARM64_SHOWCASE.map((w) => [w.id, w]));
+
+/**
  * Workloads that left the catalog, kept so old result JSON stays explainable: `to` names the id that replaced a
  * workload whose amount of work changed (new numbers are not comparable with the old ones); no `to` means retired.
  */

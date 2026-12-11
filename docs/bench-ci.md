@@ -28,7 +28,7 @@
 | **6. Python 3.14**（`python`） | 9 / 9 | `py-start`（5× `python3 -c pass`）、`py-start-site`（5× 导入标准库）、`bench/py/bench.py` 7 项（`nbody`、`fannkuch`、`json`、`regex`、`words`、`sqlite`、`bigint`） | 有（`uv` 拉取同版 CPython 3.14.10 纯标准库） |
 | **7. Node.js 与前端/TS 编译**（`nodejs`，*实验性*） | 5 / 5 | `node-start`（5× `node -e`）、`node-require-100`（5× 加载 100 模块树）、`node-cpu`（素数 + JSON）、`vite-build`（`tests/fixtures/vite` Vite 8 / Rolldown 打包）、`tsc-build`（TypeScript 6.0.3 24 模块严格编译） | 有（同机原生 Node 运行相同脚本与锁死夹具，校验产出逐字节一致） |
 
-### ARM64 翻译并行轨（*实验性*，4 大类 35 项 + 同机 Wasm 列 + 翻译吞吐 + 多线程内存序）
+### ARM64 翻译并行轨（*实验性*，4 大类 35 项 + 同机 Wasm 列 + 翻译吞吐 + 多线程内存序 + 不计排名的 SHA 扩展展示）
 
 在 `ubuntu-24.04-arm` 上与 `bench-chromium` **并行**运行的 `bench-arm64` Job，复用 `bench/ci/run-ci.mjs --mode arm64` 与 AB/BA 交替配对驱动：
 
@@ -40,14 +40,16 @@
 | **4. Python 3.14**（`python`） | 9 | `py-start`、`py-start-site` + `bench/py/bench.py` 7 项 | 有（同版 `cpython-3.14.10-linux-aarch64-gnu` 纯标准库） |
 | **纯计算核 · 同机 Wasm 列**（`wasmKernels`） | 8 | 同一 `bench/c/kernels.c` 编为 `wasm32-wasi`，在同一台 ARM 跑机的 Chromium 内按 x86 主榜方式（`boot({ rootfs: '/rootfs.h5img' })` 后 `kernels.wasm all`）运行 | 有（与同机原生 `aarch64-linux-musl` ELF 重新 AB/BA 交替配对；只用本跑机的数，不取 x86 Job 的结果拼接） |
 | **翻译执行吞吐**（`translationMips`） | 3 | `tests/programs/arm64/bin` 的 `compute`、`neon`、`float` 夹具在 Chromium 内单线程反复跑到 `exit(0)` 的稳态 MIPS | 无（报客户指令吞吐，不与原生比） |
+| **SHA 加密扩展展示**（`showcase`，不计入排名） | 2 | 同一份 Debian 13 `arm64` `sha256sum` 哈希 256 MiB：`sha256sum`（OpenSSL 按 `AT_HWCAP` 选用 ARMv8 SHA2 指令）与对照 `sha256sum-noext`（`OPENSSL_armcap=0x1`，两侧都只用 NEON） | 有（同机原生运行同一份二进制，AB/BA 交替配对） |
 | **多线程内存序验证**（`smp order`） | 45 轮 | `tests/programs/arm64/bin/smp order`：Node 宿主解释 + 翻译各 20 轮（同 `.github/workflows/arm64-order.yml`）+ Chromium 翻译 5 轮，每轮各 20 万次 SB / SB+DMB / MP / MP+DMB 与 4 线程 musl 自旋锁（期望 80,000） | 仅验证架构禁止结果计数，不计入速度汇总 |
 
 - **为何标为“实验性”且独立展示**：
   1. `boot({ arm64: true })` 默认关闭，定位为兼容现成 Linux AArch64 二进制的翻译路径，与 h5box 默认无 CPU 模拟的 Wasm 直跑主路径不同；
-  2. 依赖外部发行版钉 SHA 包（`bench/prepare.sh`），且翻译器限定 ARMv8.0 子集（不暴露 SHA2/AES 加密扩展；Linux arm64 上 V8 亦无 Wasm trap 查界优化）；
+  2. 依赖外部发行版钉 SHA 包（`bench/prepare.sh`），且翻译器限定 ARMv8.0（v0.11 起 `AT_HWCAP` 上报 SHA1/SHA2 加密扩展，AES、PMULL 不上报，v8.0 之后的扩展一律 `SIGILL`；Linux arm64 上 V8 亦无 Wasm trap 查界优化）；
   3. 因此在看板单独列为“ARM64 翻译（实验性）”一节，不计入主榜与 README 徽章；其任务失败也不阻断 x86 主榜发布（仅在当次运行标注 ARM64 失败）。
 - **同机三路对照**：看板 ARM64 计算核表按“原生 ARM64 / h5box Wasm / h5box ARM64”三列并排，该次运行带 Wasm 列时，小节顶部另有副标题“同机三路对照：默认 Wasm 直跑接近原生，ARM64 动态翻译用于免重编运行现成 Linux 二进制”，旧运行不显示。Wasm 列的对原生占比来自本跑机上与原生的配对比值（`wasmKernels.summary.geomeanPctOfNative`）。
 - **MIPS 口径**：指令数取翻译核心自身的计数器（`src/arm64/core.ts` 的 `coreInterpreter()` 按核心 `CPU_ICOUNT` 累加到 `cpu.count`，翻译执行占比取 `CPU_TRANSLATED`），每个夹具先以纯解释跑一轮得到每轮指令数，翻译后每一轮都须与之逐条相等且以 `exit(0)` 结束，否则整份结果报错、不出数。生产引擎设置（门槛 `HOT`、每次 `run()` 预算 65,536 条），同一线程保留已翻译代码、每轮重载镜像（计入计时），预热到整轮不再编译后取 7 段 ≥150 ms 样本的中位数（`bench/ci/arm64-mips-harness.mjs`）。
+- **SHA 加密扩展展示项（不计入排名）**：`sha256sum` 的耗时主要看有无 SHA 硬件指令，不进排名（x86 主榜的 `tools/sha256` 因此下线）；v0.11 起翻译器上报 SHA1/SHA2 后，同一份二进制在两侧都走 SHA2 指令，适合单独展示扩展的效果：对照行让 OpenSSL 两侧都不用 SHA 指令，两行 h5box 耗时之比即扩展带来的加速，看板标在块头。结构上它不在 `benchmarks` 里：`run-ci.mjs --mode arm64` 默认带 `showcase` 部分（`suite.sh ci-showcase`），其条目经 `stats.mjs` 的 `takeShowcase()` 移到结果 JSON 的可选字段 `showcase`（`{ ranked: false, items }`，条目同 `benchmarks` 的格式）；`validateRunData()` 拒收 `benchmarks` 里出现展示项与非 ARM64 运行带 `showcase`，因而类别汇总与几何平均、`history.json` 的指标、历史曲线、noisy 标记与 README 徽章都不会计入；`tests/unit/bench-ci.test.ts` 锁住这几条。看板在 ARM64 各类表格下单独一块展示，标明“展示 SHA 加密扩展效果，不计入排名”；旧运行没有该字段时不显示。
 - **ARM 宿主内存序检查的意义**：x86 宿主的 TSO 强内存模型会掩盖消息传递（MP）类弱序重排，只有在真实 ARM64 宿主上才能同时实测 SB、SB+DMB、MP、MP+DMB 与自旋锁。结果 JSON 如实写入每宿主/每引擎的通过轮数与禁止结果计数，并在页面显式展示；测出禁止结果时不重试、不隐藏。
 
 ### AI 沙箱特色卡（`highlights`，x86 Chromium 主榜 Job 内测）
@@ -111,7 +113,7 @@
   - **主值**：中位数（`median`），抗共享 VM 单次尖峰干扰。
   - **波动范围**：表格展示四分位距 `P25–P75` 与相对半宽 `±((P75 - P25) / (2 × median))`；展开详情与原始 JSON 保留 `min–max` 与全部原始样本。
   - **相对原生**：对每轮配对分别计算 `pct_i = (native_i / h5box_i) × 100%` 与 `slowdown_i = h5box_i / native_i`，报配对比值的中位数与 `P25–P75`；类别汇总取该类各项比值的**几何平均**。
-  - **吞吐量**：`pipe-256m`、`write-256m` 同时按 `256 / (median_ms / 1000)` 报告 MiB/s，`read-256m-4x` 按 1024 MiB（`--scale small` 时均为 1/16）。
+  - **吞吐量**：`pipe-256m`、`write-256m` 同时按 `256 / (median_ms / 1000)` 报告 MiB/s，`read-256m-4x` 按 1024 MiB，ARM64 展示项 `sha256sum` 两行按 256 MiB（`--scale small` 时均为 1/16）。
 - **跑机参考分与噪声标记**：
   - 每次运行记录 `/proc/cpuinfo` CPU 型号、内存、内核、操作系统、镜像版本、两侧工具版本、程序包与镜像摘要，以及跑基准前后 `/proc/stat` 差值算出的 `cpuStealPct`。
   - 页头展示当次 `native kernels-wall` 参考分，便于区分“换了不同规格的云端节点”与“h5box 自身性能变化”。
@@ -129,7 +131,7 @@
 - 第二批（线上波动大的两项；看板与历史曲线的处理同首批）：
   - `tools/sed` → `sed-3x`：单次 h5box 侧在两次运行间可差一半、配对比值易标 `noisy`，改为同一文件连跑 3 遍、合并校验 `md5sum`。
   - `kernel/read-256m` → `read-256m-4x`：原生单次约 120 ms、配对比值波动大，改为一个 `cat` 连读同一 256 MiB 文件 4 遍（共 1 GiB，吞吐按 1024 MiB 算）。
-- `tools/sha256`（`sha256sum` 64 MiB）已从 x86 主榜与 ARM64 一节下线：它主要量的是原生有无 SHA 硬件指令（x86_64 SHA-NI / ARMv8 Crypto），而不是 h5box 本身；同源码纯软件哈希仍由 `kernels/sha256` 覆盖。
+- `tools/sha256`（`sha256sum` 64 MiB）已从 x86 主榜与 ARM64 一节的排名下线：它主要量的是原生有无 SHA 硬件指令（x86_64 SHA-NI / ARMv8 Crypto），而不是 h5box 本身；同源码纯软件哈希仍由 `kernels/sha256` 覆盖。ARM64 一节另有不计排名的 `sha256sum` 展示项（见第 2 节），id 为 `showcase/…`，不复用旧 id。
 
 ## 5. 怎么复现
 

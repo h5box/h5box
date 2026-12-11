@@ -118,8 +118,8 @@ export function buildWasmKernelsSection({ store, sha256, bytes }, { host, pairin
 
 const fmt = (v, d = 1) => (typeof v === 'number' ? v.toFixed(d) : '—');
 
-/** Job Summary lines for the two sections (empty when the run has neither). */
-export function renderArm64ExtrasMarkdown({ wasmKernels = null, translationMips = null, benchmarks = [] }) {
+/** Job Summary lines for the ARM64 lane's optional sections (empty when the run has none). */
+export function renderArm64ExtrasMarkdown({ wasmKernels = null, translationMips = null, showcase = null, benchmarks = [] }) {
   const lines = [];
   if (wasmKernels) {
     const arm = new Map(benchmarks.filter((b) => b.category === 'kernels').map((b) => [b.id, b]));
@@ -141,6 +141,17 @@ export function renderArm64ExtrasMarkdown({ wasmKernels = null, translationMips 
       lines.push(`| \`${it.name}\` | **${fmt(it.mips?.median, 0)}** | ${fmt(it.mips?.p25, 0)}–${fmt(it.mips?.p75, 0)} | ${it.insnsPerRun} | ${it.runs} | ${fmt(it.translatedPct, 3)}% |`);
     }
     lines.push('', `- Counter: ${translationMips.counter}`, '');
+  }
+  if (showcase) {
+    lines.push('## Showcase: SHA Crypto Extension (not ranked)', '');
+    lines.push('| Workload | Native ARM64 (ms) | h5box ARM64 (ms) | % of Native | Check |');
+    lines.push('| --- | ---: | ---: | ---: | --- |');
+    for (const b of showcase.items) {
+      const flag = !b.checkOk ? '❌ mismatch' : b.noisy ? '⚠️ noisy' : '✓';
+      const pct = b.paired ? `${fmt(b.paired.pctOfNative?.median)}%` : '—';
+      lines.push(`| \`${b.name}\` | ${fmt(b.native?.median)} | ${fmt(b.h5box.median)} | ${pct} | ${flag} |`);
+    }
+    lines.push('', '- Kept out of every category summary, geometric mean and badge.', '');
   }
   return lines.join('\n');
 }

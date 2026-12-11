@@ -14,6 +14,8 @@
 //     [--trigger weekly|release|manual|local]
 //   --parts also takes primitives (AI sandbox primitives, browser only) and parallel (1 vs 4 processes);
 //   both, and the on-demand loading footprint, go to the optional `highlights` field (bench/ci/highlights.mjs).
+//   --mode arm64 adds the part showcase (sha256sum with and without the SHA instructions), which goes to the optional
+//   `showcase` field and never into `benchmarks` or the summary (stats.mjs takeShowcase).
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -35,9 +37,10 @@ import {
   buildSummary,
   renderMarkdownSummary,
   round,
+  takeShowcase,
   validateRunData,
 } from './stats.mjs';
-import { ARM64_SKIPPED_WORKLOADS, ARM64_WORKLOAD_NOTES, KERNEL_SUMS, WORKLOADS, WORKLOAD_MAP } from './workloads.mjs';
+import { ARM64_SHOWCASE_MAP, ARM64_SKIPPED_WORKLOADS, ARM64_WORKLOAD_NOTES, KERNEL_SUMS, WORKLOADS, WORKLOAD_MAP } from './workloads.mjs';
 import { combineMemoryOrderRuns, runBrowserMemoryOrder, runNodeMemoryOrder } from './arm64-order.mjs';
 import { buildTranslationMips, runBrowserMips } from './arm64-mips.mjs';
 import { buildWasmKernelsSection, renderArm64ExtrasMarkdown, runArm64WasmKernels } from './arm64-wasm.mjs';
@@ -49,7 +52,7 @@ const ROOT = path.resolve(BENCH, '..');
 
 const ALL_BROWSER_PARTS = ['startup', 'desktop', 'kernels', 'tools', 'kernel', 'python', 'nodejs', 'primitives', 'parallel'];
 const ALL_NODE_PARTS = ['kernels', 'tools', 'kernel', 'python', 'nodejs', 'parallel'];
-const ALL_ARM64_PARTS = ['kernels', 'tools', 'kernel', 'python'];
+const ALL_ARM64_PARTS = ['kernels', 'tools', 'kernel', 'python', 'showcase'];
 // suite.sh moves 1/16 of the bytes at small scale (256 instead of 4096 blocks of 64 KiB).
 const SMALL_IO_DIVISOR = 16;
 
@@ -728,6 +731,7 @@ async function createBrowserBoxRunner(browser, server, hostFiles, { needCore, ne
         if (part === 'tools') return await execIn('__coreBox', ['/a64/gnu/bash', '/opt/bench/suite.sh', 'arm64', '-', 'ci-tools'], { ...armEnv, BENCH_SKIP_GIT: '1' }, 900_000);
         if (part === 'kernel') return await execIn('__coreBox', ['/a64/gnu/bash', '/opt/bench/suite.sh', 'arm64', '-', 'ci-kernel'], armEnv, 900_000);
         if (part === 'python') return await execIn('__coreBox', ['/a64/gnu/bash', '/opt/bench/suite.sh', 'arm64', '/a64/py/bin/python3', 'ci-python'], armEnv, 900_000);
+        if (part === 'showcase') return await execIn('__coreBox', ['/a64/gnu/bash', '/opt/bench/suite.sh', 'arm64', '-', 'ci-showcase'], armEnv, 900_000);
         throw new Error(`unsupported arm64 part: ${part}`);
       }
       if (part === 'kernels') return await execIn('__coreBox', ['/opt/bench/kernels.wasm', 'all']);
@@ -811,6 +815,7 @@ function createNodeBoxRunner({ rootfsPath, kernelsWasm, viteDir, standinsDir, mo
         if (part === 'tools') return invokeBox(['--arm64'], ['/a64/gnu/bash', '-c', `LC_ALL=C BENCH_SCALE=${scale} BENCH_SKIP_GIT=1 /a64/gnu/bash /opt/bench/suite.sh arm64 - ci-tools`]);
         if (part === 'kernel') return invokeBox(['--arm64'], ['/a64/gnu/bash', '-c', `LC_ALL=C BENCH_SCALE=${scale} /a64/gnu/bash /opt/bench/suite.sh arm64 - ci-kernel`]);
         if (part === 'python') return invokeBox(['--arm64'], ['/a64/gnu/bash', '-c', `LC_ALL=C BENCH_SCALE=${scale} /a64/gnu/bash /opt/bench/suite.sh arm64 /a64/py/bin/python3 ci-python`]);
+        if (part === 'showcase') return invokeBox(['--arm64'], ['/a64/gnu/bash', '-c', `LC_ALL=C BENCH_SCALE=${scale} /a64/gnu/bash /opt/bench/suite.sh arm64 - ci-showcase`]);
         throw new Error(`unsupported arm64 part: ${part}`);
       }
       if (part === 'kernels') {
@@ -903,6 +908,7 @@ function createNativeArm64Runner({ nativeTmpBase, a64Root, kernelsNative, python
       if (part === 'tools') return execNative(a64Bash, [path.join(BENCH, 'suite.sh'), 'native-arm64', '-', 'ci-tools'], { BENCH_SCALE: scale, BENCH_SKIP_GIT: '1' });
       if (part === 'kernel') return execNative(a64Bash, [path.join(BENCH, 'suite.sh'), 'native-arm64', '-', 'ci-kernel'], { BENCH_SCALE: scale });
       if (part === 'python') return execNative(a64Bash, [path.join(BENCH, 'suite.sh'), 'native-arm64', pythonNative, 'ci-python'], { BENCH_SCALE: scale });
+      if (part === 'showcase') return execNative(a64Bash, [path.join(BENCH, 'suite.sh'), 'native-arm64', '-', 'ci-showcase'], { BENCH_SCALE: scale });
       throw new Error(`unsupported arm64 native part: ${part}`);
     },
     cleanup: () => fs.rmSync(nativeWork, { recursive: true, force: true }),
@@ -1350,7 +1356,7 @@ async function main() {
     ];
     for (const id of orderedIds) {
       const s = pairedStore.get(id);
-      const tpMiB = WORKLOAD_MAP[id]?.throughputMiB ?? null;
+      const tpMiB = (WORKLOAD_MAP[id] ?? ARM64_SHOWCASE_MAP[id])?.throughputMiB ?? null;
       const entry = buildBenchmarkEntry({
         id,
         h5boxSamples: s.h5,
@@ -1367,8 +1373,9 @@ async function main() {
       if (entry) benchmarks.push(entry);
     }
 
-    // Highlight cards (bench/ci/highlights.mjs): optional, kept out of the paired categories and their summary.
+    // Highlight cards (bench/ci/highlights.mjs) and the ARM64 showcase: optional, kept out of the paired categories and their summary.
     const parallel = takeParallel(benchmarks, { cpuCores: os.cpus().length });
+    const showcase = takeShowcase(benchmarks);
     const footprint = isBrowser && !isArm64 ? measureFootprint({ distDir, benchmarks, rootfsPath, desktopPath }) : null;
     const highlights = Object.fromEntries(Object.entries({ primitives, parallel, footprint }).filter(([, v]) => v));
 
@@ -1490,6 +1497,7 @@ async function main() {
           }
         : {}),
       ...(mipsRaw ? { translationMips: buildTranslationMips(mipsRaw, { host: browserChoice, hostVersion: browserVersion }) } : {}),
+      ...(showcase ? { showcase } : {}),
       problems,
     };
 

@@ -1,7 +1,7 @@
 // Statistical helpers, result aggregation, validation and Markdown Job Summary formatting.
 // Pure standard library ESM so run-ci.mjs and publish.mjs share identical formulas.
 
-import { CATEGORIES, CATEGORY_MAP, WORKLOADS, WORKLOAD_MAP } from './workloads.mjs';
+import { ARM64_SHOWCASE_MAP, CATEGORIES, CATEGORY_MAP, WORKLOADS, WORKLOAD_MAP } from './workloads.mjs';
 
 export const SCHEMA_VERSION = 1;
 export const NOISE_IQR_PCT = 15;
@@ -69,7 +69,7 @@ export function buildBenchmarkEntry({
   noteOverride = null,
   experimentalOverride = null,
 }) {
-  const meta = WORKLOAD_MAP[id] ?? {
+  const meta = WORKLOAD_MAP[id] ?? ARM64_SHOWCASE_MAP[id] ?? {
     id,
     category: id.split('/')[0],
     name: id.split('/')[1] ?? id,
@@ -232,6 +232,19 @@ export function buildSummary(benchmarks) {
   return { nativeKernelsWallMs, categories };
 }
 
+/**
+ * Moves the ARM64 showcase entries (workloads.mjs ARM64_SHOWCASE) out of `benchmarks` in place, before
+ * buildSummary(), and returns the run JSON's `showcase` section ({ ranked: false, items }), or null without any.
+ */
+export function takeShowcase(benchmarks) {
+  const items = [];
+  for (let i = 0; i < benchmarks.length; ) {
+    if (Object.hasOwn(ARM64_SHOWCASE_MAP, benchmarks[i].id)) items.push(...benchmarks.splice(i, 1));
+    else i++;
+  }
+  return items.length ? { ranked: false, items } : null;
+}
+
 /** Validate a run JSON object before writing or publishing. Returns list of error strings. */
 export function validateRunData(data, { requireFull = false, expectedSha = null, expectedRunId = null } = {}) {
   const errs = [];
@@ -271,12 +284,26 @@ export function validateRunData(data, { requireFull = false, expectedSha = null,
     }
   }
 
+  // ARM64 showcase (optional): only in its own section, never among the ranked benchmarks.
+  if (data.showcase !== undefined && data.showcase !== null) {
+    const items = data.showcase.items;
+    if (data.run?.mode !== 'arm64') errs.push('showcase section outside an arm64 run');
+    if (data.showcase.ranked !== false || !Array.isArray(items) || items.length === 0) errs.push('malformed showcase section');
+    else {
+      for (const b of items) {
+        if (!Object.hasOwn(ARM64_SHOWCASE_MAP, b?.id) || typeof b.h5box?.median !== 'number') errs.push(`malformed showcase entry: ${b?.id}`);
+        else if (b.checkOk === false) errs.push(`checksum mismatch on ${b.id}`);
+      }
+    }
+  }
+
   if (Array.isArray(data.benchmarks)) {
     for (const b of data.benchmarks) {
       if (!b.id || !b.h5box || typeof b.h5box.median !== 'number') {
         errs.push(`malformed benchmark entry: ${b?.id}`);
         continue;
       }
+      if (Object.hasOwn(ARM64_SHOWCASE_MAP, b.id)) errs.push(`showcase entry ${b.id} among the ranked benchmarks`);
       if (b.checkOk === false) errs.push(`checksum mismatch on ${b.id}`);
     }
   }
