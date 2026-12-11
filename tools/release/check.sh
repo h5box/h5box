@@ -37,7 +37,7 @@ T=$R/check
 BIN=h5box-apps-$V
 SRC=h5box-apps-$V-source
 tab=$(printf '\t')
-PREV=$(cd "${RELEASE_PREV:?the previous release's stage/}" && pwd)
+PREV=$(cd "${RELEASE_PREV:?the stage/ of the previous release}" && pwd)
 P=${RELEASE_PREV_VERSION:-0.9.0}
 cd "$R"
 sha256sum -c SHA256SUMS
