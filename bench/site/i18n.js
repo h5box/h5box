@@ -369,6 +369,13 @@ const DATA_EN = {
   '原生 ARM64 可用 ARMv8 Crypto (SHA2) 硬件指令，h5box ARM64 翻译器限定 ARMv8.0 不暴露加密扩展':
     'Native ARM64 can use the ARMv8 Crypto (SHA2) instructions; the h5box ARM64 translator targets ARMv8.0 and does not expose the crypto extension',
   '双侧运行同一份 zig cc 编译的静态 aarch64-linux-musl ELF': 'Both sides run the same static aarch64-linux-musl ELF built by zig cc',
+  // ARM64 showcase (result JSON `showcase`)
+  'sha256sum 256 MiB（SHA2 指令）': 'sha256sum 256 MiB (SHA2 instructions)',
+  'sha256sum 256 MiB（对照：不用 SHA 指令）': 'sha256sum 256 MiB (control: no SHA instructions)',
+  '同一份 Debian 13 arm64 sha256sum 经 OpenSSL 按 AT_HWCAP 选用 ARMv8 SHA2 指令；h5box 翻译器自 v0.11 上报 SHA1/SHA2':
+    'The same Debian 13 arm64 sha256sum; OpenSSL picks the ARMv8 SHA2 instructions from AT_HWCAP, and the h5box translator reports SHA1/SHA2 since v0.11',
+  'OPENSSL_armcap=0x1 让两侧的 OpenSSL 只用 NEON、不用 SHA 指令，与上一行对照即 SHA 扩展的效果':
+    'OPENSSL_armcap=0x1 keeps OpenSSL on both sides to NEON without the SHA instructions; set against the row above, this is what the SHA extension does',
 };
 // The result JSON's few English defaults, in Chinese.
 const DATA_ZH = {

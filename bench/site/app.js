@@ -692,24 +692,11 @@ function renderArm64Tables(armData, container) {
           <h3>${esc(dataText(cat.title))} ${sumBadge}${wasm ? ` ${wasm.badge}` : ''}</h3>
           <span class="cat-desc">${esc(dataText(cat.desc))}${wasm ? esc(wasm.desc) : ''}</span>
         </div>
-        <div class="table-scroll">
-          <table class="bench-table">
-            <thead>
-              <tr>
-                <th>${t('th.workload')}</th>
-                <th class="num">${t('th.nativeArm')}</th>${wasm ? wasm.head : ''}
-                <th class="num">h5box ARM64 (ms, P25–P75)</th>
-                <th class="num">${t('th.pct')}</th>
-                <th class="num">${t('th.slow')}</th>
-                <th>${t('th.check')}</th>
-              </tr>
-            </thead>
-            <tbody>${body}</tbody>
-          </table>
-        </div>
+        ${arm64Table(body, wasm ? wasm.head : '')}
       </div>
     `);
   }
+  blocks.push(arm2ShowcaseHtml(armData));
   container.innerHTML = blocks.join('') || `<p class="muted">${t('arm.empty')}</p>`;
   container.querySelectorAll('tr.row-main').forEach((tr) => {
     tr.addEventListener('click', () => {
@@ -719,6 +706,25 @@ function renderArm64Tables(armData, container) {
       renderArm64Tables(armData, container);
     });
   });
+}
+
+function arm64Table(body, wasmHead = '') {
+  return `
+        <div class="table-scroll">
+          <table class="bench-table">
+            <thead>
+              <tr>
+                <th>${t('th.workload')}</th>
+                <th class="num">${t('th.nativeArm')}</th>${wasmHead}
+                <th class="num">h5box ARM64 (ms, P25–P75)</th>
+                <th class="num">${t('th.pct')}</th>
+                <th class="num">${t('th.slow')}</th>
+                <th>${t('th.check')}</th>
+              </tr>
+            </thead>
+            <tbody>${body}</tbody>
+          </table>
+        </div>`;
 }
 
 function renderMemoryOrderHtml(mo) {
@@ -817,7 +823,33 @@ const ARM2_TEXT = {
     zh: `轮通过 · 禁止结果 ${forbidden} · 真 ARM64 宿主（Node 解释/翻译 + Chromium 翻译）`,
     en: `rounds passed · ${forbidden} forbidden outcomes · real ARM64 host (Node interpreted/translated + Chromium translated)`,
   }),
+  showcaseTitle: { zh: 'SHA 加密扩展展示：sha256sum', en: 'SHA crypto extension showcase: sha256sum' },
+  showcasePill: { zh: '不计入排名', en: 'Not ranked' },
+  showcaseDesc: {
+    zh: '展示 SHA 加密扩展效果，不计入排名：同一份 Debian 13 arm64 sha256sum 哈希 256 MiB，由 OpenSSL 按 AT_HWCAP 选用 ARMv8 SHA2 指令（h5box 翻译器自 v0.11 上报 SHA1/SHA2），与同机原生交替配对；对照行设 OPENSSL_armcap=0x1，两侧都不用 SHA 指令。不进上方类别几何平均、KPI 卡片与 README 徽章。',
+    en: 'Shows what the SHA crypto extension does; not ranked. The same Debian 13 arm64 sha256sum hashes 256 MiB, with OpenSSL picking the ARMv8 SHA2 instructions from AT_HWCAP (the h5box translator reports SHA1/SHA2 since v0.11), paired AB/BA with native on the same machine; the control row sets OPENSSL_armcap=0x1 so neither side uses the SHA instructions. Kept out of the category geometric means above, the KPI cards and the README badges.',
+  },
+  showcaseGain: (x) => ({ zh: `SHA 指令让 h5box 快 ${x}`, en: `SHA instructions make h5box ${x} faster` }),
 };
+
+/** The ARM64 showcase (run JSON `showcase`, never ranked) as a panel of its own under the category tables. */
+function arm2ShowcaseHtml(armData) {
+  const items = armData?.showcase?.items;
+  if (!Array.isArray(items) || !items.length) return '';
+  const h5 = (id) => items.find((b) => b.id === id)?.h5box?.median;
+  const on = h5('showcase/sha256sum');
+  const off = h5('showcase/sha256sum-noext');
+  const gain = on > 0 && off > 0 ? ` <span class="pill ok">${esc(pick(ARM2_TEXT.showcaseGain(fmtSlow(off / on))))}</span>` : '';
+  const body = items.map((b) => renderPairedRow(b, { keyPrefix: 'arm64:' })).join('');
+  return `
+      <div class="arm64-order-panel" id="arm64-showcase">
+        <div class="arm64-order-head">
+          <h3><span>${esc(pick(ARM2_TEXT.showcaseTitle))}</span> <span class="pill exp">${esc(pick(ARM2_TEXT.showcasePill))}</span>${gain}</h3>
+          <span class="cat-desc">${esc(pick(ARM2_TEXT.showcaseDesc))}</span>
+        </div>
+        ${arm64Table(body)}
+      </div>`;
+}
 
 /** The three-way tagline only stands above a run that has the same-host Wasm column. */
 function arm2RenderTagline(armData = null) {
