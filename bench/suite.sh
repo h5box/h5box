@@ -87,7 +87,8 @@ for g in $groups; do
     ;;
   ci-tools)
     # Public CI finalized CLI + Git workloads (9 items): uses gawk on both sides, 5x grep, deterministic 400-file git repo.
-    # git-workflow-5x: the whole status×20 + diff + log block GIT_ROUNDS times (one round ran under 100 ms natively and was always noisy).
+    # git-workflow-5x: the whole status×20 + diff + log block GIT_ROUNDS times (one round ran under 100 ms natively and was always noisy);
+    # sed-3x: three passes over the same file (one pass swung by half in h5box from run to run).
     if [ "$SCALE" = small ]; then
       N_SEQ=100000; N4_BYTES=200000; AWK_N=150000; GREP_R=2; GIT_DIRS=4; GIT_FILES=10; GIT_STATUS_R=4; GIT_ROUNDS=2
     else
@@ -101,7 +102,7 @@ for g in $groups; do
     t sort       "sort -r '$T/n.txt' | md5sum"
     t awk        "'$AWK' 'BEGIN { s = 0; for (i = 0; i < $AWK_N; i++) s += i % 7; print s }'"
     t awk-fields "'$AWK' '{ s += \$1 % 13 } END { print s }' '$T/n.txt'"
-    t sed        "sed -e 's/1/one/g' -e 's/^9/nine/' '$T/n.txt' | md5sum"
+    t sed-3x     "for r in 1 2 3; do sed -e 's/1/one/g' -e 's/^9/nine/' '$T/n.txt'; done | md5sum"
     t grep       "s=0; for r in \$(seq $GREP_R); do c=\$(grep -c -E '^(12|7.*7)[0-9]*5\$' '$T/n.txt'); s=\$((s + c)); done; echo \$s"
     rm -f "$T/n.txt" "$T/n4.txt"
     if [ "${BENCH_SKIP_GIT:-0}" != 1 ]; then
@@ -142,7 +143,8 @@ for g in $groups; do
     ;;
   ci-kernel)
     # Public CI finalized kernel-path workloads (10 items): native TMPDIR is /dev/shm tmpfs.
-    # files-20000 / rm-20000: FILE_DIRS directories of N_FILES files each, so every directory keeps the old size.
+    # files-20000 / rm-20000: FILE_DIRS directories of N_FILES files each, so every directory keeps the old size;
+    # read-256m-4x: the written file read four times in one cat (one read took about 120 ms natively, too short for a steady ratio).
     if [ "$SCALE" = small ]; then
       N_SPAWN=20; N_FORK=20; IO_BLOCKS=256; N_FILES=200; FILE_DIRS=2; STAT_R=2; N_LINES=2000; N_LOOP=10000
     else
@@ -152,7 +154,7 @@ for g in $groups; do
     t fork-300      "for i in \$(seq $N_FORK); do ( : ); done; echo ok"
     t pipe-256m     "dd if=/dev/zero bs=65536 count=$IO_BLOCKS 2>/dev/null | cat | wc -c"
     t write-256m    "dd if=/dev/zero of='$T/f' bs=65536 count=$IO_BLOCKS 2>/dev/null; wc -c <'$T/f'"
-    t read-256m     "cat '$T/f' | wc -c"
+    t read-256m-4x  "cat '$T/f' '$T/f' '$T/f' '$T/f' | wc -c"
     rm -f "$T/f"
     t files-20000   "n=0; for d in \$(seq $FILE_DIRS); do mkdir '$T/d'\$d; for i in \$(seq $N_FILES); do echo \$i >'$T/d'\$d/f\$i; done; c=\$(ls '$T/d'\$d | wc -l); n=\$((n + c)); done; echo \$n"
     t stat-10000    "for r in \$(seq $STAT_R); do for i in \$(seq $N_FILES); do [ -f '$T/d1/f'\$i ]; done; done; echo ok"

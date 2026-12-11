@@ -37,7 +37,7 @@ import {
   round,
   validateRunData,
 } from './stats.mjs';
-import { ARM64_SKIPPED_WORKLOADS, ARM64_WORKLOAD_NOTES, KERNEL_SUMS, WORKLOADS } from './workloads.mjs';
+import { ARM64_SKIPPED_WORKLOADS, ARM64_WORKLOAD_NOTES, KERNEL_SUMS, WORKLOADS, WORKLOAD_MAP } from './workloads.mjs';
 import { combineMemoryOrderRuns, runBrowserMemoryOrder, runNodeMemoryOrder } from './arm64-order.mjs';
 import { buildTranslationMips, runBrowserMips } from './arm64-mips.mjs';
 import { buildWasmKernelsSection, renderArm64ExtrasMarkdown, runArm64WasmKernels } from './arm64-wasm.mjs';
@@ -50,6 +50,8 @@ const ROOT = path.resolve(BENCH, '..');
 const ALL_BROWSER_PARTS = ['startup', 'desktop', 'kernels', 'tools', 'kernel', 'python', 'nodejs', 'primitives', 'parallel'];
 const ALL_NODE_PARTS = ['kernels', 'tools', 'kernel', 'python', 'nodejs', 'parallel'];
 const ALL_ARM64_PARTS = ['kernels', 'tools', 'kernel', 'python'];
+// suite.sh moves 1/16 of the bytes at small scale (256 instead of 4096 blocks of 64 KiB).
+const SMALL_IO_DIVISOR = 16;
 
 // Shared libraries belonging to glibc itself; excluded from LD_LIBRARY_PATH when running Debian 13
 // aarch64 binaries natively on Ubuntu 24.04 (glibc 2.39) so the host ld.so and libc.so.6 stay paired.
@@ -1348,7 +1350,7 @@ async function main() {
     ];
     for (const id of orderedIds) {
       const s = pairedStore.get(id);
-      const is256m = id === 'kernel/pipe-256m' || id === 'kernel/write-256m' || id === 'kernel/read-256m';
+      const tpMiB = WORKLOAD_MAP[id]?.throughputMiB ?? null;
       const entry = buildBenchmarkEntry({
         id,
         h5boxSamples: s.h5,
@@ -1356,7 +1358,7 @@ async function main() {
         pairOrder: s.nat.length ? s.order : null,
         check: s.check,
         checkOk: s.checkOk,
-        throughputMiB: is256m ? (scale === 'small' ? 16 : 256) : null,
+        throughputMiB: tpMiB && scale === 'small' ? tpMiB / SMALL_IO_DIVISOR : tpMiB,
         cpuStealNoisy,
         noiseThresholdPct: NOISE_IQR_PCT,
         noteOverride: isArm64 && Object.hasOwn(ARM64_WORKLOAD_NOTES, id) ? ARM64_WORKLOAD_NOTES[id] : null,

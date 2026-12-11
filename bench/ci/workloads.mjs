@@ -121,7 +121,15 @@ export const WORKLOADS = [
   { id: 'tools/sort', category: 'tools', name: 'sort', label: 'sort -r 排序 200 万行', command: 'sort -r n.txt | md5sum' },
   { id: 'tools/awk', category: 'tools', name: 'awk', label: 'gawk 300 万次循环', command: 'gawk BEGIN 3M loop' },
   { id: 'tools/awk-fields', category: 'tools', name: 'awk-fields', label: 'gawk 200 万行字段累加', command: 'gawk field sum on n.txt' },
-  { id: 'tools/sed', category: 'tools', name: 'sed', label: 'sed 两次正则替换 15 MB', command: 'sed -e s/1/one/g -e s/^9/nine/ n.txt | md5sum' },
+  {
+    id: 'tools/sed-3x',
+    category: 'tools',
+    name: 'sed-3x',
+    label: 'sed 两次正则替换 15 MB ×3',
+    command: '3 × sed -e s/1/one/g -e s/^9/nine/ n.txt | md5sum',
+    workloadVersion: 2,
+    supersedes: 'tools/sed',
+  },
   { id: 'tools/grep', category: 'tools', name: 'grep', label: 'grep -E ×5 扫描 15 MB', command: '5× grep -c -E "^(12|7.*7)[0-9]*5$" n.txt' },
   {
     id: 'tools/git-workflow-5x',
@@ -138,7 +146,16 @@ export const WORKLOADS = [
   { id: 'kernel/fork-300', category: 'kernel', name: 'fork-300', label: '300 次子 shell fork', command: 'for i in $(seq 300); do ( : ); done' },
   { id: 'kernel/pipe-256m', category: 'kernel', name: 'pipe-256m', label: '256 MiB 管道吞吐', command: 'dd 256 MiB | cat | wc -c', throughputMiB: 256 },
   { id: 'kernel/write-256m', category: 'kernel', name: 'write-256m', label: '256 MiB 顺序写', command: 'dd 256 MiB > file', throughputMiB: 256 },
-  { id: 'kernel/read-256m', category: 'kernel', name: 'read-256m', label: '256 MiB 顺序读', command: 'cat file | wc -c', throughputMiB: 256 },
+  {
+    id: 'kernel/read-256m-4x',
+    category: 'kernel',
+    name: 'read-256m-4x',
+    label: '256 MiB 文件顺序读 ×4（共 1 GiB）',
+    command: 'cat file file file file | wc -c',
+    throughputMiB: 1024,
+    workloadVersion: 2,
+    supersedes: 'kernel/read-256m',
+  },
   {
     id: 'kernel/files-20000',
     category: 'kernel',
@@ -229,4 +246,6 @@ export const WORKLOAD_REVISIONS = {
   'kernel/files-2000': { to: 'kernel/files-20000', reason: '单目录 2,000 文件不足 100 ms 总标 noisy，改为 10 个同规模目录' },
   'kernel/rm-2000': { to: 'kernel/rm-20000', reason: '原生仅 10–25 ms 总标 noisy，随 files-20000 删除 20,000 个文件' },
   'tools/sha256': { to: null, reason: '已下线：测的是原生 SHA 硬件指令有无，不反映 h5box 本身；纯软件哈希见 kernels/sha256' },
+  'tools/sed': { to: 'tools/sed-3x', reason: '单次 h5box 侧在两次运行间可差一半、配对比值易标 noisy，改为同一文件连跑 3 遍' },
+  'kernel/read-256m': { to: 'kernel/read-256m-4x', reason: '原生单次仅约 120 ms、配对比值波动大，改为同一文件连读 4 遍（共 1 GiB）' },
 };

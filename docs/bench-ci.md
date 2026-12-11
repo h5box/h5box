@@ -23,8 +23,8 @@
 | **1. 启动到 Shell**（`startup`） | 3 / 6（冷+热） | `boot-ready`（最小 `boot()`）、`boot-first-exec`（`echo hi`）、`boot-shell-prompt`（`dev.html` 出提示符），另记网络传输字节与请求数 | 无（浏览器独有） |
 | **2. 桌面首屏**（`desktop`） | 2 / 4（冷+热） | `desktop-ready`（`dataset.state === 'ready'`）、`desktop-splash-gone`（遮罩淡出移除），另记传输字节与 `.h5img` Range 请求数 | 无（浏览器独有） |
 | **3. 纯计算核**（`kernels`） | 8 / 8 | `bench/c/kernels.c` 全部 8 项：`nbody`、`fannkuch`、`sha256`、`trees`、`mandel`、`qsort`、`words`、`memops`（直接校验确定性 64 位校验和） | 有（同版 `zig cc` 编为静态 x86_64 musl ELF） |
-| **4. 常见 CLI 与 Git**（`tools`） | 9 / 9 | `gzip`、`xz`、`zstd`、`sort`、`awk`（300 万循环）、`awk-fields`（200 万行）、`sed`、`grep`（5× 扫描 15 MB）、`git-workflow-5x`（400 文件 5 提交确定性仓，`status`×20 + `diff` + `log` 整组跑 5 轮） | 有（原生 GNU coreutils + 显式 `gawk` + `zstd` + `git`） |
-| **5. 内核路径**（`kernel`） | 10 / 10 | `spawn-300`、`fork-300`、`pipe-256m`、`write-256m`、`read-256m`（后三项同报 MiB/s）、`files-20000`（10 个目录各建 2,000 个小文件）、`stat-10000`、`rm-20000`、`read-lines`（2 万行单字节读）、`bash-loop-100k` | 有（原生临时目录强制走 `/dev/shm` tmpfs） |
+| **4. 常见 CLI 与 Git**（`tools`） | 9 / 9 | `gzip`、`xz`、`zstd`、`sort`、`awk`（300 万循环）、`awk-fields`（200 万行）、`sed-3x`（同一 15 MB 文件连跑 3 遍）、`grep`（5× 扫描 15 MB）、`git-workflow-5x`（400 文件 5 提交确定性仓，`status`×20 + `diff` + `log` 整组跑 5 轮） | 有（原生 GNU coreutils + 显式 `gawk` + `zstd` + `git`） |
+| **5. 内核路径**（`kernel`） | 10 / 10 | `spawn-300`、`fork-300`、`pipe-256m`、`write-256m`、`read-256m-4x`（同一 256 MiB 文件连读 4 遍，共 1 GiB；后三项同报 MiB/s）、`files-20000`（10 个目录各建 2,000 个小文件）、`stat-10000`、`rm-20000`、`read-lines`（2 万行单字节读）、`bash-loop-100k` | 有（原生临时目录强制走 `/dev/shm` tmpfs） |
 | **6. Python 3.14**（`python`） | 9 / 9 | `py-start`（5× `python3 -c pass`）、`py-start-site`（5× 导入标准库）、`bench/py/bench.py` 7 项（`nbody`、`fannkuch`、`json`、`regex`、`words`、`sqlite`、`bigint`） | 有（`uv` 拉取同版 CPython 3.14.10 纯标准库） |
 | **7. Node.js 与前端/TS 编译**（`nodejs`，*实验性*） | 5 / 5 | `node-start`（5× `node -e`）、`node-require-100`（5× 加载 100 模块树）、`node-cpu`（素数 + JSON）、`vite-build`（`tests/fixtures/vite` Vite 8 / Rolldown 打包）、`tsc-build`（TypeScript 6.0.3 24 模块严格编译） | 有（同机原生 Node 运行相同脚本与锁死夹具，校验产出逐字节一致） |
 
@@ -35,8 +35,8 @@
 | 类别 | 条目数 | 内容 | 原生对照（同机 ARM64 Linux） |
 | --- | ---: | --- | --- |
 | **1. 纯计算核**（`kernels`） | 8 | `bench/c/kernels.c` 全部 8 项，同版 `zig cc` 编为静态 `aarch64-linux-musl` ELF | 有（直接运行同一份静态 `aarch64-linux-musl` ELF） |
-| **2. 常见 CLI**（`tools`） | 8 | `gzip`、`xz`、`zstd`、`sort`、`awk`、`awk-fields`、`sed`、`grep`（均来自 `bench/prepare.sh` 钉 SHA 的 Debian 13 `arm64` 包）；`git-workflow-5x` 因钉定包不含 `aarch64` `git` 及其依赖链而显式跳过，不回退至 Wasm `git` | 有（直接运行同一批 `a64root` Debian 13 `arm64` 二进制；非 glibc 共享库走独立 `LD_LIBRARY_PATH`，避开与 Ubuntu 24.04 `libc6` 冲突，零包装脚本开销） |
-| **3. 内核路径**（`kernel`） | 10 | `spawn-300`、`fork-300`、`pipe-256m`、`write-256m`、`read-256m`、`files-20000`、`stat-10000`、`rm-20000`、`read-lines`、`bash-loop-100k` | 有（同一批 Debian 13 `arm64` `bash` + `coreutils`，临时目录强制 `/dev/shm` tmpfs） |
+| **2. 常见 CLI**（`tools`） | 8 | `gzip`、`xz`、`zstd`、`sort`、`awk`、`awk-fields`、`sed-3x`、`grep`（均来自 `bench/prepare.sh` 钉 SHA 的 Debian 13 `arm64` 包）；`git-workflow-5x` 因钉定包不含 `aarch64` `git` 及其依赖链而显式跳过，不回退至 Wasm `git` | 有（直接运行同一批 `a64root` Debian 13 `arm64` 二进制；非 glibc 共享库走独立 `LD_LIBRARY_PATH`，避开与 Ubuntu 24.04 `libc6` 冲突，零包装脚本开销） |
+| **3. 内核路径**（`kernel`） | 10 | `spawn-300`、`fork-300`、`pipe-256m`、`write-256m`、`read-256m-4x`、`files-20000`、`stat-10000`、`rm-20000`、`read-lines`、`bash-loop-100k` | 有（同一批 Debian 13 `arm64` `bash` + `coreutils`，临时目录强制 `/dev/shm` tmpfs） |
 | **4. Python 3.14**（`python`） | 9 | `py-start`、`py-start-site` + `bench/py/bench.py` 7 项 | 有（同版 `cpython-3.14.10-linux-aarch64-gnu` 纯标准库） |
 | **纯计算核 · 同机 Wasm 列**（`wasmKernels`） | 8 | 同一 `bench/c/kernels.c` 编为 `wasm32-wasi`，在同一台 ARM 跑机的 Chromium 内按 x86 主榜方式（`boot({ rootfs: '/rootfs.h5img' })` 后 `kernels.wasm all`）运行 | 有（与同机原生 `aarch64-linux-musl` ELF 重新 AB/BA 交替配对；只用本跑机的数，不取 x86 Job 的结果拼接） |
 | **翻译执行吞吐**（`translationMips`） | 3 | `tests/programs/arm64/bin` 的 `compute`、`neon`、`float` 夹具在 Chromium 内单线程反复跑到 `exit(0)` 的稳态 MIPS | 无（报客户指令吞吐，不与原生比） |
@@ -111,7 +111,7 @@
   - **主值**：中位数（`median`），抗共享 VM 单次尖峰干扰。
   - **波动范围**：表格展示四分位距 `P25–P75` 与相对半宽 `±((P75 - P25) / (2 × median))`；展开详情与原始 JSON 保留 `min–max` 与全部原始样本。
   - **相对原生**：对每轮配对分别计算 `pct_i = (native_i / h5box_i) × 100%` 与 `slowdown_i = h5box_i / native_i`，报配对比值的中位数与 `P25–P75`；类别汇总取该类各项比值的**几何平均**。
-  - **吞吐量**：`pipe-256m`、`write-256m`、`read-256m` 同时按 `256 / (median_ms / 1000)` 报告 MiB/s。
+  - **吞吐量**：`pipe-256m`、`write-256m` 同时按 `256 / (median_ms / 1000)` 报告 MiB/s，`read-256m-4x` 按 1024 MiB（`--scale small` 时均为 1/16）。
 - **跑机参考分与噪声标记**：
   - 每次运行记录 `/proc/cpuinfo` CPU 型号、内存、内核、操作系统、镜像版本、两侧工具版本、程序包与镜像摘要，以及跑基准前后 `/proc/stat` 差值算出的 `cpuStealPct`。
   - 页头展示当次 `native kernels-wall` 参考分，便于区分“换了不同规格的云端节点”与“h5box 自身性能变化”。
@@ -126,6 +126,9 @@
   - `tools/git-workflow` → `git-workflow-5x`：整组 5 轮；计时前把工作区文件时间拨回并刷新索引，消掉“与索引同秒写入的文件要重读内容”（racy-git）带来的双峰。
   - `kernel/files-2000` → `files-20000`：10 个目录各 2,000 个文件（单目录规模不变）；`stat-10000` 仍查第一个目录，口径不变。
   - `kernel/rm-2000` → `rm-20000`：删除上面 20,000 个文件。
+- 第二批（线上波动大的两项；看板与历史曲线的处理同首批）：
+  - `tools/sed` → `sed-3x`：单次 h5box 侧在两次运行间可差一半、配对比值易标 `noisy`，改为同一文件连跑 3 遍、合并校验 `md5sum`。
+  - `kernel/read-256m` → `read-256m-4x`：原生单次约 120 ms、配对比值波动大，改为一个 `cat` 连读同一 256 MiB 文件 4 遍（共 1 GiB，吞吐按 1024 MiB 算）。
 - `tools/sha256`（`sha256sum` 64 MiB）已从 x86 主榜与 ARM64 一节下线：它主要量的是原生有无 SHA 硬件指令（x86_64 SHA-NI / ARMv8 Crypto），而不是 h5box 本身；同源码纯软件哈希仍由 `kernels/sha256` 覆盖。
 
 ## 5. 怎么复现

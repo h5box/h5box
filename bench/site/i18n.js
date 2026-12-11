@@ -327,6 +327,7 @@ const DATA_EN = {
   'gawk 300 万次循环': 'gawk loop, 3M iterations',
   'gawk 200 万行字段累加': 'gawk field sum over 2M lines',
   'sed 两次正则替换 15 MB': 'sed, two regex substitutions over 15 MB',
+  'sed 两次正则替换 15 MB ×3': 'sed, two regex substitutions over 15 MB, ×3',
   'grep -E ×5 扫描 15 MB': 'grep -E ×5 over 15 MB',
   '400 文件 5 提交确定性仓：git status --short ×20 + diff --stat + log -5':
     'Deterministic repo, 400 files and 5 commits: git status --short ×20 + diff --stat + log -5',
@@ -337,6 +338,7 @@ const DATA_EN = {
   '256 MiB 管道吞吐': '256 MiB pipe throughput',
   '256 MiB 顺序写': '256 MiB sequential write',
   '256 MiB 顺序读': '256 MiB sequential read',
+  '256 MiB 文件顺序读 ×4（共 1 GiB）': 'Sequential read of a 256 MiB file ×4 (1 GiB in all)',
   '创建 2,000 个小文件': 'Create 2,000 small files',
   '创建 20,000 个小文件（10 目录 × 2,000）': 'Create 20,000 small files (10 directories × 2,000)',
   'stat 10,000 次': 'stat 10,000 times',
