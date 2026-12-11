@@ -1,13 +1,16 @@
 // A directory of the host as external storage (src/node/hostdir.ts) does not lead out of itself: the driver follows
 // no link of the host at any level of any path (open, list, create, mkdir, remove, replace, move, blob), a FIFO or a
 // device is not opened, the box sees the host's links as links (followed by the kernel in its own tree), and a rename
-// the host refuses leaves the box's tree as the host has it (docs/security/kernel-review.md K1).
+// the host refuses leaves the box's tree as the host has it (docs/security/kernel-review.md K1). A file replaced where
+// the host's file system keeps no owner (or not this one) is written all the same.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
 import { after, before, describe, it } from 'node:test';
 import * as A from '../../src/shared/abi.ts';
 import { ExtFs, takeStorageWork, type ExtDriver } from '../../src/kernel/fs/extfs.ts';
@@ -271,5 +274,36 @@ describe('a directory of the host does not lead out of itself (node/hostdir.ts)'
       await assert.rejects(async () => call(t.fs.driver), code('EROFS'), what);
     }
     assert.deepEqual(tree(root), before);
+  });
+});
+
+describe("replace() and the file's owner (node/hostdir.ts)", () => {
+  it('writes the file where the host may not set its owner (fchown: EPERM, EINVAL, ENOSYS, ENOTSUP, EOPNOTSUPP), not on another error', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-hostdir-owner-'));
+    const fchownSync = fs.fchownSync;
+    // hostdir.ts's import of fchownSync is node:fs's, which syncBuiltinESMExports() points at what fs has now.
+    const failing = (code: string) => {
+      fs.fchownSync = () => {
+        throw Object.assign(new Error(`${code}: fchown`), { code });
+      };
+      syncBuiltinESMExports();
+    };
+    try {
+      writeFileSync(join(dir, 'f'), 'old');
+      const d = hostDirDriver(dir);
+      for (const code of ['EPERM', 'EINVAL', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP']) {
+        failing(code);
+        await d.replace!(['f'], text(code));
+        assert.equal(readFileSync(join(dir, 'f'), 'utf8'), code);
+      }
+      failing('EIO');
+      await assert.rejects(async () => d.replace!(['f'], text('x')), code('EIO'));
+      assert.deepEqual(readdirSync(dir), ['f'], 'the new file taken away');
+      assert.equal(readFileSync(join(dir, 'f'), 'utf8'), 'EOPNOTSUPP');
+    } finally {
+      fs.fchownSync = fchownSync;
+      syncBuiltinESMExports();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

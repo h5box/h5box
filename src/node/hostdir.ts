@@ -58,6 +58,13 @@ function call<R>(fn: () => R): Promise<R> {
 /** The largest file blob() reads into memory at once; a larger one is read by its path when the Blob is read. */
 export const BLOB_INLINE = 64 << 20;
 
+/**
+ * fchown(2)'s errors where a file's owner may not be set, which replace() leaves as it is: not root, or a group not
+ * its own (EPERM); an id the file system cannot keep (EINVAL); no owners there (FAT, some network and FUSE file
+ * systems: ENOSYS, ENOTSUP, EOPNOTSUPP). On Windows Node's fchown does nothing.
+ */
+const OWNER_NOT_SET = new Set(['EPERM', 'EINVAL', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP']);
+
 /** For tests: the next replace() fails as its new file is written (ENOSPC), or as it is renamed over the old (EIO). */
 export const injectReplaceFailure: { at: 'write' | 'rename' | null } = { at: null };
 
@@ -176,8 +183,8 @@ export function hostDirDriver(root: string, readOnly = false): ExtDriver {
             try {
               fchownSync(fd, was.uid, was.gid);
             } catch (err) {
-              // Not allowed (not root): the owner is whoever writes; the same one, unless the file was another's.
-              if ((err as { code?: string }).code !== 'EPERM') throw err;
+              // The owner is whoever writes (the same one, unless the file was another's) where it may not be set.
+              if (!OWNER_NOT_SET.has((err as { code?: string }).code ?? '')) throw err;
             }
             for (let done = 0; done < data.byteLength; fail('write')) done += writeSync(fd, data, done, data.byteLength - done, done);
             fsyncSync(fd);
