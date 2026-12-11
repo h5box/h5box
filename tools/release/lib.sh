@@ -18,6 +18,22 @@ tc() {
   echo "$TMPD/toolchain-$2/tools/toolchain"
 }
 
+# jsexe <file>: its first line, when that is the one of a JavaScript executable that this checkout's kernel runs
+# (SCRIPT_MAGIC of src/shared/jsexe.ts, //h5box:jsexe <CHANNEL_PROTOCOL>); else what is wrong, and it fails. One of
+# another version fails with EACCES, or ENOEXEC with jsExecutables, and tools/mkrootfs.mjs refuses it.
+jsexe() {
+  want=$(node --input-type=module -e 'import { pathToFileURL } from "node:url";
+    process.stdout.write((await import(pathToFileURL(process.argv[1]).href)).SCRIPT_MAGIC)' "$here/../../src/shared/jsexe.ts") ||
+    { echo "has no first line to check against: node (22.18 or later) cannot read src/shared/jsexe.ts"; return 1; }
+  [ -f "$1" ] || { echo "is not there"; return 1; }
+  got=$(head -n 1 "$1" | cut -c1-80)
+  if [ "$got" = "$want" ]; then echo "$got"; else
+    echo "starts with \"$got\", not \"$want\" (src/shared/jsexe.ts): this release's kernel does not run it;" \
+      "take the node.jsexe that the regression of this release's tree built (stage.sh: NODE_COMMIT, NODE_SHA256)"
+    return 1
+  fi
+}
+
 # pin <file> <variable>: the sha256 that the script sets the variable to (x=<sha256>, x=${X:-<sha256>},
 # ARG x=<sha256>, a .mjs's x: '<sha256>'), or that its line "<variable> <sha256>" gives (a path of a list of files).
 pin() {

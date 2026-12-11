@@ -80,6 +80,7 @@ done
 # (tools/nodejs/build.mjs). node/ has those that the regression of NODE_COMMIT's tree built and ran
 # (scripts/regress-docker.ts keeps them in its cache); NODE_SHA256 is that node.jsexe's.
 [ "$(sha256sum < "$IN/node/node.jsexe" | cut -c1-64)" = "$NODE_SHA256" ] || { echo "node/node.jsexe is not $NODE_SHA256" >&2; exit 1; }
+m=$(jsexe "$IN/node/node.jsexe") || { echo "node/node.jsexe $m" >&2; exit 1; }
 [ -f "$IN/node/node-amaro.js" ] || { echo "node/ has no node-amaro.js" >&2; exit 1; }
 for f in node.jsexe node-amaro.js; do
   rm -f "$BIN/apps/$f"

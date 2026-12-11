@@ -4,6 +4,7 @@
 # list every file but itself; tar members only files and directories; apps/ the same as stage.sh put there. Then
 # what they say against what they hold, by components.tsv and the toolchains in the source attachment:
 #   - apps/wheels/SHA256SUMS lists each wheel there, with its sha256;
+#   - apps/node.jsexe's first line is the one of a JavaScript executable that this checkout's kernel runs (lib.sh: jsexe);
 #   - apps/ and THIRD-PARTY.md's 文件 list the exact same files (no missing or stale rows), every row of its
 #     组件 names a LICENSES/ directory that is there and not empty, a source that a row gives with its sha256 is
 #     in upstream/ with it, every patch named in 组件 is in patches/, and the licence files of the wheels'
@@ -72,6 +73,7 @@ cat "$S/SHA256SUMS" "$A/SHA256SUMS" > "$TMPD/sums"
 (cd "$B/apps/wheels" && sha256sum -c --quiet SHA256SUMS) || fail "apps/wheels/SHA256SUMS: a sha256 that is not its file's"
 [ "$(cut -c67- "$B/apps/wheels/SHA256SUMS" | LC_ALL=C sort)" = "$(cd "$B/apps/wheels" && ls | grep -v -x SHA256SUMS | LC_ALL=C sort)" ] &&
   echo "apps/wheels/SHA256SUMS: each wheel, with its sha256" || fail "apps/wheels/SHA256SUMS does not list exactly the wheels there"
+if m=$(jsexe "$B/apps/node.jsexe"); then echo "apps/node.jsexe: $m"; else fail "apps/node.jsexe $m"; fi
 
 # --- THIRD-PARTY.md: a row for each file, a licence for each row ----------------------------------------
 section() { sed -n "/^## $1/,/^## /p" "$B/THIRD-PARTY.md" | grep '^| ' | grep -v -e '^| ---' -e '^| 文件 |' -e '^| 组件 |'; }
