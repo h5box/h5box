@@ -142,6 +142,8 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
   // BootOptions.preload: display.js goes to the kernel with its boot message, and the page's side is asked for now.
   const displayUrl = new URL('display.js', processUrl).href;
   const displaySource = boot.preload ? download(displayUrl).catch(() => undefined) : undefined;
+  // A desktop lists the applications as it starts: the registry (display.apps.js) goes with the boot message too.
+  const appsSource = boot.preload === 'desktop' ? download(new URL('display.apps.js', processUrl).href).catch(() => undefined) : undefined;
   if (boot.preload) ahead = askForDisplay(preloadModules(boot.preload));
   const [kernelSource, processSource] = await scripts;
   const worker = startWorker(kernelUrl, kernelSource, 'h5box-kernel');
@@ -189,6 +191,7 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
     processWorkerUrl: processUrl,
     processWorkerSource: processSource,
     displaySource: await displaySource,
+    appsSource: await appsSource,
     hostname: boot.hostname,
     trace: boot.trace,
     network: boot.network,

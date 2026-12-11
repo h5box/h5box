@@ -336,9 +336,10 @@ export interface BootOptions {
    * A hint that this box's display will be shown on this page (box.display.attach()): the scripts that need and the
    * painter's worker are requested while the box starts, so that the screen is up a few round trips sooner.
    * 'display': display.js (the kernel's side, which the first program that draws needs) and screen.js with the painter;
-   * 'desktop': also shell.js and desktop.js, for attach(el, { desktop: true }). It enables and attaches nothing,
+   * 'desktop': also shell.js and desktop.js, for attach(el, { desktop: true }), and display.apps.js (the kernel's
+   * applications registry, which a desktop lists as it starts). It enables and attaches nothing,
    * and a script that cannot be loaded is no error here (attach() is the one that says so). Ignored by a lite box and under Node.
-   * display.js is handed to the kernel as a blob: URL, as process.worker.js is (`cacheWorkerScript`; a box in a frame
+   * display.js (and display.apps.js) is handed to the kernel as a blob: URL, as process.worker.js is (`cacheWorkerScript`; a box in a frame
    * always); a page may also name screen.js, shell.js and desktop.js in its head, each a
    * <script type="module" async src>, which is a round trip sooner still (README.md, "在页面里使用").
    */
@@ -512,16 +513,19 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
 /** Built while the kernel worker loads, so that fetching the process script costs no extra round trip. */
 async function bootMessage(processUrl: URL, network: BootMessage['network'], options: BootOptions): Promise<BootMessage> {
   const copy = options.cacheWorkerScript !== false;
-  const [processWorkerSource, displaySource] = await Promise.all([
+  const [processWorkerSource, displaySource, appsSource] = await Promise.all([
     copy ? fetchScript(processUrl) : undefined,
     // The kernel loads it with the first program that draws; asked for now, that costs no round trip then.
     copy && options.preload ? fetchScript(new URL('display.js', processUrl)) : undefined,
+    // A desktop lists the applications as it starts: the registry comes with the boot message too.
+    copy && options.preload === 'desktop' ? fetchScript(new URL('display.apps.js', processUrl)) : undefined,
   ]);
   return {
     type: 'boot',
     processWorkerUrl: processUrl.href,
     processWorkerSource,
     displaySource,
+    appsSource,
     hostname: options.hostname,
     trace: options.trace,
     stats: options.stats,

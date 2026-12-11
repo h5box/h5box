@@ -196,17 +196,24 @@ function boot(msg: BootMessage): void {
     if (msg.webcodecs !== false) platform.webcodecs = createWebCodecsHost();
     // --- webcodecs (end) ---
     // The display's module, next to the process worker's script (scripts/build.mjs: an IIFE that sets h5boxDisplay).
-    const displayUrl = new URL('display.js', msg.processWorkerUrl).href;
-    platform.loadDisplay = async () => {
-      const copy = msg.displaySource === undefined ? displayUrl : workerScriptUrl(displayUrl, msg.displaySource);
+    // A script the page sent with the boot message (BootOptions.preload) runs from a blob: URL, without a request.
+    const importCopy = (url: string, source: string | undefined): void => {
+      const copy = workerScriptUrl(url, source);
       try {
         importScripts(copy);
       } catch (err) {
         // A Content-Security-Policy that has no blob: in script-src: from where it is.
-        if (copy === displayUrl) throw err;
-        importScripts(displayUrl);
+        if (copy === url) throw err;
+        importScripts(url);
       } finally {
-        if (copy !== displayUrl) URL.revokeObjectURL(copy);
+        if (copy !== url) URL.revokeObjectURL(copy);
+      }
+    };
+    const displayUrl = new URL('display.js', msg.processWorkerUrl).href;
+    platform.loadDisplay = async () => {
+      try {
+        importCopy(displayUrl, msg.displaySource);
+      } finally {
         msg.displaySource = undefined;
       }
       return (self as unknown as { h5boxDisplay: Awaited<ReturnType<NonNullable<Platform['loadDisplay']>>> }).h5boxDisplay;
@@ -223,8 +230,20 @@ function boot(msg: BootMessage): void {
     platform.loadBus = lazy('display.bus.js', 'h5boxBus');
     // PNG encoder for Display.capture() / screenshot(), loaded on first capture.
     platform.loadPng = lazy('display.png.js', 'h5boxPng');
-    // Applications registry (apps.ts + desktop-entry.ts), loaded on first apps()/icon()/launch()/desktop attach.
-    platform.loadApps = lazy('display.apps.js', 'h5boxApps');
+    // Applications registry (apps.ts + desktop-entry.ts), loaded on first apps()/icon()/launch()/desktop attach; a desktop
+    // asks for it as it starts, so with preload 'desktop' it comes with the boot message, as display.js does.
+    const appsUrl = new URL('display.apps.js', msg.processWorkerUrl).href;
+    platform.loadApps = async () => {
+      const g = self as unknown as { h5boxApps?: Awaited<ReturnType<NonNullable<Platform['loadApps']>>> };
+      if (!g.h5boxApps) {
+        try {
+          importCopy(appsUrl, msg.appsSource);
+        } finally {
+          msg.appsSource = undefined;
+        }
+      }
+      return g.h5boxApps!;
+    };
     // The AArch64 translator's core (docs/arm64-jit.md), next to the worker scripts, when the first such program is loaded.
     platform.loadArm64Core = async () => {
       const response = await fetch(new URL('arm64.core.wasm', msg.processWorkerUrl).href);

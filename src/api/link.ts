@@ -138,6 +138,8 @@ export interface BootMessage {
    * display's first use (BootOptions.preload): the kernel then loads it from a blob: URL, without a request.
    */
   displaySource?: string;
+  /** The text of display.apps.js, downloaded the same way for a desktop (BootOptions.preload 'desktop'), which lists the applications as it starts. */
+  appsSource?: string;
   hostname?: string;
   trace?: boolean;
   /** Kernel-call statistics (BootOptions.stats). */
