@@ -5,6 +5,8 @@
 // by looking every round of its loop) and reaped with wait4(WNOHANG).
 
 import * as A from '../../shared/abi.ts';
+import { utf8Decode } from '../../shared/codec.ts';
+import { SCRIPT_PREFIX } from '../../shared/jsexe.ts';
 import { K } from '../../shared/kcalls.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { bytes } from './buffer.ts';
@@ -159,6 +161,8 @@ function isTextScript(rt: Runtime, path: string, cwd: string | undefined): boole
   const head = rt.sys.call(K.read, fd, 256);
   rt.sys.call(K.close, fd);
   if (!(head instanceof Uint8Array)) return false;
+  // A JavaScript executable the kernel would not run (another version): no shell script either.
+  if (utf8Decode(head.subarray(0, SCRIPT_PREFIX.length)) === SCRIPT_PREFIX) return false;
   for (let i = 0; i < head.length; i++) {
     const b = head[i];
     if (b === 0x7f || (b < 32 && b !== 9 && b !== 10 && b !== 12 && b !== 13)) return false;

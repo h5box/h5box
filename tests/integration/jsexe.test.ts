@@ -13,7 +13,7 @@ import { SCRIPT_MAGIC } from '../../src/shared/jsexe.ts';
 import { CH_HEADER_BYTES, CH_NR, CH_REQ_LEN, CH_STATE, ST_IDLE, ST_REQUEST, ST_RESPONSE } from '../../src/shared/channel.ts';
 import { E } from '../../src/shared/errno.ts';
 import { K } from '../../src/shared/kcalls.ts';
-import { boot, type TestKernel } from './helpers.ts';
+import { boot, hasApp, type TestKernel } from './helpers.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -39,6 +39,16 @@ describe('JavaScript executables', () => {
       const viaShell = await plain.exec(['sh', '-c', '/bin/probe args; echo status=$?']);
       assert.match(viaShell.stdout, /status=12[67]\n$/);
       assert.doesNotMatch(viaShell.stdout, /\["\/bin\/probe"/);
+      // One of another format is refused the same way, not as a file that is no executable (ENOEXEC).
+      plain.kernel.writeFile('/bin/probe-v1', `//h5box:jsexe 1\n${probeBody}`, 0o755);
+      await assert.rejects(plain.exec(['/bin/probe-v1', 'args']), /EACCES/);
+      if (hasApp('busybox')) {
+        // BusyBox's shell runs what exec refuses with ENOEXEC as a shell script: not these.
+        for (const file of ['/bin/probe', '/bin/probe-v1']) {
+          const r = await plain.exec(['/usr/bin/busybox', 'sh', '-c', `${file} args; echo status=$?`]);
+          assert.equal(r.stdout, 'status=126\n', `${file}: ${r.stderr}`);
+        }
+      }
     } finally {
       plain.stop();
     }
@@ -73,6 +83,8 @@ describe('JavaScript executables', () => {
     // 1. Old-format //h5box:jsexe 1 artifact must fail explicitly with ENOEXEC rather than running with misaligned codec.
     t.kernel.writeFile('/bin/probe-v1', `//h5box:jsexe 1\n${probeBody}`, 0o755);
     await assert.rejects(t.exec(['/bin/probe-v1', 'args']), /ENOEXEC.*jsexe 2/);
+    // What is wrong with it is in the kernel's log too: a shell or execve says no more than ENOEXEC.
+    assert.ok(t.logs.some((l) => l.startsWith('[warn]') && l.includes('/bin/probe-v1') && l.includes('//h5box:jsexe 2')), t.logs.join('\n'));
     const viaShell = await t.exec(['sh', '-c', '/bin/probe-v1 args; echo status=$?']);
     assert.doesNotMatch(viaShell.stdout, /\["\/bin\/probe-v1"/);
     assert.doesNotMatch(viaShell.stdout, /status=0\n$/);

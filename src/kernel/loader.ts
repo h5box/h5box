@@ -105,6 +105,8 @@ export class Loader {
   // --- arm64 (end) ---
   /** Yields a macrotask while copying large wasm modules during preparation. */
   private readonly yieldTurn: (() => Promise<void>) | undefined;
+  /** The kernel's log, for what an errno does not say. */
+  private readonly warn: (message: string) => void;
 
   constructor(
     vfs: Vfs,
@@ -112,6 +114,7 @@ export class Loader {
     arm64: Arm64Option | boolean = false,
     yieldTurn?: () => Promise<void>,
     inUseArm64?: () => Set<SharedArrayBuffer>,
+    warn: (message: string) => void = () => {},
   ) {
     this.vfs = vfs;
     this.scripts = scripts;
@@ -128,6 +131,7 @@ export class Loader {
         }
       : null;
     this.yieldTurn = yieldTurn;
+    this.warn = warn;
   }
 
   async load(
@@ -212,19 +216,26 @@ export class Loader {
       return this.load(ctx, cred, ctx.cwd, interp, next, task, depth + 1);
     }
 
-    const script = isScript(head);
-    if (script && !this.scripts) {
+    // A JavaScript executable of any version: without the option refused alike (EACCES, which a shell does not take
+    // for a script of its own, as it does a file that fails with ENOEXEC); with it, run if it is of this version.
+    const jsexe = hasPrefix(head, SCRIPT_PREFIX_BYTES);
+    if (jsexe && !this.scripts) {
       if (inode instanceof MemFile) inode.sb.trimCache();
       throw new KError(E.ACCES, 'JavaScript executables are not enabled');
     }
+    const script = jsexe && hasPrefix(head, SCRIPT_MAGIC_BYTES);
     // --- arm64 (begin) ---
     // Without the option, such a file is what it was before: not an executable of this kernel.
     const arm64 = this.a64 !== null && isArm64Elf(head);
     // --- arm64 (end) ---
     if (!isWasm(head) && !script && !arm64) {
       if (inode instanceof MemFile) inode.sb.trimCache();
-      if (hasPrefix(head, SCRIPT_PREFIX_BYTES)) {
-        throw new KError(E.NOEXEC, `unsupported JavaScript executable format (expected ${SCRIPT_MAGIC.trimEnd()})`);
+      if (jsexe) {
+        // ENOEXEC is all execve, a shell or child_process can tell: what is wrong goes to the kernel's log too.
+        const found = utf8Decode(head.subarray(0, Math.min(head.indexOf(10) >>> 0, 64)));
+        const why = `${absolute}: ${found} is a JavaScript executable for another kernel version (expected ${SCRIPT_MAGIC.trimEnd()}): rebuild or update it`;
+        this.warn(why);
+        throw new KError(E.NOEXEC, why);
       }
       throw new KError(E.NOEXEC);
     }
@@ -502,10 +513,6 @@ function hasPrefix(head: Uint8Array, prefix: Uint8Array): boolean {
   if (head.length < prefix.length) return false;
   for (let i = 0; i < prefix.length; i++) if (head[i] !== prefix[i]) return false;
   return true;
-}
-
-function isScript(head: Uint8Array): boolean {
-  return hasPrefix(head, SCRIPT_MAGIC_BYTES);
 }
 
 /** What a script image instantiates: nothing (the empty module, which needs no memory). */

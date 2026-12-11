@@ -481,6 +481,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
         }
         return busy;
       },
+      (message) => this.platform.log('warn', message),
     );
     this.net = new NetStack(this, opts.network ?? null, opts.dns ?? null);
     opts.network?.attach?.(backendKernel(this));

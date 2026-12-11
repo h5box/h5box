@@ -22,6 +22,19 @@ describe('Node.js child_process and cluster', { skip }, () => {
     return r.stdout;
   };
 
+  it('keeps ENOEXEC for a JavaScript executable of another version rather than running it with /bin/sh', async () => {
+    t.kernel.writeFile('/work/old-jsexe', '//h5box:jsexe 1\nreturn 0;\n', 0o755);
+    const out = await run([
+      '-e',
+      `const cp = require('node:child_process');
+const r = cp.spawnSync('/work/old-jsexe', ['-v'], { encoding: 'utf8' });
+let code;
+try { cp.execFileSync('/work/old-jsexe', ['-v']); } catch (e) { code = e.code; }
+console.log(r.error?.code, r.status, code);`,
+    ]);
+    assert.equal(out, 'ENOEXEC null ENOEXEC\n');
+  });
+
   it('passes TCP servers, TCP sockets, and UDP sockets over child_process IPC', async () => {
     t.kernel.writeFile(
       '/work/ipc-handles.cjs',
