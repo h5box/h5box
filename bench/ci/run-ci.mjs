@@ -10,6 +10,7 @@
 //     [--out out/run-chromium.json] [--summary-out out/summary.md] [--apps-meta <path>]
 //     [--python-native <path>] [--allow-system-python] [--a64-root <dir>] [--kernels-arm64 <path>]
 //     [--memory-order] [--order-rounds 20] [--browser-order-rounds 5] [--h5box-only]
+//     [--arm64-wasm-kernels [--kernels-wasm <path>]] [--arm64-mips]
 //     [--trigger weekly|release|manual|local]
 
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -36,6 +37,8 @@ import {
 } from './stats.mjs';
 import { ARM64_SKIPPED_WORKLOADS, ARM64_WORKLOAD_NOTES, KERNEL_SUMS, WORKLOADS } from './workloads.mjs';
 import { combineMemoryOrderRuns, runBrowserMemoryOrder, runNodeMemoryOrder } from './arm64-order.mjs';
+import { buildTranslationMips, runBrowserMips } from './arm64-mips.mjs';
+import { buildWasmKernelsSection, renderArm64ExtrasMarkdown, runArm64WasmKernels } from './arm64-wasm.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BENCH = path.resolve(HERE, '..');
@@ -972,6 +975,8 @@ async function main() {
       'memory-order': { type: 'boolean', default: false },
       'order-rounds': { type: 'string', default: '20' },
       'browser-order-rounds': { type: 'string', default: '5' },
+      'arm64-wasm-kernels': { type: 'boolean', default: false },
+      'arm64-mips': { type: 'boolean', default: false },
       trigger: { type: 'string', default: '' },
       tag: { type: 'string', default: '' },
       'run-id': { type: 'string', default: '' },
@@ -1061,6 +1066,16 @@ async function main() {
     } else if ((!h5boxOnly && !fs.existsSync(kernelsNative)) || !fs.existsSync(kernelsWasm)) {
       throw new Error(`missing kernels binaries (${kernelsNative}, ${kernelsWasm}): run bench/build.sh first`);
     }
+  }
+
+  // ARM64 lane extras: the same-host Wasm column of the compute kernels, and the translator's steady-state MIPS.
+  const arm64Wasm = Boolean(opts['arm64-wasm-kernels']);
+  const arm64Mips = Boolean(opts['arm64-mips']);
+  if ((arm64Wasm || arm64Mips) && (!isArm64 || !isBrowser)) {
+    throw new Error('--arm64-wasm-kernels and --arm64-mips need --mode arm64 with a browser');
+  }
+  if (arm64Wasm && (!fs.existsSync(kernelsWasm) || !fs.existsSync(rootfsPath))) {
+    throw new Error(`--arm64-wasm-kernels needs ${kernelsWasm} (BENCH_TARGETS=wasm32-wasi bash bench/build.sh) and ${rootfsPath} (npm run build)`);
   }
 
   const viteDir = path.resolve(opts['vite-dir']);
@@ -1243,6 +1258,31 @@ async function main() {
       }
     }
 
+    let wasmKernelsRaw = null;
+    let mipsRaw = null;
+    if (arm64Wasm) {
+      wasmKernelsRaw = await runArm64WasmKernels({
+        browser,
+        server: benchServer,
+        kernelsWasm,
+        nativeRunner,
+        parse: (text) => parseMeasurementLines('kernels', text),
+        reps,
+        warmup,
+        scale,
+        log: (line) => process.stderr.write(`${line}\n`),
+      });
+      problems.push(...wasmKernelsRaw.problems);
+    }
+    if (arm64Mips) {
+      try {
+        mipsRaw = await runBrowserMips({ browser, server: benchServer });
+        for (const r of mipsRaw.results) process.stderr.write(`mips ${r.name}: ${r.insnsPerRun} insns/run, ${r.runs} runs, ${r.translatedPct.toFixed(3)}% translated\n`);
+      } catch (err) {
+        problems.push(`arm64 mips: ${err?.message || err}`);
+      }
+    }
+
     cpuAfter = readProcStatCpu();
     const boxVersions = boxRunner ? await boxRunner.versions() : {};
     const userAgent = boxRunner?.userAgent ?? null;
@@ -1418,13 +1458,24 @@ async function main() {
       benchmarks,
       ...(skipped.length ? { skipped } : {}),
       ...(memoryOrder ? { memoryOrder } : {}),
+      ...(wasmKernelsRaw
+        ? {
+            wasmKernels: buildWasmKernelsSection(wasmKernelsRaw, {
+              host: browserChoice,
+              pairing: h5boxOnly ? 'h5box-only' : 'AB/BA',
+              cpuStealNoisy,
+              noiseThresholdPct: NOISE_IQR_PCT,
+            }),
+          }
+        : {}),
+      ...(mipsRaw ? { translationMips: buildTranslationMips(mipsRaw, { host: browserChoice, hostVersion: browserVersion }) } : {}),
       problems,
     };
 
     const validationErrors = validateRunData(data);
     const jsonText = JSON.stringify(data, null, 2) + '\n';
     const jsonSha256 = createHash('sha256').update(jsonText).digest('hex');
-    const summaryMd = renderMarkdownSummary(data, { jsonSha256, jsonFile: opts.out ? path.basename(opts.out) : null });
+    const summaryMd = renderMarkdownSummary(data, { jsonSha256, jsonFile: opts.out ? path.basename(opts.out) : null }) + renderArm64ExtrasMarkdown(data);
 
     if (opts['summary-out']) {
       fs.mkdirSync(path.dirname(path.resolve(opts['summary-out'])), { recursive: true });

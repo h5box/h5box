@@ -252,6 +252,17 @@ export function validateRunData(data, { requireFull = false, expectedSha = null,
       errs.push('malformed memoryOrder section');
     }
   }
+  // ARM64 lane extras (optional): the same-host Wasm column and the translator's steady-state MIPS.
+  if (data.wasmKernels !== undefined && data.wasmKernels !== null) {
+    if (!Array.isArray(data.wasmKernels.benchmarks) || data.wasmKernels.benchmarks.length === 0) errs.push('malformed wasmKernels section');
+    else for (const b of data.wasmKernels.benchmarks) if (b.checkOk === false) errs.push(`checksum mismatch on wasm ${b.id}`);
+  }
+  if (data.translationMips !== undefined && data.translationMips !== null) {
+    const items = data.translationMips.items;
+    if (!Array.isArray(items) || items.length === 0 || items.some((it) => !(it?.mips?.median > 0) || !(it.insnsPerRun > 0))) {
+      errs.push('malformed translationMips section');
+    }
+  }
 
   if (Array.isArray(data.benchmarks)) {
     for (const b of data.benchmarks) {
