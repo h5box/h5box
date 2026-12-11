@@ -1,6 +1,7 @@
 // What the npm package has besides dist/ (scripts/build-npm.mjs): node/ is JavaScript without source maps, types/ the
 // declarations of the entries, THIRD-PARTY-LICENSES.txt the licences of what dist/ and node/ bundle; dist/ is as the
-// build left it. Those files, copied out of the tree (where no source is), boot a box under Node. Built in a copy of the
+// build left it. Those files, copied out of the tree (where no source is), boot a box under Node and run bin/h5box.mjs
+// (tests/integration/cli.test.ts tries the command line itself, from the sources). Built in a copy of the
 // tree, as tests/integration/pack-dist.test.ts does: a build rewrites dist/, which browser tests beside it may be serving.
 
 import assert from 'node:assert/strict';
@@ -24,7 +25,7 @@ describe('the npm package (scripts/build-npm.mjs)', () => {
   // The package's files, out of the tree: nothing there to fall back on.
   const pkg = join(tmp, 'package');
   const stage = () => {
-    for (const p of ['dist', 'node', 'types', 'userland/bin/toolbox.wasm', 'userland/applets.json', 'package.json', 'THIRD-PARTY-LICENSES.txt']) {
+    for (const p of ['bin/h5box.mjs', 'dist', 'node', 'types', 'userland/bin/toolbox.wasm', 'userland/applets.json', 'package.json', 'THIRD-PARTY-LICENSES.txt']) {
       cpSync(join(repo, p), join(pkg, p), { recursive: true });
     }
   };
@@ -39,7 +40,7 @@ describe('the npm package (scripts/build-npm.mjs)', () => {
     assert.ok(!dist.some((f) => f.endsWith('.d.ts')));
 
     const built = under(join(repo, 'node'));
-    for (const f of ['index.js', 'worker.js', 'agent.mcp.js']) assert.ok(built.includes(f), f);
+    for (const f of ['index.js', 'worker.js', 'cli.js', 'agent.mcp.js']) assert.ok(built.includes(f), f);
     assert.deepEqual(built.filter((f) => !f.endsWith('.js')), [], 'node/ has JavaScript alone (no source maps)');
     // Started on Node 22.0 too: nothing of what came later, the sources' way of starting process workers (build-npm.mjs
     // fails on a source file that is still named there).
@@ -68,6 +69,15 @@ describe('the npm package (scripts/build-npm.mjs)', () => {
     const r = node(['--input-type=module', '-e', script], { cwd: tmp });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(JSON.parse(r.stdout), { status: 0, code: 0, signal: null, stdout: 'from-the-package\n', stderr: '' });
+  });
+
+  it("runs h5box's command line from node/cli.js", () => {
+    const h5box = join(pkg, 'bin/h5box.mjs');
+    const r = node([h5box, 'sh'], { cwd: tmp, input: 'echo hi; uname -s\n' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, 'hi\nLinux\n');
+    assert.equal(node([h5box, '--version'], { cwd: tmp }).stdout, `h5box ${JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).version}\n`);
+    assert.equal(node([h5box, 'sh', '-c', 'exit 7'], { cwd: tmp }).status, 7);
   });
 
   it('its declarations type-check where they are used (moduleResolution bundler and nodenext)', () => {

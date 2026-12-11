@@ -26,6 +26,7 @@ export const nodeBuild = {
   entryPoints: {
     index: 'src/node/index.ts',
     worker: 'src/runtime/worker.node.ts',
+    cli: 'src/cli/main.ts',
     'agent.mcp': 'src/agent/mcp.ts',
   },
   outdir: 'node',
