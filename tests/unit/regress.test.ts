@@ -109,7 +109,7 @@ const CASES: Case[] = [
     lanes: GATE,
     files: {
       'e2e:chromium': ['56-lite-mount.mjs', '56-lite.mjs', '77-volumes.mjs', '88-dist-package.mjs'],
-      integration: ['tests/integration/pack-dist.test.ts'],
+      integration: ['tests/integration/npm-build.test.ts', 'tests/integration/pack-dist.test.ts'],
     },
   },
   {
@@ -223,6 +223,7 @@ const CASES: Case[] = [
         'tests/integration/egui.test.ts',
         'tests/integration/gridcraft.test.ts',
         'tests/integration/modeling.test.ts',
+        'tests/integration/npm-build.test.ts',
         'tests/integration/pack-dist.test.ts',
         'tests/integration/pdfcraft.test.ts',
         'tests/integration/session-bus.test.ts',
@@ -247,10 +248,10 @@ const CASES: Case[] = [
     files: { integration: { includes: ['tests/integration/localdir.test.ts'] }, 'e2e:chromium': { includes: ['60-vite.mjs'], excludes: ['41-udp.mjs'] } },
   },
   {
-    name: 'NOTICE: the tests that pack the release',
+    name: 'NOTICE: the tests that pack the release and the npm package',
     changed: ['NOTICE'],
     lanes: ['unit', 'integration', ...BROWSERS],
-    files: { integration: ['tests/integration/pack-dist.test.ts'], 'e2e:chromium': ['88-dist-package.mjs'] },
+    files: { integration: ['tests/integration/npm-build.test.ts', 'tests/integration/pack-dist.test.ts'], 'e2e:chromium': ['88-dist-package.mjs'] },
   },
   { name: 'the toolchain runs nothing', changed: ['tools/toolchain/build-git.sh', 'tools/build-programs.mjs'], lanes: [], quiet: 2 },
   {

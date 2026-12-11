@@ -1,5 +1,6 @@
 // Node.js host: process workers are worker_threads. Used by the test suite
-// and the command-line runner.
+// and the command-line runner, from the sources (a checkout: Node strips their
+// types) or as built into node/ (scripts/build-npm.mjs, the npm package).
 
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -48,7 +49,10 @@ function withFloor(limits: WorkerLimits): WorkerLimits {
   return out;
 }
 
-const WORKER_URL = new URL('../runtime/worker.node.ts', import.meta.url);
+declare const H5BOX_BUNDLED_NODE: boolean;
+// Built into node/ (scripts/build-npm.mjs defines H5BOX_BUNDLED_NODE true): the process worker is node/worker.js,
+// JavaScript already, and the AArch64 translator's core is dist/arm64.core.wasm. Each place tests it as it is (the
+// bundle's minifier then drops the other way), not through a variable: nothing of the sources' way is left there.
 
 /** The relative .ts imports of a module, static and dynamic, once its types are gone. */
 const IMPORT = /\b(?:from|import)\s*\(?\s*(['"])(\.\.?\/[^'"\n]+\.ts)\1/g;
@@ -58,9 +62,10 @@ const IMPORT = /\b(?:from|import)\s*\(?\s*(['"])(\.\.?\/[^'"\n]+\.ts)\1/g;
  * stripped by Node's own stripper here, once per host process. A worker given these does not start that
  * stripper in its own isolate, which is most of what a new worker costs (docs/process-start.md).
  */
-let workerModules: [string, string][] | undefined;
-function processWorkerModules(): [string, string][] {
+let workerModules: { entry: string; modules: [string, string][] } | undefined;
+function processWorkerModules(): { entry: string; modules: [string, string][] } {
   if (workerModules) return workerModules;
+  const entry = new URL('../runtime/worker.node.ts', import.meta.url);
   const modules = new Map<string, string>();
   const visit = (url: URL): void => {
     if (modules.has(url.href)) return;
@@ -75,11 +80,11 @@ function processWorkerModules(): [string, string][] {
     if (type !== 'ExperimentalWarning') emitWarning.call(process, warning, ...(rest as []));
   }) as typeof process.emitWarning;
   try {
-    visit(WORKER_URL);
+    visit(entry);
   } finally {
     process.emitWarning = emitWarning;
   }
-  return (workerModules = [...modules]);
+  return (workerModules = { entry: entry.href, modules: [...modules] });
 }
 
 /**
@@ -130,17 +135,23 @@ class NodeWorker implements TransferringWorker {
   /** Whether the kernel has started a JavaScript executable here: only then does it take the runtime's code. */
   private script = false;
 
-  constructor(limits: WorkerLimits) {
-    this.worker = new Worker(WORKER_BOOT, {
-      eval: true,
-      workerData: { modules: processWorkerModules(), entry: WORKER_URL.href },
+  /** `running`: the workers not yet exited, each until it has. */
+  constructor(limits: WorkerLimits, running: Set<Promise<unknown>>) {
+    const options = {
       stdout: false,
       stderr: false,
       // Workers inherit the parent's flags; one that only applies to code given
       // on the command line (node --input-type=module -e ...) would stop them.
       execArgv: process.execArgv.filter((arg) => !arg.startsWith('--input-type')),
       resourceLimits: limits,
-    });
+    };
+    this.worker =
+      typeof H5BOX_BUNDLED_NODE === 'boolean' && H5BOX_BUNDLED_NODE
+        ? new Worker(new URL('./worker.js', import.meta.url), options)
+        : new Worker(WORKER_BOOT, { ...options, eval: true, workerData: processWorkerModules() });
+    const exited = new Promise((resolve) => this.worker.once('exit', resolve));
+    running.add(exited);
+    void exited.then(() => running.delete(exited));
     this.worker.on('message', (data) => {
       if (!isCodeCacheOffer(data)) this.onmessage?.(data);
       else if (this.script) codeCache.offer(data.entries);
@@ -157,12 +168,18 @@ class NodeWorker implements TransferringWorker {
     this.worker.postMessage(message, transfer as never);
   }
 
-  terminate(): void {
-    void this.worker.terminate();
+  /** Resolves with the worker's exit code once its thread has stopped. */
+  terminate(): Promise<number> {
+    return this.worker.terminate();
   }
 }
 
-export function createNodePlatform(opts: NodePlatformOptions = {}): LimitingPlatform {
+export interface NodePlatform extends LimitingPlatform {
+  /** Resolves once every process worker started so far has exited: after Kernel.stop(), once their threads are gone. */
+  workersExited(): Promise<void>;
+}
+
+export function createNodePlatform(opts: NodePlatformOptions = {}): NodePlatform {
   const log =
     opts.log ??
     ((level: string, message: string): void => {
@@ -178,8 +195,12 @@ export function createNodePlatform(opts: NodePlatformOptions = {}): LimitingPlat
         `JavaScript programs in the box get that, not memoryLimitMb (${limitMb} MiB) nor the box's memory limit`,
     );
   }
+  const running = new Set<Promise<unknown>>();
   return {
-    createProcessWorker: (limits?: WorkerLimits) => new NodeWorker(withFloor({ ...defaults, ...limits })),
+    createProcessWorker: (limits?: WorkerLimits) => new NodeWorker(withFloor({ ...defaults, ...limits }), running),
+    workersExited: async () => {
+      while (running.size) await Promise.all(running);
+    },
     yieldMacrotask: () => new Promise<void>((resolve) => setImmediate(resolve)),
     log,
     cpuCount: availableParallelism(),
@@ -194,7 +215,8 @@ export function createNodePlatform(opts: NodePlatformOptions = {}): LimitingPlat
     requestAudio: opts.audio,
     serial: () => opts.serialPorts,
     loadSerial: () => import('../serial/driver.ts'),
-    loadArm64Core: async () => readFileSync(new URL('../arm64/core.wasm', import.meta.url)),
+    loadArm64Core: async () =>
+      readFileSync(typeof H5BOX_BUNDLED_NODE === 'boolean' && H5BOX_BUNDLED_NODE ? new URL('../dist/arm64.core.wasm', import.meta.url) : new URL('../arm64/core.wasm', import.meta.url)),
     loadArm64Cache: () => import('./arm64-cache.ts'),
     // zlib's own threads (libuv's pool), not this one.
     packChunk: (raw) =>

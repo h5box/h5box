@@ -1,5 +1,6 @@
 // The licences of the npm packages a build bundles: THIRD-PARTY-LICENSES.txt of the release package
-// (scripts/pack-dist.mjs, read off the source maps).
+// (scripts/pack-dist.mjs, read off dist/'s source maps) and of the npm package (scripts/build-npm.mjs: those
+// and node/'s, read off esbuild's metafile; node/ has no source maps).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,6 +25,21 @@ export function packageOf(source) {
   if (at < 0) return null;
   const [scope, name] = source.slice(at + 'node_modules/'.length).split('/');
   return scope.startsWith('@') ? `${scope}/${name}` : scope;
+}
+
+/**
+ * What the source maps among `files` (paths under `dir`) say each built file is made of: [file, the paths of its
+ * sources], each file named with `prefix` before it.
+ */
+export function mapSources(dir, files, prefix = '') {
+  return files.filter((f) => f.endsWith('.map')).map((map) => [`${prefix}${map.slice(0, -'.map'.length)}`, JSON.parse(fs.readFileSync(path.join(dir, map), 'utf8')).sources]);
+}
+
+/** The same of an esbuild build's metafile: [each JavaScript file it wrote, the paths of the inputs it has code of]. */
+export function metafileSources(metafile) {
+  return Object.entries(metafile.outputs)
+    .filter(([out]) => out.endsWith('.js'))
+    .map(([out, o]) => [out, Object.keys(o.inputs).filter((i) => o.inputs[i].bytesInOutput > 0)]);
 }
 
 /**

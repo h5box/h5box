@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { tar } from '../tools/tar.mjs';
-import { packagesIn, thirdPartyLicenses } from './licenses.mjs';
+import { mapSources, packagesIn, thirdPartyLicenses } from './licenses.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -56,12 +56,6 @@ function commit() {
   } catch {
     return { id: null, time: 0 };
   }
-}
-
-/** The npm packages bundled in the files of `dist` (from their source maps): name -> the files they are in. */
-function bundledPackages(dist, files) {
-  const maps = files.filter((f) => f.endsWith('.map'));
-  return packagesIn(maps.map((map) => [map.slice(0, -'.map'.length), JSON.parse(fs.readFileSync(path.join(dist, map), 'utf8')).sources]));
 }
 
 /** Writes one reproducible .tar.gz archive and its SHA256SUMS file into `out`. */
@@ -109,7 +103,7 @@ export function packDist({ out = path.join(root, 'release'), build = true } = {}
     files.set(`LICENSES/${f}`, fs.readFileSync(path.join(root, 'LICENSES', f)));
   }
   // Licence gate still scans every dist/*.map before maps are routed to the companion archive.
-  files.set('THIRD-PARTY-LICENSES.txt', Buffer.from(thirdPartyLicenses(bundledPackages(dist, built), 'The files of this package bundle the following npm packages (NOTICE says how each is used).')));
+  files.set('THIRD-PARTY-LICENSES.txt', Buffer.from(thirdPartyLicenses(packagesIn(mapSources(dist, built)), 'The files of this package bundle the following npm packages (NOTICE says how each is used).')));
   const listed = [...files.keys()].sort().map((p) => ({ path: p, bytes: files.get(p).length, sha256: sha256(files.get(p)) }));
   files.set('MANIFEST.json', Buffer.from(`${JSON.stringify({ name: 'h5box-dist', version, commit: id, files: listed }, null, 2)}\n`));
 

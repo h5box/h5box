@@ -14,3 +14,6 @@ demo/portal.capture.js
 demo/portal.agent.js
 .claude/worktrees/
 .regress/
+/node/
+/types/
+/THIRD-PARTY-LICENSES.txt
