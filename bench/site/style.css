@@ -694,6 +694,27 @@ pre code {
   text-align: center;
 }
 
+/* AI sandbox highlight cards (begin) */
+.hl-section {
+  border-color: var(--accent-soft);
+}
+.hl-grid {
+  margin-top: 0;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+}
+.hl-card {
+  background: var(--surface-alt);
+}
+.hl-card .kpi-label .pill {
+  margin-left: 4px;
+}
+.hl-vs {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+/* AI sandbox highlight cards (end) */
+
 @media (max-width: 720px) {
   .topbar-inner {
     flex-direction: column;
