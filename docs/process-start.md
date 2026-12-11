@@ -1,6 +1,6 @@
 # 进程启动与 Worker 复用
 
-agent 把 box 当执行沙箱，反复执行短命令、管道与连环 fork。本文记录进程启动各段耗时、Worker 复用（`src/kernel/workerpool.ts`）、内存池清零与回收（`src/kernel/mempool.ts`、`src/kernel/mm.ts`）、Node 宿主/盒内 Node.js 启动优化以及 `posix_spawn` 的设计取舍、跨模块约定、坑与实测数字。
+agent 把 box 当执行沙箱，反复执行短命令、管道与连环 fork。本文记录进程启动各段耗时、Worker 复用（`src/kernel/workerpool.ts`）、内存池清零与回收（`src/kernel/mempool.ts`、`src/kernel/mm.ts`）、Node 宿主/盒内 Node.js 启动优化、`posix_spawn` 与管道快路径的设计取舍、跨模块约定、坑与实测数字。
 
 ## 关键结论与数字
 
@@ -88,6 +88,20 @@ Node 宿主（`src/node/platform.ts`）从源码直跑 `.ts`。此前每个新 W
 
 - 耗时与父内存脏页量无关；去 Asyncify 收益体现在大程序非叶调用上：Node 与 Chromium 下 `rg -P` 快 **25–30%**、`fd -x` 快 **37–43%**，字面量 `rg` 持平（热路径为叶函数）。体积变化见 [third-party-programs.md](third-party-programs.md)；`dist` 增 ~3.6 KB；盒内 Node `child_process` 仍走 `K.spawn` 230，热路径不变（2 万次 `ENOENT` 4.16 → 4.32 µs）。
 
+## 管道的同步快路径与系统调用通道
+
+管道连起来的命令与 `/dev/zero` 的读写每次都经系统调用通道（`src/shared/channel.ts`）。v0.11 起：
+
+- **通道 1 MiB 整块**：每线程通道 `DEFAULT_CHANNEL_BYTES` 为 1 MiB + 8 KiB（每线程多 8 KiB，约 +0.78%），单次读写载荷上限 `MAX_IO_BYTES` 是整 1 MiB；多出的 8 KiB 放通道头、租约字、编码的对齐填充与套接字的控制数据。1 MiB 的读写不再拆成两次内核调用加一次 `K.poll`。
+- **字节载荷 8 字节对齐**（`src/shared/codec.ts`）：`T_BYTES`（标签 11）按所在位置补 0–7 字节对齐到 8 字节，避开 V8 拷共享内存时不对齐的慢路径；旧的不对齐标签 7 停用，一端是旧构建时立即报 `corrupt syscall message`，不会静默错位。
+- **读管道直写通道**：`K.read` 读管道经 `PipeEnd.readInto()`，`Pipe.takeInto()` 把数据直接写进通道的回复区（`SyscallServer.prepareBytesReply()`，处理函数返回 `REPLY_READY`，内核再 `publishEncoded()`），不再每次分配一份再拷一遍。
+- **同步快路径**：`PipeEnd` 的 `read`、`readInto`、`write` 不用等时同步返回、不建 Promise；`WaitQueue` 只有 0 或 1 个等待者时不建集合；只有一个写者在等时按它要的空间才叫醒它，逐字节读不再每读一次就叫醒一次。
+- **写管道不复制**：来自阻塞系统调用（`K.write`、`K.rwf_write`）的数据在调用结束前一直在通道里，`PipeEnd.write` 带 `pinned` 直接接着读通道视图、不 `slice()`；别处来的只复制没写进去的尾部。`PIPE_BUF`（4096 B）以内的写照旧原子。
+- **`/dev/zero`**：`read`、`pread` 返回复用的只读零缓冲（按需长到至多 1 MiB），不再每次分配；负长度得空缓冲。
+- **`F_SETPIPE_SZ`**：root 可设到 16 MiB（`PIPE_USER_SOFT`，仍受每用户软限与 `Limits.charge` 约束），别的用户上限仍是 1 MiB（`PIPE_MAX_SIZE`）。
+- **等待的善后**：写等待因 `EINTR` 或进程退出结束时清掉管道记下的写者（只清自己那条），`Waiter.finish()` 放开 `owner`，空闲管道不再拖住已退出的任务与它的通道。
+- **协议版本 `CHANNEL_PROTOCOL = 2`**（改通道、编码的线格式或启动 Worker 的消息时都要升）：内核与进程 Worker 在 `StartMessage` 与 `ready` 里互带，缓存给了不同构建的一对时，Worker 不跑映像、进程以致命信号结束并说明原因，内核与池子结束那个 Worker、只记一次告警并停止预热。JS 可执行文件自带一份编码，首行是 `//h5box:jsexe <CHANNEL_PROTOCOL>`（`src/shared/jsexe.ts`，现为 2）：别的版本没开 `jsExecutables` 得 `EACCES`，开了得 `ENOEXEC` 并记内核日志；`tools/mkrootfs.mjs` 拒绝打包，发版的 `tools/release/check.sh` 也核这一行。
+
 ## Worker 复用设计、约束与坑
 
 通道回收机制（`ST_RELEASED = 5`、`SyscallServer.release()` 写状态字并置 `CH_SIGNAL` 双步唤醒，`SyscallClient.park()` 抛 `ThreadReleased` 展开回事件循环）见源码 `src/shared/channel.ts` 与 `src/runtime/worker-main.ts`。以下为容易踩坑的跨模块约定与设计取舍：
@@ -96,6 +110,7 @@ Node 宿主（`src/node/platform.ts`）从源码直跑 `.ts`。此前每个新 W
 
 - **被杀时不在用户代码**：`SyscallServer.kill()` 换出的原状态须非 `ST_IDLE`（在系统调用、等回应或本地等待中）；未开始跑、停在 `ST_IDLE` 等 `go` 的 fork 子进程亦按保守不复用。
 - **映像与已装库均无异常标签**（`WasmInfo.exceptions`：第 13 段或导入标签）：尽管 `ThreadReleased` 已走 `shared/unwind.ts` 的陷阱 `RuntimeError` 绕过 `catch_all`（[dynamic-loading.md](dynamic-loading.md)“C++ 异常”），仍保留此条件作第二道防线，防新引擎改动令清理代码跑在已回池内存上。
+- **没有陷入，协议相同**：跑的代码陷入（`trap`，含读不懂内核的回复：通道照样回到 `ST_IDLE`）的 Worker 已回事件循环、不在 `park()`，`onWorkerFault()` 一律 `taint` 后结束；`ready` 带的 `CHANNEL_PROTOCOL` 与内核的不同的 Worker 同样结束（见“管道的同步快路径与系统调用通道”）。
 - **未跑过 JS 可执行文件（`tainted`）**：Node 运行时会改写 Worker 全局对象，永不复用（带堆上限的 `spawnScriptThread` 本就不经池子）。**跨模块红线**：`src/nodejs/sys.ts` 自有通道不认 `ST_RELEASED`，因此 **`SyscallServer.release()` 只能在 `WorkerPool.giveBack()` 确认留下后经回调调用**，不得无条件释放。
 - **池子与开关**：`giveBack()` 入池门槛为未标 `retire`、box 运行中且空闲数 `< Math.max(8, workerPool)`（`workerPool` 默认 2）；整体是否超堆滞留上限由入池后的 `unpin()`（或 `exitProcess` 末尾）清退空闲 Worker。`workerReuse` 取值顺序：`BootOptions`/`KernelOptions` → `Platform.workerReuse`（按引擎行为而非引擎名决定，当前各平台均未设）→ `true`。**注意**：`workerReuse: false` 仅关闭复用（空闲池只留新建 Worker），仍沿用改过的池子发放顺序，不能等同于复用前基线。
 
