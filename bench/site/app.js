@@ -5,7 +5,7 @@ const CATEGORIES = [
   { id: 'startup', title: '1. 启动到 Shell', hasNative: false, desc: '浏览器内最小 boot() 就绪、首次 exec 与 dev.html 出提示符（冷/热）' },
   { id: 'desktop', title: '2. 桌面首屏', hasNative: false, desc: '完整桌面镜像（含全部应用与 23 个 Python 包）冷/热首屏与 Range 请求' },
   { id: 'kernels', title: '3. 纯计算核（Wasm / WASI）', hasNative: true, desc: 'bench/c/kernels.c 同源码同版 zig cc 编译对比' },
-  { id: 'tools', title: '4. 常见 CLI 命令与 Git', hasNative: true, desc: '压缩、排序、哈希、gawk、sed、grep 与 400 文件 Git 工作流' },
+  { id: 'tools', title: '4. 常见 CLI 命令与 Git', hasNative: true, desc: '压缩、排序、gawk、sed、grep 与 400 文件 Git 工作流' },
   { id: 'kernel', title: '5. 内核路径：进程、I/O 与管道', hasNative: true, desc: '起进程、fork、256 MiB 管道/读写、小文件与单字节读（原生走 /dev/shm tmpfs）' },
   { id: 'python', title: '6. Python 3.14', hasNative: true, desc: '同版 CPython 3.14.10 启动与纯标准库 7 项基准' },
   { id: 'nodejs', title: '7. Node.js 与前端/TS 编译', hasNative: true, experimental: true, desc: '实验性 jsExecutables: true，运行在浏览器 JS 引擎而非 Wasm 沙箱内' },
@@ -13,7 +13,7 @@ const CATEGORIES = [
 
 const ARM64_CATEGORIES = [
   { id: 'kernels', title: '1. 纯计算核（静态 AArch64 ELF）', desc: 'bench/c/kernels.c 同版 zig cc 编为静态 aarch64-linux-musl ELF，双侧运行同一份二进制' },
-  { id: 'tools', title: '2. 常见 CLI 命令（AArch64）', desc: 'Debian 13 arm64 钉 SHA 包（gzip/xz/zstd/sort/sha256sum/gawk/sed/grep，git-workflow 跳过）' },
+  { id: 'tools', title: '2. 常见 CLI 命令（AArch64）', desc: 'Debian 13 arm64 钉 SHA 包（gzip/xz/zstd/sort/gawk/sed/grep，git-workflow-5x 跳过）' },
   { id: 'kernel', title: '3. 内核路径：进程、I/O 与管道（AArch64）', desc: 'Debian 13 arm64 bash + coreutils（原生临时目录走 /dev/shm tmpfs）' },
   { id: 'python', title: '4. Python 3.14（AArch64）', desc: '同版 CPython 3.14 aarch64-gnu 启动与纯标准库 7 项基准' },
 ];
@@ -33,6 +33,62 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+// Workload revisions: a workload whose amount of work changed gets a new id, so its own history line starts fresh;
+// history.json carries workloadRevisions (old id -> { to }, to = null when retired) so old runs still explain
+// themselves, and a category line breaks wherever the set of items it averages changes.
+const REVISION_TEXT = {
+  replaced: (to) => ({
+    zh: `旧口径：工作量已加大并改为 ${to}，新旧数字不可比，历史曲线不相连`,
+    en: `Old definition: the workload was enlarged as ${to}; the numbers are not comparable and their history lines do not join`,
+  }),
+  retired: { zh: '已下线：不再测量，仅保留历史数据', en: 'Retired: no longer measured, kept for history only' },
+  supersedes: (from, v) => ({
+    zh: `新口径 v${v}：取代 ${from}（工作量加大），历史曲线从本口径起重新计`,
+    en: `Definition v${v}: replaces ${from} with more work; its history line starts here`,
+  }),
+  oldPill: { zh: '旧口径', en: 'old' },
+  retiredPill: { zh: '已下线', en: 'retired' },
+  newPill: (v) => ({ zh: `v${v}`, en: `v${v}` }),
+  catalogBreak: { zh: '项目集变更', en: 'item set changed' },
+};
+
+function pickText(t) {
+  const lang = (document.documentElement.lang || '').toLowerCase().startsWith('en') ? 'en' : 'zh';
+  return t?.[lang] ?? t?.zh ?? '';
+}
+
+function workloadRevision(b) {
+  if (b.supersedes) return { note: REVISION_TEXT.supersedes(b.supersedes, b.workloadVersion ?? 2), pill: REVISION_TEXT.newPill(b.workloadVersion ?? 2), cls: 'ok' };
+  const rev = state.history?.workloadRevisions?.[b.id];
+  if (!rev) return null;
+  return rev.to
+    ? { note: REVISION_TEXT.replaced(rev.to), pill: REVISION_TEXT.oldPill, cls: 'exp' }
+    : { note: REVISION_TEXT.retired, pill: REVISION_TEXT.retiredPill, cls: 'exp' };
+}
+
+function revisionPill(b) {
+  const r = workloadRevision(b);
+  return r ? ` <span class="pill ${r.cls}" title="${esc(pickText(r.note))}">${esc(pickText(r.pill))}</span>` : '';
+}
+
+/** Which items a history point averages: a category point is only joined to neighbours over the same item set. */
+function seriesSegment(metrics, key, isCat) {
+  if (!isCat) return '';
+  return Object.keys(metrics || {}).filter((id) => id.startsWith(`${key}/`)).sort().join(',');
+}
+
+/** A dashed marker between two history points whose item sets differ (the line is not drawn across it). */
+function renderSegmentBreaks(pts, xOf, yTop, yBottom) {
+  const out = [];
+  for (let i = 1; i < pts.length; i++) {
+    if (pts[i].seg === pts[i - 1].seg) continue;
+    const x = ((xOf(i - 1) + xOf(i)) / 2).toFixed(1);
+    out.push(`<line x1="${x}" y1="${yTop}" x2="${x}" y2="${yBottom}" stroke="var(--muted)" stroke-opacity="0.6" stroke-dasharray="2 4" />`);
+    out.push(`<text x="${x}" y="${yTop + 10}" text-anchor="middle" fill="var(--muted)" font-size="10.5">${esc(pickText(REVISION_TEXT.catalogBreak))}</text>`);
+  }
+  return out;
+}
 
 function esc(s) {
   return String(s ?? '')
@@ -310,6 +366,7 @@ function extractSeriesPoints(seriesKey, mode) {
       hi,
       extra,
       noisy,
+      seg: seriesSegment(b.metrics, key, isCat),
     });
   }
   return { pts, effectiveMode, browserOnly };
@@ -386,9 +443,10 @@ function renderChart() {
 
   // Polyline connecting runs
   if (pts.length > 1) {
-    const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(p.val).toFixed(1)}`).join(' ');
+    const d = pts.map((p, i) => `${i === 0 || p.seg !== pts[i - 1].seg ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(p.val).toFixed(1)}`).join(' ');
     parts.push(`<path d="${d}" fill="none" stroke="var(--blue)" stroke-width="2.2" stroke-opacity="0.85" />`);
   }
+  parts.push(...renderSegmentBreaks(pts, xOf, pad.top, H - pad.bottom));
 
   // Points, IQR whiskers, release highlights & X labels
   const xStep = Math.max(1, Math.ceil(pts.length / 8));
@@ -589,7 +647,7 @@ function renderPairedRow(b, { keyPrefix = '' } = {}) {
 
   const main = `
     <tr class="row-main" data-id="${esc(rowKey)}">
-      <td><span class="w-name">${open ? '▾' : '▸'} ${esc(b.name)}</span><span class="w-label">${esc(b.label)}</span></td>
+      <td><span class="w-name">${open ? '▾' : '▸'} ${esc(b.name)}${revisionPill(b)}</span><span class="w-label">${esc(b.label)}</span></td>
       <td class="num">${fmtMs(b.native?.median)}${tpNat}</td>
       <td class="num"><strong>${fmtMs(b.h5box.median)}</strong><span class="iqr-sub">${fmtMs(b.h5box.p25)}–${fmtMs(b.h5box.p75)} (±${b.h5box.iqrHalfPct}%)</span>${tpH5}</td>
       <td class="num">
@@ -602,7 +660,7 @@ function renderPairedRow(b, { keyPrefix = '' } = {}) {
       <td>${statusPill}</td>
     </tr>`;
   if (!open) return main;
-  const notes = [b.note, b.shortNativeReason].filter(Boolean).join('；');
+  const notes = [b.note, b.shortNativeReason, pickText(workloadRevision(b)?.note)].filter(Boolean).join('；');
   return main + `
     <tr class="row-detail"><td colspan="6">
       <div class="detail-grid">
@@ -908,7 +966,7 @@ function renderVerify(runData, histEntry) {
     `BENCH_TARGETS="x86_64-linux-musl wasm32-wasi" bash bench/build.sh`,
     `npm run build`,
     `node tools/nodejs/fetch-fixtures.mjs vite standins`,
-    `node bench/ci/run-ci.mjs --browser chromium --out run-local.json --summary-out summary.md`,
+    `node bench/ci/run-ci.mjs --browser ${state.browser} --out run-local.json --summary-out summary.md`,
   ].join('\n');
 
   const links = [];
