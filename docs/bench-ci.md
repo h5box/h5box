@@ -46,6 +46,19 @@
   3. 因此在看板单独列为“ARM64 翻译（实验性）”一节，不计入主榜与 README 徽章；其任务失败也不阻断 x86 主榜发布（仅在当次运行标注 ARM64 失败）。
 - **ARM 宿主内存序检查的意义**：x86 宿主的 TSO 强内存模型会掩盖消息传递（MP）类弱序重排，只有在真实 ARM64 宿主上才能同时实测 SB、SB+DMB、MP、MP+DMB 与自旋锁。结果 JSON 如实写入每宿主/每引擎的通过轮数与禁止结果计数，并在页面显式展示；测出禁止结果时不重试、不隐藏。
 
+### AI 沙箱特色卡（`highlights`，x86 Chromium 主榜 Job 内测）
+
+结果 JSON 的可选顶层字段 `highlights`（`bench/ci/highlights.mjs`），不计入 7 大类、几何平均与 README 徽章；看板在启动/桌面 KPI 下方单列“AI 沙箱特色能力”卡片区，旧数据缺字段时只显示能从既有字段推出的部分。
+
+| 卡片 | 怎么测 | 原生对照 |
+| --- | --- | --- |
+| **AI 沙箱原语**（`primitives`，`--parts primitives`） | 新浏览器上下文里 `boot()` 一个 box，在 `/root/sandbox-bench` 建 100 个文件；每轮：先 5 次 `/bin/true` 热池，再连续 50 次（`small` 20 次）计单次延迟取中位与 p90 → 建基准快照 → 5 次“改全部 100 个文件 → 计时 `snapshot()` → `dropSnapshot()`”取中位（模拟 agent 每步后打检查点）→ 3 次“改全部 100 个文件 → 计时 `restoreSnapshot()` 回基准快照 → 核对文件数与 `md5sum` 汇总等于快照时”取中位 → `clone()` 并在克隆里核对同一摘要。1 轮热身 + 启动类轮数（默认 7），每轮各取一个值；主值为页面侧墙钟（含页面↔内核 Worker 往返）中位数，另记内核自报耗时（`SnapshotInfo.ms`/`RestoreInfo.ms`）与回滚改动数 | 无（原生 Linux 无对应能力），复原或克隆内容不符即记入 `problems` |
+| **多核加速比**（`parallel`，`--parts parallel`，`suite.sh ci-parallel`） | 同一份工作先单独跑 1 个，再 4 个进程同时跑：`gzip`（6.9 MB 数字文本压缩到文件再解压校验）、`sha256sum`（128 MiB）；与其余配对项同样 AB/BA 交替，每轮配对算 `4 × T(1) / T(4)` 取中位数，4 份输出逐份校验与原生一致 | 有（同机原生各自算加速比；理想值为核数，标准跑机 4 vCPU） |
+| **按需加载体量**（`footprint`） | 核心运行时 `dist/h5box.js` + `kernel.worker.js` + `process.worker.js` 由构建产物现算原始 / gzip -9 / brotli 11 字节；桌面冷启动实际拉取、热重载流量取本次 `desktop-splash-gone` 冷/热各轮服务器实发字节中位数；完整桌面镜像为 `demo/desktop.h5img` 字节数（另记最小 `boot()` 冷/热流量与 `rootfs.h5img` 大小） | 无 |
+
+- **未纳入 pthreads 计算核**：CI 的 `bench/c` 工具链（`zig cc` 0.14.1）把 wasm32-wasi 的 wasi-libc 按单线程模型编译、不带 `pthread.h`，编不出 wasi-threads 版 C 程序；多核加速比暂只测多进程，线程版待工具链支持后补。
+- `--parts` 显式列出时须带上 `primitives`、`parallel` 才测；默认（不传 `--parts`）浏览器主榜全测，`--browser node` 不测 `primitives`（需浏览器）。
+
 ### 明确不纳入的项与原因
 
 - **WebKit**：Playwright 在 Linux 上运行的是 GTK/WPE + JSC 构建，并非真 macOS/iOS Safari，且其单页共享内存按最大值计额度的机制易在高频进程测试中触发 `ENOMEM`，公开数字易误导读者。
