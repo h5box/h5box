@@ -360,7 +360,7 @@ const START = async ([name, options, portals, program, port, own, probe]) => {
 
 export default async function ({ page, step, assert, root, browserName }) {
   const esbuild = await import('esbuild');
-  const { SCRIPT_MAGIC } = await import(pathToFileURL(path.join(root, 'src/kernel/loader.ts')).href);
+  const { SCRIPT_MAGIC } = await import(pathToFileURL(path.join(root, 'src/shared/jsexe.ts')).href);
   const built = await esbuild.build({ entryPoints: [path.join(root, 'tests/e2e/portal-csp-server.ts')], bundle: true, write: false, format: 'iife', target: 'es2022' });
   const program = SCRIPT_MAGIC + built.outputFiles[0].text;
   const [allowed, other, pages, elsewhere] = [await host(), await host(), await serveEmbedders(root), await serveEmbedders(root)];

@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, describe, it } from 'node:test';
 import * as esbuild from 'esbuild';
-import { SCRIPT_MAGIC } from '../../src/kernel/loader.ts';
+import { SCRIPT_MAGIC } from '../../src/shared/jsexe.ts';
 import { CH_HEADER_BYTES, CH_NR, CH_REQ_LEN, CH_STATE, ST_IDLE, ST_REQUEST, ST_RESPONSE } from '../../src/shared/channel.ts';
 import { E } from '../../src/shared/errno.ts';
 import { K } from '../../src/shared/kcalls.ts';

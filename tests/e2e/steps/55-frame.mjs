@@ -41,7 +41,7 @@ const esc = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export default async function ({ page, step, assert, root, url, requested, browserName }) {
   const { startGateway } = await import(pathToFileURL(path.join(root, 'gateway/server.ts')).href);
   const { startRelay } = await import(pathToFileURL(path.join(root, 'relay/server.ts')).href);
-  const { SCRIPT_MAGIC } = await import(pathToFileURL(path.join(root, 'src/kernel/loader.ts')).href);
+  const { SCRIPT_MAGIC } = await import(pathToFileURL(path.join(root, 'src/shared/jsexe.ts')).href);
   const esbuild = await import('esbuild');
 
   const embedder = new URL(url).origin;

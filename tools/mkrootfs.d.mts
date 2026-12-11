@@ -38,7 +38,8 @@ export interface RootfsOptions {
 /** Files that cannot work without others (left out without them), and files without which a part does not work. */
 export const NEEDS: Record<string, string[]>;
 export const WANTS: Record<string, string[]>;
-/** The files of `appsDir` an image takes (file name -> host path) and the warnings; throws on an unknown name or a missing need. */
+/** The files of `appsDir` an image takes (file name -> host path) and the warnings; throws on an unknown name, a
+ * missing need or a node.jsexe the kernel would not run. */
 export function appFiles(appsDir: string | undefined, programs?: string[]): { files: Map<string, string>; warnings: string[] };
 export function allPrograms(appsDir: string | undefined): string[];
 export function busyboxApplets(binary: string): Promise<string[]>;

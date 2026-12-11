@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { RegularFile } from '../../src/kernel/fs/file.ts';
 import { DEFAULT_IMAGE_CACHE_BYTES, MemFile } from '../../src/kernel/fs/memfs.ts';
-import { SCRIPT_MAGIC } from '../../src/kernel/loader.ts';
+import { SCRIPT_MAGIC } from '../../src/shared/jsexe.ts';
 import { Mm } from '../../src/kernel/mm.ts';
 import { Pipe, PipeEnd } from '../../src/kernel/pipe.ts';
 import { Task } from '../../src/kernel/task.ts';

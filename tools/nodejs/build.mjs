@@ -22,16 +22,12 @@ import { MAY_AWAIT, awaitEdits } from '../../src/nodejs/bindings/awaits.ts';
 import { applyEdits } from '../../src/nodejs/edits.ts';
 import { LAZY_MODULES, MAIN_MODULE, START_MODULES } from '../../src/nodejs/lazy.ts';
 import { LIB_FILES, MODULE_ENTRY, NATIVE_ENTRY } from '../../src/nodejs/lib.ts';
+import { DATA_MARKER, SCRIPT_MAGIC } from '../../src/shared/jsexe.ts';
 
 /** The pinned release: the active LTS line when this was written. */
 export const NODE_VERSION = '26.13.1';
 const TARBALL_SHA256 = '60c6cdf11c3e9d5932fccd0eafae77f1152661584e129047684cb8646f228d3e';
 const TARBALL_URL = `https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}.tar.gz`;
-
-/** First line of a JavaScript executable (SCRIPT_MAGIC in src/kernel/loader.ts). */
-const SCRIPT_MAGIC = '//h5box:jsexe 2\n';
-/** Where its program ends and its data starts (DATA_MARKER in src/runtime/script.ts). */
-const DATA_MARKER = '\n//h5box:data\n';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const cacheDir = path.join(root, 'node_modules/.cache/h5box-nodejs');

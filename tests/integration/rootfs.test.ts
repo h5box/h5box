@@ -13,6 +13,7 @@ import { BytesSource, openImage, type ImageEntry } from '../../src/kernel/fs/ima
 import { MemDir, MemSymlink } from '../../src/kernel/fs/memfs.ts';
 import { bootH5Box, run } from '../../src/node/index.ts';
 import { AMARO_FILE } from '../../src/nodejs/lib.ts';
+import { SCRIPT_MAGIC } from '../../src/shared/jsexe.ts';
 import { IMAGE_EPOCH } from '../../tools/image-epoch.mjs';
 import { buildImage, entriesFromDirectory, writeImage } from '../../tools/mkimage.mjs';
 import { allPrograms, buildRootfs, busyboxApplets, fontCacheEntries, rootfsEntries } from '../../tools/mkrootfs.mjs';
@@ -198,15 +199,21 @@ describe('an image of some programs (docs/images.md)', () => {
     const entries = await rootfsEntries({ appsDir, programs, onWarning: (w) => warnings.push(w) });
     return { paths: new Set(entries.map((e) => e.path)), warnings };
   };
+  const JSEXE = `${SCRIPT_MAGIC}return 0;\n`;
   const NO_SHELL = "neither busybox.wasm nor bash.wasm: /bin/sh is the toolbox's small shell, and an agent's shell session cannot start";
   const NO_CA = 'without ca-certificates.crt: HTTPS over a gateway or the direct network cannot verify servers (the fetch network brings its own authority)';
 
   it('what the directory has, the image has; what cannot run is left out, with a warning', async () => {
-    const node = await build(dir({ 'node.jsexe': 'js', 'npm.tar.gz': NPM, 'ca-certificates.crt': 'pem' }));
+    const node = await build(dir({ 'node.jsexe': JSEXE, 'npm.tar.gz': NPM, 'ca-certificates.crt': 'pem' }));
     for (const p of ['/usr/bin/node', '/usr/bin/npm', '/usr/bin/npx', '/usr/lib/node_modules/npm/bin/npm-cli.js', '/etc/ssl/certs/ca-certificates.crt']) {
       assert.ok(node.paths.has(p), p);
     }
     assert.deepEqual(node.warnings, [NO_SHELL]);
+
+    // One the kernel would not run (another version, or no JavaScript executable at all) makes no image.
+    for (const runtime of ['//h5box:jsexe 1\nreturn 0;\n', 'js']) {
+      await assert.rejects(build(dir({ 'node.jsexe': runtime, 'npm.tar.gz': NPM })), /node\.jsexe .*\/\/h5box:jsexe 2.*build:node/);
+    }
 
     const npmAlone = await build(dir({ 'npm.tar.gz': NPM, 'bash.wasm': 'b' }));
     assert.ok(!npmAlone.paths.has('/usr/bin/npm') && !npmAlone.paths.has('/usr/lib/node_modules/npm/bin/npm-cli.js'));
@@ -312,7 +319,7 @@ describe('an image of some programs (docs/images.md)', () => {
   });
 
   it('programs: by name, with what they need and want; unknown names and missing needs are errors', async () => {
-    const d = dir({ 'node.jsexe': 'js', 'npm.tar.gz': NPM, 'ca-certificates.crt': 'pem', 'curl.wasm': 'c', 'python3.wasm': 'p', 'bash.wasm': 'b' });
+    const d = dir({ 'node.jsexe': JSEXE, 'npm.tar.gz': NPM, 'ca-certificates.crt': 'pem', 'curl.wasm': 'c', 'python3.wasm': 'p', 'bash.wasm': 'b' });
     const npm = await build(d, ['bash', 'npm']);
     for (const p of ['/usr/bin/bash', '/usr/bin/node', '/usr/bin/npm', '/etc/ssl/certs/ca-certificates.crt']) assert.ok(npm.paths.has(p), p);
     assert.ok(!npm.paths.has('/usr/bin/curl') && !npm.paths.has('/usr/bin/python3'));

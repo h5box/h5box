@@ -10,6 +10,7 @@
 import { O_RDONLY, X_OK } from '../shared/abi.ts';
 import { utf8Decode } from '../shared/codec.ts';
 import { E, KError } from '../shared/errno.ts';
+import { SCRIPT_MAGIC, SCRIPT_PREFIX } from '../shared/jsexe.ts';
 import { WASI_MODULES, WASI_THREADS_MODULE, isWasm, prepareModule, prepareModuleAsync, type PreparedModule, type WasmInfo } from '../wasm/module.ts';
 // --- signal poll (begin) ---
 import { SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../wasm/module.ts';
@@ -483,7 +484,7 @@ async function compilePrepared(prepared: PreparedModule): Promise<ExecImage> {
 
 // --- nodejs (begin) ---
 /**
- * A JavaScript executable is a text file whose first line is SCRIPT_MAGIC,
+ * A JavaScript executable is a text file whose first line is SCRIPT_MAGIC (shared/jsexe.ts),
  * followed by the body of a function: the program. The worker calls it with
  * one argument, the start context (src/runtime/script.ts). Such a process has
  * no WebAssembly module and no linear memory: it passes every byte through
@@ -494,10 +495,8 @@ async function compilePrepared(prepared: PreparedModule): Promise<ExecImage> {
  * runs these files only if the embedder allowed it when booting; otherwise
  * executing one fails with EACCES, as on a file system mounted noexec.
  */
-export const SCRIPT_MAGIC = '//h5box:jsexe 2\n';
-
 const SCRIPT_MAGIC_BYTES = new TextEncoder().encode(SCRIPT_MAGIC);
-const SCRIPT_PREFIX_BYTES = new TextEncoder().encode('//h5box:jsexe ');
+const SCRIPT_PREFIX_BYTES = new TextEncoder().encode(SCRIPT_PREFIX);
 
 function hasPrefix(head: Uint8Array, prefix: Uint8Array): boolean {
   if (head.length < prefix.length) return false;

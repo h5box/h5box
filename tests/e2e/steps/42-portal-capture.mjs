@@ -210,7 +210,7 @@ const START = async ([name, options, portals, port, files, strict]) => {
 
 export default async function ({ page, step, assert, root, browserName }) {
   const esbuild = await import('esbuild');
-  const { SCRIPT_MAGIC } = await import(pathToFileURL(path.join(root, 'src/kernel/loader.ts')).href);
+  const { SCRIPT_MAGIC } = await import(pathToFileURL(path.join(root, 'src/shared/jsexe.ts')).href);
   const built = await esbuild.build({ entryPoints: [path.join(root, 'tests/e2e/portal-csp-server.ts')], bundle: true, write: false, format: 'iife', target: 'es2022' });
   const strictServer = SCRIPT_MAGIC + built.outputFiles[0].text;
   // An image of another origin: shown (CORP), never readable (no CORS); and a page of another site, with no

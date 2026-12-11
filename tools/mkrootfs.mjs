@@ -48,6 +48,7 @@ import { buildImage, entriesFromDirectory, splitDirSpec, writeImage } from './mk
 import { agentNotes, officeCtlEntries, ON_DEMAND, onDemandEntries, shimEntries } from './userland.mjs';
 import { installEntries, normalizeName, wheelName } from './wheels.mjs';
 import { AMARO_FILE } from '../src/nodejs/lib.ts';
+import { SCRIPT_MAGIC } from '../src/shared/jsexe.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -144,7 +145,8 @@ export function allPrograms(appsDir) {
  * The files of `appsDir` an image is made of (file name -> host path, in name order) and warnings about
  * what falls short: every file of the directory but NAMED_ONLY's, or with `programs` (names: file names without
  * their extension) those and the files they need or want, transitively. A file whose needs are missing is left
- * out. Throws on a name the directory has no file for, and on a named program whose needs it lacks.
+ * out. Throws on a name the directory has no file for, on a named program whose needs it lacks, and on a node.jsexe
+ * the kernel would not run (checkNodeRuntime).
  */
 export function appFiles(appsDir, programs) {
   const all = new Map();
@@ -193,7 +195,23 @@ export function appFiles(appsDir, programs) {
   if (files.size && !files.has('busybox.wasm') && !files.has('bash.wasm')) {
     warnings.push("neither busybox.wasm nor bash.wasm: /bin/sh is the toolbox's small shell, and an agent's shell session cannot start");
   }
+  if (files.has('node.jsexe')) checkNodeRuntime(files.get('node.jsexe'));
   return { files, warnings };
+}
+
+/** Throws unless `file` is a JavaScript executable the kernel of this tree runs: one of an older build is not (loader.ts). */
+function checkNodeRuntime(file) {
+  const head = Buffer.alloc(64);
+  const fd = fs.openSync(file, 'r');
+  const n = fs.readSync(fd, head, 0, head.length, 0);
+  fs.closeSync(fd);
+  const line = head.subarray(0, n).toString('latin1').split('\n')[0];
+  if (`${line}\n` !== SCRIPT_MAGIC) {
+    throw new Error(
+      `${file} starts with ${JSON.stringify(line)}, not ${SCRIPT_MAGIC.trimEnd()}: the kernel would not run it; ` +
+        'build it again (npm run build:node) or take it from the program package of this version',
+    );
+  }
 }
 
 /**

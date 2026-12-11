@@ -6,6 +6,7 @@
 // evaluates it only when such a process starts, so a large program (the
 // Node.js runtime) costs nothing to the workers that run WebAssembly.
 
+import { DATA_MARKER } from '../shared/jsexe.ts';
 import type { WaitAsync } from '../shared/wait-async.ts';
 
 export interface ScriptContext {
@@ -48,9 +49,6 @@ export interface ScriptCompiler {
   compile(params: string, body: string): (...args: never[]) => unknown;
   started(): void;
 }
-
-/** Ends a JavaScript executable's program: the rest of the file is data. */
-export const DATA_MARKER = '\n//h5box:data\n';
 
 /** Evaluates the program and calls it with `ctx`, whose `data` it sets from `source`. */
 export function runScript(source: string, ctx: ScriptContext): void {
