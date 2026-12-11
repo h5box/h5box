@@ -1,4 +1,4 @@
-// Catalog of all 7 public benchmark CI categories (47 workload entries / 52 metrics).
+// Catalog of all 7 public benchmark CI categories (46 workload entries / 51 metrics).
 // Shared by bench/ci/run-ci.mjs, bench/ci/stats.mjs, bench/ci/publish.mjs and bench/site/.
 
 /** Deterministic checksums for bench/c/kernels.c (scale = 1). */
@@ -48,7 +48,7 @@ export const CATEGORIES = [
     hasNative: true,
     experimental: false,
     browserOnly: false,
-    description: '压缩、排序、哈希、gawk、sed、grep 与确定性 400 文件 Git 仓库工作流',
+    description: '压缩、排序、gawk、sed、grep 与确定性 400 文件 Git 仓库工作流（5 轮）',
   },
   {
     id: 'kernel',
@@ -82,9 +82,12 @@ export const CATEGORIES = [
 export const CATEGORY_MAP = Object.fromEntries(CATEGORIES.map((c) => [c.id, c]));
 
 /**
- * Full list of 52 metrics across 47 workload entries.
+ * Full list of 51 metrics across 46 workload entries.
  * Startup (3 entries -> 6 cold/warm metrics) + Desktop (2 entries -> 4 cold/warm metrics)
- * + Kernels (8) + Tools (10) + Kernel (10) + Python (9) + Node.js (5) = 52 metrics.
+ * + Kernels (8) + Tools (9) + Kernel (10) + Python (9) + Node.js (5) = 51 metrics.
+ *
+ * workloadVersion / supersedes: a workload whose amount of work changed gets a new id (so history never joins the two)
+ * and names the id it replaces; result JSON copies both onto the benchmark entry (see WORKLOAD_REVISIONS below).
  */
 export const WORKLOADS = [
   // 1. Startup (browser-only, 3 entries / 6 cold+warm metrics)
@@ -116,20 +119,19 @@ export const WORKLOADS = [
   { id: 'tools/xz', category: 'tools', name: 'xz', label: 'xz -3 压缩解压 4 MB', command: 'xz -3 -c n4.txt | xz -dc | md5sum' },
   { id: 'tools/zstd', category: 'tools', name: 'zstd', label: 'zstd -3 压缩解压 15 MB', command: 'zstd -q -3 -c n.txt | zstd -q -dc | md5sum' },
   { id: 'tools/sort', category: 'tools', name: 'sort', label: 'sort -r 排序 200 万行', command: 'sort -r n.txt | md5sum' },
-  {
-    id: 'tools/sha256',
-    category: 'tools',
-    name: 'sha256',
-    label: 'sha256sum 64 MiB',
-    command: 'sha256sum < x64',
-    note: '原生 x86_64 可用 SHA-NI 硬件指令，WebAssembly 无对应硬件指令',
-    shortNativeReason: 'x86_64 SHA-NI 硬件加速下 64 MiB 哈希可低于 50 ms',
-  },
   { id: 'tools/awk', category: 'tools', name: 'awk', label: 'gawk 300 万次循环', command: 'gawk BEGIN 3M loop' },
   { id: 'tools/awk-fields', category: 'tools', name: 'awk-fields', label: 'gawk 200 万行字段累加', command: 'gawk field sum on n.txt' },
   { id: 'tools/sed', category: 'tools', name: 'sed', label: 'sed 两次正则替换 15 MB', command: 'sed -e s/1/one/g -e s/^9/nine/ n.txt | md5sum' },
   { id: 'tools/grep', category: 'tools', name: 'grep', label: 'grep -E ×5 扫描 15 MB', command: '5× grep -c -E "^(12|7.*7)[0-9]*5$" n.txt' },
-  { id: 'tools/git-workflow', category: 'tools', name: 'git-workflow', label: 'git status×20 + diff + log', command: '400 文件 5 提交确定性仓：git status --short ×20 + diff --stat + log -5' },
+  {
+    id: 'tools/git-workflow-5x',
+    category: 'tools',
+    name: 'git-workflow-5x',
+    label: '(git status×20 + diff + log) ×5',
+    command: '400 文件 5 提交确定性仓（工作区回拨时间并刷新索引）：5 × (git status --short ×20 + diff --stat + log -5)',
+    workloadVersion: 2,
+    supersedes: 'tools/git-workflow',
+  },
 
   // 5. Kernel paths (10)
   { id: 'kernel/spawn-300', category: 'kernel', name: 'spawn-300', label: '连续启动 300 次 /bin/true', command: 'for i in $(seq 300); do /bin/true; done' },
@@ -137,15 +139,24 @@ export const WORKLOADS = [
   { id: 'kernel/pipe-256m', category: 'kernel', name: 'pipe-256m', label: '256 MiB 管道吞吐', command: 'dd 256 MiB | cat | wc -c', throughputMiB: 256 },
   { id: 'kernel/write-256m', category: 'kernel', name: 'write-256m', label: '256 MiB 顺序写', command: 'dd 256 MiB > file', throughputMiB: 256 },
   { id: 'kernel/read-256m', category: 'kernel', name: 'read-256m', label: '256 MiB 顺序读', command: 'cat file | wc -c', throughputMiB: 256 },
-  { id: 'kernel/files-2000', category: 'kernel', name: 'files-2000', label: '创建 2,000 个小文件', command: 'mkdir + 2000 small files + ls | wc -l' },
-  { id: 'kernel/stat-10000', category: 'kernel', name: 'stat-10000', label: 'stat 10,000 次', command: '5×2000 [ -f f$i ]' },
   {
-    id: 'kernel/rm-2000',
+    id: 'kernel/files-20000',
     category: 'kernel',
-    name: 'rm-2000',
-    label: '删除 2,000 个小文件',
-    command: 'rm -r dir (2000 files)',
-    shortNativeReason: '清理 files-2000 创建的同批 2,000 个文件，Linux tmpfs 下通常仅 10–25 ms',
+    name: 'files-20000',
+    label: '创建 20,000 个小文件（10 目录 × 2,000）',
+    command: '10 × (mkdir + 2000 small files + ls | wc -l)',
+    workloadVersion: 2,
+    supersedes: 'kernel/files-2000',
+  },
+  { id: 'kernel/stat-10000', category: 'kernel', name: 'stat-10000', label: 'stat 10,000 次', command: '5×2000 [ -f f$i ]（首个 2,000 文件目录）' },
+  {
+    id: 'kernel/rm-20000',
+    category: 'kernel',
+    name: 'rm-20000',
+    label: '删除 20,000 个小文件',
+    command: 'rm -r d1 … d10 (20000 files)',
+    workloadVersion: 2,
+    supersedes: 'kernel/rm-2000',
   },
   { id: 'kernel/read-lines', category: 'kernel', name: 'read-lines', label: '2 万行单字节管道读', command: 'seq 20000 | while read -r x; do :; done' },
   { id: 'kernel/bash-loop-100k', category: 'kernel', name: 'bash-loop-100k', label: 'bash 10 万次算术循环', command: 'while [ $i -lt 100000 ]; do i=$((i + 1)); done' },
@@ -190,16 +201,15 @@ export const WORKLOAD_MAP = Object.fromEntries(WORKLOADS.map((w) => [w.id, w]));
 /** Workloads skipped on the experimental ARM64 translation track (with transparent reasons). */
 export const ARM64_SKIPPED_WORKLOADS = [
   {
-    id: 'tools/git-workflow',
+    id: 'tools/git-workflow-5x',
     category: 'tools',
-    name: 'git-workflow',
+    name: 'git-workflow-5x',
     reason: 'bench/prepare.sh 钉定包集合未包含 aarch64 git 及其依赖链，避免回退至盒内 Wasm git 造成口径混淆',
   },
 ];
 
 /** ARM64-specific workload notes overriding x86_64/Wasm descriptions. */
 export const ARM64_WORKLOAD_NOTES = {
-  'tools/sha256': '原生 ARM64 可用 ARMv8 Crypto (SHA2) 硬件指令，h5box ARM64 翻译器限定 ARMv8.0 不暴露加密扩展',
   'kernels/nbody': '双侧运行同一份 zig cc 编译的静态 aarch64-linux-musl ELF',
   'kernels/fannkuch': '双侧运行同一份 zig cc 编译的静态 aarch64-linux-musl ELF',
   'kernels/sha256': '双侧运行同一份 zig cc 编译的静态 aarch64-linux-musl ELF',
@@ -208,4 +218,15 @@ export const ARM64_WORKLOAD_NOTES = {
   'kernels/qsort': '双侧运行同一份 zig cc 编译的静态 aarch64-linux-musl ELF',
   'kernels/words': '双侧运行同一份 zig cc 编译的静态 aarch64-linux-musl ELF',
   'kernels/memops': '双侧运行同一份 zig cc 编译的静态 aarch64-linux-musl ELF',
+};
+
+/**
+ * Workloads that left the catalog, kept so old result JSON stays explainable: `to` names the id that replaced a
+ * workload whose amount of work changed (new numbers are not comparable with the old ones); no `to` means retired.
+ */
+export const WORKLOAD_REVISIONS = {
+  'tools/git-workflow': { to: 'tools/git-workflow-5x', reason: '单轮原生不足 100 ms 且受 racy-git 时钟影响总标 noisy，改为 5 轮并固定工作区时间' },
+  'kernel/files-2000': { to: 'kernel/files-20000', reason: '单目录 2,000 文件不足 100 ms 总标 noisy，改为 10 个同规模目录' },
+  'kernel/rm-2000': { to: 'kernel/rm-20000', reason: '原生仅 10–25 ms 总标 noisy，随 files-20000 删除 20,000 个文件' },
+  'tools/sha256': { to: null, reason: '已下线：测的是原生 SHA 硬件指令有无，不反映 h5box 本身；纯软件哈希见 kernels/sha256' },
 };

@@ -14,35 +14,35 @@
 - **全部跑在 GitHub 免费公共跑机**：主榜使用标准 `ubuntu-24.04`（4 vCPU / 16 GiB RAM）；并行实验性 ARM64 翻译任务使用标准 `ubuntu-24.04-arm`（公开仓库免费，4 vCPU / 16 GiB RAM / 14 GiB SSD；私有仓库为 2 vCPU / 8 GiB 并计分钟数，因此定时任务对私有仓库自动跳过）。不使用大号跑机、付费跑机、macOS、自托管跑机或私有镜像，公开仓库零费用。
 - **只与同机原生 Linux 对照**：不引入任何第三方沙箱对比，聚焦“同一台 Linux 机器上，h5box 相当于原生 Linux 的几成 / 慢多少倍”。
 - **快项与慢项同页呈现**：纯 Wasm 计算、桌面首屏与高频进程创建、`fork`、单字节系统调用、跨 Worker 管道同页如实披露，绝不因分数不好看静默重跑。
-- **主榜与实验性并行轨**：默认公开主榜与 README 徽章仅反映 x86 `ubuntu-24.04` 上的 **Chromium Wasm 路径 + 同机原生 Linux**；`ubuntu-24.04-arm` 上的 **ARM64 翻译（实验性）** 在独立并行 Job 中运行并展示在看板独立章节，失败不阻断主榜发布。数据结构、历史索引（`data/history.json`）、发布脚本与选择器亦预留第 4 阶段（并行接入 **Firefox**）接口。
+- **主榜与实验性并行轨**：默认公开主榜与 README 徽章仅反映 x86 `ubuntu-24.04` 上的 **Chromium Wasm 路径 + 同机原生 Linux**；`ubuntu-24.04-arm` 上的 **ARM64 翻译（实验性）** 在独立并行 Job 中运行并展示在看板独立章节，失败不阻断主榜发布。同规格 `ubuntu-24.04` 上另有与之并行的 `bench-firefox` Job，用 Playwright 自带的 **Firefox** 跑同一套 Wasm 负载并各自对照同机原生，可在看板“浏览器”下拉框切换；它失败不阻断主榜发布，README 徽章仍只取 Chromium。
 
-## 2. 测什么（7 大类，47 个工作负载条目 / 52 项指标）
+## 2. 测什么（7 大类，46 个工作负载条目 / 51 项指标）
 
 | 类别 | 条目数 / 指标数 | 内容 | 原生对照 |
 | --- | --- | --- | --- |
 | **1. 启动到 Shell**（`startup`） | 3 / 6（冷+热） | `boot-ready`（最小 `boot()`）、`boot-first-exec`（`echo hi`）、`boot-shell-prompt`（`dev.html` 出提示符），另记网络传输字节与请求数 | 无（浏览器独有） |
 | **2. 桌面首屏**（`desktop`） | 2 / 4（冷+热） | `desktop-ready`（`dataset.state === 'ready'`）、`desktop-splash-gone`（遮罩淡出移除），另记传输字节与 `.h5img` Range 请求数 | 无（浏览器独有） |
 | **3. 纯计算核**（`kernels`） | 8 / 8 | `bench/c/kernels.c` 全部 8 项：`nbody`、`fannkuch`、`sha256`、`trees`、`mandel`、`qsort`、`words`、`memops`（直接校验确定性 64 位校验和） | 有（同版 `zig cc` 编为静态 x86_64 musl ELF） |
-| **4. 常见 CLI 与 Git**（`tools`） | 10 / 10 | `gzip`、`xz`、`zstd`、`sort`、`sha256`（64 MiB）、`awk`（300 万循环）、`awk-fields`（200 万行）、`sed`、`grep`（5× 扫描 15 MB）、`git-workflow`（400 文件 5 提交确定性仓 `status`×20 + `diff` + `log`） | 有（原生 GNU coreutils + 显式 `gawk` + `zstd` + `git`） |
-| **5. 内核路径**（`kernel`） | 10 / 10 | `spawn-300`、`fork-300`、`pipe-256m`、`write-256m`、`read-256m`（后三项同报 MiB/s）、`files-2000`、`stat-10000`、`rm-2000`、`read-lines`（2 万行单字节读）、`bash-loop-100k` | 有（原生临时目录强制走 `/dev/shm` tmpfs） |
+| **4. 常见 CLI 与 Git**（`tools`） | 9 / 9 | `gzip`、`xz`、`zstd`、`sort`、`awk`（300 万循环）、`awk-fields`（200 万行）、`sed`、`grep`（5× 扫描 15 MB）、`git-workflow-5x`（400 文件 5 提交确定性仓，`status`×20 + `diff` + `log` 整组跑 5 轮） | 有（原生 GNU coreutils + 显式 `gawk` + `zstd` + `git`） |
+| **5. 内核路径**（`kernel`） | 10 / 10 | `spawn-300`、`fork-300`、`pipe-256m`、`write-256m`、`read-256m`（后三项同报 MiB/s）、`files-20000`（10 个目录各建 2,000 个小文件）、`stat-10000`、`rm-20000`、`read-lines`（2 万行单字节读）、`bash-loop-100k` | 有（原生临时目录强制走 `/dev/shm` tmpfs） |
 | **6. Python 3.14**（`python`） | 9 / 9 | `py-start`（5× `python3 -c pass`）、`py-start-site`（5× 导入标准库）、`bench/py/bench.py` 7 项（`nbody`、`fannkuch`、`json`、`regex`、`words`、`sqlite`、`bigint`） | 有（`uv` 拉取同版 CPython 3.14.10 纯标准库） |
 | **7. Node.js 与前端/TS 编译**（`nodejs`，*实验性*） | 5 / 5 | `node-start`（5× `node -e`）、`node-require-100`（5× 加载 100 模块树）、`node-cpu`（素数 + JSON）、`vite-build`（`tests/fixtures/vite` Vite 8 / Rolldown 打包）、`tsc-build`（TypeScript 6.0.3 24 模块严格编译） | 有（同机原生 Node 运行相同脚本与锁死夹具，校验产出逐字节一致） |
 
-### ARM64 翻译并行轨（*实验性*，4 大类 36 项 + 多线程内存序）
+### ARM64 翻译并行轨（*实验性*，4 大类 35 项 + 多线程内存序）
 
 在 `ubuntu-24.04-arm` 上与 `bench-chromium` **并行**运行的 `bench-arm64` Job，复用 `bench/ci/run-ci.mjs --mode arm64` 与 AB/BA 交替配对驱动：
 
 | 类别 | 条目数 | 内容 | 原生对照（同机 ARM64 Linux） |
 | --- | ---: | --- | --- |
 | **1. 纯计算核**（`kernels`） | 8 | `bench/c/kernels.c` 全部 8 项，同版 `zig cc` 编为静态 `aarch64-linux-musl` ELF | 有（直接运行同一份静态 `aarch64-linux-musl` ELF） |
-| **2. 常见 CLI**（`tools`） | 9 | `gzip`、`xz`、`zstd`、`sort`、`sha256`、`awk`、`awk-fields`、`sed`、`grep`（均来自 `bench/prepare.sh` 钉 SHA 的 Debian 13 `arm64` 包）；`git-workflow` 因钉定包不含 `aarch64` `git` 及其依赖链而显式跳过，不回退至 Wasm `git` | 有（直接运行同一批 `a64root` Debian 13 `arm64` 二进制；非 glibc 共享库走独立 `LD_LIBRARY_PATH`，避开与 Ubuntu 24.04 `libc6` 冲突，零包装脚本开销） |
-| **3. 内核路径**（`kernel`） | 10 | `spawn-300`、`fork-300`、`pipe-256m`、`write-256m`、`read-256m`、`files-2000`、`stat-10000`、`rm-2000`、`read-lines`、`bash-loop-100k` | 有（同一批 Debian 13 `arm64` `bash` + `coreutils`，临时目录强制 `/dev/shm` tmpfs） |
+| **2. 常见 CLI**（`tools`） | 8 | `gzip`、`xz`、`zstd`、`sort`、`awk`、`awk-fields`、`sed`、`grep`（均来自 `bench/prepare.sh` 钉 SHA 的 Debian 13 `arm64` 包）；`git-workflow-5x` 因钉定包不含 `aarch64` `git` 及其依赖链而显式跳过，不回退至 Wasm `git` | 有（直接运行同一批 `a64root` Debian 13 `arm64` 二进制；非 glibc 共享库走独立 `LD_LIBRARY_PATH`，避开与 Ubuntu 24.04 `libc6` 冲突，零包装脚本开销） |
+| **3. 内核路径**（`kernel`） | 10 | `spawn-300`、`fork-300`、`pipe-256m`、`write-256m`、`read-256m`、`files-20000`、`stat-10000`、`rm-20000`、`read-lines`、`bash-loop-100k` | 有（同一批 Debian 13 `arm64` `bash` + `coreutils`，临时目录强制 `/dev/shm` tmpfs） |
 | **4. Python 3.14**（`python`） | 9 | `py-start`、`py-start-site` + `bench/py/bench.py` 7 项 | 有（同版 `cpython-3.14.10-linux-aarch64-gnu` 纯标准库） |
 | **多线程内存序验证**（`smp order`） | 45 轮 | `tests/programs/arm64/bin/smp order`：Node 宿主解释 + 翻译各 20 轮（同 `.github/workflows/arm64-order.yml`）+ Chromium 翻译 5 轮，每轮各 20 万次 SB / SB+DMB / MP / MP+DMB 与 4 线程 musl 自旋锁（期望 80,000） | 仅验证架构禁止结果计数，不计入速度汇总 |
 
 - **为何标为“实验性”且独立展示**：
   1. `boot({ arm64: true })` 默认关闭，定位为兼容现成 Linux AArch64 二进制的翻译路径，与 h5box 默认无 CPU 模拟的 Wasm 直跑主路径不同；
-  2. 依赖外部发行版钉 SHA 包（`bench/prepare.sh`），且翻译器限定 ARMv8.0 子集（不暴露 SHA2/AES 加密扩展，影响 `sha256sum` 对比；Linux arm64 上 V8 亦无 Wasm trap 查界优化）；
+  2. 依赖外部发行版钉 SHA 包（`bench/prepare.sh`），且翻译器限定 ARMv8.0 子集（不暴露 SHA2/AES 加密扩展；Linux arm64 上 V8 亦无 Wasm trap 查界优化）；
   3. 因此在看板单独列为“ARM64 翻译（实验性）”一节，不计入主榜与 README 徽章；其任务失败也不阻断 x86 主榜发布（仅在当次运行标注 ARM64 失败）。
 - **ARM 宿主内存序检查的意义**：x86 宿主的 TSO 强内存模型会掩盖消息传递（MP）类弱序重排，只有在真实 ARM64 宿主上才能同时实测 SB、SB+DMB、MP、MP+DMB 与自旋锁。结果 JSON 如实写入每宿主/每引擎的通过轮数与禁止结果计数，并在页面显式展示；测出禁止结果时不重试、不隐藏。
 
@@ -66,7 +66,7 @@
 - **同机 AB/BA 交替配对**：每项在同台 VM 内按“第 1 轮先原生后 h5box、第 2 轮先 h5box 后原生……”交替执行，抵消 Azure 共享跑机跨次换机（不同 EPYC/Xeon 节点可达 15%–25% 单核差）与时间热漂移。
 - **内存文件系统对等**：h5box 的 `/tmp` 位于内存 `memfs`；原生对照的 `TMPDIR` 强制指向 `/dev/shm`（Linux 内核 `tmpfs`），避免云盘突发限流抖动并实现内存盘对内存盘同口径对比。
 - **工具与语言对齐**：
-  - 原生显式安装并调用 GNU `gawk`（避免 Ubuntu 默认 `mawk` 带来不对等偏差）与 `zstd`；`sha256sum` 在表格说明中披露原生 x86_64 可用 SHA-NI 硬件指令而 Wasm 无对应指令。
+  - 原生显式安装并调用 GNU `gawk`（避免 Ubuntu 默认 `mawk` 带来不对等偏差）与 `zstd`。
   - 原生 Python 通过 `uv` 拉取与盒内完全同版的 CPython `3.14.10`（`python-build-standalone` x86_64-gnu），仅测纯标准库。
   - 第 7 类实验性 Node.js 在独立 `jsExecutables: true` 的 box 内执行（第 3–6 类保持 `jsExecutables: false`），页面与报告均显式标注其运行在浏览器 JS 引擎而非 Wasm 沙箱内。
 
@@ -81,8 +81,8 @@
 ### 工作流安全与权限最小化
 
 - 工作流默认权限仅 `contents: read`。
-- `bench-chromium` 与并行的 `bench-arm64` 仅额外授予 `id-token: write` 与 `attestations: write` 用于签发 Sigstore 证明，**没有**仓库写权限。
-- `publish` 等待两个基准 Job 均结束再发布（`needs: [bench-chromium, bench-arm64]`），仅授予 `contents: write` 用于向 `gh-pages` 孤儿分支追加提交，**没有** OIDC/证明签发权限，且绝不使用 `--force`。`bench-arm64` 失败或超时不会阻断 `bench-chromium` 主榜发布，仅在当次历史条目中将 ARM64 状态记为失败。
+- `bench-chromium` 与并行的 `bench-arm64`、`bench-firefox` 仅额外授予 `id-token: write` 与 `attestations: write` 用于签发 Sigstore 证明，**没有**仓库写权限。
+- `publish` 等待三个基准 Job 均结束再发布（`needs: [bench-chromium, bench-arm64, bench-firefox]`），仅授予 `contents: write` 用于向 `gh-pages` 孤儿分支追加提交，**没有** OIDC/证明签发权限，且绝不使用 `--force`。`bench-arm64` 失败或超时不会阻断 `bench-chromium` 主榜发布，仅在当次历史条目中将 ARM64 状态记为失败；`bench-firefox` 失败、超时、产物缺失或被 `publish.mjs --optional-run` 校验拒收时同理只把当次 `browsers.firefox` 记为 `failed`（手动触发选 `browsers=chromium` 时跳过，不记状态）。
 - 所有第三方 Action 均钉定完整的 40 位提交哈希；所有事件输入与上游状态均经环境变量传递，避免脚本注入。
 
 ## 4. 统计口径
@@ -101,6 +101,15 @@
   - 若单项 `IQR / median > 15%` 或当次 `cpuStealPct > 5%`，显式标黄 `noisy`，如实保留、不重跑覆盖。
 - **快于原生的项**：配对占比中位数 > 100% 的行，页面自动附“为何快于原生？”说明（悬停看全文，展开行也显示）；说明按工作负载 id 查 `bench/site/i18n.js` 的 `faster.<id>`，未逐项查证的项给通用说明，不写死百分比。
 - **正确性门禁**：每项确定性负载校验输出与原生一致、`kernels` 核对固定 64 位校验和；`problems` 非空时不写出有效结果 JSON、`publish` 拒绝发布。
+
+### 口径变更（`workloadVersion`）
+
+- 改了工作量的项**换新 id**，结果 JSON 的条目另带 `workloadVersion`（从 2 起）与 `supersedes`（被取代的旧 id）；`history.json` 带 `workloadRevisions`（旧 id → 新 id，下线项为 `null`，见 `bench/ci/workloads.mjs` 的 `WORKLOAD_REVISIONS`）。单项历史曲线按 id 取点，新旧口径天然不连线；类别几何平均曲线在所含项集合变化处断开并标“项目集变更”。旧数据照常显示，页面给旧 id 标“旧口径/已下线”。
+- 首批（线上最近两次 Chromium 运行中两次都标 `noisy` 的三项，单次原生不足 100 ms）：
+  - `tools/git-workflow` → `git-workflow-5x`：整组 5 轮；计时前把工作区文件时间拨回并刷新索引，消掉“与索引同秒写入的文件要重读内容”（racy-git）带来的双峰。
+  - `kernel/files-2000` → `files-20000`：10 个目录各 2,000 个文件（单目录规模不变）；`stat-10000` 仍查第一个目录，口径不变。
+  - `kernel/rm-2000` → `rm-20000`：删除上面 20,000 个文件。
+- `tools/sha256`（`sha256sum` 64 MiB）已从 x86 主榜与 ARM64 一节下线：它主要量的是原生有无 SHA 硬件指令（x86_64 SHA-NI / ARMv8 Crypto），而不是 h5box 本身；同源码纯软件哈希仍由 `kernels/sha256` 覆盖。
 
 ## 5. 怎么复现
 
@@ -125,6 +134,10 @@ node tools/nodejs/fetch-fixtures.mjs vite standins
 # 完整 Chromium + 原生 Linux 基准
 node bench/ci/run-ci.mjs --browser chromium --scale full \
   --out bench-out/local-chromium.json --summary-out bench-out/summary.md
+
+# 同一套跑在 Firefox（需 Playwright Firefox：playwright install firefox）
+node bench/ci/run-ci.mjs --browser firefox --scale full \
+  --out bench-out/local-firefox.json --summary-out bench-out/summary-firefox.md
 ```
 
 若仅做快速本地链路自检（跳过浏览器启动项、缩小迭代规模），可加 `--browser node --scale small --reps 2 --allow-system-python`（`scale: "small"` 或 `--h5box-only` 的 JSON 不会被 `publish.mjs` 接受发布，除非显式传 `--allow-small` 做本地预览）。
@@ -150,9 +163,9 @@ node bench/ci/run-ci.mjs --mode arm64 --browser chromium --scale full \
 
 ## 6. 怎么验证 Sigstore 证明（防手改）
 
-基准 Job 在产出 `<run_id>-chromium.json` 与 `<run_id>-arm64.json` 后分别立即调用 `actions/attest-build-provenance` 向公开不可篡改的 Sigstore Rekor 透明日志签发构建来源证明；下游 `publish` Job 逐字节原样复制两份文件到 `gh-pages/data/runs/` 并分别用 `cmp` 校验字节完全一致。**即使仓库维护者手动修改了 `gh-pages` 中的任意数字，也无法伪造通过校验的证明。**
+基准 Job 在产出 `<run_id>-chromium.json`、`<run_id>-firefox.json` 与 `<run_id>-arm64.json` 后分别立即调用 `actions/attest-build-provenance` 向公开不可篡改的 Sigstore Rekor 透明日志签发构建来源证明；下游 `publish` Job 逐字节原样复制这些文件到 `gh-pages/data/runs/` 并分别用 `cmp` 校验字节完全一致。**即使仓库维护者手动修改了 `gh-pages` 中的任意数字，也无法伪造通过校验的证明。**
 
-安装 [GitHub CLI (`gh`)](https://cli.github.com/) 后，对公开页上的任意历史记录执行（ARM64 结果将文件名改为 `<run_id>-arm64.json`）：
+安装 [GitHub CLI (`gh`)](https://cli.github.com/) 后，对公开页上的任意历史记录执行（Firefox、ARM64 结果将文件名改为 `<run_id>-firefox.json`、`<run_id>-arm64.json`）：
 
 ```bash
 # 以具体 run_id 替换 <run_id>（公开页每条记录下方已自动生成可一键复制的命令）
@@ -171,4 +184,4 @@ gh attestation verify "<run_id>-chromium.json" \
 - **发版更新程序包**：若新版本更新了 `h5box-apps-<ver>.tar.gz`，在打正式标签前同步更新 `bench/apps.lock.json` 的 `tag`、`asset`、`sha256`；未重打程序包的小版本无需改动。
 - **GitHub Pages 与分支保护**：仓库 Settings → Pages 选择 **Deploy from a branch** → `gh-pages` / `/ (root)`；建议为 `gh-pages` 建 Repository Ruleset，禁止 force-push 与删除分支，仅允许受控自动发布追加提交。
 - **看板文字与语言**：页面全部可见文字中英两套，取语言的顺序为 `?lang=en|zh`、`localStorage` 里上次的选择、`navigator.languages` 中先出现的 zh 或 en，都没有则英文；页头按钮切换，`<html lang>` 随之变。文字放 `bench/site/i18n.js`：新区块写 `{ zh, en }` 对象用 `pick()` 取，或用 `extend()` 加键后以 `t(key)` 取；结果 JSON 带来的中文标签与说明在 `DATA_EN` 补英文，缺译时原样显示中文。浏览器标签图标与演示站共用 `demo/` 下的 `favicon.ico`、`favicon.svg`、`apple-touch-icon.png`，由 `publish.mjs` 拷到 `gh-pages`。
-- **第 4 阶段（Firefox）扩展**：在 `.github/workflows/bench.yml` 新增与 `bench-chromium` 并行的 `bench-firefox` Job（`run-ci.mjs --browser firefox` 已内置 `/dev/shm` 临时目录支持），并在 `publish` Job 中以 `--run <firefox.json>` 或 `--browser-status firefox=failed:<url>` 传入 `publish.mjs`，Firefox 失败不阻断 Chromium 主榜更新。
+- **Firefox 并行 Job**：`bench-firefox` 与 `bench-chromium` 同规格（`ubuntu-24.04`）、同步骤，只把浏览器换成 Playwright Firefox（`run-ci.mjs --browser firefox` 自带 `/dev/shm` 临时目录），产出与证明 `<run_id>-firefox.json`；`publish` 以 `--optional-run` 传入，拒收只记 `firefox=failed`。徽章、主榜默认视图仍只取 Chromium。

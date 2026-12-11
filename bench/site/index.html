@@ -159,11 +159,11 @@
           <ul>
             <li data-i18n-html="notes.native"><strong>仅对比同机原生 Linux</strong>：不包含任何第三方浏览器沙箱或云沙箱；每个浏览器在独立 VM 内与同机原生 Linux 做 AB/BA 交替配对。</li>
             <li data-i18n-html="notes.tmpfs"><strong>内存盘对等</strong>：h5box 的 <code>/tmp</code> 为纯内存 <code>memfs</code>，因此原生对照临时目录强制设为 <code>/dev/shm</code>（Linux 内核 <code>tmpfs</code>），消除 Azure 虚拟 SSD 突发限流噪声。</li>
-            <li data-i18n-html="notes.cli"><strong>CLI 对齐</strong>：原生显式安装并调用 GNU <code>gawk</code>（避开 Ubuntu 默认 <code>mawk</code>）与 <code>zstd</code>；<code>sha256sum</code> 在 x86_64 上受益于 SHA-NI 硬件指令而 Wasm 无对应指令。</li>
+            <li data-i18n-html="notes.cli"><strong>CLI 对齐</strong>：原生显式安装并调用 GNU <code>gawk</code>（避开 Ubuntu 默认 <code>mawk</code>）与 <code>zstd</code>。</li>
             <li data-i18n-html="notes.nodejs"><strong>实验性 Node.js（第 7 类）</strong>：盒内 <code>node.jsexe</code> 需显式开启 <code>jsExecutables: true</code>，运行在浏览器 JS 引擎而非 WebAssembly 沙箱内，默认关闭。</li>
             <li data-i18n-html="notes.arm64"><strong>实验性 ARM64 用户态翻译</strong>：默认关闭（需显式 <code>boot({ arm64: true })</code>），单独在免费公共 ARM 跑机 <code>ubuntu-24.04-arm</code> 上并行实测并与同机原生运行同一批 aarch64 程序对比，不混入默认 Wasm 主榜与 README 徽章；其结果 JSON 同样附 Sigstore 证明。</li>
             <li data-i18n-html="notes.webkit"><strong>不含 WebKit 与软件 GPU</strong>：Linux Playwright WebKit 并非真 macOS/iOS Safari，且共享内存配额机制易触发多进程 OOM；公共跑机无物理 GPU，不测 SwiftShader 软件光栅帧率。</li>
-            <li data-i18n-html="notes.matrix"><strong>浏览器矩阵演进</strong>：MVP 首期为 Chromium + 同机原生 Linux，数据结构与页面已预留 Firefox 并行接入接口（第 4 阶段）。</li>
+            <li data-i18n-html="notes.matrix"><strong>浏览器矩阵</strong>：Chromium 为主榜与 README 徽章；Firefox 在同规格跑机的独立并行任务中跑同一套负载、各自对照同机原生，可在页头“浏览器”下拉框切换，失败不影响 Chromium 发布。</li>
           </ul>
         </details>
       </section>

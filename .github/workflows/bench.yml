@@ -2,6 +2,7 @@
 #   - bench-chromium (ubuntu-24.04): Wasm userland in headless Chromium vs same-host Native Linux
 #   - bench-arm64    (ubuntu-24.04-arm, parallel, experimental): ARM64 translation in headless Chromium
 #                    vs same-host Native ARM64 Linux + multi-threaded memory-ordering check (smp order)
+#   - bench-firefox  (ubuntu-24.04, parallel): the same Wasm suite in headless Firefox vs its own same-host Native Linux
 # Triggers: release published, weekly schedule (Monday 03:00 UTC), manual workflow_dispatch.
 # Not a PR check or merge gate; fork-friendly with zero required secrets; public-repo free runners only.
 # All result JSONs are attested via Sigstore (actions/attest-build-provenance) and published to gh-pages.
@@ -20,10 +21,11 @@ on:
         type: boolean
         default: false
       browsers:
-        description: 'Browser matrix (MVP: chromium; Phase 4 extends with firefox)'
+        description: 'Browser matrix (chromium always runs; firefox is a parallel job that never blocks it)'
         type: choice
-        default: 'chromium'
+        default: 'chromium,firefox'
         options:
+          - 'chromium,firefox'
           - 'chromium'
       apps_tag:
         description: 'Optional release tag override for h5box-apps bundle (empty uses bench/apps.lock.json)'
@@ -328,16 +330,174 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
-  # Phase 4 extension point: add parallel `bench-firefox` job here (using /dev/shm TMPDIR,
-  # same Sigstore attestation step, uploading `bench-firefox` artifact), then add it to `publish.needs`
-  # with tolerant merging so Firefox failures never block the Chromium scoreboard.
+  # Parallel Firefox job (same Wasm suite, own same-host native pairing, own Sigstore attestation). It runs beside
+  # bench-chromium instead of queueing behind it; publish waits for it, but a Firefox failure only marks Firefox
+  # as failed in history and never blocks the Chromium scoreboard, the badges (Chromium only) or the ARM64 section.
+  bench-firefox:
+    name: Benchmark (Firefox vs Native Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    if: >-
+      (github.event_name != 'schedule' || !github.event.repository.private) &&
+      (github.event_name != 'workflow_dispatch' || contains(inputs.browsers, 'firefox'))
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Setup uv (for pinned CPython 3.14.10)
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+
+      - name: Setup Zig (for x86_64 musl & wasm32-wasi kernels)
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: true
+
+      - name: Install native CLI parity tools (gawk, zstd)
+        run: |
+          if ! command -v gawk >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends gawk zstd
+          fi
+          gawk --version | head -n 1
+          zstd --version
+
+      - name: Install npm dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Cache Playwright Firefox
+        id: pw-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            /tmp/pw-bench
+            ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-firefox-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Install Playwright & Firefox
+        env:
+          PW_CACHE_HIT: ${{ steps.pw-cache.outputs.cache-hit }}
+        run: |
+          export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
+          if [ "$PW_CACHE_HIT" != "true" ]; then
+            mkdir -p /tmp/pw-bench
+            (cd /tmp/pw-bench && npm init -y >/dev/null && npm install --no-audit --no-fund "playwright@${PLAYWRIGHT_VERSION}")
+            /tmp/pw-bench/node_modules/.bin/playwright install firefox
+          fi
+          /tmp/pw-bench/node_modules/.bin/playwright install-deps firefox
+          echo "NODE_PATH=/tmp/pw-bench/node_modules" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
+
+      - name: Cache native CPython 3.14.10
+        id: py-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: bench/.cache/pys
+          key: cpython-${{ runner.os }}-${{ env.CPYTHON_VERSION }}
+
+      - name: Install pinned CPython 3.14.10 via uv
+        if: steps.py-cache.outputs.cache-hit != 'true'
+        run: |
+          uv python install --install-dir bench/.cache/pys --no-bin "cpython-${CPYTHON_VERSION}-linux-x86_64-gnu"
+
+      - name: Cache locked Node benchmark fixtures (vite, standins)
+        id: fixtures-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: node_modules/.cache/h5box-fixtures
+          key: bench-fixtures-${{ runner.os }}-${{ hashFiles('tests/fixtures/vite/package-lock.json', 'tests/fixtures/standins/package-lock.json', 'tools/nodejs/fetch-fixtures.mjs') }}
+
+      - name: Fetch locked Node fixtures (vite, standins)
+        if: steps.fixtures-cache.outputs.cache-hit != 'true'
+        run: node tools/nodejs/fetch-fixtures.mjs vite standins
+
+      - name: Cache h5box-apps release archive
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: bench/.cache/apps
+          key: apps-bundle-${{ hashFiles('bench/apps.lock.json') }}-${{ github.event.release.tag_name || inputs.apps_tag || 'lock' }}
+
+      - name: Fetch and double-verify h5box-apps bundle
+        env:
+          INPUT_APPS_TAG: ${{ inputs.apps_tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          TAG_ARG=""
+          if [ -n "$INPUT_APPS_TAG" ]; then
+            TAG_ARG="$INPUT_APPS_TAG"
+          elif [ -n "$RELEASE_TAG" ]; then
+            TAG_ARG="$RELEASE_TAG"
+          fi
+          mkdir -p bench-out
+          if [ -n "$TAG_ARG" ]; then
+            node bench/ci/fetch-apps.mjs --tag "$TAG_ARG" --verify-release-sums --rebuild-node auto --meta-out bench-out/apps-meta.json
+          else
+            node bench/ci/fetch-apps.mjs --verify-release-sums --rebuild-node auto --meta-out bench-out/apps-meta.json
+          fi
+
+      - name: Build C compute kernels (x86_64 musl & wasm32-wasi)
+        run: BENCH_TARGETS="x86_64-linux-musl wasm32-wasi" bash bench/build.sh
+
+      - name: Build h5box bundles and rootfs images
+        run: npm run build
+
+      - name: Run Firefox + Native Linux benchmark suite
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          OUT_JSON="bench-out/${GITHUB_RUN_ID}-firefox.json"
+          OUT_MD="bench-out/summary-firefox.md"
+          ARGS=(
+            bench/ci/run-ci.mjs
+            --browser firefox
+            --scale full
+            --apps-meta bench-out/apps-meta.json
+            --out "$OUT_JSON"
+            --summary-out "$OUT_MD"
+          )
+          if [ -n "$RELEASE_TAG" ]; then
+            ARGS+=(--tag "$RELEASE_TAG")
+          fi
+          node "${ARGS[@]}"
+          (cd bench-out && sha256sum "${GITHUB_RUN_ID}-firefox.json" | tee "${GITHUB_RUN_ID}-firefox.json.sha256")
+          cat "$OUT_MD" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest Firefox result JSON provenance via Sigstore
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with:
+          subject-path: bench-out/${{ github.run_id }}-firefox.json
+
+      - name: Upload Firefox benchmark artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bench-firefox
+          path: bench-out/
+          retention-days: 90
+          if-no-files-found: error
 
   publish:
     name: Publish results to gh-pages
-    needs: [bench-chromium, bench-arm64]
+    needs: [bench-chromium, bench-arm64, bench-firefox]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # Wait for both x86 and ARM64 jobs, but never let an ARM64 failure block x86 scoreboard publication.
+    # Wait for the x86, ARM64 and Firefox jobs, but never let an ARM64 or Firefox failure block the Chromium scoreboard.
     if: >-
       always() &&
       !cancelled() &&
@@ -382,6 +542,14 @@ jobs:
           name: bench-arm64
           path: artifacts/arm64
 
+      - name: Download verified Firefox benchmark artifact (if succeeded)
+        if: needs.bench-firefox.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: bench-firefox
+          path: artifacts/firefox
+
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -407,6 +575,7 @@ jobs:
           REPO_NAME: ${{ github.repository }}
           SERVER_URL: ${{ github.server_url }}
           ARM_RESULT: ${{ needs.bench-arm64.result }}
+          FF_RESULT: ${{ needs.bench-firefox.result }}
         run: |
           RUN_FILE="artifacts/chromium/${RUN_ID}-chromium.json"
           (cd artifacts/chromium && sha256sum -c "${RUN_ID}-chromium.json.sha256" --strict)
@@ -437,6 +606,17 @@ jobs:
             fi
             PUB_ARGS+=(--arm64-status "${ARM_STATUS}:${RUN_URL}")
           fi
+          # Firefox (parallel browser): a rejected or missing result only marks Firefox as failed; skipped adds nothing.
+          FF_FILE="artifacts/firefox/${RUN_ID}-firefox.json"
+          FF_READY=0
+          if [ "$FF_RESULT" = "success" ] && [ -f "$FF_FILE" ] && [ -f "${FF_FILE}.sha256" ] \
+            && (cd artifacts/firefox && sha256sum -c "${RUN_ID}-firefox.json.sha256" --strict); then
+            PUB_ARGS+=(--optional-run "$FF_FILE")
+            FF_READY=1
+          elif [ "$FF_RESULT" != "skipped" ]; then
+            echo "::warning::Firefox result unavailable (${FF_RESULT}); marking Firefox as failed without blocking Chromium."
+            PUB_ARGS+=(--browser-status "firefox=failed:${RUN_URL}")
+          fi
           node "${PUB_ARGS[@]}"
           # Confirm the published run JSON(s) are byte-for-byte identical to the attested artifacts.
           cmp -s "$RUN_FILE" "gh-pages/data/runs/${RUN_ID}-chromium.json"
@@ -444,6 +624,10 @@ jobs:
           if [ "$ARM_READY" = "1" ] && [ -f "gh-pages/data/runs/${RUN_ID}-arm64.json" ]; then
             cmp -s "$ARM_FILE" "gh-pages/data/runs/${RUN_ID}-arm64.json"
             sha256sum "gh-pages/data/runs/${RUN_ID}-arm64.json"
+          fi
+          if [ "$FF_READY" = "1" ] && [ -f "gh-pages/data/runs/${RUN_ID}-firefox.json" ]; then
+            cmp -s "$FF_FILE" "gh-pages/data/runs/${RUN_ID}-firefox.json"
+            sha256sum "gh-pages/data/runs/${RUN_ID}-firefox.json"
           fi
 
       - name: Commit and push append-only update to gh-pages

@@ -10,6 +10,7 @@
 //   node bench/ci/publish.mjs --site-dir <dir> --run <run.json> [--run <run2.json>]
 //     [--arm64-run <arm64.json>] [--arm64-status failed:https://...] [--tolerant-arm64]
 //     [--browser-status firefox=failed:https://...] [--template-dir bench/site]
+//     [--optional-run <firefox.json>]   (a parallel browser whose rejection only marks it failed)
 //     [--expected-sha <sha>] [--expected-run-id <id>] [--repo h5box/h5box] [--allow-small]
 
 import { createHash } from 'node:crypto';
@@ -18,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { SCHEMA_VERSION, validateRunData } from './stats.mjs';
+import { WORKLOAD_REVISIONS } from './workloads.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_TEMPLATE_DIR = path.resolve(HERE, '../site');
@@ -168,6 +170,34 @@ function buildBadges(latestEntry, primaryBrowser) {
   return badges;
 }
 
+/**
+ * Parallel browser runs (Firefox) that must never block the primary scoreboard: each one is validated like --run,
+ * and a rejected one becomes a "<browser>=failed:<runUrl>" status instead of an error.
+ */
+function loadOptionalRuns(files, primary, { allowSmall, expectedSha, expectedRunId }) {
+  const loaded = [];
+  const statuses = [];
+  const primaryBrowsers = new Set(primary.map((p) => p.data.run.browser));
+  const runUrl = primary[0]?.data?.run?.runUrl || '';
+  for (const rf of files) {
+    const absRun = path.resolve(rf);
+    const guess = /-([a-z0-9]+)\.json$/i.exec(absRun)?.[1] ?? 'firefox';
+    try {
+      const rawBuf = fs.readFileSync(absRun);
+      const data = JSON.parse(rawBuf.toString('utf8'));
+      const errs = validateRunData(data, { requireFull: !allowSmall, expectedSha, expectedRunId });
+      if (data.run?.mode && data.run.mode !== 'wasm') errs.push(`expected run.mode="wasm" (got "${data.run.mode}")`);
+      if (primaryBrowsers.has(data.run?.browser)) errs.push(`browser "${data.run.browser}" is already given by --run`);
+      if (errs.length) throw new Error(errs.join('; '));
+      loaded.push({ absRun, rawBuf, sha256: sha256Buffer(rawBuf), data });
+    } catch (err) {
+      console.warn(`publish: optional run ${absRun} rejected (primary publish continues): ${err.message}`);
+      statuses.push(runUrl ? `${guess}=failed:${runUrl}` : `${guess}=failed`);
+    }
+  }
+  return { loaded, statuses };
+}
+
 export function publishSite({
   siteDir,
   templateDir = DEFAULT_TEMPLATE_DIR,
@@ -176,6 +206,7 @@ export function publishSite({
   arm64Status = null,
   tolerantArm64 = false,
   browserStatuses = [],
+  optionalRunFiles = [],
   expectedSha = null,
   expectedRunId = null,
   repo = null,
@@ -203,6 +234,10 @@ export function publishSite({
     }
     loaded.push({ absRun, rawBuf, sha256, data });
   }
+
+  const optional = loadOptionalRuns(optionalRunFiles, loaded, { allowSmall, expectedSha, expectedRunId });
+  loaded.push(...optional.loaded);
+  browserStatuses = [...browserStatuses, ...optional.statuses];
 
   let loadedArm64 = null;
   let fallbackArm64Status = arm64Status;
@@ -427,6 +462,8 @@ export function publishSite({
   if (latestArm64) history.latestArm64 = latestArm64;
   else delete history.latestArm64;
   history.entries = entries;
+  // Optional: old workload ids and what replaced them, so the dashboard can explain old runs (see workloads.mjs).
+  history.workloadRevisions = WORKLOAD_REVISIONS;
 
   fs.writeFileSync(historyPath, JSON.stringify(history, null, 2) + '\n');
 
@@ -454,6 +491,7 @@ if (import.meta.main) {
       'arm64-status': { type: 'string', default: '' },
       'tolerant-arm64': { type: 'boolean', default: false },
       'browser-status': { type: 'string', multiple: true, default: [] },
+      'optional-run': { type: 'string', multiple: true, default: [] },
       'expected-sha': { type: 'string', default: '' },
       'expected-run-id': { type: 'string', default: '' },
       repo: { type: 'string', default: '' },
@@ -473,6 +511,7 @@ if (import.meta.main) {
     arm64Status: values['arm64-status'] || null,
     tolerantArm64: values['tolerant-arm64'],
     browserStatuses: values['browser-status'],
+    optionalRunFiles: values['optional-run'],
     expectedSha: values['expected-sha'] || null,
     expectedRunId: values['expected-run-id'] || null,
     repo: values.repo || null,
