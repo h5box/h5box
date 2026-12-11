@@ -4,7 +4,7 @@
 
 - **公开看板**：<https://bench.h5box.dev/>
 - **工作流**：`.github/workflows/bench.yml`
-- **驱动与发布脚本**：`bench/ci/`（`fetch-apps.mjs`、`run-ci.mjs`、`arm64-order.mjs`、`node-bench.mjs`、`stats.mjs`、`workloads.mjs`、`publish.mjs`）
+- **驱动与发布脚本**：`bench/ci/`（`fetch-apps.mjs`、`run-ci.mjs`、`arm64-order.mjs`、`arm64-wasm.mjs`、`arm64-mips.mjs`、`node-bench.mjs`、`stats.mjs`、`workloads.mjs`、`publish.mjs`）
 - **静态看板源码**：`bench/site/`（发布时同步至 `gh-pages` 孤儿分支）
 - **本地跨运行时套件**：见 [bench/README.md](../bench/README.md)（`bench/run.mjs` 保持向后兼容，供研发在本地对比更多运行时）
 
@@ -28,7 +28,7 @@
 | **6. Python 3.14**（`python`） | 9 / 9 | `py-start`（5× `python3 -c pass`）、`py-start-site`（5× 导入标准库）、`bench/py/bench.py` 7 项（`nbody`、`fannkuch`、`json`、`regex`、`words`、`sqlite`、`bigint`） | 有（`uv` 拉取同版 CPython 3.14.10 纯标准库） |
 | **7. Node.js 与前端/TS 编译**（`nodejs`，*实验性*） | 5 / 5 | `node-start`（5× `node -e`）、`node-require-100`（5× 加载 100 模块树）、`node-cpu`（素数 + JSON）、`vite-build`（`tests/fixtures/vite` Vite 8 / Rolldown 打包）、`tsc-build`（TypeScript 6.0.3 24 模块严格编译） | 有（同机原生 Node 运行相同脚本与锁死夹具，校验产出逐字节一致） |
 
-### ARM64 翻译并行轨（*实验性*，4 大类 36 项 + 多线程内存序）
+### ARM64 翻译并行轨（*实验性*，4 大类 36 项 + 同机 Wasm 列 + 翻译吞吐 + 多线程内存序）
 
 在 `ubuntu-24.04-arm` 上与 `bench-chromium` **并行**运行的 `bench-arm64` Job，复用 `bench/ci/run-ci.mjs --mode arm64` 与 AB/BA 交替配对驱动：
 
@@ -38,12 +38,16 @@
 | **2. 常见 CLI**（`tools`） | 9 | `gzip`、`xz`、`zstd`、`sort`、`sha256`、`awk`、`awk-fields`、`sed`、`grep`（均来自 `bench/prepare.sh` 钉 SHA 的 Debian 13 `arm64` 包）；`git-workflow` 因钉定包不含 `aarch64` `git` 及其依赖链而显式跳过，不回退至 Wasm `git` | 有（直接运行同一批 `a64root` Debian 13 `arm64` 二进制；非 glibc 共享库走独立 `LD_LIBRARY_PATH`，避开与 Ubuntu 24.04 `libc6` 冲突，零包装脚本开销） |
 | **3. 内核路径**（`kernel`） | 10 | `spawn-300`、`fork-300`、`pipe-256m`、`write-256m`、`read-256m`、`files-2000`、`stat-10000`、`rm-2000`、`read-lines`、`bash-loop-100k` | 有（同一批 Debian 13 `arm64` `bash` + `coreutils`，临时目录强制 `/dev/shm` tmpfs） |
 | **4. Python 3.14**（`python`） | 9 | `py-start`、`py-start-site` + `bench/py/bench.py` 7 项 | 有（同版 `cpython-3.14.10-linux-aarch64-gnu` 纯标准库） |
+| **纯计算核 · 同机 Wasm 列**（`wasmKernels`） | 8 | 同一 `bench/c/kernels.c` 编为 `wasm32-wasi`，在同一台 ARM 跑机的 Chromium 内按 x86 主榜方式（`boot({ rootfs: '/rootfs.h5img' })` 后 `kernels.wasm all`）运行 | 有（与同机原生 `aarch64-linux-musl` ELF 重新 AB/BA 交替配对；只用本跑机的数，不取 x86 Job 的结果拼接） |
+| **翻译执行吞吐**（`translationMips`） | 3 | `tests/programs/arm64/bin` 的 `compute`、`neon`、`float` 夹具在 Chromium 内单线程反复跑到 `exit(0)` 的稳态 MIPS | 无（报客户指令吞吐，不与原生比） |
 | **多线程内存序验证**（`smp order`） | 45 轮 | `tests/programs/arm64/bin/smp order`：Node 宿主解释 + 翻译各 20 轮（同 `.github/workflows/arm64-order.yml`）+ Chromium 翻译 5 轮，每轮各 20 万次 SB / SB+DMB / MP / MP+DMB 与 4 线程 musl 自旋锁（期望 80,000） | 仅验证架构禁止结果计数，不计入速度汇总 |
 
 - **为何标为“实验性”且独立展示**：
   1. `boot({ arm64: true })` 默认关闭，定位为兼容现成 Linux AArch64 二进制的翻译路径，与 h5box 默认无 CPU 模拟的 Wasm 直跑主路径不同；
   2. 依赖外部发行版钉 SHA 包（`bench/prepare.sh`），且翻译器限定 ARMv8.0 子集（不暴露 SHA2/AES 加密扩展，影响 `sha256sum` 对比；Linux arm64 上 V8 亦无 Wasm trap 查界优化）；
   3. 因此在看板单独列为“ARM64 翻译（实验性）”一节，不计入主榜与 README 徽章；其任务失败也不阻断 x86 主榜发布（仅在当次运行标注 ARM64 失败）。
+- **同机三路对照**：看板 ARM64 计算核表按“原生 ARM64 / h5box Wasm / h5box ARM64”三列并排，顶部副标题为“同机三路对照：默认 Wasm 直跑接近原生，ARM64 动态翻译用于免重编运行现成 Linux 二进制”。Wasm 列的对原生占比来自本跑机上与原生的配对比值（`wasmKernels.summary.geomeanPctOfNative`）。
+- **MIPS 口径**：指令数取翻译核心自身的计数器（`src/arm64/core.ts` 的 `coreInterpreter()` 按核心 `CPU_ICOUNT` 累加到 `cpu.count`，翻译执行占比取 `CPU_TRANSLATED`），每个夹具先以纯解释跑一轮得到每轮指令数，翻译后每一轮都须与之逐条相等且以 `exit(0)` 结束，否则整份结果报错、不出数。生产引擎设置（门槛 `HOT`、每次 `run()` 预算 65,536 条），同一线程保留已翻译代码、每轮重载镜像（计入计时），预热到整轮不再编译后取 7 段 ≥150 ms 样本的中位数（`bench/ci/arm64-mips-harness.mjs`）。
 - **ARM 宿主内存序检查的意义**：x86 宿主的 TSO 强内存模型会掩盖消息传递（MP）类弱序重排，只有在真实 ARM64 宿主上才能同时实测 SB、SB+DMB、MP、MP+DMB 与自旋锁。结果 JSON 如实写入每宿主/每引擎的通过轮数与禁止结果计数，并在页面显式展示；测出禁止结果时不重试、不隐藏。
 
 ### 明确不纳入的项与原因
@@ -135,17 +139,18 @@ node bench/ci/run-ci.mjs --browser chromium --scale full \
 ```bash
 npm ci
 BENCH_PREPARE_ARCH=aarch64 bash bench/prepare.sh
-BENCH_TARGETS="aarch64-linux-musl" bash bench/build.sh
+BENCH_TARGETS="aarch64-linux-musl wasm32-wasi" bash bench/build.sh
 npm run build
 node bench/ci/run-ci.mjs --mode arm64 --browser chromium --scale full \
   --a64-root bench/.cache/a64root \
   --kernels-native bench/out/kernels.aarch64-linux-musl \
   --kernels-arm64 bench/out/kernels.aarch64-linux-musl \
   --memory-order --order-rounds 20 --browser-order-rounds 5 \
+  --arm64-wasm-kernels --kernels-wasm bench/out/kernels.wasm --arm64-mips \
   --out bench-out/local-arm64.json --summary-out bench-out/summary-arm64.md
 ```
 
-在 x86_64 Linux 机器上只能运行 h5box 翻译一侧（无法原生执行 aarch64 二进制），可加 `--h5box-only --scale small --reps 1 --warmup 0` 做单侧链路验证。
+在 x86_64 Linux 机器上只能运行 h5box 翻译一侧（无法原生执行 aarch64 二进制），可加 `--h5box-only --scale small --reps 1 --warmup 0` 做单侧链路验证。翻译吞吐也可脱离浏览器单独在 Node 下测：`node bench/ci/arm64-mips.mjs [--programs compute,neon,float] [--out mips.json]`。
 
 ## 6. 怎么验证 Sigstore 证明（防手改）
 
