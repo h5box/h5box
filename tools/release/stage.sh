@@ -44,10 +44,12 @@ H=$IN/h5box-src
 # The tree node.jsexe was built from (the whole repository, h5box-src/h5box-<commit>.tar.gz), and its sha256: those of
 # the release regression's of this tree, whose package is RELEASE_APPS. Set again when a later commit changes what
 # tools/nodejs/build.mjs reads (src/nodejs, the lock file, the build script) and the regression is run on that one.
-# 4d04a7ab8065d2312dd44ef0fd474ed4c2bc0a1d is the last commit changing src/nodejs and package-lock.json in this tree;
-# NODE_SHA256 is the node.jsexe built and verified in the v0.10.0 full regression (cache key 7a77e14e7c68e942).
-NODE_COMMIT=4d04a7ab8065d2312dd44ef0fd474ed4c2bc0a1d
-NODE_SHA256=a7fdc878b7a2e6a14b02ae66073c222628e386c6fb945e295c7c9cbd82a1d66c
+# 918b68691ce33ff559a6c5149609e41828e142e2 is main with v0.11's first batch: CHANNEL_PROTOCOL 2, so the first line is
+# //h5box:jsexe 2 (lib.sh: jsexe), and 70b7e694 the last commit changing what the build reads. NODE_SHA256 is the
+# node.jsexe that scripts/regress-docker.ts built from that tree and its full regression ran with (program package
+# apps-sc3r-office.tgz, cache key 5d275560f3092d8d).
+NODE_COMMIT=918b68691ce33ff559a6c5149609e41828e142e2
+NODE_SHA256=cf55fc2fd38a0c1d10e5fd0ad0af7a792610b35cb99eb6d7aafc4cfa5b2be3c5
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
 PATCHES_COMMIT=3e957b7
 # What the previous release's source attachment has that this release makes anew or that nothing in this package was
