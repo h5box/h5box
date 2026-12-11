@@ -22,7 +22,11 @@ const packaged = (built: string, source: string): string =>
 
 const PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 
-const say = (message: string): void => void process.stderr.write(`h5box: ${message}\n`);
+/** Set once this one's stderr cannot be written (its reader gone): nothing more is said there. */
+let stderrGone = false;
+const say = (message: string): void => {
+  if (!stderrGone) process.stderr.write(`h5box: ${message}\n`);
+};
 
 /** A wait status as a shell's $?: the exit code, or 128 + the signal that ended the process. */
 export const exitStatus = (status: number): number => ((status & 0x7f) === 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f));
@@ -251,31 +255,56 @@ async function inTerminal(kernel: Kernel, s: Spawn, undo: Undo): Promise<number>
  */
 async function withPipes(box: H5Box, kernel: Kernel, s: Spawn, undo: Undo): Promise<number> {
   const { stdin, stdout, stderr } = process;
-  // A reader gone (EPIPE): the command gets SIGPIPE, as a program writing to a closed pipe does, and nothing more goes.
+  // stdout's or stderr's reader gone (EPIPE): the command gets SIGPIPE, as a program writing to a closed pipe does, and
+  // nothing more goes there. Another error writing (ENOSPC, EIO) ends the command the same way, is said, and makes
+  // h5box's status 2. Either way h5box goes on to shut the box down (a --volume's files are kept).
   let pid = 0;
-  let broken = false;
-  const lost = () => {
-    if (broken) return;
-    broken = true;
+  let stdoutGone = false;
+  let failed = false;
+  const lost = (name: 'stdout' | 'stderr', err: NodeJS.ErrnoException) => {
+    if (name === 'stdout' ? stdoutGone : stderrGone) return;
+    if (name === 'stdout') stdoutGone = true;
+    else stderrGone = true;
+    if (err.code !== 'EPIPE') {
+      failed = true;
+      say(`cannot write to ${name}: ${err.code ?? err.message}`);
+    }
     if (pid) kernel.signalProcessGroup(pid, A.SIG.PIPE);
   };
-  stdout.on('error', lost);
-  undo.push(() => stdout.off('error', lost));
+  const onStdoutError = (err: NodeJS.ErrnoException) => lost('stdout', err);
+  const onStderrError = (err: NodeJS.ErrnoException) => lost('stderr', err);
+  // A file's stream writes synchronously and throws.
+  const put = (stream: NodeJS.WriteStream, data: Uint8Array, onError: (err: NodeJS.ErrnoException) => void) => {
+    try {
+      stream.write(data);
+    } catch (err) {
+      onError(err as NodeJS.ErrnoException);
+    }
+  };
+  stdout.on('error', onStdoutError);
+  stderr.on('error', onStderrError);
+  undo.push(() => {
+    stdout.off('error', onStdoutError);
+    stderr.off('error', onStderrError);
+    // What is still written after the command (h5box's last words, the flush before exit) fails quietly.
+    stdout.on('error', () => {});
+    stderr.on('error', () => (stderrGone = true));
+  });
   // The environment is the command line's alone, as on a terminal (not run()'s defaults besides).
   box.env = {};
   const proc = box.run(s.file, s.command.slice(1), {
     env: s.env,
     cwd: s.cwd,
     openStdin: true,
-    onStdout: (data) => void (broken || stdout.write(data)),
-    onStderr: (data) => void stderr.write(data),
+    onStdout: (data) => void (stdoutGone || put(stdout, data, onStdoutError)),
+    onStderr: (data) => void (stderrGone || put(stderr, data, onStderrError)),
   });
   try {
     pid = await proc.started;
   } catch (err) {
     return notStarted(s.command[0], err);
   }
-  if (broken) kernel.signalProcessGroup(pid, A.SIG.PIPE);
+  if (stdoutGone || stderrGone) kernel.signalProcessGroup(pid, A.SIG.PIPE);
   void (async () => {
     try {
       for await (const chunk of stdin) await proc.writeStdin(chunk as Buffer);
@@ -285,5 +314,6 @@ async function withPipes(box: H5Box, kernel: Kernel, s: Spawn, undo: Undo): Prom
     }
   })();
   undo.push(() => stdin.destroy());
-  return untilExit(proc.exited.then((e) => e.code ?? 128 + (e.signal ?? 0)), (signal) => kernel.signalProcessGroup(pid, signal), undo);
+  const status = await untilExit(proc.exited.then((e) => e.code ?? 128 + (e.signal ?? 0)), (signal) => kernel.signalProcessGroup(pid, signal), undo);
+  return failed ? 2 : status;
 }

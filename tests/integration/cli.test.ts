@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -62,6 +62,27 @@ describe('h5box without a terminal: pipes', () => {
     const sh = spawnSync('sh', ['-c', `"$0" "$1" yes | head -n 2; :`, process.execPath, CLI], { cwd: tmp, encoding: 'utf8', timeout: 60_000 });
     assert.equal(sh.status, 0);
     assert.equal(sh.stdout, 'y\ny\n');
+  });
+
+  it('ends as on SIGPIPE when its stderr\'s reader is gone, and still keeps --volume\'s files', () => {
+    const dir = join(tmp, 'volume-epipe');
+    const status = join(tmp, 'epipe-status');
+    const script = `{ "$0" "$1" --volume "$2:/data" sh -c 'echo kept > /data/f; echo first; while :; do echo more >&2; done'; echo $? > "$3"; } 2>&1 | head -n 1`;
+    const sh = spawnSync('sh', ['-c', script, process.execPath, CLI, dir, status], { cwd: tmp, encoding: 'utf8', timeout: 60_000 });
+    assert.equal(sh.stdout, 'first\n');
+    assert.equal(readFileSync(status, 'utf8'), '141\n');
+    assert.equal(h5box(['--volume', `${dir}:/data`, 'cat', '/data/f']).stdout, 'kept\n');
+  });
+
+  it('says so and ends with 2 when its stdout cannot be written (a full disk)', () => {
+    const full = openSync('/dev/full', 'w');
+    try {
+      const r = spawnSync(process.execPath, [CLI, 'yes'], { cwd: tmp, encoding: 'utf8', stdio: ['pipe', full, 'pipe'], timeout: 60_000 });
+      assert.equal(r.status, 2, r.stderr);
+      assert.match(r.stderr, /^h5box: cannot write to stdout: ENOSPC\n/);
+    } finally {
+      closeSync(full);
+    }
   });
 });
 
