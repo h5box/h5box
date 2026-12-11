@@ -8,6 +8,11 @@
       name="description"
       content="Reproducible, Sigstore-attested public performance benchmarks of h5box in headless Chromium versus same-host Native Linux on GitHub-hosted ubuntu-24.04."
     />
+    <link rel="icon" href="favicon.ico" sizes="32x32" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+    <meta name="theme-color" content="#0b1020" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f6f8fc" media="(prefers-color-scheme: light)" />
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
@@ -22,13 +27,14 @@
             <rect x="194.7" y="39.75" width="10" height="10" rx="1.8" fill="#FF6A00" />
             <path d="M226.8 71 246 43.8 227.5 17.6H241.4L253.6 35.8L265.6 17.6H279.7L261.3 43.9L280.4 71H266.5L253.8 51.8L241 71Z" fill="currentColor" />
           </svg>
-          <span class="brand-tag">Public Benchmarks</span>
+          <span class="brand-tag" data-i18n="nav.brandTag">Public Benchmarks</span>
         </div>
         <nav class="nav-links" aria-label="Links">
           <a id="repo-link" href="https://github.com/h5box/h5box" target="_blank" rel="noopener">GitHub</a>
-          <a href="https://h5box.dev/" target="_blank" rel="noopener">Live Demo</a>
-          <a id="docs-link" href="https://github.com/h5box/h5box/blob/main/docs/bench-ci.md" target="_blank" rel="noopener">Methodology</a>
-          <button type="button" id="theme-toggle" class="btn-ghost" title="Toggle theme">Theme</button>
+          <a href="https://h5box.dev/" target="_blank" rel="noopener" data-i18n="nav.demo">Live Demo</a>
+          <a id="docs-link" href="https://github.com/h5box/h5box/blob/main/docs/bench-ci.md" target="_blank" rel="noopener" data-i18n="nav.docs">Methodology</a>
+          <button type="button" id="theme-toggle" class="btn-ghost" title="Toggle theme" data-i18n="nav.theme" data-i18n-title="nav.themeTitle">Theme</button>
+          <button type="button" id="lang-toggle" class="btn-ghost" title="Switch to English" data-i18n="nav.lang" data-i18n-title="nav.langTitle">EN</button>
         </nav>
       </div>
     </header>
@@ -37,19 +43,19 @@
       <section class="hero">
         <div class="hero-head">
           <div>
-            <h1>h5box 公开性能基准</h1>
-            <p class="subtitle">
+            <h1 data-i18n="hero.title">h5box 公开性能基准</h1>
+            <p class="subtitle" data-i18n-html="hero.subtitle">
               主榜跑在 GitHub 免费公共跑机 <code>ubuntu-24.04</code>（Wasm 路径），另并行在免费 ARM 跑机 <code>ubuntu-24.04-arm</code> 实测实验性 ARM64 用户态翻译。
               双侧均采用同机交替配对（AB/BA）对比原生 Linux（原生临时目录走 <code>/dev/shm</code> tmpfs）；每份原始 JSON 均附 Sigstore 透明日志证明，任何手改必被验出。
             </p>
           </div>
           <div class="controls">
             <label class="control">
-              <span>浏览器</span>
+              <span data-i18n="ctl.browser">浏览器</span>
               <select id="browser-select"></select>
             </label>
             <label class="control">
-              <span>查看运行</span>
+              <span data-i18n="ctl.run">查看运行</span>
               <select id="run-select"></select>
             </label>
           </div>
@@ -59,20 +65,32 @@
         <div id="env-strip" class="env-strip"></div>
       </section>
 
+      <!-- AI sandbox highlight cards (begin): filled by app.js renderHighlights(), hidden for runs without data -->
+      <section class="card hl-section" id="highlights-section" aria-labelledby="highlights-title" hidden>
+        <div class="section-head">
+          <div>
+            <h2 id="highlights-title"></h2>
+            <p class="muted" id="highlights-subtitle"></p>
+          </div>
+        </div>
+        <div id="highlights-body"></div>
+      </section>
+      <!-- AI sandbox highlight cards (end) -->
+
       <section class="card" aria-labelledby="chart-title">
         <div class="section-head">
           <div>
-            <h2 id="chart-title">历史趋势曲线</h2>
-            <p class="muted" id="chart-subtitle">默认绘制“相当于原生的几成（%）”以抵消共享跑机换机波动；发版点以橙环高亮，不同点形对应不同 CPU 型号。</p>
+            <h2 id="chart-title" data-i18n="chart.title">历史趋势曲线</h2>
+            <p class="muted" id="chart-subtitle" data-i18n="chart.subtitle">默认绘制“相当于原生的几成（%）”以抵消共享跑机换机波动；发版点以橙环高亮，不同点形对应不同 CPU 型号。</p>
           </div>
           <div class="chart-controls">
             <label class="control">
-              <span>曲线指标</span>
+              <span data-i18n="chart.series">曲线指标</span>
               <select id="chart-series"></select>
             </label>
             <div class="segmented" role="group" aria-label="Y-axis mode">
-              <button type="button" id="mode-pct" class="active">相当于原生 (%)</button>
-              <button type="button" id="mode-ms">绝对耗时 (ms)</button>
+              <button type="button" id="mode-pct" class="active" data-i18n="chart.modePct">相当于原生 (%)</button>
+              <button type="button" id="mode-ms" data-i18n="chart.modeMs">绝对耗时 (ms)</button>
             </div>
           </div>
         </div>
@@ -86,15 +104,15 @@
       <section class="card" aria-labelledby="table-title">
         <div class="section-head">
           <div>
-            <h2 id="table-title">完整对比表（7 大类）</h2>
-            <p class="muted">
+            <h2 id="table-title" data-i18n="table.title">完整对比表（7 大类）</h2>
+            <p class="muted" data-i18n-html="table.desc">
               主值为中位数（括号内为 P25–P75 四分位距）；点击任意行展开原始采样点、AB/BA 配对序与校验和。
               离散度（IQR / 中位数）&gt; 15% 或宿主机 CPU steal &gt; 5% 标黄 <code>noisy</code>，绝不重跑刷分。
             </p>
           </div>
           <div class="table-actions">
             <label class="control">
-              <span>筛选类别</span>
+              <span data-i18n="table.filter">筛选类别</span>
               <select id="category-filter">
                 <option value="all">全部类别</option>
               </select>
@@ -108,11 +126,12 @@
         <div class="section-head">
           <div>
             <h2 id="arm64-title" class="arm64-heading">
-              ARM64 翻译（实验性）
-              <span class="pill exp">实验性</span>
+              <span data-i18n="arm.title">ARM64 翻译（实验性）</span>
+              <span class="pill exp" data-i18n="pill.exp">实验性</span>
               <span id="arm64-status-pill"></span>
             </h2>
-            <p class="muted" id="arm64-subtitle">
+            <p class="arm64-tagline" id="arm64-tagline"></p>
+            <p class="muted" id="arm64-subtitle" data-i18n-html="arm.subtitle">
               在 GitHub 免费公共 ARM64 跑机（<code>ubuntu-24.04-arm</code>）上与主榜并行运行：Chromium 内以 <code>boot({ arm64: true })</code> 翻译执行 AArch64 Linux 程序，同机 AB/BA 交替配对对照原生运行同一批 aarch64 程序，并顺带在真实 ARM64 宿主上验证多线程内存序（<code>smp order</code>）。独立于默认 Wasm 主榜，失败不阻断主榜发布。
             </p>
           </div>
@@ -125,8 +144,8 @@
       <section class="card verify-card" aria-labelledby="verify-title">
         <div class="section-head">
           <div>
-            <h2 id="verify-title">防篡改核验与零门槛复跑</h2>
-            <p class="muted">
+            <h2 id="verify-title" data-i18n="verify.title">防篡改核验与零门槛复跑</h2>
+            <p class="muted" data-i18n-html="verify.desc">
               原始 JSON 在基准 Job 内签发 Sigstore 构建来源证明后逐字节原样发布到 <code>gh-pages</code>；点击下方命令即可离线/在线核验。
             </p>
           </div>
@@ -135,36 +154,36 @@
         <div class="verify-grid">
           <div>
             <div class="code-head">
-              <h3>1. 验证当前选中运行的 Sigstore 证明</h3>
-              <button type="button" class="btn-copy" data-copy="verify-cmd">复制</button>
+              <h3 data-i18n="verify.step1">1. 验证当前选中运行的 Sigstore 证明</h3>
+              <button type="button" class="btn-copy" data-copy="verify-cmd" data-i18n="btn.copy">复制</button>
             </div>
             <pre><code id="verify-cmd"></code></pre>
           </div>
           <div>
             <div class="code-head">
-              <h3>2. Fork 或本机原样复跑</h3>
-              <button type="button" class="btn-copy" data-copy="repro-cmd">复制</button>
+              <h3 data-i18n="verify.step2">2. Fork 或本机原样复跑</h3>
+              <button type="button" class="btn-copy" data-copy="repro-cmd" data-i18n="btn.copy">复制</button>
             </div>
             <pre><code id="repro-cmd"></code></pre>
           </div>
         </div>
         <details class="notes-disclosure">
-          <summary>口径说明与已知限制（为何不含 WebKit、为何原生走 /dev/shm、Node.js 与 ARM64 翻译实验性标注）</summary>
+          <summary data-i18n="notes.summary">口径说明与已知限制（为何不含 WebKit、为何原生走 /dev/shm、Node.js 与 ARM64 翻译实验性标注）</summary>
           <ul>
-            <li><strong>仅对比同机原生 Linux</strong>：不包含任何第三方浏览器沙箱或云沙箱；每个浏览器在独立 VM 内与同机原生 Linux 做 AB/BA 交替配对。</li>
-            <li><strong>内存盘对等</strong>：h5box 的 <code>/tmp</code> 为纯内存 <code>memfs</code>，因此原生对照临时目录强制设为 <code>/dev/shm</code>（Linux 内核 <code>tmpfs</code>），消除 Azure 虚拟 SSD 突发限流噪声。</li>
-            <li><strong>CLI 对齐</strong>：原生显式安装并调用 GNU <code>gawk</code>（避开 Ubuntu 默认 <code>mawk</code>）与 <code>zstd</code>；<code>sha256sum</code> 在 x86_64 上受益于 SHA-NI 硬件指令而 Wasm 无对应指令。</li>
-            <li><strong>实验性 Node.js（第 7 类）</strong>：盒内 <code>node.jsexe</code> 需显式开启 <code>jsExecutables: true</code>，运行在浏览器 JS 引擎而非 WebAssembly 沙箱内，默认关闭。</li>
-            <li><strong>实验性 ARM64 用户态翻译</strong>：默认关闭（需显式 <code>boot({ arm64: true })</code>），单独在免费公共 ARM 跑机 <code>ubuntu-24.04-arm</code> 上并行实测并与同机原生运行同一批 aarch64 程序对比，不混入默认 Wasm 主榜与 README 徽章；其结果 JSON 同样附 Sigstore 证明。</li>
-            <li><strong>不含 WebKit 与软件 GPU</strong>：Linux Playwright WebKit 并非真 macOS/iOS Safari，且共享内存配额机制易触发多进程 OOM；公共跑机无物理 GPU，不测 SwiftShader 软件光栅帧率。</li>
-            <li><strong>浏览器矩阵演进</strong>：MVP 首期为 Chromium + 同机原生 Linux，数据结构与页面已预留 Firefox 并行接入接口（第 4 阶段）。</li>
+            <li data-i18n-html="notes.native"><strong>仅对比同机原生 Linux</strong>：不包含任何第三方浏览器沙箱或云沙箱；每个浏览器在独立 VM 内与同机原生 Linux 做 AB/BA 交替配对。</li>
+            <li data-i18n-html="notes.tmpfs"><strong>内存盘对等</strong>：h5box 的 <code>/tmp</code> 为纯内存 <code>memfs</code>，因此原生对照临时目录强制设为 <code>/dev/shm</code>（Linux 内核 <code>tmpfs</code>），消除 Azure 虚拟 SSD 突发限流噪声。</li>
+            <li data-i18n-html="notes.cli"><strong>CLI 对齐</strong>：原生显式安装并调用 GNU <code>gawk</code>（避开 Ubuntu 默认 <code>mawk</code>）与 <code>zstd</code>。</li>
+            <li data-i18n-html="notes.nodejs"><strong>实验性 Node.js（第 7 类）</strong>：盒内 <code>node.jsexe</code> 需显式开启 <code>jsExecutables: true</code>，运行在浏览器 JS 引擎而非 WebAssembly 沙箱内，默认关闭。</li>
+            <li data-i18n-html="notes.arm64"><strong>实验性 ARM64 用户态翻译</strong>：默认关闭（需显式 <code>boot({ arm64: true })</code>），单独在免费公共 ARM 跑机 <code>ubuntu-24.04-arm</code> 上并行实测并与同机原生运行同一批 aarch64 程序对比，不混入默认 Wasm 主榜与 README 徽章；其结果 JSON 同样附 Sigstore 证明。</li>
+            <li data-i18n-html="notes.webkit"><strong>不含 WebKit 与软件 GPU</strong>：Linux Playwright WebKit 并非真 macOS/iOS Safari，且共享内存配额机制易触发多进程 OOM；公共跑机无物理 GPU，不测 SwiftShader 软件光栅帧率。</li>
+            <li data-i18n-html="notes.matrix"><strong>浏览器矩阵</strong>：Chromium 为主榜与 README 徽章；Firefox 在同规格跑机的独立并行任务中跑同一套负载、各自对照同机原生，可在页头“浏览器”下拉框切换，失败不影响 Chromium 发布。</li>
           </ul>
         </details>
       </section>
     </main>
 
     <footer class="wrap footer">
-      <p id="footer-meta">h5box · Apache-2.0 · Data served from <code>gh-pages</code></p>
+      <p id="footer-meta" data-i18n-html="footer.initial">h5box · Apache-2.0 · Data served from <code>gh-pages</code></p>
     </footer>
 
     <script type="module" src="app.js"></script>

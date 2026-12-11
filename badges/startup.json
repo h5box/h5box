@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
   "label": "cold boot",
-  "message": "130ms ready · 294ms shell",
+  "message": "112ms ready · 235ms shell",
   "color": "007ec6"
 }
