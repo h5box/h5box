@@ -33,6 +33,7 @@
 // microseconds, at most 10 ms); else a ready fresh worker; else the oldest
 // that is still loading; else a new one.
 
+import { CHANNEL_PROTOCOL, protocolMismatch } from '../shared/channel.ts';
 import type { WorkerLike } from './platform.ts';
 
 /** Workers kept idle at most. */
@@ -114,6 +115,8 @@ export class WorkerPool {
   private running = false;
   private quiet: ReturnType<typeof setTimeout> | undefined;
   private refilling = false;
+  /** A worker of another build said it was ready (ready()). */
+  private foreign = false;
   private readonly counts = { made: 0, reused: 0, ended: 0 };
 
   /**
@@ -207,7 +210,7 @@ export class WorkerPool {
     return true;
   }
 
-  /** The worker is to run a JavaScript executable: it is never reused. */
+  /** The worker is never reused: it is to run a JavaScript executable, or its thread trapped or failed. */
   taint(worker: WorkerLike): void {
     const k = this.known.get(worker);
     if (k) k.tainted = true;
@@ -242,11 +245,22 @@ export class WorkerPool {
 
   /**
    * A worker said it is ready (loaded, or done with a process), its heap
-   * holding the memories `held` of the first `received` sent to it.
+   * holding the memories `held` of the first `received` sent to it. False
+   * if it is of another build (`protocol`): it is ended, or never reused.
    */
-  ready(worker: WorkerLike, held: [number, number][], received: number): void {
+  ready(worker: WorkerLike, held: [number, number][], received: number, protocol: unknown): boolean {
     const k = this.known.get(worker);
-    if (!k) return;
+    if (!k) return true;
+    // Its process worker script from a cache, this kernel's not (or the other way round): the worker serves no thread.
+    // Said once; and none is started ahead of need any more, each would only be ended in turn.
+    if (protocol !== CHANNEL_PROTOCOL) {
+      if (!this.foreign) this.log('warn', protocolMismatch(protocol));
+      this.foreign = true;
+      k.tainted = true;
+      const i = this.idle.findIndex((s) => s.worker === worker);
+      if (i >= 0) this.end(this.idle.splice(i, 1)[0].worker);
+      return false;
+    }
     k.held = held;
     k.sent = k.sent.filter(([, n]) => n > received);
     const i = this.idle.findIndex((s) => s.worker === worker);
@@ -257,6 +271,7 @@ export class WorkerPool {
       this.idle.push(slot);
     }
     this.unpin();
+    return true;
   }
 
   stats(): WorkerPoolStats {
@@ -346,8 +361,8 @@ export class WorkerPool {
   /** While idle, a worker reports to the pool; if it fails, it is gone. */
   private listen(worker: WorkerLike): void {
     worker.onmessage = (data) => {
-      const msg = data as { type?: string; held?: [number, number][]; received?: number };
-      if (msg?.type === 'ready') this.ready(worker, msg.held ?? [], msg.received ?? 0);
+      const msg = data as { type?: string; held?: [number, number][]; received?: number; protocol?: number };
+      if (msg?.type === 'ready') this.ready(worker, msg.held ?? [], msg.received ?? 0, msg.protocol);
       else this.late?.(msg);
     };
     worker.onerror = (err) => {
@@ -360,11 +375,11 @@ export class WorkerPool {
 
   /** Tops the idle workers up to the target with fresh ones, on a later task (not while a burst is being served). */
   private refill(): void {
-    if (this.refilling || !this.running || this.idle.length >= this.target) return;
+    if (this.foreign || this.refilling || !this.running || this.idle.length >= this.target) return;
     this.refilling = true;
     setTimeout(() => {
       this.refilling = false;
-      while (this.running && this.idle.length < this.target) {
+      while (this.running && !this.foreign && this.idle.length < this.target) {
         let worker: WorkerLike;
         try {
           worker = this.make();

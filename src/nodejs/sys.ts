@@ -89,9 +89,12 @@ export class Sys {
 
   private finish(state: number): KValue {
     if (state !== ST_RESPONSE) this.park();
-    const value = copy(this.dec.reset().value());
-    if (Atomics.compareExchange(this.hdr, CH_STATE, ST_RESPONSE, ST_IDLE) !== ST_RESPONSE) this.park();
-    return value;
+    // Back to IDLE whether the reply reads or not, as SyscallClient.call (shared/channel.ts).
+    try {
+      return copy(this.dec.reset().value());
+    } finally {
+      if (Atomics.compareExchange(this.hdr, CH_STATE, ST_RESPONSE, ST_IDLE) !== ST_RESPONSE) this.park();
+    }
   }
 
   /**

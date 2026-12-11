@@ -236,6 +236,8 @@ export interface DlModule {
 
 export interface StartMessage {
   type: 'start' | 'exec' | 'fork' | 'thread';
+  /** The kernel's CHANNEL_PROTOCOL (shared/channel.ts): a worker of another build runs nothing it is sent. */
+  protocol: number;
   pid: number;
   tid: number;
   /** Syscall channel and kernel doorbell (absent for 'exec': reuse the existing ones). */
@@ -290,9 +292,9 @@ export type WorkerToKernel =
   /**
    * Loaded, or done with a process (ThreadReleased); its heap still holds the
    * memories `held` ([memoryId, bytes]), of the first `received`
-   * StartMessages with a memory it was sent.
+   * StartMessages with a memory it was sent; `protocol`: its CHANNEL_PROTOCOL (WorkerPool.ready).
    */
-  | { type: 'ready'; held: [number, number][]; received: number }
+  | { type: 'ready'; held: [number, number][]; received: number; protocol: number }
   | { type: 'instantiated' }
   /** A process or thread is about to instantiate and run its image: its CPU time counts from now (acct.ts). */
   | { type: 'started'; tid?: number }

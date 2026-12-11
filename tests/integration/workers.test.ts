@@ -9,8 +9,9 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import type { WorkerLike } from '../../src/kernel/platform.ts';
-import type { Process } from '../../src/kernel/task.ts';
-import { CH_STATE, ST_IDLE, ST_REQUEST, ST_WAITING } from '../../src/shared/channel.ts';
+import type { Process, Task } from '../../src/kernel/task.ts';
+import { CHANNEL_PROTOCOL, CH_STATE, REPLY_READY, ST_IDLE, ST_REQUEST, ST_WAITING } from '../../src/shared/channel.ts';
+import { K } from '../../src/shared/kcalls.ts';
 import { bootH5Box, mountImage } from '../../src/node/index.ts';
 import { boot, bootRootfs, hasApp, rootfsImage, type TestKernel } from './helpers.ts';
 
@@ -179,6 +180,40 @@ describe('worker reuse', () => {
     }
     // Its main thread and a thread of its own.
     assert.ok(back.length > 0 && back.every((reusable) => !reusable), String(back));
+  });
+
+  it('a thread that cannot read the reply to its call traps, and its worker is ended, not given back', async () => {
+    const pool = t.kernel.workers;
+    const back: boolean[] = [];
+    const giveBack = pool.giveBack;
+    pool.giveBack = (worker, release) => {
+      back.push(release !== null);
+      giveBack.call(pool, worker, release);
+    };
+    // A reply in a format the thread does not know, as from a kernel of another build (an unknown tag: shared/codec.ts).
+    const corrupt = (task: Task): string => {
+      task.server!.channel.data[0] = 0xff;
+      return REPLY_READY;
+    };
+    const write = t.kernel.handlers[K.write];
+    t.kernel.handlers[K.write] = corrupt;
+    let code: number | null;
+    try {
+      code = (await t.exec(['echo', 'hi'])).code;
+    } finally {
+      t.kernel.handlers[K.write] = write;
+      pool.giveBack = giveBack;
+    }
+    assert.notEqual(code, 0);
+    assert.ok(t.logs.some((l) => l.includes('fatal: corrupt syscall message')), t.logs.slice(-5).join('\n'));
+    assert.deepEqual(back, [false]);
+    // No idle worker waits for a release it never sees.
+    for (let k = 0, s = pool.stats(); s.ready < s.idle; k++, s = pool.stats()) {
+      assert.ok(k < 400, `an idle worker never got ready: ${JSON.stringify(s)}`);
+      await sleep(5);
+    }
+    consistent(t, live, 'unreadable reply');
+    assert.equal((await t.exec(['echo', 'ok'])).stdout, 'ok\n');
   });
 
   it('once the pool is quiet, the workers that served processes are gone and no memory is kept', async () => {
@@ -478,6 +513,60 @@ describe('worker reuse switched off, and kept from memories old instances hang o
       assert.equal(held, 0, `${held} of ${given} memories were still held by a worker heap`);
       assert.ok(s.reused > 0 && s.pinned <= 2, JSON.stringify(s));
       consistent(t, live, 'shareHeld off');
+    } finally {
+      t.stop();
+    }
+  });
+});
+
+/** `worker` as one of another build would be: its word that it is ready carries no protocol (WorkerToKernel 'ready'). */
+function ofAnotherBuild(worker: WorkerLike): WorkerLike {
+  const outer: WorkerLike = {
+    onmessage: null,
+    onerror: null,
+    postMessage: (message) => worker.postMessage(message),
+    terminate: () => worker.terminate(),
+  };
+  worker.onmessage = (data) => {
+    const msg = data as { type?: string; protocol?: number };
+    outer.onmessage?.(msg?.type === 'ready' ? { ...msg, protocol: undefined } : data);
+  };
+  worker.onerror = (err) => outer.onerror?.(err);
+  return outer;
+}
+
+describe('a kernel and process workers of different builds (a cache serving one of each)', () => {
+  it('a worker refuses to start an image a kernel of another build sends it', async () => {
+    const t = boot();
+    try {
+      const kernel = t.kernel as unknown as { startMessage(...args: unknown[]): object };
+      const startMessage = kernel.startMessage;
+      kernel.startMessage = function (...args) {
+        return { ...startMessage.apply(this, args), protocol: CHANNEL_PROTOCOL + 1 };
+      };
+      const r = await t.exec(['true']);
+      assert.notEqual(r.code, 0);
+      assert.ok(t.logs.some((l) => /fatal: .*different builds/.test(l)), t.logs.join('\n'));
+    } finally {
+      t.stop();
+    }
+  });
+
+  it('the kernel ends a worker of another build when it says it is ready, and the process given it fails', async () => {
+    const t = boot();
+    try {
+      const platform = t.kernel.platform;
+      const create = platform.createProcessWorker.bind(platform);
+      let made = 0;
+      platform.createProcessWorker = () => (made++, ofAnotherBuild(create()));
+      const r = await t.exec(['sleep', '5']);
+      assert.notEqual(r.code, 0);
+      assert.ok(t.logs.some((l) => /fatal: .*different builds/.test(l)), t.logs.join('\n'));
+      assert.equal(t.logs.filter((l) => /different builds/.test(l) && !l.includes('fatal:')).length, 1, t.logs.join('\n'));
+      // It says so once and does not keep starting workers that cannot serve.
+      await sleep(200);
+      const s = t.kernel.workers.stats();
+      assert.ok(made <= 4 && s.idle === 0, `${made} made, ${JSON.stringify(s)}`);
     } finally {
       t.stop();
     }

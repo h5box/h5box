@@ -132,7 +132,8 @@ send(${K.exit_group}, p);
       const r = await logged.exec(['/bin/legacy-wire'], { stdin: 'ABCDEFGH' });
       assert.equal(r.code, 0, `expected legacy tag-7 rejected with -EIO and reply tag 11, logs=${JSON.stringify(logs)}`);
       assert.equal(r.stdout, '', 'legacy tag-7 K.write must not silently write any bytes');
-      assert.ok(logs.some((l) => l.includes('corrupt syscall message (tag 7')), `expected kernel log for tag 7, got ${JSON.stringify(logs)}`);
+      // Named by the call it was made for, which the kernel reads before its arguments.
+      assert.ok(logs.some((l) => l.includes('in write: Error: corrupt syscall message (tag 7')), `expected kernel log for tag 7, got ${JSON.stringify(logs)}`);
     } finally {
       logged.stop();
     }

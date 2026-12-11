@@ -7,7 +7,7 @@
 // syscall is an ordinary synchronous call.
 
 import * as A from '../shared/abi.ts';
-import { BoxRealtime, CH_NR, Channel, REPLY_READY, SyscallServer, createDoorbell, hostNow, wallAhead } from '../shared/channel.ts';
+import { BoxRealtime, CHANNEL_PROTOCOL, CH_NR, Channel, REPLY_READY, SyscallServer, createDoorbell, hostNow, protocolMismatch, wallAhead } from '../shared/channel.ts';
 import { CodecOverflow, type KValue } from '../shared/codec.ts';
 import { E, KError, errnoName, restarting } from '../shared/errno.ts';
 import { kcallName } from '../shared/kcalls.ts';
@@ -973,14 +973,14 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     let result: KValue | Promise<KValue>;
     let nr = -1;
     try {
-      const req = task.server!.readRequest();
-      nr = req.nr;
+      nr = task.server!.requestNr();
       task.call = nr;
+      const args = task.server!.readArgs();
       const handler = this.handlers[nr];
       if (!handler) throw new KError(E.NOSYS, kcallName(nr));
-      if (this.trace) this.platform.log('debug', `[${task.tid}] ${kcallName(nr)}(${traceArgs(req.args)})`);
+      if (this.trace) this.platform.log('debug', `[${task.tid}] ${kcallName(nr)}(${traceArgs(args)})`);
       // Again from the start if it had to ask a storage first (fs/extfs.ts).
-      result = restarting(() => handler(task, ...req.args));
+      result = restarting(() => handler(task, ...args));
     } catch (err) {
       result = this.errorToErrno(err, nr);
     }
@@ -1124,7 +1124,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private onWorkerMessage(task: Task, msg: WorkerToKernel): void {
     switch (msg.type) {
       case 'ready':
-        this.workers.ready(task.worker!, msg.held, msg.received);
+        if (!this.workers.ready(task.worker!, msg.held, msg.received, msg.protocol)) this.onWorkerFault(task, protocolMismatch(msg.protocol));
         break;
       case 'started':
         if (msg.tid === undefined || msg.tid === task.tid) task.started = true;
@@ -1172,6 +1172,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /** A worker died or its program trapped: the process takes a fatal signal. */
   private onWorkerFault(task: Task, message: string, stack?: string): void {
     if (task.exited) return;
+    // It left the code it ran for its event loop, not parked where a release would find it (SyscallServer.release).
+    if (task.worker) this.workers.taint(task.worker);
     const proc = task.proc;
     const sig = trapSignal(message);
     const tty = proc.ctty;
@@ -1258,6 +1260,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     if (image.script !== undefined) this.workers.taint(task.worker!);
     const msg: StartMessage = {
       type,
+      protocol: CHANNEL_PROTOCOL,
       pid: proc.pid,
       tid: task.tid,
       channel: channel ? channel.sab : undefined,

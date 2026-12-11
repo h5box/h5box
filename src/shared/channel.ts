@@ -24,6 +24,19 @@
 import { Decoder, Encoder, type KValue } from './codec.ts';
 import { unwind } from './unwind.ts';
 
+/**
+ * The version of what a kernel and the threads it serves exchange: this channel, the codec's wire format (codec.ts)
+ * and the messages that start a thread (kernel/platform.ts). A kernel and a process worker of different builds (a
+ * cache that serves one of each) refuse each other at the worker's start, and a JavaScript executable, which carries
+ * its own copy of the codec, names it on its first line (jsexe.ts). Raise it with any change to one of them.
+ */
+export const CHANNEL_PROTOCOL = 2;
+
+/** What a kernel or a process worker says when the other's CHANNEL_PROTOCOL is `theirs`, not its own. */
+export function protocolMismatch(theirs: unknown): string {
+  return `the kernel and its process workers are from different builds (channel protocol ${theirs ?? 'none'}, not ${CHANNEL_PROTOCOL}): load both again, not from a cache`;
+}
+
 export const CH_HEADER_BYTES = 64;
 /** Header word indexes (Int32). */
 export const CH_STATE = 0;
@@ -445,9 +458,13 @@ export class SyscallClient {
       Atomics.wait(hdr, CH_STATE, ST_REQUEST);
       state = Atomics.load(hdr, CH_STATE);
     }
-    const result = this.dec.reset().value();
-    this.transition(ST_RESPONSE, ST_IDLE);
-    return result;
+    // Back to IDLE whether the reply reads or not (one from a kernel of another build may not): the thread runs on
+    // either way, which only IDLE tells the kernel (kill()).
+    try {
+      return this.dec.reset().value();
+    } finally {
+      this.transition(ST_RESPONSE, ST_IDLE);
+    }
   }
 }
 
@@ -477,10 +494,13 @@ export class SyscallServer {
     return Atomics.load(this.hdr, CH_STATE);
   }
 
-  readRequest(): { nr: number; args: KValue[] } {
-    const nr = this.hdr[CH_NR];
-    const args = this.dec.reset().value() as KValue[];
-    return { nr, args };
+  /** The number of the call the thread made (readable when its arguments are not). */
+  requestNr(): number {
+    return this.hdr[CH_NR];
+  }
+
+  readArgs(): KValue[] {
+    return this.dec.reset().value() as KValue[];
   }
 
   /** Reserves an 8-byte-aligned T_BYTES reply of `len` bytes in `channel.data` and returns the payload offset. */

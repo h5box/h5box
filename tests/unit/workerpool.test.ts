@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { WorkerLike } from '../../src/kernel/platform.ts';
 import { WorkerPool, type WorkerReuse } from '../../src/kernel/workerpool.ts';
+import { CHANNEL_PROTOCOL } from '../../src/shared/channel.ts';
 
 class FakeWorker implements WorkerLike {
   static made = 0;
@@ -17,9 +18,9 @@ class FakeWorker implements WorkerLike {
   terminate(): void {
     this.ended = true;
   }
-  /** What a process worker says when it has loaded or let go of a process. */
-  ready(held: [number, number][] = [], received = Infinity): void {
-    this.onmessage?.({ type: 'ready', held, received });
+  /** What a process worker says when it has loaded or let go of a process (one of another build: its `protocol`). */
+  ready(held: [number, number][] = [], received = Infinity, protocol = CHANNEL_PROTOCOL): void {
+    this.onmessage?.({ type: 'ready', held, received, protocol });
   }
 }
 
@@ -135,6 +136,25 @@ describe('worker pool', () => {
     assert.equal((w as FakeWorker).ended, true);
   });
 
+  it('ends a worker of another build when it says it is ready, says so once, and starts no more ahead of need', async () => {
+    const { p, made, logs } = pool({ floor: 3 });
+    p.start();
+    await tick();
+    assert.equal(made.length, 3);
+    // An idle one: ended at once. One handed out still loading: the kernel fails its thread (false), it is never reused.
+    made[0].onmessage?.({ type: 'ready', held: [], received: 0 });
+    const out = p.take();
+    assert.equal(p.ready(out, [], 0, CHANNEL_PROTOCOL - 1), false);
+    assert.equal(back(p, out), false);
+    for (const w of made.slice(1)) if (w !== out) w.ready([], 0, CHANNEL_PROTOCOL + 1);
+    await tick();
+    assert.ok(made.every((w) => w.ended), 'all of them are ended');
+    assert.equal(made.length, 3, 'and none started in their place');
+    assert.equal(logs.filter((l) => l.includes('different builds')).length, 1, logs.join('\n'));
+    assert.equal(p.stats().idle, 0);
+    p.stop();
+  });
+
   it('keeps at most 8 idle', async () => {
     const { p } = pool({ floor: 0 });
     p.start();
@@ -211,7 +231,7 @@ describe('worker pool', () => {
     assert.equal(p.mayShare(m), false, 'reported still held');
     const later = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
     p.send(w, later);
-    p.ready(w, [], 2);
+    p.ready(w, [], 2, CHANNEL_PROTOCOL);
     assert.equal(p.mayShare(m), true, 'reported collected');
     assert.equal(p.mayShare(later), false, 'sent after what the report covers');
     const { p: lax } = pool({ floor: 0 });

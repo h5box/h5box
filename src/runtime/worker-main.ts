@@ -13,7 +13,7 @@ import { unwound } from '../shared/unwind.ts';
 import type { WaitAsync } from '../shared/wait-async.ts';
 import { ProcessRuntime } from './process.ts';
 // --- arm64 (begin) ---
-import { Channel, SyscallClient, alignHostClock, hostNow } from '../shared/channel.ts';
+import { CHANNEL_PROTOCOL, Channel, SyscallClient, alignHostClock, hostNow, protocolMismatch } from '../shared/channel.ts';
 import { K } from '../shared/kcalls.ts';
 import type { Arm64Deps, Arm64Runtime } from '../arm64/runtime.ts';
 import { Mem } from './mem.ts';
@@ -76,7 +76,7 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
   };
   /** StartMessages with a memory received so far: the kernel counts those it sent. */
   let received = 0;
-  const ready = (): void => port.post({ type: 'ready', held: [...held].map(([id, h]) => [id, h.bytes]), received });
+  const ready = (): void => port.post({ type: 'ready', held: [...held].map(([id, h]) => [id, h.bytes]), received, protocol: CHANNEL_PROTOCOL });
 
   const fault = (thrown: unknown): void => {
     const e = unwound(thrown) as Error;
@@ -118,6 +118,7 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
   // --- nodejs (end) ---
 
   const runImage = async (msg: StartMessage): Promise<void> => {
+    if (msg.protocol !== CHANNEL_PROTOCOL) return fault(new Error(protocolMismatch(msg.protocol)));
     // Its memory is in this heap now, run or not.
     if (msg.memoryId !== undefined) {
       memories.register(msg.memory, msg.memoryId);
