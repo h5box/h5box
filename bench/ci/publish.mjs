@@ -4,7 +4,7 @@
 //   - Byte-for-byte copy of attested <run_id>-<browser>.json into data/runs/ (never re-serialized)
 //   - Updates data/history.json (Phase 4 multi-browser ready)
 //   - Generates Shields.io endpoint JSONs under badges/{summary,compute,startup,desktop}.json
-//   - Syncs static dashboard files from bench/site/ and ensures .nojekyll
+//   - Syncs static dashboard files from bench/site/ and the demo's tab icons, and ensures .nojekyll
 //
 // Usage:
 //   node bench/ci/publish.mjs --site-dir <dir> --run <run.json> [--run <run2.json>]
@@ -21,6 +21,9 @@ import { SCHEMA_VERSION, validateRunData } from './stats.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_TEMPLATE_DIR = path.resolve(HERE, '../site');
+// Browser tab icons, shared with the demo site (demo/).
+const ICON_DIR = path.resolve(HERE, '../../demo');
+const SITE_ICONS = ['favicon.ico', 'favicon.svg', 'apple-touch-icon.png'];
 const BROWSER_ORDER = ['chromium', 'firefox', 'node'];
 
 function sha256Buffer(buf) {
@@ -245,6 +248,7 @@ export function publishSite({
       fs.cpSync(src, dst, { recursive: true, force: true });
     }
   }
+  for (const name of SITE_ICONS) fs.copyFileSync(path.join(ICON_DIR, name), path.join(absSite, name));
 
   // Step 3: Load existing history.json if present.
   const historyPath = path.join(absSite, 'data/history.json');
