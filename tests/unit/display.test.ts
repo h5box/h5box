@@ -5093,6 +5093,25 @@ describe("display: an agent's new windows while the user operates (docs/display.
     await assert.rejects(p2, { errno: 125 });
     assert.equal(host1.spawned.length, 0, 'paused mid-webLaunch must not spawn');
 
+    // 2b) Paused inside apps.launch(), while it looks for the program (which(): a stat): must reject ECANCELED without spawning.
+    d1.resumeAgent();
+    const origStat = host1.boxFiles.stat;
+    let releaseStat!: () => void;
+    let statBlocked = false;
+    host1.boxFiles.stat = async (p) => {
+      if (p === '/usr/bin/app' && !statBlocked) {
+        statBlocked = true;
+        await new Promise<void>((r) => (releaseStat = r));
+      }
+      return origStat(p);
+    };
+    const p2b = d1.launch('app.desktop', agent);
+    await until(() => statBlocked, 'which() reached');
+    d1.pauseAgent('user');
+    releaseStat();
+    await assert.rejects(p2b, { errno: 125 });
+    assert.equal(host1.spawned.length, 0, 'paused mid-which must not spawn');
+
     // 3) Paused mid-askLink() for Link entry: must reject ECANCELED without opening a web window.
     const host2 = new AppsHost();
     host2.entries.set('notes.desktop', '[Desktop Entry]\nType=Link\nName=Notes\nURL=http://localhost:8123/\n');

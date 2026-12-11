@@ -3298,7 +3298,7 @@ export class Display implements ClientHost {
     const link = await apps.webLaunch(id, options);
     checkPaused();
     if (!link) {
-      const pid = await apps.launch(id, options);
+      const pid = await apps.launch(id, options, checkPaused);
       if (source) this.started(pid, { source });
       return pid;
     }

@@ -552,7 +552,8 @@ export class Apps {
     return [...this.pending].map((p) => ({ pid: p.pid, app: p.app }));
   }
 
-  async launch(id: string, options: LaunchOptions = {}): Promise<number> {
+  /** `check` throws when the launch may no longer start (the caller's state changed while it looked): just before the spawn. */
+  async launch(id: string, options: LaunchOptions = {}, check?: () => void): Promise<number> {
     if (typeof id !== 'string' || !id) throw failure(EINVAL, 'launch: the id is not a string');
     const o = options ?? {};
     const strings = (v: unknown, name: string): string[] => {
@@ -585,6 +586,7 @@ export class Apps {
     const isDir = (await this.files.stat(dir))?.dir;
     if (!isDir && k.has('Path')) throw failure(ENOENT, `${id}: no directory ${dir} (its Path)`);
     const cwd = isDir ? dir : '/';
+    check?.();
     // Starting from now: its program loads first (one download may take minutes on a slow network).
     const p: Pending = { pid: 0, app: id, of: e.app, left: LAUNCH_MS };
     this.pending.add(p);
