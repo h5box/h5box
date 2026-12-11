@@ -1334,16 +1334,14 @@ function compileGlobBody(
             }
             const lo = Math.min(a, c);
             const hi = Math.max(a, c);
-            // Zero-padding counts digits only: {-02..02} is -02, -01, 00, 01, 02.
-            const pad =
-              ZERO_PADDED.test(rm[5]) || ZERO_PADDED.test(rm[6]) ? Math.max(rm[5].replace('-', '').length, rm[6].replace('-', '').length) : 0;
+            // Zero-padding as bash does: the width is the longer endpoint's, sign included, so {-02..02} is -02, -01, 000, 001, 002.
+            const pad = ZERO_PADDED.test(rm[5]) || ZERO_PADDED.test(rm[6]) ? Math.max(rm[5].length, rm[6].length) : 0;
             if (pad === 0 && lo >= 0 && hi <= 9) {
               append(b.atom(OP_CLASS, 0, buildRangeClass(48 + lo, 48 + hi)));
             } else {
               const vals: Frag[] = [];
               for (let v = lo; v <= hi; v++) {
-                const digits = String(Math.abs(v)).padStart(pad, '0');
-                vals.push(b.literal(v < 0 ? `-${digits}` : digits));
+                vals.push(b.literal(v < 0 ? `-${String(-v).padStart(pad - 1, '0')}` : String(v).padStart(pad, '0')));
               }
               append(b.alt(vals));
             }

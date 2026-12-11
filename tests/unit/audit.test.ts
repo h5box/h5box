@@ -541,14 +541,18 @@ describe('which directories’ changes are ignored, counted or listed', () => {
     assert.equal(ok(`/a1`.repeat(8)), false);
   });
 
-  it('expands numeric brace ranges only between safe integers, zero-padding the digits but not the sign', () => {
+  it('expands numeric brace ranges only between safe integers, zero-padding to the wider endpoint, sign included, as bash does', () => {
     const range = (p: string, yes: string[], no: string[]) => {
       const m = compileAuditPatterns([p]);
       for (const s of yes) assert.equal(m(s), true, `${p} on ${s}`);
       for (const s of no) assert.equal(m(s), false, `${p} on ${s}`);
     };
-    range('/a/{-02..02}', ['/a/-02', '/a/-01', '/a/00', '/a/01', '/a/02'], ['/a/000', '/a/002', '/a/-2', '/a/2', '/a/0']);
-    range('/a/{02..-02}', ['/a/-02', '/a/00', '/a/02'], ['/a/000', '/a/-2']);
+    // Each list of yes is what bash 5.2 prints for `echo <range>`.
+    range('/a/{-02..02}', ['/a/-02', '/a/-01', '/a/000', '/a/001', '/a/002'], ['/a/00', '/a/02', '/a/-002', '/a/-2', '/a/2', '/a/0']);
+    range('/a/{02..-02}', ['/a/-02', '/a/000', '/a/002'], ['/a/00', '/a/-2']);
+    range('/a/{-1..01}', ['/a/-1', '/a/00', '/a/01'], ['/a/-01', '/a/1', '/a/000']);
+    range('/a/{-001..1}', ['/a/-001', '/a/0000', '/a/0001'], ['/a/-01', '/a/001', '/a/1']);
+    range('/a/{08..100}', ['/a/008', '/a/099', '/a/100'], ['/a/08', '/a/99', '/a/0100']);
     range('/a/{-10..-08}', ['/a/-10', '/a/-09', '/a/-08'], ['/a/-8', '/a/-11']);
     range('/a/{-2..2}', ['/a/-2', '/a/-1', '/a/0', '/a/2'], ['/a/-02', '/a/00']);
     range('/a/{08..10}', ['/a/08', '/a/09', '/a/10'], ['/a/8', '/a/010']);
