@@ -7,6 +7,7 @@
 
 import { boot, indexedDbVolumeStore, type AppInfo, type H5Box, type WindowInfo } from '../src/index.ts';
 import { allowRelayHosts, demoNetwork } from './network.ts';
+import { reserve } from './replay/layout.ts';
 
 /** The IndexedDB database the home folder is kept in, and the volume's key. */
 const HOME = 'h5box-desktop-home';
@@ -21,6 +22,8 @@ const params = new URLSearchParams(location.search);
 const zh = /^zh/i.test(params.get('lang') ?? navigator.language);
 const lang = zh ? 'zh-CN' : 'en';
 document.documentElement.lang = lang;
+/** The replay column on the right (demo/replay); ?replay=0: none, the screen takes the whole page. */
+const replays = params.get('replay') !== '0';
 
 /** A line about an application, where the image has it. */
 const when = (name: string | undefined, line: (name: string) => string): string[] => (name ? [line(name)] : []);
@@ -408,6 +411,8 @@ async function main(): Promise<void> {
   // Taken at every load, so that it is never left for a later one.
   const yes = answered.take();
   if (resetAsked()) await reset(yes);
+  // The replay column (demo/replay): its room is kept now, so that the desktop is drawn once at its size; ?replay=0: none.
+  if (replays) reserve();
   preflight();
   step(0);
   const { relay, network } = demoNetwork(params, false);
@@ -508,6 +513,13 @@ async function main(): Promise<void> {
   splash.addEventListener('transitionend', onFadeEnd);
   setTimeout(gone, 400);
   watch(box, kept);
+  // replay.js: the replay column, with h5box/agent's tools in it; loaded now that the desktop is up, not with this page's script.
+  if (replays) {
+    type Replay = typeof import('./replay/index.ts');
+    void (import(new URL('./replay.js', import.meta.url).href) as Promise<Replay>)
+      .then((m) => m.mount(box, { host: el('replay'), screen: el('screen') }))
+      .catch((err: unknown) => console.warn('the replays are unavailable:', err));
+  }
 }
 
 main().catch(fail);
