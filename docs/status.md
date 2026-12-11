@@ -59,7 +59,7 @@
 | 宿主命令（[host-commands.md](host-commands.md)）：嵌入方的函数注册成 box 里的命令（`boot({ commands })`、`box.registerCommand`），管道、重定向、退出码、Ctrl-C 与超时照常；一次调用约 2 ms | ✅（远程一端不能注册） |
 | 审计记录（[audit.md](audit.md)）：`boot({ audit })` 按进程与命令记下执行的程序、改动的文件、出网请求（HTTPS 也归到发起的程序）、监听与到顶、agent 的工具调用；可读、订阅、导出 JSON Lines；是可见性，不是安全边界 | ✅（只在页面内存里，刷新即无） |
 | 浏览器能力（[browser-capabilities.md](browser-capabilities.md)）：指针锁、全屏与键盘锁（[display.md](display.md)“指针锁、全屏与键盘锁”）、屏幕常亮、`box.persistStorage()` 请浏览器保留存储；frame 里由 `frame.allow` 打开 | ✅（WebKit 上全屏通过、指针锁跳过） |
-| 发布件（[architecture.md](architecture.md)“构建与发布件”）：`npm run pack:dist` 打成可复现的 `h5box-dist-<版本>.tar.gz` 与 `SHA256SUMS`，带许可文件与清单 | ✅ |
+| 发布件（[architecture.md](architecture.md)“构建与发布件”）：`npm run pack:dist` 打成可复现的主包 `h5box-dist-<版本>.tar.gz` 与 `SHA256SUMS`，以及 source map 的伴生包 `h5box-dist-<版本>-maps.tar.gz` 与 `SHA256SUMS.maps`（v0.11 起 `.map` 拆进伴生包，可叠解到主包目录），两包都带许可文件与清单 | ✅ |
 
 ### 显示、图形与桌面
 
