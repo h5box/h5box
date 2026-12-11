@@ -632,7 +632,7 @@ function renderBrowserRow(b) {
     </td></tr>`;
 }
 
-function renderPairedRow(b, { keyPrefix = '' } = {}) {
+function renderPairedRow(b, { keyPrefix = '', extraCell = null } = {}) {
   const rowKey = `${keyPrefix}${b.id}`;
   const open = state.expanded.has(rowKey);
   const pct = b.paired?.pctOfNative?.median ?? null;
@@ -651,7 +651,7 @@ function renderPairedRow(b, { keyPrefix = '' } = {}) {
   const main = `
     <tr class="row-main" data-id="${esc(rowKey)}">
       <td><span class="w-name">${open ? '▾' : '▸'} ${esc(b.name)}${revisionPill(b)}</span><span class="w-label">${esc(dataText(b.label))}</span>${faster ? `<span class="faster-tag" title="${esc(faster)}">${t('faster.tag')}</span>` : ''}</td>
-      <td class="num">${fmtMs(b.native?.median)}${tpNat}</td>
+      <td class="num">${fmtMs(b.native?.median)}${tpNat}</td>${extraCell ?? ''}
       <td class="num"><strong>${fmtMs(b.h5box.median)}</strong><span class="iqr-sub">${fmtMs(b.h5box.p25)}–${fmtMs(b.h5box.p75)} (±${b.h5box.iqrHalfPct}%)</span>${tpH5}</td>
       <td class="num">
         <span class="pct-cell">
@@ -666,7 +666,7 @@ function renderPairedRow(b, { keyPrefix = '' } = {}) {
   const notes = [...[b.note, b.shortNativeReason].filter(Boolean).map(dataText), pickText(workloadRevision(b)?.note)]
     .filter(Boolean).join(getLang() === 'zh' ? '；' : '; ');
   return main + `
-    <tr class="row-detail"><td colspan="6">
+    <tr class="row-detail"><td colspan="${extraCell === null ? 6 : 7}">
       <div class="detail-grid">
         <div><strong>${t('d.command')}:</strong> ${esc(dataText(b.command))}</div>
         <div><strong>${t('d.check')}:</strong> ${esc(b.check || '—')}</div>
@@ -689,19 +689,20 @@ function renderArm64Tables(armData, container) {
     const sumBadge = catSum?.geomeanPctOfNative != null
       ? `<span class="pill ok">${t('table.geomean', { pct: fmtPct(catSum.geomeanPctOfNative), slow: fmtSlow(catSum.geomeanSlowdown) })}</span>`
       : '';
-    const body = rows.map((b) => renderPairedRow(b, { keyPrefix: 'arm64:' })).join('');
+    const wasm = arm2WasmColumn(armData, cat.id);
+    const body = rows.map((b) => renderPairedRow(b, { keyPrefix: 'arm64:', extraCell: wasm ? wasm.cell(b) : null })).join('');
     blocks.push(`
       <div class="cat-block">
         <div class="cat-header">
-          <h3>${esc(dataText(cat.title))} ${sumBadge}</h3>
-          <span class="cat-desc">${esc(dataText(cat.desc))}</span>
+          <h3>${esc(dataText(cat.title))} ${sumBadge}${wasm ? ` ${wasm.badge}` : ''}</h3>
+          <span class="cat-desc">${esc(dataText(cat.desc))}${wasm ? esc(wasm.desc) : ''}</span>
         </div>
         <div class="table-scroll">
           <table class="bench-table">
             <thead>
               <tr>
                 <th>${t('th.workload')}</th>
-                <th class="num">${t('th.nativeArm')}</th>
+                <th class="num">${t('th.nativeArm')}</th>${wasm ? wasm.head : ''}
                 <th class="num">h5box ARM64 (ms, P25–P75)</th>
                 <th class="num">${t('th.pct')}</th>
                 <th class="num">${t('th.slow')}</th>
@@ -790,11 +791,122 @@ function renderMemoryOrderHtml(mo) {
   `;
 }
 
+// ---- ARM64 lane: same-host Wasm column of the compute kernels, translation throughput (MIPS) ----
+// Both sections are optional in an arm64 run JSON (wasmKernels, translationMips); runs without them render as before.
+
+/** The current language's text of a { zh, en } object (zh when the page has no English). */
+function arm2Text(t) {
+  if (t === null || t === undefined || typeof t === 'string') return t ?? '';
+  const lang = String(document.documentElement.lang || 'zh').toLowerCase().startsWith('en') ? 'en' : 'zh';
+  return t[lang] ?? t.zh;
+}
+
+const ARM2_TEXT = {
+  tagline: {
+    zh: '同机三路对照：默认 Wasm 直跑接近原生，ARM64 动态翻译用于免重编运行现成 Linux 二进制',
+    en: 'Three ways on one host: the default Wasm path runs close to native; ARM64 dynamic translation runs existing Linux binaries without recompiling',
+  },
+  wasmHead: { zh: 'h5box Wasm (ms)', en: 'h5box Wasm (ms)' },
+  wasmDesc: {
+    zh: '；Wasm 列为同一源码的 wasm32-wasi 版，在同一台 ARM 跑机的 Chromium 内运行，与原生交替配对',
+    en: '; the Wasm column is the wasm32-wasi build of the same source, run in Chromium on the same ARM runner, paired with native',
+  },
+  wasmBadge: (pct, slow) => ({ zh: `Wasm 几何平均 ${pct} (${slow})`, en: `Wasm geomean ${pct} (${slow})` }),
+  wasmOfNative: (pct) => ({ zh: `原生的 ${pct}`, en: `${pct} of native` }),
+  wasmKpiTitle: { zh: 'h5box Wasm 计算核', en: 'h5box Wasm kernels' },
+  wasmKpiSub: (slow, n) => ({ zh: `同机 ARM 原生占比 · ${slow}（${n} 项几何平均）`, en: `of native ARM on the same host · ${slow} (geomean of ${n})` }),
+  mipsTitle: { zh: 'ARM64 翻译执行吞吐（稳态 MIPS）与弱内存序', en: 'ARM64 translation throughput (steady-state MIPS) and weak memory ordering' },
+  mipsDesc: {
+    zh: '同一台 ARM 跑机的 Chromium 内单线程反复运行 tests/programs/arm64 夹具至 exit(0)，预热到整轮不再编译后取样本中位数；指令数为翻译核心自身计数器，并与一轮纯解释运行核对一致',
+    en: 'Each tests/programs/arm64 fixture runs to exit(0) again and again on one thread in Chromium on the same ARM runner; median of the samples taken once a whole run compiles nothing new. Instruction counts are the translator core’s own counter, checked against an interpreter-only run',
+  },
+  mipsSub: (p25, p75, insns, pct) => ({
+    zh: `P25–P75 ${p25}–${p75} · 每轮 ${insns} 条 · 翻译执行 ${pct}`,
+    en: `P25–P75 ${p25}–${p75} · ${insns} insns/run · ${pct} translated`,
+  }),
+  orderTitle: { zh: '弱内存序（smp order）', en: 'Weak memory ordering (smp order)' },
+  orderSub: (forbidden) => ({
+    zh: `轮通过 · 禁止结果 ${forbidden} · 真 ARM64 宿主（Node 解释/翻译 + Chromium 翻译）`,
+    en: `rounds passed · ${forbidden} forbidden outcomes · real ARM64 host (Node interpreted/translated + Chromium translated)`,
+  }),
+};
+
+function arm2RenderTagline() {
+  const el = $('arm64-tagline');
+  if (el) el.textContent = arm2Text(ARM2_TEXT.tagline);
+}
+
+/** The Wasm column of an ARM64 category table, or null (other categories, or a run without it). */
+function arm2WasmColumn(armData, catId) {
+  const wk = armData?.wasmKernels;
+  if (catId !== 'kernels' || !wk || !Array.isArray(wk.benchmarks)) return null;
+  const byId = new Map(wk.benchmarks.map((w) => [w.id, w]));
+  const s = wk.summary || {};
+  return {
+    head: `<th class="num">${esc(arm2Text(ARM2_TEXT.wasmHead))}</th>`,
+    desc: arm2Text(ARM2_TEXT.wasmDesc),
+    badge: s.geomeanPctOfNative != null ? `<span class="pill ok">${esc(arm2Text(ARM2_TEXT.wasmBadge(fmtPct(s.geomeanPctOfNative), fmtSlow(s.geomeanSlowdown))))}</span>` : '',
+    cell: (b) => {
+      const w = byId.get(b.id);
+      if (!w) return '<td class="num">—</td>';
+      const pct = w.paired?.pctOfNative?.median ?? null;
+      const bad = w.checkOk === false ? ' <span class="pill bad">✗</span>' : '';
+      return `<td class="num"><strong>${fmtMs(w.h5box?.median)}</strong>${bad}<span class="iqr-sub">${fmtMs(w.h5box?.p25)}–${fmtMs(w.h5box?.p75)}</span><span class="iqr-sub arm2-of-native">${esc(arm2Text(ARM2_TEXT.wasmOfNative(fmtPct(pct))))}</span></td>`;
+    },
+  };
+}
+
+/** The Wasm kernels card of the ARM64 KPI row (none for a run without the column). */
+function arm2WasmKpi(armData) {
+  const s = armData?.wasmKernels?.summary;
+  if (!s || s.geomeanPctOfNative == null) return [];
+  return [`
+    <div class="kpi">
+      <div class="kpi-label"><span>${esc(arm2Text(ARM2_TEXT.wasmKpiTitle))}</span><span class="pill ok">Wasm</span></div>
+      <div class="kpi-value">${fmtPct(s.geomeanPctOfNative)}</div>
+      <div class="kpi-sub">${esc(arm2Text(ARM2_TEXT.wasmKpiSub(fmtSlow(s.geomeanSlowdown), s.itemCount ?? 0)))}</div>
+    </div>`];
+}
+
+/** The MIPS cards with the memory-ordering card beside them; empty for a run without translationMips. */
+function arm2ThroughputHtml(armData) {
+  const tm = armData?.translationMips;
+  if (!tm || !Array.isArray(tm.items) || !tm.items.length) return '';
+  const num = (v) => (Number.isFinite(v) ? Math.round(v).toLocaleString('en-US') : '—');
+  const cards = tm.items.map((it) => `
+    <div class="kpi">
+      <div class="kpi-label"><span><code>${esc(it.name)}</code></span><span class="pill exp">MIPS</span></div>
+      <div class="kpi-value">${num(it.mips?.median)}</div>
+      <div class="kpi-sub">${esc(arm2Text(ARM2_TEXT.mipsSub(num(it.mips?.p25), num(it.mips?.p75), num(it.insnsPerRun), fmtPct(it.translatedPct))))}</div>
+    </div>`);
+  const mo = armData.memoryOrder;
+  if (mo) {
+    const t = mo.totals || {};
+    const total = t.totalRounds ?? 0;
+    const forbidden = (t.sb ?? 0) + (t.sbDmb ?? 0) + (t.mp ?? 0) + (t.mpDmb ?? 0) + (t.spinMismatches ?? 0);
+    cards.push(`
+    <div class="kpi">
+      <div class="kpi-label"><span>${esc(arm2Text(ARM2_TEXT.orderTitle))}</span>${mo.passed ? '<span class="pill ok">PASS</span>' : '<span class="pill bad">FAIL</span>'}</div>
+      <div class="kpi-value">${total - (t.failedRounds ?? 0)}/${total}</div>
+      <div class="kpi-sub">${esc(arm2Text(ARM2_TEXT.orderSub(forbidden)))}</div>
+    </div>`);
+  }
+  return `
+    <div class="arm64-order-panel arm2-mips-panel">
+      <div class="arm64-order-head">
+        <h3><span>${esc(arm2Text(ARM2_TEXT.mipsTitle))}</span></h3>
+        <span class="cat-desc">${esc(arm2Text(ARM2_TEXT.mipsDesc))}</span>
+      </div>
+      <div class="kpi-grid arm2-mips-grid">${cards.join('')}</div>
+    </div>`;
+}
+
 async function renderArm64Section(histEntry) {
   const statusPillEl = $('arm64-status-pill');
   const linksEl = $('arm64-links');
   const noticeEl = $('arm64-notice');
   const bodyEl = $('arm64-body');
+  arm2RenderTagline();
 
   const h = state.history;
   const entries = h?.entries ?? [];
@@ -876,11 +988,12 @@ async function renderArm64Section(histEntry) {
       `);
     };
     pushArmKpi('kernels', t('arm.kpiKernels'));
+    kpiCards.push(...arm2WasmKpi(armData));
     pushArmKpi('tools', t('arm.kpiTools'));
     pushArmKpi('kernel', t('kpi.kernel'));
     pushArmKpi('python', 'Python 3.14');
 
-    if (memoryOrder) {
+    if (memoryOrder && !armData.translationMips) {
       const mt = memoryOrder.totals || {};
       const forb = (mt.sb ?? 0) + (mt.sbDmb ?? 0) + (mt.mp ?? 0) + (mt.mpDmb ?? 0) + (mt.spinMismatches ?? 0);
       kpiCards.push(`
@@ -917,6 +1030,7 @@ async function renderArm64Section(histEntry) {
     bodyEl.innerHTML = `
       <div class="kpi-grid">${kpiCards.join('')}</div>
       <div class="env-strip">${envHtml}</div>
+      ${arm2ThroughputHtml(armData)}
       ${renderMemoryOrderHtml(memoryOrder)}
       <div id="arm64-tables-container" class="arm64-subblock"></div>
       ${skippedHtml}

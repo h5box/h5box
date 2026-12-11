@@ -110,6 +110,25 @@ function compactMemoryOrder(mo) {
   };
 }
 
+// ARM64 lane: compact forms of the optional same-host Wasm column and translation MIPS (absent in older runs).
+function compactWasmKernels(wk) {
+  if (!wk || typeof wk !== 'object' || !Array.isArray(wk.benchmarks)) return null;
+  return { summary: wk.summary ?? null, metrics: compactMetrics(wk.benchmarks) };
+}
+
+function compactTranslationMips(tm) {
+  if (!tm || typeof tm !== 'object' || !Array.isArray(tm.items)) return null;
+  return {
+    host: tm.host ?? null,
+    items: Object.fromEntries(
+      tm.items.map((it) => [
+        it.name,
+        { mips: it.mips?.median ?? null, p25: it.mips?.p25 ?? null, p75: it.mips?.p75 ?? null, insnsPerRun: it.insnsPerRun ?? null, translatedPct: it.translatedPct ?? null },
+      ]),
+    ),
+  };
+}
+
 function buildBadges(latestEntry, primaryBrowser) {
   const b = latestEntry?.browsers?.[primaryBrowser];
   const cats = b?.summary?.categories ?? {};
@@ -406,6 +425,8 @@ export function publishSite({
         skippedCount: Array.isArray(data.skipped) ? data.skipped.length : 0,
         memoryOrder: compactMemoryOrder(data.memoryOrder),
         metrics: compactMetrics(data.benchmarks),
+        ...(data.wasmKernels ? { wasmKernels: compactWasmKernels(data.wasmKernels) } : {}),
+        ...(data.translationMips ? { translationMips: compactTranslationMips(data.translationMips) } : {}),
       };
     }
   } else if (fallbackArm64Status && loaded.length) {

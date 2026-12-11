@@ -596,6 +596,29 @@ pre code {
   flex-wrap: wrap;
 }
 
+/* ARM64 lane: same-host three-way tagline, Wasm column and translation MIPS cards */
+.arm64-tagline {
+  margin: 6px 0 2px;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.arm64-tagline:empty {
+  display: none;
+}
+
+.arm2-mips-grid {
+  margin-top: 4px;
+}
+
+.arm2-mips-grid .kpi {
+  background: var(--surface);
+}
+
+.arm2-of-native {
+  font-weight: 600;
+}
+
 .arm64-subblock {
   margin-top: 16px;
 }

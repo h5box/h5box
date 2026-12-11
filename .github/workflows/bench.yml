@@ -1,7 +1,8 @@
 # Public reproducible performance benchmarks for h5box:
 #   - bench-chromium (ubuntu-24.04): Wasm userland in headless Chromium vs same-host Native Linux
 #   - bench-arm64    (ubuntu-24.04-arm, parallel, experimental): ARM64 translation in headless Chromium
-#                    vs same-host Native ARM64 Linux + multi-threaded memory-ordering check (smp order)
+#                    vs same-host Native ARM64 Linux + multi-threaded memory-ordering check (smp order),
+#                    plus the same kernels as Wasm in Chromium on that runner and the translator's steady-state MIPS
 #   - bench-firefox  (ubuntu-24.04, parallel): the same Wasm suite in headless Firefox vs its own same-host Native Linux
 # Triggers: release published, weekly schedule (Monday 03:00 UTC), manual workflow_dispatch.
 # Not a PR check or merge gate; fork-friendly with zero required secrets; public-repo free runners only.
@@ -282,8 +283,8 @@ jobs:
           BENCH_PREPARE_ARCH: aarch64
         run: bash bench/prepare.sh
 
-      - name: Build C compute kernels (static aarch64-linux-musl ELF)
-        run: BENCH_TARGETS="aarch64-linux-musl" bash bench/build.sh
+      - name: Build C compute kernels (static aarch64-linux-musl ELF & wasm32-wasi for the same-host Wasm column)
+        run: BENCH_TARGETS="aarch64-linux-musl wasm32-wasi" bash bench/build.sh
 
       - name: Build h5box bundles (dist/arm64.js & arm64.core.wasm)
         run: npm run build
@@ -306,6 +307,9 @@ jobs:
             --memory-order
             --order-rounds 20
             --browser-order-rounds 5
+            --arm64-wasm-kernels
+            --kernels-wasm bench/out/kernels.wasm
+            --arm64-mips
             --out "$OUT_JSON"
             --summary-out "$OUT_MD"
           )
