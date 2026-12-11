@@ -79,8 +79,8 @@ const DICT = {
     en: '<strong>RAM disk on both sides</strong>: h5box&#39;s <code>/tmp</code> is an in-memory <code>memfs</code>, so the native temp directory is forced to <code>/dev/shm</code> (the kernel&#39;s <code>tmpfs</code>), which removes the burst throttling noise of Azure virtual SSDs.',
   },
   'notes.cli': {
-    zh: '<strong>CLI 对齐</strong>：原生显式安装并调用 GNU <code>gawk</code>（避开 Ubuntu 默认 <code>mawk</code>）与 <code>zstd</code>；<code>sha256sum</code> 在 x86_64 上受益于 SHA-NI 硬件指令而 Wasm 无对应指令。',
-    en: '<strong>Same CLI tools</strong>: native installs and calls GNU <code>gawk</code> (not Ubuntu&#39;s default <code>mawk</code>) and <code>zstd</code>; <code>sha256sum</code> benefits from SHA-NI hardware instructions on x86_64, which Wasm lacks.',
+    zh: '<strong>CLI 对齐</strong>：原生显式安装并调用 GNU <code>gawk</code>（避开 Ubuntu 默认 <code>mawk</code>）与 <code>zstd</code>。',
+    en: '<strong>Same CLI tools</strong>: native installs and calls GNU <code>gawk</code> (not Ubuntu&#39;s default <code>mawk</code>) and <code>zstd</code>.',
   },
   'notes.nodejs': {
     zh: '<strong>实验性 Node.js（第 7 类）</strong>：盒内 <code>node.jsexe</code> 需显式开启 <code>jsExecutables: true</code>，运行在浏览器 JS 引擎而非 WebAssembly 沙箱内，默认关闭。',
@@ -95,8 +95,8 @@ const DICT = {
     en: '<strong>No WebKit and no software GPU</strong>: Playwright&#39;s Linux WebKit is not real macOS/iOS Safari, and its shared-memory quotas easily trigger multi-process OOM; public runners have no physical GPU, so SwiftShader software-rasterized frame rates are not measured.',
   },
   'notes.matrix': {
-    zh: '<strong>浏览器矩阵演进</strong>：MVP 首期为 Chromium + 同机原生 Linux，数据结构与页面已预留 Firefox 并行接入接口（第 4 阶段）。',
-    en: '<strong>Browser matrix</strong>: the first stage is Chromium plus same-machine native Linux; the data format and this page are ready for Firefox to run in parallel (stage 4).',
+    zh: '<strong>浏览器矩阵</strong>：Chromium 为主榜与 README 徽章；Firefox 在同规格跑机的独立并行任务中跑同一套负载、各自对照同机原生，可在页头“浏览器”下拉框切换，失败不影响 Chromium 发布。',
+    en: '<strong>Browser matrix</strong>: Chromium drives the main board and the README badges; Firefox runs the same workloads in its own parallel job on an identical runner, against that runner&#39;s native Linux, and can be picked in the Browser menu at the top; a Firefox failure never holds back the Chromium results.',
   },
   'footer.initial': { zh: 'h5box · Apache-2.0 · 数据来自 <code>gh-pages</code>', en: 'h5box · Apache-2.0 · Data served from <code>gh-pages</code>' },
   'footer.meta': { zh: 'h5box · Apache-2.0 · 更新于 {date} · 共 {n} 次已验证运行', en: 'h5box · Apache-2.0 · Updated {date} · {n} verified run(s)' },
@@ -250,7 +250,8 @@ const DICT = {
   'err.loadRun': { zh: '加载运行数据失败：{msg}', en: 'Could not load the run data: {msg}' },
   'err.history': { zh: '未能读取 <code>data/history.json</code>：{msg}', en: 'Could not read <code>data/history.json</code>: {msg}' },
 
-  // Rows faster than native (pct > 100). app.js shows faster.<workload id> when present, else faster.generic.
+  // Rows steadily faster than native (paired P25 > 100%; median > 102% for runs without P25). app.js shows
+  // faster.<workload id> when present, else faster.generic.
   // Plain text (no markup): it is shown in a title attribute as well.
   'faster.tag': { zh: '为何快于原生？', en: 'Why faster than native?' },
   'faster.kernels/trees': {
@@ -280,7 +281,7 @@ const DATA_EN = {
   '3. 纯计算核（Wasm / WASI）': '3. Compute kernels (Wasm / WASI)',
   'bench/c/kernels.c 同源码同版 zig cc 编译对比': 'bench/c/kernels.c, one source built by the same zig cc for both sides',
   '4. 常见 CLI 命令与 Git': '4. Common CLI commands & Git',
-  '压缩、排序、哈希、gawk、sed、grep 与 400 文件 Git 工作流': 'Compression, sorting, hashing, gawk, sed, grep and a 400-file Git workflow',
+  '压缩、排序、gawk、sed、grep 与 400 文件 Git 工作流': 'Compression, sorting, gawk, sed, grep and a 400-file Git workflow',
   '5. 内核路径：进程、I/O 与管道': '5. Kernel paths: processes, I/O & pipes',
   '起进程、fork、256 MiB 管道/读写、小文件与单字节读（原生走 /dev/shm tmpfs）':
     'Process start, fork, 256 MiB through a pipe / written / read, small files and byte-by-byte reads (native on /dev/shm tmpfs)',
@@ -292,8 +293,8 @@ const DATA_EN = {
   'bench/c/kernels.c 同版 zig cc 编为静态 aarch64-linux-musl ELF，双侧运行同一份二进制':
     'bench/c/kernels.c built by the same zig cc as a static aarch64-linux-musl ELF; both sides run the same binary',
   '2. 常见 CLI 命令（AArch64）': '2. Common CLI commands (AArch64)',
-  'Debian 13 arm64 钉 SHA 包（gzip/xz/zstd/sort/sha256sum/gawk/sed/grep，git-workflow 跳过）':
-    'SHA-pinned Debian 13 arm64 packages (gzip/xz/zstd/sort/sha256sum/gawk/sed/grep; git-workflow skipped)',
+  'Debian 13 arm64 钉 SHA 包（gzip/xz/zstd/sort/gawk/sed/grep，git-workflow-5x 跳过）':
+    'SHA-pinned Debian 13 arm64 packages (gzip/xz/zstd/sort/gawk/sed/grep; git-workflow-5x skipped)',
   '3. 内核路径：进程、I/O 与管道（AArch64）': '3. Kernel paths: processes, I/O & pipes (AArch64)',
   'Debian 13 arm64 bash + coreutils（原生临时目录走 /dev/shm tmpfs）':
     'Debian 13 arm64 bash + coreutils (native temp directory on /dev/shm tmpfs)',
@@ -329,13 +330,18 @@ const DATA_EN = {
   'grep -E ×5 扫描 15 MB': 'grep -E ×5 over 15 MB',
   '400 文件 5 提交确定性仓：git status --short ×20 + diff --stat + log -5':
     'Deterministic repo, 400 files and 5 commits: git status --short ×20 + diff --stat + log -5',
+  '400 文件 5 提交确定性仓（工作区回拨时间并刷新索引）：5 × (git status --short ×20 + diff --stat + log -5)':
+    'Deterministic repo, 400 files and 5 commits (work tree times reset, index refreshed): 5 × (git status --short ×20 + diff --stat + log -5)',
   '连续启动 300 次 /bin/true': 'Start /bin/true 300 times',
   '300 次子 shell fork': '300 subshell forks',
   '256 MiB 管道吞吐': '256 MiB pipe throughput',
   '256 MiB 顺序写': '256 MiB sequential write',
   '256 MiB 顺序读': '256 MiB sequential read',
   '创建 2,000 个小文件': 'Create 2,000 small files',
+  '创建 20,000 个小文件（10 目录 × 2,000）': 'Create 20,000 small files (10 directories × 2,000)',
   'stat 10,000 次': 'stat 10,000 times',
+  '5×2000 [ -f f$i ]（首个 2,000 文件目录）': '5×2000 [ -f f$i ] (in the first 2,000-file directory)',
+  '删除 20,000 个小文件': 'Delete 20,000 small files',
   '删除 2,000 个小文件': 'Delete 2,000 small files',
   '清理 files-2000 创建的同批 2,000 个文件，Linux tmpfs 下通常仅 10–25 ms':
     'Removes the 2,000 files that files-2000 created; on Linux tmpfs this usually takes only 10–25 ms',

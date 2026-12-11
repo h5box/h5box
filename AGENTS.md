@@ -180,7 +180,7 @@ flowchart TB
 - `docs/wasi.md`：内核直接运行 WASI preview1 程序：用法、描述符与路径、与 WALI 的差别、线程、wasi-testsuite、数字。
 - `docs/arm64-jit.md`、`arm64-jit-survey.md`：AArch64→Wasm 翻译的设计、用法、数字、测法、限制与同类项目对照。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断、只读文件的租约。
-- `docs/compat/`：各条兼容道的记录（过了多少、修了什么、已知差异）：node-*、npm-*、python-*；`bench/README.md` 跨运行时基准；`docs/bench-ci.md` 公开性能基准 CI（Chromium 对照原生 Linux、口径、复现与 Sigstore 验真）。
+- `docs/compat/`：各条兼容道的记录（过了多少、修了什么、已知差异）：node-*、npm-*、python-*；`bench/README.md` 跨运行时基准；`docs/bench-ci.md` 公开性能基准 CI（Chromium/Firefox 与 ARM64 对照同机原生、口径、复现、验真、看板中英文字）。
 - `docs/dynamic-loading.md`：dlopen 装载设计、线程同步、C++ 异常、CPython 23 个预编 wheel 与 255 库上限。
 - `docs/go-wasm.md`、`go-threads.md`：Go/Wasm 实测与多线程摸底；`docs/llama.md`：llama.cpp 摸底。
 - `docs/jspi-threads.md`：同线程内核（每线程 JSPI 栈）调研与原型：不能取代现有模型；12-07 拟取代精简 box，待定。

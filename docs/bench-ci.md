@@ -4,7 +4,7 @@
 
 - **公开看板**：<https://bench.h5box.dev/>
 - **工作流**：`.github/workflows/bench.yml`
-- **驱动与发布脚本**：`bench/ci/`（`fetch-apps.mjs`、`run-ci.mjs`、`arm64-order.mjs`、`arm64-wasm.mjs`、`arm64-mips.mjs`、`node-bench.mjs`、`stats.mjs`、`workloads.mjs`、`publish.mjs`）
+- **驱动与发布脚本**：`bench/ci/`（`fetch-apps.mjs`、`run-ci.mjs`、`highlights.mjs`、`arm64-order.mjs`、`arm64-wasm.mjs`、`arm64-mips.mjs`、`node-bench.mjs`、`stats.mjs`、`workloads.mjs`、`publish.mjs`）
 - **静态看板源码**：`bench/site/`（发布时同步至 `gh-pages` 孤儿分支）
 - **本地跨运行时套件**：见 [bench/README.md](../bench/README.md)（`bench/run.mjs` 保持向后兼容，供研发在本地对比更多运行时）
 
@@ -46,7 +46,7 @@
   1. `boot({ arm64: true })` 默认关闭，定位为兼容现成 Linux AArch64 二进制的翻译路径，与 h5box 默认无 CPU 模拟的 Wasm 直跑主路径不同；
   2. 依赖外部发行版钉 SHA 包（`bench/prepare.sh`），且翻译器限定 ARMv8.0 子集（不暴露 SHA2/AES 加密扩展；Linux arm64 上 V8 亦无 Wasm trap 查界优化）；
   3. 因此在看板单独列为“ARM64 翻译（实验性）”一节，不计入主榜与 README 徽章；其任务失败也不阻断 x86 主榜发布（仅在当次运行标注 ARM64 失败）。
-- **同机三路对照**：看板 ARM64 计算核表按“原生 ARM64 / h5box Wasm / h5box ARM64”三列并排，顶部副标题为“同机三路对照：默认 Wasm 直跑接近原生，ARM64 动态翻译用于免重编运行现成 Linux 二进制”。Wasm 列的对原生占比来自本跑机上与原生的配对比值（`wasmKernels.summary.geomeanPctOfNative`）。
+- **同机三路对照**：看板 ARM64 计算核表按“原生 ARM64 / h5box Wasm / h5box ARM64”三列并排，该次运行带 Wasm 列时，小节顶部另有副标题“同机三路对照：默认 Wasm 直跑接近原生，ARM64 动态翻译用于免重编运行现成 Linux 二进制”，旧运行不显示。Wasm 列的对原生占比来自本跑机上与原生的配对比值（`wasmKernels.summary.geomeanPctOfNative`）。
 - **MIPS 口径**：指令数取翻译核心自身的计数器（`src/arm64/core.ts` 的 `coreInterpreter()` 按核心 `CPU_ICOUNT` 累加到 `cpu.count`，翻译执行占比取 `CPU_TRANSLATED`），每个夹具先以纯解释跑一轮得到每轮指令数，翻译后每一轮都须与之逐条相等且以 `exit(0)` 结束，否则整份结果报错、不出数。生产引擎设置（门槛 `HOT`、每次 `run()` 预算 65,536 条），同一线程保留已翻译代码、每轮重载镜像（计入计时），预热到整轮不再编译后取 7 段 ≥150 ms 样本的中位数（`bench/ci/arm64-mips-harness.mjs`）。
 - **ARM 宿主内存序检查的意义**：x86 宿主的 TSO 强内存模型会掩盖消息传递（MP）类弱序重排，只有在真实 ARM64 宿主上才能同时实测 SB、SB+DMB、MP、MP+DMB 与自旋锁。结果 JSON 如实写入每宿主/每引擎的通过轮数与禁止结果计数，并在页面显式展示；测出禁止结果时不重试、不隐藏。
 
@@ -60,7 +60,7 @@
 | **多核加速比**（`parallel`，`--parts parallel`，`suite.sh ci-parallel`） | 同一份工作先单独跑 1 个，再 4 个进程同时跑：`gzip`（6.9 MB 数字文本压缩到文件再解压校验）、`sha256sum`（128 MiB）；与其余配对项同样 AB/BA 交替，每轮配对算 `4 × T(1) / T(4)` 取中位数，4 份输出逐份校验与原生一致 | 有（同机原生各自算加速比；理想值为核数，标准跑机 4 vCPU） |
 | **按需加载体量**（`footprint`） | 核心运行时 `dist/h5box.js` + `kernel.worker.js` + `process.worker.js` 由构建产物现算原始 / gzip -9 / brotli 11 字节；桌面冷启动实际拉取、热重载流量取本次 `desktop-splash-gone` 冷/热各轮服务器实发字节中位数；完整桌面镜像为 `demo/desktop.h5img` 字节数（另记最小 `boot()` 冷/热流量与 `rootfs.h5img` 大小） | 无 |
 
-- **未纳入 pthreads 计算核**：CI 的 `bench/c` 工具链（`zig cc` 0.14.1）把 wasm32-wasi 的 wasi-libc 按单线程模型编译、不带 `pthread.h`，编不出 wasi-threads 版 C 程序；多核加速比暂只测多进程，线程版待工具链支持后补。
+- **多核加速比只报多进程，多线程计算核待后续**：CI 的 `bench/c` 工具链（`zig cc` 0.14.1）把 wasm32-wasi 的 wasi-libc 按单线程模型编译、不带 `pthread.h`，编不出 wasi-threads 版 C 程序。
 - `--parts` 显式列出时须带上 `primitives`、`parallel` 才测；默认（不传 `--parts`）浏览器主榜全测，`--browser node` 不测 `primitives`（需浏览器）。
 
 ### 明确不纳入的项与原因
@@ -116,7 +116,7 @@
   - 每次运行记录 `/proc/cpuinfo` CPU 型号、内存、内核、操作系统、镜像版本、两侧工具版本、程序包与镜像摘要，以及跑基准前后 `/proc/stat` 差值算出的 `cpuStealPct`。
   - 页头展示当次 `native kernels-wall` 参考分，便于区分“换了不同规格的云端节点”与“h5box 自身性能变化”。
   - 若单项 `IQR / median > 15%` 或当次 `cpuStealPct > 5%`，显式标黄 `noisy`，如实保留、不重跑覆盖。
-- **快于原生的项**：配对占比中位数 > 100% 的行，页面自动附“为何快于原生？”说明（悬停看全文，展开行也显示）；说明按工作负载 id 查 `bench/site/i18n.js` 的 `faster.<id>`，未逐项查证的项给通用说明，不写死百分比。
+- **快于原生的项**：配对占比中位数与 P25 都 > 100%（稳定快于原生；旧数据缺 P25 时要求中位数 > 102%）的行，页面自动附“为何快于原生？”说明（悬停看全文，展开行也显示）；说明按工作负载 id 查 `bench/site/i18n.js` 的 `faster.<id>`，未逐项查证的项给通用说明，不写死百分比。
 - **正确性门禁**：每项确定性负载校验输出与原生一致、`kernels` 核对固定 64 位校验和；`problems` 非空时不写出有效结果 JSON、`publish` 拒绝发布。
 
 ### 口径变更（`workloadVersion`）
@@ -202,4 +202,4 @@ gh attestation verify "<run_id>-chromium.json" \
 - **发版更新程序包**：若新版本更新了 `h5box-apps-<ver>.tar.gz`，在打正式标签前同步更新 `bench/apps.lock.json` 的 `tag`、`asset`、`sha256`；未重打程序包的小版本无需改动。
 - **GitHub Pages 与分支保护**：仓库 Settings → Pages 选择 **Deploy from a branch** → `gh-pages` / `/ (root)`；建议为 `gh-pages` 建 Repository Ruleset，禁止 force-push 与删除分支，仅允许受控自动发布追加提交。
 - **看板文字与语言**：页面全部可见文字中英两套，取语言的顺序为 `?lang=en|zh`、`localStorage` 里上次的选择、`navigator.languages` 中先出现的 zh 或 en，都没有则英文；页头按钮切换，`<html lang>` 随之变。文字放 `bench/site/i18n.js`：新区块写 `{ zh, en }` 对象用 `pick()` 取，或用 `extend()` 加键后以 `t(key)` 取；结果 JSON 带来的中文标签与说明在 `DATA_EN` 补英文，缺译时原样显示中文。浏览器标签图标与演示站共用 `demo/` 下的 `favicon.ico`、`favicon.svg`、`apple-touch-icon.png`，由 `publish.mjs` 拷到 `gh-pages`。
-- **Firefox 并行 Job**：`bench-firefox` 与 `bench-chromium` 同规格（`ubuntu-24.04`）、同步骤，只把浏览器换成 Playwright Firefox（`run-ci.mjs --browser firefox` 自带 `/dev/shm` 临时目录），产出与证明 `<run_id>-firefox.json`；`publish` 以 `--optional-run` 传入，拒收只记 `firefox=failed`。徽章、主榜默认视图仍只取 Chromium。
+- **Firefox 并行 Job**：`bench-firefox` 与 `bench-chromium` 同规格（`ubuntu-24.04`）、同步骤，只把浏览器换成 Playwright Firefox（`run-ci.mjs --browser firefox` 自带 `/dev/shm` 临时目录），改 Chromium Job 的准备步骤时一并改它；发布容错见第 3 节“工作流安全与权限最小化”。

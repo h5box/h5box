@@ -1,7 +1,7 @@
 // Zero-dependency ESM dashboard for h5box Public Benchmarks (gh-pages).
 // Reads data/history.json and on-demand data/runs/<runId>-<browser>.json.
 
-import { t, has, dataText, getLang, setLang, applyStatic } from './i18n.js';
+import { t, has, pick, dataText, getLang, setLang, applyStatic } from './i18n.js';
 
 const CATEGORIES = [
   { id: 'startup', title: '1. 启动到 Shell', hasNative: false, desc: '浏览器内最小 boot() 就绪、首次 exec 与 dev.html 出提示符（冷/热）' },
@@ -55,11 +55,6 @@ const REVISION_TEXT = {
   catalogBreak: { zh: '项目集变更', en: 'item set changed' },
 };
 
-function pickText(t) {
-  const lang = (document.documentElement.lang || '').toLowerCase().startsWith('en') ? 'en' : 'zh';
-  return t?.[lang] ?? t?.zh ?? '';
-}
-
 function workloadRevision(b) {
   if (b.supersedes) return { note: REVISION_TEXT.supersedes(b.supersedes, b.workloadVersion ?? 2), pill: REVISION_TEXT.newPill(b.workloadVersion ?? 2), cls: 'ok' };
   const rev = state.history?.workloadRevisions?.[b.id];
@@ -71,7 +66,7 @@ function workloadRevision(b) {
 
 function revisionPill(b) {
   const r = workloadRevision(b);
-  return r ? ` <span class="pill ${r.cls}" title="${esc(pickText(r.note))}">${esc(pickText(r.pill))}</span>` : '';
+  return r ? ` <span class="pill ${r.cls}" title="${esc(pick(r.note))}">${esc(pick(r.pill))}</span>` : '';
 }
 
 /** Which items a history point averages: a category point is only joined to neighbours over the same item set. */
@@ -87,7 +82,7 @@ function renderSegmentBreaks(pts, xOf, yTop, yBottom) {
     if (pts[i].seg === pts[i - 1].seg) continue;
     const x = ((xOf(i - 1) + xOf(i)) / 2).toFixed(1);
     out.push(`<line x1="${x}" y1="${yTop}" x2="${x}" y2="${yBottom}" stroke="var(--muted)" stroke-opacity="0.6" stroke-dasharray="2 4" />`);
-    out.push(`<text x="${x}" y="${yTop + 10}" text-anchor="middle" fill="var(--muted)" font-size="10.5">${esc(pickText(REVISION_TEXT.catalogBreak))}</text>`);
+    out.push(`<text x="${x}" y="${yTop + 10}" text-anchor="middle" fill="var(--muted)" font-size="10.5">${esc(pick(REVISION_TEXT.catalogBreak))}</text>`);
   }
   return out;
 }
@@ -663,7 +658,7 @@ function renderPairedRow(b, { keyPrefix = '', extraCell = null } = {}) {
       <td>${statusPill}</td>
     </tr>`;
   if (!open) return main;
-  const notes = [...[b.note, b.shortNativeReason].filter(Boolean).map(dataText), pickText(workloadRevision(b)?.note)]
+  const notes = [...[b.note, b.shortNativeReason].filter(Boolean).map(dataText), pick(workloadRevision(b)?.note)]
     .filter(Boolean).join(getLang() === 'zh' ? '；' : '; ');
   return main + `
     <tr class="row-detail"><td colspan="${extraCell === null ? 6 : 7}">
@@ -794,13 +789,6 @@ function renderMemoryOrderHtml(mo) {
 // ---- ARM64 lane: same-host Wasm column of the compute kernels, translation throughput (MIPS) ----
 // Both sections are optional in an arm64 run JSON (wasmKernels, translationMips); runs without them render as before.
 
-/** The current language's text of a { zh, en } object (zh when the page has no English). */
-function arm2Text(t) {
-  if (t === null || t === undefined || typeof t === 'string') return t ?? '';
-  const lang = String(document.documentElement.lang || 'zh').toLowerCase().startsWith('en') ? 'en' : 'zh';
-  return t[lang] ?? t.zh;
-}
-
 const ARM2_TEXT = {
   tagline: {
     zh: '同机三路对照：默认 Wasm 直跑接近原生，ARM64 动态翻译用于免重编运行现成 Linux 二进制',
@@ -831,9 +819,13 @@ const ARM2_TEXT = {
   }),
 };
 
-function arm2RenderTagline() {
+/** The three-way tagline only stands above a run that has the same-host Wasm column. */
+function arm2RenderTagline(armData = null) {
   const el = $('arm64-tagline');
-  if (el) el.textContent = arm2Text(ARM2_TEXT.tagline);
+  if (!el) return;
+  const show = Boolean(armData?.wasmKernels?.benchmarks?.length);
+  el.hidden = !show;
+  el.textContent = show ? pick(ARM2_TEXT.tagline) : '';
 }
 
 /** The Wasm column of an ARM64 category table, or null (other categories, or a run without it). */
@@ -843,15 +835,15 @@ function arm2WasmColumn(armData, catId) {
   const byId = new Map(wk.benchmarks.map((w) => [w.id, w]));
   const s = wk.summary || {};
   return {
-    head: `<th class="num">${esc(arm2Text(ARM2_TEXT.wasmHead))}</th>`,
-    desc: arm2Text(ARM2_TEXT.wasmDesc),
-    badge: s.geomeanPctOfNative != null ? `<span class="pill ok">${esc(arm2Text(ARM2_TEXT.wasmBadge(fmtPct(s.geomeanPctOfNative), fmtSlow(s.geomeanSlowdown))))}</span>` : '',
+    head: `<th class="num">${esc(pick(ARM2_TEXT.wasmHead))}</th>`,
+    desc: pick(ARM2_TEXT.wasmDesc),
+    badge: s.geomeanPctOfNative != null ? `<span class="pill ok">${esc(pick(ARM2_TEXT.wasmBadge(fmtPct(s.geomeanPctOfNative), fmtSlow(s.geomeanSlowdown))))}</span>` : '',
     cell: (b) => {
       const w = byId.get(b.id);
       if (!w) return '<td class="num">—</td>';
       const pct = w.paired?.pctOfNative?.median ?? null;
       const bad = w.checkOk === false ? ' <span class="pill bad">✗</span>' : '';
-      return `<td class="num"><strong>${fmtMs(w.h5box?.median)}</strong>${bad}<span class="iqr-sub">${fmtMs(w.h5box?.p25)}–${fmtMs(w.h5box?.p75)}</span><span class="iqr-sub arm2-of-native">${esc(arm2Text(ARM2_TEXT.wasmOfNative(fmtPct(pct))))}</span></td>`;
+      return `<td class="num"><strong>${fmtMs(w.h5box?.median)}</strong>${bad}<span class="iqr-sub">${fmtMs(w.h5box?.p25)}–${fmtMs(w.h5box?.p75)}</span><span class="iqr-sub arm2-of-native">${esc(pick(ARM2_TEXT.wasmOfNative(fmtPct(pct))))}</span></td>`;
     },
   };
 }
@@ -862,9 +854,9 @@ function arm2WasmKpi(armData) {
   if (!s || s.geomeanPctOfNative == null) return [];
   return [`
     <div class="kpi">
-      <div class="kpi-label"><span>${esc(arm2Text(ARM2_TEXT.wasmKpiTitle))}</span><span class="pill ok">Wasm</span></div>
+      <div class="kpi-label"><span>${esc(pick(ARM2_TEXT.wasmKpiTitle))}</span><span class="pill ok">Wasm</span></div>
       <div class="kpi-value">${fmtPct(s.geomeanPctOfNative)}</div>
-      <div class="kpi-sub">${esc(arm2Text(ARM2_TEXT.wasmKpiSub(fmtSlow(s.geomeanSlowdown), s.itemCount ?? 0)))}</div>
+      <div class="kpi-sub">${esc(pick(ARM2_TEXT.wasmKpiSub(fmtSlow(s.geomeanSlowdown), s.itemCount ?? 0)))}</div>
     </div>`];
 }
 
@@ -877,7 +869,7 @@ function arm2ThroughputHtml(armData) {
     <div class="kpi">
       <div class="kpi-label"><span><code>${esc(it.name)}</code></span><span class="pill exp">MIPS</span></div>
       <div class="kpi-value">${num(it.mips?.median)}</div>
-      <div class="kpi-sub">${esc(arm2Text(ARM2_TEXT.mipsSub(num(it.mips?.p25), num(it.mips?.p75), num(it.insnsPerRun), fmtPct(it.translatedPct))))}</div>
+      <div class="kpi-sub">${esc(pick(ARM2_TEXT.mipsSub(num(it.mips?.p25), num(it.mips?.p75), num(it.insnsPerRun), fmtPct(it.translatedPct))))}</div>
     </div>`);
   const mo = armData.memoryOrder;
   if (mo) {
@@ -886,16 +878,16 @@ function arm2ThroughputHtml(armData) {
     const forbidden = (t.sb ?? 0) + (t.sbDmb ?? 0) + (t.mp ?? 0) + (t.mpDmb ?? 0) + (t.spinMismatches ?? 0);
     cards.push(`
     <div class="kpi">
-      <div class="kpi-label"><span>${esc(arm2Text(ARM2_TEXT.orderTitle))}</span>${mo.passed ? '<span class="pill ok">PASS</span>' : '<span class="pill bad">FAIL</span>'}</div>
+      <div class="kpi-label"><span>${esc(pick(ARM2_TEXT.orderTitle))}</span>${mo.passed ? '<span class="pill ok">PASS</span>' : '<span class="pill bad">FAIL</span>'}</div>
       <div class="kpi-value">${total - (t.failedRounds ?? 0)}/${total}</div>
-      <div class="kpi-sub">${esc(arm2Text(ARM2_TEXT.orderSub(forbidden)))}</div>
+      <div class="kpi-sub">${esc(pick(ARM2_TEXT.orderSub(forbidden)))}</div>
     </div>`);
   }
   return `
     <div class="arm64-order-panel arm2-mips-panel">
       <div class="arm64-order-head">
-        <h3><span>${esc(arm2Text(ARM2_TEXT.mipsTitle))}</span></h3>
-        <span class="cat-desc">${esc(arm2Text(ARM2_TEXT.mipsDesc))}</span>
+        <h3><span>${esc(pick(ARM2_TEXT.mipsTitle))}</span></h3>
+        <span class="cat-desc">${esc(pick(ARM2_TEXT.mipsDesc))}</span>
       </div>
       <div class="kpi-grid arm2-mips-grid">${cards.join('')}</div>
     </div>`;
@@ -954,6 +946,7 @@ async function renderArm64Section(histEntry) {
   try {
     const armData = await loadRunData(armMeta.file);
     const { run, env, summary, memoryOrder, skipped = [] } = armData;
+    arm2RenderTagline(armData);
     const repo = h.repository || run.repository || 'h5box/h5box';
     const siteUrl = h.siteUrl || `${location.origin}${location.pathname.replace(/index\.html$/, '')}`;
     const baseName = armMeta.file.split('/').pop();
@@ -1097,10 +1090,6 @@ function renderVerify(runData, histEntry) {
 
 // --- AI sandbox highlight cards (begin): run JSON `highlights` (bench/ci/highlights.mjs), all optional ---
 
-/** Current page language for the texts below ({ zh, en }); zh unless the page says it is English. */
-const hlLang = () => ((document.documentElement.lang || '').toLowerCase().startsWith('en') ? 'en' : 'zh');
-const hlT = (text) => (typeof text === 'string' ? text : (text?.[hlLang()] ?? text?.zh ?? ''));
-
 const HL_TEXT = {
   title: { zh: 'AI 沙箱特色能力', en: 'AI sandbox highlights' },
   subtitle: {
@@ -1152,9 +1141,10 @@ const HL_TEXT = {
   },
 };
 
+// Text of HL_TEXT[key] in the page language; a language's entry may be a function of the arguments.
 const hlFn = (key, ...args) => {
-  const v = HL_TEXT[key]?.[hlLang()] ?? HL_TEXT[key]?.zh;
-  return typeof v === 'function' ? v(...args) : hlT(HL_TEXT[key]);
+  const v = pick(HL_TEXT[key]);
+  return typeof v === 'function' ? v(...args) : v;
 };
 
 function hlSize(kib) {
@@ -1231,7 +1221,7 @@ function renderHighlights(runData) {
       } else if (it.id === 'exec-warm') {
         sub = `${esc(hlFn('execSub', it.execsPerRep ?? 50))} · p90 ${hlMs(it.p90?.median)} ms · ${range}`;
       }
-      return hlCard(hlT(HL_TEXT.ids[it.id]) || it.id, `${hlMs(s.median)} ms`, sub, pill);
+      return hlCard(pick(HL_TEXT.ids[it.id]) || it.id, `${hlMs(s.median)} ms`, sub, pill);
     });
     blocks.push(hlBlock(hlFn('primitives'), hlFn('primitivesDesc'), `<span class="pill exp">${esc(hlFn('noNative'))}</span>`, cards));
   }
@@ -1244,7 +1234,7 @@ function renderHighlights(runData) {
       const n = it.native || {};
       const value = `${fx(h.speedup?.median)} <span class="hl-vs">/ ${esc(hlFn('native'))} ${fx(n.speedup?.median)}</span>`;
       const sub = `${esc(hlFn('procs'))}: h5box ${fmtMs(h.one?.median)} / ${fmtMs(h.many?.median)} ms · ${esc(hlFn('native'))} ${fmtMs(n.one?.median)} / ${fmtMs(n.many?.median)} ms`;
-      return hlCard(hlT(HL_TEXT.ids[it.id]) || it.id, value, sub, okPill(it.checkOk, '') + noisyPill(it));
+      return hlCard(pick(HL_TEXT.ids[it.id]) || it.id, value, sub, okPill(it.checkOk, '') + noisyPill(it));
     });
     const cores = par.cpuCores ? `<span class="pill rel">${esc(hlFn('vcpu', par.cpuCores))}</span>` : '';
     blocks.push(hlBlock(hlFn('parallel'), hlFn('parallelDesc'), cores, cards));
@@ -1343,10 +1333,12 @@ function wireEvents() {
   });
 }
 
-// Rows faster than native get a short explanation: faster.<prefix><id> from i18n.js when there is one, else
-// faster.generic (ARM64 rows use the "arm64:" prefix, so the Wasm explanations never show there).
+// Rows steadily faster than native get a short explanation: faster.<prefix><id> from i18n.js when there is one,
+// else faster.generic (ARM64 rows use the "arm64:" prefix, so the Wasm explanations never show there). Steadily
+// means the paired P25 is above 100% too; a run without P25 needs a median above 102%.
 function fasterNote(b, pct, keyPrefix = '') {
-  if (!(pct > 100)) return '';
+  const p25 = b.paired?.pctOfNative?.p25;
+  if (!(Number.isFinite(p25) ? pct > 100 && p25 > 100 : pct > 102)) return '';
   const key = `faster.${keyPrefix}${b.id}`;
   return t(has(key) ? key : 'faster.generic');
 }
