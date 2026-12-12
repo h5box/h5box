@@ -231,6 +231,8 @@ function fromKernel(m: ToGpu): void {
         // On the memory as it is now: the ring may be where it grew since the start.
         const ring = session.addRing(new RingReader(memory.buffer(), m.base));
         if (ring) loop(ring);
+        // The same ring given again while it is read: the kernel counted it twice, its place goes back.
+        else send({ type: 'ring-closed', base: m.base });
       } catch (err) {
         if (!isRingError(err)) throw err;
         send({ type: 'ring-error', base: m.base, message: err.message });

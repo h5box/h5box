@@ -1577,12 +1577,33 @@ describe('gpu: the kernel\'s sessions (/dev/gpu)', () => {
         worker.postMessage(i % 2 ? { type: 'ring-closed', base } : { type: 'ring-error', base, message: 'test' });
         await settle(0);
       }
+      await settle();
       const live = Array.from({ length: 256 }, (_, i) => 4096 + (300 + i) * 64);
       live.forEach(give);
       assert.throws(() => give(4096), (e: KError) => e.errno === E.NOSPC);
       worker.postMessage({ type: 'ring-closed', base: live[0] });
       await settle();
       give(4096);
+    } finally {
+      t.close();
+    }
+  });
+
+  it('ends a session at exec or exit while a ring is counted twice (a later thread\'s where an ended one\'s was): it is lost once', async () => {
+    const t = kernelGpu();
+    try {
+      const p = t.proc(43);
+      const s = await t.gpu.connect(p);
+      header(p.memory, 8192);
+      s.ring(8192);
+      const w = header(p.memory, 8192);
+      s.ring(8192);
+      const i32 = new Int32Array(p.memory.buffer);
+      const reply = Atomics.load(i32, (8192 >> 2) + REPLY);
+      t.gpu.release(p);
+      assert.equal(w.lost, true);
+      // Xor-ed twice its words would be as they were, and a thread waiting on them could miss the wake.
+      assert.notEqual(Atomics.load(i32, (8192 >> 2) + REPLY), reply);
     } finally {
       t.close();
     }
