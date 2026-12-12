@@ -197,10 +197,10 @@ In-page model loop, adapters for Claude, OpenAI, and generic function tools, and
 
 ## Program bundle and release assets
 
-Without the bundle, the box has a built-in toolbox (a shell and 36 commands; type `help`). Download `h5box-apps-0.10.0.tar.gz` from the [v0.10.0 release](https://github.com/h5box/h5box/releases/tag/v0.10.0), unpack it into `demo/apps`, and rebuild `demo/rootfs.h5img` (CLI/developer view image with core tools plus numpy and pandas) and `demo/desktop.h5img` (desktop image with all bundled apps, fonts, and all 23 Python packages):
+Without the bundle, the box has a built-in toolbox (a shell and 36 commands; type `help`). Download `h5box-apps-0.10.0.tar.gz` from the [v0.10.0 release](https://github.com/h5box/h5box/releases/tag/v0.10.0), unpack it into `demo/apps` (`tar -xf` also takes the `.tar.xz` bundle that releases ship from v0.11.0), and rebuild `demo/rootfs.h5img` (CLI/developer view image with core tools plus numpy and pandas) and `demo/desktop.h5img` (desktop image with all bundled apps, fonts, and all 23 Python packages):
 
 ```bash
-tar -xzf h5box-apps-0.10.0.tar.gz -C demo --strip-components=1 h5box-apps-0.10.0/apps
+tar -xf h5box-apps-0.10.0.tar.gz -C demo --strip-components=1 h5box-apps-0.10.0/apps
 npm run build
 ```
 

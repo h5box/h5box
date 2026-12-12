@@ -1,6 +1,6 @@
 #!/bin/sh
 # release.sh <version> [<date, YYYY-MM-DD>]: the two attachments of an h5box release that carries the program
-# package (docs/third-party-programs.md: h5box-apps-<version>.tar.gz and h5box-apps-<version>-source.tar), from
+# package (docs/third-party-programs.md: h5box-apps-<version>.tar.xz and h5box-apps-<version>-source.tar), from
 # scratch: stage.sh, finalize.sh, check.sh, one after another. Nothing is uploaded. It needs sh, GNU tar, gzip,
 # xz, sha256sum, unzip, patch, python3 and node (check.sh: check-upstream-icons.py, tools/toolchain/desktop.mjs of the
 # checkout it runs from) and the files named by these variables (absolute paths, or relative to where it is started):

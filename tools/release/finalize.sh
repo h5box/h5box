@@ -1,8 +1,9 @@
 #!/bin/sh
 # finalize.sh <version> [<date, YYYY-MM-DD; default today, UTC>]: writes each attachment's SHA256SUMS (every file but
 # itself, README.md included) and packs the two attachments that stage.sh laid out into $RELEASE_OUT:
-# h5box-apps-<v>.tar.gz (gzip -n -9, one thread) and h5box-apps-<v>-source.tar (plain tar of the files as
-# downloaded). Owner 0, the date as every member's time, permissions u+rw,go+r,go-w whatever the linked files have,
+# h5box-apps-<v>.tar.xz (xz -6, one thread: the same bytes each time with the same xz; ~27% smaller than gzip -9 on
+# this package, and tar -xf unpacks it on Linux, macOS and Windows 10+) and h5box-apps-<v>-source.tar (plain tar of
+# the files as downloaded: they are compressed already). Owner 0, the date as every member's time, permissions u+rw,go+r,go-w whatever the linked files have,
 # and each hard link stored as a file of its own. Then $RELEASE_OUT/SHA256SUMS for the two.
 set -eu
 [ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: finalize.sh <version> [YYYY-MM-DD]" >&2; exit 2; }
@@ -21,13 +22,13 @@ for a in "$BIN" "$SRC"; do
   mv "$R/work/$a.sha256" "$a/SHA256SUMS"
 done
 opts="--owner=0 --group=0 --numeric-owner --sort=name --mtime=${D}T00:00:00Z --hard-dereference --mode=u+rw,go+r,go-w"
-rm -f "$R"/h5box-apps-*.tar.gz "$R"/h5box-apps-*-source.tar "$R/SHA256SUMS"
+rm -f "$R"/h5box-apps-*.tar.gz "$R"/h5box-apps-*.tar.xz "$R"/h5box-apps-*-source.tar "$R/SHA256SUMS"
 # shellcheck disable=SC2086 # $opts is a list of options
-tar $opts -cf - "$BIN" | gzip -n -9 > "$R/$BIN.tar.gz"
+tar $opts -cf - "$BIN" | xz -6 -T1 -c > "$R/$BIN.tar.xz"
 # shellcheck disable=SC2086
 tar $opts -cf "$R/$SRC.tar" "$SRC"
 cd "$R"
-sha256sum "$BIN.tar.gz" "$SRC.tar" > SHA256SUMS
-ls -l "$BIN.tar.gz" "$SRC.tar"
+sha256sum "$BIN.tar.xz" "$SRC.tar" > SHA256SUMS
+ls -l "$BIN.tar.xz" "$SRC.tar"
 cat SHA256SUMS
 echo FINAL-DONE

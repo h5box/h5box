@@ -1,6 +1,6 @@
 # h5box @VERSION@ 程序包的对应源码
 
-程序包附件 `h5box-apps-@VERSION@.tar.gz` 里那些程序的对应源码，与程序包放在同一个 GitHub release。哪个程序由哪些组件构成、每个源码包的 sha256 与构建记录，见该附件的 `THIRD-PARTY.md`；本附件的 `SHA256SUMS` 列出这里每个文件的 sha256；本版本的公开发布说明见 h5box 仓库中的 `docs/releases/v@VERSION@.md`。上游源码包都是原样（没有重新压缩），文件名与 sha256 同构建脚本里钉的一致。自 0.5.0 起有些组件的源码不附；0.11.0 起按许可的义务收拢：GPL、LGPL 的程序与链进它们的全附，MPL、AFL 的只附那个模块本身，别的不附，见下面的“不附的源码”。
+程序包附件 `h5box-apps-@VERSION@.tar.xz` 里那些程序的对应源码，与程序包放在同一个 GitHub release。哪个程序由哪些组件构成、每个源码包的 sha256 与构建记录，见该附件的 `THIRD-PARTY.md`；本附件的 `SHA256SUMS` 列出这里每个文件的 sha256；本版本的公开发布说明见 h5box 仓库中的 `docs/releases/v@VERSION@.md`。上游源码包都是原样（没有重新压缩），文件名与 sha256 同构建脚本里钉的一致。自 0.5.0 起有些组件的源码不附；0.11.0 起按许可的义务收拢：GPL、LGPL 的程序与链进它们的全附，MPL、AFL 的只附那个模块本身，别的不附，见下面的“不附的源码”。
 
 ## 目录
 

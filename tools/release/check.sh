@@ -42,7 +42,7 @@ P=${RELEASE_PREV_VERSION:-0.10.0}
 cd "$R"
 sha256sum -c SHA256SUMS
 rm -rf "$T" && mkdir "$T"
-for a in "$BIN.tar.gz" "$SRC.tar"; do
+for a in "$BIN.tar.xz" "$SRC.tar"; do
   echo "$a: $(wc -c < "$a") bytes, members: $(tar -tvf "$a" | cut -c1 | sort | uniq -c | tr -s ' \n' ' ')"
   tar -xf "$a" -C "$T"
 done

@@ -7,7 +7,7 @@ h5box 演示页与测试用的预编译程序：BusyBox、bash、GNU 用户态�
 在 h5box 仓库的根目录（与 release 同一版本的检出）里，把 `apps/` 的内容解进 `demo/apps/`，再重新构建：
 
 ```bash
-tar -xzf h5box-apps-@VERSION@.tar.gz -C demo --strip-components=1 h5box-apps-@VERSION@/apps
+tar -xf h5box-apps-@VERSION@.tar.xz -C demo --strip-components=1 h5box-apps-@VERSION@/apps
 ```
 
 ```bash

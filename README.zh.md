@@ -197,10 +197,10 @@ serveToolkit(kit, () => webSocketTransport('wss://backend.example/agent'), {
 
 ## 程序包与发布件
 
-不装程序包时，box 里只有自带的工具箱：一个简易 shell 加 36 个命令（输入 `help` 列出）。从 [v0.10.0 发布页](https://github.com/h5box/h5box/releases/tag/v0.10.0) 下载 `h5box-apps-0.10.0.tar.gz`，解压到 `demo/apps` 后重新构建 `demo/rootfs.h5img`（命令行与开发者视图镜像，含基础工具及 numpy、pandas）与 `demo/desktop.h5img`（桌面镜像，含全部桌面应用、字体及 23 个 Python 预编包）：
+不装程序包时，box 里只有自带的工具箱：一个简易 shell 加 36 个命令（输入 `help` 列出）。从 [v0.10.0 发布页](https://github.com/h5box/h5box/releases/tag/v0.10.0) 下载 `h5box-apps-0.10.0.tar.gz`，解压到 `demo/apps`（`tar -xf` 也能解 v0.11.0 起发布的 `.tar.xz` 程序包）后重新构建 `demo/rootfs.h5img`（命令行与开发者视图镜像，含基础工具及 numpy、pandas）与 `demo/desktop.h5img`（桌面镜像，含全部桌面应用、字体及 23 个 Python 预编包）：
 
 ```bash
-tar -xzf h5box-apps-0.10.0.tar.gz -C demo --strip-components=1 h5box-apps-0.10.0/apps
+tar -xf h5box-apps-0.10.0.tar.gz -C demo --strip-components=1 h5box-apps-0.10.0/apps
 npm run build
 ```
 
