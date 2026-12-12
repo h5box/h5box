@@ -13,7 +13,7 @@
 [![Node.js ≥ 22.18](https://img.shields.io/badge/node-%E2%89%A522.18-339933)](package.json)
 [![ABI: WALI · WASI · ARM64](https://img.shields.io/badge/ABI-WALI%20%7C%20WASI%20%7C%20ARM64-informational)](#capabilities)
 
-[中文说明](README.zh.md) · [Quick start](#quick-start) · [Gallery](#gallery) · [Capabilities](#capabilities) · [Architecture](#architecture) · [Performance](#performance) · [Docs](docs/README.md)
+[中文说明](README.zh.md) · [Quick start](#quick-start) · [Gallery](#gallery) · [Performance](#performance) · [Capabilities](#capabilities) · [Architecture](#architecture) · [Docs](docs/README.md)
 
 **h5box is a Linux-compatible kernel and a desktop shared by people and AI, running in a browser tab.**<br>
 No server required — open a web page and you have a computer where AI and people work side by side.<br>
@@ -73,6 +73,17 @@ Alongside the browser desktop (running Presentations above) and developer view, 
   </tr>
 </table>
 
+## Performance
+
+Measured in public CI on a stock GitHub runner, against native Linux on the same machine:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/perf/bench-en-dark.svg">
+  <img src="docs/perf/bench-en-light.svg" alt="h5box performance (public CI benchmark run 48805490398, 2026-12-11, Chromium 153 vs native Linux on the same machine): compute at 94% of native speed (geomean of 8 C kernels; Firefox 85%, ARM runner 91%); 235 ms cold start to a shell prompt (warm 161 ms, minimal boot() 112 ms); 259 ms to a full desktop (warm 163 ms, 0 bytes re-downloaded on reopen); 1.4 ms per command (warm box.exec median, p90 1.8 ms). Per kernel, % of native: memops 121%, words 101%, mandel 99%, nbody 93%, fannkuch 89%, trees 89%, qsort 88%, sha256 79%. AI sandbox: checkpoint 2.6 ms, rollback 7.5 ms (100 files changed), whole-box clone 77 ms; core runtime 247 KB brotli; tsc build at 97% of native (experimental Node.js)." width="840">
+</picture>
+
+<sub>Full data and how to reproduce it: [bench.h5box.dev](https://bench.h5box.dev/) · [docs/bench-ci.md](docs/bench-ci.md)</sub>
+
 ## Capabilities
 
 | Area | Highlights | Docs |
@@ -112,50 +123,6 @@ flowchart TB
 - **Small, pooled, and lazy-loaded.** Cleanly exited process Workers return to a reuse pool (`workerReuse`). Core runtime scripts are about 830 KB (about 245 KB brotli); the default BusyBox system boots by fetching about 1 MB of its image, and large programs download on first use and are cached in the browser ([docs/images.md](docs/images.md)).
 - **No server required.** The kernel, filesystem, processes, and Portal previews live in the tab. `boot()` has no outbound network by default; enable `network: { fetch: true }` for gateway-free HTTP(S) and WebSocket via the browser's `fetch()` (TLS ends inside the box; API keys injected by the page never enter it, [docs/fetch-network.md](docs/fetch-network.md)), or point to an optional self-hosted Wisp gateway for other TCP and allowlisted UDP traffic.
 - **Clear sandbox boundary.** WebAssembly confines box programs to kernel imports, and `boot({ frame })` isolates the box and its Portal pages on a dedicated origin. Core source and browser bundles are Apache-2.0 with permissive dependencies only; third-party programs stay separate in rootfs images ([NOTICE](NOTICE)).
-
-## Performance
-
-**Footprint and browser startup** (Chromium 153, local loopback; see [docs/releases/v0.10.0.md](docs/releases/v0.10.0.md) and [docs/status.md](docs/status.md#性能与已知限制)):
-
-- **Runtime size**: 3 core scripts ~**830 KB** (~**245 KB** brotli); full `h5box-dist` archive (with on-demand display, desktop, agent, lite, frame, and ARM64 modules) ~**2.32 MB**; BusyBox initial image fetch ~**1 MB**.
-- **Startup (median of 10 runs)**: minimal `boot()` ready in **74 ms** cold / **72 ms** warm (**129 / 115 ms** to shell prompt); full browser desktop ready in **151 / 113 ms** (overlay cleared in **318 / 292 ms**, with **1** Range fetch cold and **0** `.h5img` requests warm via pinned `rootfsSha256`).
-- **Syscall channel**: about **3 µs** per round trip across the Worker channel.
-
-**Throughput and process overhead** — the same script, h5box under Node 22 vs native Linux on the same machine (4-core Xeon, 2026-12-08; GNU tools in both, gawk in the box and mawk natively; milliseconds, median of 3 native and 3 box runs):
-
-| Command | Native | h5box |
-| --- | ---: | ---: |
-| `seq 1000000 \| gzip \| gunzip \| md5sum` | 256 | 857 |
-| `dd if=/dev/zero bs=1M count=200 \| sha256sum` | 259 | 1,771 |
-| `awk` loop, 3 million iterations | 85 | 672 |
-| `seq 300000 \| sort -r \| md5sum` | 47 | 205 |
-| 500 × `/bin/true` (fork, exec, wait) | 589 | 2,577 |
-| `dd` 200 MiB to `/tmp` | 93 | 983 |
-| `dd` 500 MiB through a pipe | 423 | 3,071 |
-
-Compute pays the WebAssembly cost; process creation, pipes, and small I/O cross the kernel's worker channel and are the slower part. Reproducible benchmark suite: [bench/README.md](bench/README.md); live CI dashboard (Chromium vs native Linux, Sigstore-attested): [bench.h5box.dev](https://bench.h5box.dev/) ([docs/bench-ci.md](docs/bench-ci.md)).
-
-<details>
-<summary>More verified benchmarks (Wasm vs ARM64 JIT suite &amp; desktop app startup)</summary>
-
-**Cross-runtime benchmark suite** ([bench/results/20261208-2301.md](bench/results/20261208-2301.md); 4-core Xeon 2.10 GHz, Linux 6.18, Node v22.23.5, median of 3 runs, ms):
-
-| Workload | Native Linux | h5box (Wasm) | h5box (ARM64 JIT) |
-| --- | ---: | ---: | ---: |
-| `kernels` — 8 C compute kernels (wall) | 2,122 | 3,413 (1.6×; 0.5–1.8× per kernel) | 7,013 (3.3×; 1.6–5.4× per kernel) |
-| `tools` — gzip/xz/sort/awk/sed/grep on 15 MB (wall) | 2,318 | 10,529 (4.5×) | 16,477 (7.1×) |
-| `python` — CPython 3.14 startup + 7 workloads (wall) | 1,957 | 9,292 (4.7×) | 21,662 (11.1×) |
-| `spawn-300` — spawn 300 processes | 407 | 2,083 (5.1×) | 2,445 (6.0×) |
-| `files-2000` — create 2,000 files | 116 | 238 (2.1×) | 910 (7.9×) |
-| `pipe-256m` — 256 MiB through a pipe | 162 | 1,552 (9.6×) | 2,091 (12.9×) |
-
-**Desktop app launch** (Chromium 153, 1280×800, local loopback, median of 5 runs; [docs/releases/v0.10.0.md](docs/releases/v0.10.0.md)):
-
-- **Spreadsheets (`GridCraft`)**: window **428.5 ms** cold (first painted frame **515.9 ms**, 6 `.h5img` Range requests) / **352.4 ms** warm.
-- **Documents (`WordCraft`)**: window **751.0 ms** cold (first painted frame **831.2 ms**, 8 `.h5img` Range requests) / **406.8 ms** warm (after desktop preload).
-- **Presentations (`DeckCraft`)**: 20-slide `.pptx` CLI render in **31 ms** (Chromium) / **32 ms** (Firefox).
-
-</details>
 
 ## Browsers and limits
 
