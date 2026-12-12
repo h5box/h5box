@@ -147,4 +147,11 @@ result: passed
 
 ## 返工推送后的 GitHub Actions
 
-推送后跑完再补进这一节。
+`b489346` 的 regress 运行（改了 `regress-ci.ts`，跑整套）7 个作业全过，没有复跑才过的，summary 原样：
+
+```
+typecheck                    1       0        0               0    2.3 s  ok
+unit                      2123       0        1               0     84 s  ok (3 jobs)
+integration               1882       0        5              12    414 s  ok (3 jobs, 4 shards)
+result: passed
+```
