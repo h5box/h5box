@@ -218,5 +218,5 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
 - **每个作业**：`npm ci`；夹具缓存（`node_modules/.cache/h5box-fixtures`）；程序包照 `bench.yml`，`bench/ci/fetch-apps.mjs --verify-release-sums --rebuild-node never` 取 v0.10.0 并验两层 sha256；`node.jsexe` 及 Node 源码缓存按 `NODE_INPUTS` 的哈希，`npm run regress -- --plan-file` 自己按键判断要不要重编。
 - **汇总**（`merge` → `npm run regress -- summary` → `report`）：各片合成一份一道的结果文件，退出码即运行结论；Job Summary 带 summary 原文、每个测试文件的结果表与没跑的；结果文件 artifact 留 14 天；用时存进 `actions/cache`（`regress-times-*`），给下一次切片。
 - **计划与结果放 `$RUNNER_TEMP`**：放在检出里会被 `regress.test.ts`“树里每个文件都有规则”当成没规则的新文件。
-- **只在工作站跑**（`scripts/regress-ci.ts` 的 `WORKSTATION_ONLY`，文件 → 原因）：目前为空，整套 129 个集成文件、109 个单元文件都在 CI 上跑。跳过的与上面“发版前 `full` 汇总里的预期跳过”一致，另有 `arm64.test.ts` 的 AArch64 Vulkan ICD 一组（未跑 `tools/toolchain/vulkan/fetch-arm64-vulkan.mjs`）。新的测试要工具链镜像或工作站的东西时登记到这张表，不删、不跳。
-- **数字**（12-12，整套）：墙钟约 10–11 分钟（第一次没有用时、按文件名切片约 15 分钟）；最长一片是 `wheels.test.ts` 所在的一片（这个文件约 7 分钟）。
+- **只在工作站跑**（`scripts/regress-ci.ts` 的 `WORKSTATION_ONLY`，文件 → 原因）：目前为空，整套 129 个集成文件、109 个单元文件都在 CI 上跑。跳过的与上面“发版前 `full` 汇总里的预期跳过”一致，另有 `arm64-persist.test.ts` 两条（同样等 `tests/programs/arm64/fetch.mjs`）与 `arm64-vulkan.test.ts` 一组（未跑 `tools/toolchain/vulkan/fetch-arm64-vulkan.mjs`）。新的测试要工具链镜像或工作站的东西时登记到这张表，不删、不跳。
+- **数字**（12-12，整套）：有上次用时时墙钟 9–11 分钟（第一次按文件名切片 15 分钟）；每个作业的准备（装依赖、缓存、程序包）约 30 s；最长一片总是 `wheels.test.ts` 所在的一片（这个文件 6–7 分钟，是下限）。
