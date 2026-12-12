@@ -46,6 +46,26 @@
 | 首页 1440x900 与手机竖屏 | 截图（工作站 `homepage/`）：1440 下栏宽 380 在屏幕右侧，手机竖屏栏收成 44px 竖条，无滚动条 |
 | `pack-pages.mjs` | `node scripts/pack-pages.mjs --image-base https://images.example.invalid` → `site-dist/: 93 files, 10.9 MiB`，两个镜像走 302；把镜像硬链进 `site-dist/`、`scripts/serve.mjs --root site-dist` 起站，最终两段视频就是从这个打包站点录的（中英都放完到片尾） |
 
+### Firefox 门槛（工作站浏览器道之后）
+
+统筹在工作站跑 `1bf1910c` 的 affected：Chromium 598/0、noapps 18/0 过，Firefox 368 过 13 败。
+
+**99-desktop-replay 三条（必修）**
+- 根因：失败时把回放与内核的 `console.warn` 收进报错后（`58b32557`），工作站 Firefox 报 `[kernel] gpu: this browser has no WebGL 2 in a worker`，接着 `gridcraft.desktop … quit before it showed a window … InitializationFailed`（EGL 12289）。表格（gridcraft）开窗前就初始化 GL 失败：录制模式卡在预热（预热会先起一次表格），首页卡在第 6 步（表格的 `ctl` 等不到窗口）。
+- 这是 Playwright 无头 Firefox 没有 X 显示时的环境限制，`docs/gui.md`“无头测试环境坑”有记：真 Firefox 有显示就有 Worker 里的 WebGL 2；`99-display-gridcraft`、`99-display-egui` 都是自起 Xvfb 的 Firefox 来跑。
+- 改法（`bc81c189`）：
+  - 页面：脚本标 `gl: true` 的回放，先在 Worker 里试一下 `OffscreenCanvas` 的 `webgl2`；没有就把卡片置灰，写上原因（“这个浏览器放不了这一段：‘表格’‘演示’要在后台线程里用 WebGL 2 画，这里没有……”），点了不放，不再放到一半才失败。本机用 `--disable-gpu --disable-software-rasterizer` 起 Chromium（Worker 里没有 WebGL 2）验过：卡片置灰、带说明、页面无报错。
+  - 测试：Worker 里没有 WebGL 2 时，先验首页的置灰说明；Firefox 再照 `99-display-gridcraft` 用 `firefoxWithGl()`（自带 Xvfb）跑三条回放；别的引擎带理由跳过。
+- 结果：工作站 Firefox 道只跑这五个文件（`bc81c189`），`results/showcase-fix-bc81c189-1212-171834`：44 过 0 败。回放五条全过：无 WebGL 时首页置灰并说明、录制模式中文 48.2 s 与英文 46.9 s、首页从卡片放到完、1440/竖屏布局。本机 Chromium（有 WebGL）7 过 0 败。
+
+**92-display-foot、56-lite、99-display-webwin、87-host-commands（核对）**
+- 在工作站只跑这几个文件、Firefox 道、同一程序包（默认 `apps-sc3s2-llama`）对照：
+  - main `f03318d0`：`results/showcase-main-f03318d0-1212-171444`，39 过 0 败。
+  - 本分支 `58b32557`：`results/showcase-diag-58b32557-1212-170714`，这四个文件全过；只有回放三条失败（上面的根因）。
+  - 本分支 `bc81c189`：`results/showcase-fix-bc81c189-1212-171834`，这四个文件又全过一遍。
+- 结论：两棵树单跑都过，不是 `src/display/apps.ts`、`desktop.ts`、`demo/desktop.ts` 或布局引起的；整道 5 片同跑时才失败，是负载下的时序问题（56-lite 的“160 ms”是流畅度计时，92-display-foot 是颜色取样）。
+- 78-dl、77-rust、46-wheels 页面崩溃是缺口 9，按统筹说的不管。
+
 ### 视频与节奏
 
 最终版（回放栏退回原样、定位语定稿后，同一构建、从打包站点、深色录；工作站上放这一组）：
