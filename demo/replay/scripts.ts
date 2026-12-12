@@ -28,7 +28,7 @@ export interface Call {
   capture?: { name: string; pattern: string };
   /** Its card opens on what came back: the output worth seeing while it plays. */
   show?: true;
-  /** The least time it takes at 1× (ms), so that every play keeps the same pace: longer than the call takes once warmed up. */
+  /** The least time it takes at 1× (ms), so that every play keeps the same pace: longer than the call takes once warmed up, while a recording loads the machine too. */
   hold: number;
 }
 
@@ -159,8 +159,8 @@ export const SCRIPTS: Script[] = [
       { say: w('先看看数据。', 'First, a look at the data.') },
       { tool: 'bash', title: w('看数据', 'Look at the data'), args: { command: 'head -5 sales.csv; wc -l sales.csv' }, show: true, hold: 1000 },
       { say: w('按月份和地区汇总，用 pandas。', 'Sum it up by month and region, with pandas.') },
-      { tool: 'bash', title: w('用 pandas 汇总', 'Sum up with pandas'), args: { command: PANDAS }, show: true, hold: 2000 },
-      { tool: 'bash', title: w('用 matplotlib 出图', 'Chart it with matplotlib'), args: { command: w(CHART('一季度各地区销售额（万元）', '合计'), CHART('Q1 sales by region ($k)', 'Total')) }, hold: 3000 },
+      { tool: 'bash', title: w('用 pandas 汇总', 'Sum up with pandas'), args: { command: PANDAS }, show: true, hold: 4200 },
+      { tool: 'bash', title: w('用 matplotlib 出图', 'Chart it with matplotlib'), args: { command: w(CHART('一季度各地区销售额（万元）', '合计'), CHART('Q1 sales by region ($k)', 'Total')) }, hold: 6800 },
       { say: w('汇总表放进“表格”，加一行合计。', 'The summary goes in Spreadsheets, with a total row.') },
       { tool: 'bash', title: w('转成 xlsx', 'Make it an xlsx'), args: { command: 'gridcraft-cli convert summary.csv summary.xlsx' }, hold: 800 },
       { tool: 'desktop_manage', title: w('在“表格”里打开', 'Open it in Spreadsheets'), args: { action: 'launch', app: 'gridcraft.desktop', files: ['{{dir}}/summary.xlsx'], timeout_ms: 30000 }, hold: 1200 },

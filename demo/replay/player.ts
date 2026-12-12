@@ -34,9 +34,13 @@ export interface PlayerOptions {
 }
 
 const STOPPED = Symbol('stopped');
-/** Typed characters a second (the AI's words; the person's are typed slower), and the breath between steps (ms), at 1×. */
+/**
+ * Typed characters a second (the AI's words; the person's are typed slower), and the breath between steps (ms), at 1×. English
+ * takes some three times the characters of the Chinese for the same words: typed that much faster, a sentence takes as long.
+ */
 const CPS = 50;
 const ASK_CPS = 18;
+const PACE = { zh: 1, en: 2.8 };
 const BREATH = 350;
 
 export class Player {
@@ -201,7 +205,7 @@ export class Player {
       await this.gate(signal);
       this.draft = text.slice(0, i);
       this.changed();
-      await this.sleep(1000 / ASK_CPS, signal);
+      await this.sleep(1000 / (ASK_CPS * PACE[this.lang]), signal);
     }
     await this.sleep(350, signal);
     this.draft = '';
@@ -212,11 +216,12 @@ export class Player {
   private async type(text: string, signal: AbortSignal): Promise<void> {
     const entry: Extract<Entry, { kind: 'ai' }> = { kind: 'ai', text, shown: 0 };
     this.entries.push(entry);
+    const step = Math.round(2 * PACE[this.lang]);
     while (entry.shown < text.length) {
       await this.gate(signal);
-      entry.shown = Math.min(text.length, entry.shown + 2);
+      entry.shown = Math.min(text.length, entry.shown + step);
       this.changed();
-      await this.sleep((2 * 1000) / CPS, signal);
+      await this.sleep((step * 1000) / (CPS * PACE[this.lang]), signal);
     }
   }
 

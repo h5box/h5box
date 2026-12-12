@@ -74,13 +74,13 @@ try {
   cdp.on('Page.screencastFrame', ({ data, metadata, sessionId }) => {
     const file = path.join(frames, `${String(got.length).padStart(5, '0')}.jpg`);
     fs.writeFileSync(file, Buffer.from(data, 'base64'));
-    got.push({ file, t: metadata.timestamp, got: Date.now() / 1000 });
+    got.push({ file, t: metadata.timestamp, got: performance.now() / 1000 });
     cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {});
   });
   await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 95, maxWidth: 1920, maxHeight: 1080, everyNthFrame: 1 });
   await page.waitForTimeout(500);
-  const t0 = Date.now() / 1000;
-  const at = () => (Date.now() / 1000 - t0).toFixed(2);
+  const t0 = performance.now() / 1000;
+  const at = () => (performance.now() / 1000 - t0).toFixed(2);
   const index = [];
   const shot = async (label) => {
     const file = `${String(index.length).padStart(2, '0')}-${label}.png`;
@@ -109,7 +109,7 @@ try {
   await page.waitForTimeout(1500);
   await shot('end');
   await page.waitForTimeout(2000);
-  const end = Date.now() / 1000;
+  const end = performance.now() / 1000;
   await cdp.send('Page.stopScreencast');
   fs.writeFileSync(path.join(shots, 'frames.txt'), `# seconds after "ready" was pressed (the video starts 0.5 s before)\n${index.join('\n')}\n`);
 
