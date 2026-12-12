@@ -61,7 +61,10 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     await step(`llama.cpp asked for the GPU (-ngl 99) where WebGPU gives ${{ none: 'no adapter', 'no-f16': 'an adapter without shader-f16', f16: 'shader-f16' }[gpu]} (${browserName}${own ? ', SwiftShader' : ''}): ${gpu === 'f16' ? 'a WebGPU device' : 'the CPU'}, and an answer`, async () => {
       const devices = await p.evaluate(() => window.sh('llama-bench --list-devices 2>&1'));
       assert.equal(devices.code, 0, devices.out);
-      assert.equal(/WebGPU/.test(devices.out.replace(/^ggml_webgpu:.*$/gm, '')), gpu === 'f16', devices.out);
+      // The devices come after this line; the lines before it may say why WebGPU is not there.
+      const list = devices.out.split('Available devices:\n')[1];
+      assert.ok(list, devices.out);
+      assert.equal(/WebGPU/.test(list), gpu === 'f16', devices.out);
       if (gpu === 'no-f16') assert.match(devices.out, /ggml_webgpu: adapter lacks required 'shader-f16' feature; falling back to CPU/);
       const t0 = performance.now();
       const cli = await p.evaluate(() =>
