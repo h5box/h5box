@@ -181,7 +181,7 @@ export const RULES: Rule[] = [
   },
   {
     id: 'replay-data',
-    match: /^demo\/replay-data\//,
+    match: /^demo\/replay-data\/(?!.*\.md$)/,
     why: 'the public data a replay analyses (demo/replay/scripts.ts, `data`): the replay column fetches it when one plays',
     select: [{ uses: 'desktop-page' }],
   },

@@ -3,6 +3,7 @@
 // words smoothed without new numbers, titles, holds); the recorder's tools with the title a call must give (scripts/record-agent.mjs).
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { describe, it } from 'node:test';
 import { redact, withTitles } from '../../scripts/record-agent.mjs';
 import { convert, edits, module } from '../../scripts/trail-to-replay.mjs';
@@ -36,7 +37,7 @@ describe('trail-to-replay', () => {
       { tool: 'bash', title: '再算', args: { command: 'python3 rank.py 2' }, show: true, hold: 3100 },
       { say: '中国排第 2，30 年涨了 8.93 倍。' },
     ]);
-    assert.deepEqual(changes, []);
+    assert.deepEqual(changes, ['参数里的 /root/Desktop 换成 {{dir}}（1 个调用：1.1）：模型在这个目录里做；回放在页面给的目录里做']);
     assert.deepEqual(calls.map((c) => [c.key, c.fails]), [['1.1', false], ['2.1', true], ['2.2', false], ['2.3', false]]);
   });
 
@@ -52,8 +53,8 @@ describe('trail-to-replay', () => {
     assert.deepEqual(steps[1], { tool: 'bash', title: '看数据', args: { command: 'wc -l {{dir}}/a.csv' }, show: true, hold: 1500 });
     assert.equal((steps[3] as { title: string }).title, '改正后重算');
     assert.deepEqual(steps[4], { say: '中国排第 2：30 年涨到 8.93 倍。' });
-    assert.equal(changes.length, 3);
-    assert.match(changes[0], /^2\.2 去掉 bash「等一下」：等待/);
+    assert.equal(changes.length, 4);
+    assert.match(changes[1], /^2\.2 去掉 bash「等一下」：等待/);
   });
 
   it('refuses what curation may not do', () => {
@@ -61,6 +62,25 @@ describe('trail-to-replay', () => {
     assert.throws(() => convert(trail, { drop: { '2.2': '' } }), /say why/);
     assert.throws(() => convert(trail, { title: { '4.1': 'x' } }), /no such call/);
     assert.throws(() => convert(trail, { say: { '9': 'x' } }), /no such turn/);
+    // A call that failed for the model stays; words where it said none would be a step added.
+    assert.throws(() => convert(trail, { drop: { '2.1': '跑错了' } }), /2\.1: it failed for the model/);
+    assert.throws(() => convert(trail, { say: { '2': '我算一下。' } }), /say 2: the model said nothing/);
+    assert.throws(() => convert(trail, { say: { '2': '' } }), /say 2: the model said nothing/);
+    // Only the curations there are, each by its kind of key; a hold of some time; a title without new numbers.
+    assert.throws(() => convert(trail, { args: { '1.1': {} } } as never), /args: not a curation/);
+    assert.throws(() => convert(trail, { drop: { '2': 'x' } }), /drop 2: a call/);
+    assert.throws(() => convert(trail, { say: { '3.1': 'x' } }), /say 3\.1: a turn/);
+    assert.throws(() => convert(trail, { hold: { '1.1': 0 } }), /hold 1\.1: 0 is not a time/);
+    assert.throws(() => convert(trail, { hold: { '1.1': '900' } } as never), /hold 1\.1: 900 is not a time/);
+    assert.throws(() => convert(trail, { title: { '2.3': '再算 1995 年' } }), /title 2\.3: 1995 is not in the model's title/);
+  });
+
+  it('makes the replay module as it is in the repository, of its trails and curation', async () => {
+    const dir = new URL('../../demo/replay/trails/', import.meta.url);
+    const read = (f: string) => JSON.parse(fs.readFileSync(new URL(f, dir), 'utf8'));
+    const edit = read('gdp.edit.json');
+    const made = module('gdp', { zh: convert(read('gdp.zh.json'), edit.zh), en: convert(read('gdp.en.json'), edit.en) });
+    assert.equal(made, fs.readFileSync(new URL('gdp.ts', dir), 'utf8'), 'demo/replay/trails/gdp.ts: node scripts/trail-to-replay.mjs --id gdp');
   });
 
   it('binds a value the model read in an output to the same output when played back', () => {
@@ -107,5 +127,8 @@ describe('record-agent', () => {
 
   it('takes the key out of what it writes', () => {
     assert.equal(redact('Incorrect API key: sk-abc123; again sk-abc123', 'sk-abc123'), 'Incorrect API key: [key]; again [key]');
+    // As a JSON string has it (a trail is written as JSON).
+    const key = 'sk-a"b\\c';
+    assert.equal(redact(JSON.stringify({ said: `bad key ${key}` }), key), '{"said":"bad key [key]"}');
   });
 });

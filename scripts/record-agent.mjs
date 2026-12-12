@@ -63,7 +63,6 @@ export async function recordAgent(page, { baseUrl, model, key, maxTurns = 40, sa
   const trail = {
     id: url.searchParams.get('record'),
     lang,
-    model,
     started: new Date().toISOString(), // wall clock: when the run was recorded, for the trail's reader
     dir: run.dir,
     system,
@@ -93,7 +92,7 @@ export async function recordAgent(page, { baseUrl, model, key, maxTurns = 40, sa
       const msg = choice.message;
       const turn = { ms: Math.round(performance.now() - t0), text: msg.content ?? '', reasoning: msg.reasoning_content ?? undefined, finish: choice.finish_reason, usage: body.usage, calls: [] };
       trail.turns.push(turn);
-      // A thinking model's reasoning goes back with its tool calls (as DeepSeek's API wants it while a task's calls go on).
+      // A thinking model's reasoning goes back with its tool calls (as some providers' APIs want it while a task's calls go on).
       messages.push({ role: 'assistant', content: msg.content ?? '', ...(msg.reasoning_content ? { reasoning_content: msg.reasoning_content } : {}), ...(msg.tool_calls?.length ? { tool_calls: msg.tool_calls } : {}) });
       log(`turn ${n}: ${turn.ms} ms${turn.text ? `: ${turn.text.replace(/\s+/g, ' ').slice(0, 120)}` : ''}`);
       if (turn.text.trim()) await page.evaluate((t) => window.h5boxRun.say(t), turn.text.trim());
@@ -132,7 +131,8 @@ export async function recordAgent(page, { baseUrl, model, key, maxTurns = 40, sa
 }
 
 /** `text` with the key taken out. */
-export const redact = (text, key) => (key ? text.split(key).join('[key]') : text);
+/** `text` without the key: as it is, and as it is inside a JSON string. */
+export const redact = (text, key) => (key ? [key, JSON.stringify(key).slice(1, -1)].reduce((s, k) => s.split(k).join('[key]'), text) : text);
 
 /** The key, once read: for what goes to the console when the run fails. */
 let KEY = '';

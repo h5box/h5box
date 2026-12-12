@@ -56,8 +56,8 @@ export interface Script {
   files: Record<string, Words | string>;
   /** Files in its folder at the start from demo/replay-data, as they are (path relative to the folder: path under replay-data). */
   data?: Record<string, string>;
-  /** Where its data comes from and on what terms, at the column's foot while it is shown. */
-  credit?: Words;
+  /** Where its data comes from and on what terms (the licence's name, linked to its text), at the column's foot while it is shown. */
+  credit?: { from: Words; license: string; url: string };
   /** The same steps in both languages, or each language's own (a model's run in each, scripts from trails). */
   steps: Step[] | Record<keyof Words, Step[]>;
 }
@@ -88,7 +88,7 @@ export const SCRIPTS: Script[] = [
     warm: ["python3 -c 'import matplotlib.pyplot'"],
     files: {},
     data: { [WDI]: `wdi/${WDI}`, [WDI_META]: `wdi/${WDI_META}` },
-    credit: w('数据：世界银行《世界发展指标》，CC BY 4.0', 'Data: World Bank, World Development Indicators, CC BY 4.0'),
+    credit: { from: w('数据：世界银行《世界发展指标》，', 'Data: World Bank, World Development Indicators, '), license: 'CC BY 4.0', url: 'https://creativecommons.org/licenses/by/4.0/' },
     // A model's runs of this task, one in each language, curated (trails/gdp.edit.json, docs/tasks/showcase.report.md).
     steps: GDP,
   },

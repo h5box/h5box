@@ -5,15 +5,18 @@
 // model got (the e2e step compares them).
 //
 // What may be curated, in <id>.edit.json, per language, by call ("<turn>.<call>", from 1) or turn ("<turn>"):
-//   drop:  { "3.2": "why" }       a call left out: a wait or a look again that told the model nothing new (the reason is listed)
-//   say:   { "2": "words" }       the model's words smoothed ("" leaves them out); no number in them that its own words lack
-//   title: { "3.1": "words" }     a step's line
-//   hold:  { "3.1": 2400 }        a step's least time (ms); else from how long it took
+//   drop:  { "3.2": "why" }       a call left out: a wait or a look again that told the model nothing new (the reason is listed);
+//                                 not one that failed for the model
+//   say:   { "2": "words" }       the model's words smoothed ("" leaves them out); no number in them that its own words lack,
+//                                 and only where it said something
+//   title: { "3.1": "words" }     a step's line; no number in it that the model's title lacks
+//   hold:  { "3.1": 2400 }        a step's least time (ms, more than 0); else from how long it took
 //   show:  { "3.1": true }        whether it opens on its output; else bash's that gave 2 to 30 lines
 //   bind:  { "pid": { "from": "18.1", "pattern": "control-(\\d+)\\.sock" } }
 //          a value the model read in a call's output and wrote into later calls (a process's id): played back, it is
 //          taken from that call's output then (capture), and the later calls' arguments have {{pid}} where they had it
-// Nothing else changes: no call is added, no argument or output edited; a call that failed for the model is kept, marked `fails`.
+// Nothing else changes: no step is added, no argument or output edited; a call that failed for the model is kept, marked `fails`.
+// Any other key, or a key of the wrong kind (a call's where a turn's is meant), is refused.
 //
 // Usage: node scripts/trail-to-replay.mjs --id gdp [--dir demo/replay/trails]
 // Reads <dir>/<id>.zh.json, <dir>/<id>.en.json and <dir>/<id>.edit.json (if there), writes <dir>/<id>.ts, prints what was curated.
@@ -25,6 +28,9 @@ import { parseArgs } from 'node:util';
 
 /** Whether a call failed for the model: the toolkit said so, or bash's command exited non-zero. */
 export const failed = (call) => call.isError || (call.tool === 'bash' && /^Exit code [1-9]\d*\.$/m.test(call.output));
+
+/** Each curation, and the keys it takes: a call's ("<turn>.<call>") or a turn's ("<turn>"); bind's are names. */
+const KINDS = { drop: /^\d+\.\d+$/, say: /^\d+$/, title: /^\d+\.\d+$/, hold: /^\d+\.\d+$/, show: /^\d+\.\d+$/, bind: /^\w+$/ };
 
 /** The numbers in a text (thousands' commas out). */
 const numbers = (text) => (text.replace(/(\d),(\d{3})/g, '$1$2').match(/\d+(?:\.\d+)?/g) ?? []);
@@ -85,7 +91,11 @@ function swapped(v, swaps) {
  * `calls`: each call kept, with what it gave the model, in the steps' order (for comparing a play with the run).
  */
 export function convert(trail, edit = {}) {
+  for (const k of Object.keys(edit)) if (!(k in KINDS)) throw new Error(`${k}: not a curation (${Object.keys(KINDS).join(', ')})`);
   const { drop = {}, say = {}, title = {}, hold = {}, show = {}, bind = {} } = edit;
+  for (const [what, map] of Object.entries({ drop, say, title, hold, show }))
+    for (const k of Object.keys(map)) if (!KINDS[what].test(k)) throw new Error(`${what} ${k}: ${what === 'say' ? 'a turn ("<turn>")' : 'a call ("<turn>.<call>")'} is meant`);
+  for (const [k, ms] of Object.entries(hold)) if (!(typeof ms === 'number' && ms > 0)) throw new Error(`hold ${k}: ${ms} is not a time of more than 0 ms`);
   const at = (k) => trail.turns[Number(k.split('.')[0]) - 1]?.calls[Number(k.split('.')[1]) - 1];
   /** The run's folder as {{dir}}; from each bound call on, the value it gave as {{name}}. */
   const swaps = [[trail.dir, '{{dir}}']];
@@ -102,11 +112,14 @@ export function convert(trail, edit = {}) {
   const changes = [];
   const calls = [];
   const known = new Set();
+  /** The calls whose arguments name the run's folder. */
+  const inDir = [];
   trail.turns.forEach((turn, i) => {
     const t = String(i + 1);
     known.add(t);
     const text = turn.text.trim();
     if (t in say) {
+      if (!text) throw new Error(`say ${t}: the model said nothing in this turn`);
       const extra = numbers(say[t]).filter((n) => !numbers(text).includes(n));
       if (extra.length) throw new Error(`say ${t}: ${extra.join(', ')} is not in the model's words`);
       if (!say[t]) changes.push(`${t} 去掉这句：“${text}”`);
@@ -119,13 +132,19 @@ export function convert(trail, edit = {}) {
       known.add(k);
       if (k in drop) {
         if (!drop[k]) throw new Error(`drop ${k}: say why`);
+        if (failed(call)) throw new Error(`drop ${k}: it failed for the model, which is kept`);
         changes.push(`${k} 去掉 ${call.tool}「${call.title}」：${drop[k]}`);
         return;
       }
       if (typeof call.args !== 'object') throw new Error(`${k}: its arguments were not JSON; keep it out with a drop`);
       for (const b of binds) if (!swaps.some(([t]) => t === b.text) && JSON.stringify(call.args).includes(b.text)) throw new Error(`bind ${b.name}: ${k} uses ${b.text} before ${b.from} gave it`);
       const step = { tool: call.tool, title: title[k] ?? call.title, args: swapped(call.args, swaps) };
-      if (k in title) changes.push(`${k} 标题：“${call.title}” → “${title[k]}”`);
+      if (k in title) {
+        const extra = numbers(title[k]).filter((n) => !numbers(call.title).includes(n));
+        if (extra.length) throw new Error(`title ${k}: ${extra.join(', ')} is not in the model's title`);
+        changes.push(`${k} 标题：“${call.title}” → “${title[k]}”`);
+      }
+      if (JSON.stringify(call.args).includes(trail.dir)) inDir.push(k);
       const lines = call.output.trimEnd().split('\n').length;
       if (show[k] ?? (call.tool === 'bash' && !failed(call) && lines >= 2 && lines <= 30)) step.show = true;
       if (failed(call)) step.fails = true;
@@ -141,6 +160,7 @@ export function convert(trail, edit = {}) {
   });
   for (const [what, map] of Object.entries({ drop, say, title, hold, show }))
     for (const k of Object.keys(map)) if (!known.has(k)) throw new Error(`${what} ${k}: the run has no such ${k.includes('.') ? 'call' : 'turn'}`);
+  if (inDir.length) changes.unshift(`参数里的 ${trail.dir} 换成 {{dir}}（${inDir.length} 个调用：${inDir.join('、')}）：模型在这个目录里做；回放在页面给的目录里做`);
   return { steps, changes, calls };
 }
 

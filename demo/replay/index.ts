@@ -270,8 +270,9 @@ export function mount(box: H5Box, options: { host: HTMLElement; screen: HTMLElem
     list.hidden = playing;
     stage.hidden = !playing;
     foot.hidden = !playing || record;
-    credit.textContent = player.script?.credit ? tr(player.script.credit) : '';
-    credit.hidden = !credit.textContent;
+    const c = player.script?.credit;
+    credit.replaceChildren(...(c ? [tr(c.from), Object.assign(h('a', '', c.license), { href: c.url, target: '_blank', rel: 'noopener' })] : []));
+    credit.hidden = !c;
     // Entries gone (a new play, or back to the list) go with their elements.
     const live = new Set(player.entries);
     for (const [e, el] of drawn) if (!live.has(e)) (el.remove(), drawn.delete(e));
@@ -569,6 +570,8 @@ footer { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 1
 /* That it is a replay, said once at the column's foot. */
 .note { margin: 0; padding: 0 14px 8px; font-size: 11px; line-height: 1.4; color: var(--fg3); text-align: center; }
 .note.credit { padding-bottom: 2px; }
+.note.credit a { color: inherit; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 2px; }
+.note.credit a:hover { text-decoration-color: currentColor; }
 
 /* Recording (?record=): text of 16 px and more; the steps' lines, their state and what opens in them read at a glance. */
 .record { font-size: 17px; }
