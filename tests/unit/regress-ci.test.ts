@@ -132,6 +132,35 @@ describe('regress-ci', () => {
     assert.ok(six.notes.some((n) => n.startsWith(`6 files failed the first time across the shards, more than ${RERUN_AT_MOST}`)), six.notes.join('\n'));
   });
 
+  it(`8: exactly ${RERUN_AT_MOST} across the shards pass; each page that failed as a whole counts, not run.mjs once for all`, () => {
+    const four = [0, 1, 2, 3].map((i) => crashed(`c${i}.mjs`, steps(i, 10)));
+    const first = (file: string, failures = [{ name: 'x', error: 'first' }]) => ({ file, failures });
+    // 4 a page stopped in and one more that failed a step.
+    const five = mergeShards([...four.slice(0, 3), { ...four[3], passedOnRerun: [...four[3].passedOnRerun!, first('f1.mjs')] }]);
+    assert.equal(five.ok, true, five.notes.join('\n'));
+    assert.equal(five.passedOnRerun?.length, 45);
+    // A shard whose one page crashed with no failed step (regress.ts mergeRuns), all of it passing when run again.
+    const crash = 'run 1: exited with 1 and no failed step';
+    const whole = (i: number): LaneResult => ({
+      ...result([{ file: `w${i}.mjs` }], 10),
+      unfinished: ['run.mjs', `w${i}.mjs`],
+      pageWide: [crash],
+      passedOnRerun: [first('run.mjs', [{ name: crash, error: '' }]), first(`w${i}.mjs`, [])],
+    });
+    const pages = (n: number) => mergeShards([...four.slice(0, 3), ...Array.from({ length: n }, (_, i) => whole(i))]);
+    // 3 files and 2 pages: 5.
+    const two = pages(2);
+    assert.equal(two.ok, true, two.notes.join('\n'));
+    assert.deepEqual(two.pageWide, [crash, crash]);
+    assert.deepEqual(two.passedOnRerun?.filter((p) => p.file === 'run.mjs').map((p) => p.failures.length), [2]);
+    assert.deepEqual(two.unfinished, ['run.mjs', 'w0.mjs', 'w1.mjs']);
+    // A third page: 6.
+    const three = pages(3);
+    assert.equal(three.ok, false);
+    assert.equal(three.passedOnRerun, undefined);
+    assert.ok(three.notes.some((n) => n.startsWith(`3 files and 3 whole pages failed the first time across the shards, more than ${RERUN_AT_MOST}`)), three.notes.join('\n'));
+  });
+
   const parts = (results: LaneResult[][]) =>
     results.map((rs, i) => ({ part: `integration-${i + 1}`, plan: { ...full, lanes: [lane('integration', [`tests/integration/p${i}.test.ts`, `tests/integration/q${i}.test.ts`])] }, results: rs }));
 
@@ -157,10 +186,16 @@ describe('regress-ci', () => {
     assert.match(report([m], null), /`integration: tests\/integration\/p1\.test\.ts`: no result \(the job integration-2 ended without a result file of integration\): failed/);
   });
 
-  it('3: passedOnRerun and unfinished come from every shard', () => {
+  it('3: passedOnRerun, unfinished and stoppedIn come from every shard, each file once', () => {
     const m = mergeShards([result([{ file: 'tests/integration/a.test.ts' }], 1), { ...flaky(['tests/integration/b.test.ts']), unfinished: ['tests/integration/b.test.ts'] }]);
     assert.deepEqual(m.passedOnRerun?.map((p) => p.file), ['tests/integration/b.test.ts']);
     assert.deepEqual(m.unfinished, ['tests/integration/b.test.ts']);
+    // run.mjs is on every page: unfinished in both shards, it is there once.
+    const page = (i: number): LaneResult => ({ ...flaky([`s${i}.mjs`]), unfinished: ['run.mjs', `s${i}.mjs`, 'x.mjs'], stoppedIn: [`s${i}.mjs`, 'x.mjs'], passedOnRerun: [{ file: 'run.mjs', failures: [] }, { file: `s${i}.mjs`, failures: [{ name: 'x', error: 'first' }] }] });
+    const two = mergeShards([page(0), page(1)]);
+    assert.deepEqual(two.unfinished, ['run.mjs', 's0.mjs', 's1.mjs', 'x.mjs']);
+    assert.deepEqual(two.stoppedIn, ['s0.mjs', 's1.mjs', 'x.mjs']);
+    assert.deepEqual(two.passedOnRerun?.map((p) => p.file), ['run.mjs', 's0.mjs', 's1.mjs']);
   });
 
   it('4: the report marks FAIL a file with a failure though node:test counted none failed (a cancelled test)', () => {

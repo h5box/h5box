@@ -109,23 +109,27 @@ export function gather(parts: { part: string; plan: Plan; results: LaneResult[] 
 export function mergeShards(rs: LaneResult[]): LaneResult {
   const sum = (k: keyof LaneResult['counts']) => rs.reduce((t, r) => t + r.counts[k], 0);
   const failures = rs.flatMap((r) => r.failures);
-  let passedOnRerun = rs.flatMap((r) => r.passedOnRerun ?? []);
-  const unfinished = rs.flatMap((r) => r.unfinished ?? []);
-  const stoppedIn = rs.flatMap((r) => r.stoppedIn ?? []);
+  // A file in more than one shard (run.mjs: every page has its `always` steps) once, with the failures of each.
+  let passedOnRerun = [...Map.groupBy(rs.flatMap((r) => r.passedOnRerun ?? []), (p) => p.file)].map(([file, ps]) => ({ file, failures: ps.flatMap((p) => p.failures) }));
+  const once = (list: string[]) => [...new Set(list)].sort();
+  const unfinished = once(rs.flatMap((r) => r.unfinished ?? []));
+  const stoppedIn = once(rs.flatMap((r) => r.stoppedIn ?? []));
+  // One for each page.
+  const pageWide = rs.flatMap((r) => r.pageWide ?? []);
   const notes = [...new Set(rs.flatMap((r) => r.notes))];
   let failed = sum('failed');
   // The files of a job that ended without its result file (NO_RESULT) did not get to run: they fail, uncounted.
-  const first = new Set(rs.flatMap((r) => failedFirst({ ...r, failures: r.failures.filter((f) => f.name !== NO_RESULT) })));
-  if (first.size > RERUN_AT_MOST && passedOnRerun.length) {
+  const first = failedFirst(rs.map((r) => ({ ...r, failures: r.failures.filter((f) => f.name !== NO_RESULT) })));
+  if (first.count > RERUN_AT_MOST && passedOnRerun.length) {
     failures.push(...passedOnRerun.flatMap((p) => (p.failures.length ? p.failures : [{ name: 'did not get to run the first time', error: '' }]).map((f) => ({ file: p.file, ...f }))));
     failed += passedOnRerun.length;
-    notes.push(`${first.size} files failed the first time across the shards, more than ${RERUN_AT_MOST}: those that passed when run again (${passedOnRerun.map((p) => p.file).join(', ')}) count as failed`);
+    notes.push(`${first.what} failed the first time across the shards, more than ${RERUN_AT_MOST}: those that passed when run again (${passedOnRerun.map((p) => p.file).join(', ')}) count as failed`);
     passedOnRerun = [];
   }
   return {
     lane: rs[0].lane,
     recordOnly: rs[0].recordOnly,
-    ok: rs.every((r) => r.ok) && !(first.size > RERUN_AT_MOST),
+    ok: rs.every((r) => r.ok) && !(first.count > RERUN_AT_MOST),
     ms: Math.max(...rs.map((r) => r.ms)),
     counts: { passed: sum('passed'), failed, skipped: sum('skipped'), todo: sum('todo'), cancelled: sum('cancelled'), skippedGroups: sum('skippedGroups') },
     files: rs.flatMap((r) => r.files).sort((a, b) => a.file.localeCompare(b.file)),
@@ -135,6 +139,7 @@ export function mergeShards(rs: LaneResult[]): LaneResult {
     notes,
     ...(unfinished.length ? { unfinished } : {}),
     ...(stoppedIn.length ? { stoppedIn } : {}),
+    ...(pageWide.length ? { pageWide } : {}),
     ...(passedOnRerun.length ? { passedOnRerun } : {}),
     env: { ...(rs.find((r) => r.env.node) ?? rs[0]).env, ...(rs.length > 1 ? { shards: rs.length } : {}) },
   };
