@@ -102,46 +102,53 @@
 - `site/replay` 两个提交的作者是原作者身份，合入前照约定由统筹统一。
 - 老访客已有的家目录不会自动把演示程序收进“示例”（只对新家目录做，不动用户数据）。
 
-## 第 2 段：开发者工作流、桌面办公（12-12）
+## 第 2 段：真 AI 录轨迹，换掉第 1 集（12-12，进行中）
 
-`git merge origin/main`（到 `7318eaaa`，无冲突）后做。提交 `b985b4f6`（盒内浏览器开网址）、`33524189`（两段回放、录制、端到端）。
+合进 main `4d96f667` 后做。撤 Vulkan 入口单独一笔 `e643441c`；录轨迹、转换、数据 `24a159bf`。
 
-### 两段回放
+### 作废的旧第 2 段
 
-- **开发者**（`?record=dev`，“一个小网页，从建项目到提交”）：用户要番茄钟小网页 → `mkdir pomodoro && git init` → heredoc 写 `index.html`/`style.css`/`app.js`（主色一个 CSS 变量）→ `python3 -m http.server 8000` 后台起、`curl` 等到 `HTTP/1.0 200 OK` → `h5box-chrome http://localhost:8000` 盒里的浏览器打开预览 → 提交第一版 → 用户追问“颜色换成绿色吧”→ `sed` 改主色、`git diff` → 再 `h5box-chrome` 同址（同一标签页重载，红变绿）→ 提交，`git log` 两条。全程只用镜像里的 git、python3、curl，不碰外网。
-- **办公**（`?record=office`，“一张产品图，变成一页 PDF”）：摆好产品图和卖点 → Pillow 量出 1200×900、平均亮度 61 → “图像编辑”打开 → `photocraft ctl` 色阶（白场 205、gamma 1.7）+ 自然饱和度 25、另存 JPEG，亮度 61 → 120 → “演示”打开，`deckcraft ctl` 新建、标题、插调亮的图、卖点成项目符号、存 `.pptx` → `file.export` 出 PDF → “PDF”打开。
-- **没有换掉的步骤**：任务书第 4 集每一步都做成了。两处说明：产品图不是照片，是 numpy/Pillow 现画的（不往仓库塞图片；钢杯木盖、偏暗偏冷，回放开始前在目录里跑 2 s 左右）；“图像编辑”在录制时开了 GPU 通路（见下）。
-- 回放脚本加了三样（`scripts.ts`）：`user` 步（对话中途用户追问，像真对话）、`setup`（写完 `files` 后在目录里跑的命令，造非文本文件）、`clean`（每次放之前停掉上次留下的服务）。每次放前还会关掉上次开的窗口（首页第一次放不动访客的窗口）。
+开发者、办公两集（`33524189`）按统筹 12-12 的话作废：脚本、端到端两步，以及只为它们加的 `user` 步、`setup`、`clean`、
+录制时“图像编辑”强制 GPU 的桌面条目，已在 `24a159bf` 撤掉。工作站上那 4 个视频不再用。留下、可单独用的：
 
-### 改到的非回放代码
+- `b985b4f6`：盒内 `h5box-chrome <网址>`（非管道）如真 Chrome，在标签页打开后命令立即返回 0；同址再开只重载。单测覆盖。
+- 预热时程序按关闭按钮关（`display.close`，等它退出再 `kill` 兜底）：直接杀会赶上启动没完，“图像编辑”下次当作 GPU 崩溃，退 CPU 并弹框。
+- 录制与端到端把页面隔离探测（`keptApart`，`/__portal__/<box>/1/` 的 502）从报错里去掉。
 
-- `src/browser/host.ts`：`h5box-chrome <网址>`（非管道）原先只开浏览器窗口、丢掉网址，等到宿主关会话才返回。现在如真 Chrome：在窗口里开标签页，命令随即返回 0，标签页留着；同址（含正在去的）已开就切过去并重载。网址参数本来就由 `src/shared` 的 `parseChromeArgs` 解析好，没改 `src/shared`。单测一条（首开、同址带尾斜杠再开只重载）。
-- **“图像编辑”的 CPU 弹框，两个原因**：
-  1. 预热时起一次程序再 `kill`，正赶上它启动没完（`~/.config/photocraft/gpu-starting.json` 还在），下次启动日志 “the previous start didn't finish … using cpu”，弹“已切换到 CPU 渲染”。改为预热按关闭按钮关窗（`display.close`）、等进程退了再 `kill` 兜底；实测关后标记不留。
-  2. 无显卡的无头浏览器（SwiftShader）本来就会让它走 CPU 路径并弹框（`docs/toolchain-rust.md` 的保护）。录制模式下 `demo/desktop.ts` 在列应用前往家目录写一份 `Exec=env PHOTOCRAFT_FORCE_GPU=1 …` 的桌面条目（家目录是内存的，不留）。`box.env`、`attach` 的 `desktop.env` 都到不了 agent 的 `launch`，所以用桌面条目。首页不动：真显卡没有弹框；无头浏览器的首页放这段会弹框，但 `ctl` 照样走通。
-- 录制和端到端里的一条 502：桌面页第一次开盒里网页时探一下 `/__portal__/<box>/1/`（端口 1 没人听）判断浏览器能否把盒里页面隔开（`keptApart`），502 是预期答复。`record-replay.mjs` 和端到端只把这一条从报错里去掉（按出错地址认）。
+### 录轨迹与转回放
 
-### 验收
+- `scripts/record-agent.mjs`：桌面页开在 `?record=<id>&lang=<zh|en>&agent`，预热、摆好数据后停在 `data-replay=agent`。
+  agent 循环走 OpenAI 兼容 Chat Completions；工具就是页面里 `h5box/agent` 的那套（bash、文件、桌面，不含检查点），
+  每个调用要求带 `title`（步骤名，调用前去掉）；系统提示是几句通用要求加盒子自带的 `/etc/h5box/agent.md`。
+  轨迹每轮落盘：模型的话、推理、调用参数、工具真实输出、耗时、用量。
+  密钥只从 `--key-file` 读、只进请求头；打印、轨迹、报错在输出前都剔除。端到端里用本机假模型跑通一轮，并核对轨迹里没有密钥。
+- `scripts/trail-to-replay.mjs`：中英两份轨迹，按 `<id>.edit.json` 整理，生成 `demo/replay/trails/<id>.ts`。
+  - 允许：去掉调用（必须写理由）、润色模型的话（检查不得出现原话里没有的数字）、改标题、`hold`、展开。
+  - 做不到（工具本身没留口子）：加步骤、改参数、改输出。
+  - 模型跑错的调用保留，标 `fails`：显示失败，接着放。
+  - 每处整理逐条打印，原样抄进本报告。
+
+### 数据与问题
+
+- **数据**：世界银行 WDI 人均 GDP（`NY.GDP.PCAP.KD`，2015 年不变价美元，1960–2025）。官网“下载 CSV”包里的两个文件原样放进
+  `demo/replay-data/wdi/`（sha256 见目录 README）。CC BY 4.0，栏底小字和 README 写出处与许可。
+  选它的理由：
+  - 权威、人人能下到同一份；中英两版用同一份。
+  - 文件是真实的“脏”样子：前 4 行是说明，宽表，夹着地区、收入组等汇总行，要靠 Metadata 文件区分。真做分析的人都得先处理这些。
+  - 数据不大（300 KB），盒里 pandas 几秒能算完。
+- **问题**（中）：“这是我从世界银行下载的人均 GDP 数据。过去 30 年哪些国家人均 GDP 涨得最快？中国排第几？出一张图、三条结论，
+  用‘演示’做成一页幻灯片。”英文同义。这是分析师会问的问题，答案能对着原数据查。
+- **核对**（只算国家）：
+  - 1995→2025 共 182 国：圭亚那 11.83 倍第 1；中国 8.93 倍第 2（1545→13793 美元，年均 7.57%）；赤道几内亚 7.29 倍第 3。
+  - 换成 1994→2024：中国仍是第 2（9.32 倍）。
+
+### 验收（到此）
 
 | 条目 | 结果 |
 | --- | --- |
-| affected 计划 | typecheck 全、unit 8、integration 2、e2e chromium/firefox 各 68 个步骤文件（`host.ts` 在 `browser.host.js` 里）、noapps 1。浏览器道请统筹在工作站跑 |
-| 本机跑的 | `tsc --noEmit` 过；unit 8 个文件中 `browser`+`regress*` 116 过、其余 6 个 57 过；integration `npm-build`、`pack-dist` 5 过 |
-| 端到端 | `STEP_FILES=99-desktop-replay.mjs`（Chromium 158）：9 过 0 败，新增两步：录制 `dev`（中文）8 个调用全 done、`HTTP/1.0 200 OK`、两条提交、`style.css` 是绿色、浏览器窗口标题“番茄钟”、无报错；录制 `office`（中文）8 个调用全 done、亮度前 <70 后 >100、调亮图/pptx/pdf 都在、PDF 窗口开着、无报错。原有的报告录制中英、首页播放、1440x900 与 390x844 无滚动条仍过 |
-| 首页 | `STEP_FILES=99-desktop-page.mjs`：18 过 0 败 |
+| 本机 | `tsc --noEmit` 过；affected 的 unit 9 个文件 126 过（含新的 `trail-to-replay.test.ts`）；integration `npm-build`、`pack-dist` 5 过 |
+| 端到端 | `STEP_FILES=99-desktop-replay.mjs`（Chromium 158）8 过 0 败；新增一步：用本机假模型录 `gdp` 一轮，工具调用在盒里真跑，输出回到模型，轨迹里没有密钥 |
+| 站点包 | `pack-pages` 产物带 `replay-data/`，两个文件与原文件 sha256 一致 |
+| 回归计划 | 新增 `replay-data` 规则，计划里没有“未知”；浏览器道请统筹在工作站跑 |
 
-### 视频（工作站 `~/h5box-toolchain/w317-showcase/`，`SHA256SUMS` 已重算，86 个文件全 OK）
-
-| 文件 | 时长 | 字节 | sha256 |
-| --- | --: | --: | --- |
-| `dev-zh.mp4` | 30.5 s | 1 112 547 | `a26c5c08f81b97fbde169de679203bb8b06f88c939405bcf083f474d4cf1558f` |
-| `dev-en.mp4` | 31.4 s | 1 142 807 | `f9afe9684b99cb89aaed8a2bc606ace2501afeea8c4a88424a2d7a4f1a1335e1` |
-| `office-zh.mp4` | 31.6 s | 1 369 479 | `8b292a93ad0e84cc6f582984b79ce4728d2b8cfc0bd288f706aa19010b102072` |
-| `office-en.mp4` | 31.5 s | 1 412 428 | `90993af51f3629968076d278dbdddc55cbafc3bcee67ab57524f36602b7e961d` |
-
-关键帧在同名目录（`frames.txt` 记时间）。1920×1080、H.264、30 fps、深色，与第 1 段同一录法；含片尾约 4 s。片尾出现时刻：dev 中 27.9 / 英 28.7 s，office 中 29.0 / 英 28.9 s。
-
-### 拿不准的
-
-- 两段约 31 s，在 30–45 s 的下沿；要长一点可加 hold（每步多停）或加一步（如开发段再点一下“开始”看倒计时走），看用户意见。
-- 浏览器道（Firefox、整套 Chromium）没在本机跑。
+等统筹真跑的轨迹（`deepseek-v4-pro`，中英各一份），拿到后转换、换掉第 1 集、录视频，接着往下写。
