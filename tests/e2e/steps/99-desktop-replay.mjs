@@ -40,9 +40,14 @@ export default async function ({ page, step, assert, root }) {
     contexts.push(ctx);
     const p = await ctx.newPage();
     const errors = [];
+    // What the replay says when something fails (console.warn 'replay: …'), for the failure's message.
+    const warns = [];
     p.on('pageerror', (e) => errors.push(String(e)));
-    p.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-    return { p, errors };
+    p.on('console', (m) => {
+      if (m.type() === 'error') errors.push(m.text());
+      else if (m.type() === 'warning' && /^replay:|^\[kernel\]/.test(m.text())) warns.push(m.text().slice(0, 2000));
+    });
+    return { p, errors, warns };
   };
   const until = async (p, what, fn, arg, ms = 180_000) => {
     try {
@@ -50,6 +55,16 @@ export default async function ({ page, step, assert, root }) {
     } catch (err) {
       throw new Error(`${what}: ${err.message}\n${JSON.stringify(await p.evaluate(look))}`);
     }
+  };
+  /** Why a play failed: the failed steps opened (their command and what came back), and what the replay said. */
+  const why = async (p, warns) => {
+    await p.evaluate(() => {
+      for (const b of document.getElementById('replay').shadowRoot.querySelectorAll('.steps-l > li.failed .st[aria-expanded="false"]')) b.click();
+    });
+    const failed = await p.evaluate(() =>
+      [...document.getElementById('replay').shadowRoot.querySelectorAll('.steps-l > li.failed')].map((li) => ({ title: li.querySelector('.st b')?.textContent, command: li.querySelector('code')?.textContent, out: li.querySelector('.out')?.textContent })),
+    );
+    return JSON.stringify({ failed, said: warns });
   };
   /** Every call of the replay came back done, in order. */
   const allDone = (l) => {
@@ -60,10 +75,10 @@ export default async function ({ page, step, assert, root }) {
   try {
     for (const lang of ['zh', 'en']) {
       await step(`desktop replay: recording the sales report (${lang}): ready after warming up, every step done, the end card`, async () => {
-        const { p, errors } = await open({ viewport: { width: 1920, height: 1080 } });
+        const { p, errors, warns } = await open({ viewport: { width: 1920, height: 1080 } });
         await p.goto(at(`?record=report&lang=${lang}`));
         await until(p, 'ready', () => ['ready', 'failed'].includes(document.documentElement.dataset.replay), null, 240_000);
-        assert.equal((await p.evaluate(look)).phase, 'ready', 'warming up failed');
+        assert.equal((await p.evaluate(look)).phase, 'ready', `warming up failed: ${warns.join(' | ')}`);
         // The desktop holds the replay's programs alone, and its data.
         const want = lang === 'zh' ? ['演示', '表格', 'sales.csv'] : ['Presentations', 'Spreadsheets', 'sales.csv'];
         await until(p, `the desktop: ${want}`, (w) => {
@@ -73,7 +88,7 @@ export default async function ({ page, step, assert, root }) {
         await p.evaluate(() => document.getElementById('replay').shadowRoot.querySelector('.ready').click());
         await until(p, 'the play ended', () => ['end', 'failed'].includes(document.documentElement.dataset.replay));
         const l = await p.evaluate(look);
-        assert.equal(l.phase, 'end', JSON.stringify(l.tools));
+        assert.equal(l.phase, 'end', `${JSON.stringify(l.tools)}\n${await why(p, warns)}`);
         allDone(l);
         // What pandas found, and the slip that deleted it all.
         assert.match(l.tools[1].out, lang === 'zh' ? /一季度合计 1151 万元/ : /Q1 total: \$1151k/, l.tools[1].out);
@@ -89,7 +104,7 @@ export default async function ({ page, step, assert, root }) {
     }
 
     await step('desktop replay: the front page keeps the demos in its examples folder and plays the sales report from its card', async () => {
-      const { p, errors } = await open({ viewport: { width: 1440, height: 900 } });
+      const { p, errors, warns } = await open({ viewport: { width: 1440, height: 900 } });
       await p.goto(at('?lang=zh'));
       await until(p, 'desktop drawn', () => document.documentElement.dataset.state === 'ready' && !!document.getElementById('replay').shadowRoot);
       await until(p, 'the examples folder', () => [...(document.querySelector('#screen > div')?.shadowRoot?.querySelectorAll('.desk .icon span') ?? [])].some((s) => s.textContent === '示例'), null, 30_000);
@@ -101,7 +116,7 @@ export default async function ({ page, step, assert, root }) {
       await p.evaluate(() => document.getElementById('replay').shadowRoot.querySelector('.card').click());
       await until(p, 'the play ended', () => /\b(done|failed|stopped)\b/.test(document.getElementById('replay').shadowRoot.querySelector('.status')?.className ?? ''));
       const l = await p.evaluate(look);
-      assert.match(l.status, /\bdone\b/, JSON.stringify(l.tools));
+      assert.match(l.status, /\bdone\b/, `${JSON.stringify(l.tools)}\n${await why(p, warns)}`);
       allDone(l);
       const r = await p.evaluate(() => window.h5box.exec('ls /opt/replay'));
       assert.match(r.stdout, /report\.pptx/, r.stdout);
