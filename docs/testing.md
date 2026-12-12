@@ -27,7 +27,7 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
 - **`--jobs` 与容器限额**：默认取 `os.availableParallelism() - 1`；Docker 的 `--cpuset-cpus` 可见，但 `--cpus` 配额不可见，用 `--cpus` 限核时须显式传 `--jobs`。
 - **`--shards` 与 `--pages`**：每片起一个独立浏览器实例；WebKit 单页共享内存按最大值计额度（[architecture.md](architecture.md) 缺口 3），须分很多片、同时只跑少量页（`regress:docker` 用 `--shards 999 --pages <核数/2>`）。
 - **`--times`**：每轮跑完按文件并入 `<dir>/<道>.json`（没跑到的文件保留上次用时，树里已删的文件清掉），用于单元与集成从长到短排程及浏览器分片；单跑少数文件不会破坏整套排程。
-- **`e2e-noapps:chromium`**：当前树存在 `demo/apps` 时，自动把仓库文件复制到临时目录、软链 `node_modules`、在那里构建并跑完再删。
+- **`e2e-noapps:chromium`**：当前树存在 `demo/apps` 时，自动把仓库文件复制到临时目录、软链 `node_modules`、在那里构建并跑完再删（复跑失败文件时再复制、构建一次）。
 - **手动驱动步骤与跑数**：`tests/e2e/run.mjs` 用 `STEP_FILES=<文件,...>`（`run.mjs` 指内置步骤）或 `STEPS=<正则>` 挑步；`tests/e2e/*-bench.mjs`、WASI 套件（`scripts/wasi-testsuite.ts`，[wasi.md](wasi.md)）与 `tests/integration/wasi-bench.ts` 均为手动脚本，`affected` 与 `full` 都不跑。
 
 ### 和工作站一样
@@ -72,6 +72,8 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
 
 - **`skipped` 与 `skippedGroups` 分开计**：`describe(..., { skip })` 整组跳过记在 `skippedGroups`，里面的 `it` 不计入 `skipped`，查漏跑时两列都要看。
 - **分片合并**：按“步骤文件 + 步骤名 + 同文件内第几次出现”合并；每片都跑的 `always` 步骤只算一次，任一片失败即判失败；某片非零退出但无失败步骤时记为崩溃失败。
+- **复跑**：复跑的文件取第二次的用例与跳过，用时仍记第一次的（排程用）；道的 `ms` 含两次。分片的道复跑时照样分片。计数：浏览器道按合并后的用例重数；节点道用 node:test 的计数，减去复跑文件第一次的、加上第二次的（文件没有逐文件汇总——加载就抛错或被杀——时按它的用例数）；`cancelled` 取第二次的（被取消的测试只在失败的文件里，而失败的文件都复跑了）。
+- **复跑后道过不过**：没复跑的部分按原判定通过（失败都有文件：节点道里 node:test 判失败而没有失败用例的文件，把被取消的测试或整个文件记成失败），且复跑那次自身判定通过（节点道看 node:test 的 `success`）。复跑时崩溃、卡住或没跑到的文件不算“复跑才过”；复跑本身抛错（如 noapps 重建树失败）时保留第一次的结果，`note:` 记原因。
 - **目录保护**：`summary` 目标目录既无结果文件又无 `plan.json` 时以退出码 `2` 报错，不会误判为通过；分片正确性用 `compare` 对照 1 片与 N 片结果，应输出 `the same tests ran`。
 - **发版前 `full` 汇总里的预期跳过**（缺包或夹具以外不应多出跳过）：
   - `unit`：1 条（`tests/unit/display.test.ts` 网页窗口注入输入，当前显式标 `skip`）。
@@ -139,12 +141,16 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
     | 6 | 2 | 295 / 298 | 291 / 289 | 445 / 432 | 456 / 443 | 0 / 0 |
     | 8 | 3 | 312 / 319 | 260 / 261 | 435 / 460 | 446 / 471 | 3 / 1 |
 
-    集成超过核数的 2/3 反而更慢且在 8 路露出负载失败；同线程与参数下各道并跑相对单跑各慢约 20%（集成 6 路 239 s → 295 / 298 s、Chromium 2 片 241 s → 291 / 289 s、Firefox 2 片 364 s → 445 / 432 s，8 物理核全忙）。按物理核配对分配（`pairUp` 读 `thread_siblings_list`）优于跨核奇数分配（`full` 581 s → 554 s → 整核切分）。默认 `--cpus 0-15`：门槛给集成 6 线程 4 路、Chromium 4 线程 2 片、Firefox 6 线程 3 片；`full` 各 4 线程（集成 3 路、Chromium 2 片接 noapps、Firefox 2 片、WebKit `--shards 999 --pages 2`）。WebKit 必须一文件一页（`--shards 999`）的依据：12 片（每片约 4 文件）时，跑完 `12-worker-reuse`（当时 600 进程）后同页后续进程全报 `ENOMEM`、连带拖垮 6 步；改为每文件一页、同时 2 页（4 线程）后其余步骤不再受波及。v0.9.0 整套参考用时：1044 s（详见 [status.md](status.md)）。
+    集成超过核数的 2/3 反而更慢且在 8 路露出负载失败；同线程与参数下各道并跑相对单跑各慢约 20%（集成 6 路 239 s → 295 / 298 s、Chromium 2 片 241 s → 291 / 289 s、Firefox 2 片 364 s → 445 / 432 s，8 物理核全忙）。按物理核配对分配（`pairUp` 读 `thread_siblings_list`）优于跨核奇数分配（`full` 581 s → 554 s → 整核切分）。默认 `--cpus 0-15`：门槛给集成 6 线程 4 路、Chromium 4 线程 2 片、Firefox 6 线程 3 片；`full` 各 4 线程（集成 3 路、Chromium 2 片、Firefox 2 片、WebKit `--shards 999 --pages 2`）。noapps 与 Chromium 同规则分 `ceil(线程/2)` 片（`full` 的 4 线程槽 2 片，落到门槛的 6 线程槽时 3 片），不排在 Chromium 后，而由最先跑完自己各道的槽接走（`FIRST_FREE`）；`--dry-run` 与 `docker.json` 的 `slots` 仍把它列在 Chromium 的槽（分核用），实际用的核看 `docker.json` 的 `lanes[].cpus`。WebKit 必须一文件一页（`--shards 999`）的依据：12 片（每片约 4 文件）时，跑完 `12-worker-reuse`（当时 600 进程）后同页后续进程全报 `ENOMEM`、连带拖垮 6 步；改为每文件一页、同时 2 页（4 线程）后其余步骤不再受波及。v0.9.0 整套参考用时：1044 s（详见 [status.md](status.md)）；12-12 noapps 排进空槽后：准备 47 s + 各道 865 s（最晚 Chromium 859 s，noapps 2 片 181 s 接在 Firefox 后）。
   - **浏览器容器 `/tmp` 必须用 tmpfs**：Firefox 写 OPFS/目录句柄每文件都 `fsync`（回归满载时磁盘 `fsync` p90 28 ms，空闲 1.1 ms），数据目录落盘曾让 `76-localdir` 超 300 s；改为 `--tmpfs /tmp` 后单步 65 s → 5.5 s、整文件 216 s → 52 s、Firefox 整道 792–896 s → 573 s。
 
 ## 失败的归类
 
-**门槛处理原则**：失败不自动重试，先归类；**仅当匹配下面列出的已知偶发时**，才单独复跑该道（`--lane <道>`）通过并记录一次；不在清单里的按新问题定位。清单只留未解决的，修掉即删。
+**门槛处理原则**（12-12 起）：一道跑完，这道里失败的测试文件（单元、集成的 `.test.ts`，浏览器道的步骤文件）自动单独复跑一次。浏览器道一页（一片）没跑完时（进程退出码非零且没走到 `run.mjs` 最后一步），还要复跑没开始的步骤文件、停在其中的那个（在步骤之外抛错的也算：它照样记进 `files`）、以及 `run.mjs` 自己的步骤（在步骤文件之后还有几步）；记在 `run.mjs` 名下的整页检查（`always`）失败或退出非零却没有失败步骤时，复跑这一片的全部文件。这些记在结果文件的 `unfinished`，随失败的文件一起复跑；`--no-rerun` 关掉（查偶发、做对照时用，`regress:docker` 同名选项传给各道）。
+- **复跑通过**：这道不算失败，照常合入；结果文件的 `passedOnRerun` 记下文件与第一次的失败信息，`summary` 单列 `passed when run again (<n>)` 一节，`result:` 行带上 `<n> passed only when run again`。
+- **复跑仍失败**：照旧算失败，`failures` 里两次的都留（第二次的带 `rerun`，汇总里是 `FAIL (run again)`），先按下面的清单归类，不在清单里的按新问题定位。
+- **第一次就失败（含没跑到）的文件超过 5 个**：不复跑，直接判失败（`note:` 说明），多半真坏了，复跑只拖时间。WebKit 同样复跑，仍只记录；类型检查不复跑。
+- **复跑才过的要记**：同一条在 `main` 上一周内第三次“复跑才过”，统筹开任务修它。下面的清单记未解决的偶发，供归类“复跑才过”与“复跑仍失败”；只留未解决的，修掉即删，新出现的补进去。
 
 **整轮普遍变慢的排查**：若多步耗时同步放大 1.5–2.3×、计时断言成片超线，先拿同名步骤耗时与上轮对比，再检查 Windows 宿主 CPU（如 `explorer.exe` 异常或 `wslhost.exe` 线程空转占用逻辑核——WSL 内 `vmstat` 的 `st` 为 0 看不出来），确认不是宿主机器卡顿后再动断言。
 
@@ -159,14 +165,14 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
 
 **Chromium**：
 - **浏览器进程异常退出**（`Target page, context or browser has been closed`，宿主 dmesg 为 `Chrome_IOThread trap int3`，`chrome-headless-shell` 偏移 `0x6c6bde1`，页面模式也会发生，勿与 `55-frame` 的 `Chrome_ChildIOT` 混淆）：在 `76-localdir`（`npm ci`、`localVolume`）与 `77-volumes` 多次出现，连带拖垮同片后续步骤，原因未明。
-- **`76-localdir` frame 模式 `BlobRegistry::Register` 杀 frame 进程**（已上 `src/shared/handoff.ts` 绕法）：因原发生率低（改前 1/49 与 0/35、改后 0/48 与 0/42）仅与绕法相符、未完全证伪；**若再出现按新问题查，不复跑**。
+- **`76-localdir` frame 模式 `BlobRegistry::Register` 杀 frame 进程**（已上 `src/shared/handoff.ts` 绕法）：因原发生率低（改前 1/49 与 0/35、改后 0/48 与 0/42）仅与绕法相符、未完全证伪；**若再出现（复跑才过也算）按新问题查**。
 - `99-display-browser`：`browser tabs in the title bar (frame)` 等键盘回地址栏超时；有头 `playwright-cli` 极偶发点击后仍读到 `Count: 0`。
 - `99-display-webwin`：`pages that focus themselves…` 偶发漏键（frame 模式若再现先查 `keyboard` 消息 `at`/`now` 与按下时间戳；page 模式在云端容器见过少 1 键 `15 !== 16`）。
 - `42-portal-capture`：满载偶发少键或 `missing: 1`。
 - 偶见单次负载失败：`77-volumes` 页面 `Target crashed`、`79-cxx` 步骤外 300 s 无进展、`45-python` C 扩展 300 s 超时、`99-display-gridcraft` `saveInPlace` 15 s 写盘超时。
 
 **Firefox**：
-- **内容进程偶发崩溃**（`Target crashed`，宿主 dmesg 为 `DOM Worker segfault at 8`，偏移低位 `b30`，[architecture.md](architecture.md) 缺口 9；段错误甚至会落在通过的轮次里）：多见于 `12-worker-reuse`、`56-lite`、`72-webcodecs`、`99-display-shell-tasks`；崩后会漏跑该片后续步骤，**必须整道重跑**。
+- **内容进程偶发崩溃**（`Target crashed`，宿主 dmesg 为 `DOM Worker segfault at 8`，偏移低位 `b30`，[architecture.md](architecture.md) 缺口 9；段错误甚至会落在通过的轮次里）：多见于 `12-worker-reuse`、`56-lite`、`72-webcodecs`、`99-display-shell-tasks`；崩后该片停在其中的文件、没跑到的文件与 `run.mjs` 自身步骤记进 `unfinished` 随失败文件复跑（若是无失败步骤的崩溃或整页检查失败，则是这一片的全部文件）；合计超过 5 个文件时不复跑、判失败，须整道重跑——Firefox 门槛道 2–3 片，一片通常二三十个文件，所以崩溃多半仍要整道重跑，只有一文件一页的 WebKit 或很少文件的计划能靠自动复跑。
 - `56-lite` `page stays smooth`：满载下 5 ms `setInterval` 间隔偶超 100 ms 上限（见过 306 ms，工作站 184 轮中位 20 ms / p95 54 ms；用的是单调时钟，与对时无关）。
 - 偶见单次失败：`75-bigfile` 等 `download` 30 s 超时（256 MiB 减肥前平时已 23–34 s，现默认已减至 96 MiB）、`run.mjs` Vim 30 s 超时（超时已附 `onTerminal` 现场）、`99-display-shell-notepad` OPFS 读抛 `AbortError`。
 
@@ -175,7 +181,7 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
 - Next.js `next dev --webpack`（`tests/integration/nodejs-async-context.test.ts`）：重负载下偶发首请求 30 s（`FETCH_TIMEOUT_MS`）超时（轻载首页编译约 10 s，已排除时钟拨动；`nodejs-web.test.ts` 仅跑 `next build --webpack` 与 `next start`）。
 - `shell.test.ts` `lists processes from /proc`：未修的测试竞争——断言 `sh -c ps` 状态为 `S`，高负载下 `ps` 可能抢在 shell 进 `wait4` 前读到 `R`。
 - `agent.test.ts` bash `stopping a command`：满载下见过两次缺 `last words`，单跑复现不出。
-- 偶见单次负载失败：`display.test.ts` SDL3 1 s 剪贴板等待与 foot 输入法/滚轮（已加空 preedit 探测等待，待长跑确认）、`nodejs-vite.test.ts` 原生构建侧失败、`nodejs-os-perf` ELD 直方图 20 ms 定时器、单元 `agent-remote.test.ts` `channel` 组 50 ms 时限。
+- 偶见单次负载失败：`display.test.ts` SDL3 1 s 剪贴板等待与 foot 输入法/滚轮（已加空 preedit 探测等待，待长跑确认）、`nodejs-vite.test.ts` 原生构建侧失败、`nodejs-os-perf` ELD 直方图 20 ms 定时器、单元 `agent-remote.test.ts` `channel` 组 50 ms 时限、`nodejs-addons.test.ts` @swc/core 一条盒里 npm 装替身 `@swc/wasm` 报 `Z_BUF_ERROR: zlib: unexpected end of file`（12-12 GitHub Actions 上 4 次整套见 1 次，未查）。
 
 **WebKit（只作记录，不拦合并）**：
 - `99-display-shell-tasks` 页面 40 进程一步（[architecture.md](architecture.md) 缺口 3 & 缺口 20）：(1) 单页 2 GiB 共享内存上限仅够约 22 块（实起 19–28 / 40，报 `ENOMEM`）；(2) 开启 `workerReuse` 时杀一批进程后并发建内存约一半轮次卡死在 `src/kernel/mempool.ts` 的 `new WebAssembly.Memory({ shared: true })` 满 300 s——共享内存打底日志 54/54 停在构造函数内，容器 ~280 线程全睡 futex/poll，页面主线程与同页另一 box 照常；`fill()` 总卡在第 10 个进程（前 8 个用池中内存与复用 Worker，第 9 个新建成功，第 10 个新建不回）。最小复现（杀 20 起 40）46/162 轮卡、真实步骤 10/15 卡；顺序起 0/20、前面不起不杀 0/20、关复用 0/55（真实步骤 0/5，仅败在额度不足），但关复用代价大（`/bin/true` 顺序 1.05 → 4.63 ms/个、8 并发 0.93 → 2.38 ms/个、三段管道 7.8 → 21.8 ms/条）。**已排除**：内存额度见底（限 256 / 64 MiB 40 个起得来时仍卡 4/20、2/20）、杀后静置（等 5 s 仍卡 1/20）、缩小批大小（8 个一组仍卡 3/20）、调用 `terminate()`（不调仍卡 5/20；晚 4 s 调 0/20 但内存收不回仅起 0–13 个）、Worker 被回收（留全部引用仍卡 13/50）；纯 JS 模仿 150 轮 0 复现（上游 `WasmMemory.cpp` 同步整堆回收卡住系推断，真 Safari 未测）。
@@ -208,3 +214,15 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
   - 缓存内 `run.lock` 与在跑的 `h5box-regress-*` 容器防重叠运行（默认退出码 `2`，加 `--wait` 排队）；收到 INT/TERM/HUP 先停自己起的容器再退出 `130`；单道超 `--timeout`（默认 3600 s）强停并判失败。
   - `<out>`（默认 `.regress/docker`）每轮清空重写，若目录非空且无 `.regress-docker` 标记则拒绝触碰。
 - **构建机调用**：集成需要 `git`（`h5box-node:22` 没有），因此传 `--cpus <核> --cache <缓存> --apps <包.tgz> --integration-image h5box-toolchain:w10 --node-dir <Node 目录> --user <uid:gid>`。
+
+## GitHub Actions：`.github/workflows/regress.yml`
+
+门槛里的 `typecheck`、`unit`、`integration` 三道在 GitHub 自带的机器（`ubuntu-24.04`，4 核）上跑；浏览器道仍在工作站。
+
+- **触发与档**：推到 `task/**`、`claude/**`、`coord/**`、`main`；分支跑对 `origin/main` 的 `affected`，`main`、手动 `workflow_dispatch` 选 `full`、提交说明带 `[regress full]`、对 `origin/main` 改了 CI 自己的文件（`regress-ci.ts` 的 `CI_FILES`：`regress.yml`、`regress-ci.ts`）跑整套。同一分支新推送取消旧运行。
+- **拆计划**（`scripts/regress-ci.ts split`）：计划里的浏览器道剔出（Job Summary 列为“runs on the workstation”）；`typecheck` 与 `unit` 合一个作业，`integration` 切 4 片，按上次的用时贪心均分（`regress-plan.ts` 的 `shard()`，没有用时按文件名轮流）；计划里没有的不起作业。
+- **每个作业**：`npm ci`；程序包照 `bench.yml`，`bench/ci/fetch-apps.mjs --verify-release-sums --rebuild-node never` 取 v0.10.0 并验两层 sha256；夹具（`node_modules/.cache/h5box-fixtures`）与 `node.jsexe`（及 Node 源码）的缓存各拆成取、存两步，`node.jsexe` 的键就是 `regress-node.ts` 的 `nodeKey()`（含完整的 Node 版本，`regress-ci.ts node-key` 打出），跑完只要有结果文件（夹具与重编都成了）就存，测试失败也存；`npm run regress -- --plan-file` 自己按键判断要不要重编。
+- **汇总**（`merge` → `npm run regress -- summary` → `report`）：各片合成一份一道的结果文件，退出码即运行结论。片里有这道的结果文件就信片自己的判定；某片整个没有这道的结果文件（作业超时、机器没了）才把它计划的文件记为 `no result` 失败。**复跑按整道算上限**：每片各自复跑，合并时整道“第一次就失败”的文件（各片 `passedOnRerun` 的与不带 `rerun` 的失败）超过 `RERUN_AT_MOST` 就判败，复跑才过的转回失败并记 `note`，与一道里跑一致。Job Summary 带 summary 原文、每个测试文件的结果表（文件出现在 `failures` 里即 FAIL，含被取消的）与没跑的；结果文件 artifact 留 14 天；用时存进 `actions/cache`（`regress-times-*`，被取消的运行不存），给下一次切片。
+- **计划与结果放 `$RUNNER_TEMP`**：放在检出里会被 `regress.test.ts`“树里每个文件都有规则”当成没规则的新文件。
+- **只在工作站跑**（`scripts/regress-ci.ts` 的 `WORKSTATION_ONLY`，文件 → 原因）：目前为空，整套 129 个集成文件、109 个单元文件都在 CI 上跑。跳过的与上面“发版前 `full` 汇总里的预期跳过”一致，另有 `arm64-persist.test.ts` 两条（同样等 `tests/programs/arm64/fetch.mjs`）与 `arm64-vulkan.test.ts` 一组（未跑 `tools/toolchain/vulkan/fetch-arm64-vulkan.mjs`）。新的测试要工具链镜像或工作站的东西时登记到这张表，不删、不跳。
+- **数字**（12-12，整套）：有上次用时时墙钟 8–11 分钟（第一次按文件名切片 15 分钟）；每个作业的准备（装依赖、缓存、程序包）约 30 s；最长一片总是 `wheels.test.ts` 所在的一片（这个文件 6–7 分钟，是下限）。
