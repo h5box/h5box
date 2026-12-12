@@ -282,6 +282,7 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 - FilmCraft（纯 Rust 的视频剪辑器）的网页版：12-12 定往后放；应用包这一层已删，到时另找接入方式。
 - llama 的许可补全与发版登记（[任务书](tasks/llama-licenses.md)）：网页经 CSS 引进的包、两条缺正文的 MIT、dexie 的 NOTICE、清单与嵌入网页的比对，再登记进 `tools/release/`。**v0.11 发版前必须合入**，发版守卫补洞合入后派。
 - 发版许可守卫补洞（[任务书](tasks/release-guard.md)）：括号开头的许可表达式与“、”连写的名字能静默放过、crate 一级的 copyleft 没查、NOTICE 里 Qhull 一句不实。**v0.11 发版前必须合入**。
+- 站点文件路径带构建版本：`dist/` 的文件名不带版本，浏览器或代理里留着的旧 JS 会和新首页混用（12-12 部署后，旧缓存的浏览器报 `this.host.loadApps is not a function`）。v0.11 重新部署 h5box.dev 前做。
 - 演示站与 h5box.dev 部署的镜像里有 GPL 程序：用的程序包须是已发布的版本，或 GPL 部分与已发布版逐字节一致（对应源码在那个 release）；v0.11 发版后用新包重新部署。
 
 ### 待定
