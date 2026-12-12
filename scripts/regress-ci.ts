@@ -23,7 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { LANES, NODE_TESTS, checkPlan, shard, type LanePlan, type Lane, type Plan, type Tier } from './regress-plan.ts';
-import { RERUN_AT_MOST, mergeTimes, type LaneResult, type Times } from './regress.ts';
+import { RERUN_AT_MOST, failedFirst, mergeTimes, type LaneResult, type Times } from './regress.ts';
 import { nodeKey } from './regress-node.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -103,17 +103,19 @@ export function gather(parts: { part: string; plan: Plan; results: LaneResult[] 
 
 /**
  * One result of a lane's shards: the files, tests and failures of each, the counts summed, the longest shard's time.
- * A lane runs its failed files again when there are at most RERUN_AT_MOST of them (regress.ts rerun()), and each shard
- * did so on its own: with more than that across the shards, those that passed only when run again fail as well.
+ * A lane runs its failed files again when at most RERUN_AT_MOST of them failed (regress.ts rerun(), failedFirst()), and
+ * each shard did so on its own: with more than that across the shards, those that passed only when run again fail as well.
  */
 export function mergeShards(rs: LaneResult[]): LaneResult {
   const sum = (k: keyof LaneResult['counts']) => rs.reduce((t, r) => t + r.counts[k], 0);
   const failures = rs.flatMap((r) => r.failures);
   let passedOnRerun = rs.flatMap((r) => r.passedOnRerun ?? []);
   const unfinished = rs.flatMap((r) => r.unfinished ?? []);
+  const stoppedIn = rs.flatMap((r) => r.stoppedIn ?? []);
   const notes = [...new Set(rs.flatMap((r) => r.notes))];
   let failed = sum('failed');
-  const first = new Set([...passedOnRerun.map((p) => p.file), ...failures.filter((f) => !f.rerun && f.file && f.name !== NO_RESULT).map((f) => f.file)]);
+  // The files of a job that ended without its result file (NO_RESULT) did not get to run: they fail, uncounted.
+  const first = new Set(rs.flatMap((r) => failedFirst({ ...r, failures: r.failures.filter((f) => f.name !== NO_RESULT) })));
   if (first.size > RERUN_AT_MOST && passedOnRerun.length) {
     failures.push(...passedOnRerun.flatMap((p) => (p.failures.length ? p.failures : [{ name: 'did not get to run the first time', error: '' }]).map((f) => ({ file: p.file, ...f }))));
     failed += passedOnRerun.length;
@@ -132,6 +134,7 @@ export function mergeShards(rs: LaneResult[]): LaneResult {
     cases: rs.flatMap((r) => r.cases),
     notes,
     ...(unfinished.length ? { unfinished } : {}),
+    ...(stoppedIn.length ? { stoppedIn } : {}),
     ...(passedOnRerun.length ? { passedOnRerun } : {}),
     env: { ...(rs.find((r) => r.env.node) ?? rs[0]).env, ...(rs.length > 1 ? { shards: rs.length } : {}) },
   };

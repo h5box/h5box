@@ -108,6 +108,30 @@ describe('regress-ci', () => {
     assert.equal(few.passedOnRerun?.length, 4);
   });
 
+  /**
+   * A shard of a browser lane after its run again (regress.ts mergeRerun): its page stopped in `stopped` (with a failed
+   * step, or outside its steps with none), `after` not started; all of them passed when run again.
+   */
+  const crashed = (stopped: string, after: string[], failedStep = true): LaneResult => ({
+    ...result([stopped, ...after].map((file) => ({ file })), 10),
+    stoppedIn: [stopped],
+    passedOnRerun: [{ file: stopped, failures: failedStep ? [{ name: 'x', error: 'Target crashed' }] : [] }, ...after.map((file) => ({ file, failures: [] }))],
+  });
+  const steps = (shard: number, n: number) => Array.from({ length: n }, (_, i) => `s${shard}-${String(i).padStart(2, '0')}.mjs`);
+
+  it(`7: across 4 shards the cap counts as one lane does (failedFirst): the files that failed and those a page stopped in`, () => {
+    const four = [0, 1, 2, 3].map((i) => crashed(`c${i}.mjs`, steps(i, 10), i !== 3));
+    const m = mergeShards(four);
+    assert.equal(m.ok, true, m.notes.join('\n'));
+    assert.equal(m.passedOnRerun?.length, 44);
+    assert.deepEqual(m.stoppedIn, ['c0.mjs', 'c1.mjs', 'c2.mjs', 'c3.mjs']);
+    // Two more that failed a step and passed when run again: 6, more than RERUN_AT_MOST.
+    const six = mergeShards([...four.slice(0, 3), { ...four[3], passedOnRerun: [...four[3].passedOnRerun!, ...['f1.mjs', 'f2.mjs'].map((file) => ({ file, failures: [{ name: 'x', error: 'first' }] }))] }]);
+    assert.equal(six.ok, false);
+    assert.equal(six.passedOnRerun, undefined);
+    assert.ok(six.notes.some((n) => n.startsWith(`6 files failed the first time across the shards, more than ${RERUN_AT_MOST}`)), six.notes.join('\n'));
+  });
+
   const parts = (results: LaneResult[][]) =>
     results.map((rs, i) => ({ part: `integration-${i + 1}`, plan: { ...full, lanes: [lane('integration', [`tests/integration/p${i}.test.ts`, `tests/integration/q${i}.test.ts`])] }, results: rs }));
 
