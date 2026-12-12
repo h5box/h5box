@@ -208,3 +208,15 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
   - 缓存内 `run.lock` 与在跑的 `h5box-regress-*` 容器防重叠运行（默认退出码 `2`，加 `--wait` 排队）；收到 INT/TERM/HUP 先停自己起的容器再退出 `130`；单道超 `--timeout`（默认 3600 s）强停并判失败。
   - `<out>`（默认 `.regress/docker`）每轮清空重写，若目录非空且无 `.regress-docker` 标记则拒绝触碰。
 - **构建机调用**：集成需要 `git`（`h5box-node:22` 没有），因此传 `--cpus <核> --cache <缓存> --apps <包.tgz> --integration-image h5box-toolchain:w10 --node-dir <Node 目录> --user <uid:gid>`。
+
+## GitHub Actions：`.github/workflows/regress.yml`
+
+门槛里的 `typecheck`、`unit`、`integration` 三道在 GitHub 自带的机器（`ubuntu-24.04`，4 核）上跑；浏览器道仍在工作站。
+
+- **触发与档**：推到 `task/**`、`claude/**`、`coord/**`、`main`；分支跑对 `origin/main` 的 `affected`，`main`、手动 `workflow_dispatch` 选 `full`、提交说明带 `[regress full]` 跑整套。同一分支新推送取消旧运行。
+- **拆计划**（`scripts/regress-ci.ts split`）：计划里的浏览器道剔出（Job Summary 列为“runs on the workstation”）；`typecheck` 与 `unit` 合一个作业，`integration` 切 4 片，按上次的用时贪心均分（`regress-plan.ts` 的 `shard()`，没有用时按文件名轮流）；计划里没有的不起作业。
+- **每个作业**：`npm ci`；夹具缓存（`node_modules/.cache/h5box-fixtures`）；程序包照 `bench.yml`，`bench/ci/fetch-apps.mjs --verify-release-sums --rebuild-node never` 取 v0.10.0 并验两层 sha256；`node.jsexe` 及 Node 源码缓存按 `NODE_INPUTS` 的哈希，`npm run regress -- --plan-file` 自己按键判断要不要重编。
+- **汇总**（`merge` → `npm run regress -- summary` → `report`）：各片合成一份一道的结果文件，退出码即运行结论；Job Summary 带 summary 原文、每个测试文件的结果表与没跑的；结果文件 artifact 留 14 天；用时存进 `actions/cache`（`regress-times-*`），给下一次切片。
+- **计划与结果放 `$RUNNER_TEMP`**：放在检出里会被 `regress.test.ts`“树里每个文件都有规则”当成没规则的新文件。
+- **只在工作站跑**（`scripts/regress-ci.ts` 的 `WORKSTATION_ONLY`，文件 → 原因）：目前为空，整套 129 个集成文件、109 个单元文件都在 CI 上跑。跳过的与上面“发版前 `full` 汇总里的预期跳过”一致，另有 `arm64.test.ts` 的 AArch64 Vulkan ICD 一组（未跑 `tools/toolchain/vulkan/fetch-arm64-vulkan.mjs`）。新的测试要工具链镜像或工作站的东西时登记到这张表，不删、不跳。
+- **数字**（12-12，整套）：墙钟约 10–11 分钟（第一次没有用时、按文件名切片约 15 分钟）；最长一片是 `wheels.test.ts` 所在的一片（这个文件约 7 分钟）。
