@@ -33,7 +33,7 @@
 
 ### 片尾定位语
 
-用统筹的定稿：中文“浏览器标签页里的 Linux 电脑，你和 AI 一起用”；英文“A Linux computer in a browser tab — for you and your AI”（`demo/replay/index.ts` 的 `tagline`）。
+用户 12-12 定：中文“浏览器标签页里的 Linux 电脑”，英文“A Linux computer in a browser tab”，中英一致、不加后半句（`demo/replay/index.ts` 的 `tagline`）。
 
 ### 验收
 
@@ -52,12 +52,12 @@
 
 | 文件 | 时长 | 字节 | sha256 |
 | --- | --: | --: | --- |
-| `report-zh.mp4` | 45.4 s | 1 975 276 | `d52af5e8d2535ae7c3d3626570fae0d627a8a6a6147a0a210e1c0bc947980bf5` |
-| `report-en.mp4` | 45.4 s | 2 242 761 | `ea0c28ade7245b9f62a3591ab94b0f798e979ca7f72f414ead3e5a1dd7d9c103` |
+| `report-zh.mp4` | 45.4 s | 2 075 468 | `f96d8c30db82022789dfb5ed339aeae8a6f818f7e0806f27f5fa07154953ed51` |
+| `report-en.mp4` | 45.4 s | 2 272 238 | `a88a93c30ef5295672e72e2234b78a290cbe6ec731bc249503a8a07873d52e2e` |
 
 1920×1080、H.264、30 fps；含开头 0.5 s 与片尾约 4 s（片尾在 ~41.3 s 出现）。回放本身（点“就绪”到最后一句打完）约 39 s。
 
-节奏（定位语定稿前的同一套回放，中英各连录两遍 a、b；定稿后重录的两版片尾都在 42.82 s）：关键帧时间（点“就绪”后的秒数；stepN 是第 N 个调用完成后 0.6 s）：
+节奏（定位语定稿前的同一套回放，中英各连录两遍 a、b；定稿后重录的两版片尾在 42.81 / 42.84 s）：关键帧时间（点“就绪”后的秒数；stepN 是第 N 个调用完成后 0.6 s）：
 
 | 帧 | zh a | zh b | en a | en b |
 | --- | --: | --: | --: | --: |
