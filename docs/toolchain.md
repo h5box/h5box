@@ -226,7 +226,7 @@ Git 2.56.1 + Expat 2.10.0（`tools/toolchain/build-git.sh` 调用 `build-curl.sh
 
 ## llama.cpp
 
-`tools/toolchain/build-llama.sh` 输出四合一 `llama.wasm`（`llama-cli`/`llama-server`/`llama-bench`/`llama-perplexity`，CPU + WebGPU，带 OpenSSL）：源码按提交或 sha256 钉死、取完后不联网，可重复构建；取舍、补丁与数字见 [llama.md](llama.md#1-构建)。
+`tools/toolchain/build-llama.sh` 输出四合一 `llama.wasm`（`llama-cli`/`llama-server`/`llama-bench`/`llama-perplexity`，CPU + WebGPU，带 OpenSSL）：源码按提交或 sha256 钉死、取完后不联网，可重复构建（取源码时另从 nodejs.org 与 npm 取 Node 和聊天网页的依赖，只为生成许可清单）；取舍、补丁与数字见 [llama.md](llama.md#1-构建)。
 
 ## FFmpeg
 

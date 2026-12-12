@@ -118,6 +118,104 @@ result: passed
 
 `e2e-noapps:chromium` 里这一步按设计跳过（没有 `demo/apps`）。
 
+## 返工
+
+先把 `origin/main`（`abb873b`）合进分支（`24c2d67`），改法在 `99a920f`，回归查出的单测问题在 `e9e9d14`（见下），文档在其后一个提交。
+
+| 条目 | 改法 | 证据 |
+| --- | --- | --- |
+| H1 字体与品牌 | `licenses/` 加 `llama-fonts-OFL.txt`（上游 `ui/lib/ui/src/lib/assets/fonts/OFL.txt`）、`llama-brand.txt`、`llama-brand-BRAND-USAGE.md`、`llama-brand-css.txt`（取自锁定的 `@ggml-org/llama-brand` 0.1.0 包）；`versions.txt` 与 `third-party-programs.md` 写明“标志出自 ggml-org/llama-brand”及其许可、`BRAND-USAGE.md` 准许转发 | 工作站两次重编的 `licenses/` 同为 16 个文件、逐字节相同；`versions.txt` 见下 |
+| H2 npm 依赖 | 取源码阶段：下 Node 24.24.0（按 sha256），把 `ui/` 拷到临时目录，用同一提交的 `ui/apps/chat/package-lock.json` 跑 `npm ci --ignore-scripts`，再用脚本写的一层配置（上游配置加 `tools/toolchain/llama/vite-licenses.ts` 的插件）`vite build`（不跑 `build-pwa-assets`）。Vite 的 `build.license` 用不上：SvelteKit 的 service worker 构建把客户端那份 `.vite/license.md` 覆盖成只剩 `@sveltejs/kit`；改由这层配置里的插件收集所有非服务端构建里来自 `node_modules` 的包与其许可文件，按 Vite 的格式写成 `licenses/llama-ui-npm.md`。手动补 `vendors/` 下 nerdamer-prime、big-integer、decimal.js 三份许可与 H1 那几份 | 先做的实验：在上游 CI 的检出路径（`/home/runner/work/llama.cpp/llama.cpp`，Svelte 的 CSS 哈希含绝对路径）编，`_app/immutable/**` 的文件名与字节都和 HF 预编包一致，只有 `_app/version.json`（时间戳）、`index.html`、`service-worker.js` 不同、缺 PWA 图标（没跑 `build-pwa-assets`）——所以继续嵌 HF 包，只取许可清单。清单 139 个包，含 `dompurify 3.4.17 ((MPL-2.0 OR Apache-2.0))`、`pdfjs-dist 5.4.54`、`highlight.js 11.11.1`、`dexie 4.4.3`、`katex 0.19.0`、`@lucide/svelte 1.46.0`、`@modelcontextprotocol/sdk 1.32.1`、`svelte-sonner 1.1.1`、`@ggml-org/llama-brand 0.1.0`；这一版没打进 `uuid`。DOMPurify 取 Apache-2.0、`recommended-mcp/` 的商标图在 `versions.txt` 与 `third-party-programs.md` 写明 |
+| H3 vendor 许可 | `cpp-httplib.txt`、`xxhash.txt` 直接拷上游 `LICENSE`；加 `rotate-bits.txt`（`vendor/hash/rotate-bits/LICENSE.md`）；公有领域与 Unlicense 部件列进 `versions.txt`：stb_image、miniaudio、sha1/sha256、`common/base64.hpp`，另有 `tools/mtmd/mtmd-helper-video-ffmpeg.cpp` 引入的 `sheredom/subprocess.h`（Unlicense） | 见下 `versions.txt` |
+| M1 CA | `mkrootfs.mjs` 的 `WANTS` 加 `'llama.wasm': [CA]`；`/etc/ssl/cert.pem` 原来只在装 python 时建，改为装 python 或 llama 都建 | `rootfs.test.ts` 的 llama 用例对三种点名方式都断言 CA 包与 `cert.pem` 链接，先失败后通过；整个文件 27 过、0 败、2 跳过 |
+| M2 夹具 | `fetch-fixtures.mjs`：`llama` 进 `OPTIONAL`，取不到只打一条 `warning:` 并继续；用法注释改成“npm、PyPI、GitHub、Hugging Face”；manifest 描述写明“ggml-org/models-moved 提交 499bc882，出自 karpathy/tinyllamas（MIT）” | `node --check` 过；回归的 fixtures 步骤照常取到 |
+| M4 文档 | `third-party-programs.md`：顶部表加 `apps-sc3s2-llama.tgz`；llama 一行写体积与 sha256、`licenses/` 实际的 16 个文件、按 H1/H2 写实，删去“全宽松许可、源码不附” | — |
+| 低 | 下载 `curl --retry 3`，失败删 `.part`，sha256 不符删文件；llama.cpp 检出已在钉定提交就 `reset --hard` + `clean -fdx` 复用；`webgpu.h` 抽出的声明表断言非空；`versions.txt` 首行记 h5box 提交（工作树脏时加 `+changes`） | 见下 `versions.txt` |
+
+重编（`99a920f` 与 `e9e9d14` 各一轮，每轮两份干净克隆，第二份源码放在另一路径，`h5box-toolchain:sc3`，16 核）：四次 `llama.wasm` sha256 都是 `7ec7ad8fe22c874393be120c758e92597e5bb7471b6708939cf4569b29b2dc6e`（与首轮相同），`licenses/` 四次逐字节相同，`versions.txt` 只有首行的 h5box 提交不同；预处理后仍为 `dc47be81…`。`99a920f` 的 `versions.txt`：
+
+```
+h5box 99a920f9ec09ee24635f4fd836d2c91ba3e5d41d (libwebgpu, llama/onebin.cpp, patches/llama-wali.patch) Apache-2.0 OR MIT
+llama.cpp b13034 04a0341f21138bd25e19bc04ecfd4df38dd0866f MIT https://github.com/ggml-org/llama.cpp (patches/llama-wali.patch)
+llama-ui b13034 099e4891f610caa2801a404da0ae0e7f95af83a9c3294bc57bb59202cd290dc9 MIT https://huggingface.co/buckets/ggml-org/llama-ui (dist.tar.gz):
+  its npm packages: licenses/llama-ui-npm.md (DOMPurify taken under Apache-2.0)
+  Llama Sans and Llama Mono (derived from Geist) OFL-1.1: licenses/llama-fonts-OFL.txt
+  logo, icons and colors.css from ggml-org/llama-brand 0.1.0 CC-BY-NC-4.0 AND MIT AND OFL-1.1, passed on as BRAND-USAGE.md allows
+  nerdamer-prime MIT, big-integer Unlicense, decimal.js MIT (ui/apps/chat/src/lib/vendors)
+  the logos of other services under recommended-mcp are their owners' trademarks, passed on as upstream ships them
+cpp-httplib MIT, nlohmann/json MIT, xxHash BSD-2-Clause, rotate-bits MIT (vendor/)
+public domain or Unlicense: stb_image.h, miniaudio.h, sha1, sha256 (vendor/hash), common/base64.hpp, sheredom/subprocess.h
+dawn-headers v20260908.214631 94c3c9cc0d5fb2e85aebb370fa8d37b71aa34655 BSD-3-Clause https://github.com/google/dawn (b8fad919ef0fe396aff97d0910844884d73f4dc8ab139da59623a7fadefa9b76)
+OpenSSL 3.5.9 Apache-2.0 https://openssl-library.org/ (603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a)
+webgpu.h 0314dc40d4641dfe9638ae82071926c0a4136a4bf525c54098b58be345e9b4ed (the image's sysroot)
+Node.js 24.24.0 e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 (builds the chat page for its licences; not in llama.wasm)
+SOURCE_DATE_EPOCH 1796577907
+
+32212214 7ec7ad8fe22c874393be120c758e92597e5bb7471b6708939cf4569b29b2dc6e llama.wasm
+```
+
+新包 `apps-sc3s2-llama.tgz`：`apps-sc3r-office.tgz` 加这次编的 `llama.wasm`，284,740,947 B，sha256 `6093aa650694a176dfda13708ee2604154c706f439fd06fd8b2c29a2498f571b`，与首轮 `apps-sc3s-llama.tgz` 逐字节相同（返工只改许可与脚本，程序没变）；`.files.txt` 158 行，也相同。
+
+回归（`99a920f` 的源码包，`H5BOX_APPS=../apps/apps-sc3s2-llama.tgz`）：
+
+affected（`99a920f`，`--changed` 给分支相对主干改的 21 个文件）：
+
+```
+lane                    passed  failed  skipped  groups skipped     time  result
+typecheck                    1       0        0               0    2.0 s  ok
+unit                      2055       0        1               0     41 s  FAILED (5 jobs)
+integration               1885       0        5              11    565 s  ok (4 jobs)
+e2e:chromium               594       0        6               0    825 s  ok (2 shards, chromium 153.0.8010.12)
+e2e:firefox                530       0       68               0    550 s  ok (3 shards, firefox 155.0)
+passed when run again (1):
+  e2e:firefox: 99-display-modeling.mjs（第一次 page.evaluate: Target crashed）
+```
+
+unit 的失败是我这轮带进来的：`tests/unit/regress.test.ts` 的 6 个用例都报 `tools/toolchain/llama/vite-licenses.config.ts:9:21: ERROR: Could not resolve "./vite.config.ts"`。回归的依赖分析把仓库里每个代码文件都当 esbuild 入口，而那个文件导入的上游配置只在网页的临时副本里才有。`e9e9d14` 改成 `vite-licenses.ts` 只导出插件，由 `build-llama.sh` 在临时副本里写一层四行的配置把两者合起来。改后在 `e9e9d14` 上跑 `full --lane unit`：2108 过、0 败、1 跳过；本机 `npm run test:unit` 2091 过、0 败；两次重编的 `llama-ui-npm.md` 与 `99a920f` 那次逐字节相同。
+
+e2e:firefox 单跑一次（`99a920f`，`affected --changed … --lane e2e:firefox`，不加片数），原样结果：
+
+```
+lane                    passed  failed  skipped  groups skipped     time  result
+e2e:firefox                495       2       68               0    299 s  FAILED (8 shards, firefox 155.0)
+
+e2e:firefox: FAIL 99-display-pdfcraft.mjs: PdfCraft's Open, Save and Save As use the desktop chooser (portal) and fall back to its own chooser without a bus
+    page.evaluate: Target crashed
+e2e:firefox: FAIL 99-display-shell-places.mjs: places: options that are not names or false are EINVAL
+    page.evaluate: Target crashed
+e2e:firefox: FAIL run.mjs: run 1: exited with 1 and no failed step
+    firefox 155.0: 59 passed, 0 failed, 0 skipped
+    page.evaluate: Target crashed
+        at Module.default (/work/tests/e2e/steps/55-nodejs-tls.mjs:179:16)
+note: e2e:firefox: 16 files failed, more than 5: none ran again
+
+result: FAILED (e2e:firefox)
+```
+
+- 不加片数时，只跑这一道的 regress 独占 16 核，自动分成 8 片，不是 3 片（首轮那次单跑也是 8 片）。按 3 片跑的数据是上面 affected 里的 Firefox 道：530 过、0 败，其中 `99-display-modeling.mjs` 崩过一次，重跑后通过。
+- 8 片里有 3 片的页面崩了（`Target crashed`），停在 `99-display-pdfcraft.mjs`、`99-display-shell-places.mjs`、`55-nodejs-tls.mjs`，都不是 llama 的步骤。没开始的文件也算进“16 files failed”，超过上限，所以没复跑（主干 `abb873b` 的任务书 rerun-cap 正是这件事）。`74-llama.mjs` 在这次和 affected 那次都过了。
+
+### components.tsv 该写的行
+
+全部是宽松许可或 OFL，按附件瘦身的新规矩都是“上游链接 + SHA-256”，不附源码：
+
+| 组件 | 许可 | 上游与钉 | 源码 |
+| --- | --- | --- | --- |
+| llama.cpp `b13034`（含 ggml、ggml-webgpu、聊天网页自有代码） | MIT | <https://github.com/ggml-org/llama.cpp> 提交 `04a0341f21138bd25e19bc04ecfd4df38dd0866f`（按提交 `git fetch`，无归档 sha256） | 链接 + 提交 |
+| llama-ui 预编包 `dist.tar.gz` `b13034` | MIT（npm 依赖见 `llama-ui-npm.md`） | <https://huggingface.co/buckets/ggml-org/llama-ui> sha256 `099e4891f610caa2801a404da0ae0e7f95af83a9c3294bc57bb59202cd290dc9` | 链接 + SHA-256 |
+| 聊天网页的 139 个 npm 包 | 各自许可（DOMPurify 取 Apache-2.0；`@ggml-org/llama-brand` 为 `CC-BY-NC-4.0 AND MIT AND OFL-1.1`） | 上游同一提交的 `ui/apps/chat/package-lock.json`（各包 integrity 在其中） | 链接 + 锁文件 |
+| Llama Sans / Llama Mono 字体 | OFL-1.1 | 同 llama.cpp 提交 `ui/lib/ui/src/lib/assets/fonts/` | 链接 + 提交 |
+| `@ggml-org/llama-brand` 0.1.0（标志、PWA 图标、图标字形、`colors.css`） | `CC-BY-NC-4.0 AND MIT AND OFL-1.1`，按 `BRAND-USAGE.md` 注明出处转发 | npm 包，integrity 见锁文件 | 链接 + 锁文件 |
+| nerdamer-prime、big-integer、decimal.js（`ui/apps/chat/src/lib/vendors/`） | MIT、Unlicense、MIT | 同 llama.cpp 提交 | 链接 + 提交 |
+| cpp-httplib、nlohmann/json、xxHash、rotate-bits（`vendor/`） | MIT、MIT、BSD-2-Clause、MIT | 同 llama.cpp 提交 | 链接 + 提交 |
+| stb_image、miniaudio、sha1、sha256、`common/base64.hpp`、`sheredom/subprocess.h` | 公有领域 / Unlicense | 同 llama.cpp 提交 | 不附文本，只列名 |
+| OpenSSL 3.5.9 | Apache-2.0 | <https://openssl-library.org/> sha256 `603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a` | 链接 + SHA-256（python 已登记同一份） |
+| dawn-headers `v20260908.214631` | BSD-3-Clause | <https://github.com/google/dawn> 提交 `94c3c9cc0d5fb2e85aebb370fa8d37b71aa34655`，包 sha256 `b8fad919ef0fe396aff97d0910844884d73f4dc8ab139da59623a7fadefa9b76`，`LICENSE` sha256 `0493f897193af1796d5054659f45ec7d4c5af648fa67a99f01d30e55cc805abc` | 链接 + SHA-256（只用头文件） |
+| webgpu-headers、LLVM libc++/libc++abi、h5box `libwebgpu` | BSD-3-Clause、Apache-2.0 WITH LLVM-exception、Apache-2.0 OR MIT | 镜像 sysroot / 本仓库 | 同其他程序 |
+| Node.js 24.24.0 | MIT | <https://nodejs.org/> sha256 `e18f625c…`（x64） | 只在构建机上跑，不进程序 |
+
+`LICENSES/` 目录名建议用 `licenses/` 文件名去掉后缀分组：`llama.cpp`（含 `llama-ui-npm.md`、字体、brand、vendors 那几份）、`cpp-httplib`、`nlohmann-json`、`xxhash`、`rotate-bits`、`openssl`、`dawn-headers`、`webgpu-headers`。
+
 ## 工作站产物
 
 | 路径（`~/h5box-toolchain/` 下） | 字节 | sha256 |
@@ -125,13 +223,15 @@ result: passed
 | `apps/apps-sc3s-llama.tgz` | 284,740,947 | `6093aa650694a176dfda13708ee2604154c706f439fd06fd8b2c29a2498f571b` |
 | `apps/apps-sc3s-llama.files.txt`（158 行） | | `8dde3b57196954fb2155ec93776b3e8e4e9cfbe0dead52668bfa7c75b2c491b9` |
 | `apps/apps-sc3s-llama.sha256` | | |
+| `apps/apps-sc3s2-llama.tgz`（返工后，与上面逐字节相同）、`.files.txt`、`.sha256` | 284,740,947 | `6093aa650694a176dfda13708ee2604154c706f439fd06fd8b2c29a2498f571b` |
 | `w315-llama/art/llama.wasm`（预处理后，包里的那份） | 26,092,597 | `dc47be81736307c31ca507ed00767e05ab050f22e4aea51849b8d15381227fcf` |
 | `w315-llama/art/llama.raw.wasm`（链接后） | 32,212,214 | `7ec7ad8fe22c874393be120c758e92597e5bb7471b6708939cf4569b29b2dc6e` |
 | `w315-llama/art/licenses/`、`art/versions.txt` | | 见 `w315-llama/SHA256SUMS` |
-| `w315-llama/logs/` | | 两轮构建的输出、`build.log`、`openssl.log` |
+| `w315-llama/logs/` | | 各轮构建的输出、`build.log`、`openssl.log`、`ui.log`（返工的网页许可构建） |
 | `w11-regress/results/w315-llama-*` | | 上面 6 轮回归的结果目录（各轮的 `.log` 也拷进了 `w315-llama/logs/`） |
+| `w11-regress/results/w315-llama-99a920f-*`、`w315-llama-e9e9d14-*` | | 返工的回归（affected、Firefox 单跑、unit）；`.log` 也拷进了 `w315-llama/logs/` |
 
-`w315-llama/` 已清到只剩产物与日志，`SHA256SUMS` 在其中。
+`w315-llama/` 已清到只剩产物与日志（`art/` 的 `licenses/`、`versions.txt` 是 `e9e9d14` 那次编的），`SHA256SUMS` 在其中（55 行）。
 
 ## 与任务书不同的做法
 
@@ -141,8 +241,7 @@ result: passed
 
 ## 拿不准的
 
-- 最终 affected 的 Firefox 道里浏览器在三个分片各崩了一次（见“回归”），单独重跑全过；原因没查，若别处也出现宜单独开题。
+- Firefox 的页面崩溃（`Target crashed`）在首轮、返工两轮里都出现过，每次停在不同的非 llama 步骤上；同样只跑 Firefox 一道、分 8 片，首轮那次全过，返工这次崩了 3 片（见“返工”）。原因没查，宜单独开题。
 - 首轮里 `99-display-deckcraft.mjs`（Chromium）与 `99-display-modeling.mjs`（Firefox）各失败一次，最终轮都过了；后者在别人的回归里也常失败。
-- 夹具 `stories260K.gguf`：ggml-org 给 llama.cpp CI 用的模型（仓库已改名 `ggml-org/models-moved`，按提交 `499bc882` 钉地址），出自 karpathy 的 llama2.c tinyllamas（MIT）；HF 上那个仓库本身没写许可。
-- 聊天网页预编包里打进了 npm 依赖（如 pdf.js，Apache-2.0），包里没有许可文本；脚本把上游 `ui/apps/chat/package.json` 放进 `licenses/` 当清单，是否够用请主会话定。
+- `llama-ui-npm.md` 里 `rehype-katex` 7.0.1 与 `remark-math` 6.0.0 只有标题（MIT）没有正文：两者的 npm 包里没有许可文件（许可只在上游 monorepo 根目录）。要补就得另按提交取 `remarkjs/remark-math` 的 `license`，这次没做。
 - `tools/release/`（`THIRD-PARTY.md.in` 等）按任务书不改：发版前要补 llama 的条目与 `LICENSES/` 目录，交主会话。
