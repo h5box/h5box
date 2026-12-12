@@ -90,7 +90,7 @@ h5box/
 │   ├── toolchain/    C/C++ 工具链：wali-cc、构建脚本、补丁、node-native/、ffmpeg/、wheels/（包配方）、wayland/（显示的客户）
 │   │   └── rust/     Rust 工具链、std 与 rustix 补丁、rg、fd、ArtCraft、wgpu、eframe、h5box-wgpu（接 libwebgpu）
 │   └── nodejs/       Node.js 运行时的构建（含打包 npm）、夹具获取、Node 自带测试的运行器
-├── scripts/          build（esbuild）、serve（COOP/COEP，frame 另发 DIP）、build-npm（→ node/、types/）。禁：Node 产物进 dist/
+├── scripts/          build、serve（COOP/COEP，frame 另发 DIP）、build-npm（→ node/、types/）；禁 Node 产物进 dist/
 ├── demo/             演示站：index.html 桌面（desktop.ts），dev.html 开发者视图（步骤开它）；apps/ 放第三方产物，禁入库
 │                     replay/ 回放栏，trails/ 模型真跑的轨迹与整理；replay-data/ 回放分析的公开数据（原样、注明许可）
 ├── gateway/、relay/  Wisp 网关（出站网络的服务器端）、公网 Portal 中继，都是子项目（有 AGENTS.md）。禁：wisp-js（LGPL）出 gateway/
