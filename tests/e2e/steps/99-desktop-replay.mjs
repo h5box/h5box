@@ -3,12 +3,13 @@
 // click plays the title card, every step (python3 with pandas and matplotlib, gridcraft, deckcraft over ctl, a checkpoint, the rm that
 // deletes it all, the rollback) and the end card; every tool call comes back done, the page says nothing went wrong. The front page
 // (1440x900): the desktop keeps the image's demos in its examples folder, the replay plays from its card in /opt/replay to the end,
-// its report is there. The developer's replay (git, a server, the box's browser) and the office one (Image Editor, Presentations,
-// a PDF) recorded in Chinese: every call done, what they made is there. At 1440x900 and on a phone held upright the page does not scroll; the column is beside the screen or folded.
+// its report is there. A model's run recorded (scripts/record-agent.mjs) with a model server of the step's own: the call it makes
+// runs in the box, its output goes back, the trail holds it and not the key. At 1440x900 and on a phone held upright the page does not scroll; the column is beside the screen or folded.
 // The office programs draw with WebGL 2 in a worker: where the browser has none, the front page offers the replay as one it cannot
 // play and says why; Playwright's Firefox has it only with a display (docs/gui.md), so there the plays run in a Firefox on an Xvfb
 // of the step's own, as 99-display-gridcraft does; another engine without it skips them.
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SCRIPTS } from '../../../demo/replay/scripts.ts';
@@ -139,42 +140,52 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       });
     }
 
-    // The developer's replay and the office one, recorded in Chinese: every call done, what each made is there.
-    const others = {
-      dev: async (p, l) => {
-        assert.match(l.tools[2].out, /^HTTP\/1\.0 200 OK/, l.tools[2].out);
-        assert.match(l.tools.at(-1).out, /^\w+ 主色换成绿色\n\w+ 番茄钟/, l.tools.at(-1).out);
-        const css = await p.evaluate(() => window.h5box.exec('cat /root/Desktop/pomodoro/style.css'));
-        assert.match(css.stdout, /--accent: #2e9e6a/, css.stdout);
-        // The page served in the box, open in the box's browser.
-        const wins = await p.evaluate(() => window.h5box.display.windows());
-        assert.ok(wins.some((w) => /番茄钟/.test(w.title)), JSON.stringify(wins));
-      },
-      office: async (p, l) => {
-        const [, before, after] = /^亮度 (\d+) → (\d+)$/.exec(l.tools[2].out) ?? [];
-        assert.ok(Number(before) < 70 && Number(after) > 100, l.tools[2].out);
-        const files = await p.evaluate(() => window.h5box.exec('ls /root/Desktop'));
-        for (const f of ['产品图-调亮.jpg', '产品介绍.pptx', '产品介绍.pdf']) assert.ok(files.stdout.split('\n').includes(f), files.stdout);
-        const wins = await p.evaluate(() => window.h5box.display.windows());
-        assert.ok(wins.some((w) => w.app === 'pdfcraft.desktop'), JSON.stringify(wins));
-      },
-    };
-    for (const [id, check] of plays ? Object.entries(others) : []) {
-      await step(`desktop replay: recording ${id} (zh): ready after warming up, every step done, what it made is there`, async () => {
-        const n = SCRIPTS.find((s) => s.id === id).steps.filter((s) => 'tool' in s).length;
-        const { p, errors, warns } = await open({ viewport: { width: 1920, height: 1080 } });
-        await p.goto(at(`?record=${id}&lang=zh`));
-        await until(p, 'ready', () => ['ready', 'failed'].includes(document.documentElement.dataset.replay), null, 240_000);
-        assert.equal((await p.evaluate(look)).phase, 'ready', `warming up failed: ${warns.join(' | ')}`);
-        await p.evaluate(() => document.getElementById('replay').shadowRoot.querySelector('.ready').click());
-        await until(p, 'the play ended', () => ['end', 'failed'].includes(document.documentElement.dataset.replay));
-        const l = await p.evaluate(look);
-        assert.equal(l.phase, 'end', `${JSON.stringify(l.tools)}\n${await why(p, warns)}`);
-        allDone(l, n);
-        await check(p, l);
-        assert.deepEqual(errors, []);
+    // A model's run recorded (scripts/record-agent.mjs) with a model of this step's own, an OpenAI-compatible server on this
+    // machine: the page lays out the replay's data and offers h5box/agent's tools, each call asked for a title; the call runs in
+    // the box and its output goes back; the trail holds it all and not the key.
+    if (plays) await step('desktop replay: recording a model\'s run of the GDP replay with a local model: its tool call runs in the box, the trail has it, not the key', async () => {
+      const { recordAgent } = await import(pathToFileURL(path.join(root, 'scripts/record-agent.mjs')).href);
+      const key = 'test-key-not-a-secret';
+      const asked = [];
+      const model = http.createServer(async (req, res) => {
+        let body = '';
+        for await (const c of req) body += c;
+        const r = JSON.parse(body);
+        asked.push({ auth: req.headers.authorization, tools: r.tools.map((t) => [t.function.name, t.function.parameters.required?.[0]]), messages: r.messages });
+        const answer = asked.length === 1
+          ? { role: 'assistant', content: '先数一下有多少行。', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'bash', arguments: JSON.stringify({ title: '数行数', command: 'wc -l API_*.csv' }) } }] }
+          : { role: 'assistant', content: `共 ${/^(\d+) /.exec(r.messages.at(-1).content)?.[1]} 行。` };
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ choices: [{ message: answer, finish_reason: answer.tool_calls ? 'tool_calls' : 'stop' }], usage: { total_tokens: 1 } }));
       });
-    }
+      await new Promise((r) => model.listen(0, '127.0.0.1', r));
+      try {
+        const { p, errors, warns } = await open({ viewport: { width: 1920, height: 1080 } });
+        await p.goto(at('?record=gdp&lang=zh&agent'));
+        const trail = await recordAgent(p, { baseUrl: `http://127.0.0.1:${model.address().port}/v1`, model: 'local', key }).catch(async (err) => {
+          throw new Error(`${err.message}: ${warns.join(' | ')}`);
+        });
+        assert.equal(trail.end, 'answer');
+        assert.equal(asked[0].auth, `Bearer ${key}`);
+        assert.deepEqual(asked[0].tools.map(([n]) => n), ['bash', 'read_file', 'write_file', 'edit_file', 'list_dir', 'glob', 'grep', 'desktop_look', 'desktop_input', 'desktop_manage']);
+        assert.ok(asked[0].tools.every(([, first]) => first === 'title'), JSON.stringify(asked[0].tools));
+        assert.match(asked[0].messages[0].content, /# This machine: h5box/);
+        assert.equal(asked[0].messages[1].content, trail.ask);
+        // The World Bank's file as it is: 4 lines before the header, a row for each country and aggregate.
+        const [c] = trail.turns[0].calls;
+        assert.deepEqual([c.tool, c.title, c.args], ['bash', '数行数', { command: 'wc -l API_*.csv' }]);
+        assert.equal(c.output, '271 API_NY.GDP.PCAP.KD_DS2_en_csv_v2_256881.csv');
+        assert.equal(asked[1].messages.at(-1).content, c.output);
+        assert.equal(trail.turns[1].text, '共 271 行。');
+        assert.ok(!JSON.stringify(trail).includes(key), 'the key is not in the trail');
+        const l = await p.evaluate(look);
+        assert.deepEqual(l.tools.map((t) => [t.state, t.title]), [['done', '数行数']]);
+        assert.match(l.status, /\bdone\b/);
+        assert.deepEqual(errors, []);
+      } finally {
+        model.close();
+      }
+    });
 
     if (plays) await step('desktop replay: the front page keeps the demos in its examples folder and plays the sales report from its card', async () => {
       const { p, errors, warns } = await open({ viewport: { width: 1440, height: 900 } });

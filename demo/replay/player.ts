@@ -3,8 +3,8 @@
 // when asked or when the visitor takes the desktop; stopping ends the call that runs (bash: with its processes). What a step shows is
 // what the box gave back.
 import type { H5Box } from '../../src/index.ts';
-import { AgentToolkit, runTool } from '../../src/agent/index.ts';
-import type { Call, Script, Words } from './scripts.ts';
+import { AgentToolkit, CHECKPOINT_TOOLS, genericTools, readAgentNotes, runTool, toolDefinitions, type ToolOutput } from '../../src/agent/index.ts';
+import { stepsOf, type Call, type Script, type Words } from './scripts.ts';
 
 export type StepState = 'running' | 'done' | 'failed' | 'stopped';
 
@@ -28,6 +28,20 @@ export type PlayState = 'idle' | 'playing' | 'paused' | 'taken' | 'done' | 'fail
 export interface PlayerOptions {
   /** The folder the replay works in (a checkpoint must cover it); its files are the script's at each play's start. */
   dir: string;
+}
+
+/** A model's run in the page (Player.live), for scripts/record-agent.mjs. */
+export interface LiveRun {
+  /** What the person asks, in the page's language; the folder the run works in. */
+  ask: string;
+  dir: string;
+  /** The tools offered (h5box/agent's, but the checkpoints), as Chat Completions wants them; the box's notes for a model. */
+  tools: Record<string, unknown>[];
+  notes: string;
+  say(text: string): void;
+  /** Runs a call, shown as a step with `title`; what it gave back (images left out: a text model's run). */
+  call(tool: string, args: Record<string, unknown>, title: string): Promise<{ content: string; isError: boolean }>;
+  end(failed?: boolean): void;
 }
 
 const STOPPED = Symbol('stopped');
@@ -114,7 +128,7 @@ export class Player {
       this.changed();
       const captured = new Map<string, string>([['dir', this.dir]]);
       let group: Extract<Entry, { kind: 'steps' }> | null = null;
-      for (const step of script.steps) {
+      for (const step of stepsOf(script, this.lang)) {
         await this.gate(abort.signal);
         await this.sleep(BREATH, abort.signal);
         if ('say' in step) {
@@ -122,15 +136,9 @@ export class Player {
           await this.type(this.t(step.say), abort.signal);
           continue;
         }
-        if ('user' in step) {
-          group = null;
-          this.entries.push({ kind: 'user', text: this.t(step.user) });
-          this.changed();
-          continue;
-        }
         if (!group) this.entries.push((group = { kind: 'steps', steps: [] }));
         const ok = await this.call(step, group, captured, abort.signal);
-        if (!ok) {
+        if (!ok && !step.fails) {
           if (run === this.run) this.set('failed');
           return;
         }
@@ -146,35 +154,47 @@ export class Player {
 
   private async call(step: Call, group: Extract<Entry, { kind: 'steps' }>, captured: Map<string, string>, signal: AbortSignal): Promise<boolean> {
     const args = this.args(step.args, captured);
+    const begun = performance.now();
+    const { view, out } = await this.step(step.tool, args, this.t(step.title), !!step.show, group, signal);
+    if (step.capture) {
+      const m = new RegExp(step.capture.pattern).exec(out.content);
+      if (m?.[1] !== undefined) captured.set(step.capture.name, m[1]);
+    }
+    const ok = view.state === 'done';
+    if (ok || step.fails) await this.sleep(step.hold - (performance.now() - begun) * this.speed, signal);
+    return ok;
+  }
+
+  /** Runs a tool call as a step of `group`, shown as it goes; stopped: throws STOPPED. */
+  private async step(tool: string, args: Record<string, unknown>, title: string, show: boolean, group: Extract<Entry, { kind: 'steps' }>, signal?: AbortSignal): Promise<{ view: StepView; out: ToolOutput }> {
     const view: StepView = {
-      title: this.t(step.title),
-      command: typeof args.command === 'string' ? args.command : `${step.tool} ${JSON.stringify(args)}`,
+      title,
+      command: typeof args.command === 'string' ? args.command : `${tool} ${JSON.stringify(args)}`,
       output: '',
       state: 'running',
-      show: !!step.show,
+      show,
     };
     group.steps.push(view);
     this.changed();
-    const begun = performance.now();
     for (;;) {
       let out;
       try {
-        out = await runTool(this.kit, step.tool, args, { signal });
+        out = await runTool(this.kit, tool, args, { signal });
       } catch (err) {
-        if (signal.aborted) {
+        if (signal?.aborted) {
           view.state = 'stopped';
           this.changed();
           throw STOPPED;
         }
         throw err;
       }
-      if (signal.aborted) {
+      if (signal?.aborted) {
         view.state = 'stopped';
         this.changed();
         throw STOPPED;
       }
       // The desktop's arbiter turned the call away: the visitor is at it. Waits for them, then tries again.
-      if (out.isError && /The user (is using|took over) the desktop/.test(out.content)) {
+      if (signal && out.isError && /The user (is using|took over) the desktop/.test(out.content)) {
         this.takeover();
         await this.gate(signal);
         continue;
@@ -183,16 +203,43 @@ export class Player {
       const img = out.images?.[0];
       if (img) view.shot = `data:${img.mimeType};base64,${base64(img.data)}`;
       // bash's non-zero exit is not an error to the toolkit (a model reads it in the text); a script's command is meant to succeed.
-      const failed = out.isError || (step.tool === 'bash' && /^Exit code [1-9]\d*\.$/m.test(out.content));
-      view.state = failed ? 'failed' : 'done';
-      if (step.capture) {
-        const m = new RegExp(step.capture.pattern).exec(out.content);
-        if (m?.[1] !== undefined) captured.set(step.capture.name, m[1]);
-      }
+      view.state = out.isError || (tool === 'bash' && /^Exit code [1-9]\d*\.$/m.test(out.content)) ? 'failed' : 'done';
       this.changed();
-      if (!failed) await this.sleep(step.hold - (performance.now() - begun) * this.speed, signal);
-      return !failed;
+      return { view, out };
     }
+  }
+
+  /**
+   * A model's run, recorded (scripts/record-agent.mjs): the script's start as a play's, then what the model says and the calls it
+   * makes, shown as they come. The page's language is the run's.
+   */
+  async live(script: Script): Promise<LiveRun> {
+    this.stop();
+    this.script = script;
+    this.entries = [];
+    await this.reset(script);
+    this.before = new Set((await this.box.display.windows()).map((w) => w.id));
+    const ask = this.t(script.ask);
+    this.entries.push({ kind: 'user', text: ask });
+    this.set('playing');
+    let group: Extract<Entry, { kind: 'steps' }> | null = null;
+    return {
+      ask,
+      dir: this.dir,
+      tools: toolDefinitions('openai-chat', genericTools(this.kit).filter((t) => !CHECKPOINT_TOOLS.includes(t))),
+      notes: await readAgentNotes(this.box),
+      say: (text) => {
+        group = null;
+        this.entries.push({ kind: 'ai', text, shown: text.length });
+        this.changed();
+      },
+      call: async (tool, args, title) => {
+        if (!group) this.entries.push((group = { kind: 'steps', steps: [] }));
+        const { out } = await this.step(tool, args, title, false, group);
+        return { content: out.content, isError: out.isError };
+      },
+      end: (failed) => this.set(failed ? 'failed' : 'done'),
+    };
   }
 
   /** The call's arguments in the page's language, with what earlier steps captured put in ("{{cp}}" alone: a number if it is one). */
@@ -223,9 +270,9 @@ export class Player {
   }
 
   /**
-   * The windows the last play opened are closed (their programs ended; a page's window, such as the browser's, closed), what it
-   * left running ended (Script.clean), and the folder holds the script's files alone: launchers (*.desktop: the desktop's icons,
-   * while recording) stay. The tools' shell is back in the folder.
+   * The windows the last play opened are closed (their programs ended; a page's window, such as the browser's, closed), and the
+   * folder holds the script's files and data alone: launchers (*.desktop: the desktop's icons, while recording) stay. The tools'
+   * shell is back in the folder.
    */
   private async reset(script: Script): Promise<void> {
     const before = this.before;
@@ -234,7 +281,6 @@ export class Player {
     const pids = new Set(opened.filter((w) => w.pid > 0).map((w) => w.pid));
     if (pids.size) await this.box.exec(`kill ${[...pids].join(' ')} 2>/dev/null; true`);
     for (const w of opened) if (w.pid <= 0) await this.box.display.close(w.id).catch(() => {});
-    if (script.clean) await this.box.exec(script.clean);
     // Emptied, not removed: the shell session the tools share may have it as its working directory, and would be left in a deleted one.
     await this.box.exec(`mkdir -p '${this.dir}' && find '${this.dir}' -mindepth 1 -maxdepth 1 ! -name '*.desktop' -exec rm -rf {} +`);
     for (const [name, words] of Object.entries(script.files)) {
@@ -242,9 +288,10 @@ export class Player {
       await this.box.exec(`mkdir -p "$(dirname '${path}')"`);
       await this.box.writeFile(path, this.t(words));
     }
-    if (script.setup) {
-      const r = await this.box.exec(this.t(script.setup), { cwd: this.dir, timeoutMs: 120_000 });
-      if (r.exitCode !== 0) throw new Error(`setting up: ${r.stderr || r.exitCode}`);
+    for (const [name, from] of Object.entries(script.data ?? {})) {
+      const r = await fetch(new URL(`replay-data/${from}`, document.baseURI));
+      if (!r.ok) throw new Error(`setting up: ${from}: HTTP ${r.status}`);
+      await this.box.writeFile(`${this.dir}/${name}`, new Uint8Array(await r.arrayBuffer()));
     }
     // A play stopped in a folder it made (cd) leaves the shell there.
     await runTool(this.kit, 'bash', { command: `cd '${this.dir}'` });

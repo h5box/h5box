@@ -179,6 +179,12 @@ export const RULES: Rule[] = [
     why: "the site's Cloudflare Pages package and the replays' videos: made by hand from a build, nothing in the repository runs them",
     select: [],
   },
+  {
+    id: 'replay-data',
+    match: /^demo\/replay-data\//,
+    why: 'the public data a replay analyses (demo/replay/scripts.ts, `data`): the replay column fetches it when one plays',
+    select: [{ uses: 'desktop-page' }],
+  },
   { id: 'compat', match: /^tests\/compat\//, why: 'npm run test:compat and the profiles: run by hand, not a gate', select: [] },
   {
     id: 'release',
