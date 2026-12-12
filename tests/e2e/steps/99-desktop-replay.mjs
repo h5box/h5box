@@ -88,8 +88,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     assert.equal(l.tools.length, run[lang].length, JSON.stringify(l.tools));
     l.tools.forEach((t, i) => assert.equal(t.state, run[lang][i].fails ? 'failed' : 'done', `${run[lang][i].key}: ${JSON.stringify(t)}`));
   };
-  /** An output without what differs from run to run: times of day, process ids, ls's block count. */
-  const steady = (out) => out.replace(/\b[A-Z][a-z]{2} +\d{1,2} +\d\d:\d\d\b/g, '<time>').replace(/("pid":\s*|control-)\d+/g, '$1<pid>').replace(/^total \d+$/gm, 'total <n>');
+  /** An output without what differs from machine to machine and run to run: times of day, process ids, ls's block and link counts. */
+  const steady = (out) => out.replace(/^([-dl][rwxst-]{9}) +\d+ /gm, '$1 <n> ').replace(/\b[A-Z][a-z]{2} +\d{1,2} +\d\d:\d\d\b/g, '<time>').replace(/("pid":\s*|control-)\d+/g, '$1<pid>').replace(/^total \d+$/gm, 'total <n>');
 
   try {
     const gl = await hasWorkerGl(page);
