@@ -43,10 +43,11 @@ describe('llama.cpp (built with tools/toolchain/build-llama.sh)', { skip }, () =
   });
 
   it('llama-cli generates a few tokens on the CPU and exits', async () => {
-    const out = await sh(t, `llama-cli ${MODEL} --simple-io -st -p 'Once upon a time' -n 8 --temp 0 </dev/null 2>/tmp/cli.err; echo "exit $?"`);
+    const out = await sh(t, `llama-cli ${MODEL} --simple-io -st -p 'Once upon a time' -n 8 --temp 0 </dev/null 2>&1; echo "exit $?"`);
     assert.match(out, /exit 0\n$/, out);
-    const text = out.replace(/exit 0\n$/, '');
-    assert.match(text, /[a-z]{2,}/i, `no text from the model:\n${text}`);
+    // After the banner: the prompt, what the model made of it, then the speeds.
+    const answer = /^> Once upon a time\n([^]*?)\n\[ Prompt: [\d.]+ t\/s \| Generation: [\d.]+ t\/s \]/m.exec(out);
+    assert.match(answer?.[1] ?? '', /[a-z]{2,}/i, `no text from the model:\n${out}`);
     assert.deepEqual(problems(t), []);
   });
 

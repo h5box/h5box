@@ -62,14 +62,16 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       const devices = await p.evaluate(() => window.sh('llama-bench --list-devices 2>&1'));
       assert.equal(devices.code, 0, devices.out);
       assert.equal(/WebGPU/.test(devices.out.replace(/^ggml_webgpu:.*$/gm, '')), gpu === 'f16', devices.out);
+      if (gpu === 'no-f16') assert.match(devices.out, /ggml_webgpu: adapter lacks required 'shader-f16' feature; falling back to CPU/);
       const t0 = performance.now();
       const cli = await p.evaluate(() =>
         window.sh("llama-cli -m /root/stories260K.gguf --chat-template chatml -c 256 -t 2 -tb 2 --no-warmup -ngl 99 --simple-io -st -p 'Once upon a time' -n 8 --temp 0 </dev/null"),
       );
       assert.equal(cli.code, 0, cli.out);
-      if (gpu === 'no-f16') assert.match(cli.out, /ggml_webgpu: adapter lacks required 'shader-f16' feature; falling back to CPU/);
-      const text = cli.out.replace(/^ggml_webgpu:.*\n/gm, '');
-      assert.match(text, /[a-z]{2,}/i, `no text from the model:\n${cli.out}`);
+      // llama-cli's own log level leaves out ggml's warnings; it says itself that it found no GPU.
+      assert.equal(/warning: no usable GPU found/.test(cli.out), gpu !== 'f16', cli.out);
+      const answer = /^> Once upon a time\n([^]*?)\n\[ Prompt: [\d.]+ t\/s \| Generation: [\d.]+ t\/s \]/m.exec(cli.out);
+      assert.match(answer?.[1] ?? '', /[a-z]{2,}/i, `no text from the model:\n${cli.out}`);
       console.log(`  llama-cli: ${Math.round(performance.now() - t0)} ms, devices: ${devices.out.trim().split('\n').slice(-1)[0]}`);
     });
     await p.evaluate(() => window.box.shutdown());
