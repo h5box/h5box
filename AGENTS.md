@@ -184,7 +184,7 @@ flowchart TB
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断、只读文件的租约。
 - `docs/compat/`：各条兼容道的记录（过了多少、修了什么、已知差异）：node-*、npm-*、python-*；`bench/README.md` 跨运行时基准；`docs/bench-ci.md` 公开性能基准 CI（Chromium/Firefox 与 ARM64 对照同机原生、口径、复现、验真、看板中英文字）。
 - `docs/dynamic-loading.md`：dlopen 装载设计、线程同步、C++ 异常、CPython 23 个预编 wheel 与 255 库上限。
-- `docs/go-wasm.md`、`go-threads.md`：Go/Wasm 实测与多线程摸底；`docs/llama.md`：llama.cpp 摸底。
+- `docs/go-wasm.md`、`go-threads.md`：Go/Wasm 实测与多线程摸底；`docs/llama.md`：llama.cpp 构建、用法与限制。
 - `docs/jspi-threads.md`：同线程内核（每线程 JSPI 栈）调研与原型：不能取代现有模型；12-07 拟取代精简 box，待定。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。

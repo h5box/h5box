@@ -253,7 +253,7 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 | 模块 | 进度 | 估计 |
 | --- | --- | --- |
 | 动态装载与 Python 的第三方原生包（[dynamic-loading.md](dynamic-loading.md)） | 七步已做（`dlopen`、C 扩展、编好的 wheel、C++ 异常、Rust 扩展、一个进程 255 个库）；余下按包推进；没有 Fortran 编译器，scipy 不在计划里 | 按包 |
-| 本地大模型：llama.cpp（MIT）连同 WebGPU 后端编进盒子，先做 `llama-cli`、`llama-server`（聊天网页与 OpenAI 兼容的本机接口） | 12-12 用户定进 v0.11。摸底完（12-07，[llama.md](llama.md)）：CPU 版能用；真显卡上 WebGPU 预填充约为 8 线程 CPU 的 13 倍；Firefox 的 Worker 没有 WebGPU、退 CPU；单文件模型目前到约 2B | 2.5–4 人天 |
+| 本地大模型：llama.cpp（MIT）连同 WebGPU 后端编进盒子：`llama-cli`、`llama-server`（聊天网页与 OpenAI 兼容的本机接口）、`llama-bench`、`llama-perplexity` | 12-12 用户定进 v0.11。`task/llama`：`tools/toolchain/build-llama.sh` 出四合一 `llama.wasm`、进默认程序包，有集成与浏览器回归（[llama.md](llama.md)）。CPU 版能用；真显卡上 WebGPU 预填充约为 8 线程 CPU 的 13 倍，无 `shader-f16` 时自动退 CPU；单文件模型目前到约 2B | 12-12 工作站：两次重编 sha256 一致、体积同摸底；程序包 `apps-sc3s-llama`（`sc3r` 加 `llama.wasm`）；affected 回归过（Firefox 道浏览器崩溃，重跑过），新测试单跑 3 次过 |
 | 原生 pnpm 12：用 Rust 的 WALI 工具链把 pnpm 12 编成盒里的原生程序，不再经 `@pnpm/wasm` | 未开始（12-05 用户定入路线图）。现在经替身跑通但慢（workspace 一组 39.5 s，盒外原生 1.4 s；[npm-pm.md](compat/npm-pm.md)），12.0–12.9 没有 Wasm 构建，替身不认 `NODE_EXTRA_CA_CERTS`。先在工作站编原型、对照量时间与体积再定；要先试 Rust 的 TLS 依赖能不能编到 WALI | 未估 |
 | Go：盒里跑 Go 程序，目标含真多线程（12-06 用户定） | 第一步量完（[go-wasm.md](go-wasm.md)），多线程摸底完（[go-threads.md](go-threads.md)）；先做了内核直接运行 WASI 程序，多线程原型暂缓。路线 A（`wasip1` 加线程）先做，路线 B（自己的 `linux/wasm32`，等上游 Go 1.28 的 `wasm32`）再做；最大的风险是 Go 在 Wasm 上只有协作式抢占；要长期自己维护一份改过的 Go 工具链 | A 5–8 人周，B 再加 8–12 人周 |
 | 同线程 box：拿不到共享内存时用 JSPI 把所有进程、线程放进内核所在的线程，跑真的内核与程序，取代精简 box | 未开始，等用户想好再说（12-07 用户先定入后续计划、不急）。用户提的边界：不要隔离响应头；去掉 just-bash、精简 box 整个删掉；只做命令行。还要定：去掉 just-bash 后没有 JSPI 的浏览器不再有回退（用户在考虑）、两种方式共用一份程序包还是另备、现有方式的系统调用往返允许慢多少（调研建议 3% 以内）。调研与原型见 [jspi-threads.md](jspi-threads.md) | 未估 |
@@ -280,6 +280,7 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 - WebKit 里内核停在建共享内存那一句（缺口 20）：12-12 定先快速报错，不让页面一直卡着。
 - 回归复跑的 5 个上限把浏览器一片崩溃后没跑到的文件也算进去：Firefox 一片崩了，整道仍判失败、不复跑（12-12 工作站 `full`：`42-portal-routing` 崩，50 个文件）。改成只数真失败的文件，没跑到的照复跑。
 - FilmCraft（纯 Rust 的视频剪辑器）的网页版：12-12 定往后放；应用包这一层已删，到时另找接入方式。
+- llama 的许可补全与发版登记（[任务书](tasks/llama-licenses.md)）：网页经 CSS 引进的包、两条缺正文的 MIT、dexie 的 NOTICE、清单与嵌入网页的比对，再登记进 `tools/release/`。**v0.11 发版前必须合入**，附件瘦身合入后派。
 - 演示站与 h5box.dev 部署的镜像里有 GPL 程序：用的程序包须是已发布的版本，或 GPL 部分与已发布版逐字节一致（对应源码在那个 release）；v0.11 发版后用新包重新部署。
 
 ### 待定

@@ -533,6 +533,8 @@ const RUNTIMES = {
   bash: 'bash 5.3', python3: 'python3 3.14 with pip',
   node: 'node 26 with npm and npx (only if the host enables it, else "Permission denied")', git: 'git',
   curl: 'curl (HTTPS, HTTP/2)', sqlite3: 'sqlite3', lua: 'lua 5.4', vim: 'vim', ffmpeg: 'ffmpeg and ffprobe',
+  // llama.wasm (tools/toolchain/build-llama.sh); its llama-* names are mkrootfs's CLI_ALIASES.
+  llama: 'llama.cpp for local GGUF models: llama-cli, llama-server (OpenAI-compatible /v1 API), llama-bench',
 };
 
 /**

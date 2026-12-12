@@ -6,6 +6,8 @@ Firefox 的内容进程偶发崩溃（缺口 9）一崩就是一片里后面几�
 
 - 12-12 工作站 `full`：Firefox 一片在 `42-portal-routing` 崩，50 个文件，没复跑。
 - 12-12 llama 分支的 affected：Firefox 三片各崩一次（`77-rust`、`78-dl`、`45-python`），145 过 9 败，手动重跑这道 530 过 0 败。
+- 12-12 llama 返工只跑 Firefox 一道（8 片）：3 片崩在 `99-display-pdfcraft`、`99-display-shell-places`、`55-nodejs-tls`，
+  报“16 files failed, more than 5: none ran again”，其中真失败 3 个、其余是没开始的。拿它的结果目录当实例核对。
 
 ## 先读
 

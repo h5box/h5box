@@ -1,26 +1,3 @@
-diff --git a/common/http.h b/common/http.h
-index d8cfde2..e3cd49f 100644
---- a/common/http.h
-+++ b/common/http.h
-@@ -8,6 +8,7 @@
- #include <winsock2.h>
- #include <windows.h>
- #else
-+#include <signal.h>
- #include <sys/socket.h>
- #include <netinet/in.h>
- #include <arpa/inet.h>
-@@ -232,6 +233,10 @@ static bool common_http_proxy_bypass(const std::string & no_proxy, const std::st
- }
- 
- static std::pair<httplib::Client, common_http_url> common_http_client(const std::string & url) {
-+#ifndef _WIN32
-+    // OpenSSL BIO writes on a half-closed socket (e.g. SSL_shutdown after peer close) raise SIGPIPE.
-+    signal(SIGPIPE, SIG_IGN);
-+#endif
-     common_http_url parts = common_http_parse_url(url);
- 
-     if (parts.host.empty()) {
 diff --git a/common/imatrix-loader.cpp b/common/imatrix-loader.cpp
 index ece91ff..f7d7eff 100644
 --- a/common/imatrix-loader.cpp
