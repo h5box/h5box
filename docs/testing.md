@@ -73,7 +73,7 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
 - **`skipped` 与 `skippedGroups` 分开计**：`describe(..., { skip })` 整组跳过记在 `skippedGroups`，里面的 `it` 不计入 `skipped`，查漏跑时两列都要看。
 - **分片合并**：按“步骤文件 + 步骤名 + 同文件内第几次出现”合并；每片都跑的 `always` 步骤只算一次，任一片失败即判失败；某片非零退出但无失败步骤时记为崩溃失败。
 - **复跑**：复跑的文件取第二次的用例与跳过，用时仍记第一次的（排程用）；道的 `ms` 含两次。分片的道复跑时照样分片。计数：浏览器道按合并后的用例重数；节点道用 node:test 的计数，减去复跑文件第一次的、加上第二次的（文件没有逐文件汇总——加载就抛错或被杀——时按它的用例数）；`cancelled` 取第二次的（被取消的测试只在失败的文件里，而失败的文件都复跑了）。
-- **`unfinished`、`stoppedIn` 与 `pageWide`**：浏览器道一页没跑完时要复跑的步骤文件记在 `unfinished`，其中每页停在其中的那个另记 `stoppedIn`；整页失败的页（整页检查失败、退出非零却没有失败步骤、没留结果文件）不记 `stoppedIn`，按页算的在 `pageWide` 里每页记一条（`run <页号>: <失败的检查，几个用 ; 隔开>`，或 `run <页号>: exited with …`）。整页的失败在 `failures`（复跑后在 `passedOnRerun`）里记在 `run.mjs` 名下、带 `page`，按页算、不按文件算。页过了最后一个步骤文件、死在 `run.mjs` 收尾步骤（含跳过的）时，不记 `stoppedIn`。复跑后 `unfinished` 是复跑那次的，`stoppedIn`、`pageWide` 留第一次的：上限按它们与第一次的失败数（`failedFirst()`）。
+- **`unfinished`、`stoppedIn` 与 `pageWide`**：浏览器道一页没跑完时要复跑的步骤文件记在 `unfinished`，其中每页停在其中的那个另记 `stoppedIn`；整页失败的页（整页检查失败、退出非零却没有失败步骤、没留结果文件）不记 `stoppedIn`，按页算的在 `pageWide` 里每页记一条（`run <页号>: <失败的检查，几个用 ; 隔开>`，或 `run <页号>: exited with …`）。整页的失败在 `failures`（复跑后在 `passedOnRerun`）里记在 `run.mjs` 名下、带 `page`，按页算、不按文件算。页过了最后一个步骤文件、死在 `run.mjs` 收尾步骤（含跳过的）时，不记 `stoppedIn`，最后那个文件照样记进 `unfinished` 复跑（页可能就死在它身上）。复跑后 `unfinished` 是复跑那次的，`stoppedIn`、`pageWide` 留第一次的：上限按它们与第一次的失败数（`failedFirst()`）。
 - **复跑后道过不过**：没复跑的部分按原判定通过（失败都有文件：节点道里 node:test 判失败而没有失败用例的文件，把被取消的测试或整个文件记成失败），且复跑那次自身判定通过（节点道看 node:test 的 `success`）。复跑时崩溃、卡住或没跑到的文件不算“复跑才过”；复跑本身抛错（如 noapps 重建树失败）时保留第一次的结果，`note:` 记原因。
 - **目录保护**：`summary` 目标目录既无结果文件又无 `plan.json` 时以退出码 `2` 报错，不会误判为通过；分片正确性用 `compare` 对照 1 片与 N 片结果，应输出 `the same tests ran`。
 - **发版前 `full` 汇总里的预期跳过**（缺包或夹具以外不应多出跳过）：
@@ -147,7 +147,7 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
 
 ## 失败的归类
 
-**门槛处理原则**（12-12 起）：一道跑完，这道里失败的测试文件（单元、集成的 `.test.ts`，浏览器道的步骤文件）自动单独复跑一次。浏览器道一页（一片）没跑完时（进程退出码非零且没走到 `run.mjs` 最后一步），还要复跑没开始的步骤文件、停在其中的那个（在步骤之外抛错的也算：它照样记进 `files`；已过最后一个步骤文件、死在 `run.mjs` 收尾步骤的页没有这个）、以及 `run.mjs` 自己的步骤（在步骤文件之后还有几步）；记在 `run.mjs` 名下的整页检查（`always`）失败或退出非零却没有失败步骤时，复跑这一片的全部文件。这些记在结果文件的 `unfinished`（停在其中的那个另记 `stoppedIn`，按页算的整页失败每页一条记 `pageWide`），随失败的文件一起复跑；`--no-rerun` 关掉（查偶发、做对照时用，`regress:docker` 同名选项传给各道）。
+**门槛处理原则**（12-12 起）：一道跑完，这道里失败的测试文件（单元、集成的 `.test.ts`，浏览器道的步骤文件）自动单独复跑一次。浏览器道一页（一片）没跑完时（进程退出码非零且没走到 `run.mjs` 最后一步），还要复跑没开始的步骤文件、停在其中的那个（在步骤之外抛错的也算：它照样记进 `files`；已过最后一个步骤文件、死在 `run.mjs` 收尾步骤时，最后那个文件照样复跑，只是不算停在其中）、以及页里带 `run.mjs` 时它自己的步骤（在步骤文件之后还有几步）；记在 `run.mjs` 名下的整页检查（`always`）失败或退出非零却没有失败步骤时，复跑这一片的全部文件。这些记在结果文件的 `unfinished`（停在其中的那个另记 `stoppedIn`，按页算的整页失败每页一条记 `pageWide`），随失败的文件一起复跑；`--no-rerun` 关掉（查偶发、做对照时用，`regress:docker` 同名选项传给各道）。
 - **复跑通过**：这道不算失败，照常合入；结果文件的 `passedOnRerun` 记下文件与第一次的失败信息。`summary` 分两节：第一次真失败（有失败，或页停在其中）、复跑才过的列在 `passed when run again (<n>)`，`result:` 行带上 `<n> passed only when run again`，下面“复跑才过的要记”只数这些；页没跑到或可能没跑完、复跑才跑完的列在 `may not have run to their end the first time, passed when run again (<m>)`，`result:` 行另带 `<m> may not have run to their end the first time`，不算偶发（整页检查失败的页整片复跑，其中跑完了的文件也在这一节）。
 - **复跑仍失败**：照旧算失败，`failures` 里两次的都留（第二次的带 `rerun`，汇总里是 `FAIL (run again)`），先按下面的清单归类，不在清单里的按新问题定位。
 - **第一次真失败的文件与整页失败的页合计超过 5 个**：不复跑，直接判失败，多半真坏了，复跑只拖时间。只数有失败用例或失败步骤的文件，加上每页停在其中的那个，再加按页算的整页失败（`pageWide`，每页 1 个）：没有失败步骤的崩溃、没留结果文件、启动检查（在其他步骤之前的 `always`）失败的页，以及步骤之后的整页检查失败、这页又没有失败步骤的页；步骤之后的整页检查失败、这页有失败步骤时，只算它的失败文件（不另加 1 页）。整页的失败（带 `page`）都不按文件算，`run.mjs` 只在它自己的非 `always` 步骤失败时算一个文件。没开始的文件与 `run.mjs` 在步骤文件之后的步骤不计数，照样随着复跑：一片崩在第 3 个文件、后面 40 个没开始，算 1 个，这 41 个（第 1 片还有 `run.mjs` 自己的步骤）都复跑，照常分片；三片各在步骤外崩一次算 3 个，复跑这三片；三片各有一个失败步骤、控制台检查也失败，算 3 个，复跑这三片；启动检查失败、5 个文件跟着失败的页算 6 个；4 个文件有失败步骤、另 4 片在步骤外崩，算 8 个，不复跑。口径只在 `scripts/regress.ts` 的 `failedFirst()`，GitHub Actions 跨片合计也用它。`note:` 分开写真失败几个、可能没跑完的几个：`6 files failed, more than 5 (and 40 that may not have run to their end): none ran again`，有整页失败时如 `4 files and 4 whole pages failed, more than 5 (…)`。WebKit 同样复跑，仍只记录；类型检查不复跑。
@@ -173,7 +173,7 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
 - 偶见单次负载失败：`77-volumes` 页面 `Target crashed`、`79-cxx` 步骤外 300 s 无进展、`45-python` C 扩展 300 s 超时、`99-display-gridcraft` `saveInPlace` 15 s 写盘超时。
 
 **Firefox**：
-- **内容进程偶发崩溃**（`Target crashed`，宿主 dmesg 为 `DOM Worker segfault at 8`，偏移低位 `b30`，[architecture.md](architecture.md) 缺口 9；段错误甚至会落在通过的轮次里）：多见于 `12-worker-reuse`、`56-lite`、`72-webcodecs`、`99-display-shell-tasks`；崩后该片停在其中的文件、没跑到的文件与 `run.mjs` 自身步骤记进 `unfinished` 随失败文件复跑（若是无失败步骤的崩溃或整页检查失败，则是这一片的全部文件）；上限只数停在其中的那个（无失败步骤的崩溃每页算 1 个；整页检查失败的页没有失败步骤时算 1 个），没跑到的不计数，所以不超过 5 片各崩一次也照样自动复跑，不必整道重跑。
+- **内容进程偶发崩溃**（`Target crashed`，宿主 dmesg 为 `DOM Worker segfault at 8`，偏移低位 `b30`，[architecture.md](architecture.md) 缺口 9；段错误甚至会落在通过的轮次里）：多见于 `12-worker-reuse`、`56-lite`、`72-webcodecs`、`99-display-shell-tasks`；崩后该片停在其中的文件、没跑到的文件与 `run.mjs` 自身步骤记进 `unfinished` 随失败文件复跑（若是无失败步骤的崩溃或整页检查失败，则是这一片的全部文件）；上限只数停在其中的那个（无失败步骤的崩溃、启动检查失败每页算 1 个；步骤之后的整页检查失败的页没有失败步骤时算 1 个），没跑到的不计数，所以不超过 5 片各崩一次也照样自动复跑，不必整道重跑。
 - `56-lite` `page stays smooth`：满载下 5 ms `setInterval` 间隔偶超 100 ms 上限（见过 306 ms，工作站 184 轮中位 20 ms / p95 54 ms；用的是单调时钟，与对时无关）。
 - 偶见单次失败：`75-bigfile` 等 `download` 30 s 超时（256 MiB 减肥前平时已 23–34 s，现默认已减至 96 MiB）、`run.mjs` Vim 30 s 超时（超时已附 `onTerminal` 现场）、`99-display-shell-notepad` OPFS 读抛 `AbortError`。
 

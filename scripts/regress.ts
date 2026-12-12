@@ -491,11 +491,12 @@ export function mergeRuns(lane: Lane, runs: { code: number | null; run: RunFile 
       const start = checks.some((s) => other < 0 || own.indexOf(s) < other);
       const whole = !!crash || checks.length > 0;
       if (crash || start || (checks.length && !own.some((s) => s.status === 'fail' && !s.always))) pageWide.push(crash ?? `run ${i + 1}: ${checks.map((s) => s.name).join('; ')}`);
-      // Past its step files (run.mjs's steps after the last step file's), it stopped in none of them.
+      // Past its step files (run.mjs's steps after the last step file's), it stopped in none of them; the last runs again
+      // all the same, as what the page died of may be on it.
       const last = own.findLastIndex((s) => s.file !== OWN_STEPS);
       const past = last >= 0 && own.slice(last + 1).some((s) => s.file === OWN_STEPS);
       const stopped = whole || ended || past ? [] : started.slice(-1);
-      const suspect = whole ? [...units, OWN_STEPS] : ended ? [] : [...units.filter((u) => u === OWN_STEPS || !started.includes(u)), ...stopped];
+      const suspect = whole ? [...units, OWN_STEPS] : ended ? [] : [...units.filter((u) => u === OWN_STEPS || !started.includes(u)), ...started.slice(-1)];
       for (const u of suspect) unfinished.add(u);
       for (const u of stopped) stoppedIn.add(u);
     }

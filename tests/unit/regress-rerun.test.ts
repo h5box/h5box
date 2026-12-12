@@ -125,7 +125,8 @@ type Kind = 'ok' | 'fail' | 'throw' | 'stuck' | 'console' | 'skip';
  * file in `files` once it started (its finally), the run ended by a throw outside a step or a hang (Stuck), the console
  * check failing for an error any step file logged; `kind` says what a file does on its n-th page.
  */
-function page(units: string[], kind: (file: string) => Kind): { code: number; run: RunFile; tail: string[]; units: string[] } {
+type Page = { code: number; run: RunFile; tail: string[]; units: string[] };
+function page(units: string[], kind: (file: string) => Kind): Page {
   const own = units.includes(OWN_STEPS);
   const steps: RunFile['steps'] = [];
   const files: RunFile['files'] = [];
@@ -145,8 +146,11 @@ function page(units: string[], kind: (file: string) => Kind): { code: number; ru
   return done();
 }
 
-/** A browser lane of `units` in `shards` pages as regress runs it, each file doing what `kinds` says on its n-th page (the last one after that). */
-function lane(kinds: Record<string, Kind[]>) {
+/**
+ * A browser lane of `units` in `shards` pages as regress runs it, each file doing what `kinds` says on its n-th page (the
+ * last one after that), and each page then as `then` makes it.
+ */
+function lane(kinds: Record<string, Kind[]>, then = (p: Page) => p) {
   const seen = new Map<string, number>();
   const kind = (f: string) => {
     const n = seen.get(f) ?? 0;
@@ -154,7 +158,7 @@ function lane(kinds: Record<string, Kind[]>) {
     const list = kinds[f] ?? ['ok'];
     return list[Math.min(n, list.length - 1)];
   };
-  return (units: string[], shards: number) => mergeRuns('e2e:chromium', shard(units, shards).map((list) => page(list, kind)), 100, { node: 'v', cpus: 1, apps: 1 });
+  return (units: string[], shards: number) => mergeRuns('e2e:chromium', shard(units, shards).map((list) => then(page(list, kind))), 100, { node: 'v', cpus: 1, apps: 1 });
 }
 
 describe('regress: run again, a browser lane as run.mjs runs it', () => {
@@ -165,6 +169,13 @@ describe('regress: run again, a browser lane as run.mjs runs it', () => {
     const text = fs.readFileSync(path.join(root, 'tests/e2e/run.mjs'), 'utf8');
     const last = text.slice(text.lastIndexOf('await step('));
     assert.ok(last.includes(`'${LAST_CHECK}'`) && last.includes('{ always: true }'), last.slice(0, 200));
+  });
+
+  it('run.mjs: its first step is an `always` check, the start of a page (mergeRuns: checks before the other steps)', () => {
+    const text = fs.readFileSync(path.join(root, 'tests/e2e/run.mjs'), 'utf8');
+    const from = text.indexOf('await step(');
+    const first = text.slice(from, text.indexOf('await step(', from + 1));
+    assert.ok(first.includes(`'${BEFORE[0].name}'`) && first.includes('{ always: true }'), first.slice(0, 200));
   });
 
   it('a step file that throws outside its steps every time fails the lane (it once passed: run.mjs ran again alone)', async () => {
@@ -442,21 +453,42 @@ describe('regress: the cap counts the files that failed, not those a crashed pag
     assert.deepEqual(boot.pageWide, [`run 1: ${BEFORE[0].name}`]);
   });
 
-  it('2: a page that dies in run.mjs’s steps after its step files did not stop in the last of them', () => {
+  /**
+   * A page with `file` on it that dies in run.mjs's first step after its step files (Target crashed), then throws outside
+   * its steps; or just past that step, where it skips (a page without run.mjs's own).
+   */
+  const dies = (file: string) => (p: Page) => {
+    const at = p.run.steps.findIndex((s) => s.name === AFTER[0].name);
+    if (!p.units.includes(file) || at < 0) return p;
+    const s = p.run.steps[at];
+    return { ...p, code: 1, run: { ...p.run, steps: [...p.run.steps.slice(0, at), s.status === 'skip' ? s : { ...s, status: 'fail' as const, error: 'Target crashed' }] } };
+  };
+
+  it('2: a page that dies in run.mjs’s steps after its step files did not stop in the last of them; it runs again all the same', () => {
     // Every step file passed; run.mjs's next step crashed the page, then it threw outside its steps.
-    const crashed = page([OWN_STEPS, 's01.mjs', 's02.mjs'], () => 'ok');
-    const at = crashed.run.steps.findIndex((s) => s.name === AFTER[0].name);
-    const steps = [...crashed.run.steps.slice(0, at), { ...crashed.run.steps[at], status: 'fail' as const, error: 'Target crashed' }];
-    const first = mergeRuns('e2e:chromium', [{ ...crashed, code: 1, run: { ...crashed.run, steps } }], 100, { node: 'v', cpus: 1, apps: 1 });
+    const first = lane({}, dies('s02.mjs'))([OWN_STEPS, 's01.mjs', 's02.mjs'], 1);
     assert.equal(first.stoppedIn, undefined);
-    assert.deepEqual(first.unfinished, [OWN_STEPS]);
+    assert.deepEqual(first.unfinished, [OWN_STEPS, 's02.mjs']);
     assert.deepEqual(counted(first), { files: [OWN_STEPS], pages: 0 });
     // The same past run.mjs's steps it skips (a page without run.mjs's own), after a failed step.
-    const skipped = page(['s01.mjs', 's02.mjs'], (f) => (f === 's01.mjs' ? 'fail' : 'ok'));
-    const upTo = skipped.run.steps.findIndex((s) => s.name === AFTER[0].name) + 1;
-    const second = mergeRuns('e2e:chromium', [{ ...skipped, code: 1, run: { ...skipped.run, steps: skipped.run.steps.slice(0, upTo) } }], 100, { node: 'v', cpus: 1, apps: 1 });
+    const second = lane({ 's01.mjs': ['fail'] }, dies('s02.mjs'))(['s01.mjs', 's02.mjs'], 1);
     assert.equal(second.stoppedIn, undefined);
+    assert.deepEqual(second.unfinished, ['s02.mjs']);
     assert.deepEqual(counted(second), { files: ['s01.mjs'], pages: 0 });
+  });
+
+  it('2: a step file on whose page run.mjs’s steps after the step files die every time fails the lane', async () => {
+    // s03 on the page crashes run.mjs's first step after the step files.
+    const units = [OWN_STEPS, 's01.mjs', 's02.mjs', 's03.mjs'];
+    const go = lane({}, dies('s03.mjs'));
+    const one = await twice(go(units, 1), go, 1);
+    assert.equal(one.r.ok, false);
+    assert.deepEqual(one.asked, [[OWN_STEPS, 's03.mjs']]);
+    // A page without run.mjs's own: s02 fails once, s05 on the page makes it die past the step files.
+    const without = lane({ 's02.mjs': ['fail', 'ok'] }, dies('s05.mjs'));
+    const two = await twice(without(named(5), 1), without, 1);
+    assert.equal(two.r.ok, false);
+    assert.deepEqual(two.asked, [['s02.mjs', 's05.mjs']]);
   });
 
   it('3: a page whose two checks fail is one entry with its number, counted once; pages with the same check stay apart', () => {
