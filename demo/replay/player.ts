@@ -48,8 +48,8 @@ export class Player {
   private readonly kit: AgentToolkit;
   private abort: AbortController | null = null;
   private resume: (() => void) | null = null;
-  /** The windows on the screen when the play started: those it opened are the others. */
-  private before = new Set<number>();
+  /** The windows on the screen when the last play (or warming up) started: those it opened are the others. None yet: nothing to close. */
+  private before: Set<number> | null = null;
   private run = 0;
   private readonly box: H5Box;
   private readonly lang: 'zh' | 'en';
@@ -77,17 +77,23 @@ export class Player {
    * the script's files, so that the play that follows runs as every later one does.
    */
   async warm(script: Script): Promise<void> {
+    this.before = new Set((await this.box.display.windows()).map((w) => w.id));
     for (const cmd of script.warm) {
       const r = await this.box.exec(cmd, { timeoutMs: 120_000 });
       if (r.exitCode !== 0) throw new Error(`warming up: ${cmd}: ${r.stderr || r.exitCode}`);
     }
     for (const app of script.apps) {
       const pid = await this.box.display.launch(app);
+      const mine = async () => (await this.box.display.windows()).filter((w) => w.pid === pid);
       // Its window up: the program is loaded and compiled.
-      for (const end = performance.now() + 60_000; !(await this.box.display.windows()).some((w) => w.pid === pid); ) {
+      for (const end = performance.now() + 60_000; !(await mine()).length; ) {
         if (performance.now() > end) throw new Error(`warming up: ${app} showed no window`);
         await new Promise((r) => setTimeout(r, 100));
       }
+      // Closed as by its close button: one ended while starting may take its next start for a crash (Image Editor then
+      // falls back to its CPU path, with a dialog saying so).
+      for (const w of await mine()) await this.box.display.close(w.id);
+      for (const end = performance.now() + 10_000; (await mine()).length && performance.now() < end; ) await new Promise((r) => setTimeout(r, 100));
       await this.box.exec(`kill ${pid} 2>/dev/null; true`);
     }
     await this.reset(script);
@@ -114,6 +120,12 @@ export class Player {
         if ('say' in step) {
           group = null;
           await this.type(this.t(step.say), abort.signal);
+          continue;
+        }
+        if ('user' in step) {
+          group = null;
+          this.entries.push({ kind: 'user', text: this.t(step.user) });
+          this.changed();
           continue;
         }
         if (!group) this.entries.push((group = { kind: 'steps', steps: [] }));
@@ -211,20 +223,31 @@ export class Player {
   }
 
   /**
-   * The windows the last play opened are closed (their programs ended), and the folder holds the script's files alone: launchers
-   * (*.desktop: the desktop's icons, while recording) stay.
+   * The windows the last play opened are closed (their programs ended; a page's window, such as the browser's, closed), what it
+   * left running ended (Script.clean), and the folder holds the script's files alone: launchers (*.desktop: the desktop's icons,
+   * while recording) stay. The tools' shell is back in the folder.
    */
   private async reset(script: Script): Promise<void> {
-    const opened = (await this.box.display.windows()).filter((w) => !this.before.has(w.id) && w.pid > 0);
-    this.before = new Set();
-    if (opened.length) await this.box.exec(`kill ${[...new Set(opened.map((w) => w.pid))].join(' ')} 2>/dev/null; true`);
-    // Emptied, not removed: the shell session the tools share has it as its working directory, and would be left in a deleted one.
+    const before = this.before;
+    this.before = null;
+    const opened = before ? (await this.box.display.windows()).filter((w) => !before.has(w.id)) : [];
+    const pids = new Set(opened.filter((w) => w.pid > 0).map((w) => w.pid));
+    if (pids.size) await this.box.exec(`kill ${[...pids].join(' ')} 2>/dev/null; true`);
+    for (const w of opened) if (w.pid <= 0) await this.box.display.close(w.id).catch(() => {});
+    if (script.clean) await this.box.exec(script.clean);
+    // Emptied, not removed: the shell session the tools share may have it as its working directory, and would be left in a deleted one.
     await this.box.exec(`mkdir -p '${this.dir}' && find '${this.dir}' -mindepth 1 -maxdepth 1 ! -name '*.desktop' -exec rm -rf {} +`);
     for (const [name, words] of Object.entries(script.files)) {
       const path = `${this.dir}/${name}`;
       await this.box.exec(`mkdir -p "$(dirname '${path}')"`);
       await this.box.writeFile(path, this.t(words));
     }
+    if (script.setup) {
+      const r = await this.box.exec(this.t(script.setup), { cwd: this.dir, timeoutMs: 120_000 });
+      if (r.exitCode !== 0) throw new Error(`setting up: ${r.stderr || r.exitCode}`);
+    }
+    // A play stopped in a folder it made (cd) leaves the shell there.
+    await runTool(this.kit, 'bash', { command: `cd '${this.dir}'` });
   }
 
   pause(): void {

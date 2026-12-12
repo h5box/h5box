@@ -3,7 +3,8 @@
 // click plays the title card, every step (python3 with pandas and matplotlib, gridcraft, deckcraft over ctl, a checkpoint, the rm that
 // deletes it all, the rollback) and the end card; every tool call comes back done, the page says nothing went wrong. The front page
 // (1440x900): the desktop keeps the image's demos in its examples folder, the replay plays from its card in /opt/replay to the end,
-// its report is there. At 1440x900 and on a phone held upright the page does not scroll; the column is beside the screen or folded.
+// its report is there. The developer's replay (git, a server, the box's browser) and the office one (Image Editor, Presentations,
+// a PDF) recorded in Chinese: every call done, what they made is there. At 1440x900 and on a phone held upright the page does not scroll; the column is beside the screen or folded.
 // The office programs draw with WebGL 2 in a worker: where the browser has none, the front page offers the replay as one it cannot
 // play and says why; Playwright's Firefox has it only with a display (docs/gui.md), so there the plays run in a Firefox on an Xvfb
 // of the step's own, as 99-display-gridcraft does; another engine without it skips them.
@@ -51,6 +52,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     const warns = [];
     p.on('pageerror', (e) => errors.push(String(e)));
     p.on('console', (m) => {
+      // The page asks once whether this browser keeps the box's pages apart (demo/desktop.ts keptApart), at a portal address
+      // nothing listens on: its 502 is the answer it expects.
+      if (m.type() === 'error' && /\/__portal__\/[^/]+\/1\/$/.test(m.location().url)) return;
       if (m.type() === 'error') errors.push(m.text());
       else if (m.type() === 'warning' && /^replay:|^\[kernel\]/.test(m.text())) warns.push(m.text().slice(0, 2000));
     });
@@ -74,8 +78,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     return JSON.stringify({ failed, said: warns });
   };
   /** Every call of the replay came back done, in order. */
-  const allDone = (l) => {
-    assert.equal(l.tools.length, calls, JSON.stringify(l.tools));
+  const allDone = (l, n = calls) => {
+    assert.equal(l.tools.length, n, JSON.stringify(l.tools));
     for (const t of l.tools) assert.equal(t.state, 'done', JSON.stringify(t));
   };
 
@@ -131,6 +135,43 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         assert.match(files.stdout, /chart\.png\n.*report\.pptx\n.*sales\.csv/s, files.stdout);
         const wins = await p.evaluate(() => window.h5box.display.windows());
         assert.ok(wins.some((w) => w.app === 'deckcraft.desktop'), JSON.stringify(wins));
+        assert.deepEqual(errors, []);
+      });
+    }
+
+    // The developer's replay and the office one, recorded in Chinese: every call done, what each made is there.
+    const others = {
+      dev: async (p, l) => {
+        assert.match(l.tools[2].out, /^HTTP\/1\.0 200 OK/, l.tools[2].out);
+        assert.match(l.tools.at(-1).out, /^\w+ 主色换成绿色\n\w+ 番茄钟/, l.tools.at(-1).out);
+        const css = await p.evaluate(() => window.h5box.exec('cat /root/Desktop/pomodoro/style.css'));
+        assert.match(css.stdout, /--accent: #2e9e6a/, css.stdout);
+        // The page served in the box, open in the box's browser.
+        const wins = await p.evaluate(() => window.h5box.display.windows());
+        assert.ok(wins.some((w) => /番茄钟/.test(w.title)), JSON.stringify(wins));
+      },
+      office: async (p, l) => {
+        const [, before, after] = /^亮度 (\d+) → (\d+)$/.exec(l.tools[2].out) ?? [];
+        assert.ok(Number(before) < 70 && Number(after) > 100, l.tools[2].out);
+        const files = await p.evaluate(() => window.h5box.exec('ls /root/Desktop'));
+        for (const f of ['产品图-调亮.jpg', '产品介绍.pptx', '产品介绍.pdf']) assert.ok(files.stdout.split('\n').includes(f), files.stdout);
+        const wins = await p.evaluate(() => window.h5box.display.windows());
+        assert.ok(wins.some((w) => w.app === 'pdfcraft.desktop'), JSON.stringify(wins));
+      },
+    };
+    for (const [id, check] of plays ? Object.entries(others) : []) {
+      await step(`desktop replay: recording ${id} (zh): ready after warming up, every step done, what it made is there`, async () => {
+        const n = SCRIPTS.find((s) => s.id === id).steps.filter((s) => 'tool' in s).length;
+        const { p, errors, warns } = await open({ viewport: { width: 1920, height: 1080 } });
+        await p.goto(at(`?record=${id}&lang=zh`));
+        await until(p, 'ready', () => ['ready', 'failed'].includes(document.documentElement.dataset.replay), null, 240_000);
+        assert.equal((await p.evaluate(look)).phase, 'ready', `warming up failed: ${warns.join(' | ')}`);
+        await p.evaluate(() => document.getElementById('replay').shadowRoot.querySelector('.ready').click());
+        await until(p, 'the play ended', () => ['end', 'failed'].includes(document.documentElement.dataset.replay));
+        const l = await p.evaluate(look);
+        assert.equal(l.phase, 'end', `${JSON.stringify(l.tools)}\n${await why(p, warns)}`);
+        allDone(l, n);
+        await check(p, l);
         assert.deepEqual(errors, []);
       });
     }

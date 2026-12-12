@@ -469,6 +469,14 @@ async function main(): Promise<void> {
   // A new home folder: the display gives it the image's desktop (/etc/skel/Desktop) when it first lists the applications.
   const fresh = !(await box.exists('/root/Desktop'));
 
+  // Recorded in a browser without a graphics card, Image Editor would take its CPU path on the software GPU, with a dialog over
+  // the picture saying so (docs/toolchain-rust.md): the home folder's own entry for it keeps the GPU (read before the
+  // applications are first listed).
+  if (record) {
+    const entry = '/root/.local/share/applications/photocraft.desktop';
+    await box.exec(`mkdir -p "$(dirname ${entry})" && sed 's/^Exec=/Exec=env PHOTOCRAFT_FORCE_GPU=1 /' /usr/share/applications/photocraft.desktop > ${entry}`);
+  }
+
   step(2);
   await box.display.enable();
   step(3);
