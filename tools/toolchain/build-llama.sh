@@ -16,8 +16,8 @@
 # download, pinned here by sha256, so that the build does not); webgpu.hpp's dawn-headers (the version llama.cpp's own
 # WASI build uses); OpenSSL, for llama-cli -hf and other HTTPS downloads. The chat page bundles npm packages whose
 # licences the archive does not carry: the page is built once more from the same commit (Node.js, pinned; npm ci from
-# its package-lock.json, into $LLAMA_SRC/npm-cache) with llama/vite-licenses.config.ts, which lists them; that build's
-# own output is not used (at upstream's path it gives the archive's files byte for byte: docs/llama.md).
+# its package-lock.json, into $LLAMA_SRC/npm-cache) with the plugin of llama/vite-licenses.ts, which lists them; that
+# build's own output is not used (at upstream's path it gives the archive's files byte for byte: docs/llama.md).
 # out-dir (default: out/llama) receives llama.wasm, licenses/, versions.txt (versions, licences, sources, sha256, size)
 # and the build logs. Two builds in clean directories give the same bytes (checked: docs/llama.md); SOURCE_DATE_EPOCH
 # is the llama.cpp commit's time and file names are mapped to fixed ones.
@@ -98,7 +98,10 @@ fetch "https://nodejs.org/dist/v$node_version/$node.tar.xz" "$src/$node.tar.xz" 
 ui=/tmp/llama-ui
 rm -rf "$ui"
 cp -R "$llama/ui" "$ui"
-cp "$here/llama/vite-licenses.config.ts" "$ui/apps/chat/"
+cp "$here/llama/vite-licenses.ts" "$ui/apps/chat/"
+printf '%s\n' "import { mergeConfig } from 'vite';" "import upstream from './vite.config.ts';" \
+  "import { licenses } from './vite-licenses.ts';" \
+  "export default (env) => mergeConfig(upstream(env), { plugins: [licenses] });" >"$ui/apps/chat/vite-licenses.config.ts"
 (
   cd "$ui/apps/chat"
   export PATH="$src/$node/bin:$PATH" npm_config_cache="$src/npm-cache"

@@ -1,12 +1,12 @@
 // Part of h5box (tools/toolchain/build-llama.sh). SPDX-License-Identifier: Apache-2.0 OR MIT
-// llama.cpp's chat page (ui/apps/chat) built with its own vite.config.ts plus one plugin: the licences of the npm
-// packages bundled into what the browser gets, written to $H5BOX_LICENSES as Vite's build.license writes them.
+// A Vite plugin for llama.cpp's chat page (ui/apps/chat), added to its own vite.config.ts by the config that
+// build-llama.sh writes beside it: the licences of the npm packages bundled into what the browser gets, written to
+// $H5BOX_LICENSES as Vite's build.license writes them.
 // Vite's own option writes one file per build into the same place, and SvelteKit's last build (the service worker)
 // overwrites the app's; this collects every build's but the server's (it renders at build time and is not shipped).
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { defineConfig, mergeConfig, type Plugin } from 'vite';
-import upstream from './vite.config.ts';
+import type { Plugin } from 'vite';
 
 type Entry = { name: string; version: string; license?: string; text?: string };
 const out = process.env.H5BOX_LICENSES ?? 'licenses.md';
@@ -39,7 +39,7 @@ function write() {
   writeFileSync(out, md);
 }
 
-const licenses: Plugin = {
+export const licenses: Plugin = {
   name: 'h5box:licenses',
   apply: 'build',
   generateBundle(_, bundle) {
@@ -55,5 +55,3 @@ const licenses: Plugin = {
     write();
   },
 };
-
-export default defineConfig((env) => mergeConfig(upstream(env), { plugins: [licenses] }));
