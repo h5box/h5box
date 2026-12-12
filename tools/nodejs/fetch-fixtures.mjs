@@ -73,6 +73,8 @@
 //         Unmodified pywebview 6.2.1 (with bottle, typing_extensions, proxy_tools)
 //         fetched by manifest.json SHA-256 into site-packages/ for
 //         tests/integration/pywebview.test.ts and tests/e2e/steps/99-display-pywebview.mjs.
+//   llama stories260K.gguf (1.1 MB, MIT), a model for llama.cpp's tests, by manifest.json SHA-256 into
+//         dist/: tests/integration/llama.test.ts and tests/e2e/steps/74-llama.mjs.
 //
 // Usage: node tools/nodejs/fetch-fixtures.mjs [name...]   (needs the npm/PyPI registry)
 
