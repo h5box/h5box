@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="h5box 性能（公开基准测评 run 48805490398，2026-12-11，Chromium 153 对同机原生 Linux）：计算速度为原生的 94%（8 个 C 计算核几何平均；Firefox 85%，ARM 跑机 91%）；冷启动到命令行提示符 235 ms（热 161 ms，最小 boot() 112 ms）；完整桌面就绪 259 ms（热 163 ms，再次打开 0 字节重下）；一条命令 1.4 ms（热 box.exec 中位数，p90 1.8 ms）。各计算核相对原生：memops 121%、words 101%、mandel 99%、nbody 93%、fannkuch 89%、trees 89%、qsort 88%、sha256 79%。AI 沙箱：检查点 2.6 ms，回滚 7.5 ms（改了 100 个文件），整盒克隆 77 ms；核心运行时 247 KB（brotli）；tsc 编译为原生的 97%（实验性 Node.js）。">
+<style>text{font-family:-apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", Helvetica, Arial, sans-serif}.num{font-variant-numeric:tabular-nums}</style>
+<rect x="0.5" y="0.5" width="959" height="539" rx="16" fill="#ffffff" stroke="#d0d7de"/>
+<rect x="24" y="35" width="12" height="12" rx="2.5" fill="#ff6a00"/>
+<text x="46" y="48" fill="#1f2328" font-size="20" font-weight="700">h5box 性能</text>
+<text x="936" y="47" fill="#59636e" font-size="13" text-anchor="end">公开基准测评 · bench.h5box.dev</text>
+<rect x="24" y="70" width="216" height="150" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="42" y="100" fill="#1f2328" font-size="13" font-weight="600">计算速度（相对原生 Linux）</text>
+<text x="40" y="156" class="num" fill="#ff6a00" font-size="46" font-weight="700" letter-spacing="-1">94<tspan font-size="24" font-weight="600" letter-spacing="0" dx="1">%</tspan></text>
+<text x="42" y="184" fill="#59636e" font-size="12.5">8 个 C 计算核几何平均</text>
+<text x="42" y="202" fill="#59636e" font-size="12.5">Firefox 85% · ARM 跑机 91%</text>
+<rect x="256" y="70" width="216" height="150" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="274" y="100" fill="#1f2328" font-size="13" font-weight="600">冷启动到命令行提示符</text>
+<text x="272" y="156" class="num" fill="#ff6a00" font-size="46" font-weight="700" letter-spacing="-1">235<tspan font-size="24" font-weight="600" letter-spacing="0" dx="4">ms</tspan></text>
+<text x="274" y="184" fill="#59636e" font-size="12.5">热启动 161 ms</text>
+<text x="274" y="202" fill="#59636e" font-size="12.5">最小 boot() 112 ms</text>
+<rect x="488" y="70" width="216" height="150" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="506" y="100" fill="#1f2328" font-size="13" font-weight="600">完整桌面就绪（冷启动）</text>
+<text x="504" y="156" class="num" fill="#ff6a00" font-size="46" font-weight="700" letter-spacing="-1">259<tspan font-size="24" font-weight="600" letter-spacing="0" dx="4">ms</tspan></text>
+<text x="506" y="184" fill="#59636e" font-size="12.5">热启动 163 ms</text>
+<text x="506" y="202" fill="#59636e" font-size="12.5">再次打开 0 字节重下</text>
+<rect x="720" y="70" width="216" height="150" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="738" y="100" fill="#1f2328" font-size="13" font-weight="600">一条命令（box.exec）</text>
+<text x="736" y="156" class="num" fill="#ff6a00" font-size="46" font-weight="700" letter-spacing="-1">1.4<tspan font-size="24" font-weight="600" letter-spacing="0" dx="4">ms</tspan></text>
+<text x="738" y="184" fill="#59636e" font-size="12.5">热启动，中位数</text>
+<text x="738" y="202" fill="#59636e" font-size="12.5">p90 1.8 ms</text>
+<rect x="24" y="236" width="560" height="256" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="44" y="266" fill="#1f2328" font-size="15" font-weight="700">计算核 · 相对原生速度</text>
+<text x="44" y="286" fill="#59636e" font-size="12">Chromium 对同机原生 Linux · 越高越好</text>
+<text x="44" y="329" fill="#1f2328" font-size="12.5">memops</text>
+<path d="M124 318H495.2Q499.2 318 499.2 322V327Q499.2 331 495.2 331H124Z" fill="#ff6a00"/>
+<text x="564" y="329" class="num" fill="#1f2328" font-size="12.5" font-weight="700" text-anchor="end">121%</text>
+<text x="44" y="350" fill="#1f2328" font-size="12.5">words</text>
+<path d="M124 339H433.7Q437.7 339 437.7 343V348Q437.7 352 433.7 352H124Z" fill="#ff6a00"/>
+<text x="564" y="350" class="num" fill="#1f2328" font-size="12.5" font-weight="700" text-anchor="end">101%</text>
+<text x="44" y="371" fill="#1f2328" font-size="12.5">mandel</text>
+<path d="M124 360H426.7Q430.7 360 430.7 364V369Q430.7 373 426.7 373H124Z" fill="#8c959f"/>
+<text x="564" y="371" class="num" fill="#1f2328" font-size="12.5" font-weight="400" text-anchor="end">99%</text>
+<text x="44" y="392" fill="#1f2328" font-size="12.5">nbody</text>
+<path d="M124 381H408Q412 381 412 385V390Q412 394 408 394H124Z" fill="#8c959f"/>
+<text x="564" y="392" class="num" fill="#1f2328" font-size="12.5" font-weight="400" text-anchor="end">93%</text>
+<text x="44" y="413" fill="#1f2328" font-size="12.5">fannkuch</text>
+<path d="M124 402H397.4Q401.4 402 401.4 406V411Q401.4 415 397.4 415H124Z" fill="#8c959f"/>
+<text x="564" y="413" class="num" fill="#1f2328" font-size="12.5" font-weight="400" text-anchor="end">89%</text>
+<text x="44" y="434" fill="#1f2328" font-size="12.5">trees</text>
+<path d="M124 423H396.8Q400.8 423 400.8 427V432Q400.8 436 396.8 436H124Z" fill="#8c959f"/>
+<text x="564" y="434" class="num" fill="#1f2328" font-size="12.5" font-weight="400" text-anchor="end">89%</text>
+<text x="44" y="455" fill="#1f2328" font-size="12.5">qsort</text>
+<path d="M124 444H392.6Q396.6 444 396.6 448V453Q396.6 457 392.6 457H124Z" fill="#8c959f"/>
+<text x="564" y="455" class="num" fill="#1f2328" font-size="12.5" font-weight="400" text-anchor="end">88%</text>
+<text x="44" y="476" fill="#1f2328" font-size="12.5">sha256</text>
+<path d="M124 465H364.9Q368.9 465 368.9 469V474Q368.9 478 364.9 478H124Z" fill="#8c959f"/>
+<text x="564" y="476" class="num" fill="#1f2328" font-size="12.5" font-weight="400" text-anchor="end">79%</text>
+<line x1="434.4" y1="308" x2="434.4" y2="484" stroke="#ff6a00" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text x="434.4" y="303" fill="#59636e" font-size="11.5" text-anchor="middle">原生 100%</text>
+<line x1="124" y1="312" x2="124" y2="484" stroke="#d0d7de"/>
+<rect x="600" y="236" width="336" height="256" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="620" y="266" fill="#1f2328" font-size="15" font-weight="700">AI 沙箱</text>
+<text x="620" y="296" fill="#1f2328" font-size="13">检查点</text>
+<text x="916" y="296" class="num" fill="#1f2328" font-size="15" font-weight="700" text-anchor="end">2.6 ms</text>
+<text x="620" y="324" fill="#1f2328" font-size="13">回滚（改了 100 个文件）</text>
+<text x="916" y="324" class="num" fill="#1f2328" font-size="15" font-weight="700" text-anchor="end">7.5 ms</text>
+<text x="620" y="352" fill="#1f2328" font-size="13">整盒克隆</text>
+<text x="916" y="352" class="num" fill="#1f2328" font-size="15" font-weight="700" text-anchor="end">77 ms</text>
+<line x1="620" y1="364" x2="916" y2="364" stroke="#d0d7de"/>
+<text x="620" y="396" fill="#1f2328" font-size="15" font-weight="700">运行时</text>
+<text x="620" y="426" fill="#1f2328" font-size="13">核心运行时（brotli）</text>
+<text x="916" y="426" class="num" fill="#1f2328" font-size="15" font-weight="700" text-anchor="end">247 KB</text>
+<text x="620" y="454" fill="#1f2328" font-size="13">tsc 编译相对原生</text>
+<text x="916" y="454" class="num" fill="#1f2328" font-size="15" font-weight="700" text-anchor="end">97%</text>
+<text x="620" y="470" fill="#59636e" font-size="11.5">实验性 Node.js</text>
+<text x="480" y="518" fill="#59636e" font-size="11.5" text-anchor="middle">Run 48805490398 · 2026-12-11 · GitHub Actions Ubuntu 24.04 · 4 vCPU · Chromium 153 · 同机原生 Linux 对照 · Sigstore 证明</text>
+</svg>

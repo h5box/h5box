@@ -208,3 +208,9 @@ gh attestation verify "<run_id>-chromium.json" \
 - **GitHub Pages 与分支保护**：仓库 Settings → Pages 选择 **Deploy from a branch** → `gh-pages` / `/ (root)`；建议为 `gh-pages` 建 Repository Ruleset，禁止 force-push 与删除分支，仅允许受控自动发布追加提交。
 - **看板文字与语言**：页面全部可见文字中英两套，取语言的顺序为 `?lang=en|zh`、`localStorage` 里上次的选择、`navigator.languages` 中先出现的 zh 或 en，都没有则英文；页头按钮切换，`<html lang>` 随之变。文字放 `bench/site/i18n.js`：新区块写 `{ zh, en }` 对象用 `pick()` 取，或用 `extend()` 加键后以 `t(key)` 取；结果 JSON 带来的中文标签与说明在 `DATA_EN` 补英文，缺译时原样显示中文。浏览器标签图标与演示站共用 `demo/` 下的 `favicon.ico`、`favicon.svg`、`apple-touch-icon.png`，由 `publish.mjs` 拷到 `gh-pages`。
 - **Firefox 并行 Job**：`bench-firefox` 与 `bench-chromium` 同规格（`ubuntu-24.04`）、同步骤，只把浏览器换成 Playwright Firefox（`run-ci.mjs --browser firefox` 自带 `/dev/shm` 临时目录），改 Chromium Job 的准备步骤时一并改它；发布容错见第 3 节“工作流安全与权限最小化”。
+
+### README 性能卡
+
+- **选数规则**：README（中英两份）“Performance / 性能”一节只放一张卡片图，只摆看板里表现好的数：8 个 C 计算核相对原生（几何平均与逐项横条，副行 Firefox 与 ARM 跑机）、冷启动到提示符、桌面就绪、热 `box.exec`、AI 沙箱原语（检查点、回滚、克隆）、核心运行时 brotli 体积、`tsc` 编译相对原生。`tools`、`kernel`、`python` 三类与其余 Node 项、多核加速比、ARM64 翻译不摆；全量照旧在看板公开，README 只给链接。
+- **出图**：`bench/ci/readme-card.mjs`（零依赖）从一次运行的 `<run>-{chromium,firefox,arm64}.json` 取数，出 `docs/perf/bench-{en,zh}-{light,dark}.svg`（960×540，无脚本、无外部字体、无 `foreignObject`），stdout 打出中英 alt 文字（`--fields` 改打“图上的数 ↔ JSON 字段 ↔ 原值”表）。取整写在脚本里：百分比取整；毫秒 ≥ 10 取整、< 10 留一位。同样输入逐字节一致。
+- **重出**：发版跑完基准、结果发布到 `gh-pages` 后，统筹 `git fetch origin gh-pages`，跑 `node bench/ci/readme-card.mjs --run <run 号>`（也可 `--dir <本地目录>`），把 stdout 的 alt 文字换进两份 README 的 `<img alt>`，四张 SVG 与 README 一起提交。换跑机、改字段名时脚本报 `missing …` 退出，先对齐字段再出图。
