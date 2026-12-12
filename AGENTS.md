@@ -214,7 +214,7 @@ flowchart TB
 - 浏览器里内核做完事空转 0.5 ms 再等门铃（`Platform.idleSpinMs`），改主循环要在三种浏览器各量 `git status` 与终端输出。
 - 合入 `main` 前 `npm run regress`（按改动）全绿：类型检查、单测、集成由推送触发的 GitHub Actions 跑（`regress.yml`，看 Job Summary），
   Chromium 在云端，Firefox 与编程序在工作站；发版前 `full` 全绿，WebKit 只记录；
-  换浏览器镜像也跑 full，只换个别程序时加跑用它的文件。失败的测试文件自动复跑一次（≤5 个，`--no-rerun` 关），复跑仍败的按 testing.md 归类。测试读不经导入的文件：路径写字面量或加进 `RULES`。
+  换浏览器镜像也跑 full，只换个别程序时加跑用它的文件。失败文件自动复跑一次（真失败 ≤5 个，口径见 testing.md；`--no-rerun` 关），仍败的按它归类；不经导入读的文件写字面量路径或进 `RULES`。
 - 测试（11-27 定）：纯逻辑用例只在 Node 集成全跑，浏览器只留引擎与宿主差异的步骤；跑数不进门槛；测试镜像不压缩、共用一份；压测够用即可。
 - 许可证 Apache-2.0：浏览器产物只用宽松许可的依赖，copyleft 的只作为镜像里独立的、不入库的程序；新增第三方材料记进
   NOTICE；随 release 分发的程序附许可文本与清单，copyleft 组件的对应源码放同一个 release，链进去的自有源文件 `Apache-2.0 OR MIT`。
