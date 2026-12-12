@@ -496,6 +496,23 @@ describe('the registry', () => {
     await pause(0);
   });
 
+  it('launchers in a folder on the desktop are launchers (one folder down, not two); a link is its application', async () => {
+    const f = new Files();
+    f.nodes.set('/root', 'dir');
+    f.put('/usr/bin/foot', 'x', 0o755);
+    f.put('/usr/share/applications/foot.desktop', entry({ Name: 'Foot', Exec: 'foot' }));
+    f.link(`${DESKTOP}/示例/foot.desktop`, '/usr/share/applications/foot.desktop');
+    f.put(`${DESKTOP}/示例/mine.desktop`, entry({ Name: 'Mine', Exec: 'foot' }));
+    f.put(`${DESKTOP}/示例/deeper/far.desktop`, entry({ Name: 'Far', Exec: 'foot' }));
+    const { apps, started } = registry(f);
+    const list = await apps.list();
+    assert.deepEqual(list.filter((a) => a.desktop).map((a) => a.id), [`${DESKTOP}/示例/foot.desktop`, `${DESKTOP}/示例/mine.desktop`]);
+    const pid = await apps.launch(`${DESKTOP}/示例/foot.desktop`);
+    assert.equal(apps.appOf(pid, 'foot'), 'foot.desktop');
+    for (const s of started) s.exit(0);
+    await pause(0);
+  });
+
   /** The registry's clock and timers in the test's hands: `pass(ms)` is that much time, and what was due in it done. */
   const clock = (): { pass(ms: number): Promise<void>; restore(): void } => {
     let now = 1000;

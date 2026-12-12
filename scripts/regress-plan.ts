@@ -66,8 +66,8 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   browser: { bundles: ['browser.host.js', 'desktop.browser.js', 'portal.agent.js'], source: /\b(?:browser\.host|desktop\.browser|portal\.agent)\.js\b|\bopenBrowser\b|playwright|display-browser|appwin|pywebview|webview-nodejs/i },
   // The runtime and persistent cache of AArch64 Linux programs, loaded on demand (docs/arm64-jit.md).
   arm64: { bundles: ['arm64.js', 'arm64.cache.js'], source: /\barm64\b/ },
-  // The site's front page, the desktop (demo/index.html, demo/desktop.ts): the steps that open it name its script.
-  'desktop-page': { bundles: ['computer.js'], source: /\bcomputer\.js\b/ },
+  // The site's front page, the desktop (demo/index.html, demo/desktop.ts) with its replay column: the steps that open it name its scripts.
+  'desktop-page': { bundles: ['computer.js', 'replay.js'], source: /\b(?:computer|replay)\.js\b/ },
 };
 
 /**
@@ -171,6 +171,12 @@ export const RULES: Rule[] = [
     id: 'ci',
     match: /^\.github\/workflows\//,
     why: 'GitHub Actions jobs (the AArch64 memory-order check on an ARM host): run on GitHub, by hand and at most a few times a day, not a gate',
+    select: [],
+  },
+  {
+    id: 'site-tools',
+    match: /^scripts\/(?:pack-pages|record-replay)\.mjs$/,
+    why: "the site's Cloudflare Pages package and the replays' videos: made by hand from a build, nothing in the repository runs them",
     select: [],
   },
   { id: 'compat', match: /^tests\/compat\//, why: 'npm run test:compat and the profiles: run by hand, not a gate', select: [] },

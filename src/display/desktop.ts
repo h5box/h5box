@@ -399,8 +399,8 @@ export function createDesktop(h: DesktopHost): Desktop {
     }
     names = now;
     const have = new Set(listed.map((i) => i.path));
-    // The launchers the registry has read and the listing has not (yet): as themselves.
-    const rest = apps.filter((a) => a.desktop && !have.has(a.id)).map((a): Item => ({ path: a.id, name: a.name, dir: false, app: a }));
+    // The launchers the registry has read and the listing has not (yet): as themselves (those in a folder on it stay in the folder).
+    const rest = apps.filter((a) => a.desktop && !have.has(a.id) && a.id.lastIndexOf('/') === DESKTOP_DIR.length).map((a): Item => ({ path: a.id, name: a.name, dir: false, app: a }));
     const mounts = fs.places().filter((p) => p.kind === 'mount' && p.path !== HOME).map((p): Item => ({ path: p.path, name: p.name, dir: true, place: p }));
     deskView.show(fs.sort([...fs.system(), browserIcon, ...mounts, ...listed, ...rest]));
     if (ready && appsDone && listing && listing.state !== 'loading') (ready(), (ready = undefined));

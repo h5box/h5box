@@ -25,9 +25,21 @@
         overflow: hidden;
         background: #0a1024;
       }
+      /* The replay column on the right (demo/replay): --side is the room it keeps, set before the desktop is drawn. */
       #screen {
         position: fixed;
-        inset: 0;
+        inset: 0 var(--side, 0px) 0 0;
+      }
+      #replay {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        width: var(--side, 0px);
+        z-index: 1;
+      }
+      #replay[hidden] {
+        display: none;
       }
       #splash {
         position: fixed;
@@ -158,10 +170,14 @@
         text-wrap: balance;
         z-index: 2;
       }
+      /* At the screen's top right, clear of the replay column; not while a replay is recorded (?record=). */
+      html[data-record] #vk-bench-link {
+        display: none;
+      }
       #vk-bench-link {
         position: fixed;
         top: 10px;
-        right: 12px;
+        right: calc(var(--side, 0px) + 12px);
         padding: 4px 10px;
         border-radius: 999px;
         border: 1px solid rgba(255, 255, 255, 0.18);
@@ -170,6 +186,11 @@
         font: 12px/1.4 ui-monospace, 'SF Mono', Menlo, Consolas, 'PingFang SC', 'Microsoft YaHei', monospace;
         text-decoration: none;
         z-index: 2;
+      }
+      @media (max-width: 600px) {
+        #vk-bench-link {
+          display: none;
+        }
       }
       #vk-bench-link:hover {
         background: rgba(22, 27, 34, 0.94);
@@ -188,6 +209,7 @@
   </head>
   <body>
     <div id="screen"></div>
+    <div id="replay" hidden></div>
     <div id="splash" data-state="booting">
       <div class="card">
         <p class="name"><img src="icons/wordmark.svg" alt="h5box" width="170" height="44" /></p>

@@ -6,7 +6,7 @@
 // launchers in ~/Desktop, and the hicolor icon theme's directories. Nothing is read until asked; while someone watches
 // (onApps, a desktop on a page), the host's watch says when to read again, and a change is told once it settles.
 // A new home (no ~/Desktop) gets the image's /etc/skel/Desktop: the defaults stay where a volume covers /root, and a
-// launcher the user deletes stays deleted.
+// launcher the user deletes stays deleted. Launchers in a folder on the desktop (one down) are launchers too.
 
 import { EINVAL, ENOENT, expandExec, failure, list, localized, locales, parseEntry, splitExec, truth, unescape, type Keys } from './desktop-entry.ts';
 import { DESKTOP, HOME } from './home.ts';
@@ -487,11 +487,20 @@ export class Apps {
       }
     };
     for (const d of DATA) await walk(`${d}/applications`, '', 0);
-    dirs.push(DESKTOP);
-    for (const n of await names(DESKTOP)) if (!n.dir && n.name.endsWith('.desktop')) await read(`${DESKTOP}/${n.name}`, `${DESKTOP}/${n.name}`, true);
+    // The desktop's launchers, and those in its folders (one down: a folder of them is opened as a file window).
+    const launchers = async (dir: string, depth: number): Promise<void> => {
+      dirs.push(dir);
+      for (const n of await names(dir)) {
+        const file = `${dir}/${n.name}`;
+        if (n.dir) {
+          if (depth < 1) await launchers(file, depth + 1);
+        } else if (n.name.endsWith('.desktop')) await read(file, file, true);
+      }
+    };
+    await launchers(DESKTOP, 0);
     // A launcher on the desktop named as an application and with its keys is that application's: one program, one id.
     for (const e of entries.values()) {
-      const of = e.desktop ? entries.get(e.id.slice(DESKTOP.length + 1)) : undefined;
+      const of = e.desktop ? entries.get(e.id.slice(e.id.lastIndexOf('/') + 1)) : undefined;
       if (of && !of.desktop && of.keys.size === e.keys.size && [...of.keys].every(([k, v]) => e.keys.get(k) === v)) e.app = of.id;
     }
     // The hicolor theme's directories: NxN (and NxN@S), scalable; each with its contexts (apps, …). No index.theme is read.
