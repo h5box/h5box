@@ -2,8 +2,8 @@
 
 照任务书做了“要做”1–3：源码附件按许可义务收拢（方案 5.2 第 1 步），程序包整个换成确定性 xz、不拆，文档同步。
 在工作站 `~/h5box-toolchain/w316-asset-size/` 上用 v0.10.0 的 stage 与输入、`apps-sc3r-office.tgz`、918b6869 回归的 `node.jsexe` 出了
-v0.11.0 的两个附件：程序包 **205,979,836 B**，源码附件 **267,827,200 B**（v0.10.0 是 281,503,110 B 与 1,826,897,920 B）。
-验收 5 条都跑了，都过；没发版、没上传、没打标签，没改 `src/`、`.github/`。
+v0.11.0 的两个附件：程序包 **205,959,804 B**，源码附件 **267,827,200 B**（v0.10.0 是 281,503,110 B 与 1,826,897,920 B；数字是返工后的）。
+验收 5 条都跑了，都过；返工见文末“返工”一节；没发版、没上传、没打标签，没改 `src/`、`.github/`。
 
 ## 改了什么
 
@@ -15,9 +15,9 @@ v0.11.0 的两个附件：程序包 **205,979,836 B**，源码附件 **267,827,2
 
 要点（细节在提交说明与 `docs/third-party-programs.md`“源码附件‘不附’范围与依据”）：
 
-- **两层守卫**（`check.sh`）：① 略去的组件不得进入“文件”表里许可或任一同文件组件含 `GPL`（含 LGPL、AGPL）的文件；② 略去的组件自己的许可
-  不得是 GPL 或 `MPL|AFL|Academic Free|EPL-|CDDL|EUPL`。同一组件在某个文件里取宽松那支时，在“文件”表的组件名后写“按 X 用”
-  （只用在 `node-native.wasmlib` 的 Mbed TLS；它在 git、curl 里仍按 GPL 那支、整包附）。libdbus 的许可列改写为“AFL-2.1 OR GPL-2.0-or-later（按 AFL-2.1 用…）”。
+- **两层守卫**（返工后在 `guard.awk`，见“返工”）：① 略去的组件自己的许可要在宽松白名单里；② 它进入的每个文件的许可、同文件每个组件的许可
+  都要在白名单加弱 copyleft（MPL-2.0、AFL-2.1、Artistic-2.0、Vim）里，GPL、LGPL 与认不出的一律 FAIL。同一组件在某个文件里取宽松那支时，
+  在“文件”表的组件名后写“按 X 用”，X 须是原表达式 OR 的一支（只用在 `node-native.wasmlib` 的 Mbed TLS；它在 git、curl 里仍按 GPL 那支、整包附）。
 - **crate**：`omitted()` 只挑所有使用者都被 `omit crates` 点名、`spdx()` 判为宽松、且有自己许可文件的 crate。
   MPL 的 symphonia 16 个、smartstring、acadrust，CC0 的 tiny-keccak，带 OFL 字体的 `epaint_default_fonts`，
   没有许可文件的 `vex-sdk`、`wasip1`、`fortanix-sgx-abi` 留在 `rust/crates/`（23 个 `.crate`）。全部 23 个 Rust 程序都有 `omit crates` 行；
@@ -38,7 +38,7 @@ v0.11.0 的两个附件：程序包 **205,979,836 B**，源码附件 **267,827,2
 
 ## 验收
 
-1. **同一日期两遍逐字节一致、`CHECK-DONE`**：`final.sh` 在 399618b（与分支头的 `tools/release/` 相同）上并行跑两遍
+1. **同一日期两遍逐字节一致、`CHECK-DONE`**（第一轮；返工后在 efcad69 上重跑的两遍见“返工”）：`final.sh` 在 399618b（与分支头的 `tools/release/` 相同）上并行跑两遍
    `release.sh 0.11.0 2026-12-12`（`taskset` 单核、`nice 19`，见“与任务书不同的做法”）。
 
    ```
@@ -101,11 +101,11 @@ v0.11.0 的两个附件：程序包 **205,979,836 B**，源码附件 **267,827,2
 
 | 附件 | v0.10.0（B） | 本分支出的 v0.11.0（B） | 变化 |
 | --- | ---: | ---: | ---: |
-| 程序包 | `h5box-apps-0.10.0.tar.gz` 281,503,110 | `h5box-apps-0.11.0.tar.xz` 205,979,836 | −26.8% |
+| 程序包 | `h5box-apps-0.10.0.tar.gz` 281,503,110 | `h5box-apps-0.11.0.tar.xz` 205,959,804 | −26.8% |
 | 源码附件 | `h5box-apps-0.10.0-source.tar` 1,826,897,920 | `h5box-apps-0.11.0-source.tar` 267,827,200 | −85.3% |
 | 浏览器运行时 | `h5box-dist-0.10.0.tar.gz` 2,320,557 | 未出（本任务不打 dist；v0.11 主包与伴生包各有 2.0 MiB 上限） | — |
 | `SHA256SUMS` | 7,494 | 未出（发版时拼） | — |
-| 合计 | 2,110,729,081 | 473,807,036（两个 apps 附件）；加 v0.10.0 大小的 dist 约 476.1 MB，按 dist 与伴生包各取上限 2 MiB 算 ≤ 478.0 MB | 约 −77% |
+| 合计 | 2,110,729,081 | 473,787,004（两个 apps 附件）；加 v0.10.0 大小的 dist 约 476.1 MB，按 dist 与伴生包各取上限 2 MiB 算 ≤ 478.0 MB | 约 −77% |
 
 源码附件内容 267,538,091 B（331 个文件）：`upstream/` 234,997,027、`h5box/` 25,408,130、`rust/` 4,284,024、`patches/` 2,777,425，其余是两份清单与 tar 头。
 `archive/`（本地留，不发）961 个文件，1,928,334,139 B。单遍 `release.sh` 在负载下 694–912 s（`xz -6` 单线程打 660 MB 约 5 分钟；v0.10.0 用 gzip 时 387 s）。
@@ -114,12 +114,12 @@ v0.11.0 的两个附件：程序包 **205,979,836 B**，源码附件 **267,827,2
 
 | 路径 | 大小（B） | sha256 |
 | --- | ---: | --- |
-| `out/h5box-apps-0.11.0.tar.xz` | 205,979,836 | `0e1b6766a9835ac799eeddee4cc3f5d110c87c4d0f96dc12405d2ddacad21a1b` |
-| `out/h5box-apps-0.11.0-source.tar` | 267,827,200 | `7486fc42308709d52656ce936d3538465de89fe4346491451e57863f7aba17c4` |
-| `out/SHA256SUMS` | 186 | 上面两行（与 `release.sh` 出的 `SHA256SUMS` 逐字节相同） |
+| `out/h5box-apps-0.11.0.tar.xz` | 205,959,804 | `60a1af6ab2a3d78758b2a64c47bcf60acfb993c89c93ca03ba58a8dc4cdacd20` |
+| `out/h5box-apps-0.11.0-source.tar` | 267,827,200 | `4a52b353c0fe394e8733098728bee13ce6d79e695a24f63266047b7e413e4ebe` |
+| `out/SHA256SUMS` | 186 | 上面两行（返工后两遍终跑出的，与 `release.sh` 出的 `SHA256SUMS` 逐字节相同） |
 | `out/archive/` | 961 个文件，1,928,334,139 | 本地留存的不附原包与 `archive/SHA256SUMS`（`sha256sum -c` 通过）；都是 v0.10.0 stage/输入的硬链接，不另占盘 |
 
-`scripts/`：`run.sh`（一遍 `release.sh`）、`final.sh`（两遍并比对）、`neg.sh`（反证）、`libcxx-part.sh`、`cmp-apps.sh`、`two.sh`；`logs/`：各次输出（`neg-summary.txt` 是反证汇总）。
+`scripts/`：`run.sh`（一遍 `release.sh`）、`final.sh`（两遍并比对）、`neg.sh`（反证）、`neg2.sh` 与 `negq.sh`（返工的反例）、`libcxx-part.sh`、`cmp-apps.sh`、`two.sh`；`logs/`：各次输出（`neg-summary.txt` 是反证汇总）。
 克隆与输入（`repo/`、`inputs/`）、各遍的 stage 与反证副本已删；重跑要按上文“推进到基于 0.10.0”重建 `inputs/`、克隆分支到 `repo/`。没有留下容器与后台进程。
 
 ## 与任务书、方案不同的做法
@@ -140,8 +140,76 @@ v0.11.0 的两个附件：程序包 **205,979,836 B**，源码附件 **267,827,2
   按上游提交能取到同样的源码树，但取不到同样字节的 tar.gz。它们都是宽松许可/OFL，没有源码义务，按任务书改链接；若要“下载即可核对 sha256”，只能照旧附（约 57 MB，会超 270 MB）。
 - **270 MB 余量很小**：267.83 MB。v0.11 再加程序（如 llama.cpp）时，若链进 GPL/LGPL 部件会直接顶到上限；下一步最大的空间在 OpenH264 的 `part`（−59.4 MB）。
 - 模板里 `THIRD-PARTY.md` 的“说明”各节我按新做法改了措辞（Rust 程序、Rust 写的 Python 扩展、PdfCraft、三维建模、CAD、图像编辑、h5box 自己的部分），请过目。
-- `docs/third-party-programs.md` 顶部表里 v0.9.0 源码附件的位置（`w85-rel090/out-1`）已不存在；没改那张表。
 
 ## 没做成的
 
 无。
+
+## 返工
+
+先把 origin/main（c1e79e6）合进分支（合并提交 75545cf，没碰 `tools/release/`），改动在 efcad69 与本报告的提交里。
+
+### 逐条改法
+
+| 条 | 改法 |
+| --- | --- |
+| H1 | `check.sh` 的两层守卫移进新的 `guard.awk`：每条 `omit upstream` 都跑两层，不看 NF；第三列只许 `noted`（现只有 linux-uapi）里的组件带，别的带了就 FAIL，且照样跑两层 |
+| H2 | `omit crates <程序>`：程序本身按“文件”表那一行判第 2 层（有 `LICENSES/<程序>/` 的按目录对，否则按 `<程序>.wasm` 那行；`std` 对 rust），许可列先按“按 X 用”取 X，含 GPL 等即 FAIL |
+| M1 | 黑名单换白名单：`CRATES_OK`（crate 共用）加 OFL-1.1、UFL-1.0、FTL、bzip2-1.0.6、blessing、curl、PSF-2.0、CNRI-Python、MIT-CMU、libpng-2.0、Qhull、HPND、X11 变体、Info-ZIP、BSL-1.0、Bitstream-Vera 等与 `LicenseRef-{Arev,DEC,matplotlib}`、公有领域；SPDX 判定抽成 `spdx.awk`（`/` 作 AND、括号、`WITH` 例外须在表里）。认不出的一律 FAIL；第 2 层另许 MPL-2.0、AFL-2.1、Artistic-2.0、Vim。说明文字不分大小写再拒一遍 gpl、general public、affero、mpl、epl、cddl、artistic、copyleft、cc-by-sa 等；版本号样的词不在表里也 FAIL。为此把模板里写成散文的许可改成标识（libxkbcommon→LicenseRef-DEC，DejaVu→Bitstream-Vera AND LicenseRef-Arev，matplotlib→LicenseRef-matplotlib，FreeType 写全 `FTL OR GPL-2.0-or-later（按 FTL 用）`） |
+| M2 | “按 X 用”的 X 必须是原表达式按 ` OR ` 拆出的一支，“组件”“文件”两表的每格都查 |
+| M3 | “文件”表里对不上“组件”任一行的组件名 FAIL；组件与 `LICENSES/` 目录一一对应时精确对，共用一个目录的各行都查；略去的组件一行“文件”也没进也 FAIL |
+| M4 | NOTICE 那段改成 `.tar.xz`（0.11.0 前为 `.tar.gz`）与新规矩 |
+| M5 | README-src、THIRD-PARTY 的 tzcode/tzdata 与 matplotlib 字体/Qhull 两条、README-bin、third-party-programs.md 里“在源码附件里”的说法按实改；`check.sh` 加一条：略去的组件，三份文档表格外的行写 `upstream/<c>/` 即 FAIL |
+| M6 | `docs/releases/v0.11.0.md` 与 `finalize.sh` 文件头：Windows 11 自带 tar；Windows 10 用 7-Zip、Git Bash 或 WSL |
+| M7 | 查了 GitHub release：带程序包与源码附件的是 v0.1.0、v0.3.0、v0.4.0、v0.10.0；v0.2.0、v0.5.0–v0.9.0 只挂 `h5box-dist`。third-party-programs.md 的留存说法与 v0.9.0 三行照此改 |
+| M8 | `release.sh` 开头 `unset XZ_OPT XZ_DEFAULTS GZIP TAR_OPTIONS`、`export LC_ALL=C`、`umask 022`；tar 加 `--format=gnu`，xz 加 `--check=crc64`（`finalize.sh` 与 `lib.sh` 的 part）；README-src 记打包所用 `tar (GNU tar) 1.35 与 xz (XZ Utils) 5.4.5`（`stage.sh` 现取） |
+| M9 | bench-ci.md:207 改为 `.tar.xz（v0.11.0 前为 .tar.gz）` |
+| 低 | stage.sh:25 去掉撇号；29 行 Git 快照写上提交号（“sha256 是这一份的，以提交为准”）；GitHub 标签归档注明以 sha256 为准；README-src 补 LGPL-2.1 §6 一句、npm 的 Artistic-2.0 补进只链依据 |
+
+### 反例
+
+每例在一份硬链接副本里改一处，整套 `release.sh 0.11.0 2026-12-12` 单核 `nice 19` 跑一遍（`scripts/neg2.sh <例> <old|new>`）；
+old 是返工前的分支头 258566e，new 是 efcad69。各例摘要在工作站 `logs/neg2/`。
+
+| 例（条） | 改动 | old：exit / FAIL | new：exit / FAIL（节选） |
+| --- | --- | --- | --- |
+| ffmpeg-note（H1） | `omit upstream ffmpeg COPYING.LGPLv2.1` | 1 / 2；**不附写法 0 / 0，`CHECK-DONE`** | 1 / 7；不附写法 1 / 5：`ffmpeg goes into ffmpeg.wasm, whose licence is LGPL-2.1-or-later`、`…with LAME: LGPL-2.0-or-later`、`ffmpeg is omitted, but 组件 FFmpeg… is under LGPL-2.1-or-later`、`omit upstream ffmpeg has a licence note, which only linux-uapi may have` |
+| crate-prog（H2） | `wl-copy.wasm` 那行许可改成 GPL-3.0-or-later，rust、wl-clipboard-rs 改回附 | 0 / 0，`CHECK-DONE` | 1 / 3：`the program wl-copy (omit crates) goes into wl-copy.wasm… whose licence is GPL-3.0-or-later`（wl-paste、std 同） |
+| vim（M1） | `omit upstream vim` | 1 / 2；**不附写法 0 / 0，`CHECK-DONE`** | 1 / 3；不附写法 1 / 1：`vim is omitted, but 组件 Vim（…） is under Vim` |
+| dbus-anyx（M2） | `omit upstream dbus`，libdbus 改“按 MIT 用” | 1 / 2；**不附写法 0 / 0，`CHECK-DONE`** | 1 / 4；不附写法 1 / 2：`组件 libdbus…: 按 MIT 用, which is no branch of AFL-2.1 OR GPL-2.0-or-later`、`source/README.md says upstream/dbus/ is there` |
+| name-unmatched（M3） | `sdl3-demo.wasm` 那行多写“readline（GPL-3.0-or-later）” | 0 / 0，`CHECK-DONE` | 1 / 1：`文件 sdl3-demo.wasm: readline（GPL-3.0-or-later） is the name of no row of 组件` |
+| upstream-text（M5） | “说明”加一行“SDL3 源码在源码附件的 `upstream/sdl3/`” | 0 / 0，`CHECK-DONE` | 1 / 1：`THIRD-PARTY.md says upstream/sdl3/ is there: …` |
+| xz-opt（M8） | 环境里 `XZ_OPT=-9e` | 0 / 0，但程序包 `1ea9a680…`、源码附件 `7d347521…`，与同代码的基线 `0e1b6766…`、`7486fc42…` 都不同 | 0 / 0，`60a1af6a…`、`4a52b353…`，与两遍终跑相同 |
+| mbedtls（第一轮） | `omit upstream mbedtls` | 第一轮：1 / 6 | 1 / 4：`mbedtls goes into git-remote-http.wasm, whose licence is GPL-2.0-only`、`…with Git: GPL-2.0-only` |
+| zlib（第一轮） | `omit upstream zlib` | 第一轮：1 / 8 | 1 / 9：进 `ffmpeg.wasm`（LGPL、LAME）、`git.wasm`、`git-remote-http.wasm`（GPL）各报 |
+| dbus（第一轮） | `omit upstream dbus` | 第一轮：1 / 3 | 1 / 4：`dbus is omitted, but 组件 libdbus… is under AFL-2.1` |
+| ca-certificates（第一轮） | `omit upstream ca-certificates` | 第一轮：1 / 3 | 1 / 3：`ca-certificates is omitted, but 组件 Mozilla 的 CA 证书包… is under MPL-2.0` |
+| crates-unfiltered（第一轮） | `omitted()` 去掉许可筛选 | 第一轮：1 / 20 | 1 / 20：`rust/crates/acadrust-0.6.6.crate is omitted, but its licence is MPL-2.0` 等 |
+
+说明：
+
+- ffmpeg-note、vim、dbus-anyx 只改 `components.tsv` 时，旧 `check.sh` 并非 0 FAIL，但 2 条 FAIL 都来自一致性检查，不是许可守卫：
+  `THIRD-PARTY.md gives upstream/<c>/… which the source attachment does not have` 与 `组件 <c>: names upstream/<c>/, which is omitted`，
+  报的是模板那一行仍写着源码路径。所以每例另跑一个“不附写法”（`COH=1`）：把“组件”那行照略去的组件该有的样子改成“不附：<上游地址>”与 sha256。
+  旧代码上这三例都是 exit 0、0 FAIL、`CHECK-DONE`，许可守卫确实被绕过；新代码上都 FAIL、exit 1，报的有许可、第三列或“按 X 用”。
+- dbus-anyx 的不附写法在新代码上没有第 1 层那条，因为“按 MIT 用”让第 1 层按 MIT 判了；拦住它的是 M2。另一条 FAIL 是
+  `README-src` 的 WordCraft 构建说明写着 `upstream/dbus/`，即 M5 的新规则（dbus、dbus-anyx 同）。
+- xz-opt 不会 FAIL，因为改法是让环境变量不起作用，而不是去检查它：旧代码出的附件跟着 `XZ_OPT` 变了，新代码出的与终跑逐字节相同。
+- 第一轮的 5 例在新代码上照样 FAIL。mbedtls 比第一轮少 2 条：第一轮的黑名单看见它自身许可 `Apache-2.0 OR GPL-2.0-or-later` 里的 GPL
+  就报（“its own licence”与“with Mbed”两条），白名单按 OR 取 Apache-2.0 那支，判得过；拦它的是第 2 层，它进了 GPL 的 `git-remote-http.wasm`。
+
+### 两遍终跑与体积
+
+`final.sh` 在 efcad69 上并行跑两遍（6、7 号核），两遍都 `CHECK-DONE`、0 个 FAIL、exit 0（771 s、779 s），程序包、源码附件、`SHA256SUMS`、
+`archive/SHA256SUMS` 逐字节相同；守卫给 121 条“layers 1 and 2 checked”。
+
+```
+60a1af6ab2a3d78758b2a64c47bcf60acfb993c89c93ca03ba58a8dc4cdacd20  h5box-apps-0.11.0.tar.xz      205,959,804 B
+4a52b353c0fe394e8733098728bee13ce6d79e695a24f63266047b7e413e4ebe  h5box-apps-0.11.0-source.tar  267,827,200 B
+```
+
+体积：程序包比第一轮（205,979,836 B）小 20,032 B，解开后大 10,240 B。两包成员清单相同，包内 `SHA256SUMS` 只有
+`README.md`、`THIRD-PARTY.md` 两行不同（措辞改了）；第一轮也已是 gnu 格式、CRC64 校验（本机 tar 1.35 与 xz 5.4.5 的默认值），
+所以 `--format=gnu`、`--check=crc64` 只是把默认值钉死，不改字节；体积的变化只来自这两份文档改了之后 xz 的压缩结果。
+源码附件大小不变（README 多 1,070 B，tar 按 10 KiB 记录补齐，总长没变）、sha256 变了：包内 `SHA256SUMS` 只有 `README.md` 一行不同，
+其余成员与第一轮逐字节相同；`archive/SHA256SUMS` 与第一轮相同。
