@@ -335,6 +335,7 @@ export default async function ({ page, step, assert, root, browserName }) {
       await until(q, 'the notice gone', () => document.getElementById('notice').hidden && !window.h5box.volumesPending, undefined, 30_000);
     });
 
+    // The screen is the window less the replay column on its right (demo/replay), which keeps it to the window's edge.
     await step('desktop page: the desktop follows the window, no scroll bar', async () => {
       for (const [width, height] of [[1024, 600], [1920, 1080], [1280, 800]]) {
         await p.setViewportSize({ width, height });
@@ -343,7 +344,8 @@ export default async function ({ page, step, assert, root, browserName }) {
           `taskbar across ${width}x${height}`,
           ([w, h]) => {
             const r = document.querySelector('#screen > div')?.shadowRoot?.querySelector('.panel')?.getBoundingClientRect();
-            return r && r.left === 0 && Math.round(r.right) === w && Math.round(r.bottom) === h;
+            const side = document.getElementById('replay').getBoundingClientRect();
+            return r && r.left === 0 && Math.round(r.right) === Math.round(side.left) && Math.round(side.right) === w && Math.round(r.bottom) === h;
           },
           [width, height],
           20_000,
@@ -353,7 +355,8 @@ export default async function ({ page, step, assert, root, browserName }) {
         // The display's output is the window's (device pixels), not only the page's boxes.
         await until(p, `output ${width}x${height}`, async ([w, h]) => {
           const o = await window.h5box.display.info();
-          return Math.round(o.width / o.scale) === w && Math.round(o.height / o.scale) === h;
+          const sw = Math.round(document.getElementById('screen').getBoundingClientRect().width);
+          return sw < w && Math.round(o.width / o.scale) === sw && Math.round(o.height / o.scale) === h;
         }, [width, height], 20_000);
       }
     });
