@@ -273,32 +273,42 @@ named_licences() {
 
 # omitted <LICENSES/rust-crates/crates.tsv> <dir>: what components.tsv's omit lines name, as paths under the source
 # attachment: each file of <dir>/upstream/<component>/, and rust/crates/<name>-<version>.crate of each crate whose
-# every program ("linked into") is an omit crates line's.
+# every program ("linked into") is an omit crates line's and whose licence is permissive (spdx): an MPL crate stays,
+# and so does one without a licence file of its own (LICENSES/ cannot stand for it).
 omitted() {
   for c in $(rows omit | awk -F '\t' '$1 == "upstream" { print $2 }'); do
     [ -d "$2/upstream/$c" ] || { echo "components.tsv omits upstream/$c, which $2 does not have" >&2; return 1; }
     (cd "$2" && find "upstream/$c" -type f)
   done
   rows omit | awk -F '\t' 'NR == FNR { if ($1 == "crates") o[$2] = 1; next }
-    !/^#/ && NF >= 5 { n = split($4, g, ","); for (i = 1; i <= n; i++) if (!(g[i] in o)) next; print "rust/crates/" $1 "-" $2 ".crate" }' - "$1"
+    !/^#/ && NF >= 5 && $5 != "" { n = split($4, g, ","); for (i = 1; i <= n; i++) if (!(g[i] in o)) next; print $1 "-" $2 "\t" $3 }' - "$1" > "$TMPD/omit-crates"
+  cut -f2 "$TMPD/omit-crates" | spdx_lines | paste - "$TMPD/omit-crates" | awk -F '\t' '$1 == 1 { print "rust/crates/" $2 ".crate" }'
 }
 
-# partname <file> <directory>: the name of a part line's package: <file> without .tar.*, -<directory>.tar.gz.
+# partname <file> <paths> <packed as>: the name of a part line's package: <packed as> when it is not -, else <file>
+# without .tar.*, -<paths>.tar.gz (one directory).
 partname() {
-  echo "${1%.tar.*}-$2.tar.gz"
+  if [ -n "${3:-}" ] && [ "$3" != - ]; then echo "$3"; else echo "${1%.tar.*}-$2.tar.gz"; fi
 }
 
-# part <package> <directory> <out>: <directory> under the package's top directory, packed the same way each time:
-# names sorted, owner 0, the time the package gives that directory as every member's, its modes (as finalize.sh's:
-# u+rw,go+r,go-w), gzip -n -9.
+# part <package> <paths> <out>: those paths (directories or files, space-separated) under the package's top
+# directory, packed the same way each time: in the order given, names sorted within each, owner 0, the time the
+# package gives the first one as every member's, its modes (as finalize.sh's: u+rw,go+r,go-w); gzip -n -9 for a
+# .tar.gz, xz -6 in one thread for a .tar.xz.
 part() {
   rm -rf "$TMPD/part" && mkdir "$TMPD/part"
   t=$(top "$1")
-  tar -xpf "$1" -C "$TMPD/part" "$t/$2"
-  m=$(stat -c %Y "$TMPD/part/$t/$2")
-  rm -f "$3"
-  (cd "$TMPD/part" && tar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@"$m" --mode=u+rw,go+r,go-w -cf - "$t/$2") |
-    gzip -n -9 > "$3"
+  set -f
+  set -- "$1" "$2" "$3" $(for p in $2; do echo "$t/$p"; done)
+  set +f
+  part_pkg=$1 part_out=$3
+  shift 3
+  tar -xpf "$part_pkg" -C "$TMPD/part" "$@"
+  m=$(stat -c %Y "$TMPD/part/$1")
+  rm -f "$part_out"
+  case $part_out in *.tar.xz) z='xz -6 -T1 -c' ;; *) z='gzip -n -9' ;; esac
+  (cd "$TMPD/part" && tar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@"$m" --mode=u+rw,go+r,go-w -cf - "$@") |
+    $z > "$part_out"
   rm -rf "$TMPD/part"
 }
 
@@ -306,7 +316,12 @@ part() {
 # every term of an AND, one of an OR, is in the list below ("/" is read as AND; X WITH Y is never in it). Each
 # identifier was put there after reading a licence text of that name among LICENSES/rust-crates/.
 spdx() {
-  echo "$1" | sed 's|/| AND |g; s/(/ ( /g; s/)/ ) /g' | awk -v ok='MIT Apache-2.0 BSD-2-Clause BSD-3-Clause Unlicense Unicode-3.0 Zlib 0BSD ISC IJG CDLA-Permissive-2.0' '
+  echo "$1" | spdx_lines
+}
+
+# spdx_lines: spdx of each line of its input, one 1 or 0 a line.
+spdx_lines() {
+  sed 's|/| AND |g; s/(/ ( /g; s/)/ ) /g' | awk -v ok='MIT Apache-2.0 BSD-2-Clause BSD-3-Clause Unlicense Unicode-3.0 Zlib 0BSD ISC IJG CDLA-Permissive-2.0' '
     function flat(e,   o, a, n, i, m, j, all) {
       n = split(e, o, / OR /)
       for (i = 1; i <= n; i++) { m = split(o[i], a, / AND /); all = 1; for (j = 1; j <= m; j++) if (a[j] != "1") all = 0; if (all) return 1 }

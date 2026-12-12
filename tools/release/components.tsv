@@ -35,16 +35,19 @@
 # omit upstream <component> [<licence note>] | omit crates <program>
 #   Source that the source attachment does not carry (docs/third-party-programs.md says which and why): the files of
 #   upstream/<component>/ (the previous release's too), or the crates.io crates whose every program in
-#   LICENSES/rust-crates/crates.tsv's "linked into" (ripgrep is rg.wasm's) is an omit crates line's. stage.sh moves
+#   LICENSES/rust-crates/crates.tsv's "linked into" (ripgrep is rg.wasm's) is an omit crates line's and whose licence
+#   is permissive (lib.sh: spdx; an MPL crate stays whatever program links it). An omitted component is under no GPL,
+#   MPL, AFL or the like, and goes into no file with a GPL part (check.sh: the two layers). stage.sh moves
 #   them to archive/ of $RELEASE_OUT, with its SHA256SUMS (kept where the release is made, not released); check.sh
 #   checks them against THIRD-PARTY.md, LICENSES/, crates.tsv and the list of permissive SPDX identifiers it has.
 #   A line with a licence note (a file of LICENSES/<component>/) leaves out the source of headers whose definitions
 #   alone go into the programs: check.sh checks that note and that the package holds none of the headers.
-# part <component> <file> <sha256> <directory> <url> <licence files>
-#   One directory of an upstream package that the source attachment carries alone: stage.sh checks dl/<file> (as
-#   published at <url>) against the sha256, packs <its top directory>/<directory>/ as upstream/<component>/<file without
-#   .tar.*>-<directory>.tar.gz (lib.sh: part) and keeps the package in archive/; check.sh packs it again and compares.
-#   The licence files are paths under the package's top directory.
+# part <component> <file> <sha256> <paths> <url> <licence files> [<packed as>]
+#   Some paths (directories or files, space-separated) of an upstream package that the source attachment carries
+#   alone: stage.sh checks dl/<file> (as published at <url>) against the sha256, packs them under its top directory as
+#   upstream/<component>/<packed as> (.tar.gz or .tar.xz; without it, one directory as <file without .tar.*>-<directory>
+#   .tar.gz) (lib.sh: part) and keeps the package in archive/; check.sh packs it again and compares. The licence files
+#   are paths under the package's top directory.
 # crate-licence <crate> <version> <file> <url> <sha256>
 #   A licence file of a crate whose .crate has none (only a crate named here may lack them; stage.sh fails on any
 #   other): <file> of its repository at the commit its .cargo_vcs_info.json names, dl/<crate>-<version>/<file> of
@@ -367,6 +370,7 @@ crate-member	ring	0.17.14	third_party/fiat/LICENSE
 pin	8f3a273	Dockerfile	LINUX_SHA256
 up	linux-uapi	linux-6.18.63.tar.xz	COPYING
 part	llvm	llvm-project-23.1.0.src.tar.xz	ab1f0e3ec52448c33e8782eaf0422504b87c7b016b22514653ee0d8fcee479ff	compiler-rt	https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.0/llvm-project-23.1.0.src.tar.xz	compiler-rt/LICENSE.TXT
+part	llvm	llvm-project-23.1.4.src.tar.xz	819ecf7351f1a66f76b2d701d8942faaf5faeb324cb90c9d5b090de142434bb2	runtimes libcxx libcxxabi libunwind libc cmake llvm/cmake llvm/utils/llvm-lit third-party LICENSE.TXT	https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.4/llvm-project-23.1.4.src.tar.xz	libcxx/LICENSE.TXT libcxxabi/LICENSE.TXT libunwind/LICENSE.TXT	llvm-project-23.1.4.src-runtimes.tar.xz
 omit	upstream	pillow
 omit	upstream	numpy
 omit	upstream	mesa-demos
@@ -397,6 +401,74 @@ omit	upstream	six
 omit	upstream	cppy
 omit	upstream	cycler
 omit	upstream	wl-clipboard-rs
+omit	upstream	modeling
+omit	upstream	nodejs
+omit	upstream	lvgl
+omit	upstream	openssl
+omit	upstream	raylib
+omit	upstream	noto-sans-sc
+omit	upstream	harfbuzz-subset
+omit	upstream	craft-libs
+omit	upstream	craft-libs-82ae5969
+omit	upstream	craft-libs-8945bdb0
+omit	upstream	craft-libs-8fa4db64
+omit	upstream	craft-libs-9888a585
+omit	upstream	craft-libs-6e03f65b
+omit	upstream	craft-libs-b8f7d93b
+omit	upstream	matplotlib
+omit	upstream	photocraft
+omit	upstream	python
+omit	upstream	vectorcraft
+omit	upstream	harfbuzz
+omit	upstream	pdfcraft
+omit	upstream	craft-fonts
+omit	upstream	sdl3
+omit	upstream	craft-i18n
+omit	upstream	craft-i18n-866aff71
+omit	upstream	craft-i18n-e02939ef
+omit	upstream	craft-i18n-bfed1eb8
+omit	upstream	wordcraft
+omit	upstream	rust
+omit	upstream	gridcraft
+omit	upstream	cadcraft
+omit	upstream	deckcraft
+omit	upstream	pandas
+omit	upstream	freetype
+omit	upstream	lxml
+omit	upstream	storytold-egui
+omit	upstream	storytold-egui-07c20531
+omit	upstream	storytold-egui-b9770908
+omit	upstream	storytold-egui-6d518fc7
+omit	upstream	storytold-winit
+omit	upstream	storytold-winit-0dfcec0e
+omit	upstream	winprint
+omit	upstream	sqlite
+omit	upstream	libxml2
+omit	upstream	libxslt
+omit	upstream	xz
+omit	upstream	sheenbidi
+omit	upstream	openssh
+omit	upstream	zstd
+omit	upstream	imgui
+omit	upstream	jq
+omit	upstream	unzip
+omit	upstream	zip
+omit	upstream	qhull
+omit	upstream	fonttools
+omit	upstream	libxkbcommon
+omit	upstream	foot
+omit	upstream	fontconfig
+omit	upstream	bzip2
+omit	upstream	fcft
+omit	upstream	pixman
+omit	upstream	brotli
+omit	upstream	regex
+omit	upstream	pybind11
+omit	upstream	libraqm
+omit	upstream	wayland
+omit	upstream	wayland-protocols
+omit	upstream	typing-extensions
+omit	upstream	tllist
 omit	upstream	linux-uapi	Linux-syscall-note
 omit	crates	ripgrep
 omit	crates	fd
@@ -405,3 +477,19 @@ omit	crates	pydantic-core
 omit	crates	rpds-py
 omit	crates	wl-copy
 omit	crates	wl-paste
+omit	crates	std
+omit	crates	wgpu-rs-triangle
+omit	crates	wgpu-rs-triangle-webgpu
+omit	crates	wgpu-rs-triangle-both
+omit	crates	wgpu-rs-compute
+omit	crates	egui-glow-demo
+omit	crates	egui-wgpu-demo
+omit	crates	egui-webgpu-demo
+omit	crates	egui-webgpu-gl-demo
+omit	crates	wordcraft
+omit	crates	gridcraft
+omit	crates	deckcraft
+omit	crates	pdfcraft
+omit	crates	modeling
+omit	crates	cadcraft
+omit	crates	photocraft

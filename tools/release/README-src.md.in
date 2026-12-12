@@ -1,20 +1,21 @@
 # h5box @VERSION@ 程序包的对应源码
 
-程序包附件 `h5box-apps-@VERSION@.tar.gz` 里那些程序的对应源码，与程序包放在同一个 GitHub release。哪个程序由哪些组件构成、每个源码包的 sha256 与构建记录，见该附件的 `THIRD-PARTY.md`；本附件的 `SHA256SUMS` 列出这里每个文件的 sha256；本版本的公开发布说明见 h5box 仓库中的 `docs/releases/v@VERSION@.md`。上游源码包都是原样（没有重新压缩），文件名与 sha256 同构建脚本里钉的一致。自 0.5.0 起，只进宽松许可程序的组件的源码不附，见下面的“不附的源码”。
+程序包附件 `h5box-apps-@VERSION@.tar.gz` 里那些程序的对应源码，与程序包放在同一个 GitHub release。哪个程序由哪些组件构成、每个源码包的 sha256 与构建记录，见该附件的 `THIRD-PARTY.md`；本附件的 `SHA256SUMS` 列出这里每个文件的 sha256；本版本的公开发布说明见 h5box 仓库中的 `docs/releases/v@VERSION@.md`。上游源码包都是原样（没有重新压缩），文件名与 sha256 同构建脚本里钉的一致。自 0.5.0 起有些组件的源码不附；0.11.0 起按许可的义务收拢：GPL、LGPL 的程序与链进它们的全附，MPL、AFL 的只附那个模块本身，别的不附，见下面的“不附的源码”。
 
 ## 目录
 
 ```text
 h5box-apps-@VERSION@-source/
-├── upstream/<组件>/   上游源码包（GNU 的另附签名）、Python 包的 sdist（纯 Python 的：PyPI 上发布的 wheel）；vim、ncurses 镜像、wali-musl、
-│                      LVGL、raylib、Dear ImGui、libxkbcommon 是 GitHub 对该标签或提交的归档，WALI-<提交>-build-files.tar.gz 是 WALI 那个
+├── upstream/<组件>/   上游源码包（GNU 的另附签名）；vim、ncurses 镜像、wali-musl 是 GitHub 对该提交的归档，
+│                      WALI-<提交>-build-files.tar.gz 是 WALI 那个
 │                      提交的构建文件（Makefile、toolchains/）；khronos/、webgpu-headers/ 是按提交取的单个文件；
-│                      llvm/ 的 `llvm-project-23.1.0.src-compiler-rt.tar.gz` 是 builtins 的源码（见“工具链”）
+│                      llvm/ 的 `llvm-project-23.1.0.src-compiler-rt.tar.gz` 是 builtins 的源码，`llvm-project-23.1.4.src-runtimes.tar.xz`
+│                      是 libc++、libc++abi、libunwind 的源码（各从发布包原样抽出，见“工具链”）
 ├── patches/           h5box 对第三方源码的补丁（@PATCHES_COMMIT@ 的 tools/toolchain/patches、rust/patches 与 wheels/*.patch）
-├── h5box/             toolchain-<提交>.tar.gz：各次构建时的 tools/toolchain/；h5box-<提交>.tar.gz：整个仓库
-│                      （aca413e：0.1.0 时的 prepare-wasm；6aa95a0：0.4.0 起重编、新加的程序所用的 prepare-wasm；
-│                      @NODE_COMMIT@：node.jsexe 的源码与 package-lock.json；@WORDCRAFT_COMMIT@：WordCraft；@GRIDCRAFT_COMMIT@：GridCraft；@DECKCRAFT_COMMIT@：DeckCraft；
-│                      @PDFCRAFT_COMMIT@：PdfCraft；@MODELING_COMMIT@：三维建模（SolidCraft）；@CADCRAFT_COMMIT@：CAD（CADCraft）；@PHOTOCRAFT_COMMIT@：图像编辑（PhotoCraft））
+├── h5box/             toolchain-<提交>.tar.gz：本包各程序构建时的 tools/toolchain/；h5box-<提交>.tar.gz：整个仓库
+│                      （aca413e：0.1.0 时的 prepare-wasm；6aa95a0：0.4.0 起重编、新加的程序所用的 prepare-wasm）。
+│                      别的提交（node.jsexe 的 @NODE_COMMIT@、七款桌面程序的构建提交）在 h5box 仓库里：
+│                      https://github.com/h5box/h5box/tree/<提交>
 └── rust/              crates/：来自 crates.io 的依赖原包（crates.tsv 含版本、Cargo.lock 校验和与使用方）
                        git-crates.tsv：Git 依赖的来源、许可与源码归档。<名字>.crates.txt：各构建的依赖清单
 ```
@@ -35,7 +36,7 @@ h5box-apps-@VERSION@-source/
 | `python3.wasm`、`python3-lib.tar.gz` | python、openssl、sqlite、zlib、bzip2、xz、zstd、wali-musl | `h5box/toolchain-fb83b04.tar.gz` |
 | `sqlite3.wasm` | sqlite、linenoise、wali-musl | `h5box/toolchain-98f684d.tar.gz` |
 | `node-native.wasmlib` | mbedtls、brotli、zstd、nghttp2、sqlite、wali-musl | `h5box/toolchain-5f9bdc8.tar.gz`（`patches/mbedtls-small-factors-trial-division.patch` 由 `build-node-native.sh` 打在 Mbed TLS 上） |
-| `node.jsexe` | nodejs、以及 `h5box/h5box-@NODE_COMMIT@.tar.gz` | —（`npm run build:node`） |
+| `node.jsexe` | nodejs、以及 h5box 仓库的 @NODE_COMMIT@ 提交 | —（`npm run build:node`） |
 | `node-amaro.js` | nodejs（deps/amaro） | —（`npm run build:node`） |
 | `npm.tar.gz` | nodejs（deps/npm） | —（`npm run build:node`） |
 | `ffmpeg.wasm` | ffmpeg、openh264、libvpx、opus、libogg、libvorbis、lame、libwebp、dav1d、zlib、llvm、wali-musl | `h5box/toolchain-de5af0a.tar.gz` |
@@ -79,36 +80,42 @@ h5box-apps-@VERSION@-source/
 | `gles3-check.wasm` | khronos、wayland、wayland-protocols、wali-musl | `h5box/toolchain-66c0061.tar.gz` |
 | `wgpu-windows.wasm` | webgpu-headers、wayland、wayland-protocols、wali-musl | `h5box/toolchain-b2ce038.tar.gz` |
 | `wgpu-rs-triangle.wasm`、`wgpu-rs-triangle-webgpu.wasm`、`wgpu-rs-triangle-both.wasm`、`wgpu-rs-compute.wasm` | rust、webgpu-headers、khronos、wayland、libxkbcommon、wali-musl、以及 `rust/crates/`（`rust/<程序>.crates.txt`） | `h5box/toolchain-063ca2e.tar.gz` |
-| `foot.desktop` | —（h5box 的 `tools/toolchain/desktop/`） | `h5box/h5box-@NODE_COMMIT@.tar.gz` |
+| `foot.desktop` | —（h5box 的 `tools/toolchain/desktop/`） | `h5box/toolchain-@PATCHES_COMMIT@.tar.gz` |
 | `egui-glow-demo.wasm`、`egui-wgpu-demo.wasm` 与对应桌面文件 | rust、khronos、wayland、libxkbcommon、wali-musl 与 `rust/egui-*-demo.crates.txt` 列出的原始 crate | `h5box/toolchain-063ca2e.tar.gz` |
 | `egui-webgpu-demo.wasm`、`egui-webgpu-gl-demo.wasm` 与对应桌面文件 | rust、webgpu-headers、khronos（`-gl` 那版）、wayland、libxkbcommon、wali-musl 与 `rust/egui-webgpu*-demo.crates.txt` 列出的原始 crate | `h5box/toolchain-063ca2e.tar.gz` |
 | `wl-copy.wasm`、`wl-paste.wasm` | wl-clipboard-rs（上游地址与摘要见 THIRD-PARTY.md）、rust、wali-musl 与 `rust/wl-*.crates.txt` 列出的原始 crate | `h5box/toolchain-8ad6f03.tar.gz`（`wl-paste.wasm`：`h5box/toolchain-98f684d.tar.gz`） |
-| `wordcraft.wasm`、`wordcraft.desktop`、`wordcraft.svg` | wordcraft、craft-libs、craft-i18n、craft-fonts、storytold-egui、storytold-winit、vectorcraft、winprint、harfbuzz-subset、dbus（libdbus）。依赖与许可详见 `rust/wordcraft.crates.txt` 和 `rust/git-crates.tsv` | `h5box/toolchain-@WORDCRAFT_COMMIT@.tar.gz`、`h5box/h5box-@WORDCRAFT_COMMIT@.tar.gz` |
-| `gridcraft.wasm`、`gridcraft.desktop`、`gridcraft.svg` | gridcraft、craft-libs-8fa4db64、storytold-egui-b9770908、storytold-winit、vectorcraft、winprint、dbus（libdbus）。依赖与许可详见 `rust/gridcraft.crates.txt` 和 `rust/git-crates.tsv` | `h5box/toolchain-@GRIDCRAFT_COMMIT@.tar.gz`、`h5box/h5box-@GRIDCRAFT_COMMIT@.tar.gz` |
-| `deckcraft.wasm`、`deckcraft.desktop`、`deckcraft.svg` | deckcraft、craft-libs-82ae5969、craft-i18n-bfed1eb8、storytold-egui-07c20531、storytold-winit-0dfcec0e、vectorcraft、dbus（libdbus），以及 `rust/crates/`（含 MPL-2.0 的 `symphonia` 族 16 个 crate）。依赖与许可详见 `rust/deckcraft.crates.txt` 和 `rust/git-crates.tsv` | `h5box/toolchain-@DECKCRAFT_COMMIT@.tar.gz`、`h5box/h5box-@DECKCRAFT_COMMIT@.tar.gz` |
-| `pdfcraft.wasm`、`pdfcraft.desktop`、`pdfcraft.svg` | pdfcraft、craft-libs-9888a585、craft-libs-8945bdb0、craft-i18n-866aff71、storytold-egui、storytold-winit-0dfcec0e、vectorcraft、winprint、dbus（libdbus），以及 `rust/crates/`。依赖与许可详见 `rust/pdfcraft.crates.txt` 和 `rust/git-crates.tsv` | `h5box/toolchain-@PDFCRAFT_COMMIT@.tar.gz`、`h5box/h5box-@PDFCRAFT_COMMIT@.tar.gz` |
-| `modeling.wasm`、`modeling.desktop`、`modeling.svg` | modeling（tangency-labs/solidcraft）、webgpu-headers、khronos、wayland、libxkbcommon、dbus（libdbus）、wali-musl，以及 `rust/crates/`（含 MPL-2.0+ 的 `smartstring 1.0.1` 与 CC0-1.0 的 `tiny-keccak 2.0.2`）。依赖与许可详见 `rust/modeling.crates.txt` | `h5box/toolchain-@MODELING_COMMIT@.tar.gz`、`h5box/h5box-@MODELING_COMMIT@.tar.gz` |
-| `cadcraft.wasm`、`cadcraft.desktop`、`cadcraft.svg` | cadcraft、craft-libs-8fa4db64、storytold-egui-b9770908、storytold-winit、vectorcraft、webgpu-headers、khronos、wayland、libxkbcommon、dbus（libdbus），以及 `rust/crates/`（含 MPL-2.0 的 `acadrust 0.6.6`）。依赖与许可详见 `rust/cadcraft.crates.txt` 和 `rust/git-crates.tsv` | `h5box/toolchain-@CADCRAFT_COMMIT@.tar.gz`、`h5box/h5box-@CADCRAFT_COMMIT@.tar.gz` |
-| `photocraft.wasm`、`photocraft.desktop`、`photocraft.svg` | photocraft、craft-i18n-e02939ef、craft-libs-6e03f65b、craft-libs-b8f7d93b、storytold-egui-6d518fc7、storytold-winit、winprint、webgpu-headers、khronos、wayland、libxkbcommon、dbus（libdbus），以及 `rust/crates/`。依赖与许可详见 `rust/photocraft.crates.txt` 和 `rust/git-crates.tsv` | `h5box/toolchain-@PHOTOCRAFT_COMMIT@.tar.gz`、`h5box/h5box-@PHOTOCRAFT_COMMIT@.tar.gz` |
+| `wordcraft.wasm`、`wordcraft.desktop`、`wordcraft.svg` | wordcraft、craft-libs、craft-i18n、craft-fonts、storytold-egui、storytold-winit、vectorcraft、winprint、harfbuzz-subset、dbus（libdbus）。依赖与许可详见 `rust/wordcraft.crates.txt` 和 `rust/git-crates.tsv` | `h5box/toolchain-@WORDCRAFT_COMMIT@.tar.gz`（整树是 h5box 仓库的这个提交） |
+| `gridcraft.wasm`、`gridcraft.desktop`、`gridcraft.svg` | gridcraft、craft-libs-8fa4db64、storytold-egui-b9770908、storytold-winit、vectorcraft、winprint、dbus（libdbus）。依赖与许可详见 `rust/gridcraft.crates.txt` 和 `rust/git-crates.tsv` | `h5box/toolchain-@GRIDCRAFT_COMMIT@.tar.gz`（整树是 h5box 仓库的这个提交） |
+| `deckcraft.wasm`、`deckcraft.desktop`、`deckcraft.svg` | deckcraft、craft-libs-82ae5969、craft-i18n-bfed1eb8、storytold-egui-07c20531、storytold-winit-0dfcec0e、vectorcraft、dbus（libdbus），以及 `rust/crates/`（含 MPL-2.0 的 `symphonia` 族 16 个 crate）。依赖与许可详见 `rust/deckcraft.crates.txt` 和 `rust/git-crates.tsv` | `h5box/toolchain-@DECKCRAFT_COMMIT@.tar.gz`（整树是 h5box 仓库的这个提交） |
+| `pdfcraft.wasm`、`pdfcraft.desktop`、`pdfcraft.svg` | pdfcraft、craft-libs-9888a585、craft-libs-8945bdb0、craft-i18n-866aff71、storytold-egui、storytold-winit-0dfcec0e、vectorcraft、winprint、dbus（libdbus），以及 `rust/crates/`。依赖与许可详见 `rust/pdfcraft.crates.txt` 和 `rust/git-crates.tsv` | `h5box/toolchain-@PDFCRAFT_COMMIT@.tar.gz`（整树是 h5box 仓库的这个提交） |
+| `modeling.wasm`、`modeling.desktop`、`modeling.svg` | modeling（tangency-labs/solidcraft）、webgpu-headers、khronos、wayland、libxkbcommon、dbus（libdbus）、wali-musl，以及 `rust/crates/`（含 MPL-2.0+ 的 `smartstring 1.0.1` 与 CC0-1.0 的 `tiny-keccak 2.0.2`）。依赖与许可详见 `rust/modeling.crates.txt` | `h5box/toolchain-@MODELING_COMMIT@.tar.gz`（整树是 h5box 仓库的这个提交） |
+| `cadcraft.wasm`、`cadcraft.desktop`、`cadcraft.svg` | cadcraft、craft-libs-8fa4db64、storytold-egui-b9770908、storytold-winit、vectorcraft、webgpu-headers、khronos、wayland、libxkbcommon、dbus（libdbus），以及 `rust/crates/`（含 MPL-2.0 的 `acadrust 0.6.6`）。依赖与许可详见 `rust/cadcraft.crates.txt` 和 `rust/git-crates.tsv` | `h5box/toolchain-@CADCRAFT_COMMIT@.tar.gz`（整树是 h5box 仓库的这个提交） |
+| `photocraft.wasm`、`photocraft.desktop`、`photocraft.svg` | photocraft、craft-i18n-e02939ef、craft-libs-6e03f65b、craft-libs-b8f7d93b、storytold-egui-6d518fc7、storytold-winit、winprint、webgpu-headers、khronos、wayland、libxkbcommon、dbus（libdbus），以及 `rust/crates/`。依赖与许可详见 `rust/photocraft.crates.txt` 和 `rust/git-crates.tsv` | `h5box/toolchain-@PHOTOCRAFT_COMMIT@.tar.gz`（整树是 h5box 仓库的这个提交） |
 | `fonts-office.tar.gz` | craft-fonts 的 Carlito、Caladea、Liberation 字体与各自的 OFL-1.1 原文。h5box 生成别名配置与缓存 | `h5box/toolchain-fb83b04.tar.gz`（`65-office-fonts.conf` 与 `@WORDCRAFT_COMMIT@` 相同） |
 | 别的 `*.desktop`、`*.svg` 与 `foot.png` | —（h5box 的 `tools/toolchain/desktop/`） | `h5box/toolchain-68d1d92.tar.gz`、`h5box/toolchain-8f3a273.tar.gz`（foot 的图标） |
 @WHEEL_SOURCES@
 
-wali-musl 243ec00 与本项目的补丁链进本项目工具链编的每个 C 程序；`lua.wasm` 用 WALI c8a7c99 的工具链（wali-musl 243ec00），`vim.wasm` 用 WALI a77af44 的（wali-musl e22819ef）。`node.jsexe` 的源码是 `h5box/h5box-@NODE_COMMIT@.tar.gz`（`src/nodejs/`、`tools/nodejs/build.mjs`）加 Node.js 26.13.1 的源码包，它从 npm 装的依赖按 `package-lock.json`；`npm.tar.gz` 是该源码包的 `deps/npm`。
+wali-musl 243ec00 与本项目的补丁链进本项目工具链编的每个 C 程序；`lua.wasm` 用 WALI c8a7c99 的工具链（wali-musl 243ec00），`vim.wasm` 用 WALI a77af44 的（wali-musl e22819ef）。`node.jsexe` 的源码是 h5box 仓库 @NODE_COMMIT@ 提交的 `src/nodejs/`、`tools/nodejs/build.mjs`（<https://github.com/h5box/h5box/tree/@NODE_COMMIT@>）加 Node.js 26.13.1 的源码包，它从 npm 装的依赖按 `package-lock.json`；`npm.tar.gz` 是该源码包的 `deps/npm`。
 
 ## 不附的源码
 
-一个组件的源码不附，当且仅当它链进或装进的每一个发出去的文件里都没有 copyleft 许可的部件，并且它自己的许可是宽松的、没有分发时要给源码的条款；去留按 `THIRD-PARTY.md` 的“文件”“组件”两张表与 `LICENSES/` 里的许可原文逐个定，许可要逐条读的组件和与它们同在一个文件里的组件照旧附。crate 的许可表达式由 `tools/release/lib.sh` 的 `spdx()` 核对。构建脚本（`h5box/`）与补丁（`patches/`）全附。不附的是：
+按许可的义务分两层（`tools/release/check.sh` 按 `THIRD-PARTY.md` 的“文件”“组件”两张表机械核对）：
+
+- GPL、LGPL 管整个程序：GPL、LGPL 的程序本身，与静态链进它们的每个库（不论那个库自己是什么许可），源码全附。
+- MPL、AFL 只管被覆盖的那个模块：libdbus（AFL-2.1）、Mozilla 的 CA 证书包（MPL-2.0）与 MPL 的 crate（symphonia 一族、smartstring、acadrust）全附，与它们同在一个程序里的宽松许可的部分不附。
+- 别的（MIT、Apache-2.0、BSD、Zlib、ISC 等宽松许可，OFL-1.1 的字体，PSF-2.0、Info-ZIP、FTL 等没有分发时要给源码的条款的）不附，crate 的许可表达式由 `tools/release/lib.sh` 的 `spdx()` 核对。Vim 一组（Vim 许可）照旧附。
+
+补丁（`patches/`）全附；`h5box/` 带本包各程序构建时的 `tools/toolchain/` 与 GPL、LGPL 程序所用的 prepare-wasm 整树，h5box 自己的别的提交在 h5box 仓库里。不附的是：
 
 @OMITTED@
 
-它们在 `THIRD-PARTY.md` 的“组件”里那一行写“不附”，给上游地址、版本与 sha256；crate 的名字、版本与 sha256 在 `rust/crates/crates.tsv`，按 `https://static.crates.io/crates/<名字>/<名字>-<版本>.crate` 取；许可文件仍在程序包附件的 `LICENSES/`。重编时按地址取来、核对 sha256，与别的源码包一起放进 `src/`。
+它们在 `THIRD-PARTY.md` 的“组件”里那一行写“不附”，给上游地址（Git 快照给仓库与提交：本附件当时的是 `git archive` 打的）、版本与 sha256；crate 的名字、版本与 sha256 在 `rust/crates/crates.tsv`，按 `https://static.crates.io/crates/<名字>/<名字>-<版本>.crate` 取；许可文件仍在程序包附件的 `LICENSES/`。重编时按地址取来、核对 sha256，与别的源码包一起放进 `src/`。
 
 Linux 内核源码 `linux-6.18.63.tar.xz`（编译时所用 UAPI 头文件的来源；`patches/linux-uapi-*.patch` 照旧附）也不附：进程序的只是这些头文件定义的常量、结构体与宏，程序包里没有头文件本身。依据是程序包的 `LICENSES/linux-uapi/Linux-syscall-note`：它的说明写着用来“to mark user space API (uapi) header files so they can be included into non GPL compliant user space application code”，正文写着“NOTE! This copyright does *not* cover user programs that use kernel services by normal system calls - this is merely considered normal use of the kernel, and does *not* fall under the heading of "derived work".”地址与 sha256 见 `THIRD-PARTY.md` 的“组件”。
 
 ## 重编
 
-工具链在 Docker 镜像里，宿主只要 Docker 与 Node.js ≥ 22.18。在 h5box 仓库里（或解开 `h5box/h5box-@NODE_COMMIT@.tar.gz`，把构建时的 `tools/toolchain/` 换成对应的 `h5box/toolchain-<提交>.tar.gz`）：
+工具链在 Docker 镜像里，宿主只要 Docker 与 Node.js ≥ 22.18。在 h5box 仓库里（检出 @NODE_COMMIT@，把构建时的 `tools/toolchain/` 换成对应的 `h5box/toolchain-<提交>.tar.gz`）：
 
 ```sh
 tools/toolchain/build-image.sh                          # 工具链镜像（tools/toolchain/Dockerfile）
@@ -152,9 +159,9 @@ eframe 示例同样用 sc1，先构建 Wayland、GLES 和 libwebgpu（`build-web
 
 ## 工具链
 
-- clang、wasm-ld：LLVM 23.1.4 的官方发布包 `LLVM-23.1.4-Linux-X64.tar.xz`（sha256 `25d814fda50d5fb0084b42be09605d8b1595d49d5e2e03a3345d7e112ff6f9f3`），libc++、libc++abi、libunwind 由同版本的源码包编（`upstream/llvm/`）；Dockerfile 在 `tools/toolchain/`。
+- clang、wasm-ld：LLVM 23.1.4 的官方发布包 `LLVM-23.1.4-Linux-X64.tar.xz`（sha256 `25d814fda50d5fb0084b42be09605d8b1595d49d5e2e03a3345d7e112ff6f9f3`），libc++、libc++abi、libunwind 由同版本的源码包编：`upstream/llvm/llvm-project-23.1.4.src-runtimes.tar.xz` 是发布包 <https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.4/llvm-project-23.1.4.src.tar.xz>（sha256 `819ecf7351f1a66f76b2d701d8942faaf5faeb324cb90c9d5b090de142434bb2`，整包不附）里 Dockerfile 的 libcxx 阶段解出的那些目录与 `LICENSE.TXT`，原样抽出，按给出的顺序、名字排序、属主 0、每个成员的时间取发布包里 `runtimes/` 的时间，`xz -6` 单线程打包，解开后照 Dockerfile 用；Dockerfile 在 `tools/toolchain/`。
 - compiler-rt builtins：wasi-sdk 34 的 `libclang_rt-34.0.tar.gz`（sha256 `eee3e634dcf71aa22b1333391623cf5c9965a637dc428a27b1a858c026c587f1`），取其中 wasm32 的 `libclang_rt.builtins.a`，加 `wali_rt.o`（同 WALI 的 `toolchains/rt_builtins/update.sh`）。这个库由 llvm-project 895aa2c 编出（库里的版本串是 `23.1.0-wasi-sdk`），那个提交的 `compiler-rt/` 与 llvmorg-23.1.0 的相同；源码是 `upstream/llvm/llvm-project-23.1.0.src-compiler-rt.tar.gz`：LLVM 23.1.0 的发布包 <https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.0/llvm-project-23.1.0.src.tar.xz>（sha256 `ab1f0e3ec52448c33e8782eaf0422504b87c7b016b22514653ee0d8fcee479ff`，整包不附）里的 `compiler-rt/` 目录（含它的 `LICENSE.TXT`），原样抽出，按名字排序、属主 0、每个成员的时间取发布包里这个目录的时间，`gzip -n -9` 打包。
 - Linux UAPI 头文件：`linux-6.18.63.tar.xz`（sha256 `81764a545072d160748beff4d9de2e7d95aa9f16e8261110288f067a2cc61d71`），加 `patches/linux-uapi-*.patch`，`make headers`；这个源码包不附，见“不附的源码”。
-- Rust：nightly 2026-11-17（static.rust-lang.org 的 rustc、cargo、rust-std、rust-src，sha256 在 `tools/toolchain/rust/Dockerfile`；`upstream/rust/` 有 rust-src 与当天的 channel 清单）。
+- Rust：nightly 2026-11-17（static.rust-lang.org 的 rustc、cargo、rust-std、rust-src，sha256 在 `tools/toolchain/rust/Dockerfile`；rust-src 与当天的 channel 清单不附，地址与 sha256 见 `THIRD-PARTY.md`）。
 - 预处理：Binaryen 132.0.0（npm 的 `binaryen`，按 `package-lock.json`）。
-- 图形界面的程序的构建工具：Meson 1.12.1（`build-wayland.sh` 钉了它的发布包的 sha256）、gperf 3.1，只在构建机上运行、不进产物；wayland-scanner 由 `upstream/wayland/` 的源码编，只在构建时生成代码。
+- 图形界面的程序的构建工具：Meson 1.12.1（`build-wayland.sh` 钉了它的发布包的 sha256）、gperf 3.1，只在构建机上运行、不进产物；wayland-scanner 由 Wayland 的源码包（不附，见 `THIRD-PARTY.md`）编，只在构建时生成代码。
