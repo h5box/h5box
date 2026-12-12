@@ -253,7 +253,7 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 | 模块 | 进度 | 估计 |
 | --- | --- | --- |
 | 动态装载与 Python 的第三方原生包（[dynamic-loading.md](dynamic-loading.md)） | 七步已做（`dlopen`、C 扩展、编好的 wheel、C++ 异常、Rust 扩展、一个进程 255 个库）；余下按包推进；没有 Fortran 编译器，scipy 不在计划里 | 按包 |
-| 本地大模型：llama.cpp（MIT）连同 WebGPU 后端编进盒子，先做 `llama-cli`、`llama-server`（聊天网页与 OpenAI 兼容的本机接口） | 12-12 用户定进 v0.11。摸底完（12-07，[llama.md](llama.md)）：CPU 版能用；真显卡上 WebGPU 预填充约为 8 线程 CPU 的 13 倍；Firefox 的 Worker 没有 WebGPU、退 CPU；单文件模型目前到约 2B | 2.5–4 人天 |
+| 本地大模型：llama.cpp（MIT）连同 WebGPU 后端编进盒子：`llama-cli`、`llama-server`（聊天网页与 OpenAI 兼容的本机接口）、`llama-bench`、`llama-perplexity` | 12-12 用户定进 v0.11。`task/llama`：`tools/toolchain/build-llama.sh` 出四合一 `llama.wasm`、进默认程序包，有集成与浏览器回归（[llama.md](llama.md)）。CPU 版能用；真显卡上 WebGPU 预填充约为 8 线程 CPU 的 13 倍，无 `shader-f16` 时自动退 CPU；单文件模型目前到约 2B | 工作站编译与回归待做 |
 | 原生 pnpm 12：用 Rust 的 WALI 工具链把 pnpm 12 编成盒里的原生程序，不再经 `@pnpm/wasm` | 未开始（12-05 用户定入路线图）。现在经替身跑通但慢（workspace 一组 39.5 s，盒外原生 1.4 s；[npm-pm.md](compat/npm-pm.md)），12.0–12.9 没有 Wasm 构建，替身不认 `NODE_EXTRA_CA_CERTS`。先在工作站编原型、对照量时间与体积再定；要先试 Rust 的 TLS 依赖能不能编到 WALI | 未估 |
 | Go：盒里跑 Go 程序，目标含真多线程（12-06 用户定） | 第一步量完（[go-wasm.md](go-wasm.md)），多线程摸底完（[go-threads.md](go-threads.md)）；先做了内核直接运行 WASI 程序，多线程原型暂缓。路线 A（`wasip1` 加线程）先做，路线 B（自己的 `linux/wasm32`，等上游 Go 1.28 的 `wasm32`）再做；最大的风险是 Go 在 Wasm 上只有协作式抢占；要长期自己维护一份改过的 Go 工具链 | A 5–8 人周，B 再加 8–12 人周 |
 | 同线程 box：拿不到共享内存时用 JSPI 把所有进程、线程放进内核所在的线程，跑真的内核与程序，取代精简 box | 未开始，等用户想好再说（12-07 用户先定入后续计划、不急）。用户提的边界：不要隔离响应头；去掉 just-bash、精简 box 整个删掉；只做命令行。还要定：去掉 just-bash 后没有 JSPI 的浏览器不再有回退（用户在考虑）、两种方式共用一份程序包还是另备、现有方式的系统调用往返允许慢多少（调研建议 3% 以内）。调研与原型见 [jspi-threads.md](jspi-threads.md) | 未估 |
