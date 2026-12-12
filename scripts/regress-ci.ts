@@ -108,14 +108,17 @@ export function gather(parts: { part: string; plan: Plan; results: LaneResult[] 
  */
 export function mergeShards(rs: LaneResult[]): LaneResult {
   const sum = (k: keyof LaneResult['counts']) => rs.reduce((t, r) => t + r.counts[k], 0);
-  const failures = rs.flatMap((r) => r.failures);
+  // A failure of a whole page says its shard: each shard numbers its pages from 1.
+  const which = <T extends { name: string; page?: true }>(f: T, i: number): T => (f.page && rs.length > 1 ? { ...f, name: `shard ${i + 1}: ${f.name}` } : f);
+  const failures = rs.flatMap((r, i) => r.failures.map((f) => which(f, i)));
   // A file in more than one shard (run.mjs: every page has its `always` steps) once, with the failures of each.
-  let passedOnRerun = [...Map.groupBy(rs.flatMap((r) => r.passedOnRerun ?? []), (p) => p.file)].map(([file, ps]) => ({ file, failures: ps.flatMap((p) => p.failures) }));
+  const ranAgain = rs.flatMap((r, i) => (r.passedOnRerun ?? []).map((p) => ({ ...p, failures: p.failures.map((f) => which(f, i)) })));
+  let passedOnRerun = [...Map.groupBy(ranAgain, (p) => p.file)].map(([file, ps]) => ({ file, failures: ps.flatMap((p) => p.failures) }));
   const once = (list: string[]) => [...new Set(list)].sort();
   const unfinished = once(rs.flatMap((r) => r.unfinished ?? []));
   const stoppedIn = once(rs.flatMap((r) => r.stoppedIn ?? []));
   // One for each page.
-  const pageWide = rs.flatMap((r) => r.pageWide ?? []);
+  const pageWide = rs.flatMap((r, i) => (r.pageWide ?? []).map((w) => which({ name: w, page: true }, i).name));
   const notes = [...new Set(rs.flatMap((r) => r.notes))];
   let failed = sum('failed');
   // The files of a job that ended without its result file (NO_RESULT) did not get to run: they fail, uncounted.

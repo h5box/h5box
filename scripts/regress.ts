@@ -60,8 +60,12 @@ export interface LaneResult {
   counts: { passed: number; failed: number; skipped: number; todo: number; cancelled: number; skippedGroups: number };
   /** Test files or step units, with their time and counts. */
   files: { file: string; ms: number; passed: number; failed: number; skipped: number }[];
-  /** `rerun`: a failure when the file ran again (its failures the first time are there too). */
-  failures: { file: string; name: string; error: string; rerun?: true }[];
+  /**
+   * `rerun`: a failure when the file ran again (its failures the first time are there too). `page`: a failure of a whole
+   * browser page, on run.mjs (a check that looks at the whole page, or the page ended with no failed step): it counts by
+   * its page (pageWide), not as a file.
+   */
+  failures: { file: string; name: string; error: string; rerun?: true; page?: true }[];
   skips: { file: string; name: string; reason: string; group: boolean }[];
   /** Every test or step and how it went: two runs of a lane compare by these (regress compare). */
   cases: { file: string; name: string; status: string }[];
@@ -78,12 +82,13 @@ export interface LaneResult {
    */
   stoppedIn?: string[];
   /**
-   * One entry for each page that failed as a whole (a check of run.mjs that looks at the whole page failed, or it ended
-   * with no failed step): that failure's name, on run.mjs. After a run again (mergeRerun), the first run's.
+   * One entry for each page that counts as failed as a whole (failedFirst): its number and what failed. A page that ended
+   * with no failed step, or whose start (a check before its other steps) failed; one whose checks after its steps failed
+   * when none of its steps did (with a failed step, its files count instead). After a run again (mergeRerun), the first run's.
    */
   pageWide?: string[];
   /** Files that failed (or did not get to run) and passed when they ran again, with their failures the first time. */
-  passedOnRerun?: { file: string; failures: { name: string; error: string }[] }[];
+  passedOnRerun?: { file: string; failures: { name: string; error: string; page?: true }[] }[];
   env: { node: string; cpus: number; apps: number; browser?: string; jobs?: number; shards?: number; pages?: number };
 }
 
@@ -473,22 +478,29 @@ export function mergeRuns(lane: Lane, runs: { code: number | null; run: RunFile 
     for (const f of r.run?.files ?? []) files.set(f.file, f.ms);
     const failedSteps = (r.run?.steps ?? []).some((s) => s.status === 'fail');
     const crash = r.code !== 0 && !failedSteps ? `run ${i + 1}: exited with ${r.code} and no failed step` : undefined;
-    if (crash) crashes.push({ file: OWN_STEPS, name: crash, error: r.tail.slice(-20).join('\n') });
+    if (crash) crashes.push({ file: OWN_STEPS, name: crash, error: r.tail.slice(-20).join('\n'), page: true });
     if (r.code !== 0) {
       const own = r.run?.steps ?? [];
       const units = r.units ?? [];
       const ended = own.some((s) => s.always && s.file === OWN_STEPS && s.name === LAST_CHECK);
       // A step file is in run.files once it started, whether or not it threw outside its steps.
       const started = (r.run?.files ?? []).map((f) => f.file);
-      const whole = crash ?? own.find((s) => s.status === 'fail' && s.always)?.name;
-      const stopped = whole || ended ? [] : started.slice(-1);
+      const checks = own.filter((s) => s.status === 'fail' && s.always);
+      // Checks before the page's other steps are its start; those after them look back at what the steps did.
+      const other = own.findIndex((s) => !s.always);
+      const start = checks.some((s) => other < 0 || own.indexOf(s) < other);
+      const whole = !!crash || checks.length > 0;
+      if (crash || start || (checks.length && !own.some((s) => s.status === 'fail' && !s.always))) pageWide.push(crash ?? `run ${i + 1}: ${checks.map((s) => s.name).join('; ')}`);
+      // Past its step files (run.mjs's steps after the last step file's), it stopped in none of them.
+      const last = own.findLastIndex((s) => s.file !== OWN_STEPS);
+      const past = last >= 0 && own.slice(last + 1).some((s) => s.file === OWN_STEPS);
+      const stopped = whole || ended || past ? [] : started.slice(-1);
       const suspect = whole ? [...units, OWN_STEPS] : ended ? [] : [...units.filter((u) => u === OWN_STEPS || !started.includes(u)), ...stopped];
       for (const u of suspect) unfinished.add(u);
       for (const u of stopped) stoppedIn.add(u);
-      if (whole) pageWide.push(whole);
     }
   });
-  const failures = [...[...steps.values()].filter((s) => s.status === 'fail').map((s) => ({ file: s.file, name: s.name, error: short(s.error ?? '') })), ...crashes];
+  const failures = [...[...steps.values()].filter((s) => s.status === 'fail').map((s) => ({ file: s.file, name: s.name, error: short(s.error ?? ''), ...(s.always ? { page: true as const } : {}) })), ...crashes];
   const count = (status: string) => [...steps.values()].filter((s) => s.status === status).length;
   if (!laneEnv.apps) notes.push('demo/apps is not there: the steps that need its programs did not run');
   return {
@@ -519,19 +531,18 @@ export const RERUN_AT_MOST = 5;
 
 /**
  * What failed the first time in the results of a lane (one, or its shards), as RERUN_AT_MOST counts it: the files with a
- * failed test or step or a page stopped in them (stoppedIn), and each page that failed as a whole (pageWide), whose
- * failure on run.mjs counts with the page, not again as a file. The other unfinished files (not started, run.mjs's steps
- * after the step files) run again, uncounted. Of a result as it ran, or after a run again: the failures not marked
- * `rerun`, and those of passedOnRerun.
+ * failed test or step or a page stopped in them (stoppedIn), and the pages that count as failed as a whole (pageWide);
+ * a failure of a whole page (`page`) counts with its page, not as a file. The other unfinished files (not started,
+ * run.mjs's steps after the step files) run again, uncounted. Of a result as it ran, or after a run again: the failures
+ * not marked `rerun`, and those of passedOnRerun.
  */
 export function failedFirst(rs: LaneResult[]): { files: string[]; pages: number; count: number; what: string } {
   const files = new Set<string>();
   let pages = 0;
   for (const r of rs) {
-    const whole = new Set(r.pageWide);
     pages += r.pageWide?.length ?? 0;
     const failed = [...r.failures.filter((f) => !f.rerun), ...(r.passedOnRerun ?? []).flatMap((p) => p.failures.map((f) => ({ ...f, file: p.file })))];
-    for (const f of failed) if (f.file && !(f.file === OWN_STEPS && whole.has(f.name))) files.add(f.file);
+    for (const f of failed) if (f.file && !f.page) files.add(f.file);
     for (const f of r.stoppedIn ?? []) files.add(f);
   }
   const n = (k: number, what: string) => (k ? [`${k} ${what}${k === 1 ? '' : 's'}`] : []);
@@ -612,7 +623,7 @@ export function mergeRerun(first: LaneResult, again: LaneResult, files: string[]
     cases,
     notes: [...new Set([...first.notes, ...again.notes])],
     unfinished: again.unfinished,
-    passedOnRerun: passed.map((file) => ({ file, failures: first.failures.filter((x) => x.file === file).map(({ name, error }) => ({ name, error })) })),
+    passedOnRerun: passed.map((file) => ({ file, failures: first.failures.filter((x) => x.file === file).map(({ name, error, page }) => ({ name, error, ...(page ? { page } : {}) })) })),
   };
 }
 
@@ -666,7 +677,7 @@ export function summarize(results: LaneResult[], planned: Plan | null): boolean 
     for (const f of r.failures) console.log(`\n${r.lane}: FAIL${f.rerun ? ' (run again)' : ''} ${f.file}: ${f.name}\n    ${f.error.split('\n').join('\n    ')}`);
   }
   // Those that failed the first time (a failure, or their page stopped in them): a third time on main in a week makes a
-  // task of one (docs/testing.md). And those a page did not get to, or not to their end, the first time.
+  // task of one (docs/testing.md). And those a page did not get to, or may not have run to their end, the first time.
   const ranAgain = results.flatMap((r) => (r.passedOnRerun ?? []).map((p) => ({ ...p, lane: r.lane, stopped: !!r.stoppedIn?.includes(p.file) })));
   const flaky = ranAgain.filter((p) => p.failures.length || p.stopped);
   const finished = ranAgain.filter((p) => !p.failures.length && !p.stopped);
@@ -678,7 +689,7 @@ export function summarize(results: LaneResult[], planned: Plan | null): boolean 
     }
   }
   if (finished.length) {
-    console.log(`\ndid not run to their end the first time, passed when run again (${finished.length}):`);
+    console.log(`\nmay not have run to their end the first time, passed when run again (${finished.length}):`);
     for (const lane of new Set(finished.map((p) => p.lane))) console.log(`  ${lane}: ${finished.filter((p) => p.lane === lane).map((p) => p.file).join(', ')}`);
   }
   const reasons = new Map<string, number>();
@@ -691,7 +702,7 @@ export function summarize(results: LaneResult[], planned: Plan | null): boolean 
   if (reasons.size) console.log(`\nskipped:\n${[...reasons].map(([k, n]) => `  ${k}${n > 1 ? ` (${n})` : ''}`).join('\n')}`);
   for (const r of results) for (const n of r.notes) console.log(`note: ${r.lane}: ${n}`);
   const failed = [...results.filter((r) => !r.ok && !r.recordOnly).map((r) => r.lane), ...missing.filter((m) => !m.recordOnly).map((m) => m.lane)];
-  const again = [flaky.length ? `, ${flaky.length} passed only when run again` : '', finished.length ? `, ${finished.length} did not run to their end the first time` : ''].join('');
+  const again = [flaky.length ? `, ${flaky.length} passed only when run again` : '', finished.length ? `, ${finished.length} may not have run to their end the first time` : ''].join('');
   console.log(`\nresult: ${failed.length ? `FAILED (${failed.join(', ')})` : results.length ? 'passed' : 'nothing ran'}${again}`);
   return failed.length === 0;
 }
