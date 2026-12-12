@@ -22,7 +22,7 @@ set -eu
 V=$1
 case $V in '' | *[!0-9A-Za-z.-]*) echo "bad version: $V" >&2; exit 2 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
-: "${RELEASE_OUT:?the directory to make the release in}" "${RELEASE_PREV:?the previous release's stage/}"
+: "${RELEASE_OUT:?the directory to make the release in}" "${RELEASE_PREV:?the stage/ of the previous release}"
 : "${RELEASE_APPS:?the program package (.tgz)}" "${RELEASE_INPUTS:?node/, h5box-src/, dl/ and wheels/}"
 mkdir -p "$RELEASE_OUT"
 R=$(cd "$RELEASE_OUT" && pwd)
@@ -49,6 +49,8 @@ NODE_SHA256=cf55fc2fd38a0c1d10e5fd0ad0af7a792610b35cb99eb6d7aafc4cfa5b2be3c5
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
 PATCHES_COMMIT=3e957b7
 tab=$(printf '\t')
+# what packs the attachments, as README-src.md.in says
+PACK_TOOLS="$(tar --version | head -n 1) 与 $(xz --version | head -n 1)"
 mkdir -p "$W"
 cd "$W"
 rm -rf "$R/stage" tmp && mkdir -p "$BIN/apps" "$SRC" tmp/apps
@@ -329,7 +331,7 @@ done < new.tsv > WHEEL_COMPONENTS.md
 rust=$({ awk -F '\t' '$4 == "rust" { print $1 }' wheels.tsv; rows cargo | cut -f1; } | awk '{ printf "%s%s", sep, $1; sep = "、" }')
 [ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 各 crate 各自许可（宽松许可为主，deckcraft 另含 MPL-2.0 的 symphonia 族 16 个 crate，modeling 另含 MPL-2.0+ 的 smartstring 1.0.1 与 CC0-1.0 的 tiny-keccak 2.0.2，cadcraft 另含 MPL-2.0 的 acadrust 0.6.6，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | 宽松许可的不附：<https://static.crates.io/crates/>，名字、版本与 sha256 见 `rust/crates/crates.tsv`；MPL-2.0 等别的许可的在 rust/crates/*.crate（各自链接的见 `rust/<名字>.crates.txt`） | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md
 for d in THIRD-PARTY README-bin README-src; do
-  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" -e "s/@PATCHES_COMMIT@/$PATCHES_COMMIT/g" -e "s/@WORDCRAFT_COMMIT@/$WORDCRAFT_COMMIT/g" -e "s/@GRIDCRAFT_COMMIT@/$GRIDCRAFT_COMMIT/g" -e "s/@DECKCRAFT_COMMIT@/$DECKCRAFT_COMMIT/g" -e "s/@PDFCRAFT_COMMIT@/$PDFCRAFT_COMMIT/g" -e "s/@MODELING_COMMIT@/$MODELING_COMMIT/g" -e "s/@CADCRAFT_COMMIT@/$CADCRAFT_COMMIT/g" -e "s/@PHOTOCRAFT_COMMIT@/$PHOTOCRAFT_COMMIT/g" "$here/$d.md.in" |
+  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" -e "s/@PATCHES_COMMIT@/$PATCHES_COMMIT/g" -e "s/@WORDCRAFT_COMMIT@/$WORDCRAFT_COMMIT/g" -e "s/@GRIDCRAFT_COMMIT@/$GRIDCRAFT_COMMIT/g" -e "s/@DECKCRAFT_COMMIT@/$DECKCRAFT_COMMIT/g" -e "s/@PDFCRAFT_COMMIT@/$PDFCRAFT_COMMIT/g" -e "s/@MODELING_COMMIT@/$MODELING_COMMIT/g" -e "s/@CADCRAFT_COMMIT@/$CADCRAFT_COMMIT/g" -e "s/@PHOTOCRAFT_COMMIT@/$PHOTOCRAFT_COMMIT/g" -e "s/@PACK_TOOLS@/$PACK_TOOLS/g" "$here/$d.md.in" |
     awk '/^@[A-Z_]+@$/ { f = substr($0, 2, length($0) - 2) ".md"; while ((getline l < f) > 0) print l; close(f); next } { print }' > "$d.md"
   ! grep -n '@[A-Z_]*@' "$d.md" || { echo "$d.md: placeholder left" >&2; exit 1; }
 done

@@ -22,8 +22,9 @@
 #   - what components.tsv's omit lines name is in archive/ (stage.sh's, with its SHA256SUMS) and not in the source
 #     attachment, with its url, version and sha256 in the documents and its licence files in LICENSES/; a crate
 #     only with a licence of permissive identifiers (lib.sh: spdx); every source file of the previous release
-#     ($RELEASE_PREV) and of this one's inputs is in one of the two; and no file that THIRD-PARTY.md's 文件 says an
-#     omitted component goes into has a copyleft licence or component, as far as the two tables tell.
+#     ($RELEASE_PREV) and of this one's inputs is in one of the two; an omitted component is under permissive licences
+#     only, and it (or an omit crates line's program) goes into no file with a GPL, LGPL or unknown licence or
+#     component, as far as the two tables tell (guard.awk); no document says the source attachment has it.
 #   - wordcraft.wasm, gridcraft.wasm, deckcraft.wasm, pdfcraft.wasm, cadcraft.wasm and photocraft.wasm embed
 #     h5box's window icons and no upstream app icon (check-upstream-icons.py);
 #   - the desktop entries and icons in apps/ (foot's and all seven desktop+CLI apps' among them) are desktop.mjs's.
@@ -299,6 +300,9 @@ rows omit | awk -F '\t' '$1 == "upstream" { print $2 }' | while read -r c; do
     grep -q "$h" "$TMPD/row" || fail "组件 $c: does not give the sha256 of $f ($h)"
   done
   [ -n "$(ls -A "$B/LICENSES/$c" 2>/dev/null)" ] || fail "LICENSES/$c/ is not there or empty"
+  for d in "$B/THIRD-PARTY.md" "$B/README.md" "$S/README.md"; do
+    grep -v '^| ' "$d" | grep -F "upstream/$c/" | cut -c1-120 | while read -r l; do fail "${d#"$T/"} says upstream/$c/ is there: $l"; done
+  done
 done
 # An omitted crate: not in the source attachment; rust/crates/crates.tsv gives its sha256 (archive/'s), LICENSES/ its
 # licence files; its licence expression is of permissive identifiers only (lib.sh: spdx).
@@ -324,38 +328,22 @@ done
 cut -c67- "$TMPD/sums" | LC_ALL=C sort -u | LC_ALL=C comm -23 "$TMPD/expected" - > "$TMPD/lost"
 while read -r f; do fail "$f is neither in the source attachment nor in archive/"; done < "$TMPD/lost"
 echo "source: $(wc -l < "$TMPD/expected") files of $P's and of this release's inputs, $(wc -l < "$TMPD/omitted") of them in archive/"
-# Two layers, as far as THIRD-PARTY.md's two tables tell (a component is the first word of its name; "按 <licence> 用"
-# in 组件, or after a component's name in 文件, is the one used). GPL (LGPL, AGPL): the whole program and what is
-# linked into it, so an omitted component goes into no file whose row of 文件 gives a GPL licence or names a component
-# used under one. MPL, AFL and the like: the covered module itself, so an omitted component is under none of these
-# (nor GPL), and may go into a file with one. A component of such a row that 组件 has no row of is printed, unchecked;
-# so are the crates (by licence above).
-gpl='GPL'
-weak='MPL|AFL|Academic Free|EPL-|CDDL|EUPL'
-section 组件 | awk -F '|' '{ n = $2; sub(/^ +/, "", n); sub(/[ （].*/, "", n); l = $4; if (match(l, /按 [^ ）]+ 用/)) l = substr(l, RSTART, RLENGTH); print n "\t" l }' > "$TMPD/lic"
-section 文件 | awk -F '|' '{ print $4 "\t" $5 }' > "$TMPD/files"
-rows omit | awk -F '\t' '$1 == "upstream" && NF == 2 { print $2 }' | while read -r c; do
-  n=$(section 组件 | awk -F '|' -v l="\`LICENSES/$c/\`" 'index($(NF - 1), l) { n = $2; sub(/^ +/, "", n); sub(/[ （].*/, "", n); print n; exit }')
-  awk -F '\t' -v n="$n" -v gpl="$gpl" -v weak="$weak" 'NR == FNR { lic[$1] = lic[$1] " " $2; next }
-    FNR == 1 && (lic[n] ~ gpl || lic[n] ~ weak) { printf "FAIL %s is omitted, but its own licence is%s\n", n, lic[n] }
-    { k = split($1, t, /, /); hit = 0
-      for (i = 1; i <= k; i++) {
-        x = t[i]; u[i] = ""; if (match(x, /按 [^ ）]+ 用/)) u[i] = substr(x, RSTART, RLENGTH)
-        sub(/^ +/, "", x); sub(/[ （].*/, "", x); w[i] = x; if (x == n) hit = 1
-      }
-      if (!hit) next; found = 1
-      l = $2; if (match(l, /按 [^ ）]+ 用/)) l = substr(l, RSTART, RLENGTH)
-      if (l ~ gpl) printf "FAIL %s goes into a file whose licence is%s\n", n, l
-      for (i = 1; i <= k; i++) if (u[i] != "") { if (u[i] ~ gpl) printf "FAIL %s goes into a file with %s: %s\n", n, w[i], u[i] }
-        else if (!(w[i] in lic)) printf "unchecked: %s, with %s\n", w[i], n
-        else if (lic[w[i]] ~ gpl) printf "FAIL %s goes into a file with %s:%s\n", n, w[i], lic[w[i]] }
-    END { if (!found) printf "FAIL %s (upstream/%s/) is in no row of 文件\n", n, c }' c="$c" "$TMPD/lic" "$TMPD/files"
-done | sort -u | tee "$TMPD/copyleft" | grep -v '^FAIL' || true
+# Two layers, as far as THIRD-PARTY.md's two tables tell (guard.awk): an omitted component is under permissive
+# licences only (a list, not a deny list); it, or the program of an omit crates line, goes into no file with a GPL,
+# LGPL or unknown licence or component; every component of 文件 is a row of 组件; "按 X 用" picks a branch X of an OR.
+# Only the components of noted may have a licence note.
+noted=linux-uapi
+section 组件 > "$TMPD/rows-组件"
+section 文件 > "$TMPD/rows-文件"
+rows omit > "$TMPD/omit"
+LC_ALL=C awk -F '\t' -v ok="$CRATES_OK" -v noted="$noted" -f "$here/spdx.awk" -f "$here/guard.awk" \
+  "$TMPD/omit" "$TMPD/rows-组件" "$TMPD/rows-文件" > "$TMPD/copyleft"
+grep -v '^FAIL' "$TMPD/copyleft" || true
 grep '^FAIL' "$TMPD/copyleft" | while read -r x m; do fail "$m"; done
 # An omit line with a licence note: the note is in LICENSES/<component>/, and no file of apps/ (nor a member of its
 # tarballs and wheels) is a header of the kernel's UAPI directories (linux/, asm/, asm-generic/): only what they
 # define is compiled into the programs.
-rows omit | awk -F '\t' '$1 == "upstream" && NF == 3 { print $2 "\t" $3 }' | while IFS="$tab" read -r c note; do
+rows omit | awk -F '\t' -v n=" $noted " '$1 == "upstream" && NF == 3 && index(n, " " $2 " ") { print $2 "\t" $3 }' | while IFS="$tab" read -r c note; do
   [ -s "$B/LICENSES/$c/$note" ] || fail "LICENSES/$c/$note is not there or empty"
   (cd "$B/apps" && { find . -type f | sed 's|^\./||'
     find . -name '*.tar.gz' -o -name '*.tgz' | while read -r a; do tar -tzf "$a"; done

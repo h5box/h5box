@@ -36,12 +36,12 @@
 #   Source that the source attachment does not carry (docs/third-party-programs.md says which and why): the files of
 #   upstream/<component>/ (the previous release's too), or the crates.io crates whose every program in
 #   LICENSES/rust-crates/crates.tsv's "linked into" (ripgrep is rg.wasm's) is an omit crates line's and whose licence
-#   is permissive (lib.sh: spdx; an MPL crate stays whatever program links it). An omitted component is under no GPL,
-#   MPL, AFL or the like, and goes into no file with a GPL part (check.sh: the two layers). stage.sh moves
+#   is permissive (lib.sh: spdx; an MPL crate stays whatever program links it). An omitted component is under licences
+#   of guard.awk's permissive list only, and goes into no file with a GPL or LGPL part (check.sh: guard.awk). stage.sh moves
 #   them to archive/ of $RELEASE_OUT, with its SHA256SUMS (kept where the release is made, not released); check.sh
 #   checks them against THIRD-PARTY.md, LICENSES/, crates.tsv and the list of permissive SPDX identifiers it has.
-#   A line with a licence note (a file of LICENSES/<component>/) leaves out the source of headers whose definitions
-#   alone go into the programs: check.sh checks that note and that the package holds none of the headers.
+#   A line with a licence note (a file of LICENSES/<component>/; only linux-uapi, check.sh's noted) leaves out the
+#   source of headers whose definitions alone go into the programs: check.sh checks that note and that the package holds none of the headers.
 # part <component> <file> <sha256> <paths> <url> <licence files> [<packed as>]
 #   Some paths (directories or files, space-separated) of an upstream package that the source attachment carries
 #   alone: stage.sh checks dl/<file> (as published at <url>) against the sha256, packs them under its top directory as
@@ -89,7 +89,7 @@ src	*	*/markupsafe-*.tar.gz	markupsafe	MarkupSafe	BSD-3-Clause	PKG-INFO
 src	*	*/pillow-*.tar.gz	pillow	Pillow	MIT-CMU	PKG-INFO
 src	*	*/libjpeg-turbo-*.tar.gz	libjpeg-turbo	libjpeg-turbo（libjpeg 的 API 库）	IJG	LICENSE.md README.ijg
 src	*	*/libpng-*.tar.xz	libpng	libpng	libpng-2.0	LICENSE
-src	*	*/freetype-*.tar.xz	freetype	FreeType	FTL（按 FTL 用，见“说明”）	LICENSE.TXT docs/FTL.TXT src/bdf/README src/pcf/README
+src	*	*/freetype-*.tar.xz	freetype	FreeType	FTL OR GPL-2.0-or-later（按 FTL 用，见“说明”）	LICENSE.TXT docs/FTL.TXT src/bdf/README src/pcf/README
 src	*	*/libwebp-*.tar.gz	libwebp	libwebp	BSD-3-Clause	COPYING PATENTS
 src	*	*/openjpeg/archive/*	openjpeg	OpenJPEG	BSD-2-Clause	LICENSE
 src	*	*/zlib-*.tar.xz	zlib	zlib	Zlib	LICENSE
@@ -107,7 +107,7 @@ src	*	*/pydantic-*.whl	pydantic	pydantic	MIT	*.dist-info/licenses/LICENSE
 src	*	*/annotated_types-*.whl	annotated-types	annotated-types	MIT	*.dist-info/licenses/LICENSE
 src	*	*/typing_extensions-*.whl	typing-extensions	typing-extensions	PSF-2.0	*.dist-info/licenses/LICENSE
 src	*	*/typing_inspection-*.whl	typing-inspection	typing-inspection	MIT	*.dist-info/licenses/LICENSE
-src	*	*/matplotlib-*.tar.gz	matplotlib	Matplotlib	matplotlib 的许可（PSF 式）；捆绑的字体与代码另有许可，见“说明”	LICENSE/LICENSE* extern/agg24-svn/src/copying lib/matplotlib/mpl-data/fonts/ttf/LICENSE_DEJAVU lib/matplotlib/mpl-data/fonts/ttf/LICENSE_STIX lib/matplotlib/mpl-data/fonts/pdfcorefonts/readme.txt
+src	*	*/matplotlib-*.tar.gz	matplotlib	Matplotlib	LicenseRef-matplotlib（matplotlib 的许可，PSF 式）；捆绑的字体与代码另有许可，见“说明”	LICENSE/LICENSE* extern/agg24-svn/src/copying lib/matplotlib/mpl-data/fonts/ttf/LICENSE_DEJAVU lib/matplotlib/mpl-data/fonts/ttf/LICENSE_STIX lib/matplotlib/mpl-data/fonts/pdfcorefonts/readme.txt
 src	*	*/harfbuzz-*.tar.xz	harfbuzz	HarfBuzz	MIT（“Old MIT”）	COPYING src/ms-use/COPYING
 src	*	*/libraqm-*.tar.gz	libraqm	libraqm	MIT	COPYING
 src	*	*/sheenbidi-*.tar.gz	sheenbidi	SheenBidi	Apache-2.0	LICENSE

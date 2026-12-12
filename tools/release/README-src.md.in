@@ -1,6 +1,6 @@
 # h5box @VERSION@ 程序包的对应源码
 
-程序包附件 `h5box-apps-@VERSION@.tar.xz` 里那些程序的对应源码，与程序包放在同一个 GitHub release。哪个程序由哪些组件构成、每个源码包的 sha256 与构建记录，见该附件的 `THIRD-PARTY.md`；本附件的 `SHA256SUMS` 列出这里每个文件的 sha256；本版本的公开发布说明见 h5box 仓库中的 `docs/releases/v@VERSION@.md`。上游源码包都是原样（没有重新压缩），文件名与 sha256 同构建脚本里钉的一致。自 0.5.0 起有些组件的源码不附；0.11.0 起按许可的义务收拢：GPL、LGPL 的程序与链进它们的全附，MPL、AFL 的只附那个模块本身，别的不附，见下面的“不附的源码”。
+程序包附件 `h5box-apps-@VERSION@.tar.xz` 里那些程序的对应源码，与程序包放在同一个 GitHub release。哪个程序由哪些组件构成、每个源码包的 sha256 与构建记录，见该附件的 `THIRD-PARTY.md`；本附件的 `SHA256SUMS` 列出这里每个文件的 sha256；本版本的公开发布说明见 h5box 仓库中的 `docs/releases/v@VERSION@.md`。上游源码包都是原样（没有重新压缩），文件名与 sha256 同构建脚本里钉的一致。两个附件由 @PACK_TOOLS@ 打包（tar 用 `--format=gnu`，xz 用 `-6 -T1 --check=crc64`）。自 0.5.0 起有些组件的源码不附；0.11.0 起按许可的义务收拢：GPL、LGPL 的程序与链进它们的全附，MPL、AFL 的只附那个模块本身，别的不附，见下面的“不附的源码”。
 
 ## 目录
 
@@ -103,13 +103,15 @@ wali-musl 243ec00 与本项目的补丁链进本项目工具链编的每个 C �
 
 - GPL、LGPL 管整个程序：GPL、LGPL 的程序本身，与静态链进它们的每个库（不论那个库自己是什么许可），源码全附。
 - MPL、AFL 只管被覆盖的那个模块：libdbus（AFL-2.1）、Mozilla 的 CA 证书包（MPL-2.0）与 MPL 的 crate（symphonia 一族、smartstring、acadrust）全附，与它们同在一个程序里的宽松许可的部分不附。
-- 别的（MIT、Apache-2.0、BSD、Zlib、ISC 等宽松许可，OFL-1.1 的字体，PSF-2.0、Info-ZIP、FTL 等没有分发时要给源码的条款的）不附，crate 的许可表达式由 `tools/release/lib.sh` 的 `spdx()` 核对。Vim 一组（Vim 许可）照旧附。
+- 别的（MIT、Apache-2.0、BSD、Zlib、ISC 等宽松许可，OFL-1.1 的字体，PSF-2.0、Info-ZIP、FTL 等没有分发时要给源码的条款的）不附。这是一张白名单：组件的许可在 `tools/release/guard.awk` 列的标识里才可以不附，crate 的在 `tools/release/lib.sh` 的 `CRATES_OK` 里；不在单上的一律附。Vim 一组（Vim 许可）照旧附。npm（Artistic-2.0）随 Node.js 的源码包不附：`npm.tar.gz` 就是它未改的标准版本，本身就是源码（JavaScript），许可随包。
+
+LGPL-2.1 第 6 节要求让人能把改过的库重新链进程序：FFmpeg、LAME 等 LGPL 库与链进 `ffmpeg.wasm` 的每个库的完整源码、补丁，加上 `h5box/` 里构建时的工具链与下面“重编”的步骤，就能重新编出、重新链接整个程序。
 
 补丁（`patches/`）全附；`h5box/` 带本包各程序构建时的 `tools/toolchain/` 与 GPL、LGPL 程序所用的 prepare-wasm 整树，h5box 自己的别的提交在 h5box 仓库里。不附的是：
 
 @OMITTED@
 
-它们在 `THIRD-PARTY.md` 的“组件”里那一行写“不附”，给上游地址（Git 快照给仓库与提交：本附件当时的是 `git archive` 打的）、版本与 sha256；crate 的名字、版本与 sha256 在 `rust/crates/crates.tsv`，按 `https://static.crates.io/crates/<名字>/<名字>-<版本>.crate` 取；许可文件仍在程序包附件的 `LICENSES/`。重编时按地址取来、核对 sha256，与别的源码包一起放进 `src/`。
+它们在 `THIRD-PARTY.md` 的“组件”里那一行写“不附”，给上游地址、版本与 sha256。Git 快照给仓库与提交：sha256 是出附件时本地 `git archive` 打的那份的，别处重打字节可能不同，以提交为准；GitHub 按标签自动生成的归档（Brotli、LVGL、Dear ImGui、raylib、libxkbcommon，Lua 按提交）GitHub 不保证字节不变，也以 sha256 为准，构建脚本钉的就是这一份（上游另发的资产，如 xkbcommon.org 的 `.tar.xz`，内容相同、字节不同）。crate 的名字、版本与 sha256 在 `rust/crates/crates.tsv`，按 `https://static.crates.io/crates/<名字>/<名字>-<版本>.crate` 取；许可文件仍在程序包附件的 `LICENSES/`。重编时按地址取来、核对 sha256，与别的源码包一起放进 `src/`。
 
 Linux 内核源码 `linux-6.18.63.tar.xz`（编译时所用 UAPI 头文件的来源；`patches/linux-uapi-*.patch` 照旧附）也不附：进程序的只是这些头文件定义的常量、结构体与宏，程序包里没有头文件本身。依据是程序包的 `LICENSES/linux-uapi/Linux-syscall-note`：它的说明写着用来“to mark user space API (uapi) header files so they can be included into non GPL compliant user space application code”，正文写着“NOTE! This copyright does *not* cover user programs that use kernel services by normal system calls - this is merely considered normal use of the kernel, and does *not* fall under the heading of "derived work".”地址与 sha256 见 `THIRD-PARTY.md` 的“组件”。
 
@@ -143,7 +145,7 @@ PdfCraft（PDF）用 `@PDFCRAFT_COMMIT@` 的 `rust/build-craft.sh rust/craft/pdf
 
 CAD（`cadcraft`，基于 CADCraft 0.21.0）用 `@CADCRAFT_COMMIT@` 的 `rust/build-craft.sh rust/craft/cadcraft.env <输出目录>` 在 `h5box-toolchain-rust:sc3` 镜像上编译（`CRAFT_WEBGPU=1`、`CRAFT_FONTCONFIG=0`，`opt-level=z`、fat LTO、1 codegen unit、`-C target-feature=+simd128`；先以同树前缀构建 Wayland、GLES 与 `libwebgpu.a`，libdbus 同 WordCraft）。应用 8 份工作区补丁（`cadcraft-{renderer,no-extra-codecs,desktop-services,fonts-h5box,brand,one-program,box-frame,i18n-zh}.patch`）、11 份 vendor 补丁（含 `cadcraft-craft-dwg-wali-build.patch`、`craft-window-no-x11.patch`、`craft-platform-no-zbus.patch`、`pdfcraft-craft-ui-contract-cjk.patch` 及共用补丁）以及 `patch-craft-platform.sh` 在 `winit@a517b384` 上自动应用的 `winit-0.30-no-kwin-blur.patch` 与 `winit-0.30-wayland-dnd.patch`。静态链接未修改的 MPL-2.0 `acadrust 0.6.6`，原包保留在 `rust/crates/`。产物经 `tools/prepare-wasm.mjs`（不加 `-O`，只加信号检查），`desktop.mjs` 写条目与图标。
 
-图像编辑（`photocraft`，基于 PhotoCraft 0.23.1）用 `@PHOTOCRAFT_COMMIT@` 的 `rust/build-craft.sh rust/craft/photocraft.env <输出目录>` 在 `h5box-toolchain-rust:sc3` 镜像上编译（`CRAFT_WEBGPU=1`、`CRAFT_FONTCONFIG=0`，`opt-level=z`、fat LTO、1 codegen unit、`-C target-feature=+simd128`；先以同树前缀构建 Wayland、GLES 与 `libwebgpu.a`，libdbus 同 WordCraft）。取依赖前补丁 `photocraft-h5box-wgpu-dep.patch` 接入 `photocraft-cli`、`photocraft-gpu`、`wgpu`、`h5box-wgpu`、`pollster` 与 `base64`；再打 10 份工作区补丁（`photocraft-{renderer,cgroup-wali,cameraraw-webgl2,desktop-services,fonts-h5box,size,brand,box-frame,one-program,memory}.patch`）、1 份简中翻译补丁（`photocraft-i18n-zh-hans.patch`）、6 份 vendor 补丁（含 `craft-print-no-spool-6e03f65b.patch`、`wgpu-hal-30-wali-fence-wait.patch`、`pdfcraft-rustix-1.1-statx.patch`）以及 `patch-craft-platform.sh` 在 `winit@a517b384` 上自动应用的 `winit-0.30-no-kwin-blur.patch` 与 `winit-0.30-wayland-dnd.patch`。构建期 `build-dependency` `epaint_default_fonts 0.37.0` 来自 `upstream/storytold-egui-6d518fc7/`，随源码附件完整保留。产物经 `tools/prepare-wasm.mjs`（不加 `-O`，只加信号检查），`desktop.mjs` 写条目与图标。
+图像编辑（`photocraft`，基于 PhotoCraft 0.23.1）用 `@PHOTOCRAFT_COMMIT@` 的 `rust/build-craft.sh rust/craft/photocraft.env <输出目录>` 在 `h5box-toolchain-rust:sc3` 镜像上编译（`CRAFT_WEBGPU=1`、`CRAFT_FONTCONFIG=0`，`opt-level=z`、fat LTO、1 codegen unit、`-C target-feature=+simd128`；先以同树前缀构建 Wayland、GLES 与 `libwebgpu.a`，libdbus 同 WordCraft）。取依赖前补丁 `photocraft-h5box-wgpu-dep.patch` 接入 `photocraft-cli`、`photocraft-gpu`、`wgpu`、`h5box-wgpu`、`pollster` 与 `base64`；再打 10 份工作区补丁（`photocraft-{renderer,cgroup-wali,cameraraw-webgl2,desktop-services,fonts-h5box,size,brand,box-frame,one-program,memory}.patch`）、1 份简中翻译补丁（`photocraft-i18n-zh-hans.patch`）、6 份 vendor 补丁（含 `craft-print-no-spool-6e03f65b.patch`、`wgpu-hal-30-wali-fence-wait.patch`、`pdfcraft-rustix-1.1-statx.patch`）以及 `patch-craft-platform.sh` 在 `winit@a517b384` 上自动应用的 `winit-0.30-no-kwin-blur.patch` 与 `winit-0.30-wayland-dnd.patch`。构建期 `build-dependency` `epaint_default_fonts 0.37.0` 来自 storytold/egui `6d518fc7` 的快照，不附，上游地址与 sha256 见 `THIRD-PARTY.md` 的“组件”。产物经 `tools/prepare-wasm.mjs`（不加 `-O`，只加信号检查），`desktop.mjs` 写条目与图标。
 
 Python 包：`tools/toolchain/wheels/build.sh <包> <输出目录>`，配方 `tools/toolchain/wheels/<包>.sh` 钉了 sdist、链进扩展的库与构建工具的 sha256（源码目录 `PYTHON_SRC`，先由 `build-python.sh` 出解释器的开发包，`PYTHON_DEV` 指它；用法在 h5box 的 `docs/toolchain.md`）。各个 wheel 所用的提交与镜像见 THIRD-PARTY.md 的“构建记录”：a8057c3 的在按它的 Dockerfile 建的镜像上编，66c5b9f 与 ce20cc4 的在按 66c5b9f 的建的镜像（带 C++ 异常的 libc++）上编，Rust 写的三个（ac6362a）在 Rust 镜像（`tools/toolchain/rust/Dockerfile`，以 C 镜像为底）上编。它们的 crate 由 cargo 按 sdist 的 `Cargo.lock` 从 crates.io 取（`--locked`）：`rust/crates/` 有链接进扩展的那些，构建时 cargo 另要过程宏、构建脚本与别的平台的 crate（同一份 `Cargo.lock` 钉着）。matplotlib 的 C/C++ 库是它自己的 meson 子项目（`subprojects/*.wrap` 指的发布包，就是 `upstream/` 里的 freetype、harfbuzz、libraqm、sheenbidi、qhull，补丁在 sdist 的 `subprojects/packagefiles/`）。纯 Python 的包取 PyPI 上发布的 wheel（`upstream/<包>/` 就是它，配方钉了它的 sha256），`build.sh` 加上 `.pyc`。
 

@@ -306,36 +306,24 @@ part() {
   tar -xpf "$part_pkg" -C "$TMPD/part" "$@"
   m=$(stat -c %Y "$TMPD/part/$1")
   rm -f "$part_out"
-  case $part_out in *.tar.xz) z='xz -6 -T1 -c' ;; *) z='gzip -n -9' ;; esac
-  (cd "$TMPD/part" && tar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@"$m" --mode=u+rw,go+r,go-w -cf - "$@") |
+  case $part_out in *.tar.xz) z='xz -6 -T1 --check=crc64 -c' ;; *) z='gzip -n -9' ;; esac
+  (cd "$TMPD/part" && tar --format=gnu --owner=0 --group=0 --numeric-owner --sort=name --mtime=@"$m" --mode=u+rw,go+r,go-w -cf - "$@") |
     $z > "$part_out"
   rm -rf "$TMPD/part"
 }
 
+# CRATES_OK: the identifiers a crate's licence expression may be of for the crate to be left out of the source
+# attachment (X WITH Y never is). Each was put here after reading a licence text of that name among
+# LICENSES/rust-crates/. check.sh's guard.awk adds to it for upstream components.
+CRATES_OK='MIT Apache-2.0 BSD-2-Clause BSD-3-Clause Unlicense Unicode-3.0 Zlib 0BSD ISC IJG CDLA-Permissive-2.0'
+
 # spdx <expression>: 1 when a crate's licence expression lets it be left out of the source attachment, 0 when not:
-# every term of an AND, one of an OR, is in the list below ("/" is read as AND; X WITH Y is never in it). Each
-# identifier was put there after reading a licence text of that name among LICENSES/rust-crates/.
+# every term of an AND, one of an OR, is in CRATES_OK (spdx.awk).
 spdx() {
   echo "$1" | spdx_lines
 }
 
 # spdx_lines: spdx of each line of its input, one 1 or 0 a line.
 spdx_lines() {
-  sed 's|/| AND |g; s/(/ ( /g; s/)/ ) /g' | awk -v ok='MIT Apache-2.0 BSD-2-Clause BSD-3-Clause Unlicense Unicode-3.0 Zlib 0BSD ISC IJG CDLA-Permissive-2.0' '
-    function flat(e,   o, a, n, i, m, j, all) {
-      n = split(e, o, / OR /)
-      for (i = 1; i <= n; i++) { m = split(o[i], a, / AND /); all = 1; for (j = 1; j <= m; j++) if (a[j] != "1") all = 0; if (all) return 1 }
-      return 0
-    }
-    BEGIN { split(ok, l, " "); for (i in l) yes[l[i]] = 1 }
-    { e = ""
-      for (i = 1; i <= NF; i++) {
-        t = $i
-        if (t == "WITH") { sub(/[^ ]+ $/, "", e); e = e "0 "; i++; continue }
-        if (t != "AND" && t != "OR" && t != "(" && t != ")") t = (t in yes) ? 1 : 0
-        e = e t " "
-      }
-      gsub(/  +/, " ", e)
-      while (match(e, /\( [^()]*\)/)) e = substr(e, 1, RSTART - 1) flat(substr(e, RSTART + 2, RLENGTH - 4)) substr(e, RSTART + RLENGTH)
-      sub(/ +$/, "", e); print flat(e) }'
+  awk -v lines=1 -v ok="$CRATES_OK" -f "$here/spdx.awk"
 }

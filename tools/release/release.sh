@@ -36,6 +36,11 @@
 # with the package apps-sc3r-office.tgz.
 set -eu
 [ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: release.sh <version> [YYYY-MM-DD]" >&2; exit 2; }
+# Nothing from the environment changes the bytes: xz, gzip and tar read options from these, and the order of
+# sort and the names of files depend on the locale.
+unset XZ_OPT XZ_DEFAULTS GZIP TAR_OPTIONS
+export LC_ALL=C
+umask 022
 here=$(cd "$(dirname "$0")" && pwd)
 s=$(date +%s)
 sh "$here/stage.sh" "$1"

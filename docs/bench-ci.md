@@ -204,7 +204,7 @@ gh attestation verify "<run_id>-chromium.json" \
 
 ## 7. 仓库维护说明
 
-- **发版更新程序包**：若新版本更新了 `h5box-apps-<ver>.tar.gz`，在打正式标签前同步更新 `bench/apps.lock.json` 的 `tag`、`asset`、`sha256`；未重打程序包的小版本无需改动。
+- **发版更新程序包**：若新版本更新了 `h5box-apps-<ver>.tar.xz`（v0.11.0 前为 `.tar.gz`），在打正式标签前同步更新 `bench/apps.lock.json` 的 `tag`、`asset`、`sha256`；未重打程序包的小版本无需改动。
 - **GitHub Pages 与分支保护**：仓库 Settings → Pages 选择 **Deploy from a branch** → `gh-pages` / `/ (root)`；建议为 `gh-pages` 建 Repository Ruleset，禁止 force-push 与删除分支，仅允许受控自动发布追加提交。
 - **看板文字与语言**：页面全部可见文字中英两套，取语言的顺序为 `?lang=en|zh`、`localStorage` 里上次的选择、`navigator.languages` 中先出现的 zh 或 en，都没有则英文；页头按钮切换，`<html lang>` 随之变。文字放 `bench/site/i18n.js`：新区块写 `{ zh, en }` 对象用 `pick()` 取，或用 `extend()` 加键后以 `t(key)` 取；结果 JSON 带来的中文标签与说明在 `DATA_EN` 补英文，缺译时原样显示中文。浏览器标签图标与演示站共用 `demo/` 下的 `favicon.ico`、`favicon.svg`、`apple-touch-icon.png`，由 `publish.mjs` 拷到 `gh-pages`。
 - **Firefox 并行 Job**：`bench-firefox` 与 `bench-chromium` 同规格（`ubuntu-24.04`）、同步骤，只把浏览器换成 Playwright Firefox（`run-ci.mjs --browser firefox` 自带 `/dev/shm` 临时目录），改 Chromium Job 的准备步骤时一并改它；发布容错见第 3 节“工作流安全与权限最小化”。
