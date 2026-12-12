@@ -130,3 +130,4 @@
 浏览器道没在这里跑（容器里没有程序包），按任务书由统筹在工作站实跑。
 GitHub Actions `regress`（返工前 86315f4，改了 `regress-ci.ts`，跑整套）：全绿，`result: passed`；typecheck 1/0，
 unit 2129/0（1 跳过），integration 1882/0（5 跳过、12 组跳过，4 片），没有复跑。返工后的见下。
+返工后（2a0c2b6）：全绿，`result: passed`；typecheck 1/0，unit 2131/0（1 跳过），integration 1882/0（4 片），没有复跑。
