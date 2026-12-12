@@ -114,7 +114,7 @@ agent 的模型循环跑在 box 外，box 只负责执行，h5box 不调用任�
   `89-display-portal` 的 frame 一步）；之后各批的门槛见 git 历史。
 - **没测的**：真正的 Safari（macOS、iOS）与各家的移动版没有自动测试，WebKit 的结论只对 Playwright 的 Linux 构建成立；手机上只有 Android 的 Edge 手测过（[display.md](display.md)“输入法”）。
 - **已知失败与偶发**：去处是 [testing.md](testing.md#失败的归类)“失败的归类”（未解决的偶发清单与处理原则）；各浏览器的缺口与数字在 [architecture.md](architecture.md#浏览器差异)“浏览器差异”。
-  失败不自动重试；已知的单独复跑并记一次。
+  失败的测试文件自动复跑一次，复跑才过的单列计数（12-12 起，见 testing.md“门槛处理原则”）。
 - **还留着的**（近来常见）：Firefox 的内容进程偶发崩溃（`Target crashed`，缺口 9：`12-worker-reuse`、`72-webcodecs`、`99-display-shell-tasks`，多在六道同时跑时；遇到就单跑那个文件）；
   WebKit 的缺口 3（任务管理器一步起不满 40 个进程）与缺口 20（见已知限制“浏览器”）；满载下的计时类断言。
 
@@ -278,7 +278,7 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 - 开发依赖：`just-bash` 换上修过的 `undici` 之后，去掉 `package.json` 里 `overrides` 对 `undici` 的覆盖（见提交 `875d9e33`）。
 - 截图等页面画出内容再截（12-12 定做；下游 11-25 提：单页应用挂载前就截成白图）：加 `waitFor`（`'load'`、`'content'`、`{ selector }`，等不到照截并标 `settled: false`），端口方式默认 `'content'`。
 - WebKit 里内核停在建共享内存那一句（缺口 20）：12-12 定先快速报错，不让页面一直卡着。
-- 回归失败的步骤自动复跑一次，复跑通过的单列“偶发通过”并计数（12-12 定，约 1–1.5 人天）；做完时改 [testing.md](testing.md)“门槛处理原则”的“失败不自动重试”。
+- 回归复跑的 5 个上限把浏览器一片崩溃后没跑到的文件也算进去：Firefox 一片崩了，整道仍判失败、不复跑（12-12 工作站 `full`：`42-portal-routing` 崩，50 个文件）。改成只数真失败的文件，没跑到的照复跑。
 - FilmCraft（纯 Rust 的视频剪辑器）的网页版：12-12 定往后放；应用包这一层已删，到时另找接入方式。
 
 ### 待定
