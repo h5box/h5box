@@ -16,7 +16,7 @@
 | `d5b33ebd` | `pack-pages.mjs` 带上 `vulkan-bench.html`（main 后加的页面，首页链到它，原打包脚本报缺文件、打不出包） |
 | `0ed68d4e` | pandas、matplotlib 两步 hold 按录制负载定；英文打字按 2.8 倍速；录制脚本计时用 `performance.now()` |
 | `d2777360` | `docs/desktop.md` 演示站一节加三条（示例文件夹、回放栏、录制模式）；报告初版 |
-| 本提交 | 按统筹更正：回放栏退回 `site/replay` 原样，只留录制模式与两处小修（见下“回放栏的改动”）；视频重录；手册与报告同改 |
+| `1bf1910c` 等 | 按统筹更正：回放栏退回 `site/replay` 原样，只留录制模式与两处小修（见下“回放栏的改动”）；视频重录；手册与报告同改 |
 
 - **回放栏退回原样**（统筹 12-12 更正：用户觉得 `site/replay` 的右栏好看，丑的是事例内容）：配色（`#1c1c1e` 那套，深浅随系统）、布局、宽 380、窄屏 44px 竖条、步骤折成行的结构都和 `site/replay` 一样；我中间改过的蓝紫配色、输入框打字、每调用一张卡都撤了。录视频时让浏览器用深色（录制脚本设 `colorScheme: 'dark'`）。
 - **回放栏的改动**（逐条，`git diff f0bcdb3c -- demo/replay/index.ts`）：
@@ -33,12 +33,7 @@
 
 ### 片尾定位语
 
-现用统筹给的初稿：中文“浏览器标签页里的 Linux 电脑，人和 AI 一起用”；英文“A Linux computer in a browser tab, shared by people and AI”（在 `demo/replay/index.ts` 的 `tagline`）。可选的更短版（片尾一屏只看两三秒，短的读得完）：
-
-- 中文“开个标签页，就是一台 Linux 电脑——你和 AI 一起用”：先给动作再给结果，口语些。
-- 英文“A Linux computer in a browser tab — for you and your AI”：比 “shared by people and AI” 短，“your AI” 暗示能接自己的 agent。
-
-没改，等统筹定。
+用统筹的定稿：中文“浏览器标签页里的 Linux 电脑，你和 AI 一起用”；英文“A Linux computer in a browser tab — for you and your AI”（`demo/replay/index.ts` 的 `tagline`）。
 
 ### 验收
 
@@ -53,16 +48,16 @@
 
 ### 视频与节奏
 
-最终版（回放栏退回原样后，同一构建、从打包站点、深色录；工作站上放这一组）：
+最终版（回放栏退回原样、定位语定稿后，同一构建、从打包站点、深色录；工作站上放这一组）：
 
 | 文件 | 时长 | 字节 | sha256 |
 | --- | --: | --: | --- |
-| `report-zh.mp4` | 45.4 s | 2 036 015 | `2299536f7c186a15b18518d598ac17da0b7553824feb94ceaf23b1cdebbec22d` |
-| `report-en.mp4` | 45.3 s | 2 221 008 | `d2d1fe77815f240e1ba7037356195528dc9bc98dbebdad163f3dc08e844d885b` |
+| `report-zh.mp4` | 45.4 s | 1 975 276 | `d52af5e8d2535ae7c3d3626570fae0d627a8a6a6147a0a210e1c0bc947980bf5` |
+| `report-en.mp4` | 45.4 s | 2 242 761 | `ea0c28ade7245b9f62a3591ab94b0f798e979ca7f72f414ead3e5a1dd7d9c103` |
 
 1920×1080、H.264、30 fps；含开头 0.5 s 与片尾约 4 s（片尾在 ~41.3 s 出现）。回放本身（点“就绪”到最后一句打完）约 39 s。
 
-节奏：中英各连录两遍（a、b），关键帧时间（点“就绪”后的秒数；stepN 是第 N 个调用完成后 0.6 s）：
+节奏（定位语定稿前的同一套回放，中英各连录两遍 a、b；定稿后重录的两版片尾都在 42.82 s）：关键帧时间（点“就绪”后的秒数；stepN 是第 N 个调用完成后 0.6 s）：
 
 | 帧 | zh a | zh b | en a | en b |
 | --- | --: | --: | --: | --: |

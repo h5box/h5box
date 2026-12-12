@@ -40,7 +40,7 @@ const WORDS = {
     warming: '正在准备…',
     ready: '就绪',
     readyHint: '点一下开始',
-    tagline: '浏览器标签页里的 Linux 电脑，人和 AI 一起用',
+    tagline: '浏览器标签页里的 Linux 电脑，你和 AI 一起用',
   },
   en: {
     title: 'AI assistant',
@@ -68,7 +68,7 @@ const WORDS = {
     warming: 'Getting ready…',
     ready: 'Ready',
     readyHint: 'Click to start',
-    tagline: 'A Linux computer in a browser tab, shared by people and AI',
+    tagline: 'A Linux computer in a browser tab — for you and your AI',
   },
 };
 
