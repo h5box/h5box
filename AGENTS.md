@@ -83,20 +83,17 @@ h5box/
 ├── userland/         自带用户态：toolbox.c（shell + 37 个命令，另有宿主命令的桩 hostcmd）、wali.h、产物 bin/
 ├── examples/、bin/   agent-remote（单用户与多用户 MCP 边车）；h5box.mjs（本机终端进 box）；bench/ 跨运行时基准套件
 ├── tests/
-│   ├── unit/         纯逻辑单元测试；integration/ 在 Node 里启动真实内核，跑 C 测试程序、shell 和第三方程序
-│   ├── e2e/          Playwright 驱动演示页（三种浏览器）；steps/ 每组一个文件
+│   ├── unit/、e2e/   纯逻辑单测；Playwright 驱动演示页（三种浏览器，steps/ 每组一个文件）；integration/ 在 Node 里起真内核跑程序
 │   ├── compat/       agent 常用命令清单、与真实 Linux 的比对与基线、系统调用画像；fixtures/ 是夹具的来源
 │   └── programs/     C 测试程序及产物 bin/（进镜像；子目录 dl/、py/、cxx/ 的夹具不进）；native/ 在真实 Linux 上编
 ├── tools/            prepare-wasm/mkimage/mkrootfs/wheels/userland/cors-proxy/release。禁：被 src/ 导入
 │   ├── toolchain/    C/C++ 工具链：wali-cc、构建脚本、补丁、node-native/、ffmpeg/、wheels/（包配方）、wayland/（显示的客户）
 │   │   └── rust/     Rust 工具链、std 与 rustix 补丁、rg、fd、ArtCraft、wgpu、eframe、h5box-wgpu（接 libwebgpu）
 │   └── nodejs/       Node.js 运行时的构建（含打包 npm）、夹具获取、Node 自带测试的运行器
-├── scripts/          build.mjs（esbuild 打包）、serve.mjs（静态服务器：COOP/COEP，frame 页面另发 DIP）
-│                     build-npm.mjs（npm run build:npm → node/、types/，打包模式 H5BOX_BUNDLED_NODE）。禁：Node 产物进 dist/
+├── scripts/          build（esbuild）、serve（COOP/COEP，frame 另发 DIP）、build-npm（→ node/、types/）。禁：Node 产物进 dist/
 ├── demo/             演示站：index.html 桌面（desktop.ts），dev.html 开发者视图（步骤开它）；apps/ 放第三方产物，禁入库
 │                     replay/ 回放栏，trails/ 模型真跑的轨迹与整理；replay-data/ 回放分析的公开数据（原样、注明许可）
-├── gateway/          Wisp 网关（子项目，有 AGENTS.md）：出站网络的服务器端。禁：wisp-js（LGPL）出这里
-├── relay/            公网 Portal 中继（子项目，有 AGENTS.md）
+├── gateway/、relay/  Wisp 网关（出站网络的服务器端）、公网 Portal 中继，都是子项目（有 AGENTS.md）。禁：wisp-js（LGPL）出 gateway/
 ├── LICENSES/         MIT.txt：链接进第三方程序的自有源文件可另按 MIT（`Apache-2.0 OR MIT`；wali_rt.c 是 MIT）
 └── docs/、prototypes/ 现状、架构、各专题手册、截图，`tasks/` 交出去做的任务书；调研留下的原型（不接进构建）
 ```
