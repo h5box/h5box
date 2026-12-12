@@ -98,4 +98,11 @@ result: passed
   “（真失败 ≤5 个，崩溃后没开始的不计；`--no-rerun` 关）”。
 - `summary` 的 `passed when run again` 一节：停在步骤之外、自己没有失败步骤的文件，后面仍写
   `(its page did not get to it the first time)`，其实它开始过。这种情况少，没改。
-- 推送后 GitHub Actions 跑整套：改了 `regress-ci.ts`，它在 `CI_FILES` 里。结果见运行的 Job Summary。
+- 推送后 GitHub Actions 跑了整套（改了 `regress-ci.ts`，它在 `CI_FILES` 里），`7dedf4c` 的 regress 运行 7 个作业全过，summary 原样：
+
+  ```
+  typecheck                    1       0        0               0    3.1 s  ok
+  unit                      2117       0        1               0    102 s  ok (3 jobs)
+  integration               1882       0        5              12    350 s  ok (3 jobs, 4 shards)
+  result: passed
+  ```
