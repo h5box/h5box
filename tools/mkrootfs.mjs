@@ -116,6 +116,7 @@ export const WANTS = {
   'curl.wasm': [CA],
   'python3.wasm': [CA],
   'node.jsexe': [CA],
+  'llama.wasm': [CA],
   'wordcraft.wasm': DOCUMENT_FONTS,
   'wordcraft-cli.wasm': DOCUMENT_FONTS,
   'gridcraft.wasm': ['fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz'],
@@ -551,6 +552,8 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
   // Certificate authorities for TLS clients (curl, git): the bundle fetched by tools/toolchain/build-curl.sh.
   const caBundle = files.get(CA);
   if (caBundle) addHostFile('/etc/ssl/certs/ca-certificates.crt', caBundle, 0o644);
+  // OpenSSL's default CA file, as on Alpine: Python's ssl and llama.cpp's downloads use OpenSSL's defaults.
+  if (caBundle && (files.has('python3-lib.tar.gz') || files.has('llama.wasm'))) addLink('/etc/ssl/cert.pem', 'certs/ca-certificates.crt');
   // --- python (begin) ---
   // CPython (tools/toolchain/build-python.sh): /usr/bin/python3 is python3.wasm, installed above;
   // python3-lib.tar.gz is the rest of /usr (the standard library, pip, scripts and links).
@@ -562,8 +565,6 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
     if (has('/usr/bin/pip3') && !has('/usr/bin/pip')) addLink('/usr/bin/pip', 'pip3');
     // Everything in a box runs as root, as in a container; pip asks PyPI for a newer pip only when told.
     addFile('/etc/pip.conf', '[global]\nroot-user-action = ignore\ndisable-pip-version-check = true\n');
-    // OpenSSL's default CA file, as on Alpine (Python's ssl uses OpenSSL's defaults).
-    if (caBundle) addLink('/etc/ssl/cert.pem', 'certs/ca-certificates.crt');
     // pywebview h5box backend and .pth startup hook (docs/browser.md): lets unmodified `pip install pywebview`
     // auto-select the h5box page-host backend with zero .pyc writes on startup when webview is not imported.
     const pyDir = entries.map((e) => /^\/usr\/lib\/(python3\.\d+)(?:\/|$)/.exec(e.path)?.[1]).find(Boolean);

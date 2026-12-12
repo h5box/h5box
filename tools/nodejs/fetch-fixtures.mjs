@@ -74,9 +74,11 @@
 //         fetched by manifest.json SHA-256 into site-packages/ for
 //         tests/integration/pywebview.test.ts and tests/e2e/steps/99-display-pywebview.mjs.
 //   llama stories260K.gguf (1.1 MB, MIT), a model for llama.cpp's tests, by manifest.json SHA-256 into
-//         dist/: tests/integration/llama.test.ts and tests/e2e/steps/74-llama.mjs.
+//         dist/ from Hugging Face: tests/integration/llama.test.ts and tests/e2e/steps/74-llama.mjs. One
+//         that cannot be fetched is a warning, not an error (OPTIONAL): its tests skip themselves.
 //
-// Usage: node tools/nodejs/fetch-fixtures.mjs [name...]   (needs the npm/PyPI registry)
+// Usage: node tools/nodejs/fetch-fixtures.mjs [name...]
+// (needs the npm registry, PyPI, GitHub for UPSTREAM and Hugging Face for llama)
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -113,6 +115,9 @@ const TEMPLATES = {
 const UPSTREAM = {
   sqlite: [['https://github.com/WiseLibs/better-sqlite3', 'v13.2.0', 'e6f92bfec30f843d9b48f6e68dba9ab170361e7f', '.upstream/better-sqlite3']],
 };
+
+/** Fixtures from a host other than the registries, that may be out of reach: a warning when they cannot be fetched. */
+const OPTIONAL = new Set(['llama']);
 
 const isPythonFixture = (name) => fs.existsSync(path.join(sources, name, 'manifest.json'));
 
@@ -310,7 +315,14 @@ if (import.meta.main) {
   const names = process.argv.slice(2);
   for (const name of names.length > 0 ? names : fs.readdirSync(sources)) {
     const t0 = Date.now();
-    const dir = fetchFixture(name);
+    let dir;
+    try {
+      dir = fetchFixture(name);
+    } catch (e) {
+      if (!OPTIONAL.has(name)) throw e;
+      console.warn(`warning: ${name}: not fetched, its tests will skip (${e.message.split('\n')[0]})`);
+      continue;
+    }
     console.log(`${name}: ${path.relative(root, dir)} (${Date.now() - t0} ms)`);
   }
   if (names.length === 0 || names.includes(NPM_CACHE_FIXTURE)) {

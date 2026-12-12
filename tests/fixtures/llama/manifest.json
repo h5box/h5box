@@ -1,5 +1,5 @@
 {
-  "description": "stories260K (Andrej Karpathy's llama2.c tinyllamas, MIT, as GGUF by ggml-org for llama.cpp's CI): the model of tests/integration/llama.test.ts and tests/e2e/steps/74-llama.mjs",
+  "description": "stories260K: ggml-org/models-moved 提交 499bc882，出自 karpathy/tinyllamas（MIT），由 ggml-org 转成 GGUF；tests/integration/llama.test.ts 与 tests/e2e/steps/74-llama.mjs 的模型",
   "packages": [
     {
       "filename": "stories260K.gguf",

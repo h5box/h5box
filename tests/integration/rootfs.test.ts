@@ -486,14 +486,17 @@ describe('an image of some programs (docs/images.md)', () => {
     await assert.rejects(rootfsEntries({ appsDir: dir({ 'bash.wasm': 'b' }), programs: ['bash', 'wordcraft-cli'] }), /no wordcraft-cli/);
   });
 
-  it('llama.cpp (llama.wasm): in the default image, its four tools links to it, any of their names selects it', async () => {
-    const d = dir({ 'bash.wasm': 'b', 'llama.wasm': 'l' });
+  it('llama.cpp (llama.wasm): in the default image, its four tools links to it, any of their names selects it, with the CAs', async () => {
+    const d = dir({ 'bash.wasm': 'b', 'llama.wasm': 'l', 'ca-certificates.crt': 'pem' });
     const tools = ['llama-cli', 'llama-server', 'llama-bench', 'llama-perplexity'];
     for (const programs of [undefined, ['bash', 'llama'], ...tools.map((t) => ['bash', t])]) {
       const byPath = new Map((await rootfsEntries({ appsDir: d, programs })).map((e) => [e.path, e]));
       const bin = byPath.get('/usr/bin/llama');
       assert.ok(bin && bin.type !== 'symlink', String(programs));
       for (const t of tools) assert.deepEqual(byPath.get(`/usr/bin/${t}`), { path: `/usr/bin/${t}`, type: 'symlink', target: 'llama' });
+      // It links OpenSSL, which reads /etc/ssl/cert.pem (llama-cli -hf, downloads in llama-server).
+      assert.ok(byPath.has('/etc/ssl/certs/ca-certificates.crt'), String(programs));
+      assert.deepEqual(byPath.get('/etc/ssl/cert.pem'), { path: '/etc/ssl/cert.pem', type: 'symlink', target: 'certs/ca-certificates.crt' });
     }
     const notes = (await rootfsEntries({ appsDir: d })).find((e) => e.path === '/etc/h5box/agent.md')?.data;
     assert.match(String(notes), /llama\.cpp for local GGUF models: llama-cli, llama-server/);

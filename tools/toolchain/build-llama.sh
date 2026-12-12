@@ -11,12 +11,16 @@
 # nor uses setjmp, so no Asyncify.) The commands are links to it (tools/userland.mjs).
 #
 # Sources are downloaded and checked into $LLAMA_SRC (default: src/) and built there, without the network after that:
-# llama.cpp at a pinned commit (git, the commit checked) with patches/llama-wali.patch; its chat page prebuilt, as
-# its releases have it (the archive llama.cpp's build would download, pinned here by sha256, so that the build does
-# not); webgpu.hpp's dawn-headers (the version llama.cpp's own WASI build uses); OpenSSL, for llama-cli -hf and other
-# HTTPS downloads. out-dir (default: out/llama) receives llama.wasm, licenses/, versions.txt (versions, licences,
-# sources, sha256, size) and the build logs. Two builds in clean directories give the same bytes (checked:
-# docs/llama.md); SOURCE_DATE_EPOCH is the llama.cpp commit's time and file names are mapped to fixed ones.
+# llama.cpp at a pinned commit (git, the commit checked; kept and reused while it is that commit) with
+# patches/llama-wali.patch; its chat page prebuilt, as its releases have it (the archive llama.cpp's build would
+# download, pinned here by sha256, so that the build does not); webgpu.hpp's dawn-headers (the version llama.cpp's own
+# WASI build uses); OpenSSL, for llama-cli -hf and other HTTPS downloads. The chat page bundles npm packages whose
+# licences the archive does not carry: the page is built once more from the same commit (Node.js, pinned; npm ci from
+# its package-lock.json, into $LLAMA_SRC/npm-cache) with llama/vite-licenses.config.ts, which lists them; that build's
+# own output is not used (at upstream's path it gives the archive's files byte for byte: docs/llama.md).
+# out-dir (default: out/llama) receives llama.wasm, licenses/, versions.txt (versions, licences, sources, sha256, size)
+# and the build logs. Two builds in clean directories give the same bytes (checked: docs/llama.md); SOURCE_DATE_EPOCH
+# is the llama.cpp commit's time and file names are mapped to fixed ones.
 #
 # Choices (docs/llama.md has the numbers):
 # - LLAMA_SUBPROCESS=OFF and the patch's ggml.c guard: nothing forks, so the program needs no Asyncify.
@@ -34,6 +38,9 @@ dawn_sha256=${DAWN_SHA256:-b8fad919ef0fe396aff97d0910844884d73f4dc8ab139da59623a
 dawn_license_sha256=${DAWN_LICENSE_SHA256:-0493f897193af1796d5054659f45ec7d4c5af648fa67a99f01d30e55cc805abc}
 openssl_version=${OPENSSL_VERSION:-3.5.9}
 openssl_sha256=${OPENSSL_SHA256:-603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a}
+node_version=${NODE_VERSION:-24.24.0}
+node_sha256_x64=${NODE_SHA256_X64:-e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17}
+node_sha256_arm64=${NODE_SHA256_ARM64:-1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31}
 out=${1:-out/llama}
 src=${LLAMA_SRC:-src}
 jobs=${JOBS:-$(nproc)}
@@ -57,23 +64,49 @@ step() { # name command...
   "$@" >>"$log" 2>&1 || { tail -40 "$log" >&2; echo "build-llama.sh: failed, see $log" >&2; exit 1; }
 }
 fetch() { # url file sha256
-  if [ ! -f "$2" ]; then
-    curl -fsSL -o "$2.part" "$1"
-    mv "$2.part" "$2"
-  fi
-  echo "$3  $2" | sha256sum -c --quiet -
+  [ -f "$2" ] || { curl -fsSL --retry 3 -o "$2.part" "$1" && mv "$2.part" "$2"; } ||
+    { rm -f "$2.part"; echo "build-llama.sh: could not download $1" >&2; exit 1; }
+  echo "$3  $2" | sha256sum -c --quiet - || { rm -f "$2"; echo "build-llama.sh: $2 is not sha256 $3 (removed)" >&2; exit 1; }
 }
 
-# llama.cpp: GitHub's archives of a tag are not promised to keep their bytes; the commit is the pin.
+# llama.cpp: GitHub's archives of a tag are not promised to keep their bytes; the commit is the pin. A checkout of it
+# from an earlier build is reused, cleaned (so that a build without the network works).
 llama="$src/llama.cpp-$llama_tag"
-rm -rf "$llama"
-git init -q "$llama"
-git -C "$llama" fetch -q --depth 1 https://github.com/ggml-org/llama.cpp "$llama_commit"
-git -C "$llama" checkout -q --detach FETCH_HEAD
+if [ "$(git -C "$llama" rev-parse HEAD 2>/dev/null)" = "$llama_commit" ]; then
+  git -C "$llama" reset -q --hard
+  git -C "$llama" clean -q -fdx
+else
+  rm -rf "$llama"
+  git init -q "$llama"
+  git -C "$llama" fetch -q --depth 1 https://github.com/ggml-org/llama.cpp "$llama_commit"
+  git -C "$llama" checkout -q --detach FETCH_HEAD
+fi
 [ "$(git -C "$llama" rev-parse HEAD)" = "$llama_commit" ] || { echo "llama.cpp: not commit $llama_commit" >&2; exit 1; }
 git -C "$llama" apply "$here/patches/llama-wali.patch"
 SOURCE_DATE_EPOCH=$(git -C "$llama" log -1 --format=%ct)
 export SOURCE_DATE_EPOCH
+
+# The licences of the npm packages the chat page bundles (see above), into $src/llama-ui-npm.md.
+case $(uname -m) in
+  x86_64) node_arch=x64 node_sha256=$node_sha256_x64 ;;
+  aarch64) node_arch=arm64 node_sha256=$node_sha256_arm64 ;;
+  *) echo "build-llama.sh: no Node.js for $(uname -m)" >&2; exit 1 ;;
+esac
+node="node-v$node_version-linux-$node_arch"
+fetch "https://nodejs.org/dist/v$node_version/$node.tar.xz" "$src/$node.tar.xz" "$node_sha256"
+[ -x "$src/$node/bin/node" ] || tar -xJf "$src/$node.tar.xz" -C "$src"
+ui=/tmp/llama-ui
+rm -rf "$ui"
+cp -R "$llama/ui" "$ui"
+cp "$here/llama/vite-licenses.config.ts" "$ui/apps/chat/"
+(
+  cd "$ui/apps/chat"
+  export PATH="$src/$node/bin:$PATH" npm_config_cache="$src/npm-cache"
+  npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+  H5BOX_LICENSES="$src/llama-ui-npm.md" LLAMA_BUILD_NUMBER=$llama_tag VITE_PUBLIC_HUGGING_FACE=true \
+    npx --no-install vite build --config vite-licenses.config.ts
+) >"$out/ui.log" 2>&1 || { tail -30 "$out/ui.log" >&2; echo "build-llama.sh: the chat page's build failed, see $out/ui.log" >&2; exit 1; }
+grep -q '^## dompurify ' "$src/llama-ui-npm.md" || { echo "build-llama.sh: $src/llama-ui-npm.md lacks dompurify" >&2; exit 1; }
 
 fetch "https://huggingface.co/buckets/ggml-org/llama-ui/resolve/$llama_tag/dist.tar.gz?download=true" \
   "$src/llama-ui-$llama_tag.tar.gz" "$ui_sha256"
@@ -152,6 +185,7 @@ step surface.c wali-cc $cflags -Wall -Wextra -Werror -c "$webgpu/surface.c" -o "
 step procs.c wali-cc $cflags -Wall -Werror -c "$webgpu/procs.c" -o "$webgpu/procs.o"
 llvm-nm --defined-only "$webgpu/wgpu.o" "$webgpu/surface.o" "$webgpu/procs.o" | awk '$2 == "T" { print $3 }' | sort -u >"$webgpu/defined.txt"
 grep -o 'WGPU_EXPORT [^;]* wgpu[A-Za-z0-9_]*(' "$header" | sed 's/.* \(wgpu[A-Za-z0-9_]*\)($/\1/' | sort -u >"$webgpu/declared.txt"
+[ -s "$webgpu/declared.txt" ] || { echo "build-llama.sh: found no functions in $header" >&2; exit 1; }
 missing=$(comm -23 "$webgpu/declared.txt" "$webgpu/defined.txt")
 [ -z "$missing" ] || { echo "build-llama.sh: libwebgpu lacks webgpu.h's" $missing >&2; exit 1; }
 step libwebgpu.a llvm-ar rcsD "$webgpu/libwebgpu.a" "$webgpu/wgpu.o" "$webgpu/surface.o" "$webgpu/procs.o" "$webgpu/ring.o"
@@ -205,22 +239,46 @@ done
 step llama.wasm wali-c++ $cxxflags $ldflags "$build/onebin.o" "$@" "$webgpu/libwebgpu.a" \
   "$prefix/lib/libssl.a" "$prefix/lib/libcrypto.a" -o "$out/llama.wasm"
 
-# Licences: llama.cpp (MIT; ggml and the chat page are in it, the page's own dependencies are listed in its
-# package.json), what it vendors, OpenSSL, the headers (dawn-headers, webgpu-headers).
-cp "$llama/LICENSE" "$out/licenses/llama.cpp.txt"
-cp "$llama/licenses/LICENSE-jsonhpp" "$out/licenses/nlohmann-json.txt"
-sed -n '1,/^$/p' "$llama/vendor/cpp-httplib/httplib.h" >"$out/licenses/cpp-httplib.txt"
-sed -n '1,/\*\//p' "$llama/vendor/hash/xxhash/xxhash.h" >"$out/licenses/xxhash.txt"
-cp "$llama/ui/apps/chat/package.json" "$out/licenses/llama-ui-package.json"
-cp "$openssl/LICENSE.txt" "$out/licenses/openssl.txt"
-cp "$src/dawn-$dawn_commit-LICENSE" "$out/licenses/dawn-headers.txt"
-cp /opt/wali/sysroot/share/licenses/webgpu-headers/LICENSE "$out/licenses/webgpu-headers.txt"
+# Licences: llama.cpp (MIT; ggml and the chat page's own code are in it), what it vendors and the chat page bundles
+# (its npm packages, its fonts, the logo and icons from ggml-org/llama-brand, its vendored scripts), OpenSSL, the
+# headers (dawn-headers, webgpu-headers). Public-domain and Unlicense parts need no text: versions.txt names them.
+lic="$out/licenses"
+cp "$llama/LICENSE" "$lic/llama.cpp.txt"
+cp "$llama/licenses/LICENSE-jsonhpp" "$lic/nlohmann-json.txt"
+cp "$llama/vendor/cpp-httplib/LICENSE" "$lic/cpp-httplib.txt"
+cp "$llama/vendor/hash/xxhash/LICENSE" "$lic/xxhash.txt"
+cp "$llama/vendor/hash/rotate-bits/LICENSE.md" "$lic/rotate-bits.txt"
+cp "$src/llama-ui-npm.md" "$lic/llama-ui-npm.md"
+cp "$llama/ui/lib/ui/src/lib/assets/fonts/OFL.txt" "$lic/llama-fonts-OFL.txt"
+brand="$ui/apps/chat/node_modules/@ggml-org/llama-brand"
+cp "$brand/LICENSE" "$lic/llama-brand.txt"
+cp "$brand/BRAND-USAGE.md" "$lic/llama-brand-BRAND-USAGE.md"
+cp "$brand/css/LICENSE" "$lic/llama-brand-css.txt"
+vendors="$llama/ui/apps/chat/src/lib/vendors"
+cp "$vendors/nerdamer-prime/LICENSE" "$lic/nerdamer-prime.txt"
+cp "$vendors/big-integer/LICENSE" "$lic/big-integer.txt"
+cp "$vendors/decimal.js/LICENCE.md" "$lic/decimal.js.txt"
+cp "$openssl/LICENSE.txt" "$lic/openssl.txt"
+cp "$src/dawn-$dawn_commit-LICENSE" "$lic/dawn-headers.txt"
+cp /opt/wali/sysroot/share/licenses/webgpu-headers/LICENSE "$lic/webgpu-headers.txt"
+h5box=$(git -C "$here" rev-parse HEAD 2>/dev/null || echo unknown)
+[ -z "$(git -C "$here" status --porcelain -- . 2>/dev/null)" ] || h5box="$h5box+changes"
+brand_version=$(sed -n 's/^[[:space:]]*"version": "\(.*\)",$/\1/p' "$brand/package.json" | head -1)
 {
+  echo "h5box $h5box (libwebgpu, llama/onebin.cpp, patches/llama-wali.patch) Apache-2.0 OR MIT"
   echo "llama.cpp $llama_tag $llama_commit MIT https://github.com/ggml-org/llama.cpp (patches/llama-wali.patch)"
-  echo "llama-ui $llama_tag $ui_sha256 MIT https://huggingface.co/buckets/ggml-org/llama-ui (dist.tar.gz)"
+  echo "llama-ui $llama_tag $ui_sha256 MIT https://huggingface.co/buckets/ggml-org/llama-ui (dist.tar.gz):"
+  echo "  its npm packages: licenses/llama-ui-npm.md (DOMPurify taken under Apache-2.0)"
+  echo "  Llama Sans and Llama Mono (derived from Geist) OFL-1.1: licenses/llama-fonts-OFL.txt"
+  echo "  logo, icons and colors.css from ggml-org/llama-brand $brand_version CC-BY-NC-4.0 AND MIT AND OFL-1.1, passed on as BRAND-USAGE.md allows"
+  echo "  nerdamer-prime MIT, big-integer Unlicense, decimal.js MIT (ui/apps/chat/src/lib/vendors)"
+  echo "  the logos of other services under recommended-mcp are their owners' trademarks, passed on as upstream ships them"
+  echo "cpp-httplib MIT, nlohmann/json MIT, xxHash BSD-2-Clause, rotate-bits MIT (vendor/)"
+  echo "public domain or Unlicense: stb_image.h, miniaudio.h, sha1, sha256 (vendor/hash), common/base64.hpp, sheredom/subprocess.h"
   echo "dawn-headers $dawn_version $dawn_commit BSD-3-Clause https://github.com/google/dawn ($dawn_sha256)"
   echo "OpenSSL $openssl_version Apache-2.0 https://openssl-library.org/ ($openssl_sha256)"
   echo "webgpu.h $(sha256sum "$header" | cut -d' ' -f1) (the image's sysroot)"
+  echo "Node.js $node_version $node_sha256 (builds the chat page for its licences; not in llama.wasm)"
   echo "SOURCE_DATE_EPOCH $SOURCE_DATE_EPOCH"
   echo
   echo "$(wc -c <"$out/llama.wasm") $(sha256sum "$out/llama.wasm" | cut -d' ' -f1) llama.wasm"
