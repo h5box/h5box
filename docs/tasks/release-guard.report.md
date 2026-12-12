@@ -67,7 +67,29 @@ NOTICE 与 `docs/releases/v0.11.0.md` 略去源码的清单补 npm（Artistic）
 
 ### 返工后的工作站终跑
 
-（两遍终跑进行中，结果另行补上。）
+仓库取 main 加本分支（bundle，头 `c382524`），inputs 同首轮；`scripts/final.sh` 在 15 号核、nice 19 上先后跑两遍 `release.sh 0.11.0 2026-12-12`，共 26 分 29 秒。
+
+```
+final1 exit 0
+final2 exit 0
+same h5box-apps-0.11.0.tar.xz
+same h5box-apps-0.11.0-source.tar
+same SHA256SUMS
+same archive/SHA256SUMS
+-rw-r--r-- 1 admin admin 267827200 Dec 12 19:39 rel/final1/h5box-apps-0.11.0-source.tar
+-rw-r--r-- 1 admin admin 205990412 Dec 12 19:39 rel/final1/h5box-apps-0.11.0.tar.xz
+7ff879a52b72e2f667a0fefc7d50fb8e3d1ddf554bb9ebeca6f04c5ddcb0fd24  h5box-apps-0.11.0.tar.xz
+6a055f0a045faf24f6357b79f80db05b2815df267881cc2ff58fc0d0a36f75ab  h5box-apps-0.11.0-source.tar
+```
+
+两遍的 `check.sh`：`grep -c '^FAIL'` → 0，`CHECK-DONE`；guard-test 50 行都是 `ok`（如 `ok h1-or-in-and: 16 FAIL lines`、`ok m2-npm-unhosted: 1 FAIL lines`）。
+守卫摘要里有 `nodejs: 1 rows of 组件, 1 hosted`、`python: 1 rows of 组件, 1 hosted`、`matplotlib: 2 rows of 组件, 1 hosted`、
+`harfbuzz-subset: … layer 1 checked; only a build runs it`。
+
+与合入时的附件（`out/`）逐文件比 sha256：`files: 2718 merged, 2718 now`，不同的只有两个包的 `README.md`、`SHA256SUMS` 与 `THIRD-PARTY.md`，
+都是改过的文档或随之变的校验文件。xz 比合入时大 30,608 B（205,959,804 → 205,990,412），源码包大小不变。
+
+工作站已清理：删了 `repo/`、`inputs/`、`rel/` 与 bundle；`out-rg/` 换成本次的两个附件、`SHA256SUMS`、`archive-SHA256SUMS`，`logs/rg-final{1,2}.log` 与 `scripts/` 留下。
 
 ## 第一轮
 
@@ -194,5 +216,3 @@ ALONE-DONE
 - 程序包内容与瘦身范围未改；llama 的登记未碰。
 - THIRD-PARTY.md 的“文件”表有 8 种条目改了写法（名字加括号说明），这是程序包里的文档，不是程序。
 - 工作站上的终跑用一个核、先后两遍（上一任务是两核并行）。
-- 工作站交付前已清理：删了 `repo/`、`inputs/`（硬链接）、`rel/` 和上一任务留下的 `fx.tgz`。留下 `out/`（合入时的附件）、`out-rg/`（本次的两个附件、
-  `SHA256SUMS`、`archive-SHA256SUMS`）、`logs/rg-*.log` 和 `scripts/`。
