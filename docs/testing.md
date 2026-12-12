@@ -175,7 +175,7 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
 - Next.js `next dev --webpack`（`tests/integration/nodejs-async-context.test.ts`）：重负载下偶发首请求 30 s（`FETCH_TIMEOUT_MS`）超时（轻载首页编译约 10 s，已排除时钟拨动；`nodejs-web.test.ts` 仅跑 `next build --webpack` 与 `next start`）。
 - `shell.test.ts` `lists processes from /proc`：未修的测试竞争——断言 `sh -c ps` 状态为 `S`，高负载下 `ps` 可能抢在 shell 进 `wait4` 前读到 `R`。
 - `agent.test.ts` bash `stopping a command`：满载下见过两次缺 `last words`，单跑复现不出。
-- 偶见单次负载失败：`display.test.ts` SDL3 1 s 剪贴板等待与 foot 输入法/滚轮（已加空 preedit 探测等待，待长跑确认）、`nodejs-vite.test.ts` 原生构建侧失败、`nodejs-os-perf` ELD 直方图 20 ms 定时器、单元 `agent-remote.test.ts` `channel` 组 50 ms 时限。
+- 偶见单次负载失败：`display.test.ts` SDL3 1 s 剪贴板等待与 foot 输入法/滚轮（已加空 preedit 探测等待，待长跑确认）、`nodejs-vite.test.ts` 原生构建侧失败、`nodejs-os-perf` ELD 直方图 20 ms 定时器、单元 `agent-remote.test.ts` `channel` 组 50 ms 时限、`nodejs-addons.test.ts` @swc/core 一条盒里 npm 装替身 `@swc/wasm` 报 `Z_BUF_ERROR: zlib: unexpected end of file`（12-12 GitHub Actions 上 4 次整套见 1 次，未查）。
 
 **WebKit（只作记录，不拦合并）**：
 - `99-display-shell-tasks` 页面 40 进程一步（[architecture.md](architecture.md) 缺口 3 & 缺口 20）：(1) 单页 2 GiB 共享内存上限仅够约 22 块（实起 19–28 / 40，报 `ENOMEM`）；(2) 开启 `workerReuse` 时杀一批进程后并发建内存约一半轮次卡死在 `src/kernel/mempool.ts` 的 `new WebAssembly.Memory({ shared: true })` 满 300 s——共享内存打底日志 54/54 停在构造函数内，容器 ~280 线程全睡 futex/poll，页面主线程与同页另一 box 照常；`fill()` 总卡在第 10 个进程（前 8 个用池中内存与复用 Worker，第 9 个新建成功，第 10 个新建不回）。最小复现（杀 20 起 40）46/162 轮卡、真实步骤 10/15 卡；顺序起 0/20、前面不起不杀 0/20、关复用 0/55（真实步骤 0/5，仅败在额度不足），但关复用代价大（`/bin/true` 顺序 1.05 → 4.63 ms/个、8 并发 0.93 → 2.38 ms/个、三段管道 7.8 → 21.8 ms/条）。**已排除**：内存额度见底（限 256 / 64 MiB 40 个起得来时仍卡 4/20、2/20）、杀后静置（等 5 s 仍卡 1/20）、缩小批大小（8 个一组仍卡 3/20）、调用 `terminate()`（不调仍卡 5/20；晚 4 s 调 0/20 但内存收不回仅起 0–13 个）、Worker 被回收（留全部引用仍卡 13/50）；纯 JS 模仿 150 轮 0 复现（上游 `WasmMemory.cpp` 同步整堆回收卡住系推断，真 Safari 未测）。
@@ -219,4 +219,4 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
 - **汇总**（`merge` → `npm run regress -- summary` → `report`）：各片合成一份一道的结果文件，退出码即运行结论；Job Summary 带 summary 原文、每个测试文件的结果表与没跑的；结果文件 artifact 留 14 天；用时存进 `actions/cache`（`regress-times-*`），给下一次切片。
 - **计划与结果放 `$RUNNER_TEMP`**：放在检出里会被 `regress.test.ts`“树里每个文件都有规则”当成没规则的新文件。
 - **只在工作站跑**（`scripts/regress-ci.ts` 的 `WORKSTATION_ONLY`，文件 → 原因）：目前为空，整套 129 个集成文件、109 个单元文件都在 CI 上跑。跳过的与上面“发版前 `full` 汇总里的预期跳过”一致，另有 `arm64-persist.test.ts` 两条（同样等 `tests/programs/arm64/fetch.mjs`）与 `arm64-vulkan.test.ts` 一组（未跑 `tools/toolchain/vulkan/fetch-arm64-vulkan.mjs`）。新的测试要工具链镜像或工作站的东西时登记到这张表，不删、不跳。
-- **数字**（12-12，整套）：有上次用时时墙钟 9–11 分钟（第一次按文件名切片 15 分钟）；每个作业的准备（装依赖、缓存、程序包）约 30 s；最长一片总是 `wheels.test.ts` 所在的一片（这个文件 6–7 分钟，是下限）。
+- **数字**（12-12，整套）：有上次用时时墙钟 8–11 分钟（第一次按文件名切片 15 分钟）；每个作业的准备（装依赖、缓存、程序包）约 30 s；最长一片总是 `wheels.test.ts` 所在的一片（这个文件 6–7 分钟，是下限）。

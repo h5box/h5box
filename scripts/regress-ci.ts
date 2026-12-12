@@ -57,21 +57,25 @@ export function split(p: Plan, n: number, times: Map<string, number> | undefined
   return { plan, base: base.length ? { ...plan, lanes: base } : null, shards };
 }
 
-/** One result of a lane's shards: the files, tests and failures of each, the counts summed, the longest shard's time. */
-export function mergeShards(rs: LaneResult[]): LaneResult {
-  if (rs.length === 1) return rs[0];
+/**
+ * One result of a lane's shards: the files, tests and failures of each, the counts summed, the longest shard's time.
+ * A file of `planned` that no shard has a result of failed (its shard's job ended before it wrote one).
+ */
+export function mergeShards(rs: LaneResult[], planned: string[] | null = null): LaneResult {
   const sum = (k: keyof LaneResult['counts']) => rs.reduce((t, r) => t + r.counts[k], 0);
+  const files = rs.flatMap((r) => r.files).sort((a, b) => a.file.localeCompare(b.file));
+  const lost = (planned ?? []).filter((f) => !files.some((x) => x.file === f));
   return {
     ...rs[0],
-    ok: rs.every((r) => r.ok),
+    ok: rs.every((r) => r.ok) && !lost.length,
     ms: Math.max(...rs.map((r) => r.ms)),
-    counts: { passed: sum('passed'), failed: sum('failed'), skipped: sum('skipped'), todo: sum('todo'), cancelled: sum('cancelled'), skippedGroups: sum('skippedGroups') },
-    files: rs.flatMap((r) => r.files).sort((a, b) => a.file.localeCompare(b.file)),
-    failures: rs.flatMap((r) => r.failures),
+    counts: { passed: sum('passed'), failed: sum('failed') + lost.length, skipped: sum('skipped'), todo: sum('todo'), cancelled: sum('cancelled'), skippedGroups: sum('skippedGroups') },
+    files,
+    failures: [...rs.flatMap((r) => r.failures), ...lost.map((file) => ({ file, name: 'no result', error: "its shard's job ended without a result file" }))],
     skips: rs.flatMap((r) => r.skips),
     cases: rs.flatMap((r) => r.cases),
     notes: [...new Set(rs.flatMap((r) => r.notes))],
-    env: { ...rs[0].env, shards: rs.length },
+    env: { ...rs[0].env, ...(rs.length > 1 ? { shards: rs.length } : {}) },
   };
 }
 
@@ -110,7 +114,7 @@ export function report(results: LaneResult[], p: CiPlan | null, skip = WORKSTATI
   if (!skipped.length && !missing.length && !elsewhere.length) out.push('Every planned lane and test file ran.');
   for (const l of elsewhere) out.push(`- lane \`${l}\`: planned, runs on the workstation`);
   for (const [f, why] of skipped) out.push(`- \`${f}\`: on the workstation only (${why})`);
-  for (const f of missing) out.push(`- \`${f}\`: planned, no result (its shard failed to run)`);
+  for (const f of missing) out.push(`- \`${f}\`: planned, no result (its shard's job ended first): failed`);
   for (const r of results.filter((r) => r.files.length)) {
     out.push('', `### ${r.lane}: ${r.files.length} files`, '', '| file | result | passed | failed | skipped | time (s) |', '| --- | --- | --: | --: | --: | --: |');
     for (const f of r.files) out.push(`| \`${f.file}\` | ${f.failed ? 'FAIL' : 'ok'} | ${f.passed} | ${f.failed} | ${f.skipped} | ${(f.ms / 1000).toFixed(1)} |`);
@@ -138,9 +142,10 @@ function main(): number {
     if (!rest.length || !o.out) throw new Error('merge <dir>... --out <dir> [--times <dir>]');
     const { byLane, planned } = readAll(rest);
     fs.mkdirSync(o.out, { recursive: true });
+    const p = planned ? (checkPlan(JSON.parse(fs.readFileSync(planned, 'utf8'))) as CiPlan) : null;
     if (planned) fs.copyFileSync(planned, path.join(o.out, 'plan.json'));
     for (const [lane, rs] of byLane) {
-      const r = mergeShards(rs);
+      const r = mergeShards(rs, p?.lanes.find((l) => l.lane === lane)?.files ?? null);
       writeJson(path.join(o.out, laneFile(lane)), r);
       if (o.times && (NODE_LANES as readonly string[]).includes(lane) && r.files.length) {
         fs.mkdirSync(o.times, { recursive: true });

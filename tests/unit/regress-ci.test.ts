@@ -76,6 +76,15 @@ describe('regress-ci', () => {
     assert.equal(m.env.shards, 2);
   });
 
+  it("a planned file that no shard has a result of fails the lane (its shard's job ended first)", () => {
+    const shards = [result([{ file: 'tests/integration/a.test.ts' }], 50)];
+    assert.equal(mergeShards(shards, ['tests/integration/a.test.ts']).ok, true);
+    const m = mergeShards(shards, ['tests/integration/a.test.ts', 'tests/integration/b.test.ts']);
+    assert.equal(m.ok, false);
+    assert.equal(m.counts.failed, 1);
+    assert.deepEqual(m.failures.map((f) => [f.file, f.name]), [['tests/integration/b.test.ts', 'no result']]);
+  });
+
   it('the report lists each file, the workstation-only ones, a shard that left no result and the lanes that ran elsewhere', () => {
     const s = split(full, 2, undefined, all, { 'tests/integration/e.test.ts': 'a toolchain' });
     const text = report([result([{ file: 'tests/integration/a.test.ts', failed: 1 }, { file: 'tests/integration/b.test.ts' }], 1)], s.plan, { 'tests/integration/e.test.ts': 'a toolchain' });

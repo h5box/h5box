@@ -21,7 +21,9 @@
     每个作业 `timeout-minutes`（plan 10、run 45、summary 10）；checkout 都 `persist-credentials: false`；action 照 bench 钉提交哈希。
 - `scripts/regress-ci.ts`（新建，约 170 行）：`split`、`merge`、`report` 三个子命令与 `WORKSTATION_ONLY` 清单。
   切片用 `regress-plan.ts` 已有的 `shard()`，合并时用 `regress.ts` 已导出的 `mergeTimes()`。
-- `tests/unit/regress-ci.test.ts`（新建，7 条）：拆分（整套、有用时、没有集成、清单剔光）、合并、报告。
+- `tests/unit/regress-ci.test.ts`（新建，8 条）：拆分（整套、有用时、没有集成、清单剔光）、合并、丢了结果的片、报告。
+- 后补（第 4 次之后自查出来的）：一片的作业没写出结果就结束（超时、机器没了）时，别的片的结果仍凑成一份 `integration.json`，
+  而 `summary` 只按道查缺，会判通过。`merge` 现在对照计划，计划里没有结果的文件记为失败（“no result”），整个运行判败。
 - `docs/testing.md`：末尾加“GitHub Actions”一节（触发与档、拆计划、缓存、汇总、只在工作站跑的清单、数字）。
 
 **与任务书不同的做法**：切片没有改 `scripts/regress.ts`。CI 把集成拆成 4 份计划文件，每片照现有的 `--plan-file` 跑，
@@ -36,24 +38,31 @@
 | 1 | 2a9d461 | full | failure（CI 自己的错，见下） | 903 s | 51 s | 202 s | 264 / 228 / 826 / 325 s | 18 s |
 | 2 | b297791 | full | success | 655 s | 52 s | 155 s | 267 / 265 / 564 / 203 s | 31 s |
 | 3 | 1f5f4bc | full | success | 536 s | 41 s | 110 s | 466 / 276 / 218 / 237 s | 23 s |
+| 4 | 651375b | full | failure（1 条偶发，见下） | 491 s | 42 s | 115 s | 421 / 256 / 264 / 265 s | 19 s |
 
-（作业耗时含准备；“跑”这一步本身：第 2 次 base 105 s、集成 236 / 232 / 533 / 171 s；第 3 次 82 s、431 / 239 / 185 / 186 s。）
+（作业耗时含准备；“跑”这一步本身：第 2 次 base 105 s、集成 236 / 232 / 533 / 171 s；第 3 次 82 s、431 / 239 / 185 / 186 s；第 4 次 86 s、370 / 221 / 230 / 214 s。）
 
 | # | typecheck | unit 通过 / 失败 / 跳过 | integration 通过 / 失败 / 跳过 / 整组跳过 | 文件数（unit / integration） |
 | --- | --- | --- | --- | --- |
 | 1 | ok | 2077 / 1 / 1 | 1881 / 0 / 5 / 11 | 109 / 129 |
 | 2 | ok | 2078 / 0 / 1 | 1881 / 0 / 5 / 11 | 109 / 129 |
 | 3 | ok | 2078 / 0 / 1 | 1881 / 0 / 5 / 11 | 109 / 129 |
+| 4 | ok | 2078 / 0 / 1 | 1880 / 1 / 5 / 11 | 109 / 129 |
 
 - 第 1 次唯一的失败：`tests/unit/regress.test.ts` “every file of the tree is covered by an import, a name, a rule or documentation”，
   报的是 `ci/plans/*.json`、`out/typecheck.json`：我把计划与结果放在了检出里，被当成没规则的新文件。不是偶发，是 CI 的错；
-  b297791 改放 `$RUNNER_TEMP` 后第 2、3 次全绿。集成三次 0 失败，没有见到偶发。
+  b297791 改放 `$RUNNER_TEMP` 后第 2、3 次全绿。
+- 第 4 次 1 条：`nodejs-addons.test.ts` “compiles with @swc/core on @swc/wasm as @swc/wasm does”。盒里的 npm 首次装替身
+  `@swc/wasm@1.16.22`（从测试在盒里起的 registry）时退出 251：`npm: Z_BUF_ERROR: zlib: unexpected end of file`，
+  于是 `standins.cjs` 报 `H5BOX_STANDIN_UNAVAILABLE`。前 3 次同一文件都过（这一片 47 s，9 过 1 败）。
+  归类：**新的偶发**，不在 testing.md 的已知偶发清单里，像是盒里 zlib 解包（或 registry 送出的流）偶尔截短；照规矩没复跑。
+  查它要改 `src/`（本任务不做），交统筹定是否另派；只有 CI 上见过一次，工作站上没有记录。
 - 第 1 次没有上次的用时，按文件名轮流切，`wheels.test.ts` 与 `nodejs-frontend.test.ts` 落在同一片（826 s）；之后按用时切，
   最长一片就是 `wheels.test.ts` 所在的那片（它自己 6–7 分钟）。
 
 ### 墙钟目标（15 分钟以内）
 
-达到：有用时之后 536–655 s（9–11 分钟）；没有用时的第一次 903 s（15 分钟）。下限是 `wheels.test.ts`（第 1 次单文件 435 s）加准备约 30 s 与 plan 约 45 s。
+达到：有用时之后 491–655 s（8–11 分钟）；没有用时的第一次 903 s（15 分钟）。下限是 `wheels.test.ts`（第 1 次单文件 435 s）加准备约 30 s 与 plan 约 45 s。
 每个作业的准备（checkout、`npm ci`、四个缓存、取程序包）缓存命中时约 30 s；没命中时第一次取夹具、编 `node.jsexe` 约 1 分钟。
 
 ### CI 上跑不了的测试
@@ -68,14 +77,16 @@
 
 ### 本地
 
-- `node --test --import ./src/lite/just-bash-register.ts tests/unit/regress-ci.test.ts`：`# pass 7`、`# fail 0`。
+- `node --test --import ./src/lite/just-bash-register.ts tests/unit/regress-ci.test.ts`：`# pass 8`、`# fail 0`。
+- 空计划（只改文档的分支）：`split` 出 `base=false`、`shards=[]`，`merge` 后 `npm run regress -- summary` 打 `result: nothing ran`、退出码 0，
+  `report` 打 “Every planned lane and test file ran.”；CI 上这时只有 plan 与 summary 两个作业。
 - `npm run regress -- --no-build`（typecheck + 选中的 3 个单元文件）：`result: passed`（typecheck ok，unit 62 passed）。
 - `npm run regress -- --plan` 照常：分支上 `typecheck: all`、`unit: 3 file(s)`（`regress-ci.test.ts`、`regress.test.ts`、`wall-clock.test.ts`），
   `.github/workflows/regress.yml` 按现有规则 `ci` 不跑东西。
 
 ## 每个测试文件在 CI 上的结果
 
-见文末附表（三次运行；“通过、跳过、用时”取第 3 次）。没跑的文件：无。
+见文末附表（四次运行；“通过、跳过、用时”取第 4 次）。没跑的文件：无。
 
 ## 拿不准的
 
@@ -102,243 +113,243 @@
 
 ## 附表：每个测试文件的结果
 
-| 文件 | 第 1 次 | 第 2 次 | 第 3 次 | 通过 | 跳过 | 用时 (s，末次) |
-| --- | --- | --- | --- | --: | --: | --: |
-| `tests/integration/agent-desktop.test.ts` | ok | ok | ok | 11 | 0 | 13.0 |
-| `tests/integration/agent-images.test.ts` | ok | ok | ok | 7 | 0 | 5.2 |
-| `tests/integration/agent-remote.test.ts` | ok | ok | ok | 20 | 0 | 12.7 |
-| `tests/integration/agent.test.ts` | ok | ok | ok | 39 | 0 | 15.4 |
-| `tests/integration/api.test.ts` | ok | ok | ok | 9 | 0 | 1.2 |
-| `tests/integration/arm64-persist.test.ts` | ok | ok | ok | 19 | 2 | 14.9 |
-| `tests/integration/arm64-vulkan.test.ts` | ok | ok | ok | 0 | 0 | 0.6 |
-| `tests/integration/arm64.test.ts` | ok | ok | ok | 79 | 0 | 43.9 |
-| `tests/integration/audio.test.ts` | ok | ok | ok | 17 | 0 | 11.7 |
-| `tests/integration/audit.test.ts` | ok | ok | ok | 14 | 0 | 8.6 |
-| `tests/integration/bash.test.ts` | ok | ok | ok | 22 | 0 | 5.2 |
-| `tests/integration/basic.test.ts` | ok | ok | ok | 3 | 0 | 1.2 |
-| `tests/integration/bigfile.test.ts` | ok | ok | ok | 12 | 1 | 13.9 |
-| `tests/integration/browser.test.ts` | ok | ok | ok | 5 | 0 | 2.3 |
-| `tests/integration/busybox.test.ts` | ok | ok | ok | 182 | 0 | 10.8 |
-| `tests/integration/cadcraft.test.ts` | ok | ok | ok | 2 | 0 | 6.0 |
-| `tests/integration/cli.test.ts` | ok | ok | ok | 17 | 0 | 25.6 |
-| `tests/integration/curl.test.ts` | ok | ok | ok | 9 | 0 | 18.0 |
-| `tests/integration/cxx.test.ts` | ok | ok | ok | 14 | 0 | 2.9 |
-| `tests/integration/deckcraft.test.ts` | ok | ok | ok | 2 | 0 | 7.5 |
-| `tests/integration/desktop.test.ts` | ok | ok | ok | 18 | 0 | 18.5 |
-| `tests/integration/display-data-control.test.ts` | ok | ok | ok | 3 | 0 | 1.1 |
-| `tests/integration/display-drop.test.ts` | ok | ok | ok | 8 | 0 | 8.9 |
-| `tests/integration/display.test.ts` | ok | ok | ok | 37 | 0 | 74.9 |
-| `tests/integration/dl.test.ts` | ok | ok | ok | 38 | 0 | 11.9 |
-| `tests/integration/egui.test.ts` | ok | ok | ok | 4 | 0 | 2.5 |
-| `tests/integration/fetchnet.test.ts` | ok | ok | ok | 22 | 1 | 70.9 |
-| `tests/integration/ffmpeg-webcodecs.test.ts` | ok | ok | ok | 10 | 0 | 32.7 |
-| `tests/integration/ffmpeg.test.ts` | ok | ok | ok | 15 | 0 | 67.9 |
-| `tests/integration/gaps.test.ts` | ok | ok | ok | 4 | 0 | 9.5 |
-| `tests/integration/git-http.test.ts` | ok | ok | ok | 5 | 0 | 10.5 |
-| `tests/integration/git.test.ts` | ok | ok | ok | 11 | 0 | 28.0 |
-| `tests/integration/gles-ring.test.ts` | ok | ok | ok | 5 | 0 | 2.0 |
-| `tests/integration/gridcraft.test.ts` | ok | ok | ok | 8 | 0 | 8.0 |
-| `tests/integration/hostcmd.test.ts` | ok | ok | ok | 23 | 0 | 10.8 |
-| `tests/integration/image-cache.test.ts` | ok | ok | ok | 9 | 0 | 1.0 |
-| `tests/integration/image.test.ts` | ok | ok | ok | 7 | 0 | 4.9 |
-| `tests/integration/jsexe.test.ts` | ok | ok | ok | 5 | 0 | 5.4 |
-| `tests/integration/kstats.test.ts` | ok | ok | ok | 4 | 0 | 3.5 |
-| `tests/integration/lease.test.ts` | ok | ok | ok | 10 | 0 | 14.6 |
-| `tests/integration/limits.test.ts` | ok | ok | ok | 24 | 0 | 29.7 |
-| `tests/integration/listen-backlog.test.ts` | ok | ok | ok | 17 | 0 | 5.7 |
-| `tests/integration/localdir.test.ts` | ok | ok | ok | 34 | 0 | 47.7 |
-| `tests/integration/memfs-cache.test.ts` | ok | ok | ok | 10 | 0 | 3.8 |
-| `tests/integration/modeling.test.ts` | ok | ok | ok | 2 | 0 | 7.2 |
-| `tests/integration/mount-grants.test.ts` | ok | ok | ok | 17 | 0 | 11.3 |
-| `tests/integration/musl.test.ts` | ok | ok | ok | 7 | 0 | 7.2 |
-| `tests/integration/net.test.ts` | ok | ok | ok | 3 | 0 | 2.1 |
-| `tests/integration/nodejs-addons.test.ts` | ok | ok | ok | 10 | 0 | 49.7 |
-| `tests/integration/nodejs-async-context.test.ts` | ok | ok | ok | 7 | 0 | 66.3 |
-| `tests/integration/nodejs-buffer.test.ts` | ok | ok | ok | 4 | 0 | 2.2 |
-| `tests/integration/nodejs-child-process.test.ts` | ok | ok | ok | 6 | 0 | 3.6 |
-| `tests/integration/nodejs-cli.test.ts` | ok | ok | ok | 4 | 0 | 3.4 |
-| `tests/integration/nodejs-codecache.test.ts` | ok | ok | ok | 2 | 0 | 5.0 |
-| `tests/integration/nodejs-crypto.test.ts` | ok | ok | ok | 4 | 0 | 4.8 |
-| `tests/integration/nodejs-data.test.ts` | ok | ok | ok | 6 | 0 | 17.9 |
-| `tests/integration/nodejs-dgram.test.ts` | ok | ok | ok | 3 | 0 | 2.9 |
-| `tests/integration/nodejs-dns.test.ts` | ok | ok | ok | 3 | 0 | 3.8 |
-| `tests/integration/nodejs-frontend.test.ts` | ok | ok | ok | 17 | 0 | 177.2 |
-| `tests/integration/nodejs-fs.test.ts` | ok | ok | ok | 11 | 0 | 2.8 |
-| `tests/integration/nodejs-http.test.ts` | ok | ok | ok | 4 | 0 | 2.1 |
-| `tests/integration/nodejs-http2.test.ts` | ok | ok | ok | 11 | 0 | 13.0 |
-| `tests/integration/nodejs-misc.test.ts` | ok | ok | ok | 5 | 0 | 3.5 |
-| `tests/integration/nodejs-net.test.ts` | ok | ok | ok | 5 | 0 | 3.1 |
-| `tests/integration/nodejs-os-perf.test.ts` | ok | ok | ok | 5 | 0 | 3.4 |
-| `tests/integration/nodejs-pm.test.ts` | ok | ok | ok | 9 | 0 | 108.9 |
-| `tests/integration/nodejs-process.test.ts` | ok | ok | ok | 5 | 0 | 2.8 |
-| `tests/integration/nodejs-sqlite.test.ts` | ok | ok | ok | 8 | 0 | 17.6 |
-| `tests/integration/nodejs-stack.test.ts` | ok | ok | ok | 18 | 0 | 3.8 |
-| `tests/integration/nodejs-timers.test.ts` | ok | ok | ok | 2 | 0 | 2.1 |
-| `tests/integration/nodejs-tls.test.ts` | ok | ok | ok | 35 | 0 | 51.4 |
-| `tests/integration/nodejs-tools.test.ts` | ok | ok | ok | 17 | 0 | 48.9 |
-| `tests/integration/nodejs-typescript.test.ts` | ok | ok | ok | 5 | 0 | 4.3 |
-| `tests/integration/nodejs-url.test.ts` | ok | ok | ok | 2 | 0 | 2.1 |
-| `tests/integration/nodejs-util.test.ts` | ok | ok | ok | 6 | 0 | 3.0 |
-| `tests/integration/nodejs-vite.test.ts` | ok | ok | ok | 2 | 0 | 7.6 |
-| `tests/integration/nodejs-vm.test.ts` | ok | ok | ok | 6 | 0 | 2.7 |
-| `tests/integration/nodejs-wasi.test.ts` | ok | ok | ok | 9 | 0 | 26.0 |
-| `tests/integration/nodejs-web.test.ts` | ok | ok | ok | 5 | 0 | 47.4 |
-| `tests/integration/nodejs-workers.test.ts` | ok | ok | ok | 19 | 0 | 14.5 |
-| `tests/integration/nodejs-zlib.test.ts` | ok | ok | ok | 15 | 0 | 15.5 |
-| `tests/integration/nodejs.test.ts` | ok | ok | ok | 30 | 0 | 10.5 |
-| `tests/integration/npm-build.test.ts` | ok | ok | ok | 4 | 0 | 8.6 |
-| `tests/integration/office-ctl.test.ts` | ok | ok | ok | 6 | 0 | 13.5 |
-| `tests/integration/outnet-h2.test.ts` | ok | ok | ok | 20 | 0 | 114.4 |
-| `tests/integration/outnet-http.test.ts` | ok | ok | ok | 26 | 0 | 83.1 |
-| `tests/integration/outnet-udp.test.ts` | ok | ok | ok | 23 | 0 | 19.8 |
-| `tests/integration/outnet.test.ts` | ok | ok | ok | 31 | 0 | 17.1 |
-| `tests/integration/pack-dist.test.ts` | ok | ok | ok | 1 | 0 | 8.6 |
-| `tests/integration/page-files.test.ts` | ok | ok | ok | 30 | 0 | 1.9 |
-| `tests/integration/pdfcraft.test.ts` | ok | ok | ok | 4 | 0 | 14.8 |
-| `tests/integration/photocraft.test.ts` | ok | ok | ok | 1 | 0 | 4.9 |
-| `tests/integration/portal.test.ts` | ok | ok | ok | 11 | 0 | 2.7 |
-| `tests/integration/posix-spawn.test.ts` | ok | ok | ok | 23 | 0 | 3.6 |
-| `tests/integration/python-ext.test.ts` | ok | ok | ok | 17 | 0 | 33.0 |
-| `tests/integration/python-fs.test.ts` | ok | ok | ok | 16 | 0 | 10.8 |
-| `tests/integration/python-net.test.ts` | ok | ok | ok | 16 | 0 | 7.8 |
-| `tests/integration/python-proc.test.ts` | ok | ok | ok | 2 | 0 | 3.9 |
-| `tests/integration/python-rest.test.ts` | ok | ok | ok | 2 | 0 | 3.7 |
-| `tests/integration/python.test.ts` | ok | ok | ok | 30 | 0 | 86.7 |
-| `tests/integration/pywebview.test.ts` | ok | ok | ok | 4 | 0 | 13.3 |
-| `tests/integration/reuse.test.ts` | ok | ok | ok | 16 | 0 | 9.7 |
-| `tests/integration/rootfs.test.ts` | ok | ok | ok | 33 | 0 | 29.3 |
-| `tests/integration/rust.test.ts` | ok | ok | ok | 17 | 0 | 8.7 |
-| `tests/integration/security-fork-pool.test.ts` | ok | ok | ok | 3 | 0 | 4.6 |
-| `tests/integration/security-sec-fsbytes.test.ts` | ok | ok | ok | 5 | 0 | 6.9 |
-| `tests/integration/security-sec-grant.test.ts` | ok | ok | ok | 8 | 0 | 4.8 |
-| `tests/integration/security-sec-kmem.test.ts` | ok | ok | ok | 6 | 0 | 7.1 |
-| `tests/integration/security-sec-misc.test.ts` | ok | ok | ok | 3 | 0 | 3.0 |
-| `tests/integration/serial.test.ts` | ok | ok | ok | 50 | 0 | 24.8 |
-| `tests/integration/session-bus.test.ts` | ok | ok | ok | 7 | 1 | 27.8 |
-| `tests/integration/share.test.ts` | ok | ok | ok | 6 | 0 | 4.2 |
-| `tests/integration/shell-files.test.ts` | ok | ok | ok | 19 | 0 | 8.9 |
-| `tests/integration/shell-tasks.test.ts` | ok | ok | ok | 4 | 0 | 3.6 |
-| `tests/integration/shell-trash.test.ts` | ok | ok | ok | 9 | 0 | 1.3 |
-| `tests/integration/shell.test.ts` | ok | ok | ok | 17 | 0 | 3.1 |
-| `tests/integration/sigpoll.test.ts` | ok | ok | ok | 8 | 0 | 12.8 |
-| `tests/integration/snapshot.test.ts` | ok | ok | ok | 10 | 0 | 9.8 |
-| `tests/integration/stop-portal.test.ts` | ok | ok | ok | 13 | 0 | 9.6 |
-| `tests/integration/syscalls.test.ts` | ok | ok | ok | 38 | 0 | 15.3 |
-| `tests/integration/unzip-charset.test.ts` | ok | ok | ok | 10 | 0 | 3.3 |
-| `tests/integration/userland.test.ts` | ok | ok | ok | 41 | 0 | 18.3 |
-| `tests/integration/volume.test.ts` | ok | ok | ok | 3 | 0 | 5.0 |
-| `tests/integration/wasi-exec.test.ts` | ok | ok | ok | 50 | 0 | 15.6 |
-| `tests/integration/webcodecs.test.ts` | ok | ok | ok | 8 | 0 | 5.3 |
-| `tests/integration/wgpu-rs.test.ts` | ok | ok | ok | 4 | 0 | 2.0 |
-| `tests/integration/wheels.test.ts` | ok | ok | ok | 64 | 0 | 430.1 |
-| `tests/integration/wordcraft.test.ts` | ok | ok | ok | 2 | 0 | 4.5 |
-| `tests/integration/workers.test.ts` | ok | ok | ok | 17 | 0 | 39.3 |
-| `tests/unit/agent-desktop.test.ts` | ok | ok | ok | 22 | 0 | 0.9 |
-| `tests/unit/agent-images.test.ts` | ok | ok | ok | 30 | 0 | 1.3 |
-| `tests/unit/agent-remote.test.ts` | ok | ok | ok | 24 | 0 | 4.4 |
-| `tests/unit/agent.test.ts` | ok | ok | ok | 49 | 0 | 3.6 |
-| `tests/unit/arm64-core.test.ts` | ok | ok | ok | 93 | 0 | 1.4 |
-| `tests/unit/arm64-decode.test.ts` | ok | ok | ok | 73 | 0 | 0.4 |
-| `tests/unit/arm64-elf.test.ts` | ok | ok | ok | 11 | 0 | 0.5 |
-| `tests/unit/arm64-jit.test.ts` | ok | ok | ok | 191 | 0 | 39.6 |
-| `tests/unit/arm64-persist-format.test.ts` | ok | ok | ok | 14 | 0 | 0.4 |
-| `tests/unit/arm64-random.test.ts` | ok | ok | ok | 20 | 0 | 11.0 |
-| `tests/unit/arm64-share.test.ts` | ok | ok | ok | 29 | 0 | 1.4 |
-| `tests/unit/arm64-syscalls.test.ts` | ok | ok | ok | 15 | 0 | 1.3 |
-| `tests/unit/audio.test.ts` | ok | ok | ok | 15 | 0 | 0.4 |
-| `tests/unit/audit.test.ts` | ok | ok | ok | 17 | 0 | 0.8 |
-| `tests/unit/bench-ci.test.ts` | ok | ok | ok | 5 | 0 | 0.2 |
-| `tests/unit/browser.test.ts` | ok | ok | ok | 9 | 0 | 0.2 |
-| `tests/unit/capture.test.ts` | ok | ok | ok | 22 | 0 | 3.3 |
-| `tests/unit/cli-args.test.ts` | ok | ok | ok | 8 | 0 | 0.7 |
-| `tests/unit/clock-step.test.ts` | ok | ok | ok | 3 | 0 | 1.1 |
-| `tests/unit/codec.test.ts` | ok | ok | ok | 15 | 0 | 0.4 |
-| `tests/unit/desktop.test.ts` | ok | ok | ok | 32 | 0 | 0.7 |
-| `tests/unit/dir-overlap.test.ts` | ok | ok | ok | 6 | 0 | 0.1 |
-| `tests/unit/display-agent-mark.test.ts` | ok | ok | ok | 2 | 0 | 0.1 |
-| `tests/unit/display-arbiter.test.ts` | ok | ok | ok | 12 | 0 | 0.1 |
-| `tests/unit/display-page.test.ts` | ok | ok | ok | 38 | 0 | 0.8 |
-| `tests/unit/display-preload.test.ts` | ok | ok | ok | 8 | 0 | 0.4 |
-| `tests/unit/display-web-links.test.ts` | ok | ok | ok | 4 | 0 | 0.2 |
-| `tests/unit/display.test.ts` | ok | ok | ok | 169 | 1 | 9.4 |
-| `tests/unit/dist-budget.test.ts` | ok | ok | ok | 1 | 0 | 0.7 |
-| `tests/unit/dns.test.ts` | ok | ok | ok | 13 | 0 | 0.4 |
-| `tests/unit/dylink.test.ts` | ok | ok | ok | 8 | 0 | 0.1 |
-| `tests/unit/execveat.test.ts` | ok | ok | ok | 3 | 0 | 0.6 |
-| `tests/unit/extfs.test.ts` | ok | ok | ok | 16 | 0 | 0.4 |
-| `tests/unit/fetchnet.test.ts` | ok | ok | ok | 28 | 0 | 0.6 |
-| `tests/unit/frame.test.ts` | ok | ok | ok | 49 | 0 | 2.6 |
-| `tests/unit/gateway-udp.test.ts` | ok | ok | ok | 10 | 0 | 3.2 |
-| `tests/unit/gateway.test.ts` | ok | ok | ok | 20 | 0 | 4.2 |
-| `tests/unit/gpu-vulkan.test.ts` | ok | ok | ok | 20 | 0 | 1.3 |
-| `tests/unit/gpu.test.ts` | ok | ok | ok | 53 | 0 | 0.5 |
-| `tests/unit/guard.test.ts` | ok | ok | ok | 2 | 0 | 0.1 |
-| `tests/unit/handoff.test.ts` | ok | ok | ok | 4 | 0 | 0.3 |
-| `tests/unit/hostcmd.test.ts` | ok | ok | ok | 15 | 0 | 0.3 |
-| `tests/unit/hostdir.test.ts` | ok | ok | ok | 7 | 0 | 0.4 |
-| `tests/unit/image.test.ts` | ok | ok | ok | 49 | 0 | 6.1 |
-| `tests/unit/keys.test.ts` | ok | ok | ok | 1 | 0 | 0.1 |
-| `tests/unit/lease.test.ts` | ok | ok | ok | 19 | 0 | 1.1 |
-| `tests/unit/limits.test.ts` | ok | ok | ok | 9 | 0 | 0.3 |
-| `tests/unit/lite-mount.test.ts` | ok | ok | ok | 27 | 0 | 4.3 |
-| `tests/unit/lite-scripts.test.ts` | ok | ok | ok | 7 | 0 | 1.0 |
-| `tests/unit/lite-worker.test.ts` | ok | ok | ok | 2 | 0 | 0.2 |
-| `tests/unit/lite.test.ts` | ok | ok | ok | 25 | 0 | 7.6 |
-| `tests/unit/localdir.test.ts` | ok | ok | ok | 41 | 0 | 2.9 |
-| `tests/unit/memfs-cache.test.ts` | ok | ok | ok | 7 | 0 | 0.3 |
-| `tests/unit/mempool.test.ts` | ok | ok | ok | 17 | 0 | 1.9 |
-| `tests/unit/mm.test.ts` | ok | ok | ok | 17 | 0 | 0.2 |
-| `tests/unit/modeling-icons.test.ts` | ok | ok | ok | 4 | 0 | 0.4 |
-| `tests/unit/modeling-patches.test.ts` | ok | ok | ok | 5 | 0 | 0.2 |
-| `tests/unit/netpolicy.test.ts` | ok | ok | ok | 6 | 0 | 0.3 |
-| `tests/unit/node-codecache.test.ts` | ok | ok | ok | 4 | 0 | 0.1 |
-| `tests/unit/node-platform.test.ts` | ok | ok | ok | 3 | 0 | 0.4 |
-| `tests/unit/nodejs-async-context.test.ts` | ok | ok | ok | 6 | 0 | 0.3 |
-| `tests/unit/nodejs-brotli.test.ts` | ok | ok | ok | 6 | 0 | 0.6 |
-| `tests/unit/nodejs-http2.test.ts` | ok | ok | ok | 4 | 0 | 0.5 |
-| `tests/unit/nodejs-tls.test.ts` | ok | ok | ok | 12 | 0 | 0.6 |
-| `tests/unit/nodejs-zstd.test.ts` | ok | ok | ok | 6 | 0 | 0.8 |
-| `tests/unit/nodejs.test.ts` | ok | ok | ok | 23 | 0 | 0.5 |
-| `tests/unit/notice-licenses.test.ts` | ok | ok | ok | 1 | 0 | 0.1 |
-| `tests/unit/outbound-socket.test.ts` | ok | ok | ok | 11 | 0 | 0.3 |
-| `tests/unit/pipe.test.ts` | ok | ok | ok | 8 | 0 | 0.3 |
-| `tests/unit/portal.test.ts` | ok | ok | ok | 18 | 0 | 3.3 |
-| `tests/unit/prepare-side.test.ts` | ok | ok | ok | 11 | 0 | 0.9 |
-| `tests/unit/ranges.test.ts` | ok | ok | ok | 3 | 0 | 0.1 |
-| `tests/unit/realtime.test.ts` | ok | ok | ok | 16 | 0 | 0.3 |
-| `tests/unit/regress-ci.test.ts` | ok | ok | ok | 7 | 0 | 0.2 |
-| `tests/unit/regress-docker.test.ts` | ok | ok | ok | 16 | 0 | 0.9 |
-| `tests/unit/regress.test.ts` | FAIL | ok | ok | 53 | 0 | 18.3 |
-| `tests/unit/relay.test.ts` | ok | ok | ok | 18 | 0 | 8.1 |
-| `tests/unit/run-events.test.ts` | ok | ok | ok | 5 | 0 | 0.3 |
-| `tests/unit/security-sec-fsbytes.test.ts` | ok | ok | ok | 13 | 0 | 1.9 |
-| `tests/unit/security-sec-misc.test.ts` | ok | ok | ok | 10 | 0 | 0.9 |
-| `tests/unit/security-sec-volume.test.ts` | ok | ok | ok | 11 | 0 | 0.9 |
-| `tests/unit/serial-bar.test.ts` | ok | ok | ok | 6 | 0 | 0.1 |
-| `tests/unit/serial-line.test.ts` | ok | ok | ok | 20 | 0 | 0.3 |
-| `tests/unit/serve.test.ts` | ok | ok | ok | 3 | 0 | 0.4 |
-| `tests/unit/session-bus.test.ts` | ok | ok | ok | 38 | 0 | 6.3 |
-| `tests/unit/share.test.ts` | ok | ok | ok | 7 | 0 | 1.4 |
-| `tests/unit/shell-files.test.ts` | ok | ok | ok | 74 | 0 | 1.5 |
-| `tests/unit/shell-notepad.test.ts` | ok | ok | ok | 20 | 0 | 0.4 |
-| `tests/unit/shell-place.test.ts` | ok | ok | ok | 16 | 0 | 0.4 |
-| `tests/unit/shell-tasks.test.ts` | ok | ok | ok | 5 | 0 | 0.3 |
-| `tests/unit/siginfo.test.ts` | ok | ok | ok | 9 | 0 | 0.6 |
-| `tests/unit/snapshot.test.ts` | ok | ok | ok | 19 | 0 | 1.9 |
-| `tests/unit/trap.test.ts` | ok | ok | ok | 2 | 0 | 0.5 |
-| `tests/unit/tty.test.ts` | ok | ok | ok | 9 | 0 | 0.2 |
-| `tests/unit/tunnel.test.ts` | ok | ok | ok | 7 | 0 | 0.4 |
-| `tests/unit/unix-socket.test.ts` | ok | ok | ok | 11 | 0 | 0.3 |
-| `tests/unit/unwind.test.ts` | ok | ok | ok | 2 | 0 | 0.1 |
-| `tests/unit/userland.test.ts` | ok | ok | ok | 9 | 0 | 0.1 |
-| `tests/unit/vfs.test.ts` | ok | ok | ok | 8 | 0 | 0.2 |
-| `tests/unit/volume.test.ts` | ok | ok | ok | 32 | 0 | 12.5 |
-| `tests/unit/wait.test.ts` | ok | ok | ok | 3 | 0 | 0.1 |
-| `tests/unit/wall-clock.test.ts` | ok | ok | ok | 2 | 0 | 0.3 |
-| `tests/unit/wasi-bundle.test.ts` | ok | ok | ok | 1 | 0 | 0.4 |
-| `tests/unit/wasm.test.ts` | ok | ok | ok | 9 | 0 | 1.0 |
-| `tests/unit/webgpu.test.ts` | ok | ok | ok | 30 | 0 | 0.5 |
-| `tests/unit/wheels.test.ts` | ok | ok | ok | 11 | 0 | 0.3 |
-| `tests/unit/wisp-udp.test.ts` | ok | ok | ok | 10 | 0 | 2.6 |
-| `tests/unit/wisp.test.ts` | ok | ok | ok | 13 | 0 | 2.8 |
-| `tests/unit/workerpool.test.ts` | ok | ok | ok | 16 | 0 | 30.2 |
+| 文件 | 第 1 次 | 第 2 次 | 第 3 次 | 第 4 次 | 通过 | 跳过 | 用时 (s，末次) |
+| --- | --- | --- | --- | --- | --: | --: | --: |
+| `tests/integration/agent-desktop.test.ts` | ok | ok | ok | ok | 11 | 0 | 13.4 |
+| `tests/integration/agent-images.test.ts` | ok | ok | ok | ok | 7 | 0 | 4.9 |
+| `tests/integration/agent-remote.test.ts` | ok | ok | ok | ok | 20 | 0 | 11.3 |
+| `tests/integration/agent.test.ts` | ok | ok | ok | ok | 39 | 0 | 15.0 |
+| `tests/integration/api.test.ts` | ok | ok | ok | ok | 9 | 0 | 1.2 |
+| `tests/integration/arm64-persist.test.ts` | ok | ok | ok | ok | 19 | 2 | 12.6 |
+| `tests/integration/arm64-vulkan.test.ts` | ok | ok | ok | ok | 0 | 0 | 0.4 |
+| `tests/integration/arm64.test.ts` | ok | ok | ok | ok | 79 | 0 | 33.9 |
+| `tests/integration/audio.test.ts` | ok | ok | ok | ok | 17 | 0 | 11.7 |
+| `tests/integration/audit.test.ts` | ok | ok | ok | ok | 14 | 0 | 6.6 |
+| `tests/integration/bash.test.ts` | ok | ok | ok | ok | 22 | 0 | 6.8 |
+| `tests/integration/basic.test.ts` | ok | ok | ok | ok | 3 | 0 | 1.4 |
+| `tests/integration/bigfile.test.ts` | ok | ok | ok | ok | 12 | 1 | 11.1 |
+| `tests/integration/browser.test.ts` | ok | ok | ok | ok | 5 | 0 | 2.0 |
+| `tests/integration/busybox.test.ts` | ok | ok | ok | ok | 182 | 0 | 11.8 |
+| `tests/integration/cadcraft.test.ts` | ok | ok | ok | ok | 2 | 0 | 6.8 |
+| `tests/integration/cli.test.ts` | ok | ok | ok | ok | 17 | 0 | 23.9 |
+| `tests/integration/curl.test.ts` | ok | ok | ok | ok | 9 | 0 | 17.0 |
+| `tests/integration/cxx.test.ts` | ok | ok | ok | ok | 14 | 0 | 2.7 |
+| `tests/integration/deckcraft.test.ts` | ok | ok | ok | ok | 2 | 0 | 8.1 |
+| `tests/integration/desktop.test.ts` | ok | ok | ok | ok | 18 | 0 | 15.3 |
+| `tests/integration/display-data-control.test.ts` | ok | ok | ok | ok | 3 | 0 | 0.9 |
+| `tests/integration/display-drop.test.ts` | ok | ok | ok | ok | 8 | 0 | 6.5 |
+| `tests/integration/display.test.ts` | ok | ok | ok | ok | 37 | 0 | 71.8 |
+| `tests/integration/dl.test.ts` | ok | ok | ok | ok | 38 | 0 | 17.3 |
+| `tests/integration/egui.test.ts` | ok | ok | ok | ok | 4 | 0 | 2.2 |
+| `tests/integration/fetchnet.test.ts` | ok | ok | ok | ok | 22 | 1 | 60.0 |
+| `tests/integration/ffmpeg-webcodecs.test.ts` | ok | ok | ok | ok | 10 | 0 | 35.8 |
+| `tests/integration/ffmpeg.test.ts` | ok | ok | ok | ok | 15 | 0 | 80.5 |
+| `tests/integration/gaps.test.ts` | ok | ok | ok | ok | 4 | 0 | 9.3 |
+| `tests/integration/git-http.test.ts` | ok | ok | ok | ok | 5 | 0 | 15.4 |
+| `tests/integration/git.test.ts` | ok | ok | ok | ok | 11 | 0 | 24.7 |
+| `tests/integration/gles-ring.test.ts` | ok | ok | ok | ok | 5 | 0 | 2.1 |
+| `tests/integration/gridcraft.test.ts` | ok | ok | ok | ok | 8 | 0 | 10.5 |
+| `tests/integration/hostcmd.test.ts` | ok | ok | ok | ok | 23 | 0 | 10.5 |
+| `tests/integration/image-cache.test.ts` | ok | ok | ok | ok | 9 | 0 | 0.8 |
+| `tests/integration/image.test.ts` | ok | ok | ok | ok | 7 | 0 | 3.2 |
+| `tests/integration/jsexe.test.ts` | ok | ok | ok | ok | 5 | 0 | 5.3 |
+| `tests/integration/kstats.test.ts` | ok | ok | ok | ok | 4 | 0 | 2.8 |
+| `tests/integration/lease.test.ts` | ok | ok | ok | ok | 10 | 0 | 14.7 |
+| `tests/integration/limits.test.ts` | ok | ok | ok | ok | 24 | 0 | 32.9 |
+| `tests/integration/listen-backlog.test.ts` | ok | ok | ok | ok | 17 | 0 | 5.5 |
+| `tests/integration/localdir.test.ts` | ok | ok | ok | ok | 34 | 0 | 51.5 |
+| `tests/integration/memfs-cache.test.ts` | ok | ok | ok | ok | 10 | 0 | 3.8 |
+| `tests/integration/modeling.test.ts` | ok | ok | ok | ok | 2 | 0 | 11.0 |
+| `tests/integration/mount-grants.test.ts` | ok | ok | ok | ok | 17 | 0 | 8.2 |
+| `tests/integration/musl.test.ts` | ok | ok | ok | ok | 7 | 0 | 7.2 |
+| `tests/integration/net.test.ts` | ok | ok | ok | ok | 3 | 0 | 2.5 |
+| `tests/integration/nodejs-addons.test.ts` | ok | ok | ok | FAIL | 9 | 0 | 47.5 |
+| `tests/integration/nodejs-async-context.test.ts` | ok | ok | ok | ok | 7 | 0 | 68.7 |
+| `tests/integration/nodejs-buffer.test.ts` | ok | ok | ok | ok | 4 | 0 | 2.1 |
+| `tests/integration/nodejs-child-process.test.ts` | ok | ok | ok | ok | 6 | 0 | 3.3 |
+| `tests/integration/nodejs-cli.test.ts` | ok | ok | ok | ok | 4 | 0 | 3.2 |
+| `tests/integration/nodejs-codecache.test.ts` | ok | ok | ok | ok | 2 | 0 | 4.3 |
+| `tests/integration/nodejs-crypto.test.ts` | ok | ok | ok | ok | 4 | 0 | 4.6 |
+| `tests/integration/nodejs-data.test.ts` | ok | ok | ok | ok | 6 | 0 | 20.5 |
+| `tests/integration/nodejs-dgram.test.ts` | ok | ok | ok | ok | 3 | 0 | 4.0 |
+| `tests/integration/nodejs-dns.test.ts` | ok | ok | ok | ok | 3 | 0 | 4.5 |
+| `tests/integration/nodejs-frontend.test.ts` | ok | ok | ok | ok | 17 | 0 | 162.2 |
+| `tests/integration/nodejs-fs.test.ts` | ok | ok | ok | ok | 11 | 0 | 2.9 |
+| `tests/integration/nodejs-http.test.ts` | ok | ok | ok | ok | 4 | 0 | 2.1 |
+| `tests/integration/nodejs-http2.test.ts` | ok | ok | ok | ok | 11 | 0 | 13.7 |
+| `tests/integration/nodejs-misc.test.ts` | ok | ok | ok | ok | 5 | 0 | 3.9 |
+| `tests/integration/nodejs-net.test.ts` | ok | ok | ok | ok | 5 | 0 | 3.2 |
+| `tests/integration/nodejs-os-perf.test.ts` | ok | ok | ok | ok | 5 | 0 | 3.3 |
+| `tests/integration/nodejs-pm.test.ts` | ok | ok | ok | ok | 9 | 0 | 99.7 |
+| `tests/integration/nodejs-process.test.ts` | ok | ok | ok | ok | 5 | 0 | 3.1 |
+| `tests/integration/nodejs-sqlite.test.ts` | ok | ok | ok | ok | 8 | 0 | 19.4 |
+| `tests/integration/nodejs-stack.test.ts` | ok | ok | ok | ok | 18 | 0 | 3.9 |
+| `tests/integration/nodejs-timers.test.ts` | ok | ok | ok | ok | 2 | 0 | 2.2 |
+| `tests/integration/nodejs-tls.test.ts` | ok | ok | ok | ok | 35 | 0 | 41.2 |
+| `tests/integration/nodejs-tools.test.ts` | ok | ok | ok | ok | 17 | 0 | 61.6 |
+| `tests/integration/nodejs-typescript.test.ts` | ok | ok | ok | ok | 5 | 0 | 3.5 |
+| `tests/integration/nodejs-url.test.ts` | ok | ok | ok | ok | 2 | 0 | 1.8 |
+| `tests/integration/nodejs-util.test.ts` | ok | ok | ok | ok | 6 | 0 | 2.9 |
+| `tests/integration/nodejs-vite.test.ts` | ok | ok | ok | ok | 2 | 0 | 7.9 |
+| `tests/integration/nodejs-vm.test.ts` | ok | ok | ok | ok | 6 | 0 | 3.0 |
+| `tests/integration/nodejs-wasi.test.ts` | ok | ok | ok | ok | 9 | 0 | 28.6 |
+| `tests/integration/nodejs-web.test.ts` | ok | ok | ok | ok | 5 | 0 | 57.0 |
+| `tests/integration/nodejs-workers.test.ts` | ok | ok | ok | ok | 19 | 0 | 13.3 |
+| `tests/integration/nodejs-zlib.test.ts` | ok | ok | ok | ok | 15 | 0 | 14.6 |
+| `tests/integration/nodejs.test.ts` | ok | ok | ok | ok | 30 | 0 | 8.6 |
+| `tests/integration/npm-build.test.ts` | ok | ok | ok | ok | 4 | 0 | 9.2 |
+| `tests/integration/office-ctl.test.ts` | ok | ok | ok | ok | 6 | 0 | 13.5 |
+| `tests/integration/outnet-h2.test.ts` | ok | ok | ok | ok | 20 | 0 | 114.9 |
+| `tests/integration/outnet-http.test.ts` | ok | ok | ok | ok | 26 | 0 | 107.0 |
+| `tests/integration/outnet-udp.test.ts` | ok | ok | ok | ok | 23 | 0 | 19.2 |
+| `tests/integration/outnet.test.ts` | ok | ok | ok | ok | 31 | 0 | 14.4 |
+| `tests/integration/pack-dist.test.ts` | ok | ok | ok | ok | 1 | 0 | 8.6 |
+| `tests/integration/page-files.test.ts` | ok | ok | ok | ok | 30 | 0 | 1.7 |
+| `tests/integration/pdfcraft.test.ts` | ok | ok | ok | ok | 4 | 0 | 14.3 |
+| `tests/integration/photocraft.test.ts` | ok | ok | ok | ok | 1 | 0 | 4.5 |
+| `tests/integration/portal.test.ts` | ok | ok | ok | ok | 11 | 0 | 2.9 |
+| `tests/integration/posix-spawn.test.ts` | ok | ok | ok | ok | 23 | 0 | 4.5 |
+| `tests/integration/python-ext.test.ts` | ok | ok | ok | ok | 17 | 0 | 38.3 |
+| `tests/integration/python-fs.test.ts` | ok | ok | ok | ok | 16 | 0 | 8.8 |
+| `tests/integration/python-net.test.ts` | ok | ok | ok | ok | 16 | 0 | 7.6 |
+| `tests/integration/python-proc.test.ts` | ok | ok | ok | ok | 2 | 0 | 5.0 |
+| `tests/integration/python-rest.test.ts` | ok | ok | ok | ok | 2 | 0 | 3.7 |
+| `tests/integration/python.test.ts` | ok | ok | ok | ok | 30 | 0 | 80.1 |
+| `tests/integration/pywebview.test.ts` | ok | ok | ok | ok | 4 | 0 | 12.3 |
+| `tests/integration/reuse.test.ts` | ok | ok | ok | ok | 16 | 0 | 11.6 |
+| `tests/integration/rootfs.test.ts` | ok | ok | ok | ok | 33 | 0 | 28.2 |
+| `tests/integration/rust.test.ts` | ok | ok | ok | ok | 17 | 0 | 10.5 |
+| `tests/integration/security-fork-pool.test.ts` | ok | ok | ok | ok | 3 | 0 | 4.6 |
+| `tests/integration/security-sec-fsbytes.test.ts` | ok | ok | ok | ok | 5 | 0 | 4.5 |
+| `tests/integration/security-sec-grant.test.ts` | ok | ok | ok | ok | 8 | 0 | 4.7 |
+| `tests/integration/security-sec-kmem.test.ts` | ok | ok | ok | ok | 6 | 0 | 6.6 |
+| `tests/integration/security-sec-misc.test.ts` | ok | ok | ok | ok | 3 | 0 | 2.9 |
+| `tests/integration/serial.test.ts` | ok | ok | ok | ok | 50 | 0 | 24.1 |
+| `tests/integration/session-bus.test.ts` | ok | ok | ok | ok | 7 | 1 | 35.6 |
+| `tests/integration/share.test.ts` | ok | ok | ok | ok | 6 | 0 | 4.8 |
+| `tests/integration/shell-files.test.ts` | ok | ok | ok | ok | 19 | 0 | 7.5 |
+| `tests/integration/shell-tasks.test.ts` | ok | ok | ok | ok | 4 | 0 | 3.2 |
+| `tests/integration/shell-trash.test.ts` | ok | ok | ok | ok | 9 | 0 | 1.3 |
+| `tests/integration/shell.test.ts` | ok | ok | ok | ok | 17 | 0 | 2.6 |
+| `tests/integration/sigpoll.test.ts` | ok | ok | ok | ok | 8 | 0 | 12.5 |
+| `tests/integration/snapshot.test.ts` | ok | ok | ok | ok | 10 | 0 | 7.4 |
+| `tests/integration/stop-portal.test.ts` | ok | ok | ok | ok | 13 | 0 | 8.9 |
+| `tests/integration/syscalls.test.ts` | ok | ok | ok | ok | 38 | 0 | 14.4 |
+| `tests/integration/unzip-charset.test.ts` | ok | ok | ok | ok | 10 | 0 | 3.8 |
+| `tests/integration/userland.test.ts` | ok | ok | ok | ok | 41 | 0 | 22.1 |
+| `tests/integration/volume.test.ts` | ok | ok | ok | ok | 3 | 0 | 3.7 |
+| `tests/integration/wasi-exec.test.ts` | ok | ok | ok | ok | 50 | 0 | 16.6 |
+| `tests/integration/webcodecs.test.ts` | ok | ok | ok | ok | 8 | 0 | 5.0 |
+| `tests/integration/wgpu-rs.test.ts` | ok | ok | ok | ok | 4 | 0 | 2.2 |
+| `tests/integration/wheels.test.ts` | ok | ok | ok | ok | 64 | 0 | 369.2 |
+| `tests/integration/wordcraft.test.ts` | ok | ok | ok | ok | 2 | 0 | 4.6 |
+| `tests/integration/workers.test.ts` | ok | ok | ok | ok | 17 | 0 | 35.6 |
+| `tests/unit/agent-desktop.test.ts` | ok | ok | ok | ok | 22 | 0 | 1.2 |
+| `tests/unit/agent-images.test.ts` | ok | ok | ok | ok | 30 | 0 | 1.7 |
+| `tests/unit/agent-remote.test.ts` | ok | ok | ok | ok | 24 | 0 | 4.3 |
+| `tests/unit/agent.test.ts` | ok | ok | ok | ok | 49 | 0 | 3.6 |
+| `tests/unit/arm64-core.test.ts` | ok | ok | ok | ok | 93 | 0 | 1.5 |
+| `tests/unit/arm64-decode.test.ts` | ok | ok | ok | ok | 73 | 0 | 0.4 |
+| `tests/unit/arm64-elf.test.ts` | ok | ok | ok | ok | 11 | 0 | 0.4 |
+| `tests/unit/arm64-jit.test.ts` | ok | ok | ok | ok | 191 | 0 | 39.5 |
+| `tests/unit/arm64-persist-format.test.ts` | ok | ok | ok | ok | 14 | 0 | 0.5 |
+| `tests/unit/arm64-random.test.ts` | ok | ok | ok | ok | 20 | 0 | 11.8 |
+| `tests/unit/arm64-share.test.ts` | ok | ok | ok | ok | 29 | 0 | 1.6 |
+| `tests/unit/arm64-syscalls.test.ts` | ok | ok | ok | ok | 15 | 0 | 1.2 |
+| `tests/unit/audio.test.ts` | ok | ok | ok | ok | 15 | 0 | 0.3 |
+| `tests/unit/audit.test.ts` | ok | ok | ok | ok | 17 | 0 | 0.9 |
+| `tests/unit/bench-ci.test.ts` | ok | ok | ok | ok | 5 | 0 | 0.2 |
+| `tests/unit/browser.test.ts` | ok | ok | ok | ok | 9 | 0 | 0.3 |
+| `tests/unit/capture.test.ts` | ok | ok | ok | ok | 22 | 0 | 3.3 |
+| `tests/unit/cli-args.test.ts` | ok | ok | ok | ok | 8 | 0 | 0.7 |
+| `tests/unit/clock-step.test.ts` | ok | ok | ok | ok | 3 | 0 | 1.2 |
+| `tests/unit/codec.test.ts` | ok | ok | ok | ok | 15 | 0 | 0.3 |
+| `tests/unit/desktop.test.ts` | ok | ok | ok | ok | 32 | 0 | 0.8 |
+| `tests/unit/dir-overlap.test.ts` | ok | ok | ok | ok | 6 | 0 | 0.1 |
+| `tests/unit/display-agent-mark.test.ts` | ok | ok | ok | ok | 2 | 0 | 0.1 |
+| `tests/unit/display-arbiter.test.ts` | ok | ok | ok | ok | 12 | 0 | 0.1 |
+| `tests/unit/display-page.test.ts` | ok | ok | ok | ok | 38 | 0 | 0.8 |
+| `tests/unit/display-preload.test.ts` | ok | ok | ok | ok | 8 | 0 | 0.5 |
+| `tests/unit/display-web-links.test.ts` | ok | ok | ok | ok | 4 | 0 | 0.3 |
+| `tests/unit/display.test.ts` | ok | ok | ok | ok | 169 | 1 | 9.5 |
+| `tests/unit/dist-budget.test.ts` | ok | ok | ok | ok | 1 | 0 | 0.8 |
+| `tests/unit/dns.test.ts` | ok | ok | ok | ok | 13 | 0 | 0.3 |
+| `tests/unit/dylink.test.ts` | ok | ok | ok | ok | 8 | 0 | 0.1 |
+| `tests/unit/execveat.test.ts` | ok | ok | ok | ok | 3 | 0 | 0.7 |
+| `tests/unit/extfs.test.ts` | ok | ok | ok | ok | 16 | 0 | 0.3 |
+| `tests/unit/fetchnet.test.ts` | ok | ok | ok | ok | 28 | 0 | 0.6 |
+| `tests/unit/frame.test.ts` | ok | ok | ok | ok | 49 | 0 | 2.7 |
+| `tests/unit/gateway-udp.test.ts` | ok | ok | ok | ok | 10 | 0 | 3.3 |
+| `tests/unit/gateway.test.ts` | ok | ok | ok | ok | 20 | 0 | 4.2 |
+| `tests/unit/gpu-vulkan.test.ts` | ok | ok | ok | ok | 20 | 0 | 1.3 |
+| `tests/unit/gpu.test.ts` | ok | ok | ok | ok | 53 | 0 | 0.6 |
+| `tests/unit/guard.test.ts` | ok | ok | ok | ok | 2 | 0 | 0.1 |
+| `tests/unit/handoff.test.ts` | ok | ok | ok | ok | 4 | 0 | 0.3 |
+| `tests/unit/hostcmd.test.ts` | ok | ok | ok | ok | 15 | 0 | 0.3 |
+| `tests/unit/hostdir.test.ts` | ok | ok | ok | ok | 7 | 0 | 0.4 |
+| `tests/unit/image.test.ts` | ok | ok | ok | ok | 49 | 0 | 6.0 |
+| `tests/unit/keys.test.ts` | ok | ok | ok | ok | 1 | 0 | 0.1 |
+| `tests/unit/lease.test.ts` | ok | ok | ok | ok | 19 | 0 | 1.0 |
+| `tests/unit/limits.test.ts` | ok | ok | ok | ok | 9 | 0 | 0.3 |
+| `tests/unit/lite-mount.test.ts` | ok | ok | ok | ok | 27 | 0 | 4.2 |
+| `tests/unit/lite-scripts.test.ts` | ok | ok | ok | ok | 7 | 0 | 1.1 |
+| `tests/unit/lite-worker.test.ts` | ok | ok | ok | ok | 2 | 0 | 0.2 |
+| `tests/unit/lite.test.ts` | ok | ok | ok | ok | 25 | 0 | 8.3 |
+| `tests/unit/localdir.test.ts` | ok | ok | ok | ok | 41 | 0 | 2.9 |
+| `tests/unit/memfs-cache.test.ts` | ok | ok | ok | ok | 7 | 0 | 0.3 |
+| `tests/unit/mempool.test.ts` | ok | ok | ok | ok | 17 | 0 | 3.1 |
+| `tests/unit/mm.test.ts` | ok | ok | ok | ok | 17 | 0 | 0.2 |
+| `tests/unit/modeling-icons.test.ts` | ok | ok | ok | ok | 4 | 0 | 0.3 |
+| `tests/unit/modeling-patches.test.ts` | ok | ok | ok | ok | 5 | 0 | 0.2 |
+| `tests/unit/netpolicy.test.ts` | ok | ok | ok | ok | 6 | 0 | 0.3 |
+| `tests/unit/node-codecache.test.ts` | ok | ok | ok | ok | 4 | 0 | 0.1 |
+| `tests/unit/node-platform.test.ts` | ok | ok | ok | ok | 3 | 0 | 0.5 |
+| `tests/unit/nodejs-async-context.test.ts` | ok | ok | ok | ok | 6 | 0 | 0.4 |
+| `tests/unit/nodejs-brotli.test.ts` | ok | ok | ok | ok | 6 | 0 | 0.7 |
+| `tests/unit/nodejs-http2.test.ts` | ok | ok | ok | ok | 4 | 0 | 0.4 |
+| `tests/unit/nodejs-tls.test.ts` | ok | ok | ok | ok | 12 | 0 | 0.8 |
+| `tests/unit/nodejs-zstd.test.ts` | ok | ok | ok | ok | 6 | 0 | 0.7 |
+| `tests/unit/nodejs.test.ts` | ok | ok | ok | ok | 23 | 0 | 0.6 |
+| `tests/unit/notice-licenses.test.ts` | ok | ok | ok | ok | 1 | 0 | 0.1 |
+| `tests/unit/outbound-socket.test.ts` | ok | ok | ok | ok | 11 | 0 | 0.4 |
+| `tests/unit/pipe.test.ts` | ok | ok | ok | ok | 8 | 0 | 0.3 |
+| `tests/unit/portal.test.ts` | ok | ok | ok | ok | 18 | 0 | 3.4 |
+| `tests/unit/prepare-side.test.ts` | ok | ok | ok | ok | 11 | 0 | 1.0 |
+| `tests/unit/ranges.test.ts` | ok | ok | ok | ok | 3 | 0 | 0.1 |
+| `tests/unit/realtime.test.ts` | ok | ok | ok | ok | 16 | 0 | 0.3 |
+| `tests/unit/regress-ci.test.ts` | ok | ok | ok | ok | 7 | 0 | 0.3 |
+| `tests/unit/regress-docker.test.ts` | ok | ok | ok | ok | 16 | 0 | 0.7 |
+| `tests/unit/regress.test.ts` | FAIL | ok | ok | ok | 53 | 0 | 18.8 |
+| `tests/unit/relay.test.ts` | ok | ok | ok | ok | 18 | 0 | 8.2 |
+| `tests/unit/run-events.test.ts` | ok | ok | ok | ok | 5 | 0 | 0.3 |
+| `tests/unit/security-sec-fsbytes.test.ts` | ok | ok | ok | ok | 13 | 0 | 4.0 |
+| `tests/unit/security-sec-misc.test.ts` | ok | ok | ok | ok | 10 | 0 | 0.9 |
+| `tests/unit/security-sec-volume.test.ts` | ok | ok | ok | ok | 11 | 0 | 1.1 |
+| `tests/unit/serial-bar.test.ts` | ok | ok | ok | ok | 6 | 0 | 0.1 |
+| `tests/unit/serial-line.test.ts` | ok | ok | ok | ok | 20 | 0 | 0.4 |
+| `tests/unit/serve.test.ts` | ok | ok | ok | ok | 3 | 0 | 0.3 |
+| `tests/unit/session-bus.test.ts` | ok | ok | ok | ok | 38 | 0 | 6.4 |
+| `tests/unit/share.test.ts` | ok | ok | ok | ok | 7 | 0 | 1.6 |
+| `tests/unit/shell-files.test.ts` | ok | ok | ok | ok | 74 | 0 | 1.9 |
+| `tests/unit/shell-notepad.test.ts` | ok | ok | ok | ok | 20 | 0 | 0.4 |
+| `tests/unit/shell-place.test.ts` | ok | ok | ok | ok | 16 | 0 | 0.5 |
+| `tests/unit/shell-tasks.test.ts` | ok | ok | ok | ok | 5 | 0 | 0.4 |
+| `tests/unit/siginfo.test.ts` | ok | ok | ok | ok | 9 | 0 | 0.6 |
+| `tests/unit/snapshot.test.ts` | ok | ok | ok | ok | 19 | 0 | 3.1 |
+| `tests/unit/trap.test.ts` | ok | ok | ok | ok | 2 | 0 | 0.5 |
+| `tests/unit/tty.test.ts` | ok | ok | ok | ok | 9 | 0 | 0.2 |
+| `tests/unit/tunnel.test.ts` | ok | ok | ok | ok | 7 | 0 | 0.4 |
+| `tests/unit/unix-socket.test.ts` | ok | ok | ok | ok | 11 | 0 | 0.4 |
+| `tests/unit/unwind.test.ts` | ok | ok | ok | ok | 2 | 0 | 0.2 |
+| `tests/unit/userland.test.ts` | ok | ok | ok | ok | 9 | 0 | 0.1 |
+| `tests/unit/vfs.test.ts` | ok | ok | ok | ok | 8 | 0 | 0.3 |
+| `tests/unit/volume.test.ts` | ok | ok | ok | ok | 32 | 0 | 13.0 |
+| `tests/unit/wait.test.ts` | ok | ok | ok | ok | 3 | 0 | 0.1 |
+| `tests/unit/wall-clock.test.ts` | ok | ok | ok | ok | 2 | 0 | 0.5 |
+| `tests/unit/wasi-bundle.test.ts` | ok | ok | ok | ok | 1 | 0 | 0.4 |
+| `tests/unit/wasm.test.ts` | ok | ok | ok | ok | 9 | 0 | 1.3 |
+| `tests/unit/webgpu.test.ts` | ok | ok | ok | ok | 30 | 0 | 0.7 |
+| `tests/unit/wheels.test.ts` | ok | ok | ok | ok | 11 | 0 | 0.3 |
+| `tests/unit/wisp-udp.test.ts` | ok | ok | ok | ok | 10 | 0 | 2.6 |
+| `tests/unit/wisp.test.ts` | ok | ok | ok | ok | 13 | 0 | 3.0 |
+| `tests/unit/workerpool.test.ts` | ok | ok | ok | ok | 16 | 0 | 30.2 |
