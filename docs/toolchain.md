@@ -224,6 +224,10 @@ Git 2.56.1 + Expat 2.10.0（`tools/toolchain/build-git.sh` 调用 `build-curl.sh
 - **取舍与约束**：共用 `sqlite-noshm.c`（WAL 仅独占锁，[node-sqlite.md](node-sqlite.md)）、`SQLITE_MAX_MMAP_SIZE=0`（映射是副本、写不到）、单线程、无 `.load`、无 zlib/Tcl；行编辑用 `linenoise`（只要 `termios`，支持历史与表/列名 Tab 补全，无 `^R` 搜索，避免 GPL readline + curses）。
 - **体积与预处理**：`sc3` 起 `.system`/`.shell` 经 `posix_spawn` 不导入 `SYS_fork`，**不过 Asyncify**（链接 2,259,481 B、预处理 2,167,629 B、gzip 818 KB、耗时 ~0.9 s；旧 `w5` 带 Asyncify 为 3.56 MB / gzip 1.21 MB）。
 
+## llama.cpp
+
+`tools/toolchain/build-llama.sh` 输出四合一 `llama.wasm`（`llama-cli`/`llama-server`/`llama-bench`/`llama-perplexity`，CPU + WebGPU，带 OpenSSL）：源码按提交或 sha256 钉死、取完后不联网，可重复构建；取舍、补丁与数字见 [llama.md](llama.md#1-构建)。
+
 ## FFmpeg
 
 `tools/toolchain/build-ffmpeg.sh` 输出单个多调用程序 `ffmpeg.wasm`（以 `ffprobe` 软链启动即 `ffprobe`，不改源码经 `ffmpeg/multicall.c` + `multicall.mk` 合成：分开 26.3 + 26.1 MB，合一 26.4 MB；无 ffplay）。

@@ -1,7 +1,7 @@
 // Multi-call one-binary entry point combining llama-cli, llama-server, llama-bench, and llama-perplexity
 // (following docs/craft-onebin.md: dispatch by argv[0] basename, or subcommand if invoked as "llama").
 //
-// h5box prototype (SPDX-License-Identifier: Apache-2.0 OR MIT).
+// Part of h5box, linked into llama.wasm (tools/toolchain/build-llama.sh). SPDX-License-Identifier: Apache-2.0 OR MIT
 
 #include "build-info.h"
 #include "llama.h"
