@@ -4,6 +4,9 @@
 `--no-rerun` 关掉；`regress:docker` 里 noapps 切 2 片、排进最先空出的槽。单测、真跑、typecheck、unit 都过；
 integration 的 affected 计划不含集成文件（改动只在 `scripts/` 与单测），没有可跑的；墙钟提速云端量不了，下面是推算。
 
+**返工（12-12，统筹审查的 7 条）**：已全改，见文末“返工”一节；下面“做了什么”里与返工冲突的说法以返工一节为准。
+分支没有改写：force push 被权限拒了，所以在已推的分支上合进 `origin/main`（2032d61）再提交，而不是 rebase。
+
 ## 做了什么
 
 `scripts/regress.ts`（只动复跑与汇总：结果类型、`mergeRuns`、`browserLane` 一行、新函数、`summarize`、`main` 的跑道处）：
@@ -135,3 +138,75 @@ result: passed
 - 浏览器道里分片崩溃（退出非零又没有失败步骤）时，失败记在 `run.mjs` 名下，复跑会把 `run.mjs` 自己的步骤也带上（多一个文件，计入 5 个）。
 - 与 `ci-actions` 并行改 `scripts/regress.ts`：我动的是结果类型、`mergeRuns`、`browserLane` 里 `inPool` 那一行、`summarize` 与 `main` 的
   `runLane`；参数表只加了 `no-rerun` 一项，合并时若冲突在这几处。
+
+## 返工
+
+统筹审查复现了“每次都复现的真 bug 被判通过（退出 0）”的 3 处，另有 4 处一起改。逐条：
+
+1. **浏览器道，步骤外抛错 / 控制台报错**：`mergeRuns` 对非零退出的一页，若没走到 `run.mjs` 最后一步（`LAST_CHECK`，
+   单测核对它确是 run.mjs 最后一个 `step(`），复跑停在其中的文件（`run.files` 最后一个：步骤外抛错的也在里面）、没开始的文件，
+   和本页含 `run.mjs` 时的 `run.mjs`；整页检查（`always`）失败或退出非零却没有失败步骤时，复跑这一片的全部文件加 `run.mjs`（超过 5 个就不复跑、判失败）。
+2. **含 run.mjs 的那片卡住**：同上，没走到最后一步时 `run.mjs` 也复跑，它在步骤文件之后的步骤都补上。
+3. **节点道的判定**：`nodeLane` 里 node:test 判失败（逐文件 `success: false`）而没有失败用例的文件，把被取消的测试（没有就整个文件）记成失败；
+   合并后 `ok = 没有剩下的失败 && 复跑那次自身 ok`（节点道就是 node:test 的 `success`）。
+4. **计数**：浏览器道按合并后的用例重数；节点道对没有逐文件汇总的文件（加载就抛错、被杀）按它的用例数扣、加。
+5. 复跑时崩溃、卡住（在复跑结果的 `unfinished` 里）或根本没跑到的文件不进 `passedOnRerun`；没跑到的补一条 `did not run when run again` 失败。
+6. 复跑抛错时返回第一次的结果，`note:` 记 `running <files> again failed: …`。
+7. `docs/testing.md`：复跑范围、判定、计数按实现写；Firefox 崩溃一条写明一片二三十个文件时多半超过 5 个、仍要整道重跑；
+   noapps 写成 `ceil(线程/2)` 片（门槛 6 线程时 3 片）；`--dry-run` 与 `docker.json` 的 `slots` 仍把它列在 Chromium 槽，实际的核看 `lanes[].cpus`。
+
+### 单测（修前败、修后过）
+
+`tests/unit/regress-rerun.test.ts` 现 22 条。浏览器部分用贴近 run.mjs 的页面模拟（`page()`：run.mjs 自身步骤在步骤文件前后、未选中时记 skip，
+`always` 记在 run.mjs 名下、开始的文件在 finally 里进 `files`、步骤外抛错或卡住即结束本页、任一步骤文件打控制台错误时最后一步失败），
+按 `shard()` 分片后经 `mergeRuns` 合并，断言计数与一次干净运行相同。新增：步骤外每次抛错、每次打控制台错误、含 run.mjs 的页卡住一次、
+两片里各一个偶发（复跑照样两片，always 与跳过只算一次）、复跑整页崩溃、WebKit 只记录、复跑抛错、复跑漏文件；节点端到端：
+复跑时测试被取消、一个文件每次有测试被取消另一个偶发、加载失败一次的计数。
+
+把 `scripts/regress.ts` 换回第一版（`38336e6`，只补导出 `LAST_CHECK` 以便导入）跑同一文件：**22 条败 9 条**：复跑抛错、复跑漏文件、步骤外抛错、控制台报错、含 run.mjs 的页卡住、复跑整页崩溃与三条节点端到端（“两片各一个偶发”与 WebKit 两条旧代码也过）；新代码 22/22。
+
+### 实跑对照
+
+节点道（`tests/unit/` 里的临时文件，`--plan-file` 只含它们，退出码与 `unit.json`）：
+
+| 情形 | 第一版 | 现在 | `--no-rerun` |
+| --- | --- | --- | --- |
+| N1 第一次抛错、复跑时测试不结束（被取消） | 0，`passed when run again (1)` | 1，`passedOnRerun` 空，`cancelled 1` | 1 |
+| N2 a 偶发 + b 每次有测试被取消 | 0，只复跑 a，b 被吞 | 1，a、b 都复跑，a 复跑才过，`cancelled 1` | 1 |
+| N3 加载时抛错一次 | 0，计数 2 过 **1 败** `ok` | 0，计数 2 过 0 败 | 1 |
+
+Chromium 153（本容器，`STEP_TIMEOUT=5`，`tests/e2e/steps/` 里的临时步骤文件）：
+
+| 情形 | 第一版 | 现在 | `--no-rerun` |
+| --- | --- | --- | --- |
+| B1 zz1-ok、zz2 每次步骤外抛错、zz3-ok | 0，复跑 run.mjs、zz3，zz2 一条用例没跑 | 1，复跑全片 4 个，zz2 两次都没跑到，判失败 | 1 |
+| B2 zz1-ok、zz4 每次打控制台错误 | 0，复跑 run.mjs 自己的步骤即过；计数 33 过 **1 败** `ok` | 1，复跑全片，控制台检查再败 | 1 |
+| B3 run.mjs、zz3-ok、zz5 第一次卡住 | 0，run.mjs 只有 **24/29** 条用例 | 0，复跑 run.mjs 与 zz5，run.mjs 29/29 条，31 过 0 败 | 1（run.mjs 24 条） |
+
+现在的 B1 与 B2 的 `summary` 关键行：
+
+```text
+e2e:chromium: FAIL run.mjs: run 1: exited with 1 and no failed step
+e2e:chromium: FAIL (run again) run.mjs: run 1: exited with 1 and no failed step
+e2e:chromium: FAIL (run again) zz3-ok.mjs: did not run when run again
+result: FAILED (e2e:chromium)
+
+e2e:chromium: FAIL run.mjs: no errors were logged to the browser console
+e2e:chromium: FAIL (run again) run.mjs: no errors were logged to the browser console
+result: FAILED (e2e:chromium)
+```
+
+临时文件跑完都已删，没提交。
+
+### 返工后的门槛
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| affected（相对 origin/main） | `npm run regress -- --no-build` | typecheck 1/0、unit 93/0（4 个文件），`result: passed` |
+| 整个 unit 道 | `npm run regress -- full --lane unit --no-build` | 2076/0/1（5 组跳过），`result: passed` |
+
+### 返工后仍拿不准的
+
+- 整页检查失败或无失败步骤的崩溃要复跑整片：门槛的 Chromium、Firefox 一片二三十个文件，这类失败基本都超过 5 个而不复跑。这是按审查意见做的取舍
+  （宁可判失败，不放过）；只有 WebKit 一文件一页、或很少文件的计划能靠自动复跑。
+- “没走到最后一步”靠步骤名 `LAST_CHECK` 认，run.mjs 改了最后一步的名字时单测会报。
