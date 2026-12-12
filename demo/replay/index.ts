@@ -8,10 +8,11 @@
 // show their output opened; the desktop holding the replay's programs alone. The box is warmed up behind a curtain that then says it
 // is ready and waits for a click; a title card, the play, an end card. <html data-replay> says where it is (warming, ready, title,
 // playing, end, failed) for whoever records it (scripts/record-replay.mjs), data-replay-done how many tool calls have come back.
+// &agent: warmed up, it waits (data-replay=agent) for a model's run to be recorded (scripts/record-agent.mjs, window.h5boxAgent).
 import type { H5Box } from '../../src/index.ts';
 import { RAIL_W, SIDE_KEY, reserve, roomy, sideOpen, sideWidth } from './layout.ts';
 import { Player, type Entry, type StepView } from './player.ts';
-import { DIR, SCRIPTS, type Script } from './scripts.ts';
+import { DIR, SCRIPTS, stepsOf, type Script } from './scripts.ts';
 
 const WORDS = {
   zh: {
@@ -192,6 +193,7 @@ export function mount(box: H5Box, options: { host: HTMLElement; screen: HTMLElem
   const head = h('header', '', h('div', 'hd', h('b', '', T.title)), closer);
   const list = h('div', 'list', h('p', 'intro', T.intro));
   for (const s of SCRIPTS) {
+    if (!stepsOf(s, lang).length) continue;
     const card = button('card', `${T.play}: ${tr(s.title)}`, null, () => start(s));
     card.append(h('span', 'ct', h('b', '', tr(s.title)), h('span', '', tr(s.summary))), icon(ICON.play, 'go'));
     list.append(card);
@@ -223,7 +225,9 @@ export function mount(box: H5Box, options: { host: HTMLElement; screen: HTMLElem
     render();
   });
   const foot = h('footer', '', status, h('div', 'ctl', speed, stop, primary));
-  const col = h('section', 'col', head, list, stage, foot, h('p', 'note', T.note));
+  // The data a replay works on: where it is from, on what terms.
+  const credit = h('p', 'note credit');
+  const col = h('section', 'col', head, list, stage, foot, credit, h('p', 'note', T.note));
   side.append(rail, col);
   const zoom = h('div', 'zoom');
   zoom.hidden = true;
@@ -266,6 +270,9 @@ export function mount(box: H5Box, options: { host: HTMLElement; screen: HTMLElem
     list.hidden = playing;
     stage.hidden = !playing;
     foot.hidden = !playing || record;
+    const c = player.script?.credit;
+    credit.replaceChildren(...(c ? [tr(c.from), Object.assign(h('a', '', c.license), { href: c.url, target: '_blank', rel: 'noopener' })] : []));
+    credit.hidden = !c;
     // Entries gone (a new play, or back to the list) go with their elements.
     const live = new Set(player.entries);
     for (const [e, el] of drawn) if (!live.has(e)) (el.remove(), drawn.delete(e));
@@ -367,7 +374,7 @@ export function mount(box: H5Box, options: { host: HTMLElement; screen: HTMLElem
   // Recording: the curtain (warming, ready, the title card, the end card) over the whole page.
   const curtain = h('div', 'curtain');
   let phase = '';
-  function phaseTo(p: 'warming' | 'ready' | 'title' | 'playing' | 'end' | 'failed'): void {
+  function phaseTo(p: 'warming' | 'agent' | 'ready' | 'title' | 'playing' | 'end' | 'failed'): void {
     phase = p;
     document.documentElement.dataset.replay = p;
   }
@@ -403,6 +410,8 @@ export function mount(box: H5Box, options: { host: HTMLElement; screen: HTMLElem
     start(s);
   }
   if (episode) {
+    // For whoever records it: what each step gave back (an e2e step compares a play with the model's run).
+    Object.assign(window, { h5boxReplay: player });
     root.append(curtain);
     curtain.className = 'curtain shown';
     curtain.append(h('div', 'card-in', h('p', 'wait', icon(ICON.spin, 'spin'), T.warming)));
@@ -414,6 +423,13 @@ export function mount(box: H5Box, options: { host: HTMLElement; screen: HTMLElem
       } catch (err) {
         console.warn('replay:', err);
         phaseTo('failed');
+        return;
+      }
+      // A model's run to record (scripts/record-agent.mjs): no curtain; the recorder drives it.
+      if (new URLSearchParams(location.search).has('agent')) {
+        Object.assign(window, { h5boxAgent: () => player.live(episode) });
+        curtain.remove();
+        phaseTo('agent');
         return;
       }
       const go = button('ready', T.ready, ICON.play, () => void begin(episode), T.ready);
@@ -553,6 +569,9 @@ footer { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 1
 
 /* That it is a replay, said once at the column's foot. */
 .note { margin: 0; padding: 0 14px 8px; font-size: 11px; line-height: 1.4; color: var(--fg3); text-align: center; }
+.note.credit { padding-bottom: 2px; }
+.note.credit a { color: inherit; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 2px; }
+.note.credit a:hover { text-decoration-color: currentColor; }
 
 /* Recording (?record=): text of 16 px and more; the steps' lines, their state and what opens in them read at a glance. */
 .record { font-size: 17px; }
@@ -564,6 +583,7 @@ footer { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 1
 .record .steps-l code, .record .steps-l .out { font-size: 15.5px; }
 .record .steps-l .out { max-height: 320px; color: var(--ink); }
 .record .note { font-size: 13px; padding-bottom: 12px; }
+.record .note.credit { padding-bottom: 2px; }
 
 /* The curtain while recording: the column's dark look, over the whole page. */
 .curtain { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; text-align: center; background: #1c1c1e; color: #ececea; opacity: 0; visibility: hidden; transition: opacity 0.6s ease, visibility 0s linear 0.6s; }

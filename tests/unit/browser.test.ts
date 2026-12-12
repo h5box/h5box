@@ -382,6 +382,59 @@ describe('browser host: captureTabRgba readiness and navigation retry (host.ts)'
     }
   });
 
+  it('chrome <url> from a shell opens the page in a tab that outlives the command; the same page again is shown and reloaded', async () => {
+    await withFakeHostDom(async ({ iframes, stage }) => {
+      let windows = 0;
+      const host = createBrowserHost({
+        boxId: () => 'b1',
+        inFrame: false,
+        canOpenLinks: () => ({ ok: true }),
+        allowLink: async () => ({ allowed: true }),
+        openBrowserWindow: async () => (++windows, 1),
+      });
+      const ch = new MessageChannel();
+      const said: Array<{ type: string; session: number }> = [];
+      let heard = (): void => {};
+      ch.port2.onmessage = (ev: MessageEvent) => {
+        said.push(ev.data);
+        heard();
+      };
+      const chrome = async (session: number, argv: string[]): Promise<void> => {
+        const closed = new Promise<void>((r) => (heard = () => said.at(-1)?.type === 'close' && r()));
+        ch.port2.postMessage({ type: 'open', session, pid: 40 + session, argv });
+        await closed;
+      };
+      try {
+        host.attachKernelPort(ch.port1);
+        host.attachUi({ stage: stage as unknown as HTMLElement, sync() {}, setWindowTitle() {} });
+
+        await chrome(1, ['http://localhost:8000']);
+        assert.deepEqual(said, [{ type: 'ready', session: 1 }, { type: 'close', session: 1 }], 'the command ends once the page is open');
+        assert.equal(windows, 1);
+        const first = host.tabsSnapshot();
+        assert.equal(first.tabs.length, 1);
+        assert.equal(first.tabs[0].auto, false, 'a tab of the window, not of an automation session');
+        assert.equal(first.activeTabId, first.tabs[0].tabId);
+        const page = iframes[0];
+        const src = page.src;
+
+        const other = await host.openUserTab('http://localhost:9000/');
+        assert.equal(host.tabsSnapshot().activeTabId, other);
+        page.src = 'about:blank';
+        await chrome(2, ['http://localhost:8000/']);
+        const again = host.tabsSnapshot();
+        assert.equal(again.tabs.length, 2, 'not opened twice');
+        assert.equal(again.activeTabId, first.tabs[0].tabId, 'shown');
+        assert.equal(page.src, src, 'reloaded');
+        assert.equal(windows, 2, 'the window raised');
+      } finally {
+        host.close();
+        ch.port1.close();
+        ch.port2.close();
+      }
+    });
+  });
+
   it('flushes final pending app drag position when appDragEnd arrives while updateWindow is in flight', async () => {
     await withFakeHostDom(async ({ win, iframes, stage }) => {
       const updates: Array<{ id: number; change: Record<string, unknown>; resolve: () => void }> = [];

@@ -179,6 +179,18 @@ export const RULES: Rule[] = [
     why: "the site's Cloudflare Pages package and the replays' videos: made by hand from a build, nothing in the repository runs them",
     select: [],
   },
+  {
+    id: 'replay-data',
+    match: /^demo\/replay-data\/(?!.*\.md$)/,
+    why: 'the public data a replay analyses (demo/replay/scripts.ts, `data`): the replay column fetches it when one plays',
+    select: [{ uses: 'desktop-page' }],
+  },
+  {
+    id: 'replay-trails',
+    match: /^demo\/replay\/trails\/[^/]+\.json$/,
+    why: "a model's runs and their curation (scripts/trail-to-replay.mjs makes trails/<id>.ts of them): the steps that compare a play with them",
+    select: [{ source: () => /demo\/replay\/trails\b/ }],
+  },
   { id: 'compat', match: /^tests\/compat\//, why: 'npm run test:compat and the profiles: run by hand, not a gate', select: [] },
   {
     id: 'release',

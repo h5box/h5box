@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Packs the demo (demo/, after `node scripts/build.mjs`) as a static site for Cloudflare Pages, as h5box.dev serves it.
 //
-//   site-dist/           demo/index.html (the desktop), dev.html, the portal scripts, demo/dist/;
+//   site-dist/           demo/index.html (the desktop), dev.html, the portal scripts, demo/dist/, the replays' data (replay-data/);
 //                        _headers: what scripts/serve.mjs sends (COOP and COEP everywhere; frame.html embeddable and
 //                        isolated by itself; portal.sw.js allowed to control the whole origin);
 //                        _redirects: the two images, too big for Pages (25 MiB a file), 302 to where --image-base
@@ -50,6 +50,8 @@ for (const f of ['index.html', 'dev.html', 'vulkan-bench.html', 'portal.sw.js', 
 }
 fs.cpSync(path.join(demo, 'dist'), path.join(out, 'dist'), { recursive: true });
 fs.cpSync(path.join(demo, 'icons'), path.join(out, 'icons'), { recursive: true });
+// The public data the replays analyse (demo/replay-data), fetched by the page when one plays.
+fs.cpSync(path.join(demo, 'replay-data'), path.join(out, 'replay-data'), { recursive: true });
 // Each file the pages name (src=, href=) is in the package: a missing one would come back as the 404 page, a broken picture.
 for (const page of ['index.html', 'dev.html', 'vulkan-bench.html']) {
   const html = fs.readFileSync(path.join(out, page), 'utf8');

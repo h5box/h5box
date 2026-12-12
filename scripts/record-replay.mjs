@@ -5,7 +5,7 @@
 // the DevTools screencast (JPEG with their times), made into an H.264 MP4 by ffmpeg at a steady frame rate: sharper text than
 // Playwright's own video (VP8 at 1 Mbit/s). PNG key frames: the title card, each tool call 0.6 s after it came back, the end card.
 //
-// Usage: node scripts/record-replay.mjs --id report --lang zh [--out recordings] [--url http://host/] [--fps 30] [--crf 18]
+// Usage: node scripts/record-replay.mjs --id gdp --lang zh [--out recordings] [--url http://host/] [--fps 30] [--crf 18]
 //   --url: record the page there (a GPU machine's browser is not this; this records with Chromium's own rendering)
 // Writes <out>/<id>-<lang>.mp4, <out>/<id>-<lang>/NN-*.png and frames.txt (each key frame's time in the video and step).
 
@@ -63,7 +63,8 @@ try {
   // Dark: the replay column follows the system's scheme, and the videos show its dark look.
   const page = await browser.newPage({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1, colorScheme: 'dark' });
   page.on('pageerror', (e) => errors.push(String(e)));
-  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  // Not the 502 of the page's one question whether this browser keeps the box's pages apart (demo/desktop.ts keptApart).
+  page.on('console', (m) => m.type() === 'error' && !/\/__portal__\/[^/]+\/1\/$/.test(m.location().url) && errors.push(m.text()));
   await page.goto(url.href);
   const phase = () => page.evaluate(() => document.documentElement.dataset.replay ?? '');
   await page.waitForFunction(() => ['ready', 'failed'].includes(document.documentElement.dataset.replay ?? ''), null, { timeout: 300_000, polling: 200 });

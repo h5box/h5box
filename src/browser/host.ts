@@ -2630,6 +2630,30 @@ export function createBrowserHost(env: BrowserHostEnv): BrowserHostApi {
           });
           return;
         }
+        // `chrome <url>…` from a shell, as a running Chrome takes it: the pages open in the window's tabs, which stay when the
+        // command ends. A page already open there is shown and reloaded, not opened twice.
+        if (!parsed.pipe && parsed.urls.length > 0) {
+          const href = (url: string): string => (URL.canParse(url) ? new URL(url).href : url);
+          try {
+            for (const url of parsed.urls) {
+              // Its page, or the one on its way there.
+              const open = headedOrder.find((t) => !t.auto && !t.closed && [t.url, t.pendingNav?.url].some((u) => u && href(u) === href(url)));
+              if (!open) {
+                await createTab({ auto: false, headed: true, session: null, browserContextId: '', url });
+                continue;
+              }
+              activeHeadedTabId = open.tabId;
+              syncUi();
+              void navigateTabInternal(open, url, false, { reload: true });
+            }
+          } catch (err) {
+            sendKernel({ type: 'error', session: msg.session, message: String((err as Error)?.message ?? err) });
+            return;
+          }
+          sendKernel({ type: 'ready', session: msg.session });
+          sendKernel({ type: 'close', session: msg.session });
+          return;
+        }
       }
       const session: CdpSession = {
         id: msg.session,

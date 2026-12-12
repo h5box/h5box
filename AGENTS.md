@@ -94,6 +94,7 @@ h5box/
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（静态服务器：COOP/COEP，frame 页面另发 DIP）
 │                     build-npm.mjs（npm run build:npm → node/、types/，打包模式 H5BOX_BUNDLED_NODE）。禁：Node 产物进 dist/
 ├── demo/             演示站：index.html 桌面（desktop.ts），dev.html 开发者视图（步骤开它）；apps/ 放第三方产物，禁入库
+│                     replay/ 回放栏，trails/ 模型真跑的轨迹与整理；replay-data/ 回放分析的公开数据（原样、注明许可）
 ├── gateway/          Wisp 网关（子项目，有 AGENTS.md）：出站网络的服务器端。禁：wisp-js（LGPL）出这里
 ├── relay/            公网 Portal 中继（子项目，有 AGENTS.md）
 ├── LICENSES/         MIT.txt：链接进第三方程序的自有源文件可另按 MIT（`Apache-2.0 OR MIT`；wali_rt.c 是 MIT）
