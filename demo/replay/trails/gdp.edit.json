@@ -1,0 +1,24 @@
+{
+  "zh": {
+    "bind": {
+      "pid": {
+        "from": "18.1",
+        "pattern": "deckcraft/control-(\\d+)\\.sock"
+      }
+    },
+    "drop": {
+      "29.1": "重复查看：document.inspect 在 20.1 已看过，这次也没给出形状的坐标，模型接着去找、改用 slide.inspect（30.1、31.1）"
+    },
+    "say": {
+      "36": "完成了。演示（deckcraft）窗口里已经打开这一页幻灯片。\n\n结论先讲清楚：\n\n中国排第 2（仅次于圭亚那）。1995–2025 这 30 年，中国人均 GDP 从 1545 美元涨到 13793 美元（2015 年不变价），年均复合增长 7.6%，是 1995 年的约 8.9 倍。\n\n三条结论（幻灯片右侧）：\n1. 冠军是圭亚那——靠石油开发，30 年年均增长 8.6%，是 1995 年的近 12 倍。\n2. 中国排第 2——人均 GDP 1545→13793 美元，年均 7.6%、约 8.9 倍，是主要经济体中增速第一。\n3. 快，靠的是低起点——榜单前列几乎都起步低：东亚、东欧转型与非洲的后发追赶。\n\n增速前五名：圭亚那 8.58%、中国 7.57%、赤道几内亚 6.84%、波黑 6.63%、格鲁吉亚 6.54%。\n\n成品文件：\n- 人均GDP增速排名.deckcraft（演示源文件，窗口里已打开）\n- 人均GDP增速排名.pptx（可发给别人）\n- 人均GDP增速排名.png（幻灯片预览图）\n- 人均GDP增速图.png（单独的高亮中国条形图）\n\n数据口径：世界银行 GDP per capita (constant 2015 US$)，1995–2025 共 30 年，按复合年增长率排序，共 182 个国家有完整两端数据。"
+    }
+  },
+  "en": {
+    "drop": {
+      "18.1": "没有输出的查看：输出经 json.tool 没解析出来，模型紧接着在 19.1 原样再看了一次"
+    },
+    "say": {
+      "24": "Done. Here's what I made and found.\n\nWhat I made\n- A one-slide presentation: GDP_Growth_30y.deckcraft (now open in the Presentations app on your desktop).\n- The chart is also saved separately as gdp_growth_chart.png.\n\nMethod\n- Used GDP per capita, constant 2015 US$, from your World Bank file (indicator NY.GDP.PCAP.KD).\n- Compared 1994 to 2024, the latest 30 years with near-complete coverage (the 2025 column is still partial).\n- Excluded World Bank regional aggregates, so the ranking is 189 actual economies.\n- Growth is compound annual growth rate (CAGR).\n\nWhat I found\n- Fastest-growing over the last 30 years: Guyana (8.1% a year, 10.4x), China (7.7% a year, 9.3x), Equatorial Guinea (7.6%), Bosnia and Herzegovina (7.1%), Georgia (6.6%).\n- China ranks 2nd of 189 economies: GDP per capita went from $1,407 to $13,119.\n- The chart on the slide shows the top 10 with China highlighted in red.\n\nThree takeaways on the slide\n1. China ranks #2 of 189 economies, up 9.3x (7.7% a year).\n2. The top 10 are developing and transition economies, several lifted by oil (Guyana, Equatorial Guinea) or post-war recovery (Bosnia, Georgia, Armenia).\n3. China is the only major economy near the top: India grew 4.0x, the US 1.6x, Germany 1.4x, Japan 1.3x."
+    }
+  }
+}

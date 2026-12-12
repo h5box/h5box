@@ -21,12 +21,14 @@ export interface Edit {
   title?: Record<string, string>;
   hold?: Record<string, number>;
   show?: Record<string, boolean>;
+  bind?: Record<string, { from: string; pattern: string }>;
 }
 export interface Converted {
   steps: Step[];
   changes: string[];
   calls: { key: string; output: string; fails: boolean }[];
 }
+export function edits(before: string, after: string): string[];
 export function failed(call: TrailCall): boolean;
 export function convert(trail: Trail, edit?: Edit): Converted;
 export function module(id: string, converted: Record<'zh' | 'en', Converted>): string;

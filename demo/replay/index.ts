@@ -409,6 +409,8 @@ export function mount(box: H5Box, options: { host: HTMLElement; screen: HTMLElem
     start(s);
   }
   if (episode) {
+    // For whoever records it: what each step gave back (an e2e step compares a play with the model's run).
+    Object.assign(window, { h5boxReplay: player });
     root.append(curtain);
     curtain.className = 'curtain shown';
     curtain.append(h('div', 'card-in', h('p', 'wait', icon(ICON.spin, 'spin'), T.warming)));

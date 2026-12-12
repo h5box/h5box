@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { redact, withTitles } from '../../scripts/record-agent.mjs';
-import { convert, module } from '../../scripts/trail-to-replay.mjs';
+import { convert, edits, module } from '../../scripts/trail-to-replay.mjs';
 
 const call = (tool: string, title: string, args: unknown, output: string, ms = 1000, isError = false) => ({ id: 'c', tool, title, args, output, isError, ms });
 const trail = {
@@ -61,6 +61,34 @@ describe('trail-to-replay', () => {
     assert.throws(() => convert(trail, { drop: { '2.2': '' } }), /say why/);
     assert.throws(() => convert(trail, { title: { '4.1': 'x' } }), /no such call/);
     assert.throws(() => convert(trail, { say: { '9': 'x' } }), /no such turn/);
+  });
+
+  it('binds a value the model read in an output to the same output when played back', () => {
+    const run = {
+      dir: '/root/Desktop',
+      end: 'answer',
+      turns: [
+        { text: '', calls: [call('bash', '找控制通道', { command: 'ctl --list' }, '{"pid":56,"socket":"/run/user/0/deckcraft/control-56.sock"}')] },
+        { text: '', calls: [call('write_file', '写脚本', { path: '/tmp/a.py', content: "SOCK = '/run/user/0/deckcraft/control-56.sock'" }, 'Created /tmp/a.py')] },
+      ],
+    };
+    const bind = { pid: { from: '1.1', pattern: 'deckcraft/control-(\\d+)\\.sock' } };
+    const { steps, changes } = convert(run, { bind });
+    assert.deepEqual((steps[0] as { capture: unknown }).capture, { name: 'pid', pattern: bind.pid.pattern });
+    assert.deepEqual((steps[1] as { args: unknown }).args, { path: '/tmp/a.py', content: "SOCK = '/run/user/0/deckcraft/control-{{pid}}.sock'" });
+    assert.match(changes[0], /^1\.1 起参数里的 deckcraft\/control-56\.sock 换成 deckcraft\/control-\{\{pid\}\}\.sock/);
+    // Used before the output that gave it: not something the model read there.
+    assert.throws(() => convert({ ...run, turns: [run.turns[1], run.turns[0]] }, { bind: { pid: { from: '2.1', pattern: bind.pid.pattern } } }), /1\.1 uses deckcraft\/control-56\.sock before 2\.1/);
+    assert.throws(() => convert(run, { bind, drop: { '1.1': 'x' } }), /1\.1 is dropped/);
+  });
+
+  it('lists a rewording by the parts of lines it changed', () => {
+    assert.deepEqual(edits('完成了。\n年均 7.6%，翻了约 8.9 倍。\n成品文件（在 /root/Desktop）：\n- a.png', '完成了。\n年均 7.6%，是 1995 年的约 8.9 倍。\n成品文件：\n- a.png\n- b.png'), [
+      '“年均 7.6%，翻了约 8.9 倍。” → “年均 7.6%，是 1995 年的约 8.9 倍。”',
+      '“成品文件（在 /root/Desktop）：” → “成品文件：”',
+      '加一行“- b.png”',
+    ]);
+    assert.deepEqual(edits('a\nb', 'a'), ['去掉一行“b”']);
   });
 
   it('writes a module of both languages', () => {

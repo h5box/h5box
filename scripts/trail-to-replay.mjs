@@ -10,6 +10,9 @@
 //   title: { "3.1": "words" }     a step's line
 //   hold:  { "3.1": 2400 }        a step's least time (ms); else from how long it took
 //   show:  { "3.1": true }        whether it opens on its output; else bash's that gave 2 to 30 lines
+//   bind:  { "pid": { "from": "18.1", "pattern": "control-(\\d+)\\.sock" } }
+//          a value the model read in a call's output and wrote into later calls (a process's id): played back, it is
+//          taken from that call's output then (capture), and the later calls' arguments have {{pid}} where they had it
 // Nothing else changes: no call is added, no argument or output edited; a call that failed for the model is kept, marked `fails`.
 //
 // Usage: node scripts/trail-to-replay.mjs --id gdp [--dir demo/replay/trails]
@@ -26,11 +29,54 @@ export const failed = (call) => call.isError || (call.tool === 'bash' && /^Exit 
 /** The numbers in a text (thousands' commas out). */
 const numbers = (text) => (text.replace(/(\d),(\d{3})/g, '$1$2').match(/\d+(?:\.\d+)?/g) ?? []);
 
-/** `v` with the run's folder as {{dir}}, in every string of it. */
-function withDir(v, dir) {
-  if (typeof v === 'string') return v.split(dir).join('{{dir}}');
-  if (Array.isArray(v)) return v.map((x) => withDir(x, dir));
-  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, withDir(x, dir)]));
+/**
+ * What a rewording changed, line by line (a line diff), each change as the part that differs with a little of what is around
+ * it: “…old…” → “…new…”, or a line left out or added.
+ */
+export function edits(before, after) {
+  const a = before.split('\n');
+  const b = after.split('\n');
+  // The longest common subsequence of lines, from the end.
+  const n = a.map(() => b.map(() => 0)).concat([b.map(() => 0)]);
+  for (const row of n) row.push(0);
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) n[i][j] = a[i] === b[j] ? n[i + 1][j + 1] + 1 : Math.max(n[i + 1][j], n[i][j + 1]);
+  const out = [];
+  let gone = [];
+  let come = [];
+  const flush = () => {
+    for (let k = 0; k < Math.max(gone.length, come.length); k++) {
+      if (k >= come.length) out.push(`去掉一行“${gone[k]}”`);
+      else if (k >= gone.length) out.push(`加一行“${come[k]}”`);
+      else out.push(fragment(gone[k], come[k]));
+    }
+    gone = [];
+    come = [];
+  };
+  for (let i = 0, j = 0; i < a.length || j < b.length; ) {
+    if (i < a.length && j < b.length && a[i] === b[j]) (flush(), i++, j++);
+    else if (j < b.length && (i === a.length || n[i][j + 1] >= n[i + 1][j])) come.push(b[j++]);
+    else gone.push(a[i++]);
+  }
+  flush();
+  return out;
+}
+
+/** “…old…” → “…new…”: the part of a line that changed, with up to 8 characters around it. */
+function fragment(x, y) {
+  let p = 0;
+  while (p < x.length && p < y.length && x[p] === y[p]) p++;
+  let q = 0;
+  while (q < x.length - p && q < y.length - p && x[x.length - 1 - q] === y[y.length - 1 - q]) q++;
+  const from = Math.max(0, p - 8);
+  const cut = (s) => `${from > 0 ? '…' : ''}${s.slice(from, Math.min(s.length, s.length - q + 8))}${q > 8 ? '…' : ''}`;
+  return `“${cut(x)}” → “${cut(y)}”`;
+}
+
+/** `v` with each of `swaps` ([text, what replaces it]) made in every string of it. */
+function swapped(v, swaps) {
+  if (typeof v === 'string') return swaps.reduce((s, [from, to]) => s.split(from).join(to), v);
+  if (Array.isArray(v)) return v.map((x) => swapped(x, swaps));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, swapped(x, swaps)]));
   return v;
 }
 
@@ -39,7 +85,19 @@ function withDir(v, dir) {
  * `calls`: each call kept, with what it gave the model, in the steps' order (for comparing a play with the run).
  */
 export function convert(trail, edit = {}) {
-  const { drop = {}, say = {}, title = {}, hold = {}, show = {} } = edit;
+  const { drop = {}, say = {}, title = {}, hold = {}, show = {}, bind = {} } = edit;
+  const at = (k) => trail.turns[Number(k.split('.')[0]) - 1]?.calls[Number(k.split('.')[1]) - 1];
+  /** The run's folder as {{dir}}; from each bound call on, the value it gave as {{name}}. */
+  const swaps = [[trail.dir, '{{dir}}']];
+  const binds = Object.entries(bind).map(([name, { from, pattern }]) => {
+    const call = at(from);
+    if (!call) throw new Error(`bind ${name}: the run has no call ${from}`);
+    if (from in drop) throw new Error(`bind ${name}: ${from} is dropped`);
+    const m = new RegExp(pattern).exec(call.output);
+    if (!m?.[1]) throw new Error(`bind ${name}: ${pattern} finds nothing in ${from}'s output`);
+    const off = m[0].indexOf(m[1]);
+    return { name, from, pattern, text: m[0], as: `${m[0].slice(0, off)}{{${name}}}${m[0].slice(off + m[1].length)}`, value: m[1] };
+  });
   const steps = [];
   const changes = [];
   const calls = [];
@@ -51,7 +109,8 @@ export function convert(trail, edit = {}) {
     if (t in say) {
       const extra = numbers(say[t]).filter((n) => !numbers(text).includes(n));
       if (extra.length) throw new Error(`say ${t}: ${extra.join(', ')} is not in the model's words`);
-      changes.push(say[t] ? `${t} 措辞：“${text}” → “${say[t]}”` : `${t} 去掉这句：“${text}”`);
+      if (!say[t]) changes.push(`${t} 去掉这句：“${text}”`);
+      else for (const d of edits(text, say[t])) changes.push(`${t} 措辞：${d}`);
     }
     const words = t in say ? say[t] : text;
     if (words) steps.push({ say: words });
@@ -64,11 +123,17 @@ export function convert(trail, edit = {}) {
         return;
       }
       if (typeof call.args !== 'object') throw new Error(`${k}: its arguments were not JSON; keep it out with a drop`);
-      const step = { tool: call.tool, title: title[k] ?? call.title, args: withDir(call.args, trail.dir) };
+      for (const b of binds) if (!swaps.some(([t]) => t === b.text) && JSON.stringify(call.args).includes(b.text)) throw new Error(`bind ${b.name}: ${k} uses ${b.text} before ${b.from} gave it`);
+      const step = { tool: call.tool, title: title[k] ?? call.title, args: swapped(call.args, swaps) };
       if (k in title) changes.push(`${k} 标题：“${call.title}” → “${title[k]}”`);
       const lines = call.output.trimEnd().split('\n').length;
       if (show[k] ?? (call.tool === 'bash' && !failed(call) && lines >= 2 && lines <= 30)) step.show = true;
       if (failed(call)) step.fails = true;
+      for (const b of binds.filter((b) => b.from === k)) {
+        step.capture = { name: b.name, pattern: b.pattern };
+        swaps.push([b.text, b.as]);
+        changes.push(`${k} 起参数里的 ${b.text} 换成 ${b.as}：模型从这一步的输出读到 ${b.value} 后写进后面的调用；回放时取同一步当时输出里的值`);
+      }
       step.hold = hold[k] ?? Math.max(800, Math.round((call.ms * 1.3) / 100) * 100);
       steps.push(step);
       calls.push({ key: k, output: call.output, fails: failed(call) });
