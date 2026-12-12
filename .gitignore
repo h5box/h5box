@@ -19,3 +19,5 @@ demo/portal.agent.js
 /THIRD-PARTY-LICENSES.txt
 # What scripts/pack-pages.mjs puts together for Cloudflare Pages.
 site-dist/
+# What scripts/record-replay.mjs records.
+/recordings/

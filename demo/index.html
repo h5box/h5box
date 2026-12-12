@@ -170,10 +170,14 @@
         text-wrap: balance;
         z-index: 2;
       }
+      /* At the screen's top right, clear of the replay column; not while a replay is recorded (?record=). */
+      html[data-record] #vk-bench-link {
+        display: none;
+      }
       #vk-bench-link {
         position: fixed;
         top: 10px;
-        right: 12px;
+        right: calc(var(--side, 0px) + 12px);
         padding: 4px 10px;
         border-radius: 999px;
         border: 1px solid rgba(255, 255, 255, 0.18);
@@ -182,6 +186,11 @@
         font: 12px/1.4 ui-monospace, 'SF Mono', Menlo, Consolas, 'PingFang SC', 'Microsoft YaHei', monospace;
         text-decoration: none;
         z-index: 2;
+      }
+      @media (max-width: 600px) {
+        #vk-bench-link {
+          display: none;
+        }
       }
       #vk-bench-link:hover {
         background: rgba(22, 27, 34, 0.94);

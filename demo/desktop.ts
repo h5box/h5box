@@ -4,10 +4,11 @@
 //
 // ?lang=zh|en (default: the browser's language); #reset at the end of the address (or ?reset=1) asks, always, then empties
 // the home folder; ?node=1, ?arm64=1|interp, ?net=, ?relay=, ?fetch=, &proxy=, &dns= as on the developer view (network.ts).
+// ?record=<id>: set up to record a replay as a video (demo/replay): the home folder in memory, the same every time.
 
 import { boot, indexedDbVolumeStore, type AppInfo, type H5Box, type WindowInfo } from '../src/index.ts';
 import { allowRelayHosts, demoNetwork } from './network.ts';
-import { reserve } from './replay/layout.ts';
+import { recording, reserve } from './replay/layout.ts';
 
 /** The IndexedDB database the home folder is kept in, and the volume's key. */
 const HOME = 'h5box-desktop-home';
@@ -24,6 +25,14 @@ const lang = zh ? 'zh-CN' : 'en';
 document.documentElement.lang = lang;
 /** The replay column on the right (demo/replay); ?replay=0: none, the screen takes the whole page. */
 const replays = params.get('replay') !== '0';
+/** ?record=<id>: recording that replay (demo/replay/index.ts); the home folder is not kept, nor the welcome file written. */
+const record = replays ? recording() : null;
+if (record) document.documentElement.dataset.record = record;
+/**
+ * The programs a new desktop shows; the image's other launchers (demos of the graphics stacks, for developers) go in a folder
+ * on it (launchers one folder down are launchers too, docs/desktop.md).
+ */
+const DESK = ['foot', 'gridcraft', 'wordcraft', 'deckcraft', 'pdfcraft', 'photocraft', 'modeling', 'cadcraft'];
 
 /** A line about an application, where the image has it. */
 const when = (name: string | undefined, line: (name: string) => string): string[] => (name ? [line(name)] : []);
@@ -58,6 +67,7 @@ const WORDS = {
     notKeptOther: '这个浏览器不让保存文件：这里的改动刷新后就没了。点一下关掉这条提示。',
     shared: '这个浏览器没法把盒里的网页和本页隔开，所以不打开它们。请用新版的 Chrome 或 Edge。点一下关掉这条提示。',
     welcomeName: '欢迎.txt',
+    samples: '示例',
     welcome: (app: (id: string) => string | undefined) => [
       '欢迎使用 h5box',
       '',
@@ -110,6 +120,7 @@ const WORDS = {
     notKeptOther: 'This browser does not let the site keep files: what you change here is gone after a reload. Click to dismiss.',
     shared: "This browser cannot keep the box's web pages apart from this page, so they do not open. Use a recent Chrome or Edge. Click to dismiss.",
     welcomeName: 'Welcome.txt',
+    samples: 'Examples',
     welcome: (app: (id: string) => string | undefined) => [
       'Welcome to h5box',
       '',
@@ -367,6 +378,14 @@ async function welcome(box: H5Box, apps: AppInfo[]): Promise<void> {
   await box.writeFile(`/root/Desktop/${T.welcomeName}`, T.welcome(name).join('\n'));
 }
 
+/** The launchers of a new desktop that are not DESK's go in a folder of examples on it. */
+async function samples(box: H5Box): Promise<void> {
+  const keep = DESK.map((n) => `! -name '${n}.desktop'`).join(' ');
+  const dir = `/root/Desktop/${T.samples}`;
+  const r = await box.exec(`set -- $(find /root/Desktop -mindepth 1 -maxdepth 1 -name '*.desktop' ${keep}); [ $# = 0 ] || { mkdir -p '${dir}' && mv "$@" '${dir}/'; }`);
+  if (r.exitCode !== 0) console.warn('the examples folder:', r.stderr);
+}
+
 /**
  * Keeps what the user has not stored: leaving asks first while the home folder has changes not committed or a notepad
  * window is not saved (its title starts with ●). A commit that fails is said on the notice while it lasts: the status is
@@ -438,9 +457,9 @@ async function main(): Promise<void> {
     .catch((err: unknown) => console.warn('portals are unavailable:', err));
 
   step(1);
-  let kept = true;
+  let kept = !record;
   try {
-    await box.mount('/root', { type: 'volume', store: indexedDbVolumeStore(HOME), key: HOME });
+    if (kept) await box.mount('/root', { type: 'volume', store: indexedDbVolumeStore(HOME), key: HOME });
   } catch (err) {
     kept = false;
     const code = (err as { code?: string }).code;
@@ -453,8 +472,9 @@ async function main(): Promise<void> {
   step(2);
   await box.display.enable();
   step(3);
-  if (fresh) {
+  if (fresh && !record) {
     const apps = (await box.display.apps({ lang })).filter((a) => !a.noDisplay && !a.desktop);
+    await samples(box);
     await welcome(box, apps);
   }
 
@@ -512,12 +532,12 @@ async function main(): Promise<void> {
   };
   splash.addEventListener('transitionend', onFadeEnd);
   setTimeout(gone, 400);
-  watch(box, kept);
+  if (!record) watch(box, kept);
   // replay.js: the replay column, with h5box/agent's tools in it; loaded now that the desktop is up, not with this page's script.
   if (replays) {
     type Replay = typeof import('./replay/index.ts');
     void (import(new URL('./replay.js', import.meta.url).href) as Promise<Replay>)
-      .then((m) => m.mount(box, { host: el('replay'), screen: el('screen') }))
+      .then((m) => m.mount(box, { host: el('replay'), screen: el('screen'), record }))
       .catch((err: unknown) => console.warn('the replays are unavailable:', err));
   }
 }

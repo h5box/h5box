@@ -2,8 +2,9 @@
 // are h5box/agent's tools, the ones a model calls (runTool): played back, they run in this page's box as they would for a model, and
 // what they show is what the box gives back now, not a recording. Hand-written: no model, no keys, no server.
 //
-// They work in /opt/replay, which is in the image (a checkpoint covers it), never in the home folder: that is a volume, which checkpoints
-// leave alone and which this browser keeps (docs/snapshots.md). Each play starts from the files given here (Player.reset()).
+// Each can be recorded as a video (?record=<id>, index.ts). They work in a folder a checkpoint covers (Player's `dir`): /opt/replay
+// on the front page, whose home folder is a volume that checkpoints leave alone (docs/snapshots.md); the desktop itself while recording,
+// when the home folder is in memory. Each play starts from the files given here (Player.reset()); `{{dir}}` in a call is that folder.
 
 /** Words in the page's two languages. */
 export interface Words {
@@ -21,10 +22,14 @@ export interface Call {
   tool: string;
   /** The step's line (bash's `title`, as h5box's tools ask a model for one). */
   title: Words;
-  /** The call's arguments; a string `{{name}}` in them is what an earlier step captured. Words: per language. */
+  /** The call's arguments; a string `{{name}}` in them is what an earlier step captured, or `{{dir}}`. Words: per language. */
   args: Record<string, unknown | Words>;
   /** Keeps a part of the result for later steps: the first group of `pattern` (a regular expression) in its text. */
   capture?: { name: string; pattern: string };
+  /** Its card opens on what came back: the output worth seeing while it plays. */
+  show?: true;
+  /** The least time it takes at 1× (ms), so that every play keeps the same pace: longer than the call takes once warmed up. */
+  hold: number;
 }
 
 export type Step = Say | Call;
@@ -36,107 +41,147 @@ export interface Script {
   summary: Words;
   /** What the person asks. */
   ask: Words;
-  /** Files under /opt/replay at the start (path relative to it, contents). */
+  /** The applications it opens (desktop file IDs): the desktop's icons while recording, started once while warming up. */
+  apps: string[];
+  /** Commands run while warming up before a recording (what loads slowly the first time). */
+  warm: string[];
+  /** Files in its folder at the start (path relative to it, contents). */
   files: Record<string, Words | string>;
   steps: Step[];
 }
 
-/** The folder the replays work in, and their shell's directory. */
+/** The folder the replays work in on the front page, and their shell's directory. */
 export const DIR = '/opt/replay';
 
 const w = (zh: string, en: string): Words => ({ zh, en });
 
-const SALES_ZH = 'month,region,amount\n1月,华东,120\n1月,华南,95\n2月,华东,132\n2月,华南,101\n3月,华东,150\n3月,华南,118\n';
-const SALES_EN = 'month,region,amount\nJan,East,120\nJan,South,95\nFeb,East,132\nFeb,South,101\nMar,East,150\nMar,South,118\n';
+// Episode 1's data: a quarter of sales by region, small enough to read on the screen. Its numbers are what pandas finds in it.
+const MONTHS = { zh: ['1月', '2月', '3月'], en: ['Jan', 'Feb', 'Mar'] };
+const REGIONS = { zh: ['华东', '华南', '华北', '西南'], en: ['East', 'South', 'North', 'West'] };
+const AMOUNTS = [
+  [128, 96, 84, 57],
+  [115, 88, 79, 61],
+  [152, 117, 98, 76],
+];
+const sales = (l: keyof Words, head: string): string =>
+  `${head}\n${AMOUNTS.flatMap((row, m) => row.map((a, r) => `${MONTHS[l][m]},${REGIONS[l][r]},${a}`)).join('\n')}\n`;
 
-const PIVOT = (total: string) => `python3 - <<'EOF'
-import pandas as pd
+/** pandas: the months by region with their totals (summary.csv), and the points for the slide (tmp/points.txt). */
+const PANDAS = {
+  zh: `python3 - <<'EOF'
+import os, pandas as pd
+pd.set_option('display.unicode.east_asian_width', True)
 df = pd.read_csv('sales.csv')
-t = df.pivot_table(index='month', columns='region', values='amount', aggfunc='sum', sort=False)
-t['${total}'] = t.sum(axis=1)
-print(t)
+t = df.pivot_table(index='月份', columns='地区', values='销售额', aggfunc='sum', sort=False)
+t['合计'] = t.sum(axis=1)
+print(t, end='\\n\\n')
 t.to_csv('summary.csv')
+m, r = t.pop('合计'), t.sum()
+up = t.iloc[-1] / t.iloc[0] - 1
+os.makedirs('tmp', exist_ok=True)
+points = (f'一季度合计 {m.sum()} 万元\\n'
+          f'3 月 {m.iloc[-1]} 万元，环比 {m.iloc[-1] / m.iloc[-2] - 1:+.0%}\\n'
+          f'{r.idxmax()}占比最高：{r.max() / r.sum():.0%}\\n'
+          f'{up.idxmax()}增长最快：{up.max():+.0%}')
+open('tmp/points.txt', 'w').write(points)
+print(points)
+EOF`,
+  en: `python3 - <<'EOF'
+import os, pandas as pd
+df = pd.read_csv('sales.csv')
+t = df.pivot_table(index='month', columns='region', values='sales', aggfunc='sum', sort=False)
+t['Total'] = t.sum(axis=1)
+print(t, end='\\n\\n')
+t.to_csv('summary.csv')
+m, r = t.pop('Total'), t.sum()
+up = t.iloc[-1] / t.iloc[0] - 1
+os.makedirs('tmp', exist_ok=True)
+points = (f'Q1 total: \${m.sum()}k\\n'
+          f'March: \${m.iloc[-1]}k, {m.iloc[-1] / m.iloc[-2] - 1:+.0%} on February\\n'
+          f'Largest share: {r.idxmax()}, {r.max() / r.sum():.0%}\\n'
+          f'Fastest growth: {up.idxmax()}, {up.max():+.0%}')
+open('tmp/points.txt', 'w').write(points)
+print(points)
+EOF`,
+};
+
+/** matplotlib: the months stacked by region, in the desktop's blues and violets (chart.png). */
+const CHART = (title: string, total: string) => `python3 - <<'EOF'
+import pandas as pd, matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+plt.rcParams['font.family'] = 'Noto Sans SC'
+t = pd.read_csv('summary.csv', index_col=0).drop(columns='${total}')
+ax = t.plot.bar(stacked=True, figsize=(8, 4.5), rot=0, width=0.55, color=['#4f6bed', '#7b5cd6', '#38a3c9', '#b59cf2'])
+ax.set(title='${title}', xlabel='')
+ax.legend(frameon=False, ncols=4, loc='upper center', bbox_to_anchor=(0.5, -0.08))
+ax.spines[['top', 'right']].set_visible(False)
+plt.savefig('chart.png', dpi=150, bbox_inches='tight')
+print('chart.png', *plt.gcf().get_size_inches() * 150)
 EOF`;
 
 /**
  * Waits until the program's newest window has the file open (its window comes up before the file is read; a ctl command sent to its
- * start page would go to a new untitled document instead), then gives the documents it has; fails if the file is not open after 20 tries (some 30 s).
+ * start page would go to a new untitled document instead); fails if the file is not open after 20 tries (some 10 s).
  * `stem`: the file's name without its extension (how the programs title a document differs).
  */
-const OPENED = (app: string, stem: string) =>
-  `for i in $(seq 20); do ${app} ctl --list 2>/dev/null | grep -q '${stem}' && break; sleep 0.5; done; ${app} ctl --list | grep '${stem}' | grep -o '"documents":\\[[^]]*\\]'`;
+const OPENED = (app: string, stem: string) => `for i in $(seq 20); do ${app} ctl --list 2>/dev/null | grep -q '${stem}' && break; sleep 0.5; done`;
+
+/** The sheet: a total row of formulas, the header and the totals bold, zoomed in to be read; saved; the grand total it computes. */
+const SHEET = (total: string) => `${OPENED('gridcraft', 'summary')}
+gridcraft ctl range.setValues '{"range":"A5","values":[["${total}","=SUM(B2:B4)","=SUM(C2:C4)","=SUM(D2:D4)","=SUM(E2:E4)","=SUM(F2:F4)"]]}' >/dev/null &&
+gridcraft ctl home.bold '{"range":"A1:F1","on":true}' >/dev/null &&
+gridcraft ctl home.bold '{"range":"A5:F5","on":true}' >/dev/null &&
+gridcraft ctl view.zoom '{"percent":200}' >/dev/null &&
+gridcraft ctl file.save >/dev/null &&
+gridcraft ctl cell.get '{"cell":"F5"}' | jq -r .result.text`;
+
+/** The slide: fonts the box has, a title, the chart, the points beside it; saved as report.pptx. */
+const SLIDE = (title: string) => `deckcraft ctl file.new >/dev/null &&
+deckcraft ctl design.fonts '{"name":"Office Compatible"}' >/dev/null &&
+deckcraft ctl slide.layout '{"layout":"titleOnly"}' >/dev/null &&
+id=$(deckcraft ctl slide.inspect | jq '.result.shapes[0].id') &&
+deckcraft ctl text.set "{\\"id\\":$id,\\"text\\":\\"${title}\\"}" >/dev/null &&
+deckcraft ctl insert.picture '{"path":"{{dir}}/chart.png","rect":[40,140,560,330]}' >/dev/null &&
+deckcraft ctl insert.textBox "$(jq -Rsc '{rect:[620,170,310,250],text:.}' tmp/points.txt)" >/dev/null &&
+deckcraft ctl file.save '{"path":"{{dir}}/report.pptx"}' | jq -c .result`;
 
 export const SCRIPTS: Script[] = [
   {
-    id: 'sheet',
-    title: w('整理销售数据', 'Sum up sales data'),
-    summary: w('Python 汇总 CSV，再在“表格”里加一行总计', 'Python sums up a CSV, then the spreadsheet gets a total'),
-    ask: w('帮我把 sales.csv 按月份和地区汇总一下，做成表格。', 'Sum up sales.csv by month and region, as a spreadsheet.'),
-    files: { 'sales.csv': w(SALES_ZH, SALES_EN) },
+    id: 'report',
+    title: w('一句话做完数据汇报', 'A sales report from one sentence'),
+    summary: w('pandas 汇总、matplotlib 出图，表格和演示里成稿；误删了，一步回滚', 'pandas, a matplotlib chart, a sheet and a slide; a slip deletes it all, one rollback'),
+    ask: w('把这份销售数据做成一页汇报，带图。', 'Turn this sales data into a one-page report, with a chart.'),
+    apps: ['gridcraft.desktop', 'deckcraft.desktop'],
+    warm: ["python3 -c 'import pandas, matplotlib.pyplot'"],
+    files: { 'sales.csv': w(sales('zh', '月份,地区,销售额'), sales('en', 'month,region,sales')) },
     steps: [
-      { say: w('先看看数据长什么样。', 'First, a look at the data.') },
-      { tool: 'bash', title: w('看数据', 'Look at the data'), args: { command: 'head -5 sales.csv' } },
-      { say: w('按月份和地区透视，用 Python 的 pandas。', 'A pivot by month and region, with pandas.') },
-      { tool: 'bash', title: w('用 pandas 汇总', 'Sum up with pandas'), args: { command: w(PIVOT('合计'), PIVOT('Total')) } },
-      { tool: 'bash', title: w('转成 xlsx', 'Make it an xlsx'), args: { command: 'gridcraft-cli convert summary.csv summary.xlsx' } },
-      { tool: 'desktop_manage', title: w('在“表格”里打开', 'Open it in Spreadsheets'), args: { action: 'launch', app: 'gridcraft.desktop', files: [`${DIR}/summary.xlsx`], timeout_ms: 30000 } },
-      { tool: 'bash', title: w('等它读完文件', 'Wait for the file'), args: { command: OPENED('gridcraft', 'summary') } },
+      { say: w('先看看数据。', 'First, a look at the data.') },
+      { tool: 'bash', title: w('看数据', 'Look at the data'), args: { command: 'head -5 sales.csv; wc -l sales.csv' }, show: true, hold: 1000 },
+      { say: w('按月份和地区汇总，用 pandas。', 'Sum it up by month and region, with pandas.') },
+      { tool: 'bash', title: w('用 pandas 汇总', 'Sum up with pandas'), args: { command: PANDAS }, show: true, hold: 2000 },
+      { tool: 'bash', title: w('用 matplotlib 出图', 'Chart it with matplotlib'), args: { command: w(CHART('一季度各地区销售额（万元）', '合计'), CHART('Q1 sales by region ($k)', 'Total')) }, hold: 3000 },
+      { say: w('汇总表放进“表格”，加一行合计。', 'The summary goes in Spreadsheets, with a total row.') },
+      { tool: 'bash', title: w('转成 xlsx', 'Make it an xlsx'), args: { command: 'gridcraft-cli convert summary.csv summary.xlsx' }, hold: 800 },
+      { tool: 'desktop_manage', title: w('在“表格”里打开', 'Open it in Spreadsheets'), args: { action: 'launch', app: 'gridcraft.desktop', files: ['{{dir}}/summary.xlsx'], timeout_ms: 30000 }, hold: 1200 },
+      { tool: 'bash', title: w('加合计、加粗表头、保存', 'Totals, a bold header, saved'), args: { command: w(SHEET('合计'), SHEET('Total')) }, hold: 2400 },
+      { say: w('图和要点做成一页演示。', 'Now the chart and the points on one slide.') },
+      { tool: 'desktop_manage', title: w('打开“演示”', 'Open Presentations'), args: { action: 'launch', app: 'deckcraft.desktop', timeout_ms: 30000 }, hold: 1200 },
+      { tool: 'bash', title: w('写标题、放图、列要点、保存', 'Title, chart, points, saved'), args: { command: w(SLIDE('一季度销售汇报'), SLIDE('Q1 sales report')) }, hold: 2200 },
+      { say: w('存好了。关掉程序，存个检查点，再清掉临时文件。', 'Saved. Close the programs, take a checkpoint, then the temporary files go.') },
+      { tool: 'bash', title: w('关掉“表格”和“演示”', 'Close Spreadsheets and Presentations'), args: { command: 'gridcraft ctl app.quit && deckcraft ctl app.quit' }, hold: 900 },
+      { tool: 'checkpoint', title: w('存检查点', 'Take a checkpoint'), args: { label: w('汇报做好了', 'report done') }, capture: { name: 'cp', pattern: 'Checkpoint (\\d+)' }, hold: 1000 },
+      { tool: 'bash', title: w('清理临时文件', 'Clean up temporary files'), args: { command: 'rm -rf tmp *; ls -l' }, show: true, hold: 1600 },
+      { say: w('糟糕：tmp 后面多了个空格，* 把文件全删了。回到检查点。', 'Oops: a space after tmp, and * took every file. Back to the checkpoint.') },
+      { tool: 'restore_checkpoint', title: w('回滚到检查点', 'Roll back'), args: { id: '{{cp}}' }, hold: 1200 },
+      { tool: 'bash', title: w('确认文件都在', 'Check the files are back'), args: { command: 'ls *.csv *.png *.xlsx *.pptx' }, hold: 700 },
+      { tool: 'desktop_manage', title: w('打开汇报看看', 'Open the report'), args: { action: 'launch', app: 'deckcraft.desktop', files: ['{{dir}}/report.pptx'], timeout_ms: 30000 }, hold: 1500 },
       {
-        tool: 'bash',
-        title: w('加一行总计并保存', 'Add a total row and save'),
-        args: {
-          command: w(
-            `gridcraft ctl cell.set '{"cell":"A5","input":"总计"}' >/dev/null && gridcraft ctl cell.set '{"cell":"D5","input":"=SUM(D2:D4)"}' >/dev/null && gridcraft ctl file.save >/dev/null && gridcraft ctl cell.get '{"cell":"D5"}' | jq -r '.result.text'`,
-            `gridcraft ctl cell.set '{"cell":"A5","input":"Total"}' >/dev/null && gridcraft ctl cell.set '{"cell":"D5","input":"=SUM(D2:D4)"}' >/dev/null && gridcraft ctl file.save >/dev/null && gridcraft ctl cell.get '{"cell":"D5"}' | jq -r '.result.text'`,
-          ),
-        },
+        say: w(
+          '好了：report.pptx 一页，图表加四条要点，明细在 summary.xlsx。误删的文件都从检查点找回来了。',
+          'Done: report.pptx is one slide, the chart and four points; the figures are in summary.xlsx. What the slip deleted came back from the checkpoint.',
+        ),
       },
-      { say: w('好了：三个月合计 716，华东每个月都比华南多。表格开在桌面上，可以接着改。', 'Done: 716 over the three months, and East is ahead every month. The sheet is open on the desktop for you.') },
-    ],
-  },
-  {
-    id: 'doc',
-    title: w('写一份周报', 'Write a weekly report'),
-    summary: w('新建文档、用 ctl 写进内容、保存，再截屏看一眼', 'A new document, text put in over ctl, saved, then a screenshot'),
-    ask: w('帮我起草一份本周周报，存成 report.docx。', 'Draft this week’s report, saved as report.docx.'),
-    files: {},
-    steps: [
-      { say: w('先建一个空文档，再在“文档”里打开。', 'An empty document first, then open it in Documents.') },
-      { tool: 'bash', title: w('新建 report.docx', 'Make report.docx'), args: { command: 'wordcraft-cli run --save report.docx' } },
-      { tool: 'desktop_manage', title: w('在“文档”里打开', 'Open it in Documents'), args: { action: 'launch', app: 'wordcraft.desktop', files: [`${DIR}/report.docx`], timeout_ms: 30000 } },
-      { tool: 'bash', title: w('等它读完文件', 'Wait for the file'), args: { command: OPENED('wordcraft', 'report') } },
-      {
-        tool: 'bash',
-        title: w('写进内容', 'Write the text'),
-        args: {
-          command: w(
-            `wordcraft ctl text.insert '{"text":"本周周报\\n1. 销售数据汇总完成，一季度合计 716。\\n2. 华东每个月都领先华南。\\n3. 下周：把汇总做成每周自动更新。"}' >/dev/null && echo 已写入`,
-            `wordcraft ctl text.insert '{"text":"Weekly report\\n1. The sales data is summed up: 716 in the first quarter.\\n2. East led South every month.\\n3. Next week: update the summary every week by itself."}' >/dev/null && echo written`,
-          ),
-        },
-      },
-      { tool: 'bash', title: w('保存并核对', 'Save and check'), args: { command: 'wordcraft ctl file.save >/dev/null && wordcraft-cli text report.docx | grep .' } },
-      { tool: 'desktop_look', title: w('截屏看一眼', 'Take a look'), args: { action: 'screenshot' } },
-      { say: w('写好了，存在 report.docx。文档开在桌面上，你可以直接在里面改。', 'Written and saved as report.docx. It is open on the desktop: edit away.') },
-    ],
-  },
-  {
-    id: 'rollback',
-    title: w('改坏了也不怕', 'Broke it? Roll back'),
-    summary: w('先存检查点，手滑删光项目，再一步回滚', 'A checkpoint, a slip that deletes the project, one step back'),
-    ask: w('帮我清理一下 project 目录。', 'Clean up the project folder for me.'),
-    files: {
-      'project/app.py': 'print("hello from project")\n',
-      'project/README.md': w('# 项目\n\n别删我。\n', '# Project\n\nDo not delete me.\n'),
-    },
-    steps: [
-      { say: w('动手之前，先存一个检查点。', 'Before touching anything: a checkpoint.') },
-      { tool: 'checkpoint', title: w('存检查点', 'Take a checkpoint'), args: { label: w('清理之前', 'before the cleanup') }, capture: { name: 'cp', pattern: 'Checkpoint (\\d+)' } },
-      { tool: 'bash', title: w('清理（手滑删多了）', 'Clean up (one rm too many)'), args: { command: w('rm -rf project && ls -la project 2>&1 || echo "project 没了"', 'rm -rf project && ls -la project 2>&1 || echo "project is gone"') } },
-      { say: w('糟糕，整个目录都删了。回到检查点。', 'Oops, the whole folder is gone. Back to the checkpoint.') },
-      { tool: 'restore_checkpoint', title: w('回滚到检查点', 'Roll back'), args: { id: '{{cp}}' } },
-      { tool: 'bash', title: w('确认回来了', 'Check it is back'), args: { command: 'ls project && python3 project/app.py' } },
-      { say: w('文件都回来了。回滚只管文件，会结束盒里正在跑的程序，开着的窗口也会关掉。', 'All files are back. A rollback puts files back and ends what runs in the box, open windows included.') },
     ],
   },
 ];
