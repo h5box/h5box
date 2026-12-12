@@ -125,7 +125,8 @@ type Kind = 'ok' | 'fail' | 'throw' | 'stuck' | 'console' | 'skip';
  * file in `files` once it started (its finally), the run ended by a throw outside a step or a hang (Stuck), the console
  * check failing for an error any step file logged; `kind` says what a file does on its n-th page.
  */
-function page(units: string[], kind: (file: string) => Kind): { code: number; run: RunFile; tail: string[]; units: string[] } {
+type Page = { code: number; run: RunFile; tail: string[]; units: string[] };
+function page(units: string[], kind: (file: string) => Kind): Page {
   const own = units.includes(OWN_STEPS);
   const steps: RunFile['steps'] = [];
   const files: RunFile['files'] = [];
@@ -145,8 +146,11 @@ function page(units: string[], kind: (file: string) => Kind): { code: number; ru
   return done();
 }
 
-/** A browser lane of `units` in `shards` pages as regress runs it, each file doing what `kinds` says on its n-th page (the last one after that). */
-function lane(kinds: Record<string, Kind[]>) {
+/**
+ * A browser lane of `units` in `shards` pages as regress runs it, each file doing what `kinds` says on its n-th page (the
+ * last one after that), and each page then as `then` makes it.
+ */
+function lane(kinds: Record<string, Kind[]>, then = (p: Page) => p) {
   const seen = new Map<string, number>();
   const kind = (f: string) => {
     const n = seen.get(f) ?? 0;
@@ -154,7 +158,7 @@ function lane(kinds: Record<string, Kind[]>) {
     const list = kinds[f] ?? ['ok'];
     return list[Math.min(n, list.length - 1)];
   };
-  return (units: string[], shards: number) => mergeRuns('e2e:chromium', shard(units, shards).map((list) => page(list, kind)), 100, { node: 'v', cpus: 1, apps: 1 });
+  return (units: string[], shards: number) => mergeRuns('e2e:chromium', shard(units, shards).map((list) => then(page(list, kind))), 100, { node: 'v', cpus: 1, apps: 1 });
 }
 
 describe('regress: run again, a browser lane as run.mjs runs it', () => {
@@ -165,6 +169,13 @@ describe('regress: run again, a browser lane as run.mjs runs it', () => {
     const text = fs.readFileSync(path.join(root, 'tests/e2e/run.mjs'), 'utf8');
     const last = text.slice(text.lastIndexOf('await step('));
     assert.ok(last.includes(`'${LAST_CHECK}'`) && last.includes('{ always: true }'), last.slice(0, 200));
+  });
+
+  it('run.mjs: its first step is an `always` check, the start of a page (mergeRuns: checks before the other steps)', () => {
+    const text = fs.readFileSync(path.join(root, 'tests/e2e/run.mjs'), 'utf8');
+    const from = text.indexOf('await step(');
+    const first = text.slice(from, text.indexOf('await step(', from + 1));
+    assert.ok(first.includes(`'${BEFORE[0].name}'`) && first.includes('{ always: true }'), first.slice(0, 200));
   });
 
   it('a step file that throws outside its steps every time fails the lane (it once passed: run.mjs ran again alone)', async () => {
@@ -280,8 +291,8 @@ describe('regress: the cap counts the files that failed, not those a crashed pag
     // The summary tells the one that failed from the 41 its page did not get to.
     const text = printed(t, r);
     assert.match(text, /\npassed when run again \(1\):\n {2}e2e:chromium: s03\.mjs\n {4}the first time: s03\.mjs step\n/);
-    assert.match(text, new RegExp(`\\ndid not run to their end the first time, passed when run again \\(41\\):\\n {2}e2e:chromium: ${[OWN_STEPS, ...named(40, 4)].join(', ').replaceAll('.', '\\.')}\\n`));
-    assert.match(text, /\nresult: passed, 1 passed only when run again, 41 did not run to their end the first time$/);
+    assert.match(text, new RegExp(`\\nmay not have run to their end the first time, passed when run again \\(41\\):\\n {2}e2e:chromium: ${[OWN_STEPS, ...named(40, 4)].join(', ').replaceAll('.', '\\.')}\\n`));
+    assert.match(text, /\nresult: passed, 1 passed only when run again, 41 may not have run to their end the first time$/);
   });
 
   it('three pages crash once each in a step: 3 failed; what they did not get to runs again, in three pages', async () => {
@@ -350,7 +361,7 @@ describe('regress: the cap counts the files that failed, not those a crashed pag
     assert.equal(r.ok, true);
     const text = printed(t, r);
     assert.match(text, /\npassed when run again \(2\):\n {2}e2e:chromium: s02\.mjs\n {4}the first time: s02\.mjs step\n {6}s02\.mjs fail\n {2}e2e:chromium: s04\.mjs \(its page stopped in it the first time\)\n/);
-    assert.match(text, /\nresult: passed, 2 passed only when run again, 5 did not run to their end the first time$/);
+    assert.match(text, /\nresult: passed, 2 passed only when run again, 5 may not have run to their end the first time$/);
   });
 
   it('12-12, Firefox alone in 8 pages: two crashed in a step, one outside its steps with no failed step; 3 failed, all run again', async () => {
@@ -394,7 +405,7 @@ describe('regress: the cap counts the files that failed, not those a crashed pag
     const units = [OWN_STEPS, ...named(35)];
     const logged = shard(units, 7).map((p) => p.filter((u) => u !== OWN_STEPS)[0]);
     const first = lane(kinds(logged, ['console', 'ok']))(units, 7);
-    assert.deepEqual(first.pageWide, Array(7).fill(LAST_CHECK));
+    assert.deepEqual(first.pageWide, Array.from({ length: 7 }, (_, i) => `run ${i + 1}: ${LAST_CHECK}`));
     assert.deepEqual(first.failures.map((f) => f.name), [LAST_CHECK]);
     assert.deepEqual(counted(first), { files: [], pages: 7 });
     await none(first);
@@ -405,6 +416,100 @@ describe('regress: the cap counts the files that failed, not those a crashed pag
     const failing = { ...own, code: 1, run: { ...own.run, steps: own.run.steps.map((s) => (s.name === 'own step 1' ? { ...s, status: 'fail' as const, error: 'own' } : s)) } };
     const first = mergeRuns('e2e:chromium', [failing, { code: 1, run: null, tail: ['killed'], units: ['s02.mjs'] }], 100, { node: 'v', cpus: 1, apps: 1 });
     assert.deepEqual(counted(first), { files: [OWN_STEPS], pages: 1 });
+  });
+
+  // docs/tasks/rerun-cap-2.md: each of these failed on regress.ts before it.
+
+  /** mergeRuns of pages of tests/e2e/run.mjs (page()), with the steps named in `fail` of each page failing. */
+  const pages = (lists: string[][], kind: (file: string) => Kind, fail: string[][] = []) =>
+    mergeRuns(
+      'e2e:chromium',
+      lists.map((units, i) => {
+        const p = page(units, kind);
+        const steps = p.run.steps.map((s) => (fail[i]?.includes(s.name) ? { ...s, status: 'fail' as const, error: 'check' } : s));
+        return { ...p, code: steps.some((s) => s.status === 'fail') ? 1 : p.code, run: { ...p.run, steps } };
+      }),
+      100,
+      { node: 'v', cpus: 1, apps: 1 },
+    );
+  const WORKERS = AFTER[1].name;
+
+  it('1: a page with a failed step whose console check fails too counts its failed file, not the page: three such pages run again', async () => {
+    const units = [OWN_STEPS, ...named(30)];
+    const lists = shard(units, 3).map((l) => l.filter((u) => u !== OWN_STEPS));
+    const go = lane({ ...kinds(lists.map((l) => l[1]), ['fail', 'ok']), ...kinds(lists.map((l) => l[3]), ['console', 'ok']) });
+    const first = go(units, 3);
+    assert.deepEqual(counted(first), { files: lists.map((l) => l[1]).sort(), pages: 0 });
+    assert.equal(first.pageWide, undefined);
+    assert.deepEqual(first.failures.filter((f) => f.file === OWN_STEPS).map((f) => [f.name, f.page]), [[LAST_CHECK, true]]);
+    const { r, asked } = await twice(first, go, 3);
+    // The pages run again whole, their console check with them; what counted stays as it was.
+    assert.deepEqual(asked, [units]);
+    assert.equal(r.ok, true);
+    assert.deepEqual(counted(r), counted(first));
+    // A page whose start failed, and its steps with it, still counts as well: 1 page and 5 files.
+    const boot = pages([named(5)], () => 'fail', [[BEFORE[0].name]]);
+    assert.deepEqual(counted(boot), { files: named(5), pages: 1 });
+    assert.deepEqual(boot.pageWide, [`run 1: ${BEFORE[0].name}`]);
+  });
+
+  /**
+   * A page with `file` on it that dies in run.mjs's first step after its step files (Target crashed), then throws outside
+   * its steps; or just past that step, where it skips (a page without run.mjs's own).
+   */
+  const dies = (file: string) => (p: Page) => {
+    const at = p.run.steps.findIndex((s) => s.name === AFTER[0].name);
+    if (!p.units.includes(file) || at < 0) return p;
+    const s = p.run.steps[at];
+    return { ...p, code: 1, run: { ...p.run, steps: [...p.run.steps.slice(0, at), s.status === 'skip' ? s : { ...s, status: 'fail' as const, error: 'Target crashed' }] } };
+  };
+
+  it('2: a page that dies in run.mjs’s steps after its step files did not stop in the last of them; it runs again all the same', () => {
+    // Every step file passed; run.mjs's next step crashed the page, then it threw outside its steps.
+    const first = lane({}, dies('s02.mjs'))([OWN_STEPS, 's01.mjs', 's02.mjs'], 1);
+    assert.equal(first.stoppedIn, undefined);
+    assert.deepEqual(first.unfinished, [OWN_STEPS, 's02.mjs']);
+    assert.deepEqual(counted(first), { files: [OWN_STEPS], pages: 0 });
+    // The same past run.mjs's steps it skips (a page without run.mjs's own), after a failed step.
+    const second = lane({ 's01.mjs': ['fail'] }, dies('s02.mjs'))(['s01.mjs', 's02.mjs'], 1);
+    assert.equal(second.stoppedIn, undefined);
+    assert.deepEqual(second.unfinished, ['s02.mjs']);
+    assert.deepEqual(counted(second), { files: ['s01.mjs'], pages: 0 });
+  });
+
+  it('2: a step file on whose page run.mjs’s steps after the step files die every time fails the lane', async () => {
+    // s03 on the page crashes run.mjs's first step after the step files.
+    const units = [OWN_STEPS, 's01.mjs', 's02.mjs', 's03.mjs'];
+    const go = lane({}, dies('s03.mjs'));
+    const one = await twice(go(units, 1), go, 1);
+    assert.equal(one.r.ok, false);
+    assert.deepEqual(one.asked, [[OWN_STEPS, 's03.mjs']]);
+    // A page without run.mjs's own: s02 fails once, s05 on the page makes it die past the step files.
+    const without = lane({ 's02.mjs': ['fail', 'ok'] }, dies('s05.mjs'));
+    const two = await twice(without(named(5), 1), without, 1);
+    assert.equal(two.r.ok, false);
+    assert.deepEqual(two.asked, [['s02.mjs', 's05.mjs']]);
+  });
+
+  it('3: a page whose two checks fail is one entry with its number, counted once; pages with the same check stay apart', () => {
+    const one = pages([[OWN_STEPS, 's01.mjs']], () => 'console', [[WORKERS]]);
+    assert.deepEqual(counted(one), { files: [], pages: 1 });
+    assert.deepEqual(one.pageWide, [`run 1: ${WORKERS}; ${LAST_CHECK}`]);
+    assert.ok(one.failures.every((f) => f.page), JSON.stringify(one.failures));
+    const three = pages([[OWN_STEPS, 's01.mjs'], ['s02.mjs'], ['s03.mjs']], (f) => (f === 's02.mjs' ? 'ok' : 'console'), [[WORKERS], [], []]);
+    assert.deepEqual(counted(three), { files: [], pages: 2 });
+    assert.deepEqual(three.pageWide, [`run 1: ${WORKERS}; ${LAST_CHECK}`, `run 3: ${LAST_CHECK}`]);
+  });
+
+  it('4: a page whose console check failed ran its files to their end: the summary says they may not have', async (t) => {
+    const units = [OWN_STEPS, ...named(10)];
+    const go = lane({ 's05.mjs': ['console', 'ok'] });
+    const { r } = await twice(go(units, 2), go, 2);
+    assert.equal(r.ok, true);
+    const text = printed(t, r);
+    assert.match(text, new RegExp(`\\npassed when run again \\(1\\):\\n {2}e2e:chromium: ${OWN_STEPS}\\n {4}the first time: ${LAST_CHECK}\\n`));
+    assert.match(text, /\nmay not have run to their end the first time, passed when run again \(5\):\n {2}e2e:chromium: s0[0-9]\.mjs, /);
+    assert.match(text, /\nresult: passed, 1 passed only when run again, 5 may not have run to their end the first time$/);
   });
 });
 
@@ -608,8 +713,8 @@ describe('regress: run again, a browser lane end to end', () => {
     assert.equal(r.lane.counts.failed, 0);
     // The summary tells the two that failed from what their pages did not get to.
     assert.match(r.summary.stdout, new RegExp(`\\npassed when run again \\(2\\):\\n {2}e2e:chromium: ${crash.toSorted()[0]}\\n {4}the first time: `));
-    assert.match(r.summary.stdout, new RegExp(`\\ndid not run to their end the first time, passed when run again \\(${again.length - 2}\\):\\n {2}e2e:chromium: ${OWN_STEPS}, `));
-    assert.match(r.summary.stdout, new RegExp(`result: passed, 2 passed only when run again, ${again.length - 2} did not run to their end the first time\\n`));
+    assert.match(r.summary.stdout, new RegExp(`\\nmay not have run to their end the first time, passed when run again \\(${again.length - 2}\\):\\n {2}e2e:chromium: ${OWN_STEPS}, `));
+    assert.match(r.summary.stdout, new RegExp(`result: passed, 2 passed only when run again, ${again.length - 2} may not have run to their end the first time\\n`));
   });
 
   it('--no-rerun: the same crashes fail the lane, nothing runs again', () => {
