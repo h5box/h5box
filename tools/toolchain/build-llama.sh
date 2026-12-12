@@ -96,18 +96,20 @@ fetch "https://github.com/openssl/openssl/releases/download/openssl-$openssl_ver
 # Source and build directories as fixed names in the program (assertion messages carry __FILE__).
 map="-ffile-prefix-map=$src=/src -ffile-prefix-map=$here=/h5box/tools/toolchain"
 
-# OpenSSL, static, as tools/toolchain/build-python.sh configures it.
-prefix="$src/llama-deps"
-rm -rf "$prefix"
-openssl="$src/openssl-$openssl_version"
+# OpenSSL, static, as tools/toolchain/build-python.sh configures it. It records its build directory,
+# install prefix and compiler flags in the library, so it is built at a fixed path in the container
+# and installed under a fixed prefix through DESTDIR.
+prefix="$src/llama-deps/usr/local"
+rm -rf "$src/llama-deps"
+openssl="/tmp/openssl-$openssl_version"
 rm -rf "$openssl"
-tar -xzf "$openssl.tar.gz" -C "$src"
+tar -xzf "$src/openssl-$openssl_version.tar.gz" -C /tmp
 (
   cd "$openssl"
   CC=wali-cc AR=llvm-ar RANLIB=llvm-ranlib ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-async \
-    no-afalgeng no-tests no-docs --prefix="$prefix" --libdir=lib --openssldir=/etc/ssl -O2 -fvisibility=hidden $map
+    no-afalgeng no-tests no-docs --prefix=/usr/local --libdir=lib --openssldir=/etc/ssl -O2 -fvisibility=hidden
   make -j"$jobs" build_libs
-  make install_dev
+  make install_dev DESTDIR="$src/llama-deps"
 ) >"$out/openssl.log" 2>&1 || { tail -30 "$out/openssl.log" >&2; exit 1; }
 
 # libwebgpu for compute: the ring (gles/ring.c) and wgpu.c, without surface.c (Wayland).
