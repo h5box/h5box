@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Downloads and verifies the h5box-apps release bundle with double SHA-256 verification:
+// Downloads and verifies the h5box-apps release bundle (h5box-apps-<v>.tar.xz from v0.11.0, .tar.gz before) with
+// double SHA-256 verification:
 //   1. Archive SHA-256 against bench/apps.lock.json (and release SHA256SUMS when verifying/overriding tag).
 //   2. Every file inside the unpacked bundle against its internal SHA256SUMS.
 // Unpacks apps/ into demo/apps/ and optionally rebuilds node.jsexe via scripts/regress-node.ts
@@ -125,11 +126,11 @@ export async function fetchApps(opts) {
   const requestedTag = opts.tag?.trim();
   if (requestedTag && requestedTag !== lock.tag) {
     const ver = requestedTag.replace(/^v/, '');
-    const candAsset = `h5box-apps-${ver}.tar.gz`;
     const sumsUrl = `https://github.com/${repo}/releases/download/${requestedTag}/SHA256SUMS`;
     const sumsText = await fetchText(sumsUrl);
     if (sumsText) {
       const sums = parseSha256Sums(sumsText);
+      const candAsset = [`h5box-apps-${ver}.tar.xz`, `h5box-apps-${ver}.tar.gz`].find((name) => sums.has(name)) ?? `h5box-apps-${ver}.tar.xz`;
       const found = sums.get(candAsset);
       if (found) {
         tag = requestedTag;
@@ -190,7 +191,8 @@ export async function fetchApps(opts) {
   // Verification 2: Extract to temp dir and verify every file listed in internal SHA256SUMS.
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-apps-verify-'));
   try {
-    execFileSync('tar', ['-xzf', archivePath, '-C', stage], { stdio: ['ignore', 'ignore', 'inherit'] });
+    // -xf: GNU tar and bsdtar tell .tar.xz from .tar.gz by its bytes.
+    execFileSync('tar', ['-xf', archivePath, '-C', stage], { stdio: ['ignore', 'ignore', 'inherit'] });
     const bundleRoot = findBundleRoot(stage);
     const innerSums = parseSha256Sums(fs.readFileSync(path.join(bundleRoot, 'SHA256SUMS'), 'utf8'));
     if (innerSums.size === 0) throw new Error('internal SHA256SUMS is empty');

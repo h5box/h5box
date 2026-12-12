@@ -105,13 +105,16 @@ kernel and the browser bundles contain no copyleft code: copyleft programs
 are only ever separate programs in a root filesystem image.
 
 Each GitHub release of h5box may come with a package of such programs,
-prebuilt: h5box-apps-<version>.tar.gz (the files of demo/apps/), with their
-corresponding source in h5box-apps-<version>-source.tar in the same release.
-Releases after 0.4.0 leave out of that attachment the sources of components
-that are under permissive licences and go only into files with no
-copyleft-licensed part, and the Linux kernel source the UAPI headers used
-at build time are made from (only what those headers define goes into the
-programs, and the package holds none of the headers; see
+prebuilt: h5box-apps-<version>.tar.xz (h5box-apps-<version>.tar.gz before
+0.11.0; the files of demo/apps/), with their corresponding source in
+h5box-apps-<version>-source.tar in the same release. From 0.11.0 that
+attachment carries the source as the licences oblige: in full for GPL and
+LGPL programs and every library linked into them, and the covered modules
+themselves for MPL and AFL. It leaves out the sources of components under
+permissive licences (a list of identifiers that tools/release/ checks)
+that go into no GPL or LGPL program, and the Linux kernel source the UAPI
+headers used at build time are made from (only what those headers define
+goes into the programs, and the package holds none of the headers; see
 LICENSES/linux-uapi/Linux-syscall-note in it); the package's THIRD-PARTY.md
 gives the upstream address and sha256 of each of them, and its LICENSES/
 their licence files.

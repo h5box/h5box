@@ -13,7 +13,7 @@
 
 ## 分支
 
-附件瘦身（`task/asset-size`）合入后，从 `origin/main` 开 `task/llama-licenses`，推到同名分支。要工作站重编（只为出 `licenses/`）。
+发版守卫补洞（`task/release-guard`）合入后，从 `origin/main` 开 `task/llama-licenses`，推到同名分支。要工作站重编（只为出 `licenses/`）。
 
 ## 要做
 

@@ -7,7 +7,7 @@ h5box 演示页与测试用的预编译程序：BusyBox、bash、GNU 用户态�
 在 h5box 仓库的根目录（与 release 同一版本的检出）里，把 `apps/` 的内容解进 `demo/apps/`，再重新构建：
 
 ```bash
-tar -xzf h5box-apps-@VERSION@.tar.gz -C demo --strip-components=1 h5box-apps-@VERSION@/apps
+tar -xf h5box-apps-@VERSION@.tar.xz -C demo --strip-components=1 h5box-apps-@VERSION@/apps
 ```
 
 ```bash
@@ -25,7 +25,7 @@ npm run build
 
 ## 源码
 
-对应源码附件 `h5box-apps-@VERSION@-source.tar` 随本程序包放在同一个 GitHub release：含各组件的上游源码包（原样）、h5box 的补丁、构建时的 `tools/toolchain/` 与重编的方法。GPL、LGPL、MPL 等许可给你的权利照常有效。
+对应源码附件 `h5box-apps-@VERSION@-source.tar` 随本程序包放在同一个 GitHub release：含 GPL、LGPL 程序及静态链进它们的每个库、MPL / AFL 覆盖的模块的上游源码包（原样），h5box 的补丁、构建时的 `tools/toolchain/` 与重编的方法；别的组件的源码不附，`THIRD-PARTY.md` 的“组件”给出上游地址与 sha256。GPL、LGPL、MPL 等许可给你的权利照常有效。
 
 ## 发布说明
 

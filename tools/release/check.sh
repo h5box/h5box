@@ -22,8 +22,9 @@
 #   - what components.tsv's omit lines name is in archive/ (stage.sh's, with its SHA256SUMS) and not in the source
 #     attachment, with its url, version and sha256 in the documents and its licence files in LICENSES/; a crate
 #     only with a licence of permissive identifiers (lib.sh: spdx); every source file of the previous release
-#     ($RELEASE_PREV) and of this one's inputs is in one of the two; and no file that THIRD-PARTY.md's 文件 says an
-#     omitted component goes into has a copyleft licence or component, as far as the two tables tell.
+#     ($RELEASE_PREV) and of this one's inputs is in one of the two; an omitted component is under permissive licences
+#     only, and it (or an omit crates line's program) goes into no file with a GPL, LGPL or unknown licence or
+#     component, as far as the two tables tell (guard.awk); no document says the source attachment has it.
 #   - wordcraft.wasm, gridcraft.wasm, deckcraft.wasm, pdfcraft.wasm, cadcraft.wasm and photocraft.wasm embed
 #     h5box's window icons and no upstream app icon (check-upstream-icons.py);
 #   - the desktop entries and icons in apps/ (foot's and all seven desktop+CLI apps' among them) are desktop.mjs's.
@@ -38,11 +39,11 @@ BIN=h5box-apps-$V
 SRC=h5box-apps-$V-source
 tab=$(printf '\t')
 PREV=$(cd "${RELEASE_PREV:?the stage/ of the previous release}" && pwd)
-P=${RELEASE_PREV_VERSION:-0.9.0}
+P=${RELEASE_PREV_VERSION:-0.10.0}
 cd "$R"
 sha256sum -c SHA256SUMS
 rm -rf "$T" && mkdir "$T"
-for a in "$BIN.tar.gz" "$SRC.tar"; do
+for a in "$BIN.tar.xz" "$SRC.tar"; do
   echo "$a: $(wc -c < "$a") bytes, members: $(tar -tvf "$a" | cut -c1 | sort | uniq -c | tr -s ' \n' ' ')"
   tar -xf "$a" -C "$T"
 done
@@ -161,9 +162,9 @@ done
 
 # Compare every office font, preserving its original bytes and its licence next to it.
 font_source=$(rows git-src | awk -F '\t' '$1 == "craft-fonts" {print "upstream/" $1 "/" $2}')
-members "$S/$font_source" | grep -E '^fonts/(carlito|caladea|liberation-(sans|serif|mono))/[^/]+[.]ttf$' | while read -r f; do
+members "$(at "$font_source")" | grep -E '^fonts/(carlito|caladea|liberation-(sans|serif|mono))/[^/]+[.]ttf$' | while read -r f; do
   tar -xOf "$B/apps/fonts-office.tar.gz" "usr/share/fonts/office/${f#fonts/}" > "$TMPD/font"
-  licence "$S/$font_source" "$f" | cmp -s - "$TMPD/font" || fail "fonts-office.tar.gz: ${f#fonts/} differs from craft-fonts"
+  licence "$(at "$font_source")" "$f" | cmp -s - "$TMPD/font" || fail "fonts-office.tar.gz: ${f#fonts/} differs from craft-fonts"
 done
 # Desktop entries, h5box SVG icons, office font aliases and patches of all seven desktop+CLI apps.
 for app in wordcraft gridcraft deckcraft pdfcraft modeling cadcraft photocraft; do
@@ -225,7 +226,7 @@ while IFS="$tab" read -r r lockfile; do
     -) continue ;;
     git+*)
       p=$(git_archive "$source")
-      [ -f "$S/$p" ] || { fail "$c $v: no source archive for $source"; continue; }
+      [ -f "$(at "$p")" ] || { fail "$c $v: no source archive for $source"; continue; }
       comp=${p%/*}
       printf '%s\t%s\t%s\t%s\t%s\t%s\tLICENSES/%s/\n' "$c" "$v" "$l" "$r" "$source" "$p" "${comp#upstream/}" >> "$TMPD/git-crates.tsv"
       g=$((g + 1))
@@ -299,6 +300,9 @@ rows omit | awk -F '\t' '$1 == "upstream" { print $2 }' | while read -r c; do
     grep -q "$h" "$TMPD/row" || fail "组件 $c: does not give the sha256 of $f ($h)"
   done
   [ -n "$(ls -A "$B/LICENSES/$c" 2>/dev/null)" ] || fail "LICENSES/$c/ is not there or empty"
+  for d in "$B/THIRD-PARTY.md" "$B/README.md" "$S/README.md"; do
+    grep -v '^| ' "$d" | grep -F "upstream/$c/" | cut -c1-120 | while read -r l; do fail "${d#"$T/"} says upstream/$c/ is there: $l"; done
+  done
 done
 # An omitted crate: not in the source attachment; rust/crates/crates.tsv gives its sha256 (archive/'s), LICENSES/ its
 # licence files; its licence expression is of permissive identifiers only (lib.sh: spdx).
@@ -324,29 +328,22 @@ done
 cut -c67- "$TMPD/sums" | LC_ALL=C sort -u | LC_ALL=C comm -23 "$TMPD/expected" - > "$TMPD/lost"
 while read -r f; do fail "$f is neither in the source attachment nor in archive/"; done < "$TMPD/lost"
 echo "source: $(wc -l < "$TMPD/expected") files of $P's and of this release's inputs, $(wc -l < "$TMPD/omitted") of them in archive/"
-# An omitted component goes into no file whose row of 文件 gives a copyleft licence or names a component whose row of
-# 组件 does: as far as the two tables tell (a component is the first word of its name; "按 <licence> 用" is the one
-# used). A component of such a row that 组件 has no row of is printed, unchecked; so are the crates (by licence above).
-copyleft='GPL|MPL|OFL|EPL-|CDDL|EUPL'
-section 组件 | awk -F '|' '{ n = $2; sub(/^ +/, "", n); sub(/[ （].*/, "", n); l = $4; if (match(l, /按 [^ ）]+ 用/)) l = substr(l, RSTART, RLENGTH); print n "\t" l }' > "$TMPD/lic"
-section 文件 | awk -F '|' '{ print $4 "\t" $5 }' > "$TMPD/files"
-rows omit | awk -F '\t' '$1 == "upstream" && NF == 2 { print $2 }' | while read -r c; do
-  n=$(section 组件 | awk -F '|' -v l="\`LICENSES/$c/\`" 'index($(NF - 1), l) { n = $2; sub(/^ +/, "", n); sub(/[ （].*/, "", n); print n; exit }')
-  awk -F '\t' -v n="$n" -v re="$copyleft" 'NR == FNR { lic[$1] = lic[$1] " " $2; next }
-    { k = split($1, t, /, /); hit = 0
-      for (i = 1; i <= k; i++) { x = t[i]; sub(/^ +/, "", x); sub(/[ （].*/, "", x); w[i] = x; if (x == n) hit = 1 }
-      if (!hit) next; found = 1
-      l = $2; if (match(l, /按 [^ ）]+ 用/)) l = substr(l, RSTART, RLENGTH)
-      if (l ~ re) printf "FAIL %s goes into a file whose licence is%s\n", n, l
-      for (i = 1; i <= k; i++) if (!(w[i] in lic)) printf "unchecked: %s, with %s\n", w[i], n
-        else if (lic[w[i]] ~ re) printf "FAIL %s goes into a file with %s:%s\n", n, w[i], lic[w[i]] }
-    END { if (!found) printf "FAIL %s (upstream/%s/) is in no row of 文件\n", n, c }' c="$c" "$TMPD/lic" "$TMPD/files"
-done | sort -u | tee "$TMPD/copyleft" | grep -v '^FAIL' || true
+# Two layers, as far as THIRD-PARTY.md's two tables tell (guard.awk): an omitted component is under permissive
+# licences only (a list, not a deny list); it, or the program of an omit crates line, goes into no file with a GPL,
+# LGPL or unknown licence or component; every component of 文件 is a row of 组件; "按 X 用" picks a branch X of an OR.
+# Only the components of noted may have a licence note.
+noted=linux-uapi
+section 组件 > "$TMPD/rows-组件"
+section 文件 > "$TMPD/rows-文件"
+rows omit > "$TMPD/omit"
+LC_ALL=C awk -F '\t' -v ok="$CRATES_OK" -v noted="$noted" -f "$here/spdx.awk" -f "$here/guard.awk" \
+  "$TMPD/omit" "$TMPD/rows-组件" "$TMPD/rows-文件" > "$TMPD/copyleft"
+grep -v '^FAIL' "$TMPD/copyleft" || true
 grep '^FAIL' "$TMPD/copyleft" | while read -r x m; do fail "$m"; done
 # An omit line with a licence note: the note is in LICENSES/<component>/, and no file of apps/ (nor a member of its
 # tarballs and wheels) is a header of the kernel's UAPI directories (linux/, asm/, asm-generic/): only what they
 # define is compiled into the programs.
-rows omit | awk -F '\t' '$1 == "upstream" && NF == 3 { print $2 "\t" $3 }' | while IFS="$tab" read -r c note; do
+rows omit | awk -F '\t' -v n=" $noted " '$1 == "upstream" && NF == 3 && index(n, " " $2 " ") { print $2 "\t" $3 }' | while IFS="$tab" read -r c note; do
   [ -s "$B/LICENSES/$c/$note" ] || fail "LICENSES/$c/$note is not there or empty"
   (cd "$B/apps" && { find . -type f | sed 's|^\./||'
     find . -name '*.tar.gz' -o -name '*.tgz' | while read -r a; do tar -tzf "$a"; done
@@ -357,12 +354,12 @@ rows omit | awk -F '\t' '$1 == "upstream" && NF == 3 { print $2 "\t" $3 }' | whi
 done
 # A part line's directory, packed again from the package in archive/, is the source attachment's; its licence files
 # are LICENSES/<component>/'s; 组件 gives the package's url and sha256.
-rows part | while IFS="$tab" read -r comp file h dir u f; do
+rows part | while IFS="$tab" read -r comp file h dir u f out; do
   [ "$(sha256sum < "$A/upstream/$comp/$file" 2>/dev/null | cut -c1-64)" = "$h" ] || { fail "archive/upstream/$comp/$file is not there or not $h"; continue; }
-  p=upstream/$comp/$(partname "$file" "$dir")
+  p=upstream/$comp/$(partname "$file" "$dir" "$out")
   [ -f "$S/$p" ] || { fail "$p is not there"; continue; }
-  part "$A/upstream/$comp/$file" "$dir" "$TMPD/part.tar.gz"
-  if cmp -s "$TMPD/part.tar.gz" "$S/$p"; then echo "ok $p: $dir of $file, packed again"; else fail "$p is not $dir of $file packed again"; fi
+  part "$A/upstream/$comp/$file" "$dir" "$TMPD/${p##*/}"
+  if cmp -s "$TMPD/${p##*/}" "$S/$p"; then echo "ok $p: $dir of $file, packed again"; else fail "$p is not $dir of $file packed again"; fi
   for m in $f; do licence "$S/$p" "$m" | cmp -s - "$B/LICENSES/$comp/$m" || fail "LICENSES/$comp/$m is not $m of $p"; done
   section 组件 | grep -F "<$u>" | grep -q "$h" || fail "组件 gives no row with $u and $h"
 done
@@ -391,6 +388,15 @@ while IFS="$tab" read -r b c; do
   [ -f "$S/h5box/toolchain-$c.tar.gz" ] || [ -f "$S/h5box/h5box-$c.tar.gz" ] ||
     fail "THIRD-PARTY.md: 构建记录 has $b at $c, and h5box/ has neither toolchain-$c.tar.gz nor h5box-$c.tar.gz"
 done < "$TMPD/builds"
+# ...and h5box/ has nothing else: an archive there is named by a document, is the toolchain (or tree) of a commit of
+# 构建记录, or is the toolchain of a commit that components.tsv reads.
+{ cat "$B/THIRD-PARTY.md" "$B/README.md" "$S/README.md" | grep -o 'h5box/[A-Za-z0-9_.-]*\.tar\.gz' | sed 's|^h5box/||'
+  cut -f2 "$TMPD/builds" | while read -r c; do echo "toolchain-$c.tar.gz"; echo "h5box-$c.tar.gz"; done
+  for c in $(commits) $(sed -n 's/^PATCHES_COMMIT=//p' "$here/stage.sh"); do echo "toolchain-$c.tar.gz"; done
+} | LC_ALL=C sort -u > "$TMPD/h5box-named"
+(cd "$S/h5box" && ls) | LC_ALL=C sort | LC_ALL=C comm -23 - "$TMPD/h5box-named" | while read -r f; do
+  fail "h5box/$f: no document names it, and no build of this package was made with it"
+done
 
 n=$(wc -l < "$fails")
 rm -rf "$T"

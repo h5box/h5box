@@ -280,7 +280,8 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 - WebKit 里内核停在建共享内存那一句（缺口 20）：12-12 定先快速报错，不让页面一直卡着。
 - 回归复跑的 5 个上限把浏览器一片崩溃后没跑到的文件也算进去：Firefox 一片崩了，整道仍判失败、不复跑（12-12 工作站 `full`：`42-portal-routing` 崩，50 个文件）。改成只数真失败的文件，没跑到的照复跑。
 - FilmCraft（纯 Rust 的视频剪辑器）的网页版：12-12 定往后放；应用包这一层已删，到时另找接入方式。
-- llama 的许可补全与发版登记（[任务书](tasks/llama-licenses.md)）：网页经 CSS 引进的包、两条缺正文的 MIT、dexie 的 NOTICE、清单与嵌入网页的比对，再登记进 `tools/release/`。**v0.11 发版前必须合入**，附件瘦身合入后派。
+- llama 的许可补全与发版登记（[任务书](tasks/llama-licenses.md)）：网页经 CSS 引进的包、两条缺正文的 MIT、dexie 的 NOTICE、清单与嵌入网页的比对，再登记进 `tools/release/`。**v0.11 发版前必须合入**，发版守卫补洞合入后派。
+- 发版许可守卫补洞（[任务书](tasks/release-guard.md)）：括号开头的许可表达式与“、”连写的名字能静默放过、crate 一级的 copyleft 没查、NOTICE 里 Qhull 一句不实。**v0.11 发版前必须合入**。
 - 演示站与 h5box.dev 部署的镜像里有 GPL 程序：用的程序包须是已发布的版本，或 GPL 部分与已发布版逐字节一致（对应源码在那个 release）；v0.11 发版后用新包重新部署。
 
 ### 待定

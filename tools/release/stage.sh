@@ -14,26 +14,22 @@
 # files and the wheels' rows filled in. It writes work/apps.sha256 and work/source.sha256; check.sh checks the
 # attachments. Light: links, small copies, sha256sum.
 #
-# As it is, it stages the release after 0.9.0 on 0.9.0 (its stage/, and the archive/ next to it), with the package
-# apps-sc3r-office.tgz: 3D Modeling (modeling.wasm, desktop entry and icon, based on SolidCraft 0.57.0), CAD
-# (cadcraft.wasm, desktop entry and icon, based on CADCraft 0.21.0) and Image Editor (photocraft.wasm, desktop entry
-# and icon, based on PhotoCraft 0.23.1) added (all three WebGPU-first with GLES fallback via h5box-wgpu);
-# wordcraft.wasm, gridcraft.wasm, deckcraft.wasm and pdfcraft.wasm rebuilt on sc3 with Wayland DnD (winit), WPS
-# DISPIMG cell images (gridcraft) and ctl command discovery / Start-screen exit (wordcraft, deckcraft); node.jsexe
-# and node-amaro.js the regression's. The version number is the argument.
+# As it is, it stages the release after 0.10.0 on 0.10.0 (its stage/, and the archive/ next to it), with the package
+# apps-sc3r-office.tgz (0.10.0's) and node.jsexe, node-amaro.js of NODE_COMMIT's regression. The version number is the
+# argument.
 set -eu
 [ $# -eq 1 ] || { echo "usage: stage.sh <version>" >&2; exit 2; }
 V=$1
 case $V in '' | *[!0-9A-Za-z.-]*) echo "bad version: $V" >&2; exit 2 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
-: "${RELEASE_OUT:?the directory to make the release in}" "${RELEASE_PREV:?the previous release's stage/}"
+: "${RELEASE_OUT:?the directory to make the release in}" "${RELEASE_PREV:?the stage/ of the previous release}"
 : "${RELEASE_APPS:?the program package (.tgz)}" "${RELEASE_INPUTS:?node/, h5box-src/, dl/ and wheels/}"
 mkdir -p "$RELEASE_OUT"
 R=$(cd "$RELEASE_OUT" && pwd)
 PREV=$(cd "$RELEASE_PREV" && pwd)
 IN=$(cd "$RELEASE_INPUTS" && pwd)
 APPS=$(cd "$(dirname "$RELEASE_APPS")" && pwd)/$(basename "$RELEASE_APPS")
-P=${RELEASE_PREV_VERSION:-0.9.0}
+P=${RELEASE_PREV_VERSION:-0.10.0}
 OLD_BIN=$PREV/h5box-apps-$P
 OLD_SRC=$PREV/h5box-apps-$P-source
 OLD_ARC=$(cd "$PREV/.." && pwd)/archive
@@ -52,13 +48,9 @@ NODE_COMMIT=918b68691ce33ff559a6c5149609e41828e142e2
 NODE_SHA256=cf55fc2fd38a0c1d10e5fd0ad0af7a792610b35cb99eb6d7aafc4cfa5b2be3c5
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
 PATCHES_COMMIT=3e957b7
-# What the previous release's source attachment has that this release makes anew or that nothing in this package was
-# built from any more: 0.9.0's whole-tree archives of node.jsexe and the four rebuilt office programs (517c89a,
-# 05a16fb, 560dd10, 389b60b, 8a28436; NODE_COMMIT and the seven app commits add this release's). The four existing
-# office crates.txt files did not change. A name it lacks is no error. (h5box-6aa95a0.tar.gz stays when NODE_COMMIT
-# moves on: prepare-wasm.)
-DROPPED='./h5box/h5box-517c89a.tar.gz ./h5box/h5box-05a16fb.tar.gz ./h5box/h5box-560dd10.tar.gz ./h5box/h5box-389b60b.tar.gz ./h5box/h5box-8a28436.tar.gz'
 tab=$(printf '\t')
+# what packs the attachments, as README-src.md.in says
+PACK_TOOLS="$(tar --version | head -n 1) 与 $(xz --version | head -n 1)"
 mkdir -p "$W"
 cd "$W"
 rm -rf "$R/stage" tmp && mkdir -p "$BIN/apps" "$SRC" tmp/apps
@@ -106,8 +98,12 @@ done > wheels.tsv
 nwheels=$(wc -l < wheels.tsv)
 [ "$nwheels" -eq "$(find "$BIN/apps/wheels" -name '*.whl' | wc -l)" ] || { echo "apps/wheels/ has wheels that components.tsv does not name" >&2; exit 1; }
 
-# --- source: the previous release's, linked, but for patches/, what is made anew and what is dropped ---
-printf '%s\n' ./README.md ./SHA256SUMS ./rust/crates/crates.tsv ./rust/git-crates.tsv $DROPPED > skip.list
+# --- source: the previous release's, linked, but for patches/, what is made anew and h5box/ ----------------
+# h5box/ is made anew below (what the documents name); a part line's package goes to archive/ (from dl/).
+{ printf '%s\n' ./README.md ./SHA256SUMS ./rust/crates/crates.tsv ./rust/git-crates.tsv
+  (cd "$OLD_SRC" && find ./h5box \( -type f -o -type l \))
+  rows part | awk -F '\t' '{ print "./upstream/" $1 "/" $2 }'
+} > skip.list
 (cd "$OLD_SRC" && find . \( -type f -o -type l \) ! -path './patches/*') | grep -v -x -F -f skip.list | LC_ALL=C sort |
   while read -r p; do
     mkdir -p "$SRC/${p%/*}"
@@ -129,8 +125,8 @@ rm -f "$BIN/LICENSES/rust-crates/crates.tsv" "$BIN/LICENSES/rust-crates/git-crat
 
 # The wheels' sources but the build tools, each with its licence files; what the previous release has is its own.
 # A component's licence files are its first source's; check.sh fails when another version's differ. new.tsv:
-# component, file, sha256, url, name, licence, recipe of each that THIRD-PARTY.md.in has no row of (zlib and
-# libwebp have one); for the documents.
+# component, file, sha256, url, name, licence, recipe of each that THIRD-PARTY.md.in gives no row with its sha256
+# (zlib and libwebp have one); for the documents.
 awk -F '\t' '$7 != "-" && !seen[$5]++' sources.tsv | while IFS="$tab" read -r r c v k u h comp n l f; do
   file=${u##*/}
   if [ ! -e "$SRC/upstream/$comp/$file" ]; then
@@ -146,7 +142,7 @@ awk -F '\t' '$7 != "-" && !seen[$5]++' sources.tsv | while IFS="$tab" read -r r 
     done
     echo "LICENSES/$comp/: new" >&2
   fi
-  grep -qF "\`upstream/$comp/$file\`" "$here/THIRD-PARTY.md.in" ||
+  grep -qF "$h" "$here/THIRD-PARTY.md.in" ||
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$comp" "$file" "$h" "$u" "$n" "$l" "$r"
 done > new.tsv
 # The programs' sources that the previous release lacks (components.tsv's up lines; the pin lines check them),
@@ -167,23 +163,16 @@ program_srcs | while IFS="$tab" read -r comp file f; do
 done
 # The Rust clipboard clients embed protocol bindings with notices separate from the crates' top-level licences.
 cp --remove-destination "$here/../../LICENSES/wayland-protocols.txt" "$BIN/LICENSES/wl-clipboard-rs/"
-# One directory of an upstream package (components.tsv's part lines); the package goes to archive/ below.
-rows part | while IFS="$tab" read -r comp file h dir u f; do
+# Some paths of an upstream package (components.tsv's part lines); the package goes to archive/ below.
+rows part | while IFS="$tab" read -r comp file h dir u f out; do
   [ "$(sha256sum < "$IN/dl/$file" | cut -c1-64)" = "$h" ] || { echo "dl/$file is not $h ($u)" >&2; exit 1; }
   mkdir -p "$SRC/upstream/$comp"
-  part "$IN/dl/$file" "$dir" "$SRC/upstream/$comp/$(partname "$file" "$dir")"
-  echo "upstream/$comp/$(partname "$file" "$dir"): $dir of $file" >&2
+  part "$IN/dl/$file" "$dir" "$SRC/upstream/$comp/$(partname "$file" "$dir" "$out")"
+  echo "upstream/$comp/$(partname "$file" "$dir" "$out"): $dir of $file" >&2
   for m in $f; do
     to=$BIN/LICENSES/$comp/$m
     [ -e "$to" ] || { mkdir -p "$(dirname "$to")" && licence "$IN/dl/$file" "$m" > "$to"; }
   done
-done
-# The toolchains of the commits that built what is new, and the trees of node.jsexe and the seven desktop+CLI apps.
-for c in $(commits) "$PATCHES_COMMIT"; do
-  [ -e "$SRC/h5box/toolchain-$c.tar.gz" ] || ln "$H/toolchain-$c.tar.gz" "$SRC/h5box/"
-done
-for c in "$NODE_COMMIT" "$WORDCRAFT_COMMIT" "$GRIDCRAFT_COMMIT" "$DECKCRAFT_COMMIT" "$PDFCRAFT_COMMIT" "$MODELING_COMMIT" "$CADCRAFT_COMMIT" "$PHOTOCRAFT_COMMIT"; do
-  [ -e "$SRC/h5box/h5box-$c.tar.gz" ] || ln "$H/h5box-$c.tar.gz" "$SRC/h5box/"
 done
 mkdir "$SRC/patches"
 t=$(tc "$H" "$PATCHES_COMMIT")
@@ -302,7 +291,7 @@ LC_ALL=C sort -o omitted.list omitted.list
 # OMITTED (the source attachment's README.md): what that is.
 {
   printf -- '- `upstream/` 下的 %s 个组件：%s\n' "$(rows omit | awk -F '\t' '$1 == "upstream" && NF == 2' | wc -l)" "$(rows omit | awk -F '\t' '$1 == "upstream" && NF == 2 { printf "%s%s", s, $2; s = "、" }')"
-  printf -- '- `rust/crates/` 里只由 %s 链接的 %s 个 crate\n' "$(rows omit | awk -F '\t' '$1 == "crates" { printf "%s%s", s, $2; s = "、" }')" "$(grep -c '^rust/crates/' omitted.list)"
+  printf -- '- `rust/crates/` 里只由 %s 链接、许可宽松（`tools/release/lib.sh` 的 `spdx()`）的 %s 个 crate\n' "$(rows omit | awk -F '\t' '$1 == "crates" { printf "%s%s", s, $2; s = "、" }')" "$(grep -c '^rust/crates/' omitted.list)"
 } > OMITTED.md
 
 # --- documents: the wheels' rows ----------------------------------------------------------------------
@@ -340,12 +329,30 @@ while IFS="$tab" read -r comp file h u n l r; do
   printf '| %s | %s | %s | <%s> | %s | %s | `LICENSES/%s/` |\n' "$n" "$(verof "$file")" "$l" "$u" "$where" "${p:-—}" "$comp"
 done < new.tsv > WHEEL_COMPONENTS.md
 rust=$({ awk -F '\t' '$4 == "rust" { print $1 }' wheels.tsv; rows cargo | cut -f1; } | awk '{ printf "%s%s", sep, $1; sep = "、" }')
-[ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 各 crate 各自许可（宽松许可为主，deckcraft 另含 MPL-2.0 的 symphonia 族 16 个 crate，modeling 另含 MPL-2.0+ 的 smartstring 1.0.1 与 CC0-1.0 的 tiny-keccak 2.0.2，cadcraft 另含 MPL-2.0 的 acadrust 0.6.6，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | rust/crates/*.crate（各自链接的见 `rust/<名字>.crates.txt`）；只进宽松许可程序的不附：<https://static.crates.io/crates/>，名字、版本与 sha256 见 `rust/crates/crates.tsv` | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md
+[ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 各 crate 各自许可（宽松许可为主，deckcraft 另含 MPL-2.0 的 symphonia 族 16 个 crate，modeling 另含 MPL-2.0+ 的 smartstring 1.0.1 与 CC0-1.0 的 tiny-keccak 2.0.2，cadcraft 另含 MPL-2.0 的 acadrust 0.6.6，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | 宽松许可的不附：<https://static.crates.io/crates/>，名字、版本与 sha256 见 `rust/crates/crates.tsv`；MPL-2.0 等别的许可的在 rust/crates/*.crate（各自链接的见 `rust/<名字>.crates.txt`） | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md
 for d in THIRD-PARTY README-bin README-src; do
-  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" -e "s/@PATCHES_COMMIT@/$PATCHES_COMMIT/g" -e "s/@WORDCRAFT_COMMIT@/$WORDCRAFT_COMMIT/g" -e "s/@GRIDCRAFT_COMMIT@/$GRIDCRAFT_COMMIT/g" -e "s/@DECKCRAFT_COMMIT@/$DECKCRAFT_COMMIT/g" -e "s/@PDFCRAFT_COMMIT@/$PDFCRAFT_COMMIT/g" -e "s/@MODELING_COMMIT@/$MODELING_COMMIT/g" -e "s/@CADCRAFT_COMMIT@/$CADCRAFT_COMMIT/g" -e "s/@PHOTOCRAFT_COMMIT@/$PHOTOCRAFT_COMMIT/g" "$here/$d.md.in" |
+  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" -e "s/@PATCHES_COMMIT@/$PATCHES_COMMIT/g" -e "s/@WORDCRAFT_COMMIT@/$WORDCRAFT_COMMIT/g" -e "s/@GRIDCRAFT_COMMIT@/$GRIDCRAFT_COMMIT/g" -e "s/@DECKCRAFT_COMMIT@/$DECKCRAFT_COMMIT/g" -e "s/@PDFCRAFT_COMMIT@/$PDFCRAFT_COMMIT/g" -e "s/@MODELING_COMMIT@/$MODELING_COMMIT/g" -e "s/@CADCRAFT_COMMIT@/$CADCRAFT_COMMIT/g" -e "s/@PHOTOCRAFT_COMMIT@/$PHOTOCRAFT_COMMIT/g" -e "s/@PACK_TOOLS@/$PACK_TOOLS/g" "$here/$d.md.in" |
     awk '/^@[A-Z_]+@$/ { f = substr($0, 2, length($0) - 2) ".md"; while ((getline l < f) > 0) print l; close(f); next } { print }' > "$d.md"
   ! grep -n '@[A-Z_]*@' "$d.md" || { echo "$d.md: placeholder left" >&2; exit 1; }
 done
+# h5box/: the archives the documents name, the toolchain (or tree) of each commit of THIRD-PARTY.md's 构建记录, and
+# the toolchains components.tsv reads; from the previous release's, else from h5box-src/. h5box's own code that no
+# program of this package was built with (an older toolchain, the whole tree of a program under a permissive licence)
+# is not carried: the h5box repository has every commit.
+{ cat THIRD-PARTY.md README-bin.md README-src.md | grep -o 'h5box/[A-Za-z0-9_.-]*\.tar\.gz' | sed 's|^h5box/||'
+  awk -F ' *[|] *' '/^## 构建记录/ { on = 1; next } /^## / { on = 0 }
+    on && /^[|]/ && match($3, /^[0-9a-f]+/) && RLENGTH == 7 { print substr($3, 1, 7) }' THIRD-PARTY.md | while read -r c; do
+    grep -q "h5box/h5box-$c\.tar\.gz" THIRD-PARTY.md README-src.md || echo "toolchain-$c.tar.gz"
+  done
+  for c in $(commits) "$PATCHES_COMMIT"; do echo "toolchain-$c.tar.gz"; done
+} | LC_ALL=C sort -u > h5box.list
+mkdir -p "$SRC/h5box"
+while read -r f; do
+  if [ -e "$OLD_SRC/h5box/$f" ]; then ln "$(readlink -f "$OLD_SRC/h5box/$f")" "$SRC/h5box/$f"
+  elif [ -e "$H/$f" ]; then ln "$H/$f" "$SRC/h5box/$f"
+  else echo "h5box/$f: neither in $P's source attachment nor in h5box-src/" >&2; exit 1; fi
+done < h5box.list
+(cd "$OLD_SRC/h5box" && ls) | LC_ALL=C sort | LC_ALL=C comm -23 - h5box.list | sed "s/^/h5box\/: not carried from $P's: /" >&2
 cp THIRD-PARTY.md "$BIN/THIRD-PARTY.md"
 cp README-bin.md "$BIN/README.md"
 cp README-src.md "$SRC/README.md"

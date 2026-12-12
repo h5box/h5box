@@ -1,6 +1,6 @@
 # 按清单打镜像
 
-> 现状：`tools/mkrootfs.mjs`（CLI 与 Node API）按程序目录（release `h5box-apps-<版本>` 或仓库内 `demo/apps/`）打 `.h5img` 根文件系统镜像；完整选项、退出码与类型见 `node tools/mkrootfs.mjs --help`、`tools/mkrootfs.d.mts`、`tools/mkimage.d.mts`（`tools/` 不随 `dist/` 发布，在仓库检出内使用）。二进制格式与默认系统布局见 [architecture.md](architecture.md#根文件系统镜像) 与 [默认系统](architecture.md#默认系统)，层与完整性校验细节见 [snapshots.md](snapshots.md#格式与完整性)，程序包组件与许可见 [third-party-programs.md](third-party-programs.md)。
+> 现状：`tools/mkrootfs.mjs`（CLI 与 Node API）按程序目录（release 程序包 `h5box-apps-<版本>.tar.xz` 解开的 `apps/`，v0.11.0 前是 `.tar.gz`，`tar -xf` 两种都能解；或仓库内 `demo/apps/`）打 `.h5img` 根文件系统镜像；完整选项、退出码与类型见 `node tools/mkrootfs.mjs --help`、`tools/mkrootfs.d.mts`、`tools/mkimage.d.mts`（`tools/` 不随 `dist/` 发布，在仓库检出内使用）。二进制格式与默认系统布局见 [architecture.md](architecture.md#根文件系统镜像) 与 [默认系统](architecture.md#默认系统)，层与完整性校验细节见 [snapshots.md](snapshots.md#格式与完整性)，程序包组件与许可见 [third-party-programs.md](third-party-programs.md)。
 
 ## 镜像的摘要
 
