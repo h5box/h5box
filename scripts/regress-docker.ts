@@ -24,6 +24,7 @@
 //   --lane <lane>[,<lane>]     only these lanes of the plan
 //   --slot <lane>[+<lane>]=<n> instead of LAYOUT: these lanes, one after another, on n cores (repeat it for each slot)
 //   --options <lane>=<options> instead of laneOptions: the regress options of that lane, e.g. 'integration=--jobs 6'
+//   --no-rerun                 the lanes' failed files do not run again (regress --no-rerun)
 //   --timeout <s>              stop a lane's container after this long (default 3600)
 //   --wait                     when another run holds the machine, wait for it instead of failing
 //   --dry-run                  print the cores and the docker commands of the lanes; prepare and run nothing
@@ -46,6 +47,7 @@ export type Lane = (typeof LANES)[number];
  * Which lanes share cores (one after another on them) and how the cores are split, by `share` (measured on 16 threads
  * of 8 cores, docs/testing.md): 4 each for full; for the gate, without WebKit, integration and Firefox (the longest)
  * get 6 and Chromium 4. A browser page keeps about two threads busy; an integration file one and a half.
+ * e2e-noapps:chromium is with Chromium for the split only: it runs on the first slot free (FIRST_FREE).
  */
 export const LAYOUT: { lanes: Lane[]; share: number }[] = [
   { lanes: ['typecheck', 'unit', 'integration'], share: 4 },
@@ -54,13 +56,30 @@ export const LAYOUT: { lanes: Lane[]; share: number }[] = [
   { lanes: ['e2e:webkit'], share: 4 },
 ];
 
+/**
+ * Lanes LAYOUT puts in a slot for its cores that run on the first slot to have run its own (with --slot, where it says):
+ * e2e-noapps:chromium after Chromium left the other slots idle for the last 300 s of a full run.
+ */
+export const FIRST_FREE: Lane[] = ['e2e-noapps:chromium'];
+
+/** Runs each slot's lanes one after another, and the `floating` ones each on the first slot to be done with its own. */
+export async function runSlots(slots: Slot[], floating: readonly Lane[], runLane: (lane: Lane, cpus: number[]) => Promise<void>): Promise<void> {
+  const left = slots.flatMap((s) => s.lanes).filter((l) => floating.includes(l));
+  await Promise.all(
+    slots.map(async (s) => {
+      for (const lane of s.lanes) if (!floating.includes(lane)) await runLane(lane, s.cpus);
+      for (let lane = left.shift(); lane; lane = left.shift()) await runLane(lane, s.cpus);
+    }),
+  );
+}
+
 /** The regress options of a lane on `n` cores (measured: docs/testing.md; more jobs or pages than that were slower or failed). */
 export function laneOptions(lane: Lane, n: number): string[] {
   if (lane === 'integration') return ['--jobs', String(Math.max(1, Math.round((n * 2) / 3)))];
   // WebKit: a page holds its shared memory up to a quota (docs/architecture.md, gap 3): after the 600 processes of
   // 12-worker-reuse no process starts in that page (ENOMEM). So a page for each step file (more shards than files), a few at once.
   if (lane === 'e2e:webkit') return ['--shards', '999', '--pages', String(Math.max(1, Math.floor(n / 2)))];
-  if (lane === 'e2e:chromium' || lane === 'e2e:firefox') return ['--shards', String(Math.max(1, Math.ceil(n / 2)))];
+  if (lane === 'e2e:chromium' || lane === 'e2e-noapps:chromium' || lane === 'e2e:firefox') return ['--shards', String(Math.max(1, Math.ceil(n / 2)))];
   return [];
 }
 
@@ -470,6 +489,7 @@ async function main(): Promise<number> {
       lane: { type: 'string', multiple: true },
       slot: { type: 'string', multiple: true },
       options: { type: 'string', multiple: true },
+      'no-rerun': { type: 'boolean', default: env('no-rerun') === '1' },
       timeout: { type: 'string', default: env('timeout') ?? '3600' },
       wait: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
@@ -488,12 +508,14 @@ async function main(): Promise<number> {
   const prefix = 'h5box-regress';
   const layout = o.slot ? parseSlots(o.slot) : LAYOUT;
   const options = parseOptions(o.options ?? []);
+  const noRerun = o['no-rerun'] ? ['--no-rerun'] : [];
 
   if (o['dry-run']) {
     const lanes = only ?? (o['plan-file'] ? (JSON.parse(fs.readFileSync(given(o['plan-file']), 'utf8')).lanes as { lane: Lane }[]).map((l) => l.lane) : [...LANES]);
     for (const s of slotsFor(cores, lanes as Lane[], layout, !!o.slot)) {
       for (const lane of s.lanes) {
         const { c } = laneContainer(lane, s.cpus, { prefix, user: o.user as string, images, nodeDir, mounts: [[root, WORK], [out, '/res']] }, options.get(lane));
+        c.cmd.push(...noRerun);
         console.log(`docker ${dockerArgs(c).map((a) => (/[\s$"]/.test(a) ? `'${a}'` : a)).join(' ')}`);
       }
     }
@@ -568,20 +590,17 @@ async function main(): Promise<number> {
     const slots = slotsFor(cores, lanes, layout, !!o.slot);
     report.slots = slots.map((s) => ({ lanes: s.lanes, cpus: cpuList(s.cpus) }));
     const t1 = now();
-    await Promise.all(
-      slots.map(async (s) => {
-        for (const lane of s.lanes) {
-          if (run.stopping) return;
-          const { c, options: opts } = laneContainer(lane, s.cpus, run, options.get(lane));
-          console.log(`[${lane}] cores ${cpuList(s.cpus)}${opts.length ? ` (${opts.join(' ')})` : ''}`);
-          const t = now();
-          const r = await container(run, c, path.join(out, laneFile(lane, 'out')), Number(o.timeout));
-          const seconds = secs(t);
-          (report.lanes as unknown[]).push({ lane, cpus: cpuList(s.cpus), options: opts, seconds, exit: r.code, stopped: r.stopped });
-          console.log(`[${lane}] exit ${r.code}${r.stopped ? `, stopped after ${o.timeout} s` : ''}, ${seconds} s`);
-        }
-      }),
-    );
+    await runSlots(slots, o.slot ? [] : FIRST_FREE, async (lane, cpus) => {
+      if (run.stopping) return;
+      const { c, options: opts } = laneContainer(lane, cpus, run, options.get(lane));
+      c.cmd.push(...noRerun);
+      console.log(`[${lane}] cores ${cpuList(cpus)}${opts.length ? ` (${opts.join(' ')})` : ''}`);
+      const t = now();
+      const r = await container(run, c, path.join(out, laneFile(lane, 'out')), Number(o.timeout));
+      const seconds = secs(t);
+      (report.lanes as unknown[]).push({ lane, cpus: cpuList(cpus), options: opts, seconds, exit: r.code, stopped: r.stopped });
+      console.log(`[${lane}] exit ${r.code}${r.stopped ? `, stopped after ${o.timeout} s` : ''}, ${seconds} s`);
+    });
     report.lanesSeconds = secs(t1);
     const summary = await container(
       run,
