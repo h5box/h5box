@@ -200,11 +200,13 @@
 
 | 条目 | 结果 |
 | --- | --- |
-| 回归计划 | `npm run regress -- --plan`：typecheck 全量、unit 9 个文件、integration 2 个、e2e:chromium 68 个步骤文件，没有“未覆盖”（新增 `replay-trails` 规则：轨迹与整理只送读它们的步骤） |
-| 本机 | `tsc --noEmit` 过；unit 9 个文件 128 过；integration `npm-build`、`pack-dist` 5 过 |
-| 端到端 | `STEP_FILES=99-desktop-replay.mjs`（Chromium 158）8 过 0 败。录制页中、英两步：每个调用的成败与模型那次一致（中 3 个失败照样失败），输出与轨迹逐条相同（只去掉时刻、进程号、`ls` 的块数与链接数），中 96 秒、英 71 秒；首页 1440×900 从卡片放完中文版，同样逐条核成败，`/opt/replay` 有 `人均GDP增速排名.pptx`；假模型录一轮、1440×900 与手机竖屏布局照旧过 |
+| 回归计划 | `npm run regress -- --plan`：typecheck 全量、unit 9 个文件、integration 2 个、e2e chromium 与 firefox 各 68 个步骤文件、noapps 1 个，没有“未覆盖”（新增 `replay-trails` 规则：轨迹与整理只送读它们的步骤与 `trail-to-replay` 单测） |
+| 本机 | 返工后：`tsc --noEmit` 过；`npm run test:unit` 全量 2120 个，2119 过、1 个原有的跳过、0 败（`trail-to-replay` 9 个）；integration `npm-build`、`pack-dist` 5 过；`npm run build` 过 |
+| 端到端 | `STEP_FILES=99-desktop-replay.mjs`（Chromium 158）8 过 0 败。录制页中、英两步：每个调用的成败与模型那次一致（中 3 个失败照样失败），输出与轨迹逐条相同（只去掉时刻、进程号、`ls` 的块数与链接数），返工后重跑：中 100 秒、英 72 秒（英文 27 个调用全放，含恢复的 18.1）；首页 1440×900 从卡片放完中文版（88 秒），同样逐条核成败，`/opt/replay` 有 `人均GDP增速排名.pptx`；假模型录一轮、1440×900 与手机竖屏布局照旧过 |
 | 站点包 | `pack-pages` 产物带 `replay-data/`，两个文件 sha256 与原文件一致；`replay.js` 带 gdp 的步骤 |
+| Firefox | 本容器没有 Playwright 的 Firefox、不许装，`99-desktop-replay` 没能用 Firefox 跑；28.1 的放过只对工作站报出的原句离线核过。请统筹在工作站道上看 |
 | 浏览器道 | 工作站 68 个步骤文件请统筹跑 |
+| 名字自查 | `git grep -niE "deepseek\|qwen\|gpt-\|gemini\|kimi\|flash"`：本分支新增与改动的文件里没有；剩下的 Claude/OpenAI 是仓库原有的适配层与接口格式名。`AGENTS.md` 记忆里那条模型名来自 main `4d96f667`，main 已在 `8657e47c` 去掉，合入时随之消失 |
 
 ### 视频
 
@@ -213,10 +215,15 @@
 
 | 文件 | 时长 | 关键帧 |
 | --- | --- | --- |
-| `gdp-zh.mp4` | 145.5 秒 | `gdp-zh/`：片头、31 个完成的调用、片尾（失败的 3 个不截帧），`frames.txt` 记每帧在视频里的时刻 |
-| `gdp-en.mp4` | 76.2 秒 | `gdp-en/`：片头、26 个调用、片尾 |
+| `gdp-zh.mp4` | 104.8 秒 | `gdp-zh/`：片头、31 个完成的调用、片尾（失败的 3 个不截帧），`frames.txt` 记每帧在视频里的时刻 |
+| `gdp-en.mp4` | 76.8 秒 | `gdp-en/`：片头、27 个调用、片尾 |
 
-中文 36 轮放完两分半，没有再加 `hold` 压节奏，也没为缩短去掉调用；如嫌长，可改 `gdp.edit.json` 的 `hold`/`show` 再生成。
+sha256：`gdp-zh.mp4` `1a00a4b307268e05052ff7aa5c13281a3b6a9c2f60c03136e296e32fac316711`；
+`gdp-en.mp4` `ec59da527bab8f068ddd14cbfad28f94cc65c7193feb85966e61615b5a0b6107`。返工后重录（栏底许可加了链接、英 18.1 恢复），
+替换了工作站上的旧文件与关键帧。中文比上一版（145.5 秒）短，节奏设置没变：两版的 `frames.txt` 里各调用间隔不同，
+差在盒里命令实际跑的时间（尾段中 31 号调用在上一版 124.9 秒、这版 84.5 秒）。
+
+中文 36 轮放完约 1 分 45 秒，没有再加 `hold` 压节奏，也没为缩短去掉调用；如嫌长，可改 `gdp.edit.json` 的 `hold`/`show` 再生成。
 
 ### 返工（统筹审查 `d66fcf04` 后）
 
