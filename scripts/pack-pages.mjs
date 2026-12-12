@@ -45,13 +45,13 @@ const images = IMAGES.map((name) => {
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
 // The pages, the Service Worker, and what the pages point at: the icons, the wordmark (icons/), the manifest.
-for (const f of ['index.html', 'dev.html', 'portal.sw.js', 'portal.capture.js', 'portal.agent.js', 'favicon.ico', 'favicon.svg', 'apple-touch-icon.png', 'manifest.json']) {
+for (const f of ['index.html', 'dev.html', 'vulkan-bench.html', 'portal.sw.js', 'portal.capture.js', 'portal.agent.js', 'favicon.ico', 'favicon.svg', 'apple-touch-icon.png', 'manifest.json']) {
   if (fs.existsSync(path.join(demo, f))) fs.copyFileSync(path.join(demo, f), path.join(out, f));
 }
 fs.cpSync(path.join(demo, 'dist'), path.join(out, 'dist'), { recursive: true });
 fs.cpSync(path.join(demo, 'icons'), path.join(out, 'icons'), { recursive: true });
 // Each file the pages name (src=, href=) is in the package: a missing one would come back as the 404 page, a broken picture.
-for (const page of ['index.html', 'dev.html']) {
+for (const page of ['index.html', 'dev.html', 'vulkan-bench.html']) {
   const html = fs.readFileSync(path.join(out, page), 'utf8');
   const lost = [...html.matchAll(/(?:src|href)="([^":#?]+)"/g)].map((m) => m[1]).filter((f) => !f.startsWith('/') && !fs.existsSync(path.join(out, f)));
   if (lost.length) throw new Error(`${page} names files the package lacks: ${lost.join(', ')}`);
