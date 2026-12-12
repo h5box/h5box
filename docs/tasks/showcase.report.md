@@ -102,9 +102,9 @@
 - `site/replay` 两个提交的作者是原作者身份，合入前照约定由统筹统一。
 - 老访客已有的家目录不会自动把演示程序收进“示例”（只对新家目录做，不动用户数据）。
 
-## 第 2 段：真 AI 录轨迹，换掉第 1 集（12-12）
+## 第 2 段：真 AI 录轨迹，换掉第 1 集（12-12，交统筹跑浏览器道）
 
-合进 main `4d96f667` 后做。撤 Vulkan 入口单独一笔 `e643441c`；录轨迹、转换、数据 `24a159bf`；轨迹与新回放见本段末的提交。
+合进 main `4d96f667` 后做。撤 Vulkan 入口单独一笔 `e643441c`；录轨迹、转换、数据 `24a159bf`；轨迹与新回放 `7c6bc333`（之后 `5e96cab1`、`20561e00` 补端到端与回归规则）。
 
 ### 作废的旧第 2 段
 
@@ -185,11 +185,27 @@
 - 超出数据的说法（数据里没有，模型自己加的）：中“靠石油开发”“主要经济体中增速第一”；
   英“lifted by oil … or post-war recovery”“the only major economy near the top”。
 - 英文图把“Bosnia and Herzegovina”裁成“iosnia…”，图例压住越南的数值；中文最后一张卡片的文本框还在选中、带控制点。
+  英文“演示”另弹出“Inter isn't installed…”的提示（程序自己的，字体不在盒里）。
+- 关键帧不挑：录屏脚本照旧每个完成的调用后 0.6 秒截一张，上面这些都在帧里，没有为避开它们挑帧。
 
 ### 验收
 
-进行中：端到端按两份轨迹核对，跑完补上。
+| 条目 | 结果 |
+| --- | --- |
+| 回归计划 | `npm run regress -- --plan`：typecheck 全量、unit 9 个文件、integration 2 个、e2e:chromium 68 个步骤文件，没有“未覆盖”（新增 `replay-trails` 规则：轨迹与整理只送读它们的步骤） |
+| 本机 | `tsc --noEmit` 过；unit 9 个文件 128 过；integration `npm-build`、`pack-dist` 5 过 |
+| 端到端 | `STEP_FILES=99-desktop-replay.mjs`（Chromium 158）8 过 0 败。录制页中、英两步：每个调用的成败与模型那次一致（中 3 个失败照样失败），输出与轨迹逐条相同（只去掉时刻、进程号、`ls` 的块数与链接数），中 96 秒、英 71 秒；首页 1440×900 从卡片放完中文版，同样逐条核成败，`/opt/replay` 有 `人均GDP增速排名.pptx`；假模型录一轮、1440×900 与手机竖屏布局照旧过 |
+| 站点包 | `pack-pages` 产物带 `replay-data/`，两个文件 sha256 与原文件一致；`replay.js` 带 gdp 的步骤 |
+| 浏览器道 | 工作站 68 个步骤文件请统筹跑 |
 
 ### 视频
 
-进行中。
+本机 Chromium 渲染，1920×1080，`node scripts/record-replay.mjs --id gdp --lang <zh|en>`；放在工作站
+`~/h5box-toolchain/w317-showcase/`，`SHA256SUMS` 已更新并 `sha256sum -c` 全过。旧的 `report-*`、`dev-*`、`office-*` 不再用，没删。
+
+| 文件 | 时长 | 关键帧 |
+| --- | --- | --- |
+| `gdp-zh.mp4` | 145.5 秒 | `gdp-zh/`：片头、31 个完成的调用、片尾（失败的 3 个不截帧），`frames.txt` 记每帧在视频里的时刻 |
+| `gdp-en.mp4` | 76.2 秒 | `gdp-en/`：片头、26 个调用、片尾 |
+
+中文 36 轮放完两分半，没有再加 `hold` 压节奏，也没为缩短去掉调用；如嫌长，可改 `gdp.edit.json` 的 `hold`/`show` 再生成。
