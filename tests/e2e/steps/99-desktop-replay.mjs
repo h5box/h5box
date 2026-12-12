@@ -4,10 +4,14 @@
 // deletes it all, the rollback) and the end card; every tool call comes back done, the page says nothing went wrong. The front page
 // (1440x900): the desktop keeps the image's demos in its examples folder, the replay plays from its card in /opt/replay to the end,
 // its report is there. At 1440x900 and on a phone held upright the page does not scroll; the column is beside the screen or folded.
+// The office programs draw with WebGL 2 in a worker: where the browser has none, the front page offers the replay as one it cannot
+// play and says why; Playwright's Firefox has it only with a display (docs/gui.md), so there the plays run in a Firefox on an Xvfb
+// of the step's own, as 99-display-gridcraft does; another engine without it skips them.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SCRIPTS } from '../../../demo/replay/scripts.ts';
+import { firefoxWithGl, hasWorkerGl } from './99-display-egui.mjs';
 
 /** In the page: where the replay is, and its cards (the tool calls) with their states. */
 function look() {
@@ -21,7 +25,7 @@ function look() {
   };
 }
 
-export default async function ({ page, step, assert, root }) {
+export default async function ({ page, step, skip, assert, root, browserName }) {
   // The replay needs the program package's office programs and Python with its wheels.
   if (!['gridcraft.wasm', 'deckcraft.wasm', 'python3.wasm'].every((f) => fs.existsSync(path.join(root, 'demo/apps', f)))) {
     console.log('  skipped: demo/apps has no gridcraft, deckcraft or python3');
@@ -33,10 +37,13 @@ export default async function ({ page, step, assert, root }) {
   const server = createServer(path.join(root, 'demo'));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const at = (q) => `http://127.0.0.1:${server.address().port}/${q}`;
-  const browser = page.context().browser();
+  const own = page.context().browser();
+  /** The browser the plays run in: this one, or a Firefox with a display (WebGL 2 in a worker). */
+  let browser = own;
+  let extraFirefox;
   const contexts = [];
   const open = async (options) => {
-    const ctx = await browser.newContext(options);
+    const ctx = await (options.browser ?? browser).newContext(options.context ?? options);
     contexts.push(ctx);
     const p = await ctx.newPage();
     const errors = [];
@@ -73,7 +80,32 @@ export default async function ({ page, step, assert, root }) {
   };
 
   try {
-    for (const lang of ['zh', 'en']) {
+    const gl = await hasWorkerGl(page);
+    if (!gl) {
+      await step('desktop replay: without WebGL 2 in a worker, the front page offers the sales report as one it cannot play, and says why', async () => {
+        const { p, errors } = await open({ browser: own, context: { viewport: { width: 1440, height: 900 } } });
+        await p.goto(at('?lang=zh'));
+        await until(p, 'the card says why', () => !!document.getElementById('replay')?.shadowRoot?.querySelector('.card.off .why'), null, 120_000);
+        const card = await p.evaluate(() => {
+          const c = document.getElementById('replay').shadowRoot.querySelector('.card');
+          c.click();
+          return { disabled: c.disabled, why: c.querySelector('.why').textContent, playing: !document.getElementById('replay').shadowRoot.querySelector('.stage').hidden };
+        });
+        assert.equal(card.disabled, true, JSON.stringify(card));
+        assert.match(card.why, /WebGL 2/, card.why);
+        assert.equal(card.playing, false, 'a click plays nothing');
+        assert.deepEqual(errors, []);
+      });
+      if (browserName !== 'firefox') {
+        skip('desktop replay: the plays', `${browserName} has no WebGL 2 in a worker here: GridCraft and DeckCraft cannot draw`);
+      } else {
+        extraFirefox = await firefoxWithGl();
+        browser = extraFirefox.browser;
+      }
+    }
+    /** Whether the plays can run: here, or in the Firefox with a display. */
+    const plays = gl || !!extraFirefox;
+    for (const lang of plays ? ['zh', 'en'] : []) {
       await step(`desktop replay: recording the sales report (${lang}): ready after warming up, every step done, the end card`, async () => {
         const { p, errors, warns } = await open({ viewport: { width: 1920, height: 1080 } });
         await p.goto(at(`?record=report&lang=${lang}`));
@@ -103,7 +135,7 @@ export default async function ({ page, step, assert, root }) {
       });
     }
 
-    await step('desktop replay: the front page keeps the demos in its examples folder and plays the sales report from its card', async () => {
+    if (plays) await step('desktop replay: the front page keeps the demos in its examples folder and plays the sales report from its card', async () => {
       const { p, errors, warns } = await open({ viewport: { width: 1440, height: 900 } });
       await p.goto(at('?lang=zh'));
       await until(p, 'desktop drawn', () => document.documentElement.dataset.state === 'ready' && !!document.getElementById('replay').shadowRoot);
@@ -145,6 +177,7 @@ export default async function ({ page, step, assert, root }) {
     });
   } finally {
     for (const c of contexts) await c.close().catch(() => {});
+    await extraFirefox?.close();
     server.close();
   }
 }

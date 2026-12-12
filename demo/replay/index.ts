@@ -20,6 +20,7 @@ const WORDS = {
     open: '打开回放栏',
     close: '收起回放栏',
     intro: '写好的几段 AI 操作：命令、文件、桌面上的程序都是这台电脑里真的。放的时候随时可以动桌面，回放会停下来等你。',
+    noGl: '这个浏览器放不了这一段：“表格”“演示”要在后台线程里用 WebGL 2 画，这里没有。换新版的 Chrome、Edge 或 Firefox 试试。',
     back: '全部回放',
     play: '播放',
     pause: '暂停',
@@ -48,6 +49,7 @@ const WORDS = {
     open: 'Open the replays',
     close: 'Close the replays',
     intro: 'A few AI sessions, written out: the commands, the files and the programs on the desktop are this computer’s own. Use the desktop any time while one plays: it waits for you.',
+    noGl: 'This browser cannot play this one: Spreadsheets and Presentations draw with WebGL 2 in a worker, which it lacks. Try a recent Chrome, Edge or Firefox.',
     back: 'All replays',
     play: 'Play',
     pause: 'Pause',
@@ -126,6 +128,22 @@ function button(cls: string, label: string, paths: string[] | null, onClick: () 
   return b;
 }
 
+/** Whether a worker of this browser has WebGL 2 (OffscreenCanvas), which the office programs draw with (docs/gui.md); asked once. */
+let gl: Promise<boolean> | null = null;
+function workerGl(): Promise<boolean> {
+  return (gl ??= new Promise((resolve) => {
+    const src = URL.createObjectURL(new Blob(["postMessage(typeof OffscreenCanvas === 'function' && !!new OffscreenCanvas(1, 1).getContext('webgl2'))"], { type: 'text/javascript' }));
+    const w = new Worker(src);
+    const done = (yes: boolean): void => {
+      w.terminate();
+      URL.revokeObjectURL(src);
+      resolve(yes);
+    };
+    w.onmessage = (e) => done(e.data === true);
+    w.onerror = () => done(false);
+  }));
+}
+
 /** Where the site is, on the end card. */
 const SITE = 'h5box.dev';
 /** How long the title card stays (ms), and the finished play before the end card. */
@@ -177,6 +195,14 @@ export function mount(box: H5Box, options: { host: HTMLElement; screen: HTMLElem
     const card = button('card', `${T.play}: ${tr(s.title)}`, null, () => start(s));
     card.append(h('span', 'ct', h('b', '', tr(s.title)), h('span', '', tr(s.summary))), icon(ICON.play, 'go'));
     list.append(card);
+    // Where its programs cannot draw, the replay is not offered: it says why rather than play into a failure.
+    if (s.gl && !record)
+      void workerGl().then((yes) => {
+        if (yes) return;
+        card.disabled = true;
+        card.classList.add('off');
+        card.querySelector('.ct')!.append(h('span', 'why', T.noGl));
+      });
   }
   const msgs = h('div', 'msgs');
   msgs.setAttribute('aria-live', 'polite');
@@ -473,6 +499,10 @@ header { display: flex; align-items: center; gap: 8px; padding: 12px 10px 12px 1
 .card b { font-weight: 500; }
 .card .ct span { font-size: 12.5px; color: var(--fg3); }
 .card .go { color: var(--fg2); }
+.card.off { cursor: default; }
+.card.off:hover { background: none; }
+.card.off b, .card.off .go { opacity: 0.5; }
+.card .ct .why { margin-top: 4px; color: var(--warn); }
 
 .stage { flex: 1; overflow: auto; padding: 8px 16px 16px; }
 .back { display: inline-flex; align-items: center; gap: 2px; margin: 0 0 8px -6px; padding: 4px 8px 4px 2px; border: 0; border-radius: 8px; background: none; color: var(--fg3); font-size: 12.5px; cursor: pointer; }

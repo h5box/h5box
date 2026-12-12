@@ -43,6 +43,8 @@ export interface Script {
   ask: Words;
   /** The applications it opens (desktop file IDs): the desktop's icons while recording, started once while warming up. */
   apps: string[];
+  /** Its programs draw with WebGL 2 in a worker (the office programs): where the browser has none, it cannot play (index.ts says so). */
+  gl?: true;
   /** Commands run while warming up before a recording (what loads slowly the first time). */
   warm: string[];
   /** Files in its folder at the start (path relative to it, contents). */
@@ -153,6 +155,7 @@ export const SCRIPTS: Script[] = [
     summary: w('pandas 汇总、matplotlib 出图，表格和演示里成稿；误删了，一步回滚', 'pandas, a matplotlib chart, a sheet and a slide; a slip deletes it all, one rollback'),
     ask: w('把这份销售数据做成一页汇报，带图。', 'Turn this sales data into a one-page report, with a chart.'),
     apps: ['gridcraft.desktop', 'deckcraft.desktop'],
+    gl: true,
     warm: ["python3 -c 'import pandas, matplotlib.pyplot'"],
     files: { 'sales.csv': w(sales('zh', '月份,地区,销售额'), sales('en', 'month,region,sales')) },
     steps: [
