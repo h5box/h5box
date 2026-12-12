@@ -13,7 +13,7 @@
 [![Node.js ≥ 22.18](https://img.shields.io/badge/node-%E2%89%A522.18-339933)](package.json)
 [![ABI: WALI · WASI · ARM64](https://img.shields.io/badge/ABI-WALI%20%7C%20WASI%20%7C%20ARM64-informational)](#能力一览)
 
-[English](README.md) · [快速开始](#快速开始) · [截图画廊](#截图画廊) · [能力一览](#能力一览) · [架构](#架构) · [性能](#性能) · [文档目录](docs/README.md)
+[English](README.md) · [快速开始](#快速开始) · [截图画廊](#截图画廊) · [性能](#性能) · [能力一览](#能力一览) · [架构](#架构) · [文档目录](docs/README.md)
 
 **h5box 是跑在浏览器标签页里的 Linux 兼容内核与人机共享桌面。**<br>
 不用服务器，打开网页就是一台 AI 和人一起用的电脑。<br>
@@ -73,6 +73,17 @@
   </tr>
 </table>
 
+## 性能
+
+在公开 CI 的普通 GitHub 跑机上测，与同一台机器上的原生 Linux 对照：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/perf/bench-zh-dark.svg">
+  <img src="docs/perf/bench-zh-light.svg" alt="h5box 性能（公开基准测评 run 48805490398，2026-12-11，Chromium 153 对同机原生 Linux）：计算速度为原生的 94%（8 个 C 计算核几何平均；Firefox 85%，ARM 跑机 91%）；冷启动到命令行提示符 235 ms（热 161 ms，最小 boot() 112 ms）；完整桌面就绪 259 ms（热 163 ms，再次打开 0 字节重下）；一条命令 1.4 ms（热 box.exec 中位数，p90 1.8 ms）。各计算核相对原生：memops 121%、words 101%、mandel 99%、nbody 93%、fannkuch 89%、trees 89%、qsort 88%、sha256 79%。AI 沙箱：检查点 2.6 ms，回滚 7.5 ms（改了 100 个文件），整盒克隆 77 ms；核心运行时 247 KB（brotli）；tsc 编译为原生的 97%（实验性 Node.js）。" width="840">
+</picture>
+
+<sub>完整数据与复现方法：[bench.h5box.dev](https://bench.h5box.dev/) · [docs/bench-ci.md](docs/bench-ci.md)</sub>
+
 ## 能力一览
 
 | 领域 | 能力说明 | 手册 |
@@ -112,50 +123,6 @@ flowchart TB
 - **轻量、复用与按需下载**：干净退出的进程 Worker 回池复用（`workerReuse`）。核心运行时三个脚本约 830 KB（brotli 约 245 KB）；默认 BusyBox 系统启动只读镜像约 1 MB，大程序第一次用到才下载并缓存在浏览器里（[docs/images.md](docs/images.md)）。
 - **不需要服务器**：内核、文件系统、进程和 Portal 预览全部在标签页内完成。`boot()` 默认关闭出网；按需开启 `network: { fetch: true }` 即可免网关走浏览器 `fetch()` 访问 HTTP(S) 与 WebSocket（TLS 在盒内终结，页面注入的 API 密钥不进盒，见 [docs/fetch-network.md](docs/fetch-network.md)），其他 TCP 与按端口放行的 UDP 流量可配可选的自托管 Wisp 网关。
 - **沙箱边界清晰**：WebAssembly 将盒内程序限定在内核导入之内，需要与嵌入页彻底分源隔离时使用 `boot({ frame })`。仓库源码与浏览器发布件为 Apache-2.0，仅用宽松许可依赖；第三方程序独立放进根文件系统镜像（[NOTICE](NOTICE)）。
-
-## 性能
-
-**体积与浏览器启动**（Chromium 153，本机回环；见 [docs/releases/v0.10.0.md](docs/releases/v0.10.0.md) 与 [docs/status.md](docs/status.md#性能与已知限制)）：
-
-- **运行时体积**：核心 3 个脚本约 **830 KB**（brotli 约 **245 KB**）；完整 `h5box-dist` 发布件（含按需加载的显示、桌面、agent、精简、frame 与 ARM64 模块）约 **2.32 MB**；默认 BusyBox 系统首次启动只读镜像约 **1 MB**。
-- **启动耗时（10 轮中位数）**：最小 `boot()` 冷 / 热就绪 **74 / 72 ms**（到 shell 提示符 **129 / 115 ms**）；完整浏览器桌面冷 / 热就绪 **151 / 113 ms**（遮罩淡出 **318 / 292 ms**，冷启 **1** 次 384 KiB Range 请求，传入 `rootfsSha256` 热启 `.h5img` **0** 次网络请求）。
-- **系统调用通道**：跨 Worker 通道单次系统调用往返约 **3 µs**。
-
-**吞吐与进程开销** —— 同一个脚本，box 跑在 Node 22 里，对照同一台机器上的原生 Linux（4 核 Xeon，2026-12-08；两边都是 GNU 工具，box 里的 awk 是 gawk、原生的是 mawk；毫秒，各跑 3 遍取中位数）：
-
-| 命令 | 原生 | h5box |
-| --- | ---: | ---: |
-| `seq 1000000 \| gzip \| gunzip \| md5sum` | 256 | 857 |
-| `dd if=/dev/zero bs=1M count=200 \| sha256sum` | 259 | 1,771 |
-| `awk` 循环 300 万次 | 85 | 672 |
-| `seq 300000 \| sort -r \| md5sum` | 47 | 205 |
-| 连着起 500 次 `/bin/true`（fork、exec、wait） | 589 | 2,577 |
-| `dd` 写 200 MiB 到 `/tmp` | 93 | 983 |
-| `dd` 500 MiB 过管道 | 423 | 3,071 |
-
-计算付的是 WebAssembly 的代价；起进程、管道和小 I/O 走内核跨 Worker 通道，是慢的那一边。可复现基准套件见 [bench/README.md](bench/README.md)；公开 CI 基准看板（Chromium 对照同机原生 Linux，附 Sigstore 证明）：[bench.h5box.dev](https://bench.h5box.dev/)（口径与验真见 [docs/bench-ci.md](docs/bench-ci.md)）。
-
-<details>
-<summary>更多实测数据（Wasm vs ARM64 JIT 基准套件与桌面应用启动）</summary>
-
-**跨运行时基准套件**（[bench/results/20261208-2301.md](bench/results/20261208-2301.md)；4 核 Xeon 2.10 GHz，Linux 6.18，Node v22.23.5，3 遍中位数，单位 ms）：
-
-| 负载 | 原生 Linux | h5box（Wasm） | h5box（ARM64 JIT） |
-| --- | ---: | ---: | ---: |
-| `kernels` —— 8 个 C 计算核（总墙上） | 2,122 | 3,413（1.6×；单项 0.5–1.8×） | 7,013（3.3×；单项 1.6–5.4×） |
-| `tools` —— gzip/xz/sort/awk/sed/grep 处理 15 MB（总墙上） | 2,318 | 10,529（4.5×） | 16,477（7.1×） |
-| `python` —— CPython 3.14 启动 + 7 项负载（总墙上） | 1,957 | 9,292（4.7×） | 21,662（11.1×） |
-| `spawn-300` —— 连续启动 300 个进程 | 407 | 2,083（5.1×） | 2,445（6.0×） |
-| `files-2000` —— 创建 2,000 个文件 | 116 | 238（2.1×） | 910（7.9×） |
-| `pipe-256m` —— 256 MiB 数据过管道 | 162 | 1,552（9.6×） | 2,091（12.9×） |
-
-**桌面应用启动**（Chromium 153，1280×800，本机回环，5 轮中位数；[docs/releases/v0.10.0.md](docs/releases/v0.10.0.md)）：
-
-- **表格（`GridCraft`）**：冷启窗口 **428.5 ms**（首帧着色 **515.9 ms**，6 次 `.h5img` Range 请求）/ 热启 **352.4 ms**。
-- **文档（`WordCraft`）**：冷启窗口 **751.0 ms**（首帧着色 **831.2 ms**，8 次 `.h5img` Range 请求）/ 热启 **406.8 ms**（桌面空闲预热后）。
-- **演示（`DeckCraft`）**：20 页 `.pptx` 命令行渲染 **31 ms**（Chromium）/ **32 ms**（Firefox）。
-
-</details>
 
 ## 浏览器支持与限制
 
