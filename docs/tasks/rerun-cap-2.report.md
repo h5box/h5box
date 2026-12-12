@@ -98,3 +98,5 @@
 | `npm run regress -- full --lane unit` | — | `result: passed`，2112 过、0 败、1 跳过（另 5 组按缺包跳过），97 s |
 
 浏览器道没在这里跑（容器里没有程序包），按任务书由统筹在工作站实跑。
+GitHub Actions `regress`（86315f4，改了 `regress-ci.ts`，跑整套）：全绿，`result: passed`；typecheck 1/0，unit 2129/0（1 跳过），
+integration 1882/0（5 跳过、12 组跳过，4 片），没有复跑。
