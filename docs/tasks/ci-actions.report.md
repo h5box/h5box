@@ -21,7 +21,7 @@
     每个作业 `timeout-minutes`（plan 10、run 45、summary 10）；checkout 都 `persist-credentials: false`；action 照 bench 钉提交哈希。
 - `scripts/regress-ci.ts`（新建，约 170 行）：`split`、`merge`、`report` 三个子命令与 `WORKSTATION_ONLY` 清单。
   切片用 `regress-plan.ts` 已有的 `shard()`，合并时用 `regress.ts` 已导出的 `mergeTimes()`。
-- `tests/unit/regress-ci.test.ts`（新建，8 条）：拆分（整套、有用时、没有集成、清单剔光）、合并、丢了结果的片、报告。
+- `tests/unit/regress-ci.test.ts`（新建，8 条；返工后 15 条）：拆分（整套、有用时、没有集成、清单剔光）、合并、丢了结果的片、报告。
 - 后补（第 4 次之后自查出来的）：一片的作业没写出结果就结束（超时、机器没了）时，别的片的结果仍凑成一份 `integration.json`，
   而 `summary` 只按道查缺，会判通过。`merge` 现在对照计划，计划里没有结果的文件记为失败（“no result”），整个运行判败。
 - `docs/testing.md`：末尾加“GitHub Actions”一节（触发与档、拆计划、缓存、汇总、只在工作站跑的清单、数字）。
@@ -119,6 +119,55 @@
   - 门槛整体（含本段）预计仍在 15 分钟内：浏览器作业与集成同时开，最长的是 wheels 那片或 Firefox 的一片。
 - 跟着做：把 `--times` 的浏览器用时也存进缓存（`shard()` 已支持），第一次按文件名切、之后按用时；`report` 的表对浏览器道照样可用（按步骤文件）。
 - 可选：缓存并取 `tests/programs/arm64/fetch.mjs` 与 `fetch-arm64-vulkan.mjs` 的产物，补上现在跳过的 AArch64 组（工作站 full 默认也跳）。
+
+## 返工（12-12 审查，一轮）
+
+先合入 `origin/main`（bfa6f54，带进 `regress-rerun` 的复跑：`rerun`/`mergeRerun`、结果文件的 `passedOnRerun`、`unfinished`），没有冲突。
+每条都补了单测；新测试放在 `tests/unit/regress-ci.test.ts` 末尾，经 `import * as ci` 调用，改前的脚本缺哪个函数只败那一条。
+
+**改前、改后的单测**（同一份新测试文件，`node --test --import ./src/lite/just-bash-register.ts tests/unit/regress-ci.test.ts`）：
+
+| 测试 | 改前（换回 22cebf5 的 `regress-ci.ts`） | 改后 |
+| --- | --- | --- |
+| 原有 7 条 | ok | ok |
+| 1 整道超过 RERUN_AT_MOST | not ok（断言：`m.ok` 为 true） | ok |
+| 2 片里有结果、文件没有自己的计数 | not ok（`ci.gather` 不存在） | ok |
+| 2 被杀的文件只算一次 | not ok（同上） | ok |
+| 2 整片没有结果文件 | not ok（同上） | ok |
+| 3 passedOnRerun、unfinished 合各片 | not ok（断言：只有第一片的） | ok |
+| 4 有失败的文件标 FAIL | not ok（断言：表里是 ok） | ok |
+| 5 改了 CI 自己的文件跑整套 | not ok（`ci.tierOf` 不存在） | ok |
+| 6 node.jsexe 的缓存键 = nodeKey | not ok（`ci.nodeCacheKey` 不存在） | ok |
+| 合计 | `# pass 7`、`# fail 8` | `# pass 15`、`# fail 0` |
+
+第 1、2 条照审查的复现另在命令行走了一遍（造各片的计划与结果，`merge` 后 `npm run regress -- summary`，改前用旧的 `merge` 用法）：
+
+| 情形 | 改前 | 改后 |
+| --- | --- | --- |
+| A：12 个文件第一次败、复跑过，4 片各 3 个 | `result: passed, 3 passed only when run again`，退出 0（且只剩第一片的 3 个） | 12 个转回失败，`note: … 12 files failed the first time across the shards, more than 5 …`，`result: FAILED`，退出 1 |
+| B：片 1 判过、其中一个文件没有逐文件汇总；片 2 一个文件被杀 | 3 条失败：`n: no result`、`k: k`、`k: no result`，FAILED | 1 条失败：`k: k`，FAILED |
+
+逐条改法：
+
+1. **复跑上限按整道**：`mergeShards` 把各片 `passedOnRerun` 的文件与不带 `rerun` 的失败（不算 `no result`）合成“第一次就失败的文件”，
+   超过 `RERUN_AT_MOST`（从 `regress.ts` 导入）时 `ok=false`、复跑才过的连同第一次的失败转回 `failures`、清掉 `passedOnRerun`、记一条 note。
+2. **按片查缺**：`merge` 改为 `--plans <dir> --results <dir>`，按 `plans/<part>.json` 找 `results/result-<part>/`；片里有这道的结果文件就照搬
+   （`gather()`），整片没有才由 `noResult()` 把它计划的文件记为 `no result`（失败说明里写是哪个作业）。Job Summary 的“no result”只列这一种。
+3. `passedOnRerun`、`unfinished` 按各片 flatMap；不再 `...rs[0]`。
+4. `report` 的文件表：文件出现在 `failures` 里即 FAIL（复跑才过的标 `ok when run again`）。
+5. `regress-ci.ts tier`（`tierOf()`）：对 `origin/main` 合并基点的改动含 `CI_FILES`（`regress.yml`、`regress-ci.ts`）就跑整套；plan 步骤用它定档。
+6. `regress-ci.ts node-key` 打出 `nodeKey(树, demo/apps, process.version)`，缓存键 `regress-node-<os>-<它>`；夹具与 node.jsexe 都拆成
+   `actions/cache/restore` 与 `actions/cache/save`，“跑”之后只要有结果文件（即夹具与重编都成了）就存（`if: always()` 加这个条件，避免存半份夹具），测试失败也存。
+
+低的几条：plan 只算一次（`--plan --json` 后 `--plan-file … --plan` 打印）；summary 与它的上传、存用时改 `!cancelled()`；
+夹具键加 `tests/fixtures/**/manifest.json`；run 限 20 分钟；`matrix.part` 走 `env: PART`；测试名改为“…that are in the tree”且真的查了文件在不在；
+用法写成 `merge --plans … --results …`；testing.md 的 GitHub Actions 一节写明复跑按整道算上限、按片查缺、缓存的取与存。
+
+**实跑**（954164b，改了 `regress-ci.ts`，plan 自动定为 full）：success，墙钟 506 s；plan 35 s、base 183 s、集成 446 / 275 / 265 / 259 s、summary 18 s；
+typecheck ok，unit 2108 过 0 败 1 跳（110 个文件），integration 1881 过 0 败 5 跳 11 整组跳（129 个文件）。
+日志核对：plan 打 `plan: full`；夹具键新了（加了 manifest.json）没命中，取完由“存夹具的缓存”存下；node.jsexe 新键没命中、从旧前缀取回，
+regress 认戳 `node.jsexe 6f1d3f85b883b443 is built from this tree` 不重编，再存为新键；五个作业的两个存步骤都成功。
+本地：`npm run regress -- --no-build`（typecheck + 3 个单元文件）`result: passed`，unit 70 passed。
 
 ## 附表：每个测试文件的结果
 
