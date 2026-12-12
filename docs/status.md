@@ -261,7 +261,7 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 | WebUSB：盒里用串口以外的 USB 设备（单片机烧录与调试器、adb 等），盒内是标准 usbfs、sysfs 与插拔通知，`libusb`、`nusb` 不改即用；只有 Chromium 系浏览器有 | 方案修订完，12-12 用户基本认同、后续推；分三步：内核与 `box.usb`，frame 与端到端，`libusb`/`dfu-util` 联调与真设备验收；开工时方案随任务书进 `docs/tasks/` | 11.5–16.5 人天 |
 | Node.js | 还缺 `node --inspect` 的协议端点；五条兼容道 12-05 做完、随 v0.9.0 发出，余下的差异在各 `docs/compat/` 手册（如 [compat/node-proc.md](compat/node-proc.md)、[compat/node-net.md](compat/node-net.md)） | — |
 | 性能 | 只读文件由线程自己读（租约，[compat.md](compat.md#只读文件的租约做了)）之后，进程自己的状态（`mmap`、信号掩码等）还没搬；Firefox、WebKit 与浏览器里的真实负载没量 | — |
-| 发布 | 只发 GitHub release；发布到 npm 按项目所有者的决定以后再说；真正的 Safari 与移动端要人测 | — |
+| 发布 | v0.11 起同时发 npm（12-12 用户定，包名 `h5box`，`npx h5box` 第二段随这一版做完）；真正的 Safari 与移动端要人测 | — |
 
 - 盒内不做 C、Rust 编译器：程序在盒外编好放进 box（[toolchain.md](toolchain.md)、[toolchain-rust.md](toolchain-rust.md)）。C 编译器的探索做完了（[inbox-cc.md](inbox-cc.md)），最小可用版先不做（11-27 定）。
 - 依赖网关的（经网关的密钥注入、HTTP/3、更多 UDP）往后放：项目所有者定了优先考虑不部署网关的场景。
