@@ -486,6 +486,19 @@ describe('an image of some programs (docs/images.md)', () => {
     await assert.rejects(rootfsEntries({ appsDir: dir({ 'bash.wasm': 'b' }), programs: ['bash', 'wordcraft-cli'] }), /no wordcraft-cli/);
   });
 
+  it('llama.cpp (llama.wasm): in the default image, its four tools links to it, any of their names selects it', async () => {
+    const d = dir({ 'bash.wasm': 'b', 'llama.wasm': 'l' });
+    const tools = ['llama-cli', 'llama-server', 'llama-bench', 'llama-perplexity'];
+    for (const programs of [undefined, ['bash', 'llama'], ...tools.map((t) => ['bash', t])]) {
+      const byPath = new Map((await rootfsEntries({ appsDir: d, programs })).map((e) => [e.path, e]));
+      const bin = byPath.get('/usr/bin/llama');
+      assert.ok(bin && bin.type !== 'symlink', String(programs));
+      for (const t of tools) assert.deepEqual(byPath.get(`/usr/bin/${t}`), { path: `/usr/bin/${t}`, type: 'symlink', target: 'llama' });
+    }
+    const notes = (await rootfsEntries({ appsDir: d })).find((e) => e.path === '/etc/h5box/agent.md')?.data;
+    assert.match(String(notes), /llama\.cpp for local GGUF models: llama-cli, llama-server/);
+  });
+
   it('3D Modeling (modeling.wasm): NAMED_ONLY, links modeling-cli, brings Noto Sans SC without foot or office fonts', async () => {
     const d = dir({
       'bash.wasm': 'b',

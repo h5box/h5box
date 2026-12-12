@@ -92,7 +92,7 @@ export const NAMED_ONLY = new Set([
 ]);
 
 /**
- * Combined desktop binaries that also serve their `*-cli` name by argv[0] (docs/craft-onebin.md).
+ * Combined binaries that also serve their `*-cli` name (and llama its other tools) by argv[0] (docs/craft-onebin.md).
  * When an apps directory has `<app>.wasm` without `<cli>.wasm`, `--programs <cli>` selects `<app>.wasm`
  * and the image installs `/usr/bin/<cli>` as a symlink to `<app>`.
  */
@@ -104,6 +104,10 @@ export const CLI_ALIASES = {
   'modeling-cli': 'modeling',
   'cadcraft-cli': 'cadcraft',
   'photocraft-cli': 'photocraft',
+  'llama-cli': 'llama',
+  'llama-server': 'llama',
+  'llama-bench': 'llama',
+  'llama-perplexity': 'llama',
 };
 
 /** Files without which a part of a program does not work: the image has the program all the same. */
