@@ -1,7 +1,7 @@
-// Plays a replay (scripts.ts) in this page's box: the person's words typed into the message box, the AI's typed out, its tool calls run
-// with h5box/agent's tools as a model's would be (runTool), one at a time. Each call takes at least its `hold`, so that every play keeps
-// the same pace. Pauses between steps, when asked or when the visitor takes the desktop; stopping ends the call that runs (bash: with
-// its processes). What a step shows is what the box gave back.
+// Plays a replay (scripts.ts) in this page's box: the AI's words typed out, its tool calls run with h5box/agent's tools as a model's
+// would be (runTool), one at a time. Each call takes at least its `hold`, so that every play keeps the same pace. Pauses between steps,
+// when asked or when the visitor takes the desktop; stopping ends the call that runs (bash: with its processes). What a step shows is
+// what the box gave back.
 import type { H5Box } from '../../src/index.ts';
 import { AgentToolkit, runTool } from '../../src/agent/index.ts';
 import type { Call, Script, Words } from './scripts.ts';
@@ -9,21 +9,18 @@ import type { Call, Script, Words } from './scripts.ts';
 export type StepState = 'running' | 'done' | 'failed' | 'stopped';
 
 export interface StepView {
-  tool: string;
   title: string;
-  /** bash's command, else the call as JSON: shown when the card is opened. */
+  /** bash's command, else the call as JSON: shown when the step is opened. */
   command: string;
   output: string;
   state: StepState;
-  /** How long the call took (ms), once it came back. */
-  ms?: number;
-  /** The card opens on its output (Call.show). */
+  /** It opens on what came back (Call.show). */
   show: boolean;
   /** A desktop screenshot the call gave, as a data: URL. */
   shot?: string;
 }
 
-export type Entry = { kind: 'user'; text: string } | { kind: 'ai'; text: string; shown: number } | { kind: 'step'; step: StepView };
+export type Entry = { kind: 'user'; text: string } | { kind: 'ai'; text: string; shown: number } | { kind: 'steps'; steps: StepView[] };
 
 /** paused: by the visitor's button; taken: the visitor used the desktop. */
 export type PlayState = 'idle' | 'playing' | 'paused' | 'taken' | 'done' | 'failed' | 'stopped';
@@ -35,20 +32,17 @@ export interface PlayerOptions {
 
 const STOPPED = Symbol('stopped');
 /**
- * Typed characters a second (the AI's words; the person's are typed slower), and the breath between steps (ms), at 1×. English
- * takes some three times the characters of the Chinese for the same words: typed that much faster, a sentence takes as long.
+ * Typed characters a second, and the breath between steps (ms), at 1×. English takes some three times the characters of the
+ * Chinese for the same words: typed that much faster, a sentence takes as long.
  */
 const CPS = 50;
-const ASK_CPS = 18;
-const PACE = { zh: 1, en: 2.8 };
 const BREATH = 350;
+const PACE = { zh: 1, en: 2.8 };
 
 export class Player {
   state: PlayState = 'idle';
   script: Script | null = null;
   entries: Entry[] = [];
-  /** What the person is typing in the message box, before it is sent. */
-  draft = '';
   speed: 1 | 2 = 1;
   readonly dir: string;
   private readonly kit: AgentToolkit;
@@ -106,18 +100,25 @@ export class Player {
     const abort = (this.abort = new AbortController());
     this.script = script;
     this.entries = [];
-    this.draft = '';
     this.set('playing');
     try {
       await this.reset(script);
       this.before = new Set((await this.box.display.windows()).map((w) => w.id));
-      await this.ask(this.t(script.ask), abort.signal);
+      this.entries.push({ kind: 'user', text: this.t(script.ask) });
+      this.changed();
       const captured = new Map<string, string>([['dir', this.dir]]);
+      let group: Extract<Entry, { kind: 'steps' }> | null = null;
       for (const step of script.steps) {
         await this.gate(abort.signal);
         await this.sleep(BREATH, abort.signal);
-        if ('say' in step) await this.type(this.t(step.say), abort.signal);
-        else if (!(await this.call(step, captured, abort.signal))) {
+        if ('say' in step) {
+          group = null;
+          await this.type(this.t(step.say), abort.signal);
+          continue;
+        }
+        if (!group) this.entries.push((group = { kind: 'steps', steps: [] }));
+        const ok = await this.call(step, group, captured, abort.signal);
+        if (!ok) {
           if (run === this.run) this.set('failed');
           return;
         }
@@ -131,17 +132,16 @@ export class Player {
     }
   }
 
-  private async call(step: Call, captured: Map<string, string>, signal: AbortSignal): Promise<boolean> {
+  private async call(step: Call, group: Extract<Entry, { kind: 'steps' }>, captured: Map<string, string>, signal: AbortSignal): Promise<boolean> {
     const args = this.args(step.args, captured);
     const view: StepView = {
-      tool: step.tool,
       title: this.t(step.title),
-      command: typeof args.command === 'string' ? args.command : JSON.stringify(args),
+      command: typeof args.command === 'string' ? args.command : `${step.tool} ${JSON.stringify(args)}`,
       output: '',
       state: 'running',
       show: !!step.show,
     };
-    this.entries.push({ kind: 'step', step: view });
+    group.steps.push(view);
     this.changed();
     const begun = performance.now();
     for (;;) {
@@ -168,7 +168,6 @@ export class Player {
         continue;
       }
       view.output = out.content;
-      view.ms = performance.now() - begun;
       const img = out.images?.[0];
       if (img) view.shot = `data:${img.mimeType};base64,${base64(img.data)}`;
       // bash's non-zero exit is not an error to the toolkit (a model reads it in the text); a script's command is meant to succeed.
@@ -197,20 +196,6 @@ export class Player {
       return v;
     };
     return Object.fromEntries(Object.entries(args).map(([k, v]) => [k, fill(v)]));
-  }
-
-  /** The person types into the message box, and sends it. */
-  private async ask(text: string, signal: AbortSignal): Promise<void> {
-    for (let i = 1; i <= text.length; i++) {
-      await this.gate(signal);
-      this.draft = text.slice(0, i);
-      this.changed();
-      await this.sleep(1000 / (ASK_CPS * PACE[this.lang]), signal);
-    }
-    await this.sleep(350, signal);
-    this.draft = '';
-    this.entries.push({ kind: 'user', text });
-    this.changed();
   }
 
   private async type(text: string, signal: AbortSignal): Promise<void> {
@@ -267,8 +252,7 @@ export class Player {
     this.resume = null;
     r?.();
     // The call that runs comes back when its processes have ended: its step reads stopped from now.
-    for (const e of this.entries) if (e.kind === 'step' && e.step.state === 'running') e.step.state = 'stopped';
-    this.draft = '';
+    for (const e of this.entries) if (e.kind === 'steps') for (const s of e.steps) if (s.state === 'running') s.state = 'stopped';
     if (this.state === 'playing' || this.state === 'paused' || this.state === 'taken') this.set('stopped');
   }
 

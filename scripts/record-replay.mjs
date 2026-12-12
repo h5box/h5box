@@ -60,7 +60,8 @@ url.searchParams.set('lang', opt.lang);
 const browser = await playwright.chromium.launch();
 const errors = [];
 try {
-  const page = await browser.newPage({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
+  // Dark: the replay column follows the system's scheme, and the videos show its dark look.
+  const page = await browser.newPage({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1, colorScheme: 'dark' });
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   await page.goto(url.href);

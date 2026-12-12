@@ -15,7 +15,7 @@ function look() {
   return {
     phase: document.documentElement.dataset.replay ?? null,
     status: col?.querySelector('.status')?.className ?? null,
-    tools: [...(col?.querySelectorAll('.tool') ?? [])].map((t) => ({ state: t.className, title: t.querySelector('.tt b')?.textContent, out: t.querySelector('.out')?.textContent ?? null })),
+    tools: [...(col?.querySelectorAll('.steps-l > li') ?? [])].map((t) => ({ state: t.className, title: t.querySelector('.st b')?.textContent, out: t.querySelector('.out')?.textContent ?? null })),
     end: !!col?.querySelector('.curtain.end.shown'),
     icons: [...(document.querySelector('#screen > div')?.shadowRoot?.querySelectorAll('.desk .icon span') ?? [])].map((s) => s.textContent),
   };
@@ -54,7 +54,7 @@ export default async function ({ page, step, assert, root }) {
   /** Every call of the replay came back done, in order. */
   const allDone = (l) => {
     assert.equal(l.tools.length, calls, JSON.stringify(l.tools));
-    for (const t of l.tools) assert.match(t.state, /^tool done\b/, JSON.stringify(t));
+    for (const t of l.tools) assert.equal(t.state, 'done', JSON.stringify(t));
   };
 
   try {
@@ -125,7 +125,7 @@ export default async function ({ page, step, assert, root }) {
         assert.deepEqual(m.scroll, [0, 0], JSON.stringify(m));
         assert.equal(m.replay[1], viewport.width, JSON.stringify(m));
         assert.equal(m.screen, m.replay[0], JSON.stringify(m));
-        assert.equal(m.replay[2], folded ? 44 : 400, JSON.stringify(m));
+        assert.equal(m.replay[2], folded ? 44 : 380, JSON.stringify(m));
       }
     });
   } finally {

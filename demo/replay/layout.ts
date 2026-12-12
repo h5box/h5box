@@ -4,14 +4,14 @@
 
 /** localStorage: 'open' or 'closed', as the visitor last left the column. */
 export const SIDE_KEY = 'h5box-replay-side';
-/** The open column's width (wider when recording a video: its text is larger), and the closed one's (a rail with the button that opens it), in CSS pixels. */
-export const SIDE_W = 400;
-export const RECORD_W = 500;
+/** The open column's width (wider while recording a video, its text larger), and the closed one's (a rail with the button that opens it), in CSS pixels. */
+export const SIDE_W = 380;
+export const RECORD_W = 480;
 export const RAIL_W = 44;
 
 /**
- * ?record=<id>: the page is set up to record that replay (scripts.ts) as a video (demo/replay/index.ts): the column always open
- * and wider, the desktop holding that replay's programs alone, the home folder in memory (the same files every time).
+ * ?record=<id>: the page is set up to record that replay (scripts.ts) as a video (index.ts): the column always open and wider,
+ * the desktop holding that replay's programs alone, the home folder in memory (the same files every time).
  */
 export const recording = (): string | null => new URLSearchParams(location.search).get('record');
 
