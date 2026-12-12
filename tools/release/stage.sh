@@ -22,6 +22,7 @@ set -eu
 V=$1
 case $V in '' | *[!0-9A-Za-z.-]*) echo "bad version: $V" >&2; exit 2 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/lib.sh"
 : "${RELEASE_OUT:?the directory to make the release in}" "${RELEASE_PREV:?the stage/ of the previous release}"
 : "${RELEASE_APPS:?the program package (.tgz)}" "${RELEASE_INPUTS:?node/, h5box-src/, dl/ and wheels/}"
 mkdir -p "$RELEASE_OUT"
@@ -55,7 +56,6 @@ mkdir -p "$W"
 cd "$W"
 rm -rf "$R/stage" tmp && mkdir -p "$BIN/apps" "$SRC" tmp/apps
 TMPD=$W/tmp
-. "$here/lib.sh"
 WORDCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "wordcraft" {print $2}')
 GRIDCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "gridcraft" {print $2}')
 DECKCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "deckcraft" {print $2}')

@@ -112,10 +112,13 @@ attachment carries the source as the licences oblige: in full for GPL and
 LGPL programs and every library linked into them, and the covered modules
 themselves for MPL and AFL. It leaves out the sources of components under
 permissive licences (a list of identifiers that tools/release/ checks)
-that go into no GPL or LGPL program, and the Linux kernel source the UAPI
-headers used at build time are made from (only what those headers define
-goes into the programs, and the package holds none of the headers; see
-LICENSES/linux-uapi/Linux-syscall-note in it); the package's THIRD-PARTY.md
+that go into no GPL or LGPL program; those of npm (Artistic License 2.0)
+and of pip's certifi (MPL-2.0), with Node.js's and CPython's, as the
+package's npm.tar.gz and python3-lib.tar.gz hold their files unmodified,
+which are their source; and the Linux kernel source the UAPI headers used
+at build time are made from (only what those headers define goes into the
+programs, and the package holds none of the headers; see
+LICENSES/linux-uapi/Linux-syscall-note in it). The package's THIRD-PARTY.md
 gives the upstream address and sha256 of each of them, and its LICENSES/
 their licence files.
 Neither is part of this repository or of the browser bundles. Each program
@@ -228,9 +231,9 @@ tools/toolchain/ffmpeg/sjlj.c linked in. This software includes Qhull from
 C.B. Barber and The Geometry Center; Qhull is built with the changes of
 matplotlib's subprojects/packagefiles/qhull-143.patch, and its original source
 code may be obtained from http://www.qhull.org. The release's source
-attachment holds Qhull 8.0.2 unmodified (upstream/qhull/), and the package's
-THIRD-PARTY.md names the changes matplotlib's qhull-143.patch makes to it, who
-made them and when.
+attachment does not hold Qhull; the package's THIRD-PARTY.md names the
+upstream archive of Qhull 8.0.2 and its SHA-256, and the changes matplotlib's
+qhull-143.patch makes to it, who made them and when.
 build.sh also builds three extension modules written in Rust with PyO3, using
 maturin (MIT OR Apache-2.0) on the build machine only: jiter (MIT),
 pydantic-core (MIT) and rpds-py (MIT). Each links the crates its Cargo.lock

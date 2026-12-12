@@ -1,6 +1,11 @@
-# lib.sh: what stage.sh and check.sh both read, sourced by them: components.tsv (next to this file, $here)
-# and the recipes, scripts and source packages it names. Functions only; they print, and the caller's
-# set -e stops on a failure. $TMPD is a scratch directory of the caller's.
+# lib.sh: what stage.sh, finalize.sh and check.sh read, sourced by each of them: components.tsv (next to this file,
+# $here) and the recipes, scripts and source packages it names. Functions, which print, and the caller's set -e stops
+# on a failure; $TMPD is a scratch directory of the caller's. One more thing, for each script run alone or by
+# release.sh: nothing from the environment changes the bytes. xz, gzip and tar read options from these, the order of
+# sort and the names of files depend on the locale, and the modes of what is made on the umask.
+unset XZ_OPT XZ_DEFAULTS GZIP TAR_OPTIONS
+export LC_ALL=C
+umask 022
 
 # rows <kind>: components.tsv's lines of that kind, without the kind.
 rows() {
@@ -307,9 +312,30 @@ part() {
   m=$(stat -c %Y "$TMPD/part/$1")
   rm -f "$part_out"
   case $part_out in *.tar.xz) z='xz -6 -T1 --check=crc64 -c' ;; *) z='gzip -n -9' ;; esac
-  (cd "$TMPD/part" && tar --format=gnu --owner=0 --group=0 --numeric-owner --sort=name --mtime=@"$m" --mode=u+rw,go+r,go-w -cf - "$@") |
+  (cd "$TMPD/part" && tar --format=gnu --owner=0 --group=0 --numeric-owner --sort=name --mtime=@"$m" --mode=u+rw,go+rX,go-w -cf - "$@") |
     $z > "$part_out"
   rm -rf "$TMPD/part"
+}
+
+# guard <THIRD-PARTY.md> <LICENSES/rust-crates/crates.tsv> [<components.tsv's omit, hosted and build-only lines>]: guard.awk's two
+# layers on those tables (check.sh; guard-test.sh); it prints FAIL and what for each problem. Only the components of
+# guard_noted may have a licence note on their omit line.
+guard_noted=linux-uapi
+guard() {
+  sed -n '/^## 组件/,/^## /p' "$1" | grep '^| ' | grep -v -e '^| ---' -e '^| 组件 |' > "$TMPD/guard-组件"
+  sed -n '/^## 文件/,/^## /p' "$1" | grep '^| ' | grep -v -e '^| ---' -e '^| 文件 |' > "$TMPD/guard-文件"
+  if [ -n "${3:-}" ]; then cp "$3" "$TMPD/guard-omit"; else
+    { rows omit; rows hosted | sed 's/^/hosted	/'; rows build-only | sed 's/^/build-only	/'; } > "$TMPD/guard-omit"
+  fi
+  LC_ALL=C awk -F '\t' -v ok="$CRATES_OK" -v noted="$guard_noted" -f "$here/spdx.awk" -f "$here/names.awk" -f "$here/guard.awk" \
+    "$TMPD/guard-omit" "$TMPD/guard-组件" "$TMPD/guard-文件" "$2"
+}
+
+# says_there <component> <THIRD-PARTY.md> <file>...: each sentence of the files (THIRD-PARTY.md's too) that says the
+# source attachment has that omitted component (says.awk), as "<file>: <sentence>".
+says_there() {
+  says_c=$1 says_t=$2; shift 2
+  LC_ALL=C awk -v c="$says_c" -f "$here/names.awk" -f "$here/says.awk" "$says_t" "$says_t" "$@"
 }
 
 # CRATES_OK: the identifiers a crate's licence expression may be of for the crate to be left out of the source
