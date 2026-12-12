@@ -20,7 +20,7 @@ export const DEV_GPU = makedev(10, 242);
 const START_MS = 10_000;
 /** How long a capture's GPU readback (mapAsync / readPixels) may take once the surface's frame has arrived. */
 export const CAPTURE_READBACK_MS = 10_000;
-/** Rings a process may have (one a thread). */
+/** Rings a process may have at once (one a live thread). */
 const MAX_RINGS = 256;
 /**
  * GPU workers a box may have at once. Each holds WebGL contexts, of which a page keeps few (Chromium 16 at once,
@@ -37,6 +37,7 @@ export class GpuSession {
   readonly proc: Process;
   private readonly memory: WebAssembly.Memory;
   private readonly port: MessagePort;
+  /** A base for each ring given and not yet closed or given up (the worker says which): one place may be twice. */
   private readonly rings: number[] = [];
   /** Lets the memory go back to the pool (Mm.hold), once the worker is done with it. */
   private unhold: (() => void) | null;
@@ -118,8 +119,11 @@ export class GpuSession {
   }
 
   private heard(m: FromGpu): void {
-    if (m.type === 'ring-error') this.log(`gpu: process ${this.proc.pid}'s ring at ${m.base} was given up: ${m.message}`);
-    else if (m.type === 'capturing') this.captures.get(m.id)?.extend();
+    if (m.type === 'ring-error' || m.type === 'ring-closed') {
+      const i = this.rings.indexOf(m.base);
+      if (i >= 0) this.rings.splice(i, 1);
+      if (m.type === 'ring-error') this.log(`gpu: process ${this.proc.pid}'s ring at ${m.base} was given up: ${m.message}`);
+    } else if (m.type === 'capturing') this.captures.get(m.id)?.extend();
     else if (m.type === 'captured') {
       const entry = this.captures.get(m.id);
       this.captures.delete(m.id);
@@ -142,11 +146,9 @@ export class GpuSession {
     const size = i32[h + SIZE] >>> 0;
     if (i32[h + MAGIC] !== RING_MAGIC || i32[h + VERSION] !== RING_VERSION) throw new KError(E.INVAL, `gpu: the ring at ${base} is not one of version ${RING_VERSION}`);
     if (!validSize(size) || base + HEADER_BYTES + size > buffer.byteLength) throw new KError(E.FAULT, `gpu: the ring at ${base} of ${size} bytes is not in the memory`);
-    if (!this.rings.includes(base)) {
-      if (this.rings.length >= MAX_RINGS) throw new KError(E.NOSPC, `gpu: more than ${MAX_RINGS} rings`);
-      this.rings.push(base);
-    }
-    // Again where one was: a later thread's ring where an ended thread's was (the worker reads a ring it has once).
+    if (this.rings.length >= MAX_RINGS) throw new KError(E.NOSPC, `gpu: more than ${MAX_RINGS} rings`);
+    // Again where one was: a later thread's ring where an ended thread's was, before the worker said that one closed.
+    this.rings.push(base);
     this.post({ type: 'ring', base });
   }
 
@@ -195,7 +197,7 @@ export class GpuSession {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    for (const base of this.rings) loseRing(this.memory.buffer, base);
+    for (const base of new Set(this.rings)) loseRing(this.memory.buffer, base);
     for (const entry of this.captures.values()) entry.done(null);
     this.captures.clear();
     this.canvases.clear();

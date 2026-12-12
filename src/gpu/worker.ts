@@ -209,6 +209,7 @@ function start(wasm: WebAssembly.Memory, native: boolean, api: number): void {
         send({ type: 'captured', id, width, height, rgba }, rgba ? [rgba.buffer] : []);
       },
       ringError: (base, message) => send({ type: 'ring-error', base, message }),
+      ringClosed: (base) => send({ type: 'ring-closed', base }),
       log: (message) => console.warn(`[h5box gpu] ${message}`),
       now: () => performance.now(),
       webgpu,
