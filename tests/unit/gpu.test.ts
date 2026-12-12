@@ -1078,6 +1078,7 @@ function session(given: Record<number, unknown> = {}) {
   const logs: string[] = [];
   let now = 0;
   const capturing: number[] = [];
+  const closed: number[] = [];
   const host: SessionHost = {
     canvas: (w, h) => {
       const c = fakeCanvas(gl, `own${own.length}`);
@@ -1088,13 +1089,14 @@ function session(given: Record<number, unknown> = {}) {
     capturing: (id) => void capturing.push(id),
     captured: (id, w, h, rgba) => void captured.push([id, w, h, rgba]),
     ringError: (_base, m) => void logs.push(m),
+    ringClosed: (base) => void closed.push(base),
     log: (m) => void logs.push(m),
     now: () => now,
   };
   const { buffer, mem, w, r } = ring();
   const s = new GpuSession(host, mem);
   const rg = s.addRing(r)!;
-  return { s, w, rg, calls, own, capturing, captured, logs, buffer, advance: (ms: number) => (now += ms) };
+  return { s, w, rg, calls, own, capturing, captured, closed, logs, buffer, advance: (ms: number) => (now += ms) };
 }
 
 describe('gpu: EGL in the worker', () => {
@@ -1397,12 +1399,13 @@ describe('gpu: EGL in the worker', () => {
     assert.equal(rg.reader.pending(), 0);
   });
 
-  it('h5CloseRing (its thread ends): the ring is forgotten, and its writer told that all of it was read (it frees the ring then)', () => {
-    const { s, w, rg, buffer } = session();
+  it('h5CloseRing (its thread ends): the ring is forgotten, the kernel told, and its writer that all of it was read (it frees the ring then)', () => {
+    const { s, w, rg, buffer, closed } = session();
     w.put(OPS.h5Sync);
     w.put(OPS.h5CloseRing);
     assert.equal(s.serve(rg), true);
     assert.equal(s.rings.size, 0);
+    assert.deepEqual(closed, [1024]);
     const i32 = new Int32Array(buffer);
     assert.equal(Atomics.load(i32, (1024 >> 2) + TAIL), Atomics.load(i32, (1024 >> 2) + HEAD), 'the writer sees it all read');
   });
@@ -1552,6 +1555,55 @@ describe('gpu: the kernel\'s sessions (/dev/gpu)', () => {
       assert.throws(() => sa.ring(0xffc0), (e: KError) => e.errno === E.FAULT);
       header(a.memory, 0x10000);
       sa.ring(0x10000);
+    } finally {
+      t.close();
+    }
+  });
+
+  it('counts the rings that live: one the worker says closed or given up makes room for another thread\'s', async () => {
+    const t = kernelGpu();
+    try {
+      const p = t.proc(42);
+      const s = await t.gpu.connect(p);
+      const worker = t.workers[0].port;
+      const give = (base: number) => {
+        header(p.memory, base);
+        s.ring(base);
+      };
+      // Threads come and go, each with its ring where malloc put it: over its life a process has more than it may at once.
+      for (let i = 0; i < 300; i++) {
+        const base = 4096 + i * 64;
+        give(base);
+        worker.postMessage(i % 2 ? { type: 'ring-closed', base } : { type: 'ring-error', base, message: 'test' });
+        await settle(0);
+      }
+      await settle();
+      const live = Array.from({ length: 256 }, (_, i) => 4096 + (300 + i) * 64);
+      live.forEach(give);
+      assert.throws(() => give(4096), (e: KError) => e.errno === E.NOSPC);
+      worker.postMessage({ type: 'ring-closed', base: live[0] });
+      await settle();
+      give(4096);
+    } finally {
+      t.close();
+    }
+  });
+
+  it('ends a session at exec or exit while a ring is counted twice (a later thread\'s where an ended one\'s was): it is lost once', async () => {
+    const t = kernelGpu();
+    try {
+      const p = t.proc(43);
+      const s = await t.gpu.connect(p);
+      header(p.memory, 8192);
+      s.ring(8192);
+      const w = header(p.memory, 8192);
+      s.ring(8192);
+      const i32 = new Int32Array(p.memory.buffer);
+      const reply = Atomics.load(i32, (8192 >> 2) + REPLY);
+      t.gpu.release(p);
+      assert.equal(w.lost, true);
+      // Xor-ed twice its words would be as they were, and a thread waiting on them could miss the wake.
+      assert.notEqual(Atomics.load(i32, (8192 >> 2) + REPLY), reply);
     } finally {
       t.close();
     }

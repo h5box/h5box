@@ -50,6 +50,7 @@ export interface SessionHost {
   capturing?(id: number): void;
   captured(id: number, width: number, height: number, rgba: Uint8Array | null): void;
   ringError(base: number, message: string): void;
+  ringClosed?(base: number): void;
   log(message: string): void;
   now(): number;
   /** The session's WebGPU, made (and its script loaded) the first time; RingError if it cannot be (none: no WebGPU). */
@@ -379,6 +380,7 @@ export class GpuSession {
         r.done();
         this.rings.delete(r.base);
         if (ring.context?.ring === ring) ring.context.ring = null;
+        this.host.ringClosed?.(r.base);
         return;
       case OPS.h5ClientArray:
       case OPS.h5String: {

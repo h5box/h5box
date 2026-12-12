@@ -282,6 +282,7 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 - llama 的许可补全与发版登记（[任务书](tasks/llama-licenses.md)）：网页经 CSS 引进的包、两条缺正文的 MIT、dexie 的 NOTICE、清单与嵌入网页的比对，再登记进 `tools/release/`。**v0.11 发版前必须合入**，守卫补洞第 2 轮合入后派。
 - 发版许可守卫补洞第 2 轮（[任务书](tasks/release-guard-2.md)）：crate 条目没锚定、“不附：”与“-”说法是自由开关、备注识别词太窄、守卫测试只数 FAIL 行。**v0.11 发版前必须合入**。
 - 演示回放（12-12 showcase 审查留下）：模型跑错但退出码为 0 的调用（英文 12.1、18.1）按写明的理由标成失败，转换器加一项、回放栏照失败显示；第 3 段“本地大模型”一集待用户看过新第 1 集再定。
+- GPU 环登记失败要出声（12-13 gpu-ring-close 审查留下）：`ring.c` 的 `get_ring` 与 `h5vk_ring.c` 在 ioctl 失败后静默丢命令，改为每进程首次失败打一行 stderr（带 errno），`ENOSPC` 不永久置失败；要重编 GLES/WebGPU/llama 静态库、Vulkan ICD 与 `gles-ring.wasm`。另：`ringClosed?` 改必选、新内核配旧 `gpu.worker.js` 会占名额。
 - 站点文件路径带构建版本：`dist/` 的文件名不带版本，浏览器或代理里留着的旧 JS 会和新首页混用（12-12 部署后，旧缓存的浏览器报 `this.host.loadApps is not a function`）。v0.11 重新部署 h5box.dev 前做。
 - 演示站与 h5box.dev 部署的镜像里有 GPL 程序：用的程序包须是已发布的版本，或 GPL 部分与已发布版逐字节一致（对应源码在那个 release）；v0.11 发版后用新包重新部署。
 

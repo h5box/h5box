@@ -209,6 +209,7 @@ function start(wasm: WebAssembly.Memory, native: boolean, api: number): void {
         send({ type: 'captured', id, width, height, rgba }, rgba ? [rgba.buffer] : []);
       },
       ringError: (base, message) => send({ type: 'ring-error', base, message }),
+      ringClosed: (base) => send({ type: 'ring-closed', base }),
       log: (message) => console.warn(`[h5box gpu] ${message}`),
       now: () => performance.now(),
       webgpu,
@@ -230,6 +231,8 @@ function fromKernel(m: ToGpu): void {
         // On the memory as it is now: the ring may be where it grew since the start.
         const ring = session.addRing(new RingReader(memory.buffer(), m.base));
         if (ring) loop(ring);
+        // The same ring given again while it is read: the kernel counted it twice, its place goes back.
+        else send({ type: 'ring-closed', base: m.base });
       } catch (err) {
         if (!isRingError(err)) throw err;
         send({ type: 'ring-error', base: m.base, message: err.message });

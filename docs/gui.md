@@ -84,10 +84,10 @@
 
 ### GPU Worker、命令环与隔离约束
 
-- **生命周期与不复用**：`/dev/gpu`（`10:242`）仅在浏览器宿主注册（Node 下无此设备，`eglInitialize` 返 `EGL_FALSE` / `EGL_NOT_INITIALIZED` 并打印一次 stderr）。每进程按需由页面或 frame 文档（frame 下经 `blob:` URL 并传原 `url` 供 `importScripts` 找 `gpu.webgpu.js`）建一个 GPU Worker，**不入池复用**：进程 `execve`/退出/被杀时内核将所有环置 `STATE_LOST` 并异或敲醒 `REPLY`/`TAIL`/`BELL`，Worker 销毁上下文后 `self.close()`；内核以 `Mm.hold()` 扣住进程内存直到收到 `'closed'` 才归还内存池。`fork` 子进程经 `pthread_atfork` 丢弃旧 fd 与环，再用时另起新 Worker。
+- **生命周期与不复用**：`/dev/gpu`（`10:242`）仅在浏览器宿主注册（Node 下无此设备，`eglInitialize` 返 `EGL_FALSE` / `EGL_NOT_INITIALIZED` 并打印一次 stderr）。每进程按需由页面或 frame 文档（frame 下经 `blob:` URL 并传原 `url` 供 `importScripts` 找 `gpu.webgpu.js`）建一个 GPU Worker，**不入池复用**：进程 `execve`/退出/被杀时内核将所有未关闭的环置 `STATE_LOST` 并异或敲醒 `REPLY`/`TAIL`/`BELL`，Worker 销毁上下文后 `self.close()`；内核以 `Mm.hold()` 扣住进程内存直到收到 `'closed'` 才归还内存池。`fork` 子进程经 `pthread_atfork` 丢弃旧 fd 与环，再用时另起新 Worker。
 - **并发与校验上限**：
   - 每 box 最多 **8 个**活 GPU Worker（含关闭中尚未报 `'closed'` 者；若 8 槽仅被关闭中 Worker 占满，新 `connect()` 最多等 `CLOSE_WAIT_MS = 100 ms` 再返 `EBUSY`，程序可退软件渲染）。非 frame 模式下 box 与嵌入页共享页面 16 个 WebGL 上下文名额，要隔离须用 frame。
-  - 每进程最多 **256 个**环（`ENOSPC`）、**4 个**活 EGL 上下文（`egl.c` 对齐 Chromium 每 Worker 上限，超限 `EGL_BAD_ALLOC`）。
+  - 每进程同时活着的环最多 **256 个**（`ENOSPC`；线程关掉的环让出名额）、**4 个**活 EGL 上下文（`egl.c` 对齐 Chromium 每 Worker 上限，超限 `EGL_BAD_ALLOC`）。
   - `GPU_IOC_RING` 校验 64 字节对齐、魔数/版本、大小 4 KiB–16 MiB 的 2 的幂且在内存内（`arm64` ABI 另要求 `base >= 0x10000`），否则拒 `EFAULT`/`EINVAL`。坏 op 或越界字数仅作废该环并唤醒等它的线程（不崩 Worker、不波及同进程其他 GL 环；放过 WebGPU 命令的环作废会连带作废事件环）；越界指针与 WebGL 异常记为 `GL_INVALID_VALUE` 并照常应答。
 - **批处理、内存增长与代码生成**：
   - 每线程首次用时经 `posix_memalign` 分配 512 KiB 环；数据 **≤ 32 KiB（`INLINE_MAX`）内联进环**，更大走指针并同步等 Worker 直读进程内存（内存增长后 Worker 调 `memory.grow(0)` 刷新视图应对 V8 懒通知）。
