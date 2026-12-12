@@ -2,10 +2,17 @@
 // files come together again for npm run regress -- summary.
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
-import { WORKSTATION_ONLY, mergeShards, report, split } from '../../scripts/regress-ci.ts';
+// Through the namespace: a function the script lacks fails its own test, not the file.
+import * as ci from '../../scripts/regress-ci.ts';
 import { checkPlan, type Plan } from '../../scripts/regress-plan.ts';
-import type { LaneResult } from '../../scripts/regress.ts';
+import { RERUN_AT_MOST, type LaneResult } from '../../scripts/regress.ts';
+import { nodeKey } from '../../scripts/regress-node.ts';
+
+const { WORKSTATION_ONLY, mergeShards, report, split } = ci;
+const root = path.resolve(import.meta.dirname, '../..');
 
 const all = { unit: ['tests/unit/a.test.ts', 'tests/unit/b.test.ts'], integration: ['tests/integration/a.test.ts', 'tests/integration/b.test.ts', 'tests/integration/c.test.ts', 'tests/integration/d.test.ts', 'tests/integration/e.test.ts'] };
 const lane = (name: Plan['lanes'][number]['lane'], files: string[] | null) => ({ lane: name, files, why: Object.fromEntries((files ?? ['*']).map((f) => [f, ['because']])), recordOnly: false });
@@ -28,8 +35,8 @@ function result(files: { file: string; failed?: number }[], ms: number): LaneRes
 }
 
 describe('regress-ci', () => {
-  it('the workstation-only list names test files that are there', () => {
-    for (const f of Object.keys(WORKSTATION_ONLY)) assert.ok(/^tests\/(unit|integration)\/[^/]+\.test\.ts$/.test(f), f);
+  it('the workstation-only list names unit or integration test files that are in the tree', () => {
+    for (const f of Object.keys(WORKSTATION_ONLY)) assert.ok(/^tests\/(unit|integration)\/[^/]+\.test\.ts$/.test(f) && fs.existsSync(path.join(root, f)), f);
   });
 
   it('a full plan: the type check and unit tests in one job, the integration tests in shards that hold each file once; the browser lanes elsewhere', () => {
@@ -76,21 +83,76 @@ describe('regress-ci', () => {
     assert.equal(m.env.shards, 2);
   });
 
-  it("a planned file that no shard has a result of fails the lane (its shard's job ended first)", () => {
-    const shards = [result([{ file: 'tests/integration/a.test.ts' }], 50)];
-    assert.equal(mergeShards(shards, ['tests/integration/a.test.ts']).ok, true);
-    const m = mergeShards(shards, ['tests/integration/a.test.ts', 'tests/integration/b.test.ts']);
-    assert.equal(m.ok, false);
-    assert.equal(m.counts.failed, 1);
-    assert.deepEqual(m.failures.map((f) => [f.file, f.name]), [['tests/integration/b.test.ts', 'no result']]);
-  });
-
-  it('the report lists each file, the workstation-only ones, a shard that left no result and the lanes that ran elsewhere', () => {
+  it('the report lists each file, the workstation-only ones and the lanes that ran elsewhere', () => {
     const s = split(full, 2, undefined, all, { 'tests/integration/e.test.ts': 'a toolchain' });
     const text = report([result([{ file: 'tests/integration/a.test.ts', failed: 1 }, { file: 'tests/integration/b.test.ts' }], 1)], s.plan, { 'tests/integration/e.test.ts': 'a toolchain' });
     assert.match(text, /`tests\/integration\/e\.test\.ts`: on the workstation only \(a toolchain\)/);
-    assert.match(text, /`integration: tests\/integration\/c\.test\.ts`: planned, no result/);
     assert.match(text, /lane `e2e:chromium`: planned, runs on the workstation/);
     assert.match(text, /\| `tests\/integration\/a\.test\.ts` \| FAIL \| 1 \| 1 \| 0 \| 1\.0 \|/);
+  });
+
+  // Review of 12-12 (docs/tasks/ci-actions.report.md, 返工): each of these failed on the script before it.
+
+  const twelve = Array.from({ length: 12 }, (_, i) => `tests/integration/f${String(i).padStart(2, '0')}.test.ts`);
+  /** A shard of `files` that each failed the first time and passed when run again. */
+  const flaky = (files: string[]): LaneResult => ({ ...result(files.map((file) => ({ file })), 10), passedOnRerun: files.map((file) => ({ file, failures: [{ name: 'x', error: 'first' }] })) });
+
+  it(`1: more than ${RERUN_AT_MOST} files that failed the first time across the shards fail the lane, as in one lane`, () => {
+    const m = mergeShards([0, 1, 2, 3].map((i) => flaky(twelve.slice(i * 3, i * 3 + 3))));
+    assert.equal(m.ok, false);
+    assert.equal(m.passedOnRerun, undefined);
+    assert.deepEqual([...new Set(m.failures.map((f) => f.file))].sort(), twelve);
+    assert.ok(m.notes.some((n) => n.includes(`more than ${RERUN_AT_MOST}`)));
+    const few = mergeShards([flaky(twelve.slice(0, 2)), flaky(twelve.slice(2, 4))]);
+    assert.equal(few.ok, true);
+    assert.equal(few.passedOnRerun?.length, 4);
+  });
+
+  const parts = (results: LaneResult[][]) =>
+    results.map((rs, i) => ({ part: `integration-${i + 1}`, plan: { ...full, lanes: [lane('integration', [`tests/integration/p${i}.test.ts`, `tests/integration/q${i}.test.ts`])] }, results: rs }));
+
+  it("2: a shard's own verdict stands when it has a result file: a file with no counts of its own (no tests, process.exit) does not fail", () => {
+    const g = ci.gather(parts([[result([{ file: 'tests/integration/p0.test.ts' }], 1)]]));
+    assert.equal(g.length, 1);
+    assert.equal(mergeShards(g).ok, true);
+    assert.equal(mergeShards(g).failures.length, 0);
+  });
+
+  it('2: a file killed in its shard counts once, not again as "no result"', () => {
+    const killed = { ...result([{ file: 'tests/integration/p0.test.ts' }], 1), ok: false, counts: { passed: 1, failed: 1, skipped: 0, todo: 0, cancelled: 0, skippedGroups: 0 }, failures: [{ file: 'tests/integration/q0.test.ts', name: 'q0', error: 'killed' }] };
+    const m = mergeShards(ci.gather(parts([[killed]])));
+    assert.equal(m.failures.length, 1);
+    assert.equal(m.counts.failed, 1);
+    assert.doesNotMatch(report([m], null), /no result/);
+  });
+
+  it('2: a job with no result file of its lane fails each file it planned', () => {
+    const m = mergeShards(ci.gather(parts([[result([{ file: 'tests/integration/p0.test.ts' }, { file: 'tests/integration/q0.test.ts' }], 1)], []])));
+    assert.equal(m.ok, false);
+    assert.deepEqual(m.failures.map((f) => [f.file, f.name]), [['tests/integration/p1.test.ts', ci.NO_RESULT], ['tests/integration/q1.test.ts', ci.NO_RESULT]]);
+    assert.match(report([m], null), /`integration: tests\/integration\/p1\.test\.ts`: no result \(the job integration-2 ended without a result file of integration\): failed/);
+  });
+
+  it('3: passedOnRerun and unfinished come from every shard', () => {
+    const m = mergeShards([result([{ file: 'tests/integration/a.test.ts' }], 1), { ...flaky(['tests/integration/b.test.ts']), unfinished: ['tests/integration/b.test.ts'] }]);
+    assert.deepEqual(m.passedOnRerun?.map((p) => p.file), ['tests/integration/b.test.ts']);
+    assert.deepEqual(m.unfinished, ['tests/integration/b.test.ts']);
+  });
+
+  it('4: the report marks FAIL a file with a failure though node:test counted none failed (a cancelled test)', () => {
+    const r = { ...result([{ file: 'tests/integration/a.test.ts' }], 1), ok: false, failures: [{ file: 'tests/integration/a.test.ts', name: 'never ends', error: 'cancelled' }] };
+    assert.match(report([r], null), /\| `tests\/integration\/a\.test\.ts` \| FAIL \|/);
+  });
+
+  it("5: a change of the CI's own files runs everything; others what they reach", () => {
+    assert.equal(ci.tierOf(['.github/workflows/regress.yml'], false), 'full');
+    assert.equal(ci.tierOf(['docs/testing.md', 'scripts/regress-ci.ts'], false), 'full');
+    assert.equal(ci.tierOf(['src/kernel/kernel.ts'], false), 'affected');
+    assert.equal(ci.tierOf([], true), 'full');
+  });
+
+  it("6: node.jsexe's cache key is regress's own key of the build, with the whole Node.js version", () => {
+    assert.equal(ci.nodeCacheKey(root), nodeKey(root, path.join(root, 'demo/apps'), process.version));
+    assert.notEqual(ci.nodeCacheKey(root), nodeKey(root, path.join(root, 'demo/apps'), 'v22.0.0'));
   });
 });

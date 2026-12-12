@@ -219,10 +219,10 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
 
 门槛里的 `typecheck`、`unit`、`integration` 三道在 GitHub 自带的机器（`ubuntu-24.04`，4 核）上跑；浏览器道仍在工作站。
 
-- **触发与档**：推到 `task/**`、`claude/**`、`coord/**`、`main`；分支跑对 `origin/main` 的 `affected`，`main`、手动 `workflow_dispatch` 选 `full`、提交说明带 `[regress full]` 跑整套。同一分支新推送取消旧运行。
+- **触发与档**：推到 `task/**`、`claude/**`、`coord/**`、`main`；分支跑对 `origin/main` 的 `affected`，`main`、手动 `workflow_dispatch` 选 `full`、提交说明带 `[regress full]`、对 `origin/main` 改了 CI 自己的文件（`regress-ci.ts` 的 `CI_FILES`：`regress.yml`、`regress-ci.ts`）跑整套。同一分支新推送取消旧运行。
 - **拆计划**（`scripts/regress-ci.ts split`）：计划里的浏览器道剔出（Job Summary 列为“runs on the workstation”）；`typecheck` 与 `unit` 合一个作业，`integration` 切 4 片，按上次的用时贪心均分（`regress-plan.ts` 的 `shard()`，没有用时按文件名轮流）；计划里没有的不起作业。
-- **每个作业**：`npm ci`；夹具缓存（`node_modules/.cache/h5box-fixtures`）；程序包照 `bench.yml`，`bench/ci/fetch-apps.mjs --verify-release-sums --rebuild-node never` 取 v0.10.0 并验两层 sha256；`node.jsexe` 及 Node 源码缓存按 `NODE_INPUTS` 的哈希，`npm run regress -- --plan-file` 自己按键判断要不要重编。
-- **汇总**（`merge` → `npm run regress -- summary` → `report`）：各片合成一份一道的结果文件，退出码即运行结论；Job Summary 带 summary 原文、每个测试文件的结果表与没跑的；结果文件 artifact 留 14 天；用时存进 `actions/cache`（`regress-times-*`），给下一次切片。
+- **每个作业**：`npm ci`；程序包照 `bench.yml`，`bench/ci/fetch-apps.mjs --verify-release-sums --rebuild-node never` 取 v0.10.0 并验两层 sha256；夹具（`node_modules/.cache/h5box-fixtures`）与 `node.jsexe`（及 Node 源码）的缓存各拆成取、存两步，`node.jsexe` 的键就是 `regress-node.ts` 的 `nodeKey()`（含完整的 Node 版本，`regress-ci.ts node-key` 打出），跑完只要有结果文件（夹具与重编都成了）就存，测试失败也存；`npm run regress -- --plan-file` 自己按键判断要不要重编。
+- **汇总**（`merge` → `npm run regress -- summary` → `report`）：各片合成一份一道的结果文件，退出码即运行结论。片里有这道的结果文件就信片自己的判定；某片整个没有这道的结果文件（作业超时、机器没了）才把它计划的文件记为 `no result` 失败。**复跑按整道算上限**：每片各自复跑，合并时整道“第一次就失败”的文件（各片 `passedOnRerun` 的与不带 `rerun` 的失败）超过 `RERUN_AT_MOST` 就判败，复跑才过的转回失败并记 `note`，与一道里跑一致。Job Summary 带 summary 原文、每个测试文件的结果表（文件出现在 `failures` 里即 FAIL，含被取消的）与没跑的；结果文件 artifact 留 14 天；用时存进 `actions/cache`（`regress-times-*`，被取消的运行不存），给下一次切片。
 - **计划与结果放 `$RUNNER_TEMP`**：放在检出里会被 `regress.test.ts`“树里每个文件都有规则”当成没规则的新文件。
 - **只在工作站跑**（`scripts/regress-ci.ts` 的 `WORKSTATION_ONLY`，文件 → 原因）：目前为空，整套 129 个集成文件、109 个单元文件都在 CI 上跑。跳过的与上面“发版前 `full` 汇总里的预期跳过”一致，另有 `arm64-persist.test.ts` 两条（同样等 `tests/programs/arm64/fetch.mjs`）与 `arm64-vulkan.test.ts` 一组（未跑 `tools/toolchain/vulkan/fetch-arm64-vulkan.mjs`）。新的测试要工具链镜像或工作站的东西时登记到这张表，不删、不跳。
 - **数字**（12-12，整套）：有上次用时时墙钟 8–11 分钟（第一次按文件名切片 15 分钟）；每个作业的准备（装依赖、缓存、程序包）约 30 s；最长一片总是 `wheels.test.ts` 所在的一片（这个文件 6–7 分钟，是下限）。
