@@ -233,6 +233,10 @@
 - **持久化、离开保护与重置**：`/root` 挂 IndexedDB 卷 `h5box-desktop-home`（与开发者视图 `h5box-demo-root` 分离），多标签冲突退回内存并出顶条提示；`beforeunload` 同步查 `box.volumesPending`（[volumes.md](volumes.md)“页面的生命周期”）与标题以 `●` 开头的记事本拦截离开；有未落盘改动时每 2 s 查 `volumeStatus('/root')` 报配额/存储错。`#reset`（及 `?reset=1`）先弹窗确认（“清空”写一次性 `sessionStorage` 标记重载，绝不放 URL 防误触），删库前须拿到卷 Web Lock `h5box-volume:h5box-desktop-home`（等 3 s），拿不到说明他页占着不删。新主文件夹放欢迎文件并删开发视图的 `/root/README.txt`、`/root/demo.sh`。
 - **盒内网页 DIP 探测**：演示页无 frame，`web.links` 首调时用隐藏 iframe 请求 `box.portalUrl(1)`（空端口仍回带 DIP 的 502 页）试探 `contentDocument` 是否不可达；仅 Chromium 放行浏览器/网页/应用窗口（控制台会留一条 502），Firefox/WebKit 拒绝并提示。
 - **镜像与参数**：`demo/desktop.h5img` 装程序包全部程序（含 `NAMED_ONLY`）与全部 Python wheel（12-08 定；`apps-sc3l-dnd` 为 12,293 项 / 203.0 MB，加入 PhotoCraft 相对仅差它的 `apps-sc3n-cad` 净增 +17.10 MB / +16.31 MiB）。`boot()` 默认 `preload: 'desktop'`、`serial: true`；支持 `?lang=zh|en`、`#reset`、`?node=1`（页面模式 Node 无沙箱，须显式开启）、`?arm64=1|interp` 及网络参数（`demo/network.ts`）。
+- **新桌面与“示例”**：新家目录从 `/etc/skel/Desktop` 得到启动器后，终端与 7 款办公创作程序以外的（图形栈演示）移进桌面上的“示例”（英文 `Examples`）文件夹；已有家目录不动。
+- **AI 回放栏**（`demo/replay/`，按需载入 `replay.js`）：右侧栏把写好的脚本（`scripts.ts`）用 `h5box/agent` 的工具在本页盒子里逐步真跑，画成 AI 对话（工具调用一张卡，可展开命令与输出），不接模型、不用密钥；每个调用至少占 `hold` 毫秒，节奏每次一样。首页在 `/opt/replay` 里做（家目录是卷，检查点盖不到）；`?replay=0` 不加载。
+- **录制模式** `?record=<脚本 id>&lang=zh|en`：家目录在内存、不挂卷，桌面只留这段用到的程序，回放直接在桌面上做；幕布后预热，出“就绪”，点击后题卡、回放、片尾；`<html data-replay>` 报阶段。`node scripts/record-replay.mjs --id report --lang zh` 在 1920×1080 下录 H.264 与关键帧（需 `npm run build` 与 `demo/apps`）。
+
 ### 启动时的请求
 
 11-30，本机 4 核 Chromium 158，在 `scripts/serve.mjs` 前加人为延迟层、每请求晚答 D ms（不限带宽）；改前（`b7a8323`）与改后（`attach()` 并行、页面预取镜像头、`boot({ preload: 'desktop' })`、`DESKTOP_FIRST` 启动文件置首；演示站未传 `rootfsSha256`，不含头进缓存）交替各跑两轮，每轮每格 5 遍取中位数，往返数 ＝ `(D=100 − D=0) / 100`（含页面本身；A 为 `boot()` 完成，B 为首条 `box.exec('echo hi')` 完成）。嵌入方通用预载写法见 [embedding.md](embedding.md)“显示的预载”。
