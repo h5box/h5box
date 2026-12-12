@@ -111,7 +111,7 @@ LGPL-2.1 第 6 节要求让人能把改过的库重新链进程序：FFmpeg、LA
 
 @OMITTED@
 
-它们在 `THIRD-PARTY.md` 的“组件”里那一行写“不附”，给上游地址、版本与 sha256。Git 快照给仓库与提交：sha256 是出附件时本地 `git archive` 打的那份的，别处重打字节可能不同，以提交为准；GitHub 按标签自动生成的归档（Brotli、LVGL、Dear ImGui、raylib、libxkbcommon，Lua 按提交）GitHub 不保证字节不变，也以 sha256 为准，构建脚本钉的就是这一份（上游另发的资产，如 xkbcommon.org 的 `.tar.xz`，内容相同、字节不同）。crate 的名字、版本与 sha256 在 `rust/crates/crates.tsv`，按 `https://static.crates.io/crates/<名字>/<名字>-<版本>.crate` 取；许可文件仍在程序包附件的 `LICENSES/`。重编时按地址取来、核对 sha256，与别的源码包一起放进 `src/`。
+它们在 `THIRD-PARTY.md` 的“组件”里那一行写“不附”，给上游地址、版本与 sha256。Git 快照给仓库与提交：sha256 是出附件时本地 `git archive` 打的那份的，别处重打字节可能不同，以提交为准；GitHub 按标签自动生成的归档（Brotli、LVGL、Dear ImGui、raylib、libxkbcommon、OpenJPEG、libraqm、SheenBidi、Qhull，Lua 按提交）GitHub 不保证字节不变，也以 sha256 为准，构建脚本钉的就是这一份（上游另发的资产，如 xkbcommon.org 的 `.tar.xz`，内容相同、字节不同）。crate 的名字、版本与 sha256 在 `rust/crates/crates.tsv`，按 `https://static.crates.io/crates/<名字>/<名字>-<版本>.crate` 取；许可文件仍在程序包附件的 `LICENSES/`。重编时按地址取来、核对 sha256，与别的源码包一起放进 `src/`。
 
 Linux 内核源码 `linux-6.18.63.tar.xz`（编译时所用 UAPI 头文件的来源；`patches/linux-uapi-*.patch` 照旧附）也不附：进程序的只是这些头文件定义的常量、结构体与宏，程序包里没有头文件本身。依据是程序包的 `LICENSES/linux-uapi/Linux-syscall-note`：它的说明写着用来“to mark user space API (uapi) header files so they can be included into non GPL compliant user space application code”，正文写着“NOTE! This copyright does *not* cover user programs that use kernel services by normal system calls - this is merely considered normal use of the kernel, and does *not* fall under the heading of "derived work".”地址与 sha256 见 `THIRD-PARTY.md` 的“组件”。
 

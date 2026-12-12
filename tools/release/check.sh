@@ -33,6 +33,7 @@ set -eu
 [ $# -eq 1 ] || { echo "usage: check.sh <version>" >&2; exit 2; }
 V=$1
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/lib.sh"
 R=$(cd "${RELEASE_OUT:?the directory the release is made in}" && pwd)
 T=$R/check
 BIN=h5box-apps-$V
@@ -59,7 +60,6 @@ S=$T/$SRC
 TMPD=$T/tmp
 mkdir "$TMPD"
 : > "$TMPD/added"
-. "$here/lib.sh"
 fails=$T/fails
 : > "$fails"
 fail() { echo "FAIL $*" | tee -a "$fails"; }
@@ -300,9 +300,12 @@ rows omit | awk -F '\t' '$1 == "upstream" { print $2 }' | while read -r c; do
     grep -q "$h" "$TMPD/row" || fail "组件 $c: does not give the sha256 of $f ($h)"
   done
   [ -n "$(ls -A "$B/LICENSES/$c" 2>/dev/null)" ] || fail "LICENSES/$c/ is not there or empty"
-  for d in "$B/THIRD-PARTY.md" "$B/README.md" "$S/README.md"; do
-    grep -v '^| ' "$d" | grep -F "upstream/$c/" | cut -c1-120 | while read -r l; do fail "${d#"$T/"} says upstream/$c/ is there: $l"; done
-  done
+  says_there "$c" "$B/THIRD-PARTY.md" "$B/README.md" "$S/README.md" "$here/../../NOTICE" | while read -r l; do fail "it says upstream/$c/ is there: $l"; done
+done
+# A hosted line: its component is omitted or attached, and apps/ has its file.
+rows hosted | while IFS="$tab" read -r c n l f x; do
+  [ -e "$S/upstream/$c" ] || rows omit | grep -qx "upstream$tab$c" || fail "hosted $n: upstream/$c/ is neither attached nor omitted"
+  [ -f "$B/apps/$f" ] || fail "hosted $n: apps/$f is not there"
 done
 # An omitted crate: not in the source attachment; rust/crates/crates.tsv gives its sha256 (archive/'s), LICENSES/ its
 # licence files; its licence expression is of permissive identifiers only (lib.sh: spdx).
@@ -328,22 +331,21 @@ done
 cut -c67- "$TMPD/sums" | LC_ALL=C sort -u | LC_ALL=C comm -23 "$TMPD/expected" - > "$TMPD/lost"
 while read -r f; do fail "$f is neither in the source attachment nor in archive/"; done < "$TMPD/lost"
 echo "source: $(wc -l < "$TMPD/expected") files of $P's and of this release's inputs, $(wc -l < "$TMPD/omitted") of them in archive/"
-# Two layers, as far as THIRD-PARTY.md's two tables tell (guard.awk): an omitted component is under permissive
-# licences only (a list, not a deny list); it, or the program of an omit crates line, goes into no file with a GPL,
-# LGPL or unknown licence or component; every component of 文件 is a row of 组件; "按 X 用" picks a branch X of an OR.
-# Only the components of noted may have a licence note.
-noted=linux-uapi
-section 组件 > "$TMPD/rows-组件"
-section 文件 > "$TMPD/rows-文件"
-rows omit > "$TMPD/omit"
-LC_ALL=C awk -F '\t' -v ok="$CRATES_OK" -v noted="$noted" -f "$here/spdx.awk" -f "$here/guard.awk" \
-  "$TMPD/omit" "$TMPD/rows-组件" "$TMPD/rows-文件" > "$TMPD/copyleft"
+# Two layers, as far as THIRD-PARTY.md's two tables and crates.tsv tell (lib.sh: guard; guard.awk): an omitted
+# component (and what is hosted in it) is under permissive licences only (a list, not a deny list); it, or the
+# program of an omit crates line, goes into no file with a GPL, LGPL or unknown licence or component, nor links such a
+# crate; every component of 文件 is a row of 组件; "按 X 用" picks a branch X of an OR. Only guard_noted's components
+# may have a licence note. guard-test.sh then shows that the guard fails each hole it has had, on these tables.
+guard "$B/THIRD-PARTY.md" "$B/LICENSES/rust-crates/crates.tsv" > "$TMPD/copyleft"
 grep -v '^FAIL' "$TMPD/copyleft" || true
 grep '^FAIL' "$TMPD/copyleft" | while read -r x m; do fail "$m"; done
+TMPD=$TMPD sh "$here/guard-test.sh" "$B/THIRD-PARTY.md" "$B/LICENSES/rust-crates/crates.tsv" "$here/../../NOTICE" > "$TMPD/guard-test" 2>&1 ||
+  fail "guard-test.sh: $(grep -v '^ok ' "$TMPD/guard-test" | head -n 3 | tr '\n' ' ')"
+grep '^ok ' "$TMPD/guard-test" | cut -c1-160
 # An omit line with a licence note: the note is in LICENSES/<component>/, and no file of apps/ (nor a member of its
 # tarballs and wheels) is a header of the kernel's UAPI directories (linux/, asm/, asm-generic/): only what they
 # define is compiled into the programs.
-rows omit | awk -F '\t' -v n=" $noted " '$1 == "upstream" && NF == 3 && index(n, " " $2 " ") { print $2 "\t" $3 }' | while IFS="$tab" read -r c note; do
+rows omit | awk -F '\t' -v n=" $guard_noted " '$1 == "upstream" && NF == 3 && index(n, " " $2 " ") { print $2 "\t" $3 }' | while IFS="$tab" read -r c note; do
   [ -s "$B/LICENSES/$c/$note" ] || fail "LICENSES/$c/$note is not there or empty"
   (cd "$B/apps" && { find . -type f | sed 's|^\./||'
     find . -name '*.tar.gz' -o -name '*.tgz' | while read -r a; do tar -tzf "$a"; done

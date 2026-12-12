@@ -13,7 +13,8 @@ function spdx(x, set,   e, i, n, t, tok) {
   for (i = 1; i <= n; i++) {
     t = tok[i]
     if (t == "WITH") { i++; if (!(tok[i] in set)) { sub(/[^ ]+ $/, "", e); e = e "0 " }; continue }
-    if (t != "AND" && t != "OR" && t != "(" && t != ")") t = (t in set) ? 1 : 0
+    # an identifier with + (or later; SPDX's old form) is taken as itself
+    if (t != "AND" && t != "OR" && t != "(" && t != ")") { sub(/\+$/, "", t); t = (t in set) ? 1 : 0 }
     e = e t " "
   }
   while (match(e, /\( [^()]*\)/)) e = substr(e, 1, RSTART - 1) spdx_flat(substr(e, RSTART + 2, RLENGTH - 4)) substr(e, RSTART + RLENGTH)
