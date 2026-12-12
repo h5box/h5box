@@ -101,3 +101,47 @@
 - 视频在容器的无头 Chromium（SwiftShader）里录，GPU 机器上帧率会更高；脚本支持 `--url` 录别处的页面，但浏览器仍是本机的。
 - `site/replay` 两个提交的作者是原作者身份，合入前照约定由统筹统一。
 - 老访客已有的家目录不会自动把演示程序收进“示例”（只对新家目录做，不动用户数据）。
+
+## 第 2 段：开发者工作流、桌面办公（12-12）
+
+`git merge origin/main`（到 `7318eaaa`，无冲突）后做。提交 `b985b4f6`（盒内浏览器开网址）、`33524189`（两段回放、录制、端到端）。
+
+### 两段回放
+
+- **开发者**（`?record=dev`，“一个小网页，从建项目到提交”）：用户要番茄钟小网页 → `mkdir pomodoro && git init` → heredoc 写 `index.html`/`style.css`/`app.js`（主色一个 CSS 变量）→ `python3 -m http.server 8000` 后台起、`curl` 等到 `HTTP/1.0 200 OK` → `h5box-chrome http://localhost:8000` 盒里的浏览器打开预览 → 提交第一版 → 用户追问“颜色换成绿色吧”→ `sed` 改主色、`git diff` → 再 `h5box-chrome` 同址（同一标签页重载，红变绿）→ 提交，`git log` 两条。全程只用镜像里的 git、python3、curl，不碰外网。
+- **办公**（`?record=office`，“一张产品图，变成一页 PDF”）：摆好产品图和卖点 → Pillow 量出 1200×900、平均亮度 61 → “图像编辑”打开 → `photocraft ctl` 色阶（白场 205、gamma 1.7）+ 自然饱和度 25、另存 JPEG，亮度 61 → 120 → “演示”打开，`deckcraft ctl` 新建、标题、插调亮的图、卖点成项目符号、存 `.pptx` → `file.export` 出 PDF → “PDF”打开。
+- **没有换掉的步骤**：任务书第 4 集每一步都做成了。两处说明：产品图不是照片，是 numpy/Pillow 现画的（不往仓库塞图片；钢杯木盖、偏暗偏冷，回放开始前在目录里跑 2 s 左右）；“图像编辑”在录制时开了 GPU 通路（见下）。
+- 回放脚本加了三样（`scripts.ts`）：`user` 步（对话中途用户追问，像真对话）、`setup`（写完 `files` 后在目录里跑的命令，造非文本文件）、`clean`（每次放之前停掉上次留下的服务）。每次放前还会关掉上次开的窗口（首页第一次放不动访客的窗口）。
+
+### 改到的非回放代码
+
+- `src/browser/host.ts`：`h5box-chrome <网址>`（非管道）原先只开浏览器窗口、丢掉网址，等到宿主关会话才返回。现在如真 Chrome：在窗口里开标签页，命令随即返回 0，标签页留着；同址（含正在去的）已开就切过去并重载。网址参数本来就由 `src/shared` 的 `parseChromeArgs` 解析好，没改 `src/shared`。单测一条（首开、同址带尾斜杠再开只重载）。
+- **“图像编辑”的 CPU 弹框，两个原因**：
+  1. 预热时起一次程序再 `kill`，正赶上它启动没完（`~/.config/photocraft/gpu-starting.json` 还在），下次启动日志 “the previous start didn't finish … using cpu”，弹“已切换到 CPU 渲染”。改为预热按关闭按钮关窗（`display.close`）、等进程退了再 `kill` 兜底；实测关后标记不留。
+  2. 无显卡的无头浏览器（SwiftShader）本来就会让它走 CPU 路径并弹框（`docs/toolchain-rust.md` 的保护）。录制模式下 `demo/desktop.ts` 在列应用前往家目录写一份 `Exec=env PHOTOCRAFT_FORCE_GPU=1 …` 的桌面条目（家目录是内存的，不留）。`box.env`、`attach` 的 `desktop.env` 都到不了 agent 的 `launch`，所以用桌面条目。首页不动：真显卡没有弹框；无头浏览器的首页放这段会弹框，但 `ctl` 照样走通。
+- 录制和端到端里的一条 502：桌面页第一次开盒里网页时探一下 `/__portal__/<box>/1/`（端口 1 没人听）判断浏览器能否把盒里页面隔开（`keptApart`），502 是预期答复。`record-replay.mjs` 和端到端只把这一条从报错里去掉（按出错地址认）。
+
+### 验收
+
+| 条目 | 结果 |
+| --- | --- |
+| affected 计划 | typecheck 全、unit 8、integration 2、e2e chromium/firefox 各 68 个步骤文件（`host.ts` 在 `browser.host.js` 里）、noapps 1。浏览器道请统筹在工作站跑 |
+| 本机跑的 | `tsc --noEmit` 过；unit 8 个文件中 `browser`+`regress*` 116 过、其余 6 个 57 过；integration `npm-build`、`pack-dist` 5 过 |
+| 端到端 | `STEP_FILES=99-desktop-replay.mjs`（Chromium 158）：9 过 0 败，新增两步：录制 `dev`（中文）8 个调用全 done、`HTTP/1.0 200 OK`、两条提交、`style.css` 是绿色、浏览器窗口标题“番茄钟”、无报错；录制 `office`（中文）8 个调用全 done、亮度前 <70 后 >100、调亮图/pptx/pdf 都在、PDF 窗口开着、无报错。原有的报告录制中英、首页播放、1440x900 与 390x844 无滚动条仍过 |
+| 首页 | `STEP_FILES=99-desktop-page.mjs`：18 过 0 败 |
+
+### 视频（工作站 `~/h5box-toolchain/w317-showcase/`，`SHA256SUMS` 已重算，86 个文件全 OK）
+
+| 文件 | 时长 | 字节 | sha256 |
+| --- | --: | --: | --- |
+| `dev-zh.mp4` | 30.5 s | 1 112 547 | `a26c5c08f81b97fbde169de679203bb8b06f88c939405bcf083f474d4cf1558f` |
+| `dev-en.mp4` | 31.4 s | 1 142 807 | `f9afe9684b99cb89aaed8a2bc606ace2501afeea8c4a88424a2d7a4f1a1335e1` |
+| `office-zh.mp4` | 31.6 s | 1 369 479 | `8b292a93ad0e84cc6f582984b79ce4728d2b8cfc0bd288f706aa19010b102072` |
+| `office-en.mp4` | 31.5 s | 1 412 428 | `90993af51f3629968076d278dbdddc55cbafc3bcee67ab57524f36602b7e961d` |
+
+关键帧在同名目录（`frames.txt` 记时间）。1920×1080、H.264、30 fps、深色，与第 1 段同一录法；含片尾约 4 s。片尾出现时刻：dev 中 27.9 / 英 28.7 s，office 中 29.0 / 英 28.9 s。
+
+### 拿不准的
+
+- 两段约 31 s，在 30–45 s 的下沿；要长一点可加 hold（每步多停）或加一步（如开发段再点一下“开始”看倒计时走），看用户意见。
+- 浏览器道（Firefox、整套 Chromium）没在本机跑。
