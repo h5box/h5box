@@ -170,32 +170,6 @@
         text-wrap: balance;
         z-index: 2;
       }
-      /* At the screen's top right, clear of the replay column; not while a replay is recorded (?record=). */
-      html[data-record] #vk-bench-link {
-        display: none;
-      }
-      #vk-bench-link {
-        position: fixed;
-        top: 10px;
-        right: calc(var(--side, 0px) + 12px);
-        padding: 4px 10px;
-        border-radius: 999px;
-        border: 1px solid rgba(255, 255, 255, 0.18);
-        background: rgba(13, 17, 23, 0.78);
-        color: #9ecbff;
-        font: 12px/1.4 ui-monospace, 'SF Mono', Menlo, Consolas, 'PingFang SC', 'Microsoft YaHei', monospace;
-        text-decoration: none;
-        z-index: 2;
-      }
-      @media (max-width: 600px) {
-        #vk-bench-link {
-          display: none;
-        }
-      }
-      #vk-bench-link:hover {
-        background: rgba(22, 27, 34, 0.94);
-        border-color: rgba(158, 203, 255, 0.55);
-      }
       @media (prefers-reduced-motion: reduce) {
         #splash,
         .bar i {
@@ -221,7 +195,6 @@
       </div>
     </div>
     <div id="notice" role="status" hidden></div>
-    <a id="vk-bench-link" href="vulkan-bench.html" title="ARM64 Vulkan vs WebGPU 计算性能对比">Vulkan 性能对比</a>
     <!-- Without the page's own script there is nothing to say why: say it here. -->
     <script
       type="module"
