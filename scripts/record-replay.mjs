@@ -5,7 +5,7 @@
 // the DevTools screencast (JPEG with their times), made into an H.264 MP4 by ffmpeg at a steady frame rate: sharper text than
 // Playwright's own video (VP8 at 1 Mbit/s). PNG key frames: the title card, each tool call 0.6 s after it came back, the end card.
 //
-// Usage: node scripts/record-replay.mjs --id report --lang zh [--out recordings] [--url http://host/] [--fps 30] [--crf 18]
+// Usage: node scripts/record-replay.mjs --id gdp --lang zh [--out recordings] [--url http://host/] [--fps 30] [--crf 18]
 //   --url: record the page there (a GPU machine's browser is not this; this records with Chromium's own rendering)
 // Writes <out>/<id>-<lang>.mp4, <out>/<id>-<lang>/NN-*.png and frames.txt (each key frame's time in the video and step).
 
