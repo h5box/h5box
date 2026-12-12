@@ -72,7 +72,8 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
 
 - **`skipped` 与 `skippedGroups` 分开计**：`describe(..., { skip })` 整组跳过记在 `skippedGroups`，里面的 `it` 不计入 `skipped`，查漏跑时两列都要看。
 - **分片合并**：按“步骤文件 + 步骤名 + 同文件内第几次出现”合并；每片都跑的 `always` 步骤只算一次，任一片失败即判失败；某片非零退出但无失败步骤时记为崩溃失败。
-- **复跑**：复跑的文件取第二次的用例、计数与跳过，用时仍记第一次的（排程用）；道的 `ms` 含两次。分片的道复跑时照样分片。
+- **复跑**：复跑的文件取第二次的用例与跳过，用时仍记第一次的（排程用）；道的 `ms` 含两次。分片的道复跑时照样分片。计数：浏览器道按合并后的用例重数；节点道用 node:test 的计数，减去复跑文件第一次的、加上第二次的（文件没有逐文件汇总——加载就抛错或被杀——时按它的用例数）；`cancelled` 取第二次的（被取消的测试只在失败的文件里，而失败的文件都复跑了）。
+- **复跑后道过不过**：没复跑的部分按原判定通过（失败都有文件：节点道里 node:test 判失败而没有失败用例的文件，把被取消的测试或整个文件记成失败），且复跑那次自身判定通过（节点道看 node:test 的 `success`）。复跑时崩溃、卡住或没跑到的文件不算“复跑才过”；复跑本身抛错（如 noapps 重建树失败）时保留第一次的结果，`note:` 记原因。
 - **目录保护**：`summary` 目标目录既无结果文件又无 `plan.json` 时以退出码 `2` 报错，不会误判为通过；分片正确性用 `compare` 对照 1 片与 N 片结果，应输出 `the same tests ran`。
 - **发版前 `full` 汇总里的预期跳过**（缺包或夹具以外不应多出跳过）：
   - `unit`：1 条（`tests/unit/display.test.ts` 网页窗口注入输入，当前显式标 `skip`）。
@@ -140,12 +141,12 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
     | 6 | 2 | 295 / 298 | 291 / 289 | 445 / 432 | 456 / 443 | 0 / 0 |
     | 8 | 3 | 312 / 319 | 260 / 261 | 435 / 460 | 446 / 471 | 3 / 1 |
 
-    集成超过核数的 2/3 反而更慢且在 8 路露出负载失败；同线程与参数下各道并跑相对单跑各慢约 20%（集成 6 路 239 s → 295 / 298 s、Chromium 2 片 241 s → 291 / 289 s、Firefox 2 片 364 s → 445 / 432 s，8 物理核全忙）。按物理核配对分配（`pairUp` 读 `thread_siblings_list`）优于跨核奇数分配（`full` 581 s → 554 s → 整核切分）。默认 `--cpus 0-15`：门槛给集成 6 线程 4 路、Chromium 4 线程 2 片、Firefox 6 线程 3 片；`full` 各 4 线程（集成 3 路、Chromium 2 片、Firefox 2 片、WebKit `--shards 999 --pages 2`；noapps 2 片，排在最先跑完自己各道的槽，`FIRST_FREE`）。WebKit 必须一文件一页（`--shards 999`）的依据：12 片（每片约 4 文件）时，跑完 `12-worker-reuse`（当时 600 进程）后同页后续进程全报 `ENOMEM`、连带拖垮 6 步；改为每文件一页、同时 2 页（4 线程）后其余步骤不再受波及。v0.9.0 整套参考用时：1044 s（详见 [status.md](status.md)）。
+    集成超过核数的 2/3 反而更慢且在 8 路露出负载失败；同线程与参数下各道并跑相对单跑各慢约 20%（集成 6 路 239 s → 295 / 298 s、Chromium 2 片 241 s → 291 / 289 s、Firefox 2 片 364 s → 445 / 432 s，8 物理核全忙）。按物理核配对分配（`pairUp` 读 `thread_siblings_list`）优于跨核奇数分配（`full` 581 s → 554 s → 整核切分）。默认 `--cpus 0-15`：门槛给集成 6 线程 4 路、Chromium 4 线程 2 片、Firefox 6 线程 3 片；`full` 各 4 线程（集成 3 路、Chromium 2 片、Firefox 2 片、WebKit `--shards 999 --pages 2`）。noapps 与 Chromium 同规则分 `ceil(线程/2)` 片（`full` 的 4 线程槽 2 片，落到门槛的 6 线程槽时 3 片），不排在 Chromium 后，而由最先跑完自己各道的槽接走（`FIRST_FREE`）；`--dry-run` 与 `docker.json` 的 `slots` 仍把它列在 Chromium 的槽（分核用），实际用的核看 `docker.json` 的 `lanes[].cpus`。WebKit 必须一文件一页（`--shards 999`）的依据：12 片（每片约 4 文件）时，跑完 `12-worker-reuse`（当时 600 进程）后同页后续进程全报 `ENOMEM`、连带拖垮 6 步；改为每文件一页、同时 2 页（4 线程）后其余步骤不再受波及。v0.9.0 整套参考用时：1044 s（详见 [status.md](status.md)）。
   - **浏览器容器 `/tmp` 必须用 tmpfs**：Firefox 写 OPFS/目录句柄每文件都 `fsync`（回归满载时磁盘 `fsync` p90 28 ms，空闲 1.1 ms），数据目录落盘曾让 `76-localdir` 超 300 s；改为 `--tmpfs /tmp` 后单步 65 s → 5.5 s、整文件 216 s → 52 s、Firefox 整道 792–896 s → 573 s。
 
 ## 失败的归类
 
-**门槛处理原则**（12-12 起）：一道跑完，这道里失败的测试文件（单元、集成的 `.test.ts`，浏览器道的步骤文件；页面崩溃或卡住而没跑到的步骤文件也算，记在结果文件的 `unfinished`）自动单独复跑一次；`--no-rerun` 关掉（查偶发、做对照时用，`regress:docker` 同名选项传给各道）。
+**门槛处理原则**（12-12 起）：一道跑完，这道里失败的测试文件（单元、集成的 `.test.ts`，浏览器道的步骤文件）自动单独复跑一次。浏览器道一页（一片）没跑完时（进程退出码非零且没走到 `run.mjs` 最后一步），还要复跑没开始的步骤文件、停在其中的那个（在步骤之外抛错的也算：它照样记进 `files`）、以及 `run.mjs` 自己的步骤（在步骤文件之后还有几步）；记在 `run.mjs` 名下的整页检查（`always`）失败或退出非零却没有失败步骤时，复跑这一片的全部文件。这些记在结果文件的 `unfinished`自动单独复跑一次；`--no-rerun` 关掉（查偶发、做对照时用，`regress:docker` 同名选项传给各道）。
 - **复跑通过**：这道不算失败，照常合入；结果文件的 `passedOnRerun` 记下文件与第一次的失败信息，`summary` 单列 `passed when run again (<n>)` 一节，`result:` 行带上 `<n> passed only when run again`。
 - **复跑仍失败**：照旧算失败，`failures` 里两次的都留（第二次的带 `rerun`，汇总里是 `FAIL (run again)`），先按下面的清单归类，不在清单里的按新问题定位。
 - **第一次就失败（含没跑到）的文件超过 5 个**：不复跑，直接判失败（`note:` 说明），多半真坏了，复跑只拖时间。WebKit 同样复跑，仍只记录；类型检查不复跑。
@@ -171,7 +172,7 @@ npm run regress -- compare a.json b.json                 # 核对两次（如分
 - 偶见单次负载失败：`77-volumes` 页面 `Target crashed`、`79-cxx` 步骤外 300 s 无进展、`45-python` C 扩展 300 s 超时、`99-display-gridcraft` `saveInPlace` 15 s 写盘超时。
 
 **Firefox**：
-- **内容进程偶发崩溃**（`Target crashed`，宿主 dmesg 为 `DOM Worker segfault at 8`，偏移低位 `b30`，[architecture.md](architecture.md) 缺口 9；段错误甚至会落在通过的轮次里）：多见于 `12-worker-reuse`、`56-lite`、`72-webcodecs`、`99-display-shell-tasks`；崩后该片后续步骤没跑到，记进 `unfinished` 随失败文件一起自动复跑；合计超过 5 个文件时不复跑，须整道重跑。
+- **内容进程偶发崩溃**（`Target crashed`，宿主 dmesg 为 `DOM Worker segfault at 8`，偏移低位 `b30`，[architecture.md](architecture.md) 缺口 9；段错误甚至会落在通过的轮次里）：多见于 `12-worker-reuse`、`56-lite`、`72-webcodecs`、`99-display-shell-tasks`；崩后该片停在其中的文件、没跑到的文件与 `run.mjs` 自身步骤记进 `unfinished` 随失败文件复跑（若是无失败步骤的崩溃或整页检查失败，则是这一片的全部文件）；合计超过 5 个文件时不复跑、判失败，须整道重跑——Firefox 门槛道 2–3 片，一片通常二三十个文件，所以崩溃多半仍要整道重跑，只有一文件一页的 WebKit 或很少文件的计划能靠自动复跑。
 - `56-lite` `page stays smooth`：满载下 5 ms `setInterval` 间隔偶超 100 ms 上限（见过 306 ms，工作站 184 轮中位 20 ms / p95 54 ms；用的是单调时钟，与对时无关）。
 - 偶见单次失败：`75-bigfile` 等 `download` 30 s 超时（256 MiB 减肥前平时已 23–34 s，现默认已减至 96 MiB）、`run.mjs` Vim 30 s 超时（超时已附 `onTerminal` 现场）、`99-display-shell-notepad` OPFS 读抛 `AbortError`。
 

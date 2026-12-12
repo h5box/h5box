@@ -9,8 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { FIRST_FREE, LAYOUT, laneOptions, runSlots, slotsFor, type Lane as DockerLane } from '../../scripts/regress-docker.ts';
-import { OWN_STEPS } from '../../scripts/regress-plan.ts';
-import { RERUN_AT_MOST, mergeRuns, rerun, type LaneResult, type RunFile } from '../../scripts/regress.ts';
+import { OWN_STEPS, shard } from '../../scripts/regress-plan.ts';
+import { LAST_CHECK, RERUN_AT_MOST, mergeRuns, rerun, type LaneResult, type RunFile } from '../../scripts/regress.ts';
 
 const root = path.join(import.meta.dirname, '../..');
 
@@ -92,34 +92,135 @@ describe('regress: failed files run again, once', () => {
     assert.deepEqual(asked, []);
   });
 
-  it('a browser lane: the step files a page did not get to run again too; WebKit is still for the record only', async () => {
-    const step = (file: string, status: Status): RunFile['steps'][number] => ({ file, name: `${file} step`, status, ms: 10 });
-    const run = (steps: RunFile['steps'], files: string[]): RunFile => ({ browser: 'webkit', version: '1', ms: 100, steps, files: files.map((file) => ({ file, ms: 40 })) });
-    // The second page crashed in b.mjs: c.mjs, after it, did not run; the third wrote no results at all.
-    const first = mergeRuns(
-      'e2e:webkit',
-      [
-        { code: 0, run: run([step(OWN_STEPS, 'ok'), step('a.mjs', 'ok')], ['a.mjs']), tail: [], units: [OWN_STEPS, 'a.mjs'] },
-        { code: 1, run: run([step('b.mjs', 'fail')], ['b.mjs']), tail: [], units: ['b.mjs', 'c.mjs'] },
-        { code: 1, run: null, tail: ['crashed'], units: ['d.mjs'] },
-      ],
-      300,
-      { node: 'v', cpus: 1, apps: 1 },
-    );
-    assert.deepEqual(first.unfinished, ['c.mjs', 'd.mjs']);
-    const { asked, again } = runs((files) =>
-      mergeRuns('e2e:webkit', [{ code: 0, run: run(files.map((f) => step(f, 'ok')), files), tail: [], units: files }], 80, { node: 'v', cpus: 1, apps: 1 }),
-    );
-    const r = await rerun(first, again);
-    // run.mjs carries the page that crashed without a failed step.
-    assert.deepEqual(asked, [[OWN_STEPS, 'b.mjs', 'c.mjs', 'd.mjs'].sort()]);
+  it('running again throws (noapps builds its tree again): the first result stays, with a note', async () => {
+    const first = result('e2e-noapps:chromium', { 'a.mjs': 'fail', 'b.mjs': 'ok' });
+    const r = await rerun(first, async () => {
+      throw new Error('the build failed');
+    });
+    assert.deepEqual({ ...r, notes: [] }, first);
+    assert.match(r.notes[0], /^running a\.mjs again failed: Error: the build failed/);
+  });
+
+  it('a run again that ends early or leaves a file out passes nothing', async () => {
+    const first = result('unit', { 'a.test.ts': 'fail', 'b.test.ts': 'fail' });
+    // b.test.ts did not run at all; a.test.ts's file failed in node:test's eyes (a cancelled test) with no failure of its own.
+    const again = { ...result('unit', { 'a.test.ts': 'ok' }), ok: false };
+    const r = await rerun(first, async () => again);
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.passedOnRerun?.map((p) => p.file), ['a.test.ts']);
+    assert.deepEqual(r.failures.map((f) => [f.file, f.name, !!f.rerun]), [['b.test.ts', 'b.test.ts test', false], ['b.test.ts', 'did not run when run again', true]]);
+  });
+});
+
+/** run.mjs's own steps (`always` ones in every page; the others where run.mjs is picked, else skipped). */
+const BEFORE = [{ name: 'page is cross-origin isolated and boots', always: true }, { name: 'own step 1' }, { name: 'own step 2' }];
+const AFTER = [{ name: 'own step after the step files' }, { name: 'the process worker script is downloaded once per boot, not once per process', always: true }, { name: 'own last step' }, { name: LAST_CHECK, always: true }];
+/** What a step file does on a page: its step passes or fails, it throws outside its steps, the step hangs (STEP_TIMEOUT, then the run stops), it logs an error to the console. */
+type Kind = 'ok' | 'fail' | 'throw' | 'stuck' | 'console' | 'skip';
+
+/**
+ * A page of tests/e2e/run.mjs with STEP_FILES=`units`, as it runs: run.mjs's steps before and after the step files, a step
+ * file in `files` once it started (its finally), the run ended by a throw outside a step or a hang (Stuck), the console
+ * check failing for an error any step file logged; `kind` says what a file does on its n-th page.
+ */
+function page(units: string[], kind: (file: string) => Kind): { code: number; run: RunFile; tail: string[]; units: string[] } {
+  const own = units.includes(OWN_STEPS);
+  const steps: RunFile['steps'] = [];
+  const files: RunFile['files'] = [];
+  let logged = false;
+  const add = (s: { name: string; always?: boolean }, status: Status) => steps.push({ file: OWN_STEPS, name: s.name, status, ms: 5, always: !!s.always, ...(status === 'fail' ? { error: 'own' } : {}) });
+  const done = () => ({ code: steps.some((x) => x.status === 'fail') || !steps.some((x) => x.name === LAST_CHECK) ? 1 : 0, run: { browser: 'chromium', version: '1', ms: 100, steps, files }, tail: [], units });
+  for (const s of BEFORE) add(s, s.always || own ? 'ok' : 'skip');
+  for (const file of units.filter((u) => u !== OWN_STEPS).sort()) {
+    const k = kind(file);
+    files.push({ file, ms: 40 });
+    if (k === 'throw') return done();
+    steps.push({ file, name: `${file} step`, status: k === 'fail' || k === 'stuck' ? 'fail' : k === 'skip' ? 'skip' : 'ok', ms: 30, ...(k === 'fail' || k === 'stuck' ? { error: `${file} ${k}` } : {}), ...(k === 'skip' ? { reason: 'no fixture' } : {}) });
+    if (k === 'stuck') return done();
+    if (k === 'console') logged = true;
+  }
+  for (const s of AFTER) add(s, s.name === LAST_CHECK ? (logged ? 'fail' : 'ok') : s.always || own ? 'ok' : 'skip');
+  return done();
+}
+
+/** A browser lane of `units` in `shards` pages as regress runs it, each file doing what `kinds` says on its n-th page (the last one after that). */
+function lane(kinds: Record<string, Kind[]>) {
+  const seen = new Map<string, number>();
+  const kind = (f: string) => {
+    const n = seen.get(f) ?? 0;
+    seen.set(f, n + 1);
+    const list = kinds[f] ?? ['ok'];
+    return list[Math.min(n, list.length - 1)];
+  };
+  return (units: string[], shards: number) => mergeRuns('e2e:chromium', shard(units, shards).map((list) => page(list, kind)), 100, { node: 'v', cpus: 1, apps: 1 });
+}
+
+describe('regress: run again, a browser lane as run.mjs runs it', () => {
+  const all = [OWN_STEPS, 'zz1.mjs', 'zz2.mjs', 'zz3.mjs'];
+  const clean = lane({})(all, 1);
+
+  it('run.mjs: its last step is LAST_CHECK, the end of a page', () => {
+    const text = fs.readFileSync(path.join(root, 'tests/e2e/run.mjs'), 'utf8');
+    const last = text.slice(text.lastIndexOf('await step('));
+    assert.ok(last.includes(`'${LAST_CHECK}'`) && last.includes('{ always: true }'), last.slice(0, 200));
+  });
+
+  it('a step file that throws outside its steps every time fails the lane (it once passed: run.mjs ran again alone)', async () => {
+    const go = lane({ 'zz2.mjs': ['throw'] });
+    const units = ['zz1.mjs', 'zz2.mjs', 'zz3.mjs'];
+    const first = go(units, 1);
+    const r = await rerun(first, async (files) => go(files, 1));
+    assert.equal(r.ok, false);
+    assert.ok(!r.passedOnRerun?.some((p) => p.file === 'zz2.mjs'), JSON.stringify(r.passedOnRerun));
+    assert.ok(r.cases.every((c) => c.file !== 'zz2.mjs'), 'zz2 has no step that ran');
+  });
+
+  it('a step file that logs an error to the console every time fails the lane (the check is run.mjs’s)', async () => {
+    const go = lane({ 'zz2.mjs': ['console'] });
+    const r = await rerun(go(['zz1.mjs', 'zz2.mjs', 'zz3.mjs'], 1), async (files) => go(files, 1));
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.failures.filter((f) => f.rerun).map((f) => f.name), [LAST_CHECK]);
+  });
+
+  it('a page that hangs once in a step file: run.mjs’s steps after the step files run again too, the counts are those of a clean run', async () => {
+    const go = lane({ 'zz2.mjs': ['stuck', 'ok'] });
+    const first = go(all, 1);
+    assert.deepEqual(first.unfinished, [OWN_STEPS, 'zz2.mjs', 'zz3.mjs']);
+    const r = await rerun(first, async (files) => go(files, 1));
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.counts, clean.counts);
+    assert.deepEqual(r.cases.map((c) => `${c.file} ${c.name} ${c.status}`).sort(), clean.cases.map((c) => `${c.file} ${c.name} ${c.status}`).sort());
+    assert.deepEqual(r.passedOnRerun?.map((p) => [p.file, p.failures.length]), [[OWN_STEPS, 0], ['zz2.mjs', 1], ['zz3.mjs', 0]]);
+  });
+
+  it('in shards: failed files in two pages run again in two, the steps of every page and the skips counted once', async () => {
+    const units = [OWN_STEPS, ...Array.from({ length: 8 }, (_, i) => `s${i}.mjs`)];
+    const kinds = { 's1.mjs': ['fail', 'ok'] as Kind[], 's6.mjs': ['fail', 'ok'] as Kind[], 's3.mjs': ['skip'] as Kind[] };
+    const go = lane(kinds);
+    const first = go(units, 2);
+    const asked: string[][] = [];
+    const r = await rerun(first, async (files) => (asked.push(files), go(files, 2)));
+    assert.deepEqual(asked, [['s1.mjs', 's6.mjs']]);
+    const want = lane({ 's3.mjs': ['skip'] })(units, 2);
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.counts, want.counts);
+    assert.deepEqual(r.skips, want.skips);
+    assert.deepEqual(r.passedOnRerun?.map((p) => p.file), ['s1.mjs', 's6.mjs']);
+  });
+
+  it('a page that crashes when run again: nothing it had passes', async () => {
+    const go = lane({ 'zz2.mjs': ['fail'] });
+    const first = go(['zz1.mjs', 'zz2.mjs'], 1);
+    const r = await rerun(first, async (files) => mergeRuns('e2e:chromium', [{ code: 1, run: null, tail: ['crashed'], units: files }], 10, { node: 'v', cpus: 1, apps: 1 }));
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.passedOnRerun, []);
+  });
+
+  it('WebKit runs again too, still for the record only', async () => {
+    const first = { ...lane({ 'zz1.mjs': ['fail', 'ok'] })(['zz1.mjs'], 1), lane: 'e2e:webkit' as const, recordOnly: true };
+    const r = await rerun(first, async (files) => ({ ...lane({})(files, 1), lane: 'e2e:webkit' as const, recordOnly: true }));
     assert.equal(r.ok, true);
     assert.equal(r.recordOnly, true);
-    assert.equal(r.unfinished, undefined);
-    assert.deepEqual(
-      r.passedOnRerun?.map((p) => [p.file, p.failures.length]),
-      [['b.mjs', 1], ['c.mjs', 0], ['d.mjs', 0], [OWN_STEPS, 1]],
-    );
   });
 });
 
@@ -135,17 +236,26 @@ describe('regress: run again, end to end', () => {
   });
   after(() => fs.rmSync(tree, { recursive: true, force: true }));
 
-  /** Test files: 'once' fails its first run only; each run of a file adds a line to <name>.runs. */
-  const write = (files: Record<string, 'ok' | 'once' | 'fail'>) => {
+  /**
+   * Test files, two tests each: 'once' fails its first run only, 'fail' every time; 'cancel' fails the first time and the
+   * second its test never settles (node:test cancels it), 'cancelled' never settles; 'load' throws as it loads the first
+   * time. Each run of a file adds a line to <name>.runs.
+   */
+  const write = (files: Record<string, 'ok' | 'once' | 'fail' | 'cancel' | 'cancelled' | 'load'>) => {
     for (const f of fs.readdirSync(tests)) fs.rmSync(path.join(tests, f));
     for (const [name, kind] of Object.entries(files)) {
       const body = [
         "import fs from 'node:fs';",
         "import { it } from 'node:test';",
+        `const runs = new URL('./${name}.runs', import.meta.url);`,
+        "fs.appendFileSync(runs, 'ran\\n');",
+        "const first = fs.readFileSync(runs, 'utf8').length === 4;",
+        kind === 'load' ? `if (first) throw new Error('${name} failed to load');` : '',
+        `it('${name} other test', () => {});`,
         `it('${name} test', () => {`,
-        `  const runs = new URL('./${name}.runs', import.meta.url);`,
-        "  fs.appendFileSync(runs, 'ran\\n');",
-        kind === 'fail' ? `  throw new Error('${name} is broken');` : kind === 'once' ? `  if (fs.readFileSync(runs, 'utf8').length === 4) throw new Error('${name} failed the first time');` : '',
+        kind === 'fail' ? `  throw new Error('${name} is broken');` : '',
+        kind === 'once' || kind === 'cancel' ? `  if (first) throw new Error('${name} failed the first time');` : '',
+        kind === 'cancelled' || kind === 'cancel' ? `  if (${kind === 'cancel' ? '!first' : 'true'}) return new Promise(() => {});` : '',
         '});',
       ];
       fs.writeFileSync(path.join(tests, `${name}.test.ts`), `${body.join('\n')}\n`);
@@ -174,6 +284,7 @@ describe('regress: run again, end to end', () => {
     assert.equal(ranTimes('fine'), 1);
     assert.equal(r.lane.ok, true);
     assert.deepEqual(r.lane.passedOnRerun?.map((p) => [p.file, p.failures.map((f) => f.name)]), [['tests/integration/flaky.test.ts', ['flaky test']]]);
+    assert.deepEqual(r.lane.counts, { passed: 4, failed: 0, skipped: 0, todo: 0, cancelled: 0, skippedGroups: 0 });
     assert.match(r.lane.passedOnRerun?.[0].failures[0].error ?? '', /flaky failed the first time/);
     for (const text of [r.stdout, r.summary.stdout]) {
       assert.match(text, /passed when run again \(1\):\n {2}integration: tests\/integration\/flaky\.test\.ts\n {4}the first time: flaky test\n {6}Error: flaky failed the first time/);
@@ -209,6 +320,36 @@ describe('regress: run again, end to end', () => {
     assert.equal(r.status, 1, r.stdout + r.stderr);
     for (let i = 0; i <= RERUN_AT_MOST; i++) assert.equal(ranTimes(`f${i}`), 1);
     assert.match(r.summary.stdout, new RegExp(`note: integration: ${RERUN_AT_MOST + 1} files failed, more than ${RERUN_AT_MOST}: none ran again`));
+  });
+
+  it('a test node:test cancels when it runs again (it never settles) fails the lane', () => {
+    write({ hangs: 'cancel', fine: 'ok' });
+    const r = regress();
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(ranTimes('hangs'), 2);
+    assert.deepEqual(r.lane.passedOnRerun, []);
+    assert.equal(r.lane.counts.cancelled, 1);
+    assert.match(r.summary.stdout, /FAIL \(run again\) tests\/integration\/hangs\.test\.ts: hangs test/);
+  });
+
+  it('a file node:test cancels a test of every time runs again with a flaky one, and fails the lane', () => {
+    write({ hangs: 'cancelled', flaky: 'once' });
+    const r = regress();
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(ranTimes('hangs'), 2);
+    assert.deepEqual(r.lane.passedOnRerun?.map((p) => p.file), ['tests/integration/flaky.test.ts']);
+    assert.equal(r.lane.counts.cancelled, 1);
+    // Without running again it fails too, as node:test says.
+    write({ hangs: 'cancelled', fine: 'ok' });
+    assert.equal(regress('--no-rerun').status, 1);
+  });
+
+  it('a file that fails to load once: the counts are those of the run again', () => {
+    write({ loads: 'load', fine: 'ok' });
+    const r = regress();
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(r.lane.counts, { passed: 4, failed: 0, skipped: 0, todo: 0, cancelled: 0, skippedGroups: 0 });
+    assert.match(r.summary.stdout, /integration +4 +0 +0 +0 .* ok/);
   });
 });
 
