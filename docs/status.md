@@ -202,7 +202,7 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 一条一行，细节在所链的手册。
 
 - **进程数**：同时存在的进程约 120 个：Chromium 一页约 123 个 WebAssembly 内存，Firefox 约 1000，WebKit 按内存最大值算额度、默认只有约 23 个；box 默认最多 96 个进程、256 个任务，多出的 `fork` 得 `EAGAIN`，内存不够时 `fork`/`execve` 等 2 秒后 `ENOMEM`；一个接一个起没有数量限制（[architecture.md](architecture.md)“浏览器差异”缺口 3，[limits.md](limits.md)）。
-- **浏览器**：WebKit 只作记录：一页的共享内存按最大值算额度，多进程、多 box 时吃紧；内存增长撞上正在建或拆的实例时页面偶发崩溃（缺口 2）；刚结束一批进程又连着起很多时内核可能停在建共享内存那一句（缺口 20，见“待定”）；程序自己代码的帧没有文件位置；WebCodecs 的 AV1 编码让页面崩溃。Firefox 的 frame 模式终端输出慢约 4 倍、不支持 DIP，负载高时内容进程偶发崩溃（缺口 9，已缓解）。各 Worker 读到的时钟相差几十微秒（[architecture.md](architecture.md)“浏览器差异”）。
+- **浏览器**：WebKit 只作记录：一页的共享内存按最大值算额度，多进程、多 box 时吃紧；内存增长撞上正在建或拆的实例时页面偶发崩溃（缺口 2）；刚结束一批进程又连着起很多时内核可能停在建共享内存那一句（缺口 20，12-12 定先快速报错，见“余项”）；程序自己代码的帧没有文件位置；WebCodecs 的 AV1 编码让页面崩溃。Firefox 的 frame 模式终端输出慢约 4 倍、不支持 DIP，负载高时内容进程偶发崩溃（缺口 9，已缓解）。各 Worker 读到的时钟相差几十微秒（[architecture.md](architecture.md)“浏览器差异”）。
 - **信号在系统调用边界和循环头取**：`prepare-wasm` 处理过的程序计算中也能进 handler（延迟约 0.2–0.7 ms，代价通常 0–5% 速度、2–4% 体积）；没有循环的长代码段要执行完，没重新处理的旧二进制只在系统调用处取（[architecture.md](architecture.md)“信号送达不做系统调用的线程”）。
 - **`fork`/`setjmp` 要预处理**：没过 `prepare-wasm` 的程序 `fork` 得 `ENOSYS`、`longjmp` 终止进程；信号 handler 里不支持；`vfork` 等同 `fork`（父进程不等子进程、看不到子进程改的内存）。
 - **进程之间不共享内存**：`MAP_SHARED` 是各进程自己的副本（可写的文件映射在 `msync`、`munmap`、退出时写回），`shmat` 得 `EOPNOTSUPP`，`shm_open`、`sem_init(pshared)` 得 `ENOSYS`，`PTHREAD_PROCESS_SHARED` 得 `ENOTSUP`，两个活着的进程对同一文件相冲突的共享映射后来的得 `ENODEV`（SQLite 的 WAL 只在独占锁下用，[node-sqlite.md](node-sqlite.md)）（[architecture.md](architecture.md)“进程之间”）。
@@ -253,11 +253,12 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 | 模块 | 进度 | 估计 |
 | --- | --- | --- |
 | 动态装载与 Python 的第三方原生包（[dynamic-loading.md](dynamic-loading.md)） | 七步已做（`dlopen`、C 扩展、编好的 wheel、C++ 异常、Rust 扩展、一个进程 255 个库）；余下按包推进；没有 Fortran 编译器，scipy 不在计划里 | 按包 |
-| 本地大模型：llama.cpp（MIT）连同 WebGPU 后端编进盒子，先做 `llama-cli`、`llama-server`（聊天网页与 OpenAI 兼容的本机接口） | 摸底完（12-07，[llama.md](llama.md)）：CPU 版能用；真显卡上 WebGPU 预填充约为 8 线程 CPU 的 13 倍；Firefox 的 Worker 没有 WebGPU、退 CPU；单文件模型目前到约 2B | 2.5–4 人天 |
+| 本地大模型：llama.cpp（MIT）连同 WebGPU 后端编进盒子，先做 `llama-cli`、`llama-server`（聊天网页与 OpenAI 兼容的本机接口） | 12-12 用户定进 v0.11。摸底完（12-07，[llama.md](llama.md)）：CPU 版能用；真显卡上 WebGPU 预填充约为 8 线程 CPU 的 13 倍；Firefox 的 Worker 没有 WebGPU、退 CPU；单文件模型目前到约 2B | 2.5–4 人天 |
 | 原生 pnpm 12：用 Rust 的 WALI 工具链把 pnpm 12 编成盒里的原生程序，不再经 `@pnpm/wasm` | 未开始（12-05 用户定入路线图）。现在经替身跑通但慢（workspace 一组 39.5 s，盒外原生 1.4 s；[npm-pm.md](compat/npm-pm.md)），12.0–12.9 没有 Wasm 构建，替身不认 `NODE_EXTRA_CA_CERTS`。先在工作站编原型、对照量时间与体积再定；要先试 Rust 的 TLS 依赖能不能编到 WALI | 未估 |
 | Go：盒里跑 Go 程序，目标含真多线程（12-06 用户定） | 第一步量完（[go-wasm.md](go-wasm.md)），多线程摸底完（[go-threads.md](go-threads.md)）；先做了内核直接运行 WASI 程序，多线程原型暂缓。路线 A（`wasip1` 加线程）先做，路线 B（自己的 `linux/wasm32`，等上游 Go 1.28 的 `wasm32`）再做；最大的风险是 Go 在 Wasm 上只有协作式抢占；要长期自己维护一份改过的 Go 工具链 | A 5–8 人周，B 再加 8–12 人周 |
 | 同线程 box：拿不到共享内存时用 JSPI 把所有进程、线程放进内核所在的线程，跑真的内核与程序，取代精简 box | 未开始，等用户想好再说（12-07 用户先定入后续计划、不急）。用户提的边界：不要隔离响应头；去掉 just-bash、精简 box 整个删掉；只做命令行。还要定：去掉 just-bash 后没有 JSPI 的浏览器不再有回退（用户在考虑）、两种方式共用一份程序包还是另备、现有方式的系统调用往返允许慢多少（调研建议 3% 以内）。调研与原型见 [jspi-threads.md](jspi-threads.md) | 未估 |
 | 串口的真设备（[serial.md](serial.md)“真设备清单”） | ESP32-S3、MicroPython 板按清单在线上演示上测 | — |
+| WebUSB：盒里用串口以外的 USB 设备（单片机烧录与调试器、adb 等），盒内是标准 usbfs、sysfs 与插拔通知，`libusb`、`nusb` 不改即用；只有 Chromium 系浏览器有 | 方案修订完，12-12 用户基本认同、后续推；分三步：内核与 `box.usb`，frame 与端到端，`libusb`/`dfu-util` 联调与真设备验收；开工时方案随任务书进 `docs/tasks/` | 11.5–16.5 人天 |
 | Node.js | 还缺 `node --inspect` 的协议端点；五条兼容道 12-05 做完、随 v0.9.0 发出，余下的差异在各 `docs/compat/` 手册（如 [compat/node-proc.md](compat/node-proc.md)、[compat/node-net.md](compat/node-net.md)） | — |
 | 性能 | 只读文件由线程自己读（租约，[compat.md](compat.md#只读文件的租约做了)）之后，进程自己的状态（`mmap`、信号掩码等）还没搬；Firefox、WebKit 与浏览器里的真实负载没量 | — |
 | 发布 | 只发 GitHub release；发布到 npm 按项目所有者的决定以后再说；真正的 Safari 与移动端要人测 | — |
@@ -275,14 +276,14 @@ A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现
 - 精简 box：挂载套挂载、读镜像里的文件、后台任务没做；用 Service Worker 给页面补隔离响应头的办法不做（见上表“同线程 box”）。
 - 宿主命令：远程一端注册（以后加，默认关）。
 - 开发依赖：`just-bash` 换上修过的 `undici` 之后，去掉 `package.json` 里 `overrides` 对 `undici` 的覆盖（见提交 `875d9e33`）。
+- 截图等页面画出内容再截（12-12 定做；下游 11-25 提：单页应用挂载前就截成白图）：加 `waitFor`（`'load'`、`'content'`、`{ selector }`，等不到照截并标 `settled: false`），端口方式默认 `'content'`。
+- WebKit 里内核停在建共享内存那一句（缺口 20）：12-12 定先快速报错，不让页面一直卡着。
+- 回归失败的步骤自动复跑一次，复跑通过的单列“偶发通过”并计数（12-12 定，约 1–1.5 人天）；做完时改 [testing.md](testing.md)“门槛处理原则”的“失败不自动重试”。
+- FilmCraft（纯 Rust 的视频剪辑器）的网页版：12-12 定往后放；应用包这一层已删，到时另找接入方式。
 
 ### 待定
 
 等用户定的：
 
-- 字体只带简体中文够不够；默认的桌面图标只在没有 `~/Desktop` 时拷进去。
+- 默认的桌面图标只在没有 `~/Desktop` 时拷进去。
 - 同一个目录以两个可写挂载挂两处、在两处之间 `mv`：认出这种挂法，还是拒绝。
-- 截图等页面画出内容再截（下游 11-25 提：单页应用挂载前就截成白图）：加 `waitFor`（`'load'`、`'content'`、`{ selector }`，等不到照截并标 `settled: false`），端口方式默认改不改成 `'content'`；何时做。
-- 终端里编辑中文：BusyBox 的 `vi` 不认 UTF-8（中文显示成 `.`），要不要加一个认 UTF-8 的编辑器（如 nano）。
-- FilmCraft（纯 Rust 的视频剪辑器，MIT 或 Apache-2.0）的网页版：11-25 评估契合（静态站点、单线程、有 `window.filmcraft` 的 agent 接口与父页桥），原定作应用包，应用包这一层已删，要另找路；所有者说再说。
-- WebKit 里内核停在建共享内存那一句怎么办（已知限制“浏览器”一条）。
