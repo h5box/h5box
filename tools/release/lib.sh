@@ -317,7 +317,7 @@ part() {
   rm -rf "$TMPD/part"
 }
 
-# guard <THIRD-PARTY.md> <LICENSES/rust-crates/crates.tsv> [<components.tsv's omit and hosted lines>]: guard.awk's two
+# guard <THIRD-PARTY.md> <LICENSES/rust-crates/crates.tsv> [<components.tsv's omit, hosted and build-only lines>]: guard.awk's two
 # layers on those tables (check.sh; guard-test.sh); it prints FAIL and what for each problem. Only the components of
 # guard_noted may have a licence note on their omit line.
 guard_noted=linux-uapi
@@ -325,17 +325,17 @@ guard() {
   sed -n '/^## 组件/,/^## /p' "$1" | grep '^| ' | grep -v -e '^| ---' -e '^| 组件 |' > "$TMPD/guard-组件"
   sed -n '/^## 文件/,/^## /p' "$1" | grep '^| ' | grep -v -e '^| ---' -e '^| 文件 |' > "$TMPD/guard-文件"
   if [ -n "${3:-}" ]; then cp "$3" "$TMPD/guard-omit"; else
-    { rows omit; rows hosted | sed 's/^/hosted	/'; } > "$TMPD/guard-omit"
+    { rows omit; rows hosted | sed 's/^/hosted	/'; rows build-only | sed 's/^/build-only	/'; } > "$TMPD/guard-omit"
   fi
-  LC_ALL=C awk -F '\t' -v ok="$CRATES_OK" -v noted="$guard_noted" -f "$here/spdx.awk" -f "$here/guard.awk" \
+  LC_ALL=C awk -F '\t' -v ok="$CRATES_OK" -v noted="$guard_noted" -f "$here/spdx.awk" -f "$here/names.awk" -f "$here/guard.awk" \
     "$TMPD/guard-omit" "$TMPD/guard-组件" "$TMPD/guard-文件" "$2"
 }
 
-# says_there <component> <file>...: each line out of a table (not "| ") of the files that names upstream/<component>/,
-# as "<file>: <line>": the documents saying that an omitted component's source is in the source attachment.
+# says_there <component> <THIRD-PARTY.md> <file>...: each sentence of the files (THIRD-PARTY.md's too) that says the
+# source attachment has that omitted component (says.awk), as "<file>: <sentence>".
 says_there() {
-  c=$1; shift
-  for d in "$@"; do grep -v '^| ' "$d" | grep -F "upstream/$c/" | cut -c1-120 | sed "s|^|${d#"${d%/*/*}/"}: |"; done
+  says_c=$1 says_t=$2; shift 2
+  LC_ALL=C awk -v c="$says_c" -f "$here/names.awk" -f "$here/says.awk" "$says_t" "$says_t" "$@"
 }
 
 # CRATES_OK: the identifiers a crate's licence expression may be of for the crate to be left out of the source

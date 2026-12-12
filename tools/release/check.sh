@@ -302,10 +302,12 @@ rows omit | awk -F '\t' '$1 == "upstream" { print $2 }' | while read -r c; do
   [ -n "$(ls -A "$B/LICENSES/$c" 2>/dev/null)" ] || fail "LICENSES/$c/ is not there or empty"
   says_there "$c" "$B/THIRD-PARTY.md" "$B/README.md" "$S/README.md" "$here/../../NOTICE" | while read -r l; do fail "it says upstream/$c/ is there: $l"; done
 done
-# A hosted line: its component is omitted or attached, and apps/ has its file.
-rows hosted | while IFS="$tab" read -r c n l f x; do
+# A hosted line: its component is omitted or attached, the package has its notice, and apps/ its file (as-is: one).
+rows hosted | while IFS="$tab" read -r c n l notice f x; do
   [ -e "$S/upstream/$c" ] || rows omit | grep -qx "upstream$tab$c" || fail "hosted $n: upstream/$c/ is neither attached nor omitted"
-  [ -f "$B/apps/$f" ] || fail "hosted $n: apps/$f is not there"
+  [ -n "$(ls -A "$B/$notice" 2>/dev/null)" ] || fail "hosted $n: $notice is not there or empty"
+  if [ "$f" != - ]; then [ -f "$B/apps/$f" ] || fail "hosted $n: apps/$f is not there"
+  elif [ "$x" = as-is ]; then fail "hosted $n: as-is, but no file of apps/"; fi
 done
 # An omitted crate: not in the source attachment; rust/crates/crates.tsv gives its sha256 (archive/'s), LICENSES/ its
 # licence files; its licence expression is of permissive identifiers only (lib.sh: spdx).
@@ -332,9 +334,10 @@ cut -c67- "$TMPD/sums" | LC_ALL=C sort -u | LC_ALL=C comm -23 "$TMPD/expected" -
 while read -r f; do fail "$f is neither in the source attachment nor in archive/"; done < "$TMPD/lost"
 echo "source: $(wc -l < "$TMPD/expected") files of $P's and of this release's inputs, $(wc -l < "$TMPD/omitted") of them in archive/"
 # Two layers, as far as THIRD-PARTY.md's two tables and crates.tsv tell (lib.sh: guard; guard.awk): an omitted
-# component (and what is hosted in it) is under permissive licences only (a list, not a deny list); it, or the
-# program of an omit crates line, goes into no file with a GPL, LGPL or unknown licence or component, nor links such a
-# crate; every component of 文件 is a row of 组件; "按 X 用" picks a branch X of an OR. Only guard_noted's components
+# component (and what is hosted in it) is under permissive licences only (a list, not a deny list, remarks too); it,
+# or the program of an omit crates line, goes into no file with a GPL, LGPL or unknown licence or component, nor
+# links such a crate; every component of 文件, and what its brackets and 的 say, is of a row of 组件; a row whose
+# source is another's has a hosted line; "按 X 用" picks a branch X of the outermost OR. Only guard_noted's components
 # may have a licence note. guard-test.sh then shows that the guard fails each hole it has had, on these tables.
 guard "$B/THIRD-PARTY.md" "$B/LICENSES/rust-crates/crates.tsv" > "$TMPD/copyleft"
 grep -v '^FAIL' "$TMPD/copyleft" || true

@@ -102,8 +102,8 @@ wali-musl 243ec00 与本项目的补丁链进本项目工具链编的每个 C �
 按许可的义务分两层（`tools/release/check.sh` 按 `THIRD-PARTY.md` 的“文件”“组件”两张表机械核对）：
 
 - GPL、LGPL 管整个程序：GPL、LGPL 的程序本身，与静态链进它们的每个库（不论那个库自己是什么许可），源码全附。
-- MPL、AFL 只管被覆盖的那个模块：libdbus（AFL-2.1）、Mozilla 的 CA 证书包（MPL-2.0）与 MPL 的 crate（symphonia 一族、smartstring、acadrust）全附，与它们同在一个程序里的宽松许可的部分不附。
-- 别的（MIT、Apache-2.0、BSD、Zlib、ISC 等宽松许可，OFL-1.1 的字体，PSF-2.0、Info-ZIP、FTL 等没有分发时要给源码的条款的）不附。这是一张白名单：组件的许可在 `tools/release/guard.awk` 列的标识里才可以不附，crate 的在 `tools/release/lib.sh` 的 `CRATES_OK` 里；不在单上的一律附。Vim 一组（Vim 许可）照旧附。npm（Artistic-2.0）随 Node.js 的源码包不附：`npm.tar.gz` 就是它未改的标准版本，本身就是源码（JavaScript），许可随包。
+- MPL、AFL 只管被覆盖的那个模块：libdbus（AFL-2.1）、Mozilla 的 CA 证书包（MPL-2.0）与 MPL 的 crate（symphonia 一族、smartstring、acadrust）全附，与它们同在一个程序里的宽松许可的部分不附。pip 自带的 certifi（MPL-2.0）随 CPython 的源码包不附：`python3-lib.tar.gz` 里的 `pip/_vendor/certifi/`（`.py` 与 `cacert.pem`）就是它未改的原样文件，本身就是源码；它的声明在程序包的 `LICENSES/python/pip/src/pip/_vendor/certifi/LICENSE`，MPL-2.0 全文在 `LICENSES/ca-certificates/`。
+- 别的（MIT、Apache-2.0、BSD、Zlib、ISC 等宽松许可，OFL-1.1 的字体，PSF-2.0、Info-ZIP、FTL 等没有分发时要给源码的条款的）不附。这是一张白名单：组件的许可在 `tools/release/guard.awk` 列的标识里才可以不附，crate 的在 `tools/release/lib.sh` 的 `CRATES_OK` 里；不在单上的组件不能写进 `components.tsv` 的 `omit`，`check.sh` 见到就失败。Vim 一组（Vim 许可）照旧附。npm（Artistic-2.0）随 Node.js 的源码包不附：`npm.tar.gz` 就是它未改的标准版本，本身就是源码（JavaScript），许可随包。
 
 LGPL-2.1 第 6 节要求让人能把改过的库重新链进程序：FFmpeg、LAME 等 LGPL 库与链进 `ffmpeg.wasm` 的每个库的完整源码、补丁，加上 `h5box/` 里构建时的工具链与下面“重编”的步骤，就能重新编出、重新链接整个程序。
 

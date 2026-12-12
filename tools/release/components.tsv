@@ -38,16 +38,24 @@
 #   LICENSES/rust-crates/crates.tsv's "linked into" (ripgrep is rg.wasm's) is an omit crates line's and whose licence
 #   is permissive (lib.sh: spdx; an MPL crate stays whatever program links it). An omitted component is under licences
 #   of guard.awk's permissive list only, and goes into no file with a GPL or LGPL part; an omit crates program links
-#   no crate but those of the permissive or weak list (check.sh: lib.sh guard, guard.awk; guard-test.sh). stage.sh moves
+#   no crate but those of the permissive or weak list (check.sh: lib.sh guard, guard.awk; guard-test.sh); no document
+#   says the source attachment has it (lib.sh says_there, says.awk). stage.sh moves
 #   them to archive/ of $RELEASE_OUT, with its SHA256SUMS (kept where the release is made, not released); check.sh
 #   checks them against THIRD-PARTY.md, LICENSES/, crates.tsv and the list of permissive SPDX identifiers it has.
 #   A line with a licence note (a file of LICENSES/<component>/; only linux-uapi, lib.sh's guard_noted) leaves out the
 #   source of headers whose definitions alone go into the programs: check.sh checks that note and that the package holds none of the headers.
-# hosted <component> <name> <licence> <file of apps/> [as-is]
-#   A component whose source is in upstream/<component>/ and that THIRD-PARTY.md's 组件 has no LICENSES/<component>/
-#   row for (npm is in Node.js's, pip's certifi in CPython's): when an omit line leaves that out, check.sh's
-#   guard.awk judges <licence> and the rows of LICENSES/<name>/ as the component's own. as-is: <file> holds its
-#   files unmodified, in their source form, so a weak licence's terms of source (MPL's, Artistic's) are met by it.
+# hosted <component> <name> <licence> <notice> <file of apps/ or -> [as-is]
+#   What THIRD-PARTY.md's 组件 has no row of its own source for: its source is in upstream/<component>/ (npm is in
+#   Node.js's, pip's certifi in CPython's, the DejaVu fonts in matplotlib's, WALI's compiler-rt builtins in WALI's).
+#   <name> is its directory under LICENSES/ (the rows of 组件 that give it are its own) or its own name; <notice>
+#   is the path of the package that has its licence, and check.sh checks it is there. When an omit line leaves the
+#   component out, guard.awk judges <licence> and the rows of LICENSES/<name>/ as the component's own; a row of 组件
+#   whose source is neither upstream/<its directory>/ nor 不附：<url> needs a hosted line of that directory. as-is:
+#   <file> holds its files unmodified, in their source form, so a weak licence's terms of source (MPL's,
+#   Artistic's) are met by it.
+# build-only <component>
+#   A component whose LICENSES/<component>/ rows of 组件 a build only runs: it goes into no file of 文件, and
+#   guard.awk checks that.
 # part <component> <file> <sha256> <paths> <url> <licence files> [<packed as>]
 #   Some paths (directories or files, space-separated) of an upstream package that the source attachment carries
 #   alone: stage.sh checks dl/<file> (as published at <url>) against the sha256, packs them under its top directory as
@@ -499,5 +507,8 @@ omit	crates	pdfcraft
 omit	crates	modeling
 omit	crates	cadcraft
 omit	crates	photocraft
-hosted	nodejs	npm	Artistic-2.0	npm.tar.gz	as-is
-hosted	python	certifi	MPL-2.0	python3-lib.tar.gz	as-is
+hosted	nodejs	npm	Artistic-2.0	LICENSES/npm/	npm.tar.gz	as-is
+hosted	python	certifi	MPL-2.0	LICENSES/python/pip/src/pip/_vendor/certifi/LICENSE	python3-lib.tar.gz	as-is
+hosted	matplotlib	matplotlib	Bitstream-Vera AND LicenseRef-Arev	LICENSES/matplotlib/lib/matplotlib/mpl-data/fonts/ttf/LICENSE_DEJAVU	foot-data.tar.gz	as-is
+hosted	wali	llvm	Apache-2.0 WITH LLVM-exception	LICENSES/llvm/	-
+build-only	harfbuzz-subset
